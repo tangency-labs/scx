@@ -45028,15 +45028,19 @@ PF1241's `onto_knots`), so nothing was left there.
 ## boolean29 port slice 2 as built (12-06)
 
 PF1549: `scx_offset::thicken::traced_meet` recorded `Accuracy::ZERO` (an exact claim) on a
-traced span whose deviation was not finite. It now records nothing and gives no curve, as
-`stations::station_meet` already did. Both sites take their record from one helper,
-`stations::sampled_record` (`None` on a non-finite deviation). No other such site is left in
-scx-offset; `scx_boolean::faceface` and `scx_local::replace::cap` have the same
-`unwrap_or(Accuracy::ZERO)` shape and are left to their own rows.
+traced span whose deviation was not finite. A non-finite deviation is a failed trace, which
+says nothing of whether the faces meet, so it is now refused as a defect,
+`OffsetDefect::NotFinite { owed }` (`owed` names the meet: `TracedSpan` or `CreaseStations`).
+It is never read as a missing meet (`None`) or as exact. `stations::station_meet` did the
+same: it returned `None` since f101c96e5 and now refuses the same way. Both sites take their
+record from one helper, `stations::sampled_record`. Every caller passes the error up with
+`?`: thicken's layer catches only `OffsetError::Faces`, and `join` passes the creases' error
+up. No other such site is left in scx-offset. `scx_boolean::faceface` and
+`scx_local::replace::cap` have the same `unwrap_or(Accuracy::ZERO)` shape; that is row PF1570.
 - Mapping: no pin function (the pin has no accuracy record); a repair of scx's own record.
 - Results: none move (finite deviations record as before).
-- Cost: none (one check per traced span).
-- Tests: scx-offset `stations::tests::a_non_finite_deviation_records_nothing_rather_than_exact`.
+- Cost: none (one check per sampled meet).
+- Tests: scx-offset `stations::tests::a_non_finite_deviation_is_a_defect_not_a_missing_meet`.
   No tests removed.
-- sampled: none new (the span stays `Owed::TracedSpan`). retries: none. slow-downs: none.
-  solidcore bugs: none. pin-shape: none.
+- sampled: none new (the spans stay `Owed::TracedSpan` / `Owed::CreaseStations`). retries:
+  none. slow-downs: none. solidcore bugs: none. pin-shape: none.

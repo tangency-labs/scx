@@ -11,6 +11,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_local::LocalError;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -461,6 +462,14 @@ pub enum OffsetDefect {
     Transform(TransformError),
     /// A curve or surface of the result could not be made.
     Geometry,
+    /// A sampled meet of two offsets (`owed` names which: [`Owed::TracedSpan`], a traced
+    /// crease image; [`Owed::CreaseStations`], a crease met station by station) deviates
+    /// from its samples by no finite distance: the trace failed, so whether and where the
+    /// faces meet is unknown (row `PF1549`).
+    NotFinite {
+        /// The meet's sampled kind.
+        owed: Owed,
+    },
 }
 
 impl fmt::Display for OffsetUnsupported {
@@ -487,6 +496,12 @@ impl fmt::Display for OffsetDefect {
             Self::Lineage(e) => write!(f, "a lineage was refused: {e}"),
             Self::Transform(e) => write!(f, "the sheet could not be moved: {e}"),
             Self::Geometry => f.write_str("a curve or surface of the result could not be made"),
+            Self::NotFinite { owed } => {
+                write!(
+                    f,
+                    "a sampled meet ({owed:?}) deviates by no finite distance"
+                )
+            }
         }
     }
 }

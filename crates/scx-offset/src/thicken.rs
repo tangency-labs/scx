@@ -1721,7 +1721,8 @@ type Traced = (Curve, Option<Arc<Recorded>>);
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] for the intersector's or the
-/// refit's stop and budget.
+/// refit's stop and budget; [`crate::OffsetDefect::NotFinite`] where the refit deviates by
+/// no finite distance (PF1549).
 fn traced_meet(
     [sa, sb]: [&Surface; 2],
     [ea, eb]: [&scx_num::extent2d::Extent2d; 2],
@@ -1795,11 +1796,9 @@ fn traced_meet(
     let Some((fit, _, taken)) = refit.filter(|(_, _, t)| t.owed == Owed::TracedSpan) else {
         return Ok(None);
     };
-    // a non-finite deviation gives no accuracy to record: no curve, never a zero (exact)
-    // claim (PF1549)
-    let Some(record) = sampled_record(taken.dev, Owed::TracedSpan) else {
-        return Ok(None);
-    };
+    // a non-finite deviation is a failed trace, refused as a defect: never a missing meet,
+    // never a zero (exact) claim (PF1549)
+    let record = sampled_record(taken.dev, Owed::TracedSpan)?;
     Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
 }
 
