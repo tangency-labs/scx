@@ -37,7 +37,7 @@ mod hole;
 mod params;
 mod pattern;
 mod pocket;
-mod side;
+
 mod to_next;
 
 pub use cut::{CutCause, Order, Quantity};
@@ -51,7 +51,7 @@ pub use pattern::{
     Layout, Leg, LegFault, Op, Orient, Pattern, PatternCause, Seed, Skip, Spacing, pattern,
 };
 pub use pocket::{Pocket, pocket};
-pub use side::{DEPTH, Side, TOUCH, Work, side};
+pub use scx_boolean::stop::{DEPTH, Side, TOUCH, Work, side};
 pub use to_next::{
     ON_PAST, Reach, SIDE_SAMPLES, Start, ToNext, ToNextCause, stop_extension, to_next,
 };

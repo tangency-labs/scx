@@ -23,7 +23,7 @@
 //! | `sewn_to` (SMLib `sheet_of`, the face and edge counts) | [`scx_stitch::stitch`] with [`Want::Sheets`] and the same counts (whole) |
 //! | `law_up_to` (up to a plane, a face's surface or sketch curves' sweep) | [`law_up_to`] with a [`Tool`] (whole); turning the face or the sketch curves into a tool is app level |
 //! | `keeps_far_edge` (sampled points of a far edge near the cut) | [`law_up_to`]'s far-edge check by the trim's lineage: a piece of a far edge still in the cut (exact, no samples) |
-//! | `law_up_to_body`, `reach_of` | [`law_up_to_body`] (whole), stopped by [`scx_prismatic::stop_extension`] (the pin's ops `stop_extension`) |
+//! | `law_up_to_body`, `reach_of` | [`law_up_to_body`] (whole), stopped by [`scx_boolean::stop::stop_extension`] (the pin's ops `stop_extension`) |
 //! | `noted`, `kept_refusal`, `reached_body` | `law::noted`, `law::kept_refusal`, `law::reached_body` (whole; the pin's internal failure is scx's defect kind) |
 //!
 //! The pin's body size (the diagonal of its vertices' box, 1 where that is empty) is kept for
@@ -33,17 +33,16 @@ use core::fmt;
 
 use std::collections::BTreeSet;
 
+use scx_boolean::stop::{Stop, StopError, stop_extension};
 use scx_boolean::{BooleanError, Tool, trim_by};
 use scx_brep::op::{Cx, Done, OwedMark, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
-use scx_curve::Curve;
 use scx_make::{MakeError, Refusal};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Degenerate, PlanarError};
-use scx_prismatic::{FeatureError, ToNext, ToNextCause, stop_extension};
 use scx_stitch::{NoItems, StitchError, Want, stitch};
 use scx_surface::Surface;
 use scx_surface::ruled_strip::{Reach, far_tolerance, ruling_angle, up_to_target};
@@ -96,7 +95,7 @@ pub enum LawError {
     /// The strip was not trimmed by the target, other than by missing it.
     Trim(BooleanError),
     /// Up to a body: the stop at the body refused or failed.
-    Stop(FeatureError<ToNextCause>),
+    Stop(StopError),
 }
 
 impl fmt::Display for LawRefusal {
@@ -511,15 +510,17 @@ pub fn law_up_to_body(
         .collect();
     // Rulings that all run one way, decided up front: one straight edge of a plane, whose
     // strip is a plane (each ruling the same direction). The stop then proves sides against
-    // that direction; every other strip takes the pin's sampled side test.
+    // that direction; every other strip takes the pin's sampled side test. Straight is decided
+    // from the curve exactly: a line, a NURBS curve of degree 1 with two control points of one
+    // weight (`as_line`), or one whose control points lie exactly on the line through its ends
+    // and run along it one way (`line_within` at zero; the convex hull property), as recorded
+    // bodies carry straight edges.
     let one_way = match edges {
         [e] => body.edge(*e).is_some_and(|edge| {
             matches!(
                 edge.shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
+                EdgeShape::Curve { curve, interval }
+                    if curve.as_line().is_some() || curve.line_within(*interval, 0.0).is_some()
             ) && edge
                 .uses()
                 .all(|u| matches!(u.face().surface(), Surface::Plane(_)))
@@ -552,8 +553,8 @@ pub fn law_up_to_body(
             .map_err(|e| probe(noted(&mut refused, LawError::Stop(e), true), was))?;
         built = true;
         Ok(match stopped {
-            ToNext::Clear { .. } => None,
-            ToNext::Stopped(cut) => {
+            Stop::Clear { .. } => None,
+            Stop::Stopped(cut) => {
                 let cut = *cut;
                 let changes = long.changes.then(cut.changes, &cut.body, |op| {
                     if op.raw() == 1 {
@@ -649,11 +650,11 @@ fn seeds_and_far(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_prismatic::{Feature, Stage, StepName};
+    use scx_boolean::stop::{Phase, StopCause};
 
-    fn stop(cause: ToNextCause) -> LawError {
-        LawError::Stop(FeatureError::Op {
-            step: StepName::new(Feature::ToNext, Stage::Select),
+    fn stop(cause: StopCause) -> LawError {
+        LawError::Stop(StopError {
+            phase: Phase::Select,
             cause,
         })
     }
@@ -665,7 +666,7 @@ mod tests {
     /// building a strip notes only a defect, the stop every failure.
     #[test]
     fn a_law_extension_up_to_a_body_tells_the_stops_refusal() {
-        let past = stop(ToNextCause::PartialShadow(EdgeId::from_raw(3)));
+        let past = stop(StopCause::PartialShadow(EdgeId::from_raw(3)));
         for reach in [Reach::<()>::Folded, Reach::Missed] {
             assert_eq!(reached_body(reach, Some(past.clone())), Err(past.clone()));
         }
@@ -678,18 +679,18 @@ mod tests {
             Err(LawError::Refused(LawRefusal::Missed))
         );
         assert_eq!(reached_body(Reach::Cut(7), Some(past.clone())), Ok(7));
-        let internal = stop(ToNextCause::Build);
+        let internal = stop(StopCause::Build);
         assert!(defect(&internal));
         assert_eq!(
             reached_body(Reach::Cut(7), Some(internal.clone())),
             Err(internal.clone())
         );
-        let other = stop(ToNextCause::Build);
+        let other = stop(StopCause::Build);
         assert_eq!(kept_refusal(Some(past.clone()), &internal), internal);
         assert_eq!(kept_refusal(Some(internal.clone()), &past), internal);
         assert_eq!(kept_refusal(Some(internal.clone()), &other), internal);
         assert_eq!(kept_refusal(None, &past), past);
-        let first = stop(ToNextCause::CutsOriginal { body: 0 });
+        let first = stop(StopCause::CutsOriginal { body: 0 });
         assert_eq!(kept_refusal(Some(first.clone()), &past), first);
         let near_fold = LawError::Strip(StripError::Refused(StripRefusal::Folds { strip: 0 }));
         let mut refused = None;

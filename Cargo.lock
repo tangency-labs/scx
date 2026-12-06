@@ -721,7 +721,6 @@ dependencies = [
 name = "scx-prismatic"
 version = "0.1.0"
 dependencies = [
- "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -729,7 +728,6 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
- "scx-nurbs",
  "scx-planar",
  "scx-record",
  "scx-surface",
@@ -891,7 +889,6 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
- "scx-prismatic",
  "scx-repair",
  "scx-stitch",
  "scx-surface",

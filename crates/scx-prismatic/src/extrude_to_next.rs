@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_boolean::stop::{Side, Work, side, without};
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
@@ -33,8 +34,6 @@ use scx_planar::Region;
 use crate::error::{Caused, FeatureError, Stage, StepName};
 use crate::exit::{Featured, exit};
 use crate::params::Feature;
-use crate::side::{Side, Work, side};
-use crate::to_next::without;
 
 /// An extrusion up to the next solid: the profile, its plane, how far to look.
 #[derive(Debug, Clone, Copy)]

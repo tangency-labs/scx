@@ -45015,3 +45015,39 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   `a_law_extension_up_to_a_body_tells_the_stops_refusal` (ported). No tests removed.
 - Gaps: no test of a turning strip that runs past a side (PartialShadow by the sampled test);
   a straight degree-1 NURBS edge takes the sampled path (only `Curve::Line` on planes is proved).
+
+## surfacing7 slice 1 as built (12-06, area-surfacing7-1): the stop in scx-boolean; KC-23 test gaps
+
+- surfacing6 slice 2 (law_up_to_body, `Owed::ExtensionSide`) carried over, with the stop moved
+  out of scx-prismatic (layers: scx-surfacing may not depend on scx-prismatic; coordinator
+  ruling (b)). New `scx_boolean::stop`: `stop_at_bodies` (was `scx_prismatic::to_next`'s body),
+  `stop_extension`, `side` (was `scx_prismatic::side`), `without`, `Start`, `Reach`, `Stop`,
+  `SIDE_SAMPLES`, `ON_PAST`, typed `StopError { phase: Phase, cause: StopCause }`. One code path:
+  `scx_prismatic::{to_next, stop_extension}` keep their signatures and
+  `FeatureError<ToNextCause>`, mapping each `StopCause` to the same-named `ToNextCause` and each
+  `Phase` to the same `Stage` (prismatic's API re-exports `Start`, `Reach`, `ToNext` = `Stop`,
+  `side` and its constants; its tests are unchanged and pass). `scx_surfacing::law_up_to_body`
+  calls `scx_boolean::stop::stop_extension`; `LawError::Stop` holds `StopError`. scx-surfacing
+  drops scx-prismatic, scx-prismatic drops scx-bodyq and scx-nurbs. `cargo xtask layers` passes.
+- A straight NURBS edge now runs one way: `law_up_to_body` decides a single plane edge straight
+  from the curve exactly (`Curve::as_line`, or `line_within` at zero: control points exactly on
+  the line through its ends, one way), so its strip's stop proves sides against the ruling and
+  owes nothing. Before, only `Curve::Line` did; a recorded straight edge took the sampled test.
+- Mapping: pin `solidcore_ops::stop::{stop_at_bodies, stop_extension, cut_feet, runs_away,
+  runs_on_past}` -> `scx_boolean::stop` (whole, moved); `solidcore::query::tangent_edge::side_along`
+  -> `scx_boolean::stop::side` (replaced, moved).
+- Tests: `a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved` (fails before the
+  straight-NURBS change: owed ExtensionSide), `a_turning_law_extension_past_a_bodys_side_is_refused`
+  (a hook body whose bar holes the turning strip below the stopping slab: the sampled side test
+  refuses `PartialShadow`). The unit test `a_law_extension_up_to_a_body_tells_the_stops_refusal`
+  now builds `StopCause`s. None removed.
+- No scx-rig arm: no traced SolidCraft case runs a law extension.
+- sampled: `scx-boolean/src/stop.rs` (stop_extension sample loop), `Owed::ExtensionSide`, moved
+  unchanged; reached by turning strips (`a_turning_law_extension_*`). retries: RD62 (law_up_to_body
+  length search, Owed::PinRetry) carried from surfacing6 unchanged; none added. slow-downs: none
+  added by the move; a straight NURBS strip now takes the interval side proof instead of seven
+  samples per cut edge (not measured: no corpus or rig case reaches law_up_to_body).
+- Note: scx-boolean now holds two sheet face-removal helpers (`stop::without` keeps shells as they
+  are; `trim::without` re-shells the pieces by shared vertices). Kept as is: unifying would change
+  one caller's shells.
+- pin-shape: none.

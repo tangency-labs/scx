@@ -692,3 +692,90 @@ fn a_turning_law_extension_up_to_a_whole_body() {
         LawError::Refused(LawRefusal::Missed)
     );
 }
+
+/// `b` with edge `e`'s line written as its degree-1 NURBS form over the same interval, as
+/// recorded and imported bodies carry straight edges.
+fn with_nurbs_line(b: &Brep, e: EdgeId) -> Brep {
+    let mut d = b.edit();
+    let edge = d.edge_mut(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        panic!("edge {e:?} has no curve");
+    };
+    let form = curve.nurbs_form(*interval).unwrap();
+    edge.shape = EdgeShape::Curve {
+        curve: scx_curve::Curve::Nurbs(form.curve),
+        interval: *interval,
+    };
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The square's edge x = 10 as a degree-1 NURBS curve continues as the line edge does: the
+/// strip stops on the box face x = 13 (130 at 0 degrees, 100 + 30 / cos 30 at 30 degrees). The
+/// edge is proved straight from its control points, so the strip runs one way and the stop
+/// proves its sides: nothing owes `ExtensionSide`.
+#[test]
+fn a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved() {
+    let s = square();
+    let e = edge_at(&s, p(10.0, 5.0, 0.0));
+    let s = with_nurbs_line(&s, e);
+    let e = edge_at(&s, p(10.0, 5.0, 0.0));
+    assert!(matches!(
+        s.edge(e).unwrap().shape(),
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Nurbs(_),
+            ..
+        }
+    ));
+    let wall = cuboid(p(13.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
+    let out = up_to_body(&s, &[e], 0.0, &wall).unwrap();
+    assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
+    assert!(!owes(&out, scx_num::cert::Owed::ExtensionSide));
+    let out = up_to_body(&s, &[e], 30.0, &wall).unwrap();
+    let want = 100.0 + 30.0 / fmath::cos(30f64.to_radians());
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&out)
+    );
+    assert!(!owes(&out, scx_num::cert::Owed::ExtensionSide));
+}
+
+/// A body `a` united with `b`.
+fn united(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// A turning strip that runs on past a body's side: the quarter cylinder's top arc continued
+/// up meets a slab from z = 30 over the whole arc, but also a bar through the strip at
+/// z 22..24 (y 6..8, hung from the slab by a post outside the cylinder). The strip around the
+/// bar's hole is kept, so above the hole it leads away from the cylinder across the cut: the
+/// pin's sampled side test refuses it (`PartialShadow`), and the law extension says so.
+#[test]
+fn a_turning_law_extension_past_a_bodys_side_is_refused() {
+    let c = quarter_cylinder();
+    let top = [edge_at(
+        &c,
+        p(
+            10.0 * fmath::cos(FRAC_PI_4),
+            10.0 * fmath::sin(FRAC_PI_4),
+            20.0,
+        ),
+    )];
+    let slab = cuboid(p(-1.0, -1.0, 30.0), [15.0, 15.0, 5.0]);
+    let post = cuboid(p(11.0, 6.0, 22.0), [1.0, 2.0, 9.0]);
+    let bar = cuboid(p(0.0, 6.0, 22.0), [12.0, 2.0, 2.0]);
+    let hook = united(&united(&slab, &post), &bar);
+    let err = up_to_body(&c, &top, 0.0, &hook).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LawError::Stop(scx_boolean::stop::StopError {
+                cause: scx_boolean::stop::StopCause::PartialShadow(_),
+                ..
+            })
+        ),
+        "{err:?}"
+    );
+}

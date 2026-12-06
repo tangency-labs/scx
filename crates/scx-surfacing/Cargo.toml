@@ -22,8 +22,6 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
-# A law extension up to a body stops where it first meets it (KC-23).
-scx-prismatic = { path = "../scx-prismatic" }
 # The hole a fill patches is scx-repair's selected loop (PT32).
 scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }

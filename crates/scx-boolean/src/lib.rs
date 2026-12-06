@@ -71,6 +71,7 @@ mod reading;
 mod section;
 mod split;
 mod split_faces;
+pub mod stop;
 mod strip_crossing;
 mod trim;
 mod trim_dropped;
