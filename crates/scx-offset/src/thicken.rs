@@ -73,7 +73,7 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
-use crate::stations::{Far, station_meet};
+use crate::stations::{Far, sampled_record, station_meet};
 use crate::surface::{clamped, offset_over};
 use crate::sweep;
 
@@ -1795,12 +1795,11 @@ fn traced_meet(
     let Some((fit, _, taken)) = refit.filter(|(_, _, t)| t.owed == Owed::TracedSpan) else {
         return Ok(None);
     };
-    let record = Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(taken.dev)).unwrap_or(Accuracy::ZERO),
-        basis: Basis::Sampled {
-            owed: Owed::TracedSpan,
-        },
-    });
+    // a non-finite deviation gives no accuracy to record: no curve, never a zero (exact)
+    // claim (PF1549)
+    let Some(record) = sampled_record(taken.dev, Owed::TracedSpan) else {
+        return Ok(None);
+    };
     Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
 }
 

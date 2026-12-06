@@ -263,17 +263,9 @@ pub(crate) fn station_meet(
             .map(|(t, p)| (c.point(*t) - *p).length())
             .fold(0.0_f64, f64::max);
         if dev <= within {
-            // a non-finite deviation or bound gives no accuracy to record: no stations, never a
-            // zero (exact) claim
-            let Some(acc) = Accuracy::new(Length::from_mm(dev + bound)) else {
+            let Some(record) = sampled_record(dev + bound, Owed::CreaseStations) else {
                 return Ok(None);
             };
-            let record = Arc::new(Recorded {
-                acc,
-                basis: Basis::Sampled {
-                    owed: Owed::CreaseStations,
-                },
-            });
             return Ok(Some(Stations { curve: c, record }));
         }
         // a cubic's error falls with the spans; where doubling them no longer brings it down
@@ -420,6 +412,17 @@ pub(crate) fn creases(
     Ok(out)
 }
 
+/// The record of a sampled curve that deviates `dev_mm` from its samples, owed `owed`.
+/// `None` where `dev_mm` is not finite: there is no accuracy to record, and never a zero
+/// (exact) claim in its place (PF1549).
+pub(crate) fn sampled_record(dev_mm: f64, owed: Owed) -> Option<Arc<Recorded>> {
+    let acc = Accuracy::new(Length::from_mm(dev_mm))?;
+    Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled { owed },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +477,20 @@ mod tests {
                 "{t}: {p:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_non_finite_deviation_records_nothing_rather_than_exact() {
+        for dev in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(sampled_record(dev, Owed::TracedSpan).is_none());
+        }
+        let r = sampled_record(0.25, Owed::TracedSpan).unwrap();
+        assert!((r.acc.length().mm() - 0.25).abs() < 1e-15);
+        assert!(matches!(
+            r.basis,
+            Basis::Sampled {
+                owed: Owed::TracedSpan
+            }
+        ));
     }
 }

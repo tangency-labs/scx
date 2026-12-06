@@ -45024,3 +45024,19 @@ PF1241's `onto_knots`), so nothing was left there.
 - sampled: none (an interval-certified bound, stated on each curve). retries: none.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
+
+## boolean29 port slice 2 as built (12-06)
+
+PF1549: `scx_offset::thicken::traced_meet` recorded `Accuracy::ZERO` (an exact claim) on a
+traced span whose deviation was not finite. It now records nothing and gives no curve, as
+`stations::station_meet` already did. Both sites take their record from one helper,
+`stations::sampled_record` (`None` on a non-finite deviation). No other such site is left in
+scx-offset; `scx_boolean::faceface` and `scx_local::replace::cap` have the same
+`unwrap_or(Accuracy::ZERO)` shape and are left to their own rows.
+- Mapping: no pin function (the pin has no accuracy record); a repair of scx's own record.
+- Results: none move (finite deviations record as before).
+- Cost: none (one check per traced span).
+- Tests: scx-offset `stations::tests::a_non_finite_deviation_records_nothing_rather_than_exact`.
+  No tests removed.
+- sampled: none new (the span stays `Owed::TracedSpan`). retries: none. slow-downs: none.
+  solidcore bugs: none. pin-shape: none.
