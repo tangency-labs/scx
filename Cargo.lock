@@ -891,6 +891,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-prismatic",
  "scx-repair",
  "scx-stitch",
  "scx-surface",

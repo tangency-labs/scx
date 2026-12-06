@@ -44983,3 +44983,35 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+
+## surfacing6 slice 2 as built (12-06, area-surfacing6-2): the law extension up to a body (KC-23)
+
+- New `scx_surfacing::law::law_up_to_body(body, edges, angle, target, cx) -> Done<NoItems>`: the
+  pin's `extend_surface` in `ExtendMode::Law` up to a body (`surface_extend.rs`
+  `law_up_to_body`). Each attempt builds the strip, stitches it to the sheet as `law_extend`
+  does, and stops it where it first meets `target` with the new
+  `scx_prismatic::stop_extension` (the pin's ops `stop::stop_extension`). The length is found
+  by the same `up_to_target` search as `law_up_to` (Owed::PinRetry, RD62); as in the pin, a
+  failure after the first strip was built counts as a fold.
+- New `scx_prismatic::stop_extension(long, original, seeds, far, along, body, cx) -> ToNext`:
+  imprints the original sheet (a cut there is `CutsOriginal`) and the extended sheet by the
+  body, keeps the faces flooded from the original's faces across uncut edges, and is `Clear`
+  where a kept piece still holds a piece of the far edge. With `along` (a single straight edge
+  on planes: the strip's rulings are parallel) each cut edge is proved Behind/Along with
+  `side()`, as `to_next`'s extension mode. Without it (a turning strip) the pin's away-from-the-
+  original test is sampled at `SIDE_SAMPLES` along each cut edge: Sampled under the new
+  Owed::ExtensionSide (159), proof owed in `owed/ExtensionSide.md`. New refusals
+  `NotOfExtension`, `NoFoot(edge)`.
+- `noted`, `kept_refusal`, `reached_body`: the pin's first-refusal bookkeeping, as
+  `LawError::Stop(FeatureError<ToNextCause>)` (typed; no message strings). `Missed` where no
+  strip reaches the body, `FoldsBefore` where it folds first.
+- Mapping: pin `law_up_to_body` -> `scx_surfacing::law::law_up_to_body` (whole); `noted`,
+  `kept_refusal`, `reached_body` -> `law::{noted, kept_refusal, reached_body}` (whole); ops
+  `stop::stop_extension` -> `scx_prismatic::stop_extension` (whole; the straight case proved,
+  the turning case Sampled as the pin samples it).
+- Tests: `a_law_extension_up_to_a_whole_body` (130, 100 + 30/cos 30, a half box missed, a far
+  box 200; owes no ExtensionSide), `a_turning_law_extension_up_to_a_whole_body` (115 pi to the
+  box's top z = 23; owes ExtensionSide; a partial slab missed), and the unit test
+  `a_law_extension_up_to_a_body_tells_the_stops_refusal` (ported). No tests removed.
+- Gaps: no test of a turning strip that runs past a side (PartialShadow by the sampled test);
+  a straight degree-1 NURBS edge takes the sampled path (only `Curve::Line` on planes is proved).
