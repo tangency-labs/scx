@@ -180,8 +180,10 @@ impl Readings {
         };
         let gaps = [ga, gb];
         let [acc_a, acc_b] = acc;
-        let wide = [(acc_a, ga), (acc_b, gb)]
-            .map(|(acc, gap)| widened(acc, gap).unwrap_or(Accuracy::ZERO));
+        let wide = [
+            widened(acc_a, ga)?.unwrap_or(Accuracy::ZERO),
+            widened(acc_b, gb)?.unwrap_or(Accuracy::ZERO),
+        ];
         let Closed::Solved(met) = analytic::intersect(
             a.surface,
             a.over,

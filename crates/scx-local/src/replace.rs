@@ -1181,10 +1181,11 @@ pub(crate) struct Work<'a, 'b> {
 /// recorded Sampled with the branch's sampled deviation.
 #[derive(Default)]
 pub(crate) struct Sampled {
-    /// Each refit branch and its sampled deviation, in mm.
-    curves: Vec<(Arc<NurbsCurve<3>>, f64)>,
+    /// Each refit branch and its sampled deviation: an accuracy by construction (a branch
+    /// whose deviation is NaN or infinite is refused, never recorded exact, PF1570).
+    curves: Vec<(Arc<NurbsCurve<3>>, Accuracy)>,
     /// The edges whose new curve is one of `curves`, with its deviation.
-    edges: BTreeMap<EdgeId, f64>,
+    edges: BTreeMap<EdgeId, Accuracy>,
     /// The vertices capped ([`cap`], row `PT16c`).
     caps: Vec<cap::Cap>,
     /// Where each edge at a capped vertex now ends there.
@@ -1193,9 +1194,9 @@ pub(crate) struct Sampled {
 
 impl Sampled {
     /// The record of an edge on a branch taken with deviation `dev`.
-    fn record(dev: f64) -> Arc<Recorded> {
+    fn record(dev: Accuracy) -> Arc<Recorded> {
         Arc::new(Recorded {
-            acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+            acc: dev,
             basis: Basis::Sampled {
                 owed: Owed::TracedSpan,
             },
@@ -2148,6 +2149,9 @@ impl Work<'_, '_> {
                         self.stop,
                     )?
                     .filter(|(_, _, t)| t.owed == Owed::TracedSpan)
+                    // A deviation that is no accuracy (NaN, infinite) is a branch the
+                    // samples did not pass: refused below, never recorded exact (PF1570).
+                    && let Some(dev) = Accuracy::new(Length::from_mm(dev))
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));
@@ -2849,7 +2853,7 @@ impl Work<'_, '_> {
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
-    ) -> Option<(Curve, Option<f64>)> {
+    ) -> Option<(Curve, Option<Accuracy>)> {
         let tol = self.tol;
         // A clamped NURBS piece whose span is its whole domain, and its two end points.
         let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
@@ -2901,8 +2905,8 @@ impl Work<'_, '_> {
                             .map(|&(_, d)| d)
                     };
                     match (of(&na), of(&nb)) {
-                        (None, None) => None,
-                        (x, y) => Some(x.unwrap_or(0.0).max(y.unwrap_or(0.0))),
+                        (Some(x), Some(y)) => Some(if x >= y { x } else { y }),
+                        (x, y) => x.or(y),
                     }
                 });
                 return Some((joint, dev));

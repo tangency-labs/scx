@@ -324,6 +324,9 @@ pub enum BooleanUnsupported {
     /// resolution, a point on an operand's boundary the other's pieces do not name, or a
     /// result whose loops are no region (a hole touching its outer loop at a point).
     PlanarUndecided,
+    /// A measured or stated bound that is no accuracy (NaN or infinite): no record can
+    /// state it, and none is claimed exact in its place (PF1570).
+    Unbounded,
     /// Curves given to [`imprint_curves`](crate::imprint_curves) that wait for the fitter or
     /// for crossings on curved faces.
     Cut(CutUnsupported),
@@ -593,6 +596,7 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::BadProfile { .. }) => "bad_profile",
             Self::Unsupported(BooleanUnsupported::PlanarEdge { .. }) => "planar_edge",
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => "planar_undecided",
+            Self::Unsupported(BooleanUnsupported::Unbounded) => "unbounded",
             Self::Refused(BooleanRefusal::FalseFact { .. }) => "false_fact",
             Self::Refused(BooleanRefusal::ThinnerThanResolution { .. }) => {
                 "thinner_than_resolution"
@@ -740,6 +744,9 @@ impl fmt::Display for BooleanError {
             }
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => {
                 f.write_str("the planar Boolean's crossings or result cannot be settled")
+            }
+            Self::Unsupported(BooleanUnsupported::Unbounded) => {
+                f.write_str("a measured or stated bound is not finite: no accuracy records it")
             }
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,

@@ -77,6 +77,7 @@ use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
+use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::reading::{Answer, Readings};
 use crate::split_faces::distance_range;
@@ -127,12 +128,47 @@ pub(crate) struct Section {
     pub(crate) sampled: Option<Arc<Recorded>>,
 }
 
+/// A branch the pin's sampled span test took ([`Taken`]): its sampled deviation, checked to
+/// be an accuracy (finite, at least 0), and the proof its record owes. A deviation that is
+/// not one has no record to give, and never a zero (exact) claim in its place: the branch is
+/// refused as one the samples did not pass ([`Measured::of`], PF1570).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Measured {
+    acc: Accuracy,
+    owed: Owed,
+}
+
+impl Measured {
+    /// `t` as a record's accuracy and owed proof, or `None` where its deviation is NaN,
+    /// infinite or negative.
+    fn of(t: Taken) -> Option<Self> {
+        let Taken { dev, owed } = t;
+        Some(Self {
+            acc: Accuracy::new(Length::from_mm(dev))?,
+            owed,
+        })
+    }
+
+    /// The deviation, in mm.
+    fn mm(self) -> f64 {
+        self.acc.length().mm()
+    }
+}
+
+/// The refusal of a traced branch the samples did not pass, at its start.
+fn uncertified(curve: &NurbsCurve<3>) -> SsiError {
+    let d = curve.domain();
+    let at = curve
+        .point(d.min(), Approach::Above)
+        .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
+    SsiError::Uncertified { at }
+}
+
 /// The record of a branch the sampled span test took.
-fn sampled_record(t: Taken) -> Arc<Recorded> {
-    let Taken { dev, owed } = t;
+fn sampled_record(m: Measured) -> Arc<Recorded> {
     Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
-        basis: Basis::Sampled { owed },
+        acc: m.acc,
+        basis: Basis::Sampled { owed: m.owed },
     })
 }
 
@@ -2217,7 +2253,7 @@ struct Found {
     /// Each curve's sampled deviation where its branch was taken by the pin's sampled span
     /// test ([`general::sampled_deviation`], `Owed::TracedSpan`), in `curves`' order; `None` where
     /// its certificate holds.
-    sampled: Vec<Option<Taken>>,
+    sampled: Vec<Option<Measured>>,
     /// Each curve's [`Stated`] bounds, in `curves`' order; `None` for a closed form.
     stated: Vec<Option<Stated>>,
     points: Vec<Point3>,
@@ -2374,12 +2410,7 @@ impl Found {
                     stop,
                 )?
                 else {
-                    let d = b.curve.domain();
-                    let at = b
-                        .curve
-                        .point(d.min(), Approach::Above)
-                        .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
-                    return Err(SsiError::Uncertified { at });
+                    return Err(uncertified(&b.curve));
                 };
                 b.curve = Arc::new(curve);
                 b.pcurves = pcurves;
@@ -2388,12 +2419,22 @@ impl Found {
                 owed.map(|owed| {
                     let Stated { curve, on_surface } = Stated::of(c);
                     let [p, q] = on_surface;
-                    Taken {
-                        dev: curve.to_surfaces().mm().max(p).max(q),
-                        owed,
-                    }
+                    // A NaN side is kept as NaN (refused below), never dropped by `max`.
+                    let dev = [p, q].into_iter().fold(curve.to_surfaces().mm(), |m, d| {
+                        if m.is_nan() || d.is_nan() {
+                            f64::NAN
+                        } else {
+                            m.max(d)
+                        }
+                    });
+                    Taken { dev, owed }
                 })
             };
+            // A deviation that is no accuracy (NaN, infinite) is a branch the samples did
+            // not pass: refused as the refit's failure is, never recorded exact (PF1570).
+            let sampled = sampled
+                .map(|t| Measured::of(t).ok_or_else(|| uncertified(&b.curve)))
+                .transpose()?;
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
                 End::Rim(_) => None,
@@ -2425,9 +2466,9 @@ impl Found {
                 // edge and its uses are written), a certified one its certificate.
                 stated: sampled.map_or_else(
                     || Stated::of(&b.certificate),
-                    |Taken { dev, .. }| Stated {
-                        curve: CurveBound::ToSurfaces(Length::from_mm(dev)),
-                        on_surface: [dev, dev],
+                    |m| Stated {
+                        curve: CurveBound::ToSurfaces(m.acc.length()),
+                        on_surface: [m.mm(), m.mm()],
                     },
                 ),
                 contact,
@@ -2640,15 +2681,15 @@ struct Arc3 {
     rims: [bool; 2],
     closed: bool,
     /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
-    sampled: Option<Taken>,
+    sampled: Option<Measured>,
 }
 
 /// The larger of two sampled deviations, where either is one, owing the lesser kind of
 /// the two (as [`Basis::join`] picks, for determinism).
-fn worse(a: Option<Taken>, b: Option<Taken>) -> Option<Taken> {
+fn worse(a: Option<Measured>, b: Option<Measured>) -> Option<Measured> {
     match (a, b) {
-        (Some(x), Some(y)) => Some(Taken {
-            dev: x.dev.max(y.dev),
+        (Some(x), Some(y)) => Some(Measured {
+            acc: if x.acc >= y.acc { x.acc } else { y.acc },
             owed: x.owed.min(y.owed),
         }),
         (x, y) => x.or(y),
@@ -2893,16 +2934,20 @@ fn traced_as<'s>(
     Ok(read)
 }
 
-/// `acc` widened by `bound` (a bound of 0 leaves it as it is).
-pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
+/// `acc` widened by `bound` (a bound of 0 leaves it as it is); `None` is exact.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::Unbounded`] where `bound` or the sum is no accuracy (NaN or
+/// infinite): never `acc` left as it was, or exact, in its place (PF1570).
+pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accuracy>, BooleanError> {
     if bound <= 0.0 {
-        return acc;
+        return Ok(acc);
     }
-    let extra = Accuracy::new(Length::from_mm(bound));
-    match (acc, extra) {
-        (Some(a), Some(e)) => Accuracy::new(a.sum(e)),
-        (None, e) => e,
-        (a, None) => a,
+    let extra = Accuracy::new(Length::from_mm(bound)).ok_or_else(unbounded)?;
+    match acc {
+        Some(a) => Accuracy::new(a.sum(extra)).ok_or_else(unbounded).map(Some),
+        None => Ok(Some(extra)),
     }
 }
 
@@ -2973,7 +3018,7 @@ fn pairs(
             pa.accuracy.unwrap_or(Accuracy::ZERO),
             pb.accuracy.unwrap_or(Accuracy::ZERO),
         ];
-        let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
+        let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1)?, widened(pb.accuracy, tb.1)?);
         let mut reach = ops.coincidence(acc_a, acc_b);
         let mut film = 0.0;
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
@@ -3036,7 +3081,7 @@ fn pairs(
                     )?
                     .and_then(|r| Some((Found::read(&r)?, r.gaps)));
                 if let Some((f, [ga, gb])) = read {
-                    (acc_a, acc_b) = (widened(pa.accuracy, ga), widened(pb.accuracy, gb));
+                    (acc_a, acc_b) = (widened(pa.accuracy, ga)?, widened(pb.accuracy, gb)?);
                     reach = ops.coincidence(acc_a, acc_b);
                     film = ga + gb;
                     f
@@ -3497,7 +3542,7 @@ fn sections(
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
-    (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<Taken>),
+    (given, sampled): (&[Option<NurbsCurve<2>>; 2], Option<Measured>),
     stated: Option<Stated>,
     closed: bool,
     reach: f64,
@@ -5059,5 +5104,82 @@ mod run_along_tests {
             &e,
             gap * (1.0 - 1e-12)
         ));
+    }
+}
+
+#[cfg(test)]
+mod unbounded_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::cert::Owed;
+    use scx_num::units::{Accuracy, Length};
+    use scx_ssi::general::Taken;
+
+    use super::{Measured, sampled_record, widened, worse};
+    use crate::error::{BooleanError, BooleanUnsupported};
+
+    fn acc(mm: f64) -> Accuracy {
+        Accuracy::new(Length::from_mm(mm)).unwrap()
+    }
+
+    /// PF1570: a sampled branch whose deviation is no accuracy has no record, never an
+    /// exact one; a finite one records exactly its deviation.
+    #[test]
+    fn a_non_finite_sampled_deviation_records_nothing_rather_than_exact() {
+        for dev in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            let t = Taken {
+                dev,
+                owed: Owed::TracedSpan,
+            };
+            assert!(Measured::of(t).is_none(), "{dev}");
+        }
+        let m = Measured::of(Taken {
+            dev: 0.25,
+            owed: Owed::TracedSpan,
+        })
+        .unwrap();
+        let r = sampled_record(m);
+        assert_eq!(r.acc, acc(0.25));
+        assert!(matches!(
+            r.basis,
+            scx_num::cert::Basis::Sampled {
+                owed: Owed::TracedSpan
+            }
+        ));
+    }
+
+    /// Two joined arcs keep the larger deviation and the lesser owed kind.
+    #[test]
+    fn a_join_keeps_the_larger_deviation() {
+        let [a, b] = [(0.5, Owed::TracedSpan), (0.75, Owed::TangentContact)]
+            .map(|(d, owed)| Some(Measured { acc: acc(d), owed }));
+        let w = worse(a, b).unwrap();
+        assert_eq!(w.acc, acc(0.75));
+        assert_eq!(w.owed, Owed::TracedSpan.min(Owed::TangentContact));
+        assert_eq!(worse(a, None), a);
+        assert_eq!(worse(None, None), None);
+    }
+
+    /// PF1570: widening by a bound that is no accuracy refuses typed; it never leaves the
+    /// side's accuracy as it was or exact.
+    #[test]
+    fn widening_by_a_non_finite_bound_is_refused_typed() {
+        for bound in [f64::NAN, f64::INFINITY] {
+            for side in [None, Some(acc(1e-6))] {
+                assert_eq!(
+                    widened(side, bound),
+                    Err(BooleanError::Unsupported(BooleanUnsupported::Unbounded)),
+                    "{bound} {side:?}"
+                );
+            }
+        }
+        assert_eq!(
+            widened(Some(acc(f64::MAX)), f64::MAX),
+            Err(BooleanError::Unsupported(BooleanUnsupported::Unbounded))
+        );
+        assert_eq!(widened(Some(acc(0.5)), 0.0), Ok(Some(acc(0.5))));
+        assert_eq!(widened(None, 0.0), Ok(None));
+        assert_eq!(widened(None, 0.25), Ok(Some(acc(0.25))));
+        assert_eq!(widened(Some(acc(0.5)), 0.25), Ok(Some(acc(0.75))));
     }
 }

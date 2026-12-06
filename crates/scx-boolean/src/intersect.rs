@@ -22,15 +22,12 @@
 //! operands give the same body.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, Origin, RegionId, ShellRecord, VertexId,
     VertexRecord,
 };
-use scx_num::cert::{Basis, Recorded};
-use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::{Interference, NoItems, interfere};
@@ -38,6 +35,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
+use crate::imprint::{measured, unbounded};
 use crate::points::Point;
 use crate::section::SectionUnsupported;
 use crate::wires::face_shell;
@@ -158,16 +156,6 @@ fn near_vertex(sheet: &Brep, p: Point3, zone: f64) -> Option<VertexId> {
 
 fn draft_defect<E>(_: E) -> BooleanError {
     BooleanError::Defect(BooleanDefect::Draft)
-}
-
-/// A `Measured` record of `mm`.
-fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Accuracy::new(Length::from_mm(mm)).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Measured,
-        })
-    })
 }
 
 struct Wire<'a> {
@@ -303,8 +291,9 @@ impl Wire<'_> {
     /// A new vertex at `at`, recording `gap` as its accuracy when above the zone.
     fn fresh(&mut self, at: Point3, gap: f64) -> Result<VertexId, BooleanError> {
         let mut rec = VertexRecord::new(at);
-        if gap > self.zone {
-            rec.accuracy = measured(gap);
+        // A NaN gap is recorded (refused), never left exact (PF1570).
+        if gap.is_nan() || gap > self.zone {
+            rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
         }
         let v = self.draft.add_vertex(rec).map_err(draft_defect)?;
         self.verts.push((v, at));

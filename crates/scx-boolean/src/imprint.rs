@@ -333,8 +333,15 @@ pub(crate) fn draft_defect<E>(_: E) -> BooleanError {
     BooleanError::Defect(BooleanDefect::Draft)
 }
 
-/// A `Measured` record of `mm`.
-fn measured(mm: f64) -> Option<Arc<Recorded>> {
+/// The refusal of a bound that is no accuracy ([`BooleanUnsupported::Unbounded`]).
+pub(crate) const fn unbounded() -> BooleanError {
+    BooleanError::Unsupported(BooleanUnsupported::Unbounded)
+}
+
+/// A `Measured` record of `mm`, or `None` where `mm` is no accuracy (NaN, infinite or
+/// negative). Callers refuse or take another route on `None`; it never stands for an exact
+/// record (PF1570).
+pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
     Accuracy::new(Length::from_mm(mm)).map(|acc| {
         Arc::new(Recorded {
             acc,
@@ -343,14 +350,18 @@ fn measured(mm: f64) -> Option<Arc<Recorded>> {
     })
 }
 
-/// The `Certified` record of `cert`, or `None` for a bound of zero.
-fn stated_record(cert: Cert) -> Option<Arc<Recorded>> {
-    Accuracy::new(cert.bound).map(|acc| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Certified(cert),
-        })
-    })
+/// The `Certified` record of `cert`.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::Unbounded`] where its bound is no accuracy (NaN or infinite):
+/// never an exact record in its place (PF1570).
+fn stated_record(cert: Cert) -> Result<Arc<Recorded>, BooleanError> {
+    let acc = Accuracy::new(cert.bound).ok_or_else(unbounded)?;
+    Ok(Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(cert),
+    }))
 }
 
 /// What a closed form proves of a curve the section stands within `near` of
@@ -455,8 +466,9 @@ impl Build<'_> {
                     let mut rec = VertexRecord::new(p.at);
                     // Inside the zone too (01 §2.1), but not for the meeting points' rounding.
                     let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
-                    if p.gap > gamma(64) * size {
-                        rec.accuracy = measured(p.gap);
+                    // A NaN gap is recorded (refused), never left exact (PF1570).
+                    if p.gap.is_nan() || p.gap > gamma(64) * size {
+                        rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
                     }
                     self.draft.add_vertex(rec).map_err(draft_defect)?
                 }
@@ -721,7 +733,8 @@ impl Build<'_> {
                     .stated
                     .map(|st| st.curve.cert(Reads::NONE))
                     .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near)))
-                    .and_then(stated_record),
+                    .map(stated_record)
+                    .transpose()?,
             };
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
@@ -749,21 +762,25 @@ impl Build<'_> {
                 // A Sampled curve's record is on its edge alone (its deviation covers both
                 // pcurve images, BO40a).
                 let stated = s.stated.filter(|_| s.sampled.is_none());
-                let bound = stated.and_then(|st| {
-                    let on = st.on_surface.get(k).copied().unwrap_or(0.0);
-                    let chart = self
-                        .ops
-                        .of(side)
-                        .face(face)
-                        .and_then(|f| scx_brep::chart_gap(f.surface(), st.curve.to_surfaces()))
-                        .map_or(0.0, Length::mm);
-                    stated_record(Cert {
-                        claim: Claim::PcurveOnSurface,
-                        bound: Length::from_mm(on.max(chart)),
-                        method: Method::Interval,
-                        reads: Reads::NONE,
+                let bound = stated
+                    .map(|st| {
+                        let on = st.on_surface.get(k).copied().unwrap_or(0.0);
+                        let chart = self
+                            .ops
+                            .of(side)
+                            .face(face)
+                            .and_then(|f| scx_brep::chart_gap(f.surface(), st.curve.to_surfaces()))
+                            .map_or(0.0, Length::mm);
+                        // A NaN side stays NaN (refused), never dropped by `max` (PF1570).
+                        let worst = if on.is_nan() { on } else { on.max(chart) };
+                        stated_record(Cert {
+                            claim: Claim::PcurveOnSurface,
+                            bound: Length::from_mm(worst),
+                            method: Method::Interval,
+                            reads: Reads::NONE,
+                        })
                     })
-                });
+                    .transpose()?;
                 for sense in [Sense::Forward, Sense::Reversed] {
                     self.given.entry((side, face)).or_default().push(Given {
                         edge: e,
@@ -970,7 +987,8 @@ impl Build<'_> {
             .accuracy
             .as_ref()
             .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-        g.accuracy = measured(mm).map(|r| Arc::new(Recorded { basis, ..*r }));
+        let r = measured(mm).ok_or_else(unbounded)?;
+        g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
         Ok(())
     }
 
@@ -1010,7 +1028,8 @@ impl Build<'_> {
         };
         let zone = self.doc.resolution().zone().mm();
         let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
-        if apart > reach(onto.accuracy.as_deref()) + zone {
+        // A NaN distance is not within reach either: not carried (PF1570).
+        if apart.is_nan() || apart > reach(onto.accuracy.as_deref()) + zone {
             return None;
         }
         let bound = if apart == 0.0 {
@@ -1020,7 +1039,9 @@ impl Build<'_> {
                 .bound
                 .as_ref()
                 .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-            measured(reach(u.bound.as_deref()) + apart).map(|r| Arc::new(Recorded { basis, ..*r }))
+            // `None` (no accuracy) carries nothing, never an exact bound (PF1570).
+            let r = measured(reach(u.bound.as_deref()) + apart)?;
+            Some(Arc::new(Recorded { basis, ..*r }))
         };
         Some(Given {
             edge: p.edge,
@@ -2566,5 +2587,40 @@ impl ChordFrame {
         let along = far(self.along)?;
         let (h1, h2) = (off(far(self.across[0])?), off(far(self.across[1])?));
         Some((along, (h1 * h1 + h2 * h2).sqrt()))
+    }
+}
+
+#[cfg(test)]
+mod unbounded_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::cert::{Cert, Claim, Method, Reads};
+    use scx_num::units::Length;
+
+    use super::{measured, stated_record};
+    use crate::error::{BooleanError, BooleanUnsupported};
+
+    fn cert(mm: f64) -> Cert {
+        Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(mm),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }
+    }
+
+    /// PF1570: a stated bound that is no accuracy refuses typed, never records exact; a
+    /// measured distance that is none gives no record for the caller to refuse on.
+    #[test]
+    fn a_non_finite_bound_is_no_record() {
+        for mm in [f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                stated_record(cert(mm)).err(),
+                Some(BooleanError::Unsupported(BooleanUnsupported::Unbounded))
+            );
+            assert!(measured(mm).is_none());
+        }
+        assert_eq!(stated_record(cert(0.5)).unwrap().acc.length().mm(), 0.5);
+        assert_eq!(measured(0.5).unwrap().acc.length().mm(), 0.5);
     }
 }

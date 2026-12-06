@@ -59,8 +59,9 @@ pub(super) struct Cap {
     /// The cap plane's normal, the side of the cap's loop.
     pub(super) normal: Vec3,
     /// The largest distance measured: a side's samples from its face, a corner from the
-    /// plane, in mm.
-    pub(super) dev: f64,
+    /// plane. An accuracy (finite, at least 0) by construction: a distance that is not one
+    /// leaves no cap (PF1570), never a zero (exact) record.
+    pub(super) dev: Accuracy,
 }
 
 /// A side of a cap: the face across it, and the use of that face's loop after which its
@@ -263,6 +264,11 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         dev = dev.max(flat);
+        // A distance that is no accuracy (an infinite one past the checks) closes no gap
+        // here, never recorded exact (PF1570).
+        let Some(dev) = Accuracy::new(Length::from_mm(dev)) else {
+            return Ok(None);
+        };
         let origin = first.0;
         let mut at: BTreeMap<EdgeId, usize> = BTreeMap::new();
         for (&e, &p) in &ends {
@@ -307,7 +313,8 @@ fn side_on(
             .map_err(LocalDefect::Surface)?
             .foot()
             .distance;
-        if d > tol {
+        // NaN is past `tol` too: never taken as on the face.
+        if d.is_nan() || d > tol {
             return Ok(None);
         }
         dev = dev.max(d);
@@ -330,7 +337,8 @@ fn cap_plane(corners: &[Point3], tol: f64) -> Option<(Vec3, f64)> {
     let mut dev = 0.0_f64;
     for &p in corners {
         let d = (p - origin).dot(n).abs();
-        if d > tol {
+        // NaN is past `tol` too: never taken as on the plane.
+        if d.is_nan() || d > tol {
             return None;
         }
         dev = dev.max(d);
@@ -354,9 +362,9 @@ fn newell(corners: &[Point3]) -> (Vec3, f64) {
 }
 
 /// The record of a cap's side measured within `dev`.
-fn record(dev: f64) -> std::sync::Arc<Recorded> {
+fn record(dev: Accuracy) -> std::sync::Arc<Recorded> {
     std::sync::Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+        acc: dev,
         basis: Basis::Sampled {
             owed: Owed::VertexGapCap,
         },
@@ -450,6 +458,27 @@ mod tests {
     use super::*;
     use scx_num::units::Length;
     use scx_surface::Cylinder;
+
+    #[test]
+    fn a_nan_corner_is_no_cap_plane() {
+        // PF1570: a corner that is not a point leaves no plane, never a flat one.
+        let tol = 1e-6;
+        let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let square = [
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 1.0, f64::NAN),
+        ];
+        assert!(cap_plane(&square, tol).is_none());
+        let flat = [
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 1.0, 0.0),
+        ];
+        assert!(cap_plane(&flat, tol).is_some_and(|(_, dev)| dev == 0.0));
+    }
 
     /// The pin's `a_curved_side_bounds_area_its_corners_do_not` (`step_gaps`), its polyline
     /// half: a polygon's part is Newell's sum, `(0, 0) (1, 1) (2, 0)` closed back to the

@@ -45024,3 +45024,34 @@ PF1241's `onto_knots`), so nothing was left there.
 - sampled: none (an interval-certified bound, stated on each curve). retries: none.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
+
+## PF1570 as built (12-06, boolean33 slice 1)
+
+WRONG-CLAIM. A record writer that met a bound which is no accuracy (NaN or infinite) wrote an exact one in its
+place: `unwrap_or(Accuracy::ZERO)` or a `None` record (read as exact). Each such writer in scx-boolean and
+scx-local now refuses typed, or takes the route it already takes for a bound past its bar; none records exact.
+
+- scx-boolean `faceface.rs`: a sampled branch's `Taken` is checked into `Measured` (an `Accuracy` and its owed
+  proof) where `traced` takes it; a deviation that is no accuracy is refused `SsiError::Uncertified`, as a
+  branch the samples did not pass already is. The owed path's `max` keeps a NaN side (it was dropped).
+  `sampled_record` and `worse` take `Measured`, so no record writer sees an `f64`.
+- scx-boolean `widened` returns `Result`: a non-finite bound, or a sum past `f64`, is the new
+  `BooleanUnsupported::Unbounded` (slug `unbounded`); it no longer leaves the side's accuracy as it was.
+- scx-boolean `imprint.rs`: `stated_record` refuses `Unbounded` (it gave `None`, an exact edge or pcurve bound);
+  vertex gaps and `record_gap` refuse `Unbounded` on a NaN or infinite gap (a NaN gap skipped the `>` test and
+  was left exact); `carried` takes a NaN distance as not within reach (not carried). `intersect.rs`'s copy of
+  `measured` is removed (one implementation, `imprint::measured`), its vertex gap handled the same way.
+- scx-local `replace.rs` `Sampled`: deviations are `Accuracy`; a refit branch whose deviation is none takes the
+  loose branch's existing `Uncertified` refusal. `replace/cap.rs`: `Cap::dev` is an `Accuracy`; a NaN sample
+  or corner distance is past `tol` (it passed the `>` test and `max` dropped it), so the gap does not close
+  (`GapDoesNotClose`, as for any distance past `tol`).
+- Left as they are, on purpose: `Option<Accuracy>` face/edge accuracies whose `None` means an exact entity
+  (`unwrap_or(Accuracy::ZERO)` in `build.rs`, `geom.rs`, `faceface.rs` pair setup); those read a record, not a
+  failed measurement.
+- mapping: none (no pin function; a claim fix).
+- tests: scx-boolean `faceface::unbounded_tests` (3: non-finite deviation has no record, join keeps the larger,
+  widening by a non-finite bound or past `f64` is `Unbounded`), `imprint::unbounded_tests` (1), scx-local
+  `cap::tests::a_nan_corner_is_no_cap_plane`. None removed.
+- sampled: none new. retries: none (the `Uncertified`/`GapDoesNotClose`/not-carried routes are the existing
+  answers for a bound past the bar, not a second try). slow-downs: none added (a few `is_nan` tests per record).
+- pin-shape: none.
