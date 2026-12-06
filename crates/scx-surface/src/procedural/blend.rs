@@ -424,13 +424,16 @@ impl BlendSurface {
             });
         }
         let wide = have.union(want);
-        // The surface's u is the spine's t, negated where flipped.
-        let along = if self.flip[0] {
-            Extent1d::new(-wide.max(), -wide.min())
+        // The surface's u is the net's, negated where flipped, and the net's is the spine's
+        // t through its leader (a revolution net's arcs map)
+        let (lo, hi) = if self.flip[0] {
+            (-wide.max(), -wide.min())
         } else {
-            Some(wide)
-        }
-        .ok_or(SurfaceError::Procedural(ProceduralError::NotFinite))?;
+            (wide.min(), wide.max())
+        };
+        let leader = self.base.leader();
+        let along = Extent1d::new(leader.t(lo), leader.t(hi))
+            .ok_or(SurfaceError::Procedural(ProceduralError::NotFinite))?;
         let base = self
             .base
             .edited(along, &mut Budget::unlimited(), &Stop::new())

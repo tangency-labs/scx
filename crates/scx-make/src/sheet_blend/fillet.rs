@@ -918,7 +918,8 @@ fn rolling_face(
         .normal(mid, [Approach::Above; 2])
         .ok_or_else(|| defect("the rolling face's normal"))?;
     let [first, _] = blend.supports();
-    let t = mid.x;
+    // the spine parameter at the net's `u` (a revolution net's is the arcs map's)
+    let t = net.leader().t(mid.x);
     let want = first
         .surface()
         .normal(first.rail().point(t), [Approach::Above; 2])

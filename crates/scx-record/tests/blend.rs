@@ -557,6 +557,8 @@ fn a_blend_face_round_trips_as_its_net() {
             })
         })
         .collect();
+    // the rim's exact net is its revolution net (ruled 12-06), written as its own kind
+    assert!(nets[0].revolved_run().is_some() && nets[1].revolved_run().is_none());
     let turn = Affine::from_axes(
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::new(-1.0, 0.0, 0.0),
@@ -601,9 +603,23 @@ fn face_of(net: BlendNet, place: &Affine) -> Surface {
     Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
 }
 
-/// The rim's net over its first turn and a bit, with what a record stores of it.
+/// The rim's chord: the rim's supports and spine with a chord section, which is no revolution
+/// net's class (its net is the Hermite net, led by the spine).
+fn chord_rim() -> Blend {
+    let rim = bore_rim();
+    Blend::new(
+        rim.supports().clone(),
+        rim.spine().clone(),
+        rim.size(),
+        Section::Chord,
+    )
+    .unwrap()
+}
+
+/// The rim chord's Hermite net over its first turn and a bit, with what a record stores of
+/// it (the rim's own round is its revolution net, ruled 12-06).
 fn rim_parts() -> NetParts {
-    let net = bore_rim()
+    let net = chord_rim()
         .to_nurbs(
             Extent1d::new(0.0, 1.2).unwrap(),
             1e-6,
@@ -620,6 +636,7 @@ fn rim_parts() -> NetParts {
         joints: Vec::new(),
         claims: net.spans().iter().map(|s| s.proof().into()).collect(),
         net: net.net().clone(),
+        revolved: net.revolved_run(),
     }
 }
 
@@ -694,10 +711,18 @@ fn a_net_no_rebuild_gives_back_round_trips() {
 /// the net its definition builds, and is written with it from then on.
 #[test]
 fn a_blend_face_without_its_net_is_rebuilt() {
-    let face = face_of(
-        BlendNet::from_parts(rim_parts()).unwrap(),
-        &Affine::IDENTITY,
-    );
+    // the rim's round is in the revolution class: its net built again is its revolution net
+    let net = bore_rim()
+        .to_nurbs(
+            Extent1d::new(0.0, 1.2).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(net.revolved_run().is_some());
+    let face = face_of(net, &Affine::IDENTITY);
     // the definition, then the run, the tolerance, the fit and its bound
     let blend = txt(&bore_rim());
     let text = format!(
@@ -708,7 +733,7 @@ fn a_blend_face_without_its_net_is_rebuilt() {
         .or_else(|_| from_txt(&text))
         .unwrap();
     assert!(back == face);
-    assert!(txt(&back).starts_with("blend_net"));
+    assert!(txt(&back).starts_with("blend_revolved"));
     // a fit no version wrote
     let bad = text.replacen("0.000001 0 0", "0.000001 3 0", 1);
     let e = from_txt::<Surface>(&bad).unwrap_err();

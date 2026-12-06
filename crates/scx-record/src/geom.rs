@@ -131,6 +131,7 @@ tags! {
         BlendAcross = 11, "blend_across";
         DraftWall = 12, "draft_wall";
         Extrusion = 13, "extrusion";
+        BlendRevolved = 14, "blend_revolved";
     }
 }
 
@@ -949,6 +950,11 @@ impl Record for Surface {
                 n.put(w)
             }
             Self::Procedural(p) => match p.definition() {
+                Definition::Blend(b) if b.base().revolved_run().is_some() => {
+                    w.tag(SurfaceKind::BlendRevolved);
+                    w.line();
+                    crate::blend::put_revolved(w, b)
+                }
                 Definition::Blend(b) => match b.across() {
                     None => {
                         w.tag(SurfaceKind::BlendNet);
@@ -1053,6 +1059,10 @@ impl Record for Surface {
             SurfaceKind::BlendAcross => {
                 r.line();
                 crate::blend::take_face(r, at, true)
+            }
+            SurfaceKind::BlendRevolved => {
+                r.line();
+                crate::blend::take_revolved(r, at)
             }
             SurfaceKind::Sweep => {
                 r.line();

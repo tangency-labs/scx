@@ -2131,6 +2131,15 @@ impl Blend {
         how: How,
     ) -> Result<BlendNet, NetError> {
         check(along, tolerance, fit)?;
+        // a round of the revolution class has its exact net (ruled 12-06, "exact rational
+        // rounds, amended"), decided from the definition and the run before anything is
+        // built; the sampled fit and the other fits keep the Hermite net
+        if how == How::Certified
+            && fit == NetFit::Exact
+            && let Some(net) = self.to_nurbs_revolved(along, tolerance)?
+        {
+            return Ok(net);
+        }
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
         {
@@ -3003,6 +3012,9 @@ pub struct NetParts {
     pub claims: Vec<SpanClaim>,
     /// The net.
     pub net: NurbsSurface<3>,
+    /// The run (spine parameters) of a revolution net ([`Blend::to_nurbs_revolved`], led by
+    /// the arcs map, so its `u` knots are not the run); `None` for the Hermite net.
+    pub revolved: Option<Extent1d>,
 }
 
 /// Why [`BlendNet::from_parts`] refused a net's parts.
@@ -3107,7 +3119,11 @@ impl BlendNet {
             joints,
             claims,
             net,
+            revolved,
         } = parts;
+        if let Some(along) = revolved {
+            return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
+        }
         let ku = net.knot_vector(ParamAxis::U);
         let ends = span_ends(ku.knots())
             .filter(|_| ku.degree() == 3)
@@ -3189,6 +3205,36 @@ impl BlendNet {
             }
         }
         Ok(n)
+    }
+
+    /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
+    /// definition, so it is built again over its run and must be the one read, to the bit,
+    /// with every span claimed certified; its bounds are the build's.
+    fn revolved_from(
+        blend: &Blend,
+        along: Extent1d,
+        tolerance: f64,
+        fit: NetFit,
+        joints: &[NetJoint],
+        claims: &[SpanClaim],
+        net: &NurbsSurface<3>,
+    ) -> Result<Self, NetError> {
+        if fit != NetFit::Exact || !joints.is_empty() {
+            return Err(NetError::Parts(PartsCause::Section));
+        }
+        let built = blend
+            .to_nurbs_revolved(along, tolerance)?
+            .ok_or(NetError::Parts(PartsCause::Section))?;
+        if built.spans.len() != claims.len() {
+            return Err(NetError::Parts(PartsCause::ProofCount));
+        }
+        if claims.iter().any(|c| *c != SpanClaim::Certified) {
+            return Err(NetError::Parts(PartsCause::Proof));
+        }
+        if built.net != *net {
+            return Err(NetError::Parts(PartsCause::Spans));
+        }
+        Ok(built)
     }
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:
@@ -3308,6 +3354,13 @@ impl BlendNet {
     #[must_use]
     pub const fn leader(&self) -> Leader {
         self.leader
+    }
+
+    /// The run of a revolution net, which its parts store ([`NetParts::revolved`]); `None`
+    /// for the Hermite net, whose run is its `u` knots'.
+    #[must_use]
+    pub fn revolved_run(&self) -> Option<Extent1d> {
+        (self.leader != Leader::Spine).then_some(self.along)
     }
 
     /// The spans in order, each with its certificate.
@@ -3536,6 +3589,11 @@ impl BlendNet {
     /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
+        if self.leader != Leader::Spine && !closes.is_empty() {
+            // a revolution net's stations are one section turned, so its supports never
+            // close: no tangent close meets its run
+            return Err(NetError::Refused);
+        }
         let (t0, t1) = (self.along.min(), self.along.max());
         if self.joints.iter().any(|j| j.ts.lo > t0 && j.ts.hi < t1) {
             // a joined net's runs are each a cut blend (research 80 `BL45e`): not run on

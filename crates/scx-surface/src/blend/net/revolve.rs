@@ -79,29 +79,27 @@ impl Blend {
     /// The revolution net of a circular round of constant radius on a circle spine about its
     /// supports' common axis, over `along` (spine parameters), each span certified within its
     /// rounding (module docs); `None` for every other blend, whose net is
-    /// [`Blend::to_nurbs`]'s. Decided from the definition, before anything is built.
+    /// [`Blend::to_nurbs`]'s. Decided from the definition and the run, before anything is
+    /// built ([`Blend::revolves`]): a section of half a turn (no one arc between its feet) or
+    /// a run past one turn is no revolution net either.
     ///
     /// # Errors
     ///
-    /// [`NetError::Refused`] for a run not finite, with no width or past one turn, a
-    /// tolerance not finite and positive, a section of half a turn (no one arc between its
-    /// feet), or a span whose rounding passes the tolerance; [`NetError::Net`] on overflow.
+    /// [`NetError::Refused`] for a run not finite or with no width, a tolerance not finite
+    /// and positive, or a span whose rounding passes the tolerance; [`NetError::Net`] on
+    /// overflow.
     pub fn to_nurbs_revolved(
         &self,
         along: Extent1d,
         tolerance: f64,
     ) -> Result<Option<BlendNet>, NetError> {
         super::check(along, tolerance, NetFit::Exact)?;
-        let Some(rev) = revolved(self) else {
+        let Some((rev, layout, section)) = self.revolution(along) else {
             return Ok(None);
         };
-        let (layout, section) = section(&rev).ok_or(NetError::Refused)?;
         let arcs = Arcs::turn(TAU);
         let leader = Leader::Arcs(arcs);
         let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
-        if !(u0 < u1 && arcs.fits(u0, u1)) {
-            return Err(NetError::Refused);
-        }
         let (knots, ctrl) = arcs.bezier(u0, u1);
         // `lo` three times, each break twice, `hi` three times: the spans' ends in order
         let mut ends: Vec<f64> = knots.iter().copied().skip(2).step_by(2).collect();
@@ -136,10 +134,33 @@ impl Blend {
     }
 }
 
+impl Blend {
+    /// Whether the blend's certified exact net over `along` is its revolution net
+    /// ([`Blend::to_nurbs_revolved`]), led by the arcs map ([`Leader::Arcs`]): decided from
+    /// the definition and the run alone, so a net read back is led as the one built.
+    #[must_use]
+    pub fn revolves(&self, along: Extent1d) -> bool {
+        self.revolution(along).is_some()
+    }
+
+    /// The revolved section with its form and control points, where the blend is in the
+    /// class, its section is not half a turn and `along` fits one turn of the arcs map.
+    fn revolution(&self, along: Extent1d) -> Option<(Revolved, Layout, Controls)> {
+        let rev = revolved(self)?;
+        let (layout, section) = section(&rev)?;
+        let arcs = Arcs::turn(TAU);
+        let (u0, u1) = (arcs.parameter(along.min()), arcs.parameter(along.max()));
+        (u0 < u1 && arcs.fits(u0, u1)).then_some((rev, layout, section))
+    }
+}
+
+/// A section's control points in the meridian, `(rho, h)` with their weights.
+type Controls = Vec<(Point2, f64)>;
+
 /// The section at the spine's angle `0` in the meridian: its form down `v` and its control
 /// points `(rho, h, w)` (Euclidean, with weights), support 0's foot first; one arc to
 /// [`WIDE`], two past it, as the Hermite net's sections. `None` for a section of half a turn.
-fn section(r: &Revolved) -> Option<(Layout, Vec<(Point2, f64)>)> {
+fn section(r: &Revolved) -> Option<(Layout, Controls)> {
     let (c, rad) = (r.centre, r.radius);
     let [f0, f1] = r.feet;
     let (a, b) = (f0 - c, f1 - c);

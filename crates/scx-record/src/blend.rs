@@ -475,6 +475,38 @@ pub(crate) fn take_face<R: Source>(
     at: usize,
     across: bool,
 ) -> Result<Surface, ReadError> {
+    take_led(r, at, across, false)
+}
+
+/// A revolution net's face (the `blend_revolved` kind, format version 12): [`put_face`]'s
+/// fields, then the net's run in spine parameters (its `u` knots are the arcs map's, ruled
+/// 12-06 "exact rational rounds, amended"), then whether the section's `t` range past its
+/// feet follows ([`BlendSurface::across`]) and, if so, that range.
+pub(crate) fn put_revolved<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    put_face(w, b)?;
+    let run = b.base().along();
+    w.f64(run.min())?;
+    w.f64(run.max())?;
+    w.bool(b.across().is_some());
+    if let Some(across) = b.across() {
+        w.f64(across.min())?;
+        w.f64(across.max())?;
+    }
+    Ok(())
+}
+
+/// The face [`put_revolved`] wrote: the net built again over its run, which must be the
+/// net read to the bit ([`BlendNet::from_parts`]).
+pub(crate) fn take_revolved<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    take_led(r, at, false, true)
+}
+
+fn take_led<R: Source>(
+    r: &mut R,
+    at: usize,
+    across: bool,
+    revolved: bool,
+) -> Result<Surface, ReadError> {
     let blend = Blend::take(r)?;
     r.line();
     let tolerance = r.f64()?;
@@ -488,15 +520,24 @@ pub(crate) fn take_face<R: Source>(
     r.line();
     let net = NurbsSurface::take(r)?;
     r.line();
-    let parts = NetParts {
+    let mut parts = NetParts {
         blend,
         tolerance,
         fit,
         joints,
         claims,
         net,
+        revolved: None,
     };
     let (place, flip) = take_placing(r)?;
+    let not_finite = || face_refused(at)(ProceduralError::NotFinite);
+    let across = if revolved {
+        let (lo, hi) = (r.f64()?, r.f64()?);
+        parts.revolved = Some(Extent1d::new(lo, hi).ok_or_else(not_finite)?);
+        r.bool()?
+    } else {
+        across
+    };
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
         Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)

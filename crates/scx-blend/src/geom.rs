@@ -79,7 +79,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
@@ -88,7 +88,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -98,7 +98,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, NetError, NetFit, Section, StationError, Support,
+    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, StationError, Support,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -2547,9 +2547,9 @@ fn kept(wide: Extent1d, along: Extent1d, cut: Option<Extent1d>) -> Option<Extent
 }
 
 /// The span of spine parameters the end faces' cuts of a net face reach (on the net, `u` is
-/// the spine's parameter): each cut's pcurve's box, grown by `tol`, the accuracy its
-/// extremes are found to. `wide`, the whole net, where a box is not found.
-fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64) -> Extent1d {
+/// the spine's parameter `leader` maps): each cut's pcurve's box, grown by `tol`, the
+/// accuracy its extremes are found to. `wide`, the whole net, where a box is not found.
+fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Extent1d {
     let mut span: Option<Extent1d> = None;
     for end in ends {
         let ribs: Vec<&Rib> = match end {
@@ -2564,8 +2564,8 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64) -> Extent1d {
             let Some(b) = rib.on_blend().extent_over(o.min(), o.max(), tol) else {
                 return wide;
             };
-            let Some(u) = Extent1d::new(b.x_interval().min() - tol, b.x_interval().max() + tol)
-            else {
+            let (lo, hi) = (b.x_interval().min() - tol, b.x_interval().max() + tol);
+            let Some(u) = Extent1d::new(leader.t(lo), leader.t(hi)) else {
                 return wide;
             };
             span = Some(span.map_or(u, |s| s.union(u)));
@@ -5080,9 +5080,10 @@ impl Ctx<'_> {
                 .map_err(|cause| GeomError::Surface { edge: e, cause })
         };
         let [s0, _] = self.blend.supports();
+        let leader = net.leader();
         let probe = procedural(BlendSurface::from(net.clone()))?;
         let d = probe.net().domain();
-        let at = Point2::new(along.mid(), d.y_interval().min());
+        let at = Point2::new(leader.u(along.mid()), d.y_interval().min());
         let toward = Surface::Procedural(Arc::new(probe.clone()))
             .normal(at, ABOVE)
             .ok_or(orient)?;
@@ -5145,6 +5146,9 @@ impl Ctx<'_> {
         };
         let mut sampled = sampled;
         let [o0, _] = overs;
+        // the net's `u` at a spine parameter: itself, or on a revolution net the arcs map's
+        // (ruled 12-06, "exact rational rounds, amended")
+        let leader = net.leader();
         let p = self.oriented(net, along, o0.mid())?;
         let proof = p.proof();
         let grid = p.net().clone();
@@ -5164,28 +5168,40 @@ impl Ctx<'_> {
             budget.charge(1)?;
             let t = over.mid();
             let foot = s.surface().point(s.rail().point(t));
-            let near = |v: f64| (surface.point(Point2::new(t, v)) - foot).length();
+            let near = |v: f64| (surface.point(Point2::new(leader.u(t), v)) - foot).length();
             let v = if near(vmin) <= near(vmax) { vmin } else { vmax };
-            let row = grid.iso(ParamAxis::V, v).map_err(|_| orient)?;
-            // On an extruded wall the rail is the spine moved: its exact copy, the net's row
-            // within `copied` of it (row PF1126)
-            let copy = extrusion.filter(|x| x.wall() == i).and_then(|x| {
-                wall_copy(
-                    self.blend.spine(),
-                    &row,
-                    over,
-                    x.normal(),
-                    x.radius(),
-                    self.tol,
-                )
-            });
-            let (curve, copied) = match copy {
-                Some((c, gap)) => (c, gap),
-                None => (Curve::Nurbs(Arc::new(row)), 0.0),
+            let (curve, copied, on_blend) = if let Leader::Arcs(arcs) = leader {
+                // on a revolution net the rail is its foot on the net turned about the axis:
+                // the spine's coaxial copy by the spine's own parameter, exactly (the net's
+                // row at `v` is the same circle by the arcs parameter), and its pcurve the
+                // line at `v` seen through the arcs map
+                let on = surface.point(Point2::new(leader.u(t), v));
+                let curve = crate::closed::rigid(self.blend.spine(), on, t).ok_or(orient)?;
+                let line = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, v, 0.0)
+                    .map_err(|_| orient)?;
+                (curve, 0.0, Curve2::AngleLine(line))
+            } else {
+                let row = grid.iso(ParamAxis::V, v).map_err(|_| orient)?;
+                // On an extruded wall the rail is the spine moved: its exact copy, the
+                // net's row within `copied` of it (row PF1126)
+                let copy = extrusion.filter(|x| x.wall() == i).and_then(|x| {
+                    wall_copy(
+                        self.blend.spine(),
+                        &row,
+                        over,
+                        x.normal(),
+                        x.radius(),
+                        self.tol,
+                    )
+                });
+                let (curve, copied) = match copy {
+                    Some((c, gap)) => (c, gap),
+                    None => (Curve::Nurbs(Arc::new(row)), 0.0),
+                };
+                let line =
+                    Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
+                (curve, copied, Curve2::Line(line))
             };
-            let on_blend = Curve2::Line(
-                Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
-            );
             let (mut on_support, mut closed_form, mut bound) =
                 self.on_support(s, face, &curve, over, traced, sampled.is_some(), budget)?;
             if bound.is_none()
@@ -5214,14 +5230,15 @@ impl Ctx<'_> {
         let rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
         let section = |t: f64, budget: &mut Budget| -> Result<Rib, GeomError> {
             budget.charge(1)?;
-            let row = grid.iso(ParamAxis::U, t).map_err(|_| orient)?;
+            let u = leader.u(t);
+            let row = grid.iso(ParamAxis::U, u).map_err(|_| orient)?;
             let over = Extent1d::new(vmin, vmax).ok_or(orient)?;
             Ok(Rib {
                 grown: None,
                 curve: Curve::Nurbs(Arc::new(row)),
                 over,
                 on_blend: Curve2::Line(
-                    Line2::new(Point2::new(t, 0.0), Vec2::new(0.0, 1.0)).map_err(|_| orient)?,
+                    Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).map_err(|_| orient)?,
                 ),
                 on_face: None,
                 sampled: None,
@@ -5350,7 +5367,7 @@ impl Ctx<'_> {
         // bounded there too, or the face is not, as a net not certified where a face keeps it
         let mut rails = rails;
         if sampled.is_none() && net_bound.is_some() && wide != along {
-            let cut = cut_span(&ends, wide, self.tol);
+            let cut = cut_span(&ends, wide, self.tol, leader);
             let base = match &surface {
                 Surface::Procedural(p) => match p.definition() {
                     Definition::Blend(b) => Some(b.base()),
@@ -6217,7 +6234,7 @@ fn arc_between(
             let (a, b) = (f0 - c, f1 - c);
             let angle = fmath::atan2(a.cross(b).length(), a.dot(b));
             let frame = Frame::new(c, a.cross(b), a).ok_or(GeomError::Orient { edge: e })?;
-            let circle = Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
+            let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward)
                 .map_err(|_| GeomError::Orient { edge: e })?;
             (Curve::Circle(circle), Extent1d::new(0.0, angle))
         }

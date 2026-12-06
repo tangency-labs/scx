@@ -279,6 +279,8 @@ pub(crate) fn net_region(
         .to_nurbs(run, tol, NetFit::Exact, budget, cx.stop)
         .map_err(CreaseError::Net)?;
     let bound = net.bound();
+    // the net's `u` at a spine parameter (a revolution net's is the arcs map's)
+    let leader = net.leader();
     let grid = net.net().clone();
     let procedural = Procedural::new(Definition::Blend(BlendSurface::from(net)))
         .map_err(CreaseError::Surface)?;
@@ -304,7 +306,7 @@ pub(crate) fn net_region(
     let d = grid.domain();
     let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
     let at = |v: f64| {
-        let p = round.point(Point2::new(run.mid(), v));
+        let p = round.point(Point2::new(leader.u(run.mid()), v));
         (p - rail(fa, run.mid())).length()
     };
     let (va, vb) = if at(vmin) <= at(vmax) {
@@ -330,7 +332,10 @@ pub(crate) fn net_region(
     };
     let line = Curve::Line(line);
     // the end rows, from v = vmin to vmax
-    let (Ok(row0), Ok(row1)) = (grid.iso(ParamAxis::U, x0), grid.iso(ParamAxis::U, x1)) else {
+    let (Ok(row0), Ok(row1)) = (
+        grid.iso(ParamAxis::U, leader.u(x0)),
+        grid.iso(ParamAxis::U, leader.u(x1)),
+    ) else {
         return Ok(Err(RollWhy::NotExact));
     };
     let Some(vs) = Extent1d::new(vmin, vmax) else {

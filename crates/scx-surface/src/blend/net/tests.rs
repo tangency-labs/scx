@@ -136,6 +136,11 @@ fn run(a: f64, b: f64) -> Extent1d {
     Extent1d::new(a, b).unwrap()
 }
 
+/// `b` with the section `section`.
+fn with_section(b: &Blend, section: Section) -> Blend {
+    Blend::new(b.supports().clone(), b.spine().clone(), b.size(), section).unwrap()
+}
+
 fn net(b: &Blend, along: Extent1d, tol: f64) -> BlendNet {
     b.to_nurbs(
         along,
@@ -207,7 +212,11 @@ fn the_bound_is_at_least_the_sampled_distance() {
     let cases = [
         (square(1.0, Section::Circle, bent(1.0)), run(1.2, 1.9)),
         (square(1.0, Section::Chord, bent(1.0)), run(1.2, 1.9)),
-        (rim(), run(0.0, core::f64::consts::FRAC_PI_2)),
+        // the rim's round is its revolution net (ruled 12-06): its chord's is the Hermite net
+        (
+            with_section(&rim(), Section::Chord),
+            run(0.0, core::f64::consts::FRAC_PI_2),
+        ),
     ];
     for (b, along) in cases {
         let n = net(&b, along, 1e-5);
@@ -842,6 +851,7 @@ fn parts(n: &BlendNet) -> NetParts {
         joints: n.joints().to_vec(),
         claims: n.spans().iter().map(|s| s.proof().into()).collect(),
         net: n.net().clone(),
+        revolved: n.revolved_run(),
     }
 }
 
@@ -1188,7 +1198,8 @@ fn a_span_over_a_spines_knot_is_not_proved() {
 /// The round at the foot of a post, whose normal planes each hold two balls, one either side
 /// of the post: rails that lead a station to the far one past `t = 0.5` give a run with two
 /// branches, and no span is proved from a section of one to a section of the other (row
-/// `PF791`).
+/// `PF791`). The round itself is in the revolution class, whose net is the revolution decided
+/// from the definition (ruled 12-06), so the branches are shown on its chord's Hermite net.
 #[test]
 fn a_span_between_two_branches_is_not_proved() {
     let z = Vec3::new(0.0, 0.0, 1.0);
@@ -1228,7 +1239,10 @@ fn a_span_between_two_branches_is_not_proved() {
     };
     let one = net(&blend(0.0), run(0.4, 0.61), 1e-4);
     assert!(one.bound().is_some(), "{:?}", one.spans());
-    let two = blend(1.0);
+    // the round's net is its revolution, whatever its rails' seeds
+    assert!(blend(1.0).revolves(run(0.4, 0.61)));
+    assert!(matches!(one.leader(), super::Leader::Arcs(_)));
+    let two = with_section(&blend(1.0), Section::Chord);
     let x = |t: f64| super::station::solve(&two, t).unwrap().feet()[1].x;
     assert!(x(0.4) > 5.0 && x(0.61) < -5.0, "{} {}", x(0.4), x(0.61));
     let got = two.to_nurbs(
@@ -1419,4 +1433,44 @@ fn only_coaxial_rounds_are_revolved() {
             }
         }
     }
+}
+
+/// Wiring (PF1552 slice 2): the certified exact net of a round in the revolution class is
+/// its revolution net, chosen up front by [`Blend::to_nurbs`] (one span per quarter, led by
+/// the arcs map), and it reads back from its parts as built, to the bit; the sampled fit
+/// and a fitted net keep the Hermite net, led by the spine.
+#[test]
+fn the_class_takes_its_revolution_net_and_reads_back() {
+    use core::f64::consts::PI;
+    let b = post_rim();
+    let along = run(0.0, 1.5 * PI);
+    let mut budget = Budget::unlimited();
+    let n = b
+        .to_nurbs(along, 1e-9, NetFit::Exact, &mut budget, &Stop::new())
+        .unwrap();
+    assert!(matches!(n.leader(), super::Leader::Arcs(_)));
+    assert_eq!(n.spans().len(), 3);
+    assert_eq!(n.revolved_run(), Some(along));
+    assert!(b.revolves(along));
+    let back = stored(&n).unwrap();
+    assert!(back.net() == n.net() && back.leader() == n.leader());
+    assert_eq!(back.along(), along);
+    // the Hermite parts of the same net are not a build's
+    let hermite = BlendNet::from_parts(NetParts {
+        revolved: None,
+        ..parts(&n)
+    });
+    assert!(hermite.is_err());
+    let sampled = b
+        .to_nurbs_sampled(
+            run(0.0, 0.1),
+            &[],
+            1e-6,
+            NetFit::Exact,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(sampled.leader(), super::Leader::Spine);
+    assert_eq!(sampled.revolved_run(), None);
 }

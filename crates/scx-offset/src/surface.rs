@@ -29,7 +29,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{NetError, OffsetBlendError, StationCache};
+use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, Offset, OffsetError, Procedural, ProceduralError,
     RevolvedError, Surface, UvMap, offset_revolved,
@@ -373,7 +373,9 @@ fn identity(
         return Ok(None);
     };
     let [fu, fv] = b.flip();
-    let uv = Point2::new(if fu { -t } else { t }, if fv { -0.5 } else { 0.5 });
+    // the net's `u` at the spine parameter (a revolution net's is the arcs map's)
+    let u = net.leader().u(t);
+    let uv = Point2::new(if fu { -u } else { u }, if fv { -0.5 } else { 0.5 });
     let Some(n) = face.normal(uv, [Approach::Above; 2]) else {
         return Ok(None);
     };
@@ -395,6 +397,14 @@ fn identity(
         }
         Err(_) => return Ok(None),
     };
+    // f and f' share the uv only where both nets are led alike: the moved blend is the
+    // revolution net's class exactly when this one is (the same spine, a constant radius,
+    // the supports' offsets coaxial), but a sampled or fitted net here is the Hermite net
+    // while the moved one's certified exact net may be the revolution's; decided up front
+    let led = net.leader() != scx_surface::blend::Leader::Spine;
+    if led != (net.fit() == NetFit::Exact && moved.revolves(net.along())) {
+        return Ok(None);
+    }
     let made = match moved.to_nurbs(net.along(), net.tolerance(), net.fit(), budget, stop) {
         Ok(m) => m,
         Err(NetError::Stopped) => return Err(OffsetSurfaceError::Stopped),

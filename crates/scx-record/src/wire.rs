@@ -42,7 +42,11 @@ use crate::tag::{SlotKind, Tag};
 /// - 11: adds a revolution's line and conic generators (row PF1509; the generator kind's
 ///   code for a NURBS curve stays 0) and the extrusion's surface kind (row PF1510). Earlier
 ///   versions wrote neither (they were `NoRecord`), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 11;
+/// - 12: adds the revolution net's blend face (`blend_revolved`, ruled 12-06 "exact rational
+///   rounds, amended"): the blend face's fields, then its run, then its `t` range past the
+///   feet if any. Earlier versions wrote none (a round of the class had the Hermite net), so
+///   their layout is the same, and their nets read back as the Hermite nets they are.
+pub const FORMAT_VERSION: u16 = 12;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
