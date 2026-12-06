@@ -85,4 +85,5 @@ owed_kinds! {
     TorusChords = 155, "torus_chords", "solidcore::hlr::surface::Rev::silhouette";
     RuledFarCurve = 156, "ruled_far_curve", "crates/kernel/src/surface_ruled.rs::far_curves";
     DisplayNet = 157, "display_net", "solidcore_tess::mesher::surface::eval_surface";
+    ExtensionSide = 159, "extension_side", "solidcore_ops::stop::runs_away";
 }

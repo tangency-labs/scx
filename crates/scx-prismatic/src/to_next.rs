@@ -14,15 +14,25 @@
 //!
 //! The pin's caps (10 000 bodies, 100 000 start points) are the budget here: one unit per
 //! body and per start edge, the imprints' own work, and one per piece of an edge enclosed.
+//!
+//! [`stop_extension`] is the pin's own stop of an extension whose generators do not run one
+//! way (a law strip off a turning edge): with no `along` to prove a side against, a kept
+//! piece is checked at the pin's seven fractions of each cut edge against the original
+//! surface's nearest point (Sampled, [`Owed::ExtensionSide`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, Imprint, NoItems, imprint};
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, FaceId, Operand, Origin, RegionId, ShellId, VertexId};
+use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, RegionId, ShellId, UseGeom, VertexId,
+};
 use scx_num::budget::{Exhausted, Stopped};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 
 use crate::error::{Caused, FeatureError, Stage, StepName};
 use crate::params::Feature;
@@ -100,6 +110,12 @@ pub enum ToNextCause {
     },
     /// The kept pieces did not finish as a body.
     Build,
+    /// [`stop_extension`]: a seed face that is no face of the extension, or a far edge that is
+    /// no edge of it.
+    NotOfExtension,
+    /// [`stop_extension`]: the original surface's nearest point to a sample of this cut edge
+    /// was not found (a face the inversion does not take).
+    NoFoot(EdgeId),
     /// The budget ran out.
     Exhausted,
     /// The caller's stop flag was set.
@@ -117,6 +133,8 @@ impl Caused for ToNextCause {
                 ErrorKind::Unsupported
             }
             Self::Build => ErrorKind::Defect,
+            Self::NotOfExtension => ErrorKind::Refused,
+            Self::NoFoot(_) => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Cancelled => ErrorKind::Cancelled,
         }
@@ -133,6 +151,8 @@ impl Caused for ToNextCause {
             Self::SideUndecided(_) => "side_undecided",
             Self::CutsOriginal { .. } => "cuts_original",
             Self::Build => "build",
+            Self::NotOfExtension => "not_of_extension",
+            Self::NoFoot(_) => "no_foot",
             Self::Exhausted => "exhausted",
             Self::Cancelled => "cancelled",
         }
@@ -432,4 +452,255 @@ pub(crate) fn without(
         draft.remove_region(r);
     }
     draft.finish(&doc).ok()
+}
+
+/// Where along each cut edge [`stop_extension`] looks at the side a kept piece lies on, as
+/// fractions of the edge's interval (the pin's `SIDE_SAMPLES`).
+pub const SIDE_SAMPLES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
+
+/// How far a kept piece may lead away from the original surface across a cut edge: the
+/// cosine of the direction into it with the direction away from the surface (the pin's
+/// `ON_PAST`).
+pub const ON_PAST: f64 = 1e-6;
+
+/// The extension `long` of the sheet `original`, cut where it first runs into `body`: the
+/// body's faces exactly as they are, never extended (the pin's ops `stop::stop_extension`, for
+/// an extension whose generators do not run one way, such as a law strip off a turning edge;
+/// one whose generators run one way goes by [`to_next`]'s [`Reach::Extension`], proved). The
+/// pieces kept are those joined to the faces `seeds` (`long`'s faces that are `original`'s)
+/// without crossing an edge the body cut. The inputs are unchanged.
+///
+/// Returns [`ToNext::Clear`] when the body cuts nothing, or a kept piece holds one of the
+/// `far` edges (`long`'s far end, or a piece of one): part of the extension never meets the
+/// body.
+///
+/// Each kept piece must lie on the surface's side of every cut edge bounding it. Given
+/// `along` (generators that run one way, such as a law strip off one straight edge of a
+/// plane), the side is proved over the whole edge against it, as [`to_next`] proves it.
+/// Otherwise, at each of
+/// [`SIDE_SAMPLES`] along the edge, the direction into the piece square to the edge
+/// (`sense (N x T)`, unit) may lead away from `original`'s nearest point by no more than
+/// [`ON_PAST`]. A sample on `original` itself decides nothing. Sampled: between the samples
+/// nothing is checked ([`Owed::ExtensionSide`], owed on the result).
+///
+/// # Errors
+///
+/// [`FeatureError::Op`] with a [`ToNextCause`]: [`ToNextCause::NoStart`] for no seed,
+/// [`ToNextCause::NotOfExtension`] for a seed or far edge `long` lacks; the imprints' errors;
+/// [`ToNextCause::CutsOriginal`] where the body cuts `original` (or a cut runs along it);
+/// [`ToNextCause::PartialShadow`] for a kept piece leading away across a cut;
+/// [`ToNextCause::SideUndecided`] where a sample can't be evaluated, [`ToNextCause::NoFoot`]
+/// where the nearest point is not found; the build and the budget.
+pub fn stop_extension(
+    long: &Brep,
+    original: &Brep,
+    seeds: &[FaceId],
+    far: &[EdgeId],
+    along: Option<Vec3<f64>>,
+    body: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<ToNext, Error> {
+    if let Some(a) = along {
+        let len = a.dot(a).sqrt();
+        if !(len.is_finite() && len > 0.0) {
+            return Err(fail(Stage::Params, ToNextCause::Direction));
+        }
+    }
+    if seeds.is_empty() {
+        return Err(fail(Stage::Params, ToNextCause::NoStart));
+    }
+    if seeds.iter().any(|&f| long.face(f).is_none()) || far.iter().any(|&e| long.edge(e).is_none())
+    {
+        return Err(fail(Stage::Params, ToNextCause::NotOfExtension));
+    }
+    let mark = cx.scratch.owed_mark();
+    let mut budget = cx.budget();
+    let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
+    budget.charge(units).map_err(spent(Stage::Params))?;
+    let first = imprint(original, body, Imprint::Edges, cx)
+        .map_err(|cause| fail(Stage::Imprint, ToNextCause::Imprint { body: 0, cause }))?;
+    budget
+        .charge(first.report.work)
+        .map_err(spent(Stage::Imprint))?;
+    if first
+        .changes
+        .edges
+        .created
+        .iter()
+        .any(|(_, o)| tool_made(o.as_slice()))
+    {
+        return Err(fail(Stage::Imprint, ToNextCause::CutsOriginal { body: 0 }));
+    }
+    cx.stop.check().map_err(halted(Stage::Imprint))?;
+    let done = imprint(long, body, Imprint::Edges, cx)
+        .map_err(|cause| fail(Stage::Imprint, ToNextCause::Imprint { body: 0, cause }))?;
+    budget
+        .charge(done.report.work)
+        .map_err(spent(Stage::Imprint))?;
+    if done.changes.is_empty() {
+        return Ok(ToNext::Clear {
+            work: budget.used(),
+        });
+    }
+    let (cur, changes) = (done.body, done.changes);
+    // An edge of `long` or a piece of one names it; every other edge is a section.
+    let piece_of = |e: EdgeId, of: &BTreeSet<EdgeId>| match changes.edges.origins(e) {
+        None => of.contains(&e),
+        Some(o) => o
+            .as_slice()
+            .iter()
+            .any(|x| matches!(x, Origin::Edge(g) if of.contains(g))),
+    };
+    let from_long = |e: EdgeId| {
+        changes
+            .edges
+            .origins(e)
+            .is_none_or(|o| o.as_slice().iter().any(|x| matches!(x, Origin::Edge(_))))
+    };
+    let seeded: BTreeSet<FaceId> = seeds.iter().copied().collect();
+    let far: BTreeSet<EdgeId> = far.iter().copied().collect();
+    let mut joined: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    let mut stack: Vec<FaceId> = Vec::new();
+    for f in cur.faces() {
+        let id = f.id();
+        let seed = match changes.faces.origins(id) {
+            None => seeded.contains(&id),
+            Some(o) => o
+                .as_slice()
+                .iter()
+                .any(|x| matches!(x, Origin::Face(g) if seeded.contains(g))),
+        };
+        if seed {
+            stack.push(id);
+        }
+    }
+    for edge in cur.edges() {
+        if from_long(edge.id()) {
+            let faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+            for &a in &faces {
+                for &b in &faces {
+                    if a != b {
+                        joined.entry(a).or_default().push(b);
+                    }
+                }
+            }
+        }
+    }
+    let mut kept: BTreeSet<FaceId> = BTreeSet::new();
+    while let Some(f) = stack.pop() {
+        if kept.insert(f) {
+            stack.extend(joined.get(&f).into_iter().flatten().copied());
+        }
+    }
+    // A kept piece that holds the far end never meets the body there.
+    let reached = cur
+        .edges()
+        .any(|e| piece_of(e.id(), &far) && e.uses().any(|u| kept.contains(&u.face().id())));
+    if reached {
+        return Ok(ToNext::Clear {
+            work: budget.used(),
+        });
+    }
+    let accept = |a: Option<&scx_num::cert::Recorded>| {
+        coincident(
+            cx.doc.resolution(),
+            a.map_or_else(Accuracy::default, |r| r.acc),
+            Accuracy::default(),
+        )
+        .mm()
+    };
+    if let Some(along) = along {
+        // Generators that run one way: the side proved over each whole cut edge, as
+        // [`to_next`] proves it (the pin's `runs_on_past`).
+        let mut work = Work::default();
+        for edge in cur.edges() {
+            cx.stop.check().map_err(halted(Stage::Select))?;
+            let id = edge.id();
+            if from_long(id) {
+                continue;
+            }
+            for (i, u) in edge.uses().enumerate() {
+                if !kept.contains(&u.face().id()) {
+                    continue;
+                }
+                match side(edge, i, along, &mut budget, &mut work).map_err(spent(Stage::Select))? {
+                    Side::Behind | Side::Along => {}
+                    Side::Past | Side::Mixed => {
+                        return Err(fail(Stage::Select, ToNextCause::PartialShadow(id)));
+                    }
+                    Side::Undecided => {
+                        return Err(fail(Stage::Select, ToNextCause::SideUndecided(id)));
+                    }
+                }
+            }
+        }
+    }
+    let faces: Vec<FaceId> = original.faces().map(scx_brep::Face::id).collect();
+    let mut sampled = false;
+    for edge in cur.edges().filter(|_| along.is_none()) {
+        cx.stop.check().map_err(halted(Stage::Select))?;
+        let id = edge.id();
+        if from_long(id) || !edge.uses().any(|u| kept.contains(&u.face().id())) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Err(fail(Stage::Select, ToNextCause::SideUndecided(id)));
+        };
+        let tol = accept(edge.accuracy());
+        for s in SIDE_SAMPLES {
+            budget.charge(1).map_err(spent(Stage::Select))?;
+            let t = interval.min() + s * (interval.max() - interval.min());
+            let p = curve.point(t);
+            let foot = scx_bodyq::closest_to_point(original, &faces, &[], p, &mut budget, cx.stop)
+                .map_err(|e| match e {
+                    scx_bodyq::BodyqError::Exhausted { .. } => {
+                        fail(Stage::Select, ToNextCause::Exhausted)
+                    }
+                    scx_bodyq::BodyqError::Cancelled => fail(Stage::Select, ToNextCause::Cancelled),
+                    _ => fail(Stage::Select, ToNextCause::NoFoot(id)),
+                })?
+                .ok_or_else(|| fail(Stage::Select, ToNextCause::NoFoot(id)))?;
+            if foot.distance.mm() <= tol {
+                // A cut through the original surface itself: it already meets the body.
+                if edge.uses().len() > 1 {
+                    return Err(fail(Stage::Select, ToNextCause::CutsOriginal { body: 0 }));
+                }
+                continue;
+            }
+            let away = (p - foot.point) * (1.0 / foot.distance.mm());
+            let tangent = curve.jet::<1>(t, Approach::Above).d[0];
+            for u in edge.uses() {
+                if !kept.contains(&u.face().id()) {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    return Err(fail(Stage::Select, ToNextCause::SideUndecided(id)));
+                };
+                let n = u
+                    .face()
+                    .surface()
+                    .normal(pc.point(t), [Approach::Above; 2])
+                    .ok_or_else(|| fail(Stage::Select, ToNextCause::SideUndecided(id)))?;
+                let into = n.as_vec().cross(tangent) * u.sense().sign();
+                let len = into.length();
+                if !(len.is_finite() && len > 0.0) {
+                    return Err(fail(Stage::Select, ToNextCause::SideUndecided(id)));
+                }
+                sampled = true;
+                if into.dot(away) / len > ON_PAST {
+                    return Err(fail(Stage::Select, ToNextCause::PartialShadow(id)));
+                }
+            }
+        }
+    }
+    let (mut out, last) =
+        without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Stage::Select, ToNextCause::Build))?;
+    if sampled {
+        // Sampled: the side at the pin's seven fractions only (Owed doc).
+        cx.scratch.owe(Owed::ExtensionSide, None);
+    }
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let changes = changes.then(last, &out, |op| op);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
+    Ok(ToNext::Stopped(Box::new(Done::new(out, changes, report))))
 }

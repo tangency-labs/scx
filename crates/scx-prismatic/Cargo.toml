@@ -10,10 +10,13 @@ publish.workspace = true
 
 [dependencies]
 scx-boolean = { path = "../scx-boolean" }
+# An extension's away-from side test reads the original surface's nearest points (stop_extension).
+scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 

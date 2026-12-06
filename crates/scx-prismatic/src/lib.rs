@@ -52,4 +52,6 @@ pub use pattern::{
 };
 pub use pocket::{Pocket, pocket};
 pub use side::{DEPTH, Side, TOUCH, Work, side};
-pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
+pub use to_next::{
+    ON_PAST, Reach, SIDE_SAMPLES, Start, ToNext, ToNextCause, stop_extension, to_next,
+};
