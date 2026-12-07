@@ -109,15 +109,31 @@ impl Assembler<'_> {
         let surface = Surface::Nurbs(n.clone());
         let zone = self.doc.resolution().zone().mm();
         let allowance = self.allowance();
-        // Each edge's gap on `s` past the zone, or `None` where one is past the allowance.
-        let on = |s: &Surface, budget: &mut Budget| -> Result<Option<Vec<Option<f64>>>> {
+        // An edge's gap on a trial surface no worse than `was`, its gap on the kept one: not
+        // grown past its bracket (half the zone).
+        let no_worse = |g: Option<f64>, was: Option<f64>| match (g, was) {
+            (None, _) => true,
+            (Some(a), Some(b)) => a <= b + 0.5 * zone,
+            (Some(_), None) => false,
+        };
+        // Each edge's gap on `s` past the zone, or `None` where one is past the allowance, or
+        // (given `kept`, the gaps on the kept surface) where one is worse than there: the
+        // trial is then refused whatever the later edges' gaps, so they are not searched
+        // (row SD157).
+        let on = |s: &Surface,
+                  kept: Option<&[Option<f64>]>,
+                  budget: &mut Budget|
+         -> Result<Option<Vec<Option<f64>>>> {
             let mut gaps = Vec::with_capacity(off.len());
-            for (entity, id, curve, interval, _) in off {
+            for (k, (entity, id, curve, interval, _)) in off.iter().enumerate() {
                 let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
                     OnSurface::prove_then(*id, curve, interval, s, aims, budget, stop)
                         .map(|(a, b, _)| (a, b))
                 })?;
                 if g.is_some_and(|g| g > allowance) {
+                    return Ok(None);
+                }
+                if kept.is_some_and(|kept| !no_worse(g, kept.get(k).copied().flatten())) {
                     return Ok(None);
                 }
                 gaps.push(g);
@@ -131,7 +147,7 @@ impl Assembler<'_> {
         if ends.is_empty() {
             return Ok(None);
         }
-        let Some(mut gaps) = on(&all.surface, budget)? else {
+        let Some(mut gaps) = on(&all.surface, None, budget)? else {
             for (entity, id, curve, interval, was) in off {
                 let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
                     OnSurface::prove_then(*id, curve, interval, &all.surface, aims, budget, stop)
@@ -157,19 +173,13 @@ impl Assembler<'_> {
                 None
             };
             let fewer = match fewer {
-                Some(s) => on(&s, budget)?.map(|g| (s, g)),
+                Some(s) => on(&s, Some(&gaps), budget)?.map(|g| (s, g)),
                 None => None,
             };
-            // Kept without the end where no edge's gap grows past its bracket (half the zone).
-            let no_worse = |g: &[Option<f64>]| {
-                g.iter().zip(&gaps).all(|(a, b)| match (a, b) {
-                    (None, _) => true,
-                    (Some(a), Some(b)) => *a <= b + 0.5 * zone,
-                    (Some(_), None) => false,
-                })
-            };
+            // Kept without the end where no edge's gap grows past its bracket (`on` refuses
+            // the trial otherwise).
             match fewer {
-                Some((s, g)) if no_worse(&g) => {
+                Some((s, g)) => {
                     best = s;
                     gaps = g;
                 }
