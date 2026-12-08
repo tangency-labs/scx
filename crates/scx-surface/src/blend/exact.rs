@@ -64,7 +64,7 @@ use scx_curve::Curve;
 
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::invert::Closest;
-use crate::{Cone, Cylinder, Plane, Sphere, SpindlePart, Surface, SurfaceError, Torus, TorusPart};
+use crate::{Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, Surface, Torus, TorusPart};
 use scx_num::invert::Foot;
 
 /// How close to zero, relative to the problem's scale (lengths) or to one (directions), a
@@ -75,7 +75,7 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// An exact round (module docs): the analytic surface a blend is, decided from its
 /// definition ([`Blend::exact`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ExactRound {
     /// A chord across the line class's wedge, or swept about an axis at one height.
@@ -88,18 +88,22 @@ pub enum ExactRound {
     Sphere(Sphere),
     /// A circular round about an axis.
     Torus(Torus),
+    /// A circular round about an axis whose centre circle is nearer the axis than the ball: a
+    /// band of a spindle torus's apple (row `PF1080b`).
+    Spindle(SpindleRound),
 }
 
 impl ExactRound {
     /// The round as a surface.
     #[must_use]
     pub fn surface(&self) -> Surface {
-        match *self {
-            Self::Plane(s) => Surface::Plane(s),
-            Self::Cylinder(s) => Surface::Cylinder(s),
-            Self::Cone(s) => Surface::Cone(s),
-            Self::Sphere(s) => Surface::Sphere(s),
-            Self::Torus(s) => Surface::Torus(s),
+        match self {
+            Self::Plane(s) => Surface::Plane(*s),
+            Self::Cylinder(s) => Surface::Cylinder(*s),
+            Self::Cone(s) => Surface::Cone(*s),
+            Self::Sphere(s) => Surface::Sphere(*s),
+            Self::Torus(s) => Surface::Torus(*s),
+            Self::Spindle(s) => s.surface(),
         }
     }
 }
@@ -129,30 +133,6 @@ impl Blend {
             (Class::Fixed(c), Section::Circle) => sphere(c, a.radius, a.sides[0]),
             (Class::Fixed(_), _) => None,
         }
-    }
-
-    /// The spindle-torus round this blend is, or `None` (row `PF1080b`, [`SpindleRound`]): a
-    /// circular section about an axis (the circle class) whose ball's centre circles the axis
-    /// nearer than the ball's radius, so the balls sweep a spindle torus, which no
-    /// [`ExactRound`] kind holds ([`Torus::new`] refuses it). The pin classes it as its exact
-    /// circle class all the same (`fillet_exact::class::class_surface`, an implicit torus
-    /// with its major radius under its minor). `None` for any other blend, and where the
-    /// round's arc between its feet reaches the axis (the band would pass through itself).
-    #[must_use]
-    pub fn spindle_round(&self) -> Option<SpindleRound> {
-        if self.section != Section::Circle {
-            return None;
-        }
-        if let Size::Law(law) = self.size
-            && law.varies()
-        {
-            return None;
-        }
-        let a = analyse(self)?;
-        let Class::Circle(m) = a.class else {
-            return None;
-        };
-        spindle_round(&m, &a)
     }
 
     /// The still ball of a circular section of constant radius where one support is a
@@ -1157,14 +1137,14 @@ fn circle_round(m: &Meridian, a: &Analysis) -> Option<ExactRound> {
     } else if rho > r {
         Torus::new(f, Length::from_mm(rho), Length::from_mm(r), sense)
     } else {
-        // A spindle torus: no kind here ([`Blend::spindle_round`]).
-        return None;
+        // A spindle torus: a band of its apple, where its arc stays off the axis.
+        return spindle_round(m, a).map(ExactRound::Spindle);
     };
     torus.ok().map(ExactRound::Torus)
 }
 
 /// A circular round about an axis whose ball's centre circles the axis nearer than the
-/// ball's radius (row `PF1080b`, [`Blend::spindle_round`]): its balls sweep the spindle torus
+/// ball's radius (row `PF1080b`, [`ExactRound::Spindle`]): its balls sweep the spindle torus
 /// `O + (R + r cos v) (cos u X + sin u Y) + r sin v Z` with `R < r`, and the round is a band
 /// of its apple ([`TorusPart::Apple`]), the part on the centre circle's side of the axis. The
 /// pin's circle class with its major radius under its minor (`class_surface`).
@@ -1172,12 +1152,22 @@ fn circle_round(m: &Meridian, a: &Analysis) -> Option<ExactRound> {
 /// Its surface ([`SpindleRound::surface`]) is the apple as a [`Revolution`](crate::Revolution)
 /// of its tube's arc ([`SpindlePart`]), exact; its sense is a [`Torus`]'s: forward, the
 /// normal points away from the tube's centre.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// Two are equal where their frames, radii and senses are (the surface follows from them).
+#[derive(Debug, Clone)]
 pub struct SpindleRound {
     frame: Frame,
     major: f64,
     minor: f64,
     sense: Sense,
+    surface: Arc<Procedural>,
+}
+
+impl PartialEq for SpindleRound {
+    fn eq(&self, other: &Self) -> bool {
+        (self.frame, self.major, self.minor, self.sense)
+            == (other.frame, other.major, other.minor, other.sense)
+    }
 }
 
 impl SpindleRound {
@@ -1205,29 +1195,34 @@ impl SpindleRound {
         self.sense
     }
 
-    /// The apple the round is a band of, its normal the torus formula's (away from the tube's
-    /// centre), whatever the round's sense.
-    ///
-    /// # Errors
-    ///
-    /// [`SpindlePart::new`]'s; none for radii this round was made with.
-    pub fn part(&self) -> Result<SpindlePart, SurfaceError> {
-        SpindlePart::new(&self.frame, self.major(), self.minor(), TorusPart::Apple)
+    /// The round as a surface: the apple's revolution ([`SpindlePart`]), turned the other
+    /// way about the axis where the round's sense is reversed (so its normal points into the
+    /// tube).
+    #[must_use]
+    pub fn surface(&self) -> Surface {
+        Surface::Procedural(Arc::clone(&self.surface))
     }
 
-    /// The round as a surface: the apple's revolution, turned the other way about the axis
-    /// where the round's sense is reversed (so its normal points into the tube).
-    ///
-    /// # Errors
-    ///
-    /// [`SpindleRound::part`]'s.
-    pub fn surface(&self) -> Result<Surface, SurfaceError> {
-        let part = self.part()?;
-        let s = match self.sense {
+    /// The round with its surface built, `None` where its apple cannot be.
+    fn built(frame: Frame, major: f64, minor: f64, sense: Sense) -> Option<Self> {
+        let part = SpindlePart::new(
+            &frame,
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            TorusPart::Apple,
+        )
+        .ok()?;
+        let s = match sense {
             Sense::Forward => part.surface().clone(),
             Sense::Reversed => part.surface().reversed(ParamAxis::U).0,
         };
-        Ok(Surface::Procedural(Arc::new(s)))
+        Some(Self {
+            frame,
+            major,
+            minor,
+            sense,
+            surface: Arc::new(s),
+        })
     }
 
     /// The distance from `p` to the tube circle in `p`'s meridian half-plane (the one
@@ -1269,12 +1264,7 @@ fn spindle_round(m: &Meridian, a: &Analysis) -> Option<SpindleRound> {
     if between || near.partial_cmp(&tol) != Some(core::cmp::Ordering::Greater) {
         return None;
     }
-    Some(SpindleRound {
-        frame: frame(m.at(h), m.a)?,
-        major: rho,
-        minor: r,
-        sense: round_sense(a.sides[0]),
-    })
+    SpindleRound::built(frame(m.at(h), m.a)?, rho, r, round_sense(a.sides[0]))
 }
 
 fn circle_chord(m: &Meridian, a: &Analysis) -> Option<ExactRound> {

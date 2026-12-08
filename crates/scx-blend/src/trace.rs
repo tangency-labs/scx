@@ -333,8 +333,8 @@ impl Run {
     /// The analytic surface the round is, where it is one ([`Blend::exact`]): a chord on a
     /// circle is a cone, a ball along a line a cylinder (a function of the definition).
     #[must_use]
-    pub const fn exact(&self) -> Option<ExactRound> {
-        self.exact
+    pub fn exact(&self) -> Option<ExactRound> {
+        self.exact.clone()
     }
 
     /// Whether the run is closed-form (research 80, OF4f): a ball of one radius along a line

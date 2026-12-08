@@ -179,6 +179,7 @@ mod rib_top_round;
 mod rim_chamfer_apex;
 mod rim_full_width;
 mod rim_near_axis;
+mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
 mod ring_end;
 mod roll_on;

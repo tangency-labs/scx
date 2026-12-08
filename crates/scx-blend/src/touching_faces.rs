@@ -832,7 +832,7 @@ pub(crate) fn first(
                 edge: round.edges[0],
                 chain,
                 ask: *ask,
-                blend: blend.clone(),
+                blend: crate::MadeBlend::Rolled(blend.clone()),
             });
         }
     }

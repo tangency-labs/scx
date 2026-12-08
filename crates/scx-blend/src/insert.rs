@@ -236,7 +236,119 @@ pub struct MadeFace {
     pub(crate) edge: EdgeId,
     pub(crate) chain: usize,
     pub(crate) ask: usize,
-    pub(crate) blend: Blend,
+    pub(crate) blend: MadeBlend,
+}
+
+/// What a made face's ball rolls on (row `PF2305`, ruled 12-08): its definition as the ball
+/// really touches the body. Most rounds roll between two supports ([`MadeBlend::Rolled`]); the
+/// edge roll's ball rolls on one support and a sharp convex edge ([`MadeBlend::OnEdge`]), which
+/// is no face-face roll and is not recorded as one.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum MadeBlend {
+    /// The ball between two supports: the blend definition.
+    Rolled(Blend),
+    /// The ball on one support and an edge (the edge roll, [`crate::on_edge`]).
+    OnEdge(EdgeRoll),
+}
+
+impl MadeBlend {
+    /// The two-support definition, where the ball rolls between two supports.
+    #[must_use]
+    pub const fn rolled(&self) -> Option<&Blend> {
+        match self {
+            Self::Rolled(b) => Some(b),
+            Self::OnEdge(_) => None,
+        }
+    }
+
+    /// The round's exact surface, where it has one: a rolled definition's closed form, or the
+    /// edge roll's torus or cylinder.
+    #[must_use]
+    pub fn exact(&self) -> Option<scx_surface::blend::ExactRound> {
+        match self {
+            Self::Rolled(b) => b.exact(),
+            Self::OnEdge(e) => Some(e.round.clone()),
+        }
+    }
+
+    /// The section.
+    #[must_use]
+    pub const fn section(&self) -> scx_surface::blend::Section {
+        match self {
+            Self::Rolled(b) => b.section(),
+            Self::OnEdge(e) => e.section,
+        }
+    }
+
+    /// The size.
+    #[must_use]
+    pub const fn size(&self) -> scx_surface::blend::Size {
+        match self {
+            Self::Rolled(b) => b.size(),
+            Self::OnEdge(e) => e.size,
+        }
+    }
+}
+
+/// The edge roll's definition (the pin's ball on a face and a sharp edge, `tangent_rollover`'s
+/// `sharp`): the ball of `size` rests on `support` (its foot on the kept face, the rail there)
+/// and touches the input body's edge `rim` along its curve; its stations lie square to `spine`
+/// (the edge rounded). The round is the exact surface its arc from the foot to the rim sweeps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeRoll {
+    pub(crate) support: scx_surface::blend::Support,
+    pub(crate) rim: EdgeId,
+    pub(crate) rim_curve: Curve,
+    pub(crate) spine: Curve,
+    pub(crate) size: scx_surface::blend::Size,
+    pub(crate) section: scx_surface::blend::Section,
+    pub(crate) round: scx_surface::blend::ExactRound,
+}
+
+impl EdgeRoll {
+    /// The one support the ball rests on.
+    #[must_use]
+    pub const fn support(&self) -> &scx_surface::blend::Support {
+        &self.support
+    }
+
+    /// The input body's edge the ball touches (gone or kept in the blended body).
+    #[must_use]
+    pub const fn rim(&self) -> EdgeId {
+        self.rim
+    }
+
+    /// The rim edge's curve: the ball touches it at every station.
+    #[must_use]
+    pub const fn rim_curve(&self) -> &Curve {
+        &self.rim_curve
+    }
+
+    /// The spine: the edge rounded, its stations square to it.
+    #[must_use]
+    pub const fn spine(&self) -> &Curve {
+        &self.spine
+    }
+
+    /// The ball's size.
+    #[must_use]
+    pub const fn size(&self) -> scx_surface::blend::Size {
+        self.size
+    }
+
+    /// The section (the ball's circle).
+    #[must_use]
+    pub const fn section(&self) -> scx_surface::blend::Section {
+        self.section
+    }
+
+    /// The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's
+    /// arc sweeps.
+    #[must_use]
+    pub fn round(&self) -> scx_surface::blend::ExactRound {
+        self.round.clone()
+    }
 }
 
 impl MadeFace {
@@ -266,9 +378,10 @@ impl MadeFace {
         self.ask
     }
 
-    /// Its blend definition: the supports, the spine, the size and the section.
+    /// Its definition: the two supports' blend, or the edge roll's support and rim edge
+    /// ([`MadeBlend`]).
     #[must_use]
-    pub const fn blend(&self) -> &Blend {
+    pub const fn blend(&self) -> &MadeBlend {
         &self.blend
     }
 }
@@ -8086,7 +8199,7 @@ impl Insert<'_> {
                     edge: f.edge(),
                     chain,
                     ask: planned.ask(),
-                    blend: blend.clone(),
+                    blend: MadeBlend::Rolled(blend.clone()),
                 });
                 touched.extend(f.rails().iter().map(FaceRail::face));
                 for end in f.ends() {
@@ -8125,7 +8238,7 @@ impl Insert<'_> {
                 edge: l.lens.edge,
                 chain,
                 ask: planned.ask(),
-                blend: l.lens.blend.clone(),
+                blend: MadeBlend::Rolled(l.lens.blend.clone()),
             });
             lens_edges.push(l.tip);
         }

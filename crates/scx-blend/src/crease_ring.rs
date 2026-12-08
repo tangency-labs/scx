@@ -322,7 +322,7 @@ pub(crate) fn ring(
         edge,
         chain: 0,
         ask: t.ask,
-        blend: blend.clone(),
+        blend: crate::MadeBlend::Rolled(blend.clone()),
     }];
     Ok(Some((done, changes, made, Vec::new())))
 }

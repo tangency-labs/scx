@@ -1248,7 +1248,7 @@ fn run_on(
                 edge: *edge,
                 chain: made.len(),
                 ask: *ask,
-                blend: blend.clone(),
+                blend: crate::MadeBlend::Rolled(blend.clone()),
             });
             break;
         }
