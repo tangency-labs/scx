@@ -28,7 +28,7 @@ use scx_brep::{
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1001,6 +1001,74 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
         got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0,
         "{got}"
     );
+}
+
+/// Research 98 §4 piece 2 (PF2329): an edge record that only says where the curve ends
+/// against a vertex ([`Claim::EndsAtVertex`]) is no distance from the surfaces, so it does not
+/// widen the reach a pcurve is held to; a record that bounds the curve off its surfaces does
+/// (negative test). A given pcurve 3 zones off a NURBS plane is refused past an edge with no
+/// record or an end claim of 4 zones, and recorded within an edge measured, or certified to
+/// its intersection, at 4 zones.
+#[test]
+fn an_end_claim_does_not_widen_the_pcurve_reach() {
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let flat = Plane::new(f)
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let flat = Surface::Nurbs(flat.into());
+    let ring = Curve::Circle(Circle::new(f, mm(1.0), FWD).unwrap());
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring, span(0.0, TAU), [v, v]);
+    let zone = doc().resolution().zone().mm();
+    let off = 3.0 * zone;
+    let written = |d: &Draft| {
+        let pcurve = Curve2::Circle(Circle2::new(Frame2::WORLD, mm(1.0 + off), FWD).unwrap());
+        let given = Given {
+            edge: e,
+            sense: FWD,
+            pcurve,
+            interval: span(0.0, TAU),
+            bound: None,
+        };
+        d.fitted_loops(
+            &flat,
+            &[vec![(e, FWD)]],
+            &[given],
+            &doc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|(recs, _)| recs[0].uses[0].bound.clone())
+    };
+    let cert = |claim| {
+        Basis::Certified(Cert {
+            claim,
+            bound: mm(4.0 * zone),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        })
+    };
+    let cases = [
+        ("none", None, false),
+        ("end claim", Some(cert(Claim::EndsAtVertex(EdgeEnd::End))), false),
+        ("measured", Some(Basis::Measured), true),
+        ("to intersection", Some(cert(Claim::CurveToIntersection)), true),
+    ];
+    for (name, basis, reaches) in cases {
+        d.edge_mut(e).unwrap().accuracy = basis.map(|basis| {
+            let acc = Accuracy::new(mm(4.0 * zone)).unwrap();
+            Arc::new(Recorded { acc, basis })
+        });
+        match written(&d) {
+            Ok(Some(r)) if reaches => {
+                let got = r.acc.length().mm();
+                assert!(got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0, "{name}: {got}");
+            }
+            Err(PcurveWriteError::PastReach { edge, .. }) if !reaches && edge == e => {}
+            got => panic!("{name}: {got:?}"),
+        }
+    }
 }
 
 /// The search's work goes with the edge's spans: a traced edge of thousands of them, a hair
