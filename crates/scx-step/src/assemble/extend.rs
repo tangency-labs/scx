@@ -29,7 +29,7 @@ use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, extend};
 
-use super::{Assembler, Result};
+use super::{Assembler, Reach, Result};
 use crate::GapKind;
 use crate::import::BuildError;
 use scx_brep::OnSurface;
@@ -74,6 +74,7 @@ impl Assembler<'_> {
         &self,
         fi: usize,
         off: &[Off],
+        reach: Reach,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Surface, Vec<Option<f64>>)>> {
@@ -107,13 +108,12 @@ impl Assembler<'_> {
             Extent2d::from_intervals(u, v)
         };
         let surface = Surface::Nurbs(n.clone());
-        let zone = self.doc.resolution().zone().mm();
         let allowance = self.allowance();
         // An edge's gap on a trial surface no worse than `was`, its gap on the kept one: not
-        // grown past its bracket (half the zone).
+        // grown past its bracket (half the zone, or half the reach under `ProvedTo::Source`).
         let no_worse = |g: Option<f64>, was: Option<f64>| match (g, was) {
             (None, _) => true,
-            (Some(a), Some(b)) => a <= b + 0.5 * zone,
+            (Some(a), Some(b)) => a <= b + reach.bracket(),
             (Some(_), None) => false,
         };
         // Each edge's gap on `s` past the zone, or `None` where one is past the allowance, or
@@ -126,7 +126,7 @@ impl Assembler<'_> {
          -> Result<Option<Vec<Option<f64>>>> {
             let mut gaps = Vec::with_capacity(off.len());
             for (k, (entity, id, curve, interval, _)) in off.iter().enumerate() {
-                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
+                let g = Self::gap(reach, *entity, GapKind::EdgeToFace, |aims| {
                     OnSurface::prove_then(*id, curve, interval, s, aims, budget, stop)
                         .map(|(a, b, _)| (a, b))
                 })?;
@@ -149,11 +149,11 @@ impl Assembler<'_> {
         }
         let Some(mut gaps) = on(&all.surface, None, budget)? else {
             for (entity, id, curve, interval, was) in off {
-                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
+                let g = Self::gap(reach, *entity, GapKind::EdgeToFace, |aims| {
                     OnSurface::prove_then(*id, curve, interval, &all.surface, aims, budget, stop)
                         .map(|(a, b, _)| (a, b))
                 })?;
-                if g.is_some_and(|g| g < was - zone) {
+                if g.is_some_and(|g| g < was - 2.0 * reach.bracket()) {
                     return Err(BuildError::PastPatch {
                         face: self.faces.get(fi).map_or(0, |f| f.entity),
                         edge: *entity,

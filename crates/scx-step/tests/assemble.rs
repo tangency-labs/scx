@@ -61,7 +61,14 @@ fn assemble_box(inward: bool) -> (Brep, Assembled, f64, bool) {
             role: ShellRole::Outer,
             reversed: false,
         }];
-        let mut asm = Assembler::new(doc, SolidOrSheet::Solid, Uncertainty::Absent, shells, None);
+        let mut asm = Assembler::new(
+            doc,
+            SolidOrSheet::Solid,
+            Uncertainty::Absent,
+            scx_step::ProvedTo::Document,
+            shells,
+            None,
+        );
         let mut budget = cx.budget();
         let mut edges: BTreeMap<(usize, usize), (EdgeId, Sense)> = BTreeMap::new();
         for (f, quad) in FACES.iter().enumerate() {
@@ -182,6 +189,7 @@ fn a_closed_edge_on_a_spline_keeps_its_sense() {
                 doc,
                 SolidOrSheet::Sheet,
                 Uncertainty::Absent,
+                scx_step::ProvedTo::Document,
                 Vec::new(),
                 None,
             );
@@ -257,6 +265,7 @@ fn a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_i
                 doc,
                 SolidOrSheet::Sheet,
                 Uncertainty::Absent,
+                scx_step::ProvedTo::Document,
                 Vec::new(),
                 None,
             );
@@ -319,7 +328,14 @@ fn a_thin_ring_with_one_long_outer_arc_is_not_turned_over() {
             role: ShellRole::Outer,
             reversed: false,
         }];
-        let mut asm = Assembler::new(doc, SolidOrSheet::Sheet, Uncertainty::Absent, shells, None);
+        let mut asm = Assembler::new(
+            doc,
+            SolidOrSheet::Sheet,
+            Uncertainty::Absent,
+            scx_step::ProvedTo::Document,
+            shells,
+            None,
+        );
         let mut budget = cx.budget();
         let o0 = asm.add_vertex(1, at(outer, from)).unwrap();
         let o1 = asm.add_vertex(2, at(outer, to)).unwrap();

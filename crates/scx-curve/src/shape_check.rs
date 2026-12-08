@@ -87,6 +87,13 @@ use crate::{Curve, Property, PropertyError, Zero};
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
 pub const COSINE_TOL: f64 = 0.999_847_695_156_391_3;
 
+/// Test 15's zone ([`ShapeTest::InnerPoles`], the pin's `HasInternalPole`): a span whose
+/// control points all lie within it of the first is an inner pole, and a curve no wider than
+/// it is not tested for one. A tenth of the default zone, as the pin's `AssertValid` reads it.
+/// Writers that cut a curve next to a vertex read it too, so that a span they write is not
+/// one the check fails.
+pub const INNER_POLE_ZONE: f64 = ZONE_DEFAULT / 10.0;
+
 /// A test of the curve check on a NURBS curve ([`ShapeCheck::run`]), with the pin's
 /// `AssertValid` number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,7 +375,7 @@ impl ShapeCheck {
         }
 
         // Test 15, unless the curve is degenerate at its tolerance.
-        let pole_tol = ZONE_DEFAULT / 10.0;
+        let pole_tol = INNER_POLE_ZONE;
         if !point_sized(lo, hi, pole_tol) {
             match inner_pole(c, &points, pole_tol) {
                 Pole::At(at) => {
@@ -1072,7 +1079,7 @@ mod tests {
                 .iter()
                 .map(|&[x, y, z]| Point3::new(x, y, z))
                 .collect();
-            inner_pole(&c, &points, ZONE_DEFAULT / 10.0)
+            inner_pole(&c, &points, INNER_POLE_ZONE)
         };
         assert_eq!(pole(1e-9), Pole::At(1.0));
         assert_eq!(pole(1e-3), Pole::Clear);

@@ -42,7 +42,7 @@ use scx_surface::{
 };
 use std::sync::Arc;
 
-use super::{Assembler, EdgeIn, Result, reversed};
+use super::{Assembler, EdgeIn, Reach, Result, reversed};
 use crate::import::{BuildError, Waits};
 use about::{
     Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, winds,
@@ -506,7 +506,7 @@ impl Assembler<'_> {
         Some(if s == Sense::Forward { a } else { z })
     }
 
-    fn point_of(&self, v: VertexId) -> Option<Point3> {
+    pub(super) fn point_of(&self, v: VertexId) -> Option<Point3> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
 
@@ -1625,8 +1625,10 @@ impl Assembler<'_> {
             };
             // perf: each edge's gap to the torus proved here and again by the gap pass,
             // only for a torus face whose loops wind round neither way.
+            // The document's reach whatever the body's `ProvedTo`: these proofs are made
+            // before the gap pass measures the body's smallest feature.
             let (_, proved) = Self::edge_gap(
-                zone,
+                Reach::document(zone),
                 edge.entity,
                 (edge.id, &edge.curve, edge.interval),
                 surface,

@@ -64891,6 +64891,13 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - **Tests.** scx-check `an_arc_ending_short_of_a_turn_leaves_its_start_along_its_tangent` (new; fails on main, `None` from `leaving`). `crown_rim_turn` gap 40 stays ignored under PF2343. Removed: none.
 - sampled: none. retries: none (the halving is an adaptive cover refined by its own boxes). slow-downs: the halving runs only where a later piece's box comes within the ball; t_rig `rig_corpus_progress` (build and Full check, one thread, instructions:u, server lane) fillets/ 20,757.53e9 -> 20,757.88e9 (+0.002%), shell/ 2,605.78e9 -> 2,605.61e9 (-0.007%), both within noise; no rig line moved. solidcore bugs: none. pin-shape: none.
 
+## check-tangent-1 slice 2 as built (12-08, area-check-tangent-1-2): the band ball at a tangent crease end, on a centred slope (PF2343)
+
+- **Ruled** (coordinator 12-08, option (a)): prove a tighter slope with a centred form about the feet, size the band ball from it (the largest radius whose bound fits), nothing loosened.
+- **Built.** `corner::centred_slope`: for every point of a surface within `reach` of its foot, `|grad h| <= |grad h(u0)| + |H| (s_max / s_min) reach`. The uv segment from the foot lies in the (convex) chart box; the gradient's change along it is the integral of `H A (u - u0)`, `H` the height's Hessian over the plane and `A` the plane coordinates' Jacobian, both enclosed over the box. The parameters go through `D`, the inverse of `A` at the foot, so `A D` is near the identity; its singular values are bounded by the 2 by 2's Frobenius/determinant form or, tighter, within `|A D - I|` of 1 (Weyl), and `|x(u) - x(u0)| <= reach` since the projection shortens. `|H|` is the symmetric Hessian's eigenvalue bound. `edge_ball` keeps the whole ball where the slope enclosed over it fits as before; where it does not, the band ball is the least ball (the rim angle's radius, or a dropped end run's reach), read on both faces' centred slope there. Both bounds hold of the same points, and no ball that held before is made smaller. The centred slope is read once per vertex and only where the whole ball's slope does not fit.
+- **The case.** Crown rim turn gap 40, radii 0.5/0.5, at V4 (where the mitre ends on the outer wall, torus and cylinder tangent): edge 10's accuracy 3.331e-6 leaves `g <= 1.00093`. The slope enclosed over the whole ball (r 0.049) is 1.077 (torus) and 1.060 (cylinder); the centred slope over the least ball (r 0.0121) is 1.00067 and 1.00051. The ball holds and the pair is clean. Getting there needed the identity-relative singular-value bound: with the determinant form alone the centred slope was 1.00133 / 1.00096.
+- **Tests.** scx-check `a_centred_slope_about_a_tangent_foot_is_far_tighter_than_the_box_s` (new): about a torus's outer equator (minor 0.5 on major 9.5) at reach 0.0121, the centred slope is 1.00064 (under 1.001, above the true slope) where the natural extension over the same box holds 1.0029; over 0.049 the natural extension holds 1.059. Past a few hundredths the centred form is the looser (at 0.049 it reads 1.092), which is why it is read only on the least ball. The coordinator asked for a natural extension over 1.07 at the same ball: no such ball exists for this surface, since the crown case's 1.077 is over the whole ball (0.049), not the least one. scx-blend `crown_rim_turn` `equal_radii_at_a_forty_degree_gap_build_clean` un-ignored: builds with the pin's volume, Full-check clean, both orders. Removed: none.
+- **Cost** (t_rig `rig_corpus_progress`, build + Full check, one thread, instructions:u; base and branch built on the same main): fillets/ 19,363,970,486,673 -> 19,363,993,707,004 (+0.0001%); shell/ 2,431,785,443,116 -> 2,431,707,643,409 (-0.003%, noise). Both pass; no rig line moved. The centred slope is read only where the whole ball's slope fails, which is rare in the corpus.
 ## shell-g2-speed slice 3 as built (12-08, area-shell-g2-speed-3): the fit reads the source once at each point; a net's restriction takes both ways' spans before it splits (PF2337, SD237)
 
 - **Where the time was** (frame-pointer profile of `shell_under_g2_corner`, main 03e73c505, 869.0G): the shell is 64% of the test, the test's own Full check 27%. Inside the shell: the fill's offset fit (`meet_surface` -> `Offset::regular_on` -> `approximate`) 35% of the whole test, the offset body's gate 15%, the carried edges' `pcurve_edge_gap` on the fitted net 9%. The fit takes 7 rounds (127 x 125 cells growing to 240 x 242; rounds 1-6 lost on a surely-past cell, round 7 finished every cell). 11% of the test was `at_point`, 7.7% of it the offset definition evaluated at the point, every node read again by each of the four cells around it and again in every round whose knots keep it. Across all three crossing runs, the SSI's `Net::of` restricted the dense nets to one patch (`to_nurbs::restrict`, 5.8%): each split inserted its knot into every line of the other direction (245 lines for one patch).
@@ -64899,6 +64906,15 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - **Not done.** The fit's own work per cell (the fit's partials over each box, round 7's branch and bound) is most of what is left of it; the offset gate's crossing check (band proofs on the fill) and `pcurve_edge_gap` on the fitted net are untouched.
 - Tests: scx-surface `edit::tests::restricting_a_net_is_splitting_the_whole_net_bit_for_bit` (a dense net, polynomial and rational, degrees 3 and 2 with a double knot each way: `restrict` over six boxes is the whole net split at each end, knots, points and weights bit for bit). The point cache is covered by the approximate tests' exact values and the rig's record hashes above. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
+
+## boolean-tangent-1 slice 1 as built (12-06, area-boolean-tangent-1-1): a ring's box on its face's period (PF2370)
+
+- **The cause was not the tangent cut.** `single_face_fillet1019_1` failed in ring 4's `split_faces` (a cylinder of radius 5.08 tangent to the plane ring along a ruling). The tangent ruling was cut correctly. The walk failed on a sliver kept by stage 4: the ring0/ring4 section inside ring 4's hole was judged material. Ring 4's face lies with its top side on the cylinder's seam (`u = 0`). `grown` asks for `u` in [-5.8, 14.2], and the face maker writes that box over [26.1, 46.1], a period away from the hole loop it then takes over [0, 8.5]. Every uv test on the ring then reads the hole as material.
+- **Fix** (scx-local `delete::extended::on_period`): after the box face is made, its loop's uses are moved by whole periods (`pcurve::moved_by_periods`, exact) so the box's uv middle is the asked box's. Surfaces with no period and boxes already in place are left as they are. The pin's `ext_surface_rebuild` builds the box on the asked domain, so this is the pin's result in scx terms; nothing in scx-boolean changes.
+- **Outcome:** `single_face_fillet1019_1` unsupported `Boolean:Unsupported:Nurbs` -> refused-by-name `Refused:Delete:GapDoesNotClose:TangentNeighbours`, as its siblings _4 and _7 (pin refused). No other replay line moves.
+- **Cost** (fillet1019_1, instructions:u, one pinned core, 3 runs each, less a no-op run): 1.435G (refused at ring 4) -> 1.677G. The extra work is the rest of the closure, which now runs to the pin's refusal; `on_period` itself is a uv extent and a loop copy per ring.
+- Tests: + scx-local `delete::tests::a_ring_box_past_the_seam_stands_over_its_face` (as made the box is a period away; after the move its extent is the asked one and the face's middle is Inside). + scx-boolean `split_faces::a_rod_s_side_by_a_tangent_plane_sheet` (a rod's side cut by a tangent plane sheet and the plane through its axis: four quarters of `pi r h / 2`, the areas cover the side, the tangent ruling is an edge). Removed: none.
+- Mapping: none; no ledger row moves (`ext_surface_rebuild` stays as it was).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
 ## mass-ref port slice 1 as built (12-06, mass-ref-1, area-mass-ref-1): PF2371 and PF2389, net rows recorded as exact
@@ -64919,3 +64935,59 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
   - scx-local `extend.rs` (around line 1970): a moved procedural face's edges are its net's isos ("a blend's exactly", which is not so for a fitted blend net). Not probed.
   - scx-blend `geom.rs` (rails, `traced = net_bound + run bound`) and `crease_net.rs` (record on rows), scx-offset `moved_round.rs` (sampled edge accuracy): record a bound in code.
 - sampled: none. retries: none. slow-downs: mass/volume +7.3% to +11.7% on drafted-wall bodies (above; the stated error now holds); law-sweep bodies pay the same closure strips, not measured. solidcore bugs: none (the pin's walls are the NURBS whose rows the edges are, so its records are consistent). pin-shape: none.
+## repin-bool-gaps-4 slice 1 as built (12-06, area-repin-bool-gaps4-1): no inner-pole span beside a cut (PF2247)
+
+- **Census on main (a4d39edc5).** Of the 23 `booleans_pin_tests` calls listed in `checks::KNOWN` under PF2247, 19 (the `poles_within_tolerance` cases, StartPoles/EndPoles) already passed the Full check (warned only). They are slow-listed, so the gate never checks them and the stale lines stayed. The 4 frame-14 `Loops` cases RBG3-1 built (pt-2f6b76d2, 4dfb55ab, 5ab051ab, e3ba1db2) failed `CurveShape:InnerPoles`.
+- **Cause.** The field path's cubic branch of the roll-ball section (`Proof::Cubic`, a run from a seam node to a pole). The ball's seam, turned 1e-8 rad, crosses the section about 4e-3 from the south pole. `seam_cut` placed the cut on the chord 2.36e-7 short of the trace's next vertex, and `prepared` kept both, so the branch's first span was 2.36e-7 long: every control point within test 15's zone (`ZONE_DEFAULT / 10`, the pin's `HasInternalPole`) of the first.
+- **Fix.** `field::prepared` drops the vertex next to an open run's end (a rim, seam or node cut) when it lies within that zone of the end, and keeps the cut. The chord from the cut to the vertex after lies within the gap of the chord it replaces at every parameter (`(1 - s)(cut - dropped)`), so the cut's bound becomes the larger of the two vertices' bounds plus the gap. The on-surface bounds are read from the kept chords as before. The zone is the check's own constant, now `scx_curve::INNER_POLE_ZONE` (one definition, shared by the check and the writer).
+- **Moves.** All 23 PF2247 lines leave `checks::KNOWN` (each run with `SCX_CHECKS_SLOW=1`: 0 fail, 1 warned each).
+- **Tests.** Added scx-ssi `general::tests::seam_cut_span::a_seam_cut_beside_a_vertex_writes_no_span_inside_the_inner_pole_zone`: the case's own cylinder and sphere, bit for bit. It fails on main (branch 2, span 0 an inner pole) and passes here, and asserts the curve bound still meets the caller's 5e-6. A constructed scx-boolean variant (half_roll(0..3) less the ball turned 1e-8/1e-10/-1e-8) did not reproduce on main and took 37 s, so it was not kept. Removed: none.
+- **Cost.** The writer adds two distance reads per open run. The new test's binary, instructions:u on one core, best of 3: 90.65M (fix off, stops at the first failing branch) vs 91.19M (fix on, asserts every branch).
+- Mapping: none (a writer fix, no pin function). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## step-accuracy-1 slice 1 as built (12-06, area-step-accuracy-1): how tight edge gaps are proved, `ProvedTo` (PF2387; PF2172's feature measure)
+
+- **What.** `ReadOptions::proved_to` takes a new `#[non_exhaustive]` enum `scx_step::ProvedTo`.
+  - **`Document`** is the default and does what scx did before: every gap is decided against the zone and searched to half the zone.
+  - **`Source`** decides each gap against the body's reach. The reach is the stated uncertainty, never below the zone and capped at 1 mm (the pin's `MAX_FIT_TOLERANCE`). It is lowered to a quarter of the body's smallest feature where that feature is under twice the stated value.
+    - A gap decided within the reach but past the zone records the upper bound that decision reached. It never records the zone and never records none.
+    - A gap past the reach is raised past the file's claim anyway, so it is searched to half the zone, as under `Document`. A looser bound there only widens a raise: an earlier variant that searched it to half the reach put six edges on four extracts past the validity limit.
+  - Vertex gaps and the `continued_patch` trials ask the same `Reach`. The proofs near seams (`seam::near_proofs`) stay at the document's zone, because they run before the feature measure.
+- **Short features (the pin's `feature_tolerance`).** `assemble::reach::feature_reach` ports it: the reach is `max(0.25 * smallest, zone)` capped at the stated value, unless `smallest >= 2 * stated * (1 - 1e-9)`. The factor 2 and the margin are the pin's own. `FEATURE_MARGIN = 0.25` cites the pin's 96-solid measurement: two solids with a 3.4 um shortest edge fail the check at 1/2 and at 0.9 and are valid at 1/4.
+  - `smallest_feature` is the smaller of `shortest_edge` and `narrowest_strip`, and is measured from the proved draft. There is no second read.
+  - The new note `Note::ProvedFinerThanStated { stated, smallest, proved_to }` says when the rule lowers the reach.
+  - The pin's go-back rules (`fine_read_holds`, `stated_read_takes_in_every_gap`) are not ported. Both choose between two whole reads of the file; scx makes one read and records a true bound for every gap, so there is nothing to choose between.
+  - On the 16 slow STEP extracts the rule fires on 7, and scx's smallest features equal the pin's exactly:
+
+    | extract | smallest feature | reach |
+    |---|---|---|
+    | 25430 | 1.306e-3 | 3.265e-4 |
+    | 25461 | 1.306e-3 | 3.265e-4 |
+    | 25538 | 8.886e-5 | 2.222e-5 |
+    | 25572 | 8.886e-5 | 2.222e-5 |
+    | 25604 | 1.251e-3 | 3.127e-4 |
+    | 26140 | 3.116e-3 | 7.790e-4 |
+    | 26145 | 1.464e-2 | 3.661e-3 |
+- **Departure.** A file that states no uncertainty is proved to the zone under `Source`, where the pin takes 1e-3 mm. That is accepted.
+- **Mapping** (ledger, `solidcore_step::topology::*`):
+  - `feature_tolerance`, `smallest_feature`, `shortest_edge` and `narrowest_strip` are ported. These are PF2172's feature part.
+  - `fine_read_holds` and `stated_read_takes_in_every_gap` are not needed.
+  - Still open in PF2172:
+    - partial: `Builder::curve_from_faces`, `Builder::faces_using`, `read_with`;
+    - not ported: `eval::form::on_apex`, `kernel::closed_conic_on_surfaces`, `Builder::conic_left_by_loops`, `face_edge_loops`.
+- **Cost** (16 extracts, instructions:u, best of 3 on one core, build only):
+  - `Document` is unchanged by this slice.
+  - `Source` against `Document`: 245.7G -> 181.3G in total (-26%), and every extract is equal or faster. The pin with no check takes 244.9G.
+  - Largest single changes: 26809 31.1G -> 14.0G (pin 11.4G), 25461 51.3G -> 30.2G, 26180 2.03G -> 1.04G.
+  - Volumes agree with `Document` to about 1e-9 relative.
+- **What `Source` costs in records.** On a 0.01 mm file in a 1e-5 document, a gap decided within the reach keeps a bound just under scx's validity limit (1e-2).
+  - Edges at or past half the limit, `Document` -> `Source`: 0 -> 11 to 47 on eight extracts that have no feature rule, and 8 -> 94 on 25780.
+  - Full check on `Source`: there are no WideEdge findings. Document's two at-the-allowance FacesCross on 25780 (depth >= 1.20e-3 against 1.05e-3) go.
+  - One FacesCross appears on 26809, faces 58 and 59. 12 of face 58's 14 edges record 5.6e-3 to 1.0e-2 where `Document` proves 1.6e-5 or less. The witness is 2.4 mm off plane 59, so this is not a real crossing; it is the check's reading at an allowance of 1e-2.
+  - `Document` stays the default.
+- Tests:
+  - `assemble::tests::an_edge_just_past_the_zone_records_a_true_bound_either_way`: three gaps 1.1 zone off a face, including a saddle. Both modes build. The `Source` bound holds the true gap, is above the zone and at most the allowance. `Document`'s is within half a zone of the gap and no looser than `Source`'s.
+  - `assemble::tests::an_edge_shorter_than_the_stated_tolerance_lowers_the_source_reach`.
+  - `assemble::reach::tests::feature_reach_is_a_quarter_of_a_feature_under_twice_the_stated`.
+  - `tp_step::an_edge_shorter_than_the_stated_tolerance_proves_the_source_to_a_quarter_of_it`: a 0.004 mm plate in a 0.01 mm file, same topology and volume in both modes, one note under `Source`.
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (`Document` is unchanged and `Source` is faster). solidcore bugs: none. pin-shape: none.

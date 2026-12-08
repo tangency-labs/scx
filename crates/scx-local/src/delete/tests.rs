@@ -2,7 +2,8 @@
 //! A ring's reach in pieces ([`super::surface_pieces`], test-gaps BRM19a): the grouping past
 //! [`super::RING_PIECES`] patches and the one-box fallback. A plane face held in its own plane
 //! ([`super::flat::Flat`], PF808). A coaxial ring's band ([`super::Band`]) and a box outside
-//! a cylinder ([`super::outside_cylinder`]), PF1841.
+//! a cylinder ([`super::outside_cylinder`]), PF1841. A ring's box past a cylinder's seam on its face's
+//! period (PF2370).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -605,4 +606,33 @@ fn a_torus_face_grows_round_its_tube_and_round_its_middle_parallel() {
 fn ring_angle(s: &Surface, v: f64) -> f64 {
     let Surface::Torus(t) = s else { panic!() };
     t.to_step(Point2::new(0.0, v)).y
+}
+
+/// A cylinder face with a side on the seam (`u = 0`, as fillet1019's round): its ring's box
+/// runs past the seam, and the face maker writes it a period away from the face's loop. The
+/// box is moved back over the face, so the hole it takes lies inside it in uv (PF2370).
+#[test]
+fn a_ring_box_past_the_seam_stands_over_its_face() {
+    let doc = Document::default();
+    let cyl = Surface::Cylinder(Cylinder::new(upright(), mm(5.08), Sense::Forward).unwrap());
+    let period = cyl.domain().u.period().unwrap();
+    // The face: from the seam a quarter of the way round, 10 high.
+    let face = Extent2d::from_bounds(0.0, 0.0, 0.25 * period, 10.0).unwrap();
+    let grown = super::extended::grown(&cyl, face, 4.0, false).unwrap();
+    assert!(grown.x_min() < 0.0 && grown.x_max() > 0.0);
+    let mut plain = PlainCx::new();
+    let made = super::extended::boxed_face(&cyl, grown, &mut plain.cx(&doc)).unwrap();
+    let extent = |b: &Brep| b.face(made.faces).unwrap().record().uv_extent().unwrap();
+    // As made, a period away (the fault this guards).
+    let at = extent(&made.body);
+    close_to((grown.mid().x - at.mid().x).abs(), period);
+    let mut draft = made.body.edit();
+    super::extended::on_period(&mut draft, &made, &cyl, grown).unwrap();
+    let (moved, _) = draft.finish(&doc).unwrap();
+    let at = extent(&moved);
+    close_to(at.x_min(), grown.x_min());
+    close_to(at.x_max(), grown.x_max());
+    // The face's own region is inside the box's, and the box's point there is the face's.
+    let inside = moved.face(made.faces).unwrap().contains_uv(face.mid());
+    assert_eq!(inside, Some(scx_brep::UvSide::Inside));
 }

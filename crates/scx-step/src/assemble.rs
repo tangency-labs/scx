@@ -75,10 +75,12 @@ use scx_surface::{
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
-use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
+use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod onto_seam;
 mod passes;
+mod reach;
+pub(crate) use reach::Reach;
 mod seam;
 #[cfg(test)]
 mod tests;
@@ -290,6 +292,8 @@ pub struct Assembler<'a> {
     doc: &'a Document,
     kind: SolidOrSheet,
     uncertainty: Uncertainty,
+    /// How tight the gaps are proved ([`Reach`]).
+    proved_to: ProvedTo,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: Vec<(u64, VertexId, Point3)>,
@@ -348,7 +352,7 @@ struct ShellPair {
 
 impl<'a> Assembler<'a> {
     /// An empty assembly of a `kind` body of `shells` in `doc`, whose source states
-    /// `uncertainty`.
+    /// `uncertainty`, its gaps proved to `proved_to` ([`ProvedTo`]).
     ///
     /// A solid's every [`ShellRole::Outer`] shell is a lump of its own, and each
     /// [`ShellRole::Void`] lines the lump of the outer shell before it in `shells` (the first
@@ -362,6 +366,7 @@ impl<'a> Assembler<'a> {
         doc: &'a Document,
         kind: SolidOrSheet,
         uncertainty: Uncertainty,
+        proved_to: ProvedTo,
         shells: Vec<ShellSpec>,
         join: Option<f64>,
     ) -> Self {
@@ -369,6 +374,7 @@ impl<'a> Assembler<'a> {
             doc,
             kind,
             uncertainty,
+            proved_to,
             shells,
             draft: Draft::new(),
             vertices: Vec::new(),
@@ -983,7 +989,11 @@ impl<'a> Assembler<'a> {
         Ok((body, parts))
     }
 
-    /// The gap's upper bound, or `None` within the zone.
+    /// The gap's upper bound, or `None` within the zone: decided against `reach.to` and,
+    /// past it, searched to a bracket half the zone wide; a gap decided within `reach.to` but
+    /// not within the zone keeps the upper bound the decision reached, never the zone and
+    /// never none (PF2387: under [`ProvedTo::Source`] such a bound may be looser than the one
+    /// the zone's question would reach, never untrue).
     ///
     /// A search that floating point ends first ([`Short::Precision`]) still holds the gap in
     /// the bracket it reached: its upper bound is certified, so it is recorded as a decided
@@ -991,7 +1001,7 @@ impl<'a> Assembler<'a> {
     /// ending it is still the build's refusal, [`BuildError::Undecided`]). The pin's SMLib
     /// measures every gap by sampling and never leaves one open.
     fn gap(
-        zone: f64,
+        reach: Reach,
         entity: u64,
         kind: GapKind,
         run: impl FnOnce(
@@ -1011,16 +1021,26 @@ impl<'a> Assembler<'a> {
         // bracket is as narrow as the one recorded: the search's points are padded for the
         // recorded width, so a gap within that padding of the zone is never decided against it,
         // and asking on ran to the build's whole budget (row PF2027).
-        let past = |b: Bracket| b.exceeds(zone) != Some(false);
+        // Under [`ProvedTo::Source`] the question is the allowance's (PF2387); a gap past it
+        // is raised past the file's claim anyway, so it is searched to the document's width,
+        // as under [`ProvedTo::Document`]: a looser bound there would only widen a raise (on
+        // the slow STEP extracts, past scx's validity limit where the true gap is under it).
+        let Reach { zone, to } = reach;
+        let past = |b: Bracket| b.exceeds(to) != Some(false);
         match run((
             Aim::Decide {
-                allowance: zone,
-                width: 0.5 * zone,
+                allowance: to,
+                width: 0.5 * to,
             },
             Aim::Width(0.5 * zone),
             &past,
         )) {
-            Ok((first, then)) => Ok(then.map(|b| b.upper().max(first.lower()))),
+            Ok((first, then)) => Ok(match then {
+                Some(b) => Some(b.upper().max(first.lower())),
+                // Decided within `to`: within the zone none, else the bound reached (under
+                // Document `to` is the zone, so this is always none).
+                None => (first.upper() > zone).then_some(first.upper()),
+            }),
             Err(GapError::Undecided {
                 reached,
                 why: Short::Precision,
@@ -1036,7 +1056,7 @@ impl<'a> Assembler<'a> {
     /// search found ([`OnSurface::prove`]), which lets the exact pcurve writer place the
     /// edge's form within it.
     fn edge_gap(
-        zone: f64,
+        reach: Reach,
         entity: u64,
         (id, curve, interval): (EdgeId, &Curve, Extent1d),
         surface: &Surface,
@@ -1044,7 +1064,7 @@ impl<'a> Assembler<'a> {
         stop: &Stop,
     ) -> Result<(Option<f64>, Option<OnSurface>)> {
         let mut proved = None;
-        let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aims| {
+        let g = Self::gap(reach, entity, GapKind::EdgeToFace, |aims| {
             let (a, b, p) =
                 OnSurface::prove_then(id, curve, &interval, surface, aims, budget, stop)?;
             proved = p;
@@ -1092,6 +1112,14 @@ impl<'a> Assembler<'a> {
     /// Each edge against each face that uses it, each vertex against each edge end.
     fn gaps(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let zone = self.doc.resolution().zone().mm();
+        let (reach, finer) = self.reach();
+        if let Some(smallest) = finer {
+            self.notes.push(Note::ProvedFinerThanStated {
+                stated: self.allowance(),
+                smallest,
+                proved_to: reach.to,
+            });
+        }
         let allowance = self.allowance();
         let mut on: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
         for (fi, f) in self.faces.iter().enumerate() {
@@ -1118,7 +1146,7 @@ impl<'a> Assembler<'a> {
                 .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
             for (fi, s) in surfaces {
                 let (g, proved) =
-                    Self::edge_gap(zone, *entity, (*id, curve, *interval), s, budget, stop)?;
+                    Self::edge_gap(reach, *entity, (*id, curve, *interval), s, budget, stop)?;
                 if let Some(p) = proved {
                     self.near.entry(fi).or_default().push(p);
                 }
@@ -1144,7 +1172,7 @@ impl<'a> Assembler<'a> {
             }
         }
         for (fi, list) in off {
-            let continued = match self.continued_patch(fi, &list, budget, stop) {
+            let continued = match self.continued_patch(fi, &list, reach, budget, stop) {
                 Err(e @ BuildError::PastPatch { .. }) => {
                     self.held.get_or_insert(e);
                     None
@@ -1246,7 +1274,7 @@ impl<'a> Assembler<'a> {
         // The widest gap past the zone at each vertex, with the end that has it.
         let mut worst: BTreeMap<VertexId, (u64, f64, EdgeEnd)> = BTreeMap::new();
         for (v, entity, p, curve, t, end) in ends {
-            let g = Self::gap(zone, entity, GapKind::VertexToEdge, |(_, _, carry_on)| {
+            let g = Self::gap(reach, entity, GapKind::VertexToEdge, |(_, _, carry_on)| {
                 let b = vertex_curve_gap(p, &curve, t)?;
                 Ok((b, carry_on(b).then_some(b)))
             })?;
@@ -2455,7 +2483,7 @@ mod gap_tests {
     const ZONE: f64 = 1e-5;
 
     fn ended(lower: f64, upper: f64, why: Short) -> Result<Option<f64>> {
-        Assembler::gap(ZONE, 7, GapKind::EdgeToFace, |_| {
+        Assembler::gap(Reach::document(ZONE), 7, GapKind::EdgeToFace, |_| {
             Err(GapError::Undecided {
                 reached: Bracket::new(lower, upper).unwrap(),
                 why,
