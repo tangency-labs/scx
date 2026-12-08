@@ -7,20 +7,23 @@
 //! needs, where that is under the limit. Every curve, pcurve, surface and point stays as it
 //! is; only accuracies go down.
 //!
-//! **Edges** in id order, each at or past the limit, with a curve:
+//! **Edges** in id order, each at or past the limit, with a curve: what its stored geometry
+//! needs ([`scx_brep::need::edge_need`], the one measure the blend's band test reads too,
+//! row `PF2298`), each gap bracketed to [`WIDTH`] times the limit, as the pin's
+//! `certified_edge_face_gap(limit / 100)`:
 //!
 //! - each face it bounds: the smaller certified upper bound of the curve's gap from the
-//!   face's whole surface ([`curve_surface_gap`]) and the gap of a use's lift from the curve
-//!   ([`pcurve_edge_gap`]: the lift lies in the face). These are the check's two answers to
-//!   "the edge lies on the face" (scx-check `gaps`), each bracketed to [`WIDTH`] times the
-//!   limit, as the pin's `certified_edge_face_gap(limit / 100)`;
-//! - each end: the curve's end against its vertex ([`vertex_curve_gap`]) is held by the two
-//!   reaches added (09 §3), so the edge needs what the vertex's reach leaves of that gap;
+//!   face's whole surface and the gap of a use's lift from the curve (the lift lies in the
+//!   face). These are the check's two answers to "the edge lies on the face" (scx-check
+//!   `gaps`);
+//! - each end: the curve's end against its vertex is held by the two reaches added (09 §3),
+//!   so the edge needs what the vertex's reach leaves of that gap;
 //! - at least the zone.
 //!
 //! The largest of these, recorded `Measured`, is kept when it is under the limit and under
 //! the edge's reach, and the body with it finishes. A gap that does not settle (a budget
-//! stop, a procedural face) leaves the edge as it is, as the pin's `continue` does. The
+//! stop, a face neither of whose answers bounds it) leaves the edge as it is, as the pin's
+//! `continue` does. The
 //! pin's own terms that scx does not have: its trim gap (the use's lift from the curve is
 //! held by the use's own bound, which is not changed), its face tolerances (scx faces
 //! record none) and its `Invariant 5` (vertex at least each edge: scx adds the reaches).
@@ -31,22 +34,23 @@
 //! the edge ([`scx_check::tube_clearance`]); an edge that would leave one unclear is left
 //! as it is. The pin does not ask this.
 //!
-//! **Vertices** at an end of a tightened edge, at or past the limit: each curve end at the
-//! vertex against its point, less that edge's reach (with the tightened ones), and at least
-//! the zone. Kept when under the limit and under the vertex's reach, and the body with it
+//! **Vertices** at an end of a tightened edge, at or past the limit
+//! ([`scx_brep::need::vertex_need`]): each curve end at the vertex against its point, less
+//! that edge's reach (with the tightened ones), and at least the zone. Kept when under the limit and under the vertex's reach, and the body with it
 //! finishes (which proves every use's end against it). A vertex at a collapsed edge, or
 //! with a use that collapses to a point, is left as it is: those uses are held by the
 //! vertex's reach too.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_brep::need::{edge_need, vertex_need};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
-use scx_surface::{Aim, curve_surface_gap, pcurve_edge_gap, vertex_curve_gap};
+use scx_surface::{Aim, pcurve_edge_gap};
 
 use crate::error::{HealCause, RepairCause, RepairError};
 use crate::heal::reach;
@@ -59,74 +63,6 @@ const WIDTH: f64 = 1e-2;
 pub(crate) struct Tightened {
     pub(crate) body: Brep,
     pub(crate) changes: Changes,
-}
-
-/// The reach `e` needs on its stored geometry, its ends held by their vertices' reaches;
-/// `None` when a gap does not settle.
-fn edge_need(body: &Brep, e: EdgeId, width: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
-    let res = body.resolution();
-    let edge = body.edge(e)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    let aim = Aim::Width(width);
-    let mut faces: BTreeMap<FaceId, f64> = BTreeMap::new();
-    for u in edge.uses() {
-        let surface = u.face().surface();
-        let through_use = match u.geom() {
-            UseGeom::Pcurve { curve: pc, .. } => {
-                pcurve_edge_gap(surface, pc, curve, interval, aim, budget, stop)
-                    .ok()
-                    .map(|b| b.upper())
-            }
-            UseGeom::Point(_) => None,
-        };
-        let best = faces.entry(u.face().id()).or_insert(f64::INFINITY);
-        if let Some(g) = through_use {
-            *best = best.min(g);
-        }
-    }
-    let mut need = res.zone().mm();
-    for (&f, &through_use) in &faces {
-        let surface = body.face(f)?.surface();
-        let whole = curve_surface_gap(curve, interval, surface, aim, budget, stop)
-            .ok()
-            .map(|b| b.upper());
-        let g = whole.map_or(through_use, |w| w.min(through_use));
-        if !g.is_finite() {
-            return None;
-        }
-        need = need.max(g);
-    }
-    for (v, at) in [(edge.start(), interval.min()), (edge.end(), interval.max())] {
-        let gap = vertex_curve_gap(v.point(), curve, at).ok()?.upper();
-        need = need.max(gap - reach(v.accuracy(), res));
-    }
-    need.is_finite().then_some(need)
-}
-
-/// The reach `v` needs: each curve end at it, less its edge's reach in `body`.
-fn vertex_need(body: &Brep, v: VertexId) -> Option<f64> {
-    let res = body.resolution();
-    let vx = body.vertex(v)?;
-    let p = vx.point();
-    let mut need = res.zone().mm();
-    for e in vx.edges() {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
-        };
-        if e.uses().any(|u| matches!(u.geom(), UseGeom::Point(_))) {
-            return None;
-        }
-        let re = reach(e.accuracy(), res);
-        let [s, t] = e.ends();
-        for (end, at) in [(s, interval.min()), (t, interval.max())] {
-            if end == v {
-                need = need.max(vertex_curve_gap(p, curve, at).ok()?.upper() - re);
-            }
-        }
-    }
-    need.is_finite().then_some(need)
 }
 
 /// Whether every vertex of `clear` is still proved clear on `body`.
@@ -290,7 +226,13 @@ fn tightened(
     let mut planned = Vec::new();
     for e in wide_edges {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
-        let Some(need) = edge_need(body, e, over.width(zone, limit), budget, cx.stop)
+        let Some(need) = body
+            .edge(e)
+            .and_then(|edge| {
+                edge_need(edge, res, over.width(zone, limit), budget, cx.stop)
+                    .ok()
+                    .flatten()
+            })
             .map(|n| n.max(over.floor(zone)))
         else {
             continue;

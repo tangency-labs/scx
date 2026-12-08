@@ -44,7 +44,7 @@ use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
-use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
+use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailHeld, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::Flat;
 use super::section::Section;
@@ -115,6 +115,12 @@ pub trait Guides {
         f: f64,
         skin: &NurbsCurve<3>,
     ) -> Result<NurbsCurve<3>, LoftError>;
+
+    /// The rails held through a section's point farther than the resolution from where they
+    /// meet it ([`LoftCertificate::held`]); none by default.
+    fn held(&self) -> Vec<RailHeld> {
+        Vec::new()
+    }
 }
 
 /// A wire as the loop keeps it.
@@ -164,6 +170,7 @@ fn loft_guided_within(
     let doc = cx.doc;
     let stop = cx.stop;
     super::leave::plain_only(how.ends)?;
+    super::build::no_corners(how)?;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
     plan.owe(cx);
@@ -227,6 +234,7 @@ pub(super) fn guided(
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
+                held: done.held,
             },
         },
     })
@@ -248,6 +256,8 @@ pub(super) struct Rounds {
     pub(super) wires: usize,
     /// Every rail's bound on every span of it.
     pub(super) spans: Vec<RailSpan>,
+    /// The guides' rails held through a section's point ([`Guides::held`]).
+    pub(super) held: Vec<RailHeld>,
 }
 
 /// How a round skins its wires at their parameters.
@@ -297,6 +307,7 @@ pub(super) fn rounds(
                 skinned,
                 wires: wires.len(),
                 spans,
+                held: guides.held(),
             });
         }
         failing.truncate(MAX_WIRES - wires.len());

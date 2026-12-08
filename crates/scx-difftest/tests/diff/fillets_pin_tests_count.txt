@@ -661,7 +661,7 @@ pt-63936ff742666b68#0 built - pin=built -
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
 pt-63c65455e70ebc7e#0 built - pin=input -
 pt-63c9730d5caefe57#0 built - pin=built -
-pt-63e1ba784c0bce65#0 unsupported - pin=built blend_mitre
+pt-63e1ba784c0bce65#0 built sampled pin=built owed=RibTangentEnd
 pt-6400d41748114592#0 built - pin=built -
 pt-641ebe9be4ffa493#0 built sampled pin=built owed=TraceContraction
 pt-6431e16cd9777ac8#0 built - pin=built -

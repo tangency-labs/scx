@@ -53,7 +53,7 @@ pub(crate) use roll_on::{
     next_of as roll_on_next, piece as roll_on_piece, to_end as roll_on_to_end,
 };
 pub(crate) use sections::SETTLED;
-pub(crate) use sections::{Chord, chords_at, span as station_span};
+pub(crate) use sections::{Chord, chords_and_seams, chords_at, span as station_span};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
