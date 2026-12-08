@@ -496,7 +496,7 @@ impl Tube<'_> {
         Some((
             Piece {
                 bx,
-                across: Vec3::new(across[0], across[1], across[2]),
+                across: Some(Vec3::new(across[0], across[1], across[2])),
                 t: (cut(lo), cut(hi)),
                 own: (cut(k), cut(k + 1)),
                 slack: 0.0,

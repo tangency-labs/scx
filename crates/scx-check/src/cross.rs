@@ -277,7 +277,7 @@
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_uv};
@@ -366,6 +366,10 @@ pub(crate) fn run_pairs(
         undecided: Vec::new(),
     };
     let n = pairs.len();
+    // Each face's speeds over its box, worked out at its first pair and kept for the rest
+    // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
+    // pair it is in.
+    let mut speeds = BTreeMap::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -374,7 +378,7 @@ pub(crate) fn run_pairs(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(body, fa, fb, touch, &mut sub, stop, &mut out)?;
+        pair(body, fa, fb, touch, &mut speeds, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -468,11 +472,15 @@ const fn analytic(s: &Surface) -> bool {
 }
 
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
+/// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face,
+/// for the pairs after this one.
+#[allow(clippy::too_many_arguments)]
 fn pair(
     body: &Brep,
     a: Face<'_>,
     b: Face<'_>,
     touch: bool,
+    speeds: &mut BTreeMap<FaceId, Option<band::AxisSpeeds>>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -627,9 +635,17 @@ fn pair(
             let acc = asked_accs.get(k).map_or(allowed, |x| x.length().mm());
             narrow::ends(f, net, bx, allowed - acc, budget)
         });
+        // Each face's speeds over its box, as asked (the same net and box in every pair).
+        let face_speeds = [(a, &nets[0], ea), (b, &nets[1], eb)].map(|(f, net, bx)| {
+            *speeds
+                .entry(f.id())
+                .or_insert_with(|| band::axis_speeds(net, bx))
+        });
         let (Some(ia_box), Some(ib_box)) = (
-            inner(a, &nets[0], ea, narrow, wide[0]).and_then(|x| narrow::less(x, &ends[0])),
-            inner(b, &nets[1], eb, narrow, wide[1]).and_then(|x| narrow::less(x, &ends[1])),
+            inner(a, &nets[0], ea, face_speeds[0].as_ref(), narrow, wide[0])
+                .and_then(|x| narrow::less(x, &ends[0])),
+            inner(b, &nets[1], eb, face_speeds[1].as_ref(), narrow, wide[1])
+                .and_then(|x| narrow::less(x, &ends[1])),
         ) else {
             // A face wholly within its strips (or its narrow ends) scores within them
             // everywhere.
@@ -651,6 +667,7 @@ fn pair(
                 [&ends[0], &ends[1]],
                 [&ba, &bb],
                 &shared,
+                face_speeds,
                 allowed,
                 budget,
             )
@@ -1287,22 +1304,25 @@ enum Cut {
 /// side no wider across than the other direction's narrow strip, and else kept whole, as
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
-/// `|S_v|`) over `uv` ([`Surface::along`] on the three axes); `uv` whole when that bound is
-/// not finite. A sheet's free edge counts as a seam here, which cuts less. `s` is the face's
-/// surface as the pair is asked (a blend's exact net, [`as_asked`]).
-fn inner(face: Face<'_>, s: &Surface, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
-    let axes = [
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-    ];
+/// `|S_v|`) over `uv` (`axes`, [`band::axis_speeds`] of `s` over `uv`: [`Surface::along`]
+/// on the three axes); `uv` whole when that bound is not finite (`axes` `None`). A sheet's
+/// free edge counts as a seam here, which cuts less. `s` is the face's surface as the pair is
+/// asked (a blend's exact net, [`as_asked`]).
+fn inner(
+    face: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    axes: Option<&band::AxisSpeeds>,
+    narrow: f64,
+    wide: f64,
+) -> Option<Extent2d> {
+    let Some(axes) = axes else {
+        return Some(uv);
+    };
     let mut speed = [0.0f64; 2];
-    for d in axes {
-        let Some(a) = s.along(d, uv) else {
-            return Some(uv);
-        };
-        speed[0] += a.du.mag() * a.du.mag();
-        speed[1] += a.dv.mag() * a.dv.mag();
+    for [du, dv] in axes {
+        speed[0] += du * du;
+        speed[1] += dv * dv;
     }
     // Rounded down: a strip's image is never wider than asked.
     let down = 1.0 - 8.0 * f64::EPSILON;
@@ -3360,7 +3380,8 @@ mod tests {
             panic!("an extent")
         };
         assert!(face.surface().to_nurbs(&long).is_err());
-        let cut = inner(face, face.surface(), long, 1e-9, 1e-9);
+        let axes = band::axis_speeds(face.surface(), long);
+        let cut = inner(face, face.surface(), long, axes.as_ref(), 1e-9, 1e-9);
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
