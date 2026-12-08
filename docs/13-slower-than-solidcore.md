@@ -19,7 +19,7 @@ Each entry gives:
 
 ## Entries
 
-### The slanted block's chain round rolling from the strip onto the 90 round (PF2222, fillets pin tests, 2026-12-06)
+### The slanted block's chain round rolling from the strip onto the 90 round (SD236, PF2222, fillets pin tests, 2026-12-06)
 
 scx `area-repin-fillet-gaps6-1` against solidcore ba1011fe0d: user-mode instructions on one pinned core, best of 3. The pin's op is a probe that loads the record and runs `blend_ordered`, less the same run with the op skipped; scx's is `scx_blend::blend_with` alone, less the run that skips it (no volume, no check).
 
