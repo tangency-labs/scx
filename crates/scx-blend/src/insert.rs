@@ -11161,6 +11161,27 @@ impl Insert<'_> {
             }
             return Ok(id);
         }
+        // row PF2120: a new vertex made for another old vertex within `reach` of `p` is the
+        // same point (04's merged-points rule), as where both ends of a rail touch one side
+        // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
+        // point is held once, and `at` reaches it as its own
+        let other = self
+            .verts
+            .iter()
+            .filter(|n| n.at != at && n.at != across)
+            .map(|n| ((n.point - p).length(), n.id, n.point))
+            .filter(|(d, ..)| *d <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id, point)) = other {
+            self.pass_on(at, id);
+            self.verts.push(NewVertex {
+                at,
+                id,
+                point,
+                faces: face.into_iter().collect(),
+            });
+            return Ok(id);
+        }
         let Some(face) = face else {
             return Err(InsertError::Rib { vertex: at });
         };

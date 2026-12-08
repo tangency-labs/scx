@@ -2641,6 +2641,13 @@ fn own_capped(
     cx: &mut Cx<'_>,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
+    // Both rims of one torus face round its whole turn: one band over the rest of the tube.
+    if let [c0, c1] = cycles
+        && let (Some(a), Some(b)) = (along_gone(body, gone, c0)?, along_gone(body, gone, c1)?)
+        && let Some(reach) = extended::own_band(work, [&a, &b], plan, cx)?
+    {
+        return Ok(reach);
+    }
     let mut cover: Option<Extent3d> = None;
     for c in cycles {
         let edges = c

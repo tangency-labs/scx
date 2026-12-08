@@ -398,12 +398,12 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
                     .any(|v| matches!(v, oracle::Violation::Fold { .. })),
                 "{share}: {bad:?}"
             );
-            // The sliver between the cusp's two vertices, on the drum's top, is under the floor.
+            // The cusp is one vertex. The two rail ends meet the drum top's side edge 4.5e-7
+            // apart, under the length resolution, and PF2120 builds one vertex where two rail
+            // ends touch a side edge (as the pin does). With one vertex there is no sliver
+            // between two cusp vertices, so the drum top shapes fully: no unshaped entry at all.
             let top = stats.unshaped.iter().find(|u| u.face.index() == 0);
-            assert!(
-                top.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Floor)),
-                "{share}: {top:?}"
-            );
+            assert!(top.is_none(), "{share}: {top:?}");
             for face in [6, 7] {
                 let u = stats.unshaped.iter().find(|u| u.face.index() == face);
                 assert!(

@@ -478,3 +478,49 @@ fn sides_meeting_only_at_their_ends_do_not_overlap() {
     });
     assert_eq!(super::base::sides_overlap(&s), None);
 }
+
+/// Row PF2121 / the pin's `assert_test_surface6`: two sides that leave one shared end at
+/// no angle and part slowly (`u = 0` the line `y = 0`, `u = 1` the parabola
+/// `y = 1e-4 x^2`, in quadratic pieces cut at quarters) lie within the tolerance (twice the
+/// default zone, 2e-5) over the first piece, where the gap is at most 6.25e-6, but the
+/// sides' own ends give only one drop, the shared end, so the pin's coincidence checker has
+/// no range: a face that runs out tangent at a corner, as a chamfer beside a tangent bore
+/// does, is no overlap. Their pieces' ends are not the pin's drops. Sides that coincide
+/// from such a corner are still flagged.
+#[test]
+fn sides_parting_slowly_from_a_shared_corner_do_not_overlap_but_coinciding_ones_do() {
+    // the control points of x = v (Greville) and of v^2 (t_{j+1} t_{j+2}) on the knots
+    // [0, 0, 0, 1/4, 1/2, 3/4, 1, 1, 1]
+    let x = [0.0, 0.125, 0.375, 0.625, 0.875, 1.0];
+    let square = [0.0, 0.0, 0.125, 0.375, 0.75, 1.0];
+    let s = surface(clamped(1, &[]), clamped(2, &[0.25, 0.5, 0.75]), |i, j| {
+        let y = if i == 0 { 0.0 } else { 1e-4 * square[j] };
+        [x[j], y, 0.0]
+    });
+    for (v, gap) in [(0.25, 6.25e-6), (1.0, 1e-4)] {
+        let a = s.point([0.0, v], [Approach::Below; 2]).unwrap();
+        let b = s.point([1.0, v], [Approach::Below; 2]).unwrap();
+        assert!((b[1] - a[1] - gap).abs() < 1e-15, "v {v}");
+    }
+    assert_eq!(super::base::sides_overlap(&s), None);
+    // sides that coincide from the shared corner over the first quarter (the same line,
+    // `y = 0` for `x` in `[0, 1/4]`) and part only after it: the ends again give one drop,
+    // but the sides run together at any radius, so they are flagged (the coordinator's
+    // ruling on PF2121, truth over the pin, which flags neither)
+    let ys = [0.0, 0.0, 1e-3, 1e-2, 0.1];
+    let shared = surface(clamped(1, &[]), clamped(1, &[0.25, 0.5, 0.75]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let x = j as f64 / 4.0;
+        [x, if i == 0 { 0.0 } else { ys[j] }, 0.0]
+    });
+    assert_eq!(
+        super::base::sides_overlap(&shared),
+        Some(Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+    // sides whose own ends bound a run (the raised tube's, sharing z in [0.97, 1]) are
+    // still compared piece by piece and flagged
+    assert_eq!(
+        super::base::sides_overlap(&raised_tube(0.97)),
+        Some(Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+}

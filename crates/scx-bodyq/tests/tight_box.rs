@@ -2205,3 +2205,46 @@ fn rational_quadratic_spans_of_any_weights_are_boxed_in_closed_form() {
         }
     }
 }
+
+/// A cubic B-spline of 15 spans, a quarter of a smooth circle of radius 10 as a tapered
+/// extrusion's section is fitted (PF1689's staper): each of its six sides reads the same
+/// ends and knot points, evaluated once for all of them. Whole and cut inside its end spans,
+/// each side is the reached largest to within the tolerance, and the whole curve, whose
+/// control hull meets its ends' values, searches no cell.
+#[test]
+fn a_cubic_b_spline_is_boxed_from_its_knot_points_with_no_cell() {
+    let mut knots = vec![0.0; 4];
+    knots.extend((2..16).map(|k| f64::from(k) / 16.0));
+    knots.extend([1.0; 4]);
+    let pts = [
+        [10.0, 0.0, 0.0],
+        [10.0, 0.69035593725, 0.0],
+        [9.89506673823438, 1.70138136665625, 0.0],
+        [9.565395395339845, 2.9802921232695314, 0.0],
+        [9.228288273646482, 3.8998870670175774, 0.0],
+        [8.806354086511718, 4.7748673379726565, 0.0],
+        [8.304619383016604, 5.600206387053711, 0.0],
+        [7.728110712242188, 6.3708776651796875, 0.0],
+        [7.081854623269532, 7.081854623269532, 0.0],
+        [6.37087766517969, 7.728110712242188, 0.0],
+        [5.600206387053711, 8.304619383016604, 0.0],
+        [4.774867337972657, 8.806354086511718, 0.0],
+        [3.8998870670175774, 9.228288273646484, 0.0],
+        [2.9802921232695327, 9.565395395339849, 0.0],
+        [2.0211090558095695, 9.812648902510743, 0.0],
+        [1.0273644137187508, 9.965022246078123, 0.0],
+        [0.34517796862499994, 10.000000000000002, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let c = nurbs_curve(3, &knots, &pts, None);
+    for (lo, hi, whole) in [(0.0, 1.0, true), (0.03, 0.96, false)] {
+        let body = wire(&c, lo, hi);
+        let got = boxes(&body, None);
+        let truth = reached_box(&c, lo, hi);
+        assert_tight("cubic", &got.outer, truth, 3.0 * zone(&body));
+        assert_inner("cubic", &got, truth, 1e-3 * zone(&body) + 1e-12);
+        if whole {
+            assert_eq!(edge_work(&body), 6, "no cell is searched");
+        }
+    }
+}
