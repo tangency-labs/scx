@@ -64906,6 +64906,15 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - **Not done.** The fit's own work per cell (the fit's partials over each box, round 7's branch and bound) is most of what is left of it; the offset gate's crossing check (band proofs on the fill) and `pcurve_edge_gap` on the fitted net are untouched.
 - Tests: scx-surface `edit::tests::restricting_a_net_is_splitting_the_whole_net_bit_for_bit` (a dense net, polynomial and rational, degrees 3 and 2 with a double knot each way: `restrict` over six boxes is the whole net split at each end, knots, points and weights bit for bit). The point cache is covered by the approximate tests' exact values and the rig's record hashes above. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
+
+## boolean-tangent-1 slice 1 as built (12-06, area-boolean-tangent-1-1): a ring's box on its face's period (PF2370)
+
+- **The cause was not the tangent cut.** `single_face_fillet1019_1` failed in ring 4's `split_faces` (a cylinder of radius 5.08 tangent to the plane ring along a ruling). The tangent ruling was cut correctly. The walk failed on a sliver kept by stage 4: the ring0/ring4 section inside ring 4's hole was judged material. Ring 4's face lies with its top side on the cylinder's seam (`u = 0`). `grown` asks for `u` in [-5.8, 14.2], and the face maker writes that box over [26.1, 46.1], a period away from the hole loop it then takes over [0, 8.5]. Every uv test on the ring then reads the hole as material.
+- **Fix** (scx-local `delete::extended::on_period`): after the box face is made, its loop's uses are moved by whole periods (`pcurve::moved_by_periods`, exact) so the box's uv middle is the asked box's. Surfaces with no period and boxes already in place are left as they are. The pin's `ext_surface_rebuild` builds the box on the asked domain, so this is the pin's result in scx terms; nothing in scx-boolean changes.
+- **Outcome:** `single_face_fillet1019_1` unsupported `Boolean:Unsupported:Nurbs` -> refused-by-name `Refused:Delete:GapDoesNotClose:TangentNeighbours`, as its siblings _4 and _7 (pin refused). No other replay line moves.
+- **Cost** (fillet1019_1, instructions:u, one pinned core, 3 runs each, less a no-op run): 1.435G (refused at ring 4) -> 1.677G. The extra work is the rest of the closure, which now runs to the pin's refusal; `on_period` itself is a uv extent and a loop copy per ring.
+- Tests: + scx-local `delete::tests::a_ring_box_past_the_seam_stands_over_its_face` (as made the box is a period away; after the move its extent is the asked one and the face's middle is Inside). + scx-boolean `split_faces::a_rod_s_side_by_a_tangent_plane_sheet` (a rod's side cut by a tangent plane sheet and the plane through its axis: four quarters of `pi r h / 2`, the areas cover the side, the tangent ruling is an edge). Removed: none.
+- Mapping: none; no ledger row moves (`ext_surface_rebuild` stays as it was).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
 ## repin-bool-gaps-4 slice 1 as built (12-06, area-repin-bool-gaps4-1): no inner-pole span beside a cut (PF2247)
