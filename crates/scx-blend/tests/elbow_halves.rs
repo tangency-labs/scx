@@ -159,28 +159,6 @@ fn volume(b: &Brep) -> f64 {
     .value
 }
 
-/// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`, its
-/// rounds), on the elbow of `LAYOUTS[layout]`: each half of the cut joint, rounded alone or
-/// with the other, is one face, and the volume is the truth's (`mitre_elbow::truth_halves`:
-/// the elbow less the convex half's lens, plus the concave half's).
-fn rounds_as_one_face(layout: usize) {
-    let rho = 1.0;
-    let (name, tubes) = LAYOUTS[layout];
-    let b = cut_elbow(tubes);
-    for (asked, which) in ASKED {
-        let what = format!("{name}, {asked}");
-        let done = halves(
-            &b,
-            which,
-            Size::Radius(Length::from_mm(rho)),
-            Section::Circle,
-            &what,
-        );
-        let (v, t) = (volume(&done), truth_halves(R, BEND, rho, which));
-        assert!((v - t).abs() < 1e-7, "{what}: volume {v} against {t}");
-    }
-}
-
 /// The same halves chamfered (the pin's test chamfers at half the round's size): one face a
 /// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
 /// convex edge's lens off and fills a concave edge's).
@@ -207,21 +185,6 @@ fn chamfers_as_one_face(layout: usize) {
 }
 
 #[test]
-fn a_half_rounds_as_one_face_with_the_seams_together() {
-    rounds_as_one_face(0);
-}
-
-#[test]
-fn a_half_rounds_as_one_face_with_the_seams_at_the_tangent_points() {
-    rounds_as_one_face(1);
-}
-
-#[test]
-fn a_half_rounds_as_one_face_with_the_seams_apart() {
-    rounds_as_one_face(2);
-}
-
-#[test]
 fn a_half_chamfers_as_one_face_with_the_seams_together() {
     chamfers_as_one_face(0);
 }
@@ -236,13 +199,16 @@ fn a_half_chamfers_as_one_face_with_the_seams_apart() {
     chamfers_as_one_face(2);
 }
 
-/// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`, its
-/// deletions; the pin's `fillet_removal::chain::lens_plan`), on the elbow of
-/// `LAYOUTS[layout]`: each round deleted alone closes along the tubes' meeting from tip to
-/// tip, Full-clean, the volume the truth's with only the other half rounded; both deleted
-/// together (the two rounds meet only at the tips: each taken off in turn) give back the
-/// elbow.
-fn rounds_delete(layout: usize) {
+/// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`), on the
+/// elbow of `LAYOUTS[layout]`. Its rounds: each half of the cut joint, rounded alone or with
+/// the other, is one face, and the volume is the truth's (`mitre_elbow::truth_halves`: the
+/// elbow less the convex half's lens, plus the concave half's). Its deletions (the pin's
+/// `fillet_removal::chain::lens_plan`): each round deleted alone closes along the tubes'
+/// meeting from tip to tip, Full-clean, the volume the truth's with only the other half
+/// rounded; both deleted together (the two rounds meet only at the tips: each taken off in
+/// turn) give back the elbow. One test a layout: each blend is built and Full-checked once
+/// for both (the check is most of the cost).
+fn rounds_and_deletes(layout: usize) {
     let rho = 1.0;
     let (name, tubes) = LAYOUTS[layout];
     let b = cut_elbow(tubes);
@@ -256,6 +222,8 @@ fn rounds_delete(layout: usize) {
             Section::Circle,
             &what,
         );
+        let (v, t) = (volume(&done), truth_halves(R, BEND, rho, which));
+        assert!((v - t).abs() < 1e-7, "{what}: volume {v} against {t}");
         // the made faces, the inner (concave) half's first
         let mut made: Vec<(f64, scx_brep::FaceId)> = done
             .faces()
@@ -310,23 +278,18 @@ fn rounds_delete(layout: usize) {
 }
 
 #[test]
-fn a_halfs_round_deletes_with_the_seams_together() {
-    rounds_delete(0);
+fn a_half_rounds_as_one_face_and_deletes_with_the_seams_together() {
+    rounds_and_deletes(0);
 }
 
 #[test]
-fn a_halfs_round_deletes_with_the_seams_at_the_tangent_points() {
-    rounds_delete(1);
+fn a_half_rounds_as_one_face_and_deletes_with_the_seams_at_the_tangent_points() {
+    rounds_and_deletes(1);
 }
 
 #[test]
-fn a_halfs_round_deletes_with_the_seams_apart() {
-    rounds_delete(2);
-}
-
-#[test]
-fn a_half_of_revolved_tubes_rounds_as_one_face() {
-    rounds_as_one_face(3);
+fn a_half_rounds_as_one_face_and_deletes_with_the_seams_apart() {
+    rounds_and_deletes(2);
 }
 
 #[test]
@@ -335,6 +298,6 @@ fn a_half_of_revolved_tubes_chamfers_as_one_face() {
 }
 
 #[test]
-fn a_halfs_round_on_revolved_tubes_deletes() {
-    rounds_delete(3);
+fn a_half_of_revolved_tubes_rounds_as_one_face_and_deletes() {
+    rounds_and_deletes(3);
 }
