@@ -321,7 +321,7 @@ pub(crate) fn cone_wall(
             edge,
             chain: 0,
             ask: planned.ask(),
-            blend: run.blend().clone(),
+            blend: crate::MadeBlend::Rolled(run.blend().clone()),
         })
         .collect();
     if made.is_empty() {

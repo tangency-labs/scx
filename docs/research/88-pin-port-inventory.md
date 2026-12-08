@@ -64452,3 +64452,23 @@ Pin ba1011fe0d, probes on the stand-in of #23831 (scx `part()`, 14 faces, volume
 - **Decision.** No site found that a steep law or a short piece flips into a different answer, so no code lands (the brief's rule). The index read for the four `turn` sites, with one `FaceRail::end_point` in place of the three `rail_end` copies, is parked on branch `area-blend-vertex-ends-1-hard` (33173a18f, untested in CI) for the coordinator to take as a cleanup or drop.
 - **Open.** The nearly closed crown rim turn refuses `CornerSolve Apart` whatever the radii; whether the pin builds it is not probed (suggested row).
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+
+## repin-blend-6 slice 1 as built (12-08, area-repin-blend6-1): an open root round past a corner boss's height rolls on its rim (PF2305)
+
+- **Case.** A boss of radius 6 and height `h` stands with its axis on a 60 x 60 x 10 plate's corner edge, so its foot is a quarter arc ending on the plate's sides, which are planes through the axis. A root round with `r > h` (h1 r1.5, h2 r3) was refused as `Unrolled{Off, Concave}`: on_edge took only closed circles, so the chain fell to the crease trim. The pin builds it with the edge roll (ball on the plate and the boss's top rim): 11 faces, valid.
+- **Change.** scx-blend `on_edge`: a circle edge may be an open arc (`open_arc`) whose end vertices each have exactly one face that is a plane through the axis. The region is turned `Turn::Partial` over the arc's sweep, ending exactly on those planes. Every face at the end vertices joins the union's reach. One route only; crease.rs is unchanged.
+- **Definition.** `MadeFace::blend()` now returns `MadeBlend`, an enum: `Rolled(Blend)` | `OnEdge(EdgeRoll)`. `EdgeRoll` records the kept face's support, the rim edge and its curve, the spine, the size, the section and the exact round (12-08 ruling: the real contacts, no made-up tangent support). Every edge-roll face uses `OnEdge`, both the old closed-circle and line cases and the new one. Callers: room.rs `supports` (OnEdge gives its one support) and `fit` (None for OnEdge); the constructors in insert, touching_faces, crease_trim, carry_on, cone_wall, crease_ring, crease and rollover (`Rolled`); tests overflow.rs and insert.rs reach the round through `.exact()` / `.section()`.
+- **Results.** h1 r1.5 adds 3.805276946550, and h2 r3 adds 16.005807842179. Both match the closed form (Pappus over the quarter arc) and the pin (3.805276946543, 16.005807842179) to within 1e-11. The Full check is clean. There are 10 faces against the pin's 11, because scx has no extra split of the wall at the cylinder's seam. The whole boss (PF1865) is unchanged: 36128.318443315417 and 36290.217902427205.
+- **Cost** (op-only instructions:u, one pinned core, best of 3, probe less a no-op run):
+
+| Case | pin (ba1011fe0d) | Before | After |
+|---|---|---|---|
+| whole boss h1 r1.5 (existing on_edge) | refused | 31.97M | 31.95M |
+| whole boss h2 r3 (existing on_edge) | refused | 24.85M | 24.84M |
+| corner h1 r1.5 | 0.73G | refused (2.9M) | 45.1M |
+| corner h2 r3 | 0.73G | refused (2.9M) | 44.3M |
+
+- **Left.** The arc's end planes not through the axis (a boss whose axis is off the plate corner): the pin builds it, scx refuses it Concave (PF2339, the next slice).
+- **Tests.** scx-blend `rim_roll_at_plate_corner` (new): the volume against the closed form and the pin, the face count, a clean Full check, and the `OnEdge` definition (rim circle, torus major/minor, plane support). Removed: none.
+- sampled: none. retries: none new (on_edge's reach-check fallback, RD72, is unchanged). slow-downs: none (the existing on_edge cases are equal). solidcore bugs: none. pin-shape: none.
