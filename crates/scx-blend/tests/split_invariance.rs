@@ -25,7 +25,10 @@
 //! - two rounds meeting at a box corner whose third edge is not picked: the union of the two
 //!   cuts, which overlap in `r^3 (5/3 - PI/2)` (two chamfers: `d^3 / 3`).
 //!
-//! A row scx does not pass yet is `#[ignore]`d with its PF row and the cause in one line.
+//! A row scx does not pass yet is `#[ignore]`d with its PF row, the cause in one line, and
+//! whether the pin (probed with the same recipes) builds it (a gap) or fails too (parity).
+//! Rows scx builds and the pin does not (a strip in a cylinder's band, a chamfer across the
+//! rim's top) are asserted like the rest: truth is the unsplit body, not the pin.
 
 #![allow(
     clippy::unwrap_used,
@@ -167,14 +170,14 @@ fn closed(base: Base, kind: Kind) -> f64 {
     }
 }
 
-fn block(at: [f64; 3], size: [f64; 3], doc: &Document) -> Brep {
+fn block(at: [f64; 3], size: [f64; 3], doc: Document) -> Brep {
     let frame = Frame::new(p3(at), Vec3::Z, Vec3::X).unwrap();
-    made::block(&frame, size.map(mm), doc).unwrap().body
+    made::block(&frame, size.map(mm), &doc).unwrap().body
 }
 
-fn cylinder(at: [f64; 3], r: f64, h: f64, doc: &Document) -> Brep {
+fn cylinder(at: [f64; 3], r: f64, h: f64, doc: Document) -> Brep {
     let frame = Frame::new(p3(at), Vec3::Z, Vec3::X).unwrap();
-    made::cylinder(&frame, mm(r), mm(h), doc).unwrap().body
+    made::cylinder(&frame, mm(r), mm(h), &doc).unwrap().body
 }
 
 /// `a` `op` `b`, faces on one surface merged across the operands' edges.
@@ -188,22 +191,22 @@ fn base_body(base: Base) -> Brep {
     let doc = Document::default();
     match base {
         Base::Box | Base::Corner3 | Base::TwoEdges | Base::BoxJoin => {
-            block([0.0; 3], [40.0, 30.0, 20.0], &doc)
+            block([0.0; 3], [40.0, 30.0, 20.0], doc)
         }
-        Base::CylRim => cylinder([0.0; 3], 15.0, 20.0, &doc),
+        Base::CylRim => cylinder([0.0; 3], 15.0, 20.0, doc),
         Base::HalfCyl => boolean(
-            &cylinder([0.0; 3], 15.0, 20.0, &doc),
-            &block([0.0, -20.0, -5.0], [20.0, 40.0, 30.0], &doc),
+            &cylinder([0.0; 3], 15.0, 20.0, doc),
+            &block([0.0, -20.0, -5.0], [20.0, 40.0, 30.0], doc),
             BooleanOp::Subtract,
         ),
         Base::LBlock => boolean(
-            &block([0.0; 3], [40.0, 30.0, 10.0], &doc),
-            &block([0.0, 20.0, 10.0], [40.0, 10.0, 20.0], &doc),
+            &block([0.0; 3], [40.0, 30.0, 10.0], doc),
+            &block([0.0, 20.0, 10.0], [40.0, 10.0, 20.0], doc),
             BooleanOp::Union,
         ),
         Base::BossFoot => boolean(
-            &block([0.0; 3], [60.0, 60.0, 10.0], &doc),
-            &cylinder([30.0, 30.0, 10.0], 10.0, 15.0, &doc),
+            &block([0.0; 3], [60.0, 60.0, 10.0], doc),
+            &cylinder([30.0, 30.0, 10.0], 10.0, 15.0, doc),
             BooleanOp::Union,
         ),
     }
@@ -347,7 +350,7 @@ fn blended(body: &Brep, edges: Vec<EdgeId>, kind: Kind, s: f64) -> Result<Blende
 enum Outcome {
     Built { volume: f64, area: f64 },
     TooLarge { fits: f64 },
-    Refused(String),
+    Refused(#[expect(dead_code, reason = "read through Debug in the failure message")] String),
 }
 
 fn outcome(r: Result<Blended, InsertError>) -> Outcome {
@@ -526,9 +529,9 @@ rows! {
     box_before_rail_chamfer: Box, Chamfer, [split(TOP, [0.0, 3.999, 0.0], Y)], &[];
     box_past_rail_round: Box, Round, [split(TOP, [0.0, 4.001, 0.0], Y)], &[];
     box_past_rail_chamfer: Box, Chamfer, [split(TOP, [0.0, 4.001, 0.0], Y)], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin builds it"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; gap: the pin builds it"]
     cylrim_at_rail_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 17.0], Z)], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin builds it"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; gap: the pin builds it"]
     cylrim_at_rail_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 17.0], Z)], &[];
     lblock_at_rail_round: LBlock, Round, [split(FLOOR, [0.0, 16.0, 0.0], Y)], &[];
     lblock_at_rail_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 16.0, 0.0], Y)], &[];
@@ -554,71 +557,71 @@ rows! {
     bossfoot_1in_1out_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.5], Z), split(BOSS, [0.0, 0.0, 18.0], Z)], &[];
 
     // two and three strips inside the band
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_2strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.0], Z)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_2strips_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.0], Z)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_3strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_3strips_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_round: LBlock, Round, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_chamfer: LBlock, Chamfer, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF?B: a strip in the boss wall band: Unrolled Concave; pin fails too"]
+    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_2strips_cyl_round: BossFoot, Round, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 12.0], Z)], &[];
-    #[ignore = "PF?B: a strip in the boss wall band: Unrolled Concave; pin fails too"]
+    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_2strips_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 12.0], Z)], &[];
-    #[ignore = "PF?B: a strip in the boss wall band: Unrolled Concave; pin fails too"]
+    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_3strips_cyl_round: BossFoot, Round, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 11.8], Z), split(BOSS, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF?B: a strip in the boss wall band: Unrolled Concave; pin fails too"]
+    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_3strips_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 11.8], Z), split(BOSS, [0.0, 0.0, 12.5], Z)], &[];
 
     // a slanted split the rail crosses partway
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_round: Box, Round, [SLANT_TOP], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin fails too"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_chamfer: Box, Chamfer, [SLANT_TOP], &[];
-    #[ignore = "PF?F: the slanted split across both bands: Geom Crossing; pin fails too"]
+    #[ignore = "PF2356: the slanted split across both bands: Geom Crossing; parity: the pin fails too"]
     twoedges_slant_both_round: TwoEdges, Round, [split(TOP, [0.0, 2.0, 0.0], [-0.65, 1.0, 0.0])], &[];
-    #[ignore = "PF?F: the slanted split across both bands: Geom Crossing; pin fails too"]
+    #[ignore = "PF2356: the slanted split across both bands: Geom Crossing; parity: the pin fails too"]
     twoedges_slant_both_chamfer: TwoEdges, Chamfer, [split(TOP, [0.0, 2.0, 0.0], [-0.65, 1.0, 0.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_floor_round: LBlock, Round, [split(FLOOR, [0.0, 18.0, 0.0], [0.1, 1.0, 0.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 18.0, 0.0], [0.1, 1.0, 0.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_wall_round: LBlock, Round, [split(WALL, [20.0, 0.0, 14.0], [0.1, 0.0, 1.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_wall_chamfer: LBlock, Chamfer, [split(WALL, [20.0, 0.0, 14.0], [0.1, 0.0, 1.0])], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin fails too"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     cylrim_slant_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin fails too"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     cylrim_slant_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin fails too"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     bossfoot_slant_cyl_round: BossFoot, Round, [split(BOSS, [30.0, 30.0, 13.0], [0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF?C: a split circle on the cylinder wall: AtSeam; pin fails too"]
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     bossfoot_slant_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [30.0, 30.0, 13.0], [0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     halfcyl_slant_side_round: HalfCyl, Round, [split(HC_SIDE, [-7.5, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF?D: the slanted split across the rail: PassesOverEndFace; pin fails too"]
+    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     halfcyl_slant_side_chamfer: HalfCyl, Chamfer, [split(HC_SIDE, [-7.5, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
 
     // a split reaching the picked edge
@@ -631,14 +634,14 @@ rows! {
     box_across_short_round: Box, Round, [split(TOP, [39.7, 0.0, 0.0], X)], BOX_SHORT;
     box_across_short_chamfer: Box, Chamfer, [split(TOP, [39.7, 0.0, 0.0], X)], BOX_SHORT;
     cylrim_chord_round: CylRim, Round, [split(DISC, [13.5, 0.0, 0.0], X)], RIM_E2;
-    #[ignore = "PF?G: a chord of the top in the rim band; pin builds it"]
+    #[ignore = "PF2357: a chord of the top in the rim band; gap: the pin builds it"]
     cylrim_chord_chamfer: CylRim, Chamfer, [split(DISC, [13.5, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_round: CylRim, Round, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_chamfer: CylRim, Chamfer, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_1pick_round: CylRim, Round, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E;
     cylrim_across_top_1pick_chamfer: CylRim, Chamfer, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E;
     cylrim_two_chords_round: CylRim, Round, [split(DISC, [13.0, 0.0, 0.0], X), split([13.8, 0.0, 20.0], [14.0, 0.0, 0.0], X)], RIM_E2;
-    #[ignore = "PF?G: a chord of the top in the rim band; pin fails too"]
+    #[ignore = "PF2357: a chord of the top in the rim band; parity: the pin fails too"]
     cylrim_two_chords_chamfer: CylRim, Chamfer, [split(DISC, [13.0, 0.0, 0.0], X), split([13.8, 0.0, 20.0], [14.0, 0.0, 0.0], X)], RIM_E2;
 
     // two bands
@@ -650,26 +653,26 @@ rows! {
     // a three-edge corner
     corner3_strip_far_round: Corner3, Round, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
     corner3_strip_far_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin fails too"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_top_round: Corner3, Round, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin fails too"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_top_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin fails too"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_front_round: Corner3, Round, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin fails too"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_front_chamfer: Corner3, Chamfer, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
     corner3_through_vertex_round: Corner3, Round, [split(TOP, [0.0; 3], [1.0, -1.0, 0.0])], &[];
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin builds it"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; gap: the pin builds it"]
     corner3_slant_top_round: Corner3, Round, [SLANT_TOP], C3_TOP;
-    #[ignore = "PF?E: a split vertex in a corner band: TooLarge 1.99; pin fails too"]
+    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_slant_top_chamfer: Corner3, Chamfer, [SLANT_TOP], C3_TOP;
 
     // a Join
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin builds it"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); gap: the pin builds it"]
     boxjoin_slant_top_round: BoxJoin, Round, [SLANT_TOP], &[];
-    #[ignore = "PF?A: a split edge in the band is taken for a rollover (Unrolled Rollover); pin builds it"]
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); gap: the pin builds it"]
     boxjoin_slant_top_chamfer: BoxJoin, Chamfer, [SLANT_TOP], &[];
     boxjoin_slant_front_round: BoxJoin, Round, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
-    #[ignore = "PF?H: the slanted front split at a Join: Overflow Unsettled NoCrossing; pin fails too"]
+    #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
     boxjoin_slant_front_chamfer: BoxJoin, Chamfer, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
 }
