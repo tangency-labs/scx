@@ -2248,3 +2248,26 @@ fn a_cubic_b_spline_is_boxed_from_its_knot_points_with_no_cell() {
         }
     }
 }
+
+/// A cubic whose largest `y` is a corner (a knot of multiplicity 3, the control point
+/// `(3, 10)`) with both spans rising to it under a hull that passes it (control `y` 11), so
+/// both are searched: the knot points are float values (PF1689), only the search's bar, and
+/// the side is still proved by the spans, the cells at the corner holding both sides'
+/// slopes. The outer side holds the corner and the inner one reaches it.
+#[test]
+fn a_corner_peak_between_two_searched_spans_is_held() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let ys = [0.0, 11.0, 9.0, 10.0, 9.0, 11.0, 0.0];
+    let pts: Vec<[f64; 3]> = ys
+        .iter()
+        .zip(0..)
+        .map(|(&y, i)| [f64::from(i), y, 0.0])
+        .collect();
+    let c = nurbs_curve(3, &knots, &pts, None);
+    let body = wire(&c, 0.0, 1.0);
+    let got = boxes(&body, None);
+    let truth = [0.0, 0.0, 0.0, 6.0, 10.0, 0.0];
+    assert_tight("corner", &got.outer, truth, 3.0 * zone(&body));
+    assert_inner("corner", &got, truth, 1e-3 * zone(&body) + 1e-12);
+    assert!(edge_work(&body) > 6, "the two spans are searched");
+}
