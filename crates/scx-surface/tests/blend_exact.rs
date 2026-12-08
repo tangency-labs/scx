@@ -907,3 +907,40 @@ fn the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above() {
         }
     }
 }
+
+/// A pocket's floor round whose ball is nearly as wide as the hole (row `PF2362`, the
+/// geometry of #20176's stem foot at r 1.9 on a concave R2 corner): the wall's offset is a
+/// tube of radius `big - r` about the axis, so the whole system's column along the wall's turn
+/// is only `big - r` long. Started a turn of 0.6 rad (and of -1.1 rad) away on the wall, the
+/// station's Newton still finds the closed form and it is proved: the centre
+/// `(rho cos t, rho sin t, r)`, the feet below it on the floor and on the wall at `big` out.
+/// (#20176 itself fails elsewhere: the pin's own solve in the edge's plane fails there too,
+/// research 88 `blend-station-2 slice 1`.)
+#[test]
+fn a_ball_nearly_as_wide_as_the_hole_is_found_from_a_far_seed() {
+    for (big, r) in [(2.0, 1.9), (2.0, 1.998), (11.1125, 11.0)] {
+        let b = boss(big, r, true, Size::Constant(mm(r)), Section::Circle);
+        let rho = big - r;
+        for t in [0.0, 0.4, 2.5] {
+            for off in [0.6, -1.1] {
+                let floor = Point2::new(rho * fmath::cos(t), rho * fmath::sin(t));
+                let wall = Point2::new(big * (t + off), 0.3 * r);
+                let s = b.station_from(t, [floor, wall]).unwrap();
+                let (c, sn) = (fmath::cos(t), fmath::sin(t));
+                let want = [
+                    Point3::new(rho * c, rho * sn, r),
+                    Point3::new(rho * c, rho * sn, 0.0),
+                    Point3::new(big * c, big * sn, r),
+                ];
+                let [f0, f1] = s.feet();
+                for (got, want) in [s.centre(), f0, f1].into_iter().zip(want) {
+                    assert!(
+                        got.distance(want) < 1e-9 * big,
+                        "big {big} r {r} t {t} off {off}: {got:?} vs {want:?}"
+                    );
+                }
+                assert!(s.bound() < 1e-6 * big, "{}", s.bound());
+            }
+        }
+    }
+}
