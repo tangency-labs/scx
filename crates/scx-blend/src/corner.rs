@@ -2245,7 +2245,7 @@ pub(crate) fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option
 }
 
 /// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
-fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
+pub(crate) fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
     ask_of(plan, asks, e).and_then(|a| a.size.radius())
 }
 

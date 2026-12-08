@@ -40,10 +40,6 @@ use scx_surface::Surface;
 /// shorter step (it was 0.1, PF2117).
 const TURN: f64 = 0.015_707_963_267_948_967;
 
-/// The most a chord closing on a tangent end may leave the march's tangent ([`close`]), in
-/// radians: the step's old bound, kept there, where the surfaces' normals close up.
-const CLOSE_TURN: f64 = 0.1;
-
 /// The least cosine between a marched step's chord and the one before it (0.9 degree). The
 /// rib is a polyline, so each inner state is a corner, and Full's check fails a corner over
 /// one degree (`AssertValid` test 8, [`scx_curve::COSINE_TOL`]; PF2117): a short rib of a
@@ -1366,7 +1362,11 @@ const CLOSE_PIECES: f64 = 16.0;
 
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), and the
-/// chord must leave `cur` within [`CLOSE_TURN`] of the march's tangent `t`. It is cut into
+/// chord must leave `cur` within a step's [`TURN`] of the march's tangent `t`: a chord turning
+/// more is a kink in the rib the march itself would not step (row `PF2367`: at the blend-track
+/// stand-in `20980` r4 the step's old bound of 0.1 let a close turn 0.025, where the pin
+/// refuses the cut, `SrfSrfNoCurveThroughEnds`; the closes the corpus builds turn under
+/// 0.002). It is cut into
 /// `pieces` equal pieces, checked once ([`close_in`]).
 /// Returns the states after `cur` to the end, each with its largest distance.
 fn close(
@@ -1378,7 +1378,7 @@ fn close(
 ) -> Option<Vec<(State, f64)>> {
     let c = last.p - cur.p;
     let d = c.length();
-    if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(CLOSE_TURN) {
+    if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(TURN) {
         return None;
     }
     let (ua, a) = pair.foot(0, cur.uv[0], last.p)?;
