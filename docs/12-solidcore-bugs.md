@@ -232,7 +232,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
-- [`concave-nxn-ring-corner-below-torus`](#concave-nxn-ring-corner-below-torus): a concave N x N corner where a ball rolls on a plane round an upright round's cylinder may be filled below the exact ring torus, so the body is a little too small.
 
 ## Wrong solids
 
@@ -2535,15 +2534,6 @@ Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx
 
 Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`; scx-difftest t_kraw `operator_better` and `taylor_better` label each recorded input where scx's norm is the NaN and the rest is the pin's to the bit.
 
-### `concave-nxn-ring-corner-below-torus`
-
-**A concave N x N corner where a ball of radius `r` rolls on a plane `T` round an upright round's cylinder may be filled below the exact ring torus, so the body is a little too small.** The corner's four sides are circles of one torus: `K`'s contact circle, `A`'s and `B`'s sections (meridians) and the foot circle on `T`. The rolling-ball surface between them is that torus (every point at `r` from the ball's centre circle). The input: the concave N x N tests of `t_blend_replay` on `box_diff_cyl`-type bodies with every edge rounded 0.5. Each body has four such corners on its plane faces (`r` 0.5, major radius 1, a quarter turn).
-- The truth: the torus. Its volume is Pappus's, met to 1e-9 by scx's torus corner in `scx-blend` `mixed_saddle::boss_corner_below_the_fold_meets_pappus`, where the Coons fill of the same sides was 4.1e-7 off.
-- The pin (303f928276, from the recorded whole-body volumes; the corner faces were not probed): at `K` 1.0 its bodies are 7.5e-3 to 1.2e-2 under scx's. Before row PF2253 scx filled these four corners with a Coons patch, 3.48e-4 under the torus each. The torus put scx 1.39e-3 further from the pin on every body, at `K` 0.3 as well. So the pin's corners are not the torus at the same volume. Part of the gap is the curved-`T` corners' fill shape (`PF1712`), so the plane corners' share is not isolated. A face-level probe is owed before this leaves Suspected.
-- scx (row PF2253, repin-group-6 slice 2): `mixed::concave_nxn::ring_torus` builds the exact torus once every side is proved a circle of it. The four tests' `Own` volumes are scx's torus bodies.
-
-Evidence: research 88, "repin-group-6 slice 2 as built"; `scx-difftest t_blend_replay::a_concave_nxn_corner_{beside_a_net_round,on_a_curved_face,on_a_sphere,on_a_nurbs_face}_takes_the_pins_route`.
-
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
@@ -2571,6 +2561,7 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+- `concave-nxn-ring-corner-below-torus`: the pin's plane-`T` concave N x N corners where a ball rolls round an upright round's cylinder are the exact ring torus, as scx's are since row PF2253. A face-level probe at pin ba1011fe0d (row PF2308) built the four concave N x N bodies of `t_blend_replay` (`a_concave_nxn_corner_{on_a_curved_face,on_a_sphere,on_a_nurbs_face}_takes_the_pins_route`, `K` 0.3 and 1.0, the recorded volumes to 1e-12). Each has two such corners, on the faces `y = 5` and `z = 5` (not four). Each corner face is a rational spline whose points on a 41 x 41 grid of its domain lie within 2.1e-15 of the torus (major 1, minor 0.5, about the upright's axis). scx's corners are the same two tori. So the 8.9e-3 to 1.3e-2 by which the pin's bodies sit under scx's at `K` 1.0 (the `Own` rows) comes from the curved-`T` corner (row PF1712), not from these corners (research 88, "repin-group-9 slice 1 as built").
 - `pin-fixture-operands-fail-full`: some operands the pin's own tests start from fail scx's Full check as given, so a result carries the fault where the operation never touched it. This is a fixture issue, not a fault of the operation. The `fillets_pin_tests` input of `pt-a0537c98ef42b37e` records every edge at accuracy 0.01, the ratio limit (`WideEdge`). The converted `fillet1019` part has a stored `Radius` curve fault on edges 4 and 5 and a `Sharp` trim on edge 4 (faces 1 and 8). The difftest suites read such a result less what it inherits from the operand (`scx_rig::check::inherited`, PF2140, PF2144, ruled 12-06; research 88, "check-fails-1 slice 3 as built").
 
 ### `edge-roll-curved-end-refused`

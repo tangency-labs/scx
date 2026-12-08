@@ -18,6 +18,7 @@ trait Form {
 struct Analytic<F> {
     uv: [f64; 4],
     breaks: [Vec<f64>; 2],
+    joints: [Vec<f64>; 2],
     f: F,
 }
 
@@ -26,6 +27,7 @@ impl<F: Form> Analytic<F> {
         Self {
             uv,
             breaks: [Vec::new(), Vec::new()],
+            joints: [Vec::new(), Vec::new()],
             f,
         }
     }
@@ -40,6 +42,12 @@ impl<F: Form> SurfaceFn<3> for Analytic<F> {
         match axis {
             ParamAxis::U => &self.breaks[0],
             ParamAxis::V => &self.breaks[1],
+        }
+    }
+    fn joints(&self, axis: ParamAxis) -> &[f64] {
+        match axis {
+            ParamAxis::U => &self.joints[0],
+            ParamAxis::V => &self.joints[1],
         }
     }
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
@@ -701,4 +709,88 @@ fn errors_name_themselves() {
     let d = ApproximateError::Defect { why: "x" };
     assert_eq!(d.kind(), ErrorKind::Defect);
     assert!(std::error::Error::source(&d).is_none());
+}
+
+/// `(x - at)^3` where `x >= at`, else 0: twice differentiable across `at`, its third
+/// derivative stepping there.
+fn plus_cube<T: Trig>(x: T, at: f64) -> T {
+    let d = x - k::<T>(at);
+    let (lo, hi) = d.ends();
+    if lo >= 0.0 {
+        d * d * d
+    } else if hi <= 0.0 {
+        k(0.0)
+    } else {
+        (d * d * d).join(k(0.0))
+    }
+}
+
+/// The joints of [`Steps`] each way.
+const STEP_AT: [f64; 5] = [0.15, 0.3, 0.5, 0.65, 0.85];
+
+/// `(u, v, sin 3u cos 2v + sum (u - j)+^3 + sum (v - j)+^3)` over the unit square: a smooth
+/// height plus cubic steps whose third derivative steps at each of [`STEP_AT`], each way, as
+/// an offset steps at its base's knots.
+struct Steps;
+
+impl Form for Steps {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (s3u, _) = (u * k::<T>(3.0)).sin_cos();
+        let (_, c2v) = (v * k::<T>(2.0)).sin_cos();
+        let mut z = s3u * c2v;
+        for j in STEP_AT {
+            z = z + plus_cube(u, j) + plus_cube(v, j);
+        }
+        [u, v, z]
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        // The height in f64 is the form itself: the same height at the same (u, v).
+        (x[2] - self.at(x[0], x[1])[2]).abs()
+    }
+}
+
+fn steps() -> Analytic<Steps> {
+    let mut f = Analytic::new([0.0, 1.0, 0.0, 1.0], Steps);
+    f.breaks = [STEP_AT.to_vec(), STEP_AT.to_vec()];
+    f.joints = [STEP_AT.to_vec(), STEP_AT.to_vec()];
+    f
+}
+
+#[test]
+fn a_jointed_source_starts_at_its_joints() {
+    // Row PF2212 (the pin's certified offset starts at the base's breakpoints): the first fit
+    // already has every joint, `p - 1` times, so an aim it meets ends there.
+    let f = steps();
+    let a = run(&f, 10.0);
+    assert_eq!(a.ended, Ended::Within);
+    assert_eq!(a.fits, 1);
+    let twice: Vec<f64> = STEP_AT.iter().flat_map(|&j| [j, j]).collect();
+    assert_eq!(interior(&a), [twice.clone(), twice]);
+    check_against_truth(&f, &a);
+}
+
+#[test]
+fn a_jointed_source_takes_the_span_cap_past_the_point_cap() {
+    // Row PF2212: past `most` control points a source with joints may still take up to
+    // `MAX_SPANS` spans each way, as the pin's certified offset may; one without joints stops
+    // at the point cap (`the_cap_ends_the_search_with_the_last_fit`).
+    let f = steps();
+    let limits = Limits {
+        most: 100,
+        split: SPLIT,
+    };
+    let a = search(
+        &mut Certified::new(&f),
+        &aim(1e-8),
+        limits,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect("searches");
+    assert_eq!(a.ended, Ended::Within);
+    assert!(a.bound.is_certified());
+    let points =
+        (a.surface.knots(ParamAxis::U).len() - 4) * (a.surface.knots(ParamAxis::V).len() - 4);
+    assert!(points > 100, "{points}");
+    check_against_truth(&f, &a);
 }
