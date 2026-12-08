@@ -39,6 +39,7 @@ use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::cos;
 use scx_num::math::EFF_ZERO_SQRT;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::OffsetError;
@@ -62,7 +63,7 @@ pub(crate) fn overhang_on_opening(
     cx: &mut Cx<'_>,
 ) -> Result<Option<VertexId>, OffsetError> {
     let parallel = cos(PARALLEL_ANGLE_RAD);
-    let tol = body.resolution().zone().mm();
+    let tol = Accuracy::of_zone(body.resolution().zone());
     let mut budget = cx.budget();
     let stop = cx.stop;
     let mut normal = |f: FaceId, v: VertexId| outward_at(body, f, v, &mut budget, stop);
@@ -82,7 +83,7 @@ pub(crate) fn overhang_on_opening(
                 };
                 // P on O's plane, facing away from it
                 if pp.outward.dot(out_o) > -1.0 + EFF_ZERO_SQRT
-                    || (pp.point - on_o).dot(out_o).abs() > tol
+                    || tol.short_of(Length::from_mm((pp.point - on_o).dot(out_o).abs()))
                 {
                     continue;
                 }
@@ -208,14 +209,14 @@ fn share_an_edge(body: &Brep, a: FaceId, b: FaceId) -> bool {
 /// the edge's interval ([`scx_curve::Curve::hull_points`]: a NURBS curve's control points, a
 /// conic piece's ends and tangent corner), which follow the plane at any angle; else the
 /// corners of its enclosure ([`scx_curve::Curve::enclose_over`]). `false` for a collapsed edge.
-fn edge_on_plane(body: &Brep, e: EdgeId, on: Point3, n: Vec3, tol: f64) -> bool {
+fn edge_on_plane(body: &Brep, e: EdgeId, on: Point3, n: Vec3, tol: Accuracy) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return false;
     };
-    let tol = tol.max(edge.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
+    let tol = tol.max(edge.accuracy().map_or(Accuracy::ZERO, |r| r.acc));
     let (a, b) = (interval.min(), interval.max());
     if let Some((points, err)) = curve.hull_points(a, b) {
         return !points.is_empty() && points_on_plane(points.iter().map(|&p| (p, err)), on, n, tol);
@@ -244,23 +245,23 @@ fn points_on_plane(
     mut points: impl Iterator<Item = (Point3, f64)>,
     on: Point3,
     n: Vec3,
-    tol: f64,
+    tol: Accuracy,
 ) -> bool {
     let reach = n.x.abs() + n.y.abs() + n.z.abs();
     points.all(|(p, err)| {
         let d = p - on;
         let rounding =
             gamma(4) * (d.x.abs() * n.x.abs() + d.y.abs() * n.y.abs() + d.z.abs() * n.z.abs());
-        d.dot(n).abs() + err * reach + rounding <= tol
+        tol.covers(Length::from_mm(d.dot(n).abs() + err * reach + rounding))
     })
 }
 
 /// Whether face `f` has a vertex off the plane through `on` of unit normal `n` by more than
 /// `tol`: a face that leaves the plane, not a piece of it.
-fn leaves_plane(body: &Brep, f: FaceId, on: Point3, n: Vec3, tol: f64) -> bool {
+fn leaves_plane(body: &Brep, f: FaceId, on: Point3, n: Vec3, tol: Accuracy) -> bool {
     vertices_of(body, f).into_iter().any(|v| {
         body.vertex(v)
-            .is_some_and(|at| (at.point() - on).dot(n).abs() > tol)
+            .is_some_and(|at| tol.short_of(Length::from_mm((at.point() - on).dot(n).abs())))
     })
 }
 
@@ -272,6 +273,10 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+
+    fn tol(mm: f64) -> Accuracy {
+        Accuracy::of_zone(Length::from_mm(mm))
+    }
 
     /// The pin's `a_line_on_an_oblique_plane_is_on_it_by_its_ends`: the segment from (0, 0, 0)
     /// to (1, 1, 0), by its two ends, lies on the plane x = y, square to the XY plane at 45
@@ -285,24 +290,24 @@ mod tests {
             (Point3::new(0.0, 0.0, 0.0), 0.0),
             (Point3::new(1.0, 1.0, 0.0), 0.0),
         ];
-        assert!(points_on_plane(ends.into_iter(), on, n, 1e-6));
+        assert!(points_on_plane(ends.into_iter(), on, n, tol(1e-6)));
         let off = n * 0.001;
         let moved = ends.map(|(p, e)| (p + off, e));
-        assert!(!points_on_plane(moved.into_iter(), on, n, 1e-6));
-        assert!(points_on_plane(moved.into_iter(), on, n, 0.01));
+        assert!(!points_on_plane(moved.into_iter(), on, n, tol(1e-6)));
+        assert!(points_on_plane(moved.into_iter(), on, n, tol(0.01)));
         // a point's own error counts along the normal
         assert!(!points_on_plane(
             [(Point3::new(0.5, 0.5, 0.0), 1e-6)].into_iter(),
             on,
             n,
-            1e-6
+            tol(1e-6)
         ));
         // a NaN is off the plane
         assert!(!points_on_plane(
             [(Point3::new(f64::NAN, 0.0, 0.0), 0.0)].into_iter(),
             on,
             n,
-            1.0
+            tol(1.0)
         ));
     }
 
@@ -332,7 +337,7 @@ mod tests {
             .unwrap()
             .id();
         let n = Vec3::new(d, -d, 0.0);
-        assert!(edge_on_plane(&b, edge, tip, n, 1e-6));
-        assert!(!edge_on_plane(&b, edge, tip + n * 0.001, n, 1e-6));
+        assert!(edge_on_plane(&b, edge, tip, n, tol(1e-6)));
+        assert!(!edge_on_plane(&b, edge, tip + n * 0.001, n, tol(1e-6)));
     }
 }

@@ -6,10 +6,11 @@
 use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
 /// A loop's vertex: its id, point and recorded accuracy (zero when none is recorded).
-type Corner = (VertexId, Point3, f64);
+type Corner = (VertexId, Point3, Accuracy);
 
 /// A vertex where a face's outline touches itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,14 +42,14 @@ pub fn outline_touch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<OutlineTouch>, BodyqError> {
-    let floor = body.resolution().xsect().mm();
+    let floor = Accuracy::of_zone(body.resolution().xsect());
     for face in body.faces() {
         let mut loops: Vec<(Vec<Corner>, Vec<EdgeId>)> = Vec::new();
         for lp in face.loops() {
             let (mut vertices, mut edges) = (Vec::new(), Vec::new());
             for u in lp.uses() {
                 let v = u.start();
-                let acc = v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
+                let acc = v.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
                 vertices.push((v.id(), v.point(), acc));
                 edges.push(u.edge().id());
             }
@@ -86,7 +87,7 @@ pub fn outline_touch(
                         let ea = body
                             .edge(e)
                             .and_then(scx_brep::Edge::accuracy)
-                            .map_or(0.0, |r| r.acc.reveal_length().mm());
+                            .map_or(Accuracy::ZERO, |r| r.acc);
                         let near =
                             match scx_bodyq::closest_to_point(body, &[], &[e], point, budget, stop)
                             {
@@ -94,7 +95,7 @@ pub fn outline_touch(
                                 Err(BodyqError::Unsupported(_)) => continue,
                                 Err(other) => return Err(other),
                             };
-                        if near.is_some_and(|n| n.distance.mm() <= floor.max(va + ea)) {
+                        if near.is_some_and(|n| floor.max(va + ea).covers(n.distance)) {
                             return Ok(Some(found));
                         }
                     }

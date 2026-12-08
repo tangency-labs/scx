@@ -40,7 +40,7 @@ use scx_local::{LocalError, delete_faces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -89,7 +89,7 @@ pub(crate) fn squeezed(
         return Ok(None);
     }
     let moved: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    let tol = body.resolution().zone().mm();
+    let tol = Accuracy::of_zone(body.resolution().zone());
     let mut done: Option<Done<Offset>> = None;
     // Every pass deletes a face that is not moved, so there are fewer than the body's faces.
     for _ in 0..body.faces().len() {
@@ -127,7 +127,7 @@ pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &S
     if moved.contains(&c) {
         return false;
     }
-    let tol = body.resolution().zone().mm();
+    let tol = Accuracy::of_zone(body.resolution().zone());
     let mut levels = Vec::with_capacity(asks.len());
     for &(f, x) in asks {
         match outward_level(body, f) {
@@ -188,7 +188,7 @@ fn then(prev: Option<Done<Offset>>, cut: Done<Offset>) -> Done<Offset> {
 /// with the landing planes and the faces that close beside them at the distance deleted
 /// ([`scx_local::delete_faces`]). The planes that do not land move on, on that body, and meet
 /// the face that stays as the pin's do. `None` where no moved plane lands.
-fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Landing> {
+fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: Accuracy) -> Option<Landing> {
     let mut landed = Vec::new();
     let mut gone = Vec::new();
     for &f in moved {
@@ -204,7 +204,9 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     continue;
                 };
                 let at = closing.height * distance > 0.0
-                    && (closing.height.abs() - distance.abs()).abs() <= closing.tolerance;
+                    && closing.tolerance.covers(Length::from_mm(
+                        (closing.height.abs() - distance.abs()).abs(),
+                    ));
                 if at {
                     // A face that stays facing the moved plane (a block's top lowered onto
                     // its bottom) is no landing: the solid between closes, the winding
@@ -253,7 +255,7 @@ fn first_closing(
     body: &Brep,
     moved: &[FaceId],
     distance: f64,
-    tol: f64,
+    tol: Accuracy,
     stop: &Stop,
 ) -> Vec<FaceId> {
     let mut planes = Vec::with_capacity(moved.len());
@@ -264,7 +266,7 @@ fn first_closing(
         planes.push((f, l));
     }
     // Each closing face beside the moved planes: its height and slack.
-    let mut closing: Vec<(f64, f64, FaceId)> = Vec::new();
+    let mut closing: Vec<(f64, Accuracy, FaceId)> = Vec::new();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
         let Some(face) = body.face(f) else {
@@ -287,7 +289,8 @@ fn first_closing(
                 if height * distance <= 0.0 {
                     continue;
                 }
-                let near = height.abs() - tolerance;
+                // the closing's least height: the low end of its range
+                let near = tolerance.lowest(Length::from_mm(height.abs())).mm();
                 if meets_staying {
                     if stays.is_none_or(|x| near < x) {
                         stays = Some(near);
@@ -306,7 +309,7 @@ fn first_closing(
     }
     closing
         .iter()
-        .filter(|&&(h, t, _)| h - first <= slack + t)
+        .filter(|&&(h, t, _)| (slack + t).covers(Length::from_mm(h - first)))
         .map(|&(_, _, c)| c)
         .collect()
 }
@@ -340,7 +343,7 @@ fn outward_plane(body: &Brep, f: FaceId) -> Option<Plane> {
 /// the way the moved plane does (the two merge; one facing it closes the solid between).
 struct Closing {
     height: f64,
-    tolerance: f64,
+    tolerance: Accuracy,
     meets_staying: bool,
     merges: bool,
 }
@@ -349,10 +352,10 @@ struct Closing {
 /// at that height: its tolerance `acc` and a bound on the height's rounding (each difference
 /// of coordinates rounded once, then three products and their sum, so at most gamma(5) of the
 /// sum of the products' magnitudes).
-fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
+fn height(p: Plane, x: Point3, acc: Accuracy) -> (f64, Accuracy) {
     let (n, d) = (p.normal, x - p.origin);
     let magnitude = n.x.abs() * d.x.abs() + n.y.abs() * d.y.abs() + n.z.abs() * d.z.abs();
-    (n.dot(d), acc + gamma(5) * magnitude)
+    (n.dot(d), acc + Length::from_mm(gamma(5) * magnitude))
 }
 
 /// The height along `p`'s normal at which face `c`, beside a moved face on the plane `p`,
@@ -366,16 +369,15 @@ fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
 /// a plane lying in the moved plane at that height (a pocket's top beside its wall, the floor
 /// raised to the top), the move meets a face that stays there and the faces would merge:
 /// the closing is marked `meets_staying`, no event, and a bound for the events beyond it.
-fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Option<Closing> {
+fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: Accuracy) -> Option<Closing> {
     let face = body.face(c)?;
     if !matches!(face.surface(), Surface::Plane(_)) {
         return None;
     }
-    let acc =
-        |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
-    let mut far: Vec<(f64, f64)> = Vec::new();
+    let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(Accuracy::ZERO, |r| r.acc));
+    let mut far: Vec<(f64, Accuracy)> = Vec::new();
     let mut far_edges = Vec::new();
-    let mut tolerance = 0.0_f64;
+    let mut tolerance = Accuracy::ZERO;
     let mut on_p = false;
     for u in face.uses() {
         let e = u.edge();
@@ -392,7 +394,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
         for v in [e.start(), e.end()] {
             let (h, slack) = height(p, v.point(), acc(v));
             tolerance = tolerance.max(acc(v));
-            if h.abs() > slack {
+            if slack.short_of(Length::from_mm(h.abs())) {
                 ends_far += 1;
                 far.push((h, slack));
             } else {
@@ -408,7 +410,8 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
         }
     }
     let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
-    let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
+    let at_top =
+        |(h, slack): (f64, Accuracy)| (slack + top_slack).covers(Length::from_mm((h - top).abs()));
     if !on_p || !far.iter().all(|&x| at_top(x)) {
         return None;
     }
@@ -501,7 +504,7 @@ fn axis_distance(origin: Point3, axis: Vec3, x: Point3) -> (f64, f64) {
 
 /// Vertex point `x`'s level (the distance the surface moves along its outward normal to reach
 /// it) and how far it may be from it: its tolerance `acc` and the level's rounding.
-fn level_height(l: Level, x: Point3, acc: f64) -> (f64, f64) {
+fn level_height(l: Level, x: Point3, acc: Accuracy) -> (f64, Accuracy) {
     match l {
         Level::Plane(p) => height(p, x, acc),
         Level::Cylinder {
@@ -511,7 +514,10 @@ fn level_height(l: Level, x: Point3, acc: f64) -> (f64, f64) {
             sign,
         } => {
             let (rho, err) = axis_distance(origin, axis, x);
-            (sign * (rho - radius), acc + err + gamma(1) * radius)
+            (
+                sign * (rho - radius),
+                acc + Length::from_mm(err) + Length::from_mm(gamma(1) * radius),
+            )
         }
     }
 }
@@ -522,7 +528,7 @@ fn closes_at_any(
     c: FaceId,
     l: Level,
     moved: &[FaceId],
-    tol: f64,
+    tol: Accuracy,
     stop: &Stop,
 ) -> Option<Closing> {
     match l {
@@ -537,9 +543,9 @@ fn closes_at_any(
 fn edge_level_range(
     e: scx_brep::Edge<'_>,
     l: Level,
-    acc: f64,
+    acc: Accuracy,
     stop: &Stop,
-) -> Option<[(f64, f64); 2]> {
+) -> Option<[(f64, Accuracy); 2]> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
@@ -561,9 +567,9 @@ fn curve_level_range(
     curve: &Curve,
     interval: scx_num::extent1d::Extent1d,
     l: Level,
-    acc: f64,
+    acc: Accuracy,
     stop: &Stop,
-) -> Option<[(f64, f64); 2]> {
+) -> Option<[(f64, Accuracy); 2]> {
     let Level::Cylinder { origin, axis, .. } = l else {
         return None;
     };
@@ -617,13 +623,13 @@ fn curve_level_range(
 }
 
 /// The least and greatest level ([`level_height`]) over the points `at`, each with its slack.
-fn extremes(at: Vec<Point3>, l: Level, origin: Point3, acc: f64) -> [(f64, f64); 2] {
-    let mut lo = (f64::INFINITY, 0.0);
-    let mut hi = (f64::NEG_INFINITY, 0.0);
+fn extremes(at: Vec<Point3>, l: Level, origin: Point3, acc: Accuracy) -> [(f64, Accuracy); 2] {
+    let mut lo = (f64::INFINITY, Accuracy::ZERO);
+    let mut hi = (f64::NEG_INFINITY, Accuracy::ZERO);
     for x in at {
         let (h, slack) = level_height(l, x, acc);
         // the closed form's own rounding: the edge's points within their accuracy
-        let slack = slack + gamma(16) * (x - origin).length();
+        let slack = slack + Length::from_mm(gamma(16) * (x - origin).length());
         if h < lo.0 {
             lo = (h, slack);
         }
@@ -642,7 +648,7 @@ fn solved(
     interval: scx_num::extent1d::Extent1d,
     origin: Point3,
     axis: Vec3,
-    acc: f64,
+    acc: Accuracy,
     stop: &Stop,
     at: &mut Vec<Point3>,
 ) -> Option<()> {
@@ -653,9 +659,12 @@ fn solved(
             view,
             farthest,
         };
-        // O(the curve's pieces): one certified zero search, as the pin's solve.
+        // O(the curve's pieces): one certified zero search, as the pin's solve. Its
+        // tolerance is the level's accuracy, which `point_solve` takes as a number until it
+        // takes an `Accuracy`.
+        let tol = acc.reveal_length().mm();
         let found = curve
-            .point_solve(interval, query, acc, &mut Budget::unlimited(), stop)
+            .point_solve(interval, query, tol, &mut Budget::unlimited(), stop)
             .ok()?;
         for a in found {
             match a.at {
@@ -688,25 +697,24 @@ fn closes_at_level(
     c: FaceId,
     l: Level,
     moved: &[FaceId],
-    tol: f64,
+    tol: Accuracy,
     stop: &Stop,
 ) -> Option<Closing> {
     let face = body.face(c)?;
-    let acc =
-        |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
-    let mut far: Vec<(f64, f64)> = Vec::new();
-    let mut tolerance = 0.0_f64;
+    let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(Accuracy::ZERO, |r| r.acc));
+    let mut far: Vec<(f64, Accuracy)> = Vec::new();
+    let mut tolerance = Accuracy::ZERO;
     let mut on = false;
     let mut edges = Vec::new();
     for u in face.uses() {
         let e = u.edge();
         let mut ends_far = 0;
-        let mut e_acc = 0.0_f64;
+        let mut e_acc = Accuracy::ZERO;
         for v in [e.start(), e.end()] {
             let (h, slack) = level_height(l, v.point(), acc(v));
             tolerance = tolerance.max(acc(v));
             e_acc = e_acc.max(acc(v));
-            if h.abs() > slack {
+            if slack.short_of(Length::from_mm(h.abs())) {
                 ends_far += 1;
                 far.push((h, slack));
             } else {
@@ -720,7 +728,8 @@ fn closes_at_level(
         edges.push((e, ends_far, e_acc));
     }
     let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
-    let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
+    let at_top =
+        |(h, slack): (f64, Accuracy)| (slack + top_slack).covers(Length::from_mm((h - top).abs()));
     if !on || !far.iter().all(|&x| at_top(x)) {
         return None;
     }
@@ -731,7 +740,10 @@ fn closes_at_level(
             continue;
         }
         let [lo, hi] = edge_level_range(e, l, e_acc, stop)?;
-        if lo.0 < band_lo - lo.1 - top_slack || hi.0 > band_hi + hi.1 + top_slack {
+        // each end's range against the band widened by both slacks
+        let below = top_slack.lowest(lo.1.lowest(Length::from_mm(band_lo)));
+        let above = top_slack.highest(hi.1.highest(Length::from_mm(band_hi)));
+        if lo.0 < below.mm() || hi.0 > above.mm() {
             return None;
         }
         if ends_far == 2 {
@@ -798,20 +810,27 @@ mod tests {
         };
         for (a, b) in [(0.0, core::f64::consts::TAU), (0.4, 2.9), (3.5, 5.0)] {
             let ivl = Extent1d::new(a, b).unwrap();
-            let [lo, hi] = curve_level_range(&curve, ivl, l, 1e-9, &Stop::new()).unwrap();
+            let [lo, hi] = curve_level_range(
+                &curve,
+                ivl,
+                l,
+                Accuracy::of_zone(Length::from_mm(1e-9)),
+                &Stop::new(),
+            )
+            .unwrap();
             let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
             for i in 0..=20_000 {
                 let t = a + (b - a) * f64::from(i) / 20_000.0;
-                let (h, _) = level_height(l, curve.point(t), 0.0);
+                let (h, _) = level_height(l, curve.point(t), Accuracy::ZERO);
                 slo = slo.min(h);
                 shi = shi.max(h);
             }
             assert!(
-                lo.0 <= slo + lo.1 && slo - lo.0 <= 1e-6,
+                lo.0 <= lo.1.highest(Length::from_mm(slo)).mm() && slo - lo.0 <= 1e-6,
                 "{a}..{b}: {lo:?} vs {slo}"
             );
             assert!(
-                hi.0 >= shi - hi.1 && hi.0 - shi <= 1e-6,
+                hi.0 >= hi.1.lowest(Length::from_mm(shi)).mm() && hi.0 - shi <= 1e-6,
                 "{a}..{b}: {hi:?} vs {shi}"
             );
         }

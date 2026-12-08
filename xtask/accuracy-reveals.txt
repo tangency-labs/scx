@@ -16,7 +16,7 @@ scx-local 15 0
 scx-make 13 0
 scx-mass 1 0
 scx-mesh 1 0
-scx-offset 8 0
+scx-offset 1 5
 scx-record 1 0
 scx-repair 12 0
 scx-ssi 1 0

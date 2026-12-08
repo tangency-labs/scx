@@ -43,7 +43,7 @@ use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Fin, Origin};
 use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -549,17 +549,17 @@ fn held(
 /// the term, and the body's complement enters it: the term is not inside the body. One
 /// outside every term is body the terms do not cover. Each is past its accuracy and twice
 /// the resolution, so the Booleans of the certificate would leave a remainder there too.
-struct Samples(Vec<(Point3, f64)>);
+struct Samples(Vec<(Point3, Accuracy)>);
 
 impl Samples {
     fn of(body: &Brep) -> Self {
-        let tol = 2.0 * body.resolution().zone().mm();
-        let mut at: Vec<(Point3, f64)> = body
+        let tol = Accuracy::of_zone(body.resolution().zone()).scaled(2.0);
+        let mut at: Vec<(Point3, Accuracy)> = body
             .vertices()
             .map(|v| {
                 (
                     v.point(),
-                    tol + v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()),
+                    tol + v.accuracy().map_or(Accuracy::ZERO, |r| r.acc),
                 )
             })
             .collect();
@@ -567,7 +567,7 @@ impl Samples {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return None;
             };
-            let acc = tol + e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
+            let acc = tol + e.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
             Some((curve.point(interval.mid()), acc))
         }));
         Self(at)
@@ -577,7 +577,7 @@ impl Samples {
     fn leave(&self, term: &[Side]) -> bool {
         self.0
             .iter()
-            .any(|&(q, m)| term.iter().all(|s| s.depth(q) > m))
+            .any(|&(q, m)| term.iter().all(|s| m.short_of(Length::from_mm(s.depth(q)))))
     }
 
     /// Whether every point lies in one of `terms`, to its margin.
@@ -585,7 +585,7 @@ impl Samples {
         self.0.iter().all(|&(q, m)| {
             terms
                 .iter()
-                .any(|(_, t)| t.iter().all(|s| s.depth(q) >= -m))
+                .any(|(_, t)| t.iter().all(|s| m.covers(Length::from_mm(-s.depth(q)))))
         })
     }
 }
