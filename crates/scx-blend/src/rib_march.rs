@@ -289,6 +289,41 @@ impl Pair<'_> {
             && uv.y <= d.y_max() + sv
     }
 
+    /// Whether `p`, at `uv` on surface `k` outside its bounded domain, lies within the
+    /// tolerance of the surface at `uv` held to the domain: just past its side.
+    fn by_side(&self, k: usize, uv: Point2, p: Point3) -> bool {
+        let Some(Some(d)) = self.dom.get(k) else {
+            return true;
+        };
+        let held = Point2::new(
+            uv.x.clamp(d.x_min(), d.x_max()),
+            uv.y.clamp(d.y_min(), d.y_max()),
+        );
+        self.eval(k, held)
+            .is_some_and(|e| (e.p - p).length() <= self.tol)
+    }
+
+    /// The pair with each bounded domain widened to hold the parameters of `ends`, the rib's
+    /// corrected ends: the pin's `surface_plane_curve` keeps its trace to the domain widened
+    /// to the accepted end parameters (#23575), which a projection onto the end face may
+    /// place within the tolerance past an open side.
+    fn widened(&self, ends: [&State; 2]) -> Self {
+        let mut dom = self.dom;
+        for (k, d) in dom.iter_mut().enumerate() {
+            if let Some(e) = d {
+                let at = ends.iter().filter_map(|st| st.uv.get(k).copied());
+                if let Some(w) = Extent2d::hull([e.min(), e.max()].into_iter().chain(at)) {
+                    *e = w;
+                }
+            }
+        }
+        Self {
+            s: self.s,
+            dom,
+            tol: self.tol,
+        }
+    }
+
     fn state(&self, uv: [Point2; 2]) -> Option<State> {
         let [a, b] = [self.eval(0, uv[0])?, self.eval(1, uv[1])?];
         Some(State {
@@ -302,6 +337,20 @@ impl Pair<'_> {
     /// Newton's method on `A(uv_a) = B(uv_b)`, `(A - q) . t = 0`. `t` is a unit vector: the
     /// plane's row is weighed against the partials' in [`solve4`]'s singular test.
     fn correct(&self, guess: [Point2; 2], q: Point3, t: Vec3) -> Option<State> {
+        self.correct_within(guess, q, t, true)
+    }
+
+    /// [`Pair::correct`], held inside the domains where `bounded`; else a point outside one
+    /// is taken only within the tolerance of its side ([`Pair::by_side`]): a rib's end just
+    /// past an open side (the pin's `surface_plane_curve`, #23575, takes an end within its
+    /// tolerance of an open side), not one on the surface's continuation well past it.
+    fn correct_within(
+        &self,
+        guess: [Point2; 2],
+        q: Point3,
+        t: Vec3,
+        bounded: bool,
+    ) -> Option<State> {
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
             let uv = [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])];
@@ -324,8 +373,10 @@ impl Pair<'_> {
                 let st = self.state(uv)?;
                 let [a, b] = st.at;
                 let ok = (a.p - b.p).length() <= 1e-2 * self.tol
-                    && self.inside(0, uv[0])
-                    && self.inside(1, uv[1]);
+                    && (0..2).all(|k| {
+                        let at = uv.get(k).copied().unwrap_or(uv[0]);
+                        self.inside(k, at) || (!bounded && self.by_side(k, at, st.p))
+                    });
                 return ok.then_some(st);
             }
         }
@@ -539,11 +590,18 @@ pub(crate) fn between(
     // toward it and closes on it (see [`march`]); two tangent ends decline.
     match (start.tangent(chord), fin.tangent(chord)) {
         (Some(t0), Some(t1)) => {
-            let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
-            let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
+            // the ends corrected, each inside the domains or just past a side of one, within
+            // `reach` of the given points, and the domains widened to hold them (#23575)
+            let first = pair
+                .correct_within(uv0, p0, t0, false)
+                .ok_or(Miss::Declined)?;
+            let last = pair
+                .correct_within(uv1, p1, t1, false)
+                .ok_or(Miss::Declined)?;
             if !((first.p - p0).length() <= reach && (last.p - p1).length() <= reach) {
                 return Err(Miss::Declined);
             }
+            let pair = pair.widened([&first, &last]);
             let rib = march(&pair, first, last, false, len, budget, stop)?;
             polyline(&rib, false).ok_or(Miss::Declined)
         }
@@ -2782,6 +2840,84 @@ mod tests {
                     .max((on_b - foot).length());
                 assert!(off <= tol, "{d:e} at {t}: {off:e}");
             }
+        }
+    }
+
+    /// The pin's `an_endpoint_slightly_past_an_open_boundary_traces_without_leaving_domain`
+    /// (#23575, `surface_plane_curve`): the patch `(u, v, u^2 / 10)` over the unit square,
+    /// bounded there, cut by the plane `x + 1e-5 y = 0`, from `(0, 0, 0)` on its open side
+    /// `u = 0` to `(-1e-5, 1, 1e-11)`, just behind it, well within the tolerance `4e-5` (as a
+    /// projection onto the plane places a rib's end at a shallow concave mitre). The end's
+    /// parameters widen the domain the march keeps to (the pin's: the accepted ends' widen
+    /// its trace domain): the rib runs from end to end on both surfaces.
+    #[test]
+    fn an_end_just_past_an_open_side_of_its_domain_is_marched_to() {
+        let x = |u: f64, v: f64| [u, v, 0.1 * u * u];
+        // a quadratic in u (rows) by a line in v (columns)
+        let a = net(
+            3,
+            2,
+            vec![
+                x(0.0, 0.0),
+                x(0.0, 1.0),
+                [0.5, 0.0, 0.0],
+                [0.5, 1.0, 0.0],
+                x(1.0, 0.0),
+                x(1.0, 1.0),
+            ],
+            None,
+        );
+        let q = a.point(Point2::new(0.3, 0.6));
+        assert!(
+            (q - Point3::new(0.3, 0.6, 0.009)).length() <= 1e-12,
+            "{q:?}"
+        );
+        let b = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1e-5, 0.0));
+        let tol = 4e-5;
+        let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (start, end) = (Point3::new(0.0, 0.0, 0.0), Point3::new(-1e-5, 1.0, 1e-11));
+        let mut budget = Budget::new(1_000_000);
+        let stop = Stop::new();
+        let on = |s: &Surface, p: Point3, d: Option<&Extent2d>, budget: &mut Budget| {
+            s.invert(p, None, d, budget, &stop).unwrap().into_foot().at
+        };
+        let ends = [start, end].map(|p| {
+            (
+                p,
+                [
+                    on(&a, p, Some(&unit), &mut budget),
+                    on(&b, p, None, &mut budget),
+                ],
+            )
+        });
+        let m = between(
+            &a,
+            &b,
+            [Some(unit), None],
+            ends,
+            tol,
+            4.0 * tol,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let Curve::Nurbs(c) = &m.curve else {
+            panic!("a polyline")
+        };
+        let pts: Vec<Point3> = c
+            .points()
+            .iter()
+            .map(|v| Point3::new(v[0], v[1], v[2]))
+            .collect();
+        assert!((pts[0] - start).length() <= 1e-9, "{:?}", pts[0]);
+        assert!(
+            (pts[pts.len() - 1] - end).length() <= 1e-9,
+            "{:?}",
+            pts[pts.len() - 1]
+        );
+        for p in &pts {
+            assert!((p.x + 1e-5 * p.y).abs() <= 0.1 * tol, "{p:?}");
+            assert!((p.z - 0.1 * p.x * p.x).abs() <= 0.1 * tol, "{p:?}");
         }
     }
 }

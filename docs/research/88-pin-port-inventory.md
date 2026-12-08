@@ -65546,6 +65546,50 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
   top: 1.6 out, 1.7 in). TG89 `stepped_chamfers` tests unchanged and passing. None removed.
 - sampled: none. retries: none. slow-downs: none (a few dot products per candidate End;
   removes work). solidcore bugs: none. pin-shape: none.
+
+## blend-probe-gaps-6 slice 2 as built (12-06, area-blend-probe-gaps-6-2): PF80 (#23575) audit, and a rib's end just past an open side
+
+- PF80 audit, pieces 1, 2 and 4 (piece 3, the far-origin enclosures, is blend-far-1's, PF839).
+  Every pin function #23575 changed in `tangent_end_rib.rs`, `tangent_end_rib/certificate.rs`,
+  `p2.rs`, `p3.rs`, `fillet_section/certificate.rs`, `offset_box.rs`, `fillet_exact.rs`,
+  `blend_corner/end.rs`, `fillet_corner/topology/join.rs`, `two_offsets.rs`,
+  `tangent_rollover.rs`, `session.rs`, `p3.rs` (executive) and `topology/edgeuse/p3.rs` already
+  has a ported or replaced ledger row naming its scx target (e.g. `transverse_start` ->
+  `rib_march::transverse_start`, `second_derivs` -> `rib_march::transverse_knee`,
+  `ball_zone_state` -> `closed::still::open_zone`, `planar_anchor_within_tolerance` ->
+  `wedge::planar_anchor`, `rail_end_touches_face` -> `trace::Tracer::exit`). The one change
+  not carried was `surface_plane_curve`'s widened trace domain (below).
+- PR tests: tangent_rollover.rs's two -> `scx-blend/tests/roll_over_narrow.rs` (already);
+  blend.rs `chamfer_chain_ending_at_single_branch_tangent_cusp_builds_both_hands` ->
+  `tests/cusp_chain.rs` (already); the three far-origin box tests are piece 3 (blend-far-1);
+  issue_2905 `a_near_square_cut_bar_chamfer_stays_constant_offset` -> `tests/cut_bar_chamfer.rs`
+  (already); `tangent_end_rib` shallow-transverse tests ->
+  `rib_march::tests::ribs_at_a_shallow_transverse_crossing_are_built` (already);
+  `two_offsets` `planar_wedge_noise_within_tolerance_keeps_the_constant_offset_anchor` ->
+  `wedge::tests` (already); derive_revolved_supports.rs's two (`AnalyticSupport::derive_revolution`,
+  `surface/implicit.rs`) are piece 3; `fillet_connected_rounds_tests.rs` and
+  `body_lump_tests.rs` are app-side (engine command, kernel body), not portable to scx;
+  `surface_plane_curve` `an_endpoint_slightly_past_an_open_boundary_traces_without_leaving_domain`
+  -> ported here.
+- Fix: pin `surface_plane_curve::surface_plane_curve` (#23575: the trace keeps to the domain
+  widened to the accepted end parameters) -> `scx_blend::rib_march::between` (partial of a
+  replaced row: the march's share). The two-way-transverse branch takes a corrected end
+  outside a bounded domain only where it lies within the march's tolerance of the surface held
+  to the domain (`Pair::correct_within`, `Pair::by_side`: just past its side, as the pin's end
+  within `tol` of an open side), still within `reach` of its given point, and marches in the
+  domains widened to hold the ends (`Pair::widened`). An end on the surface's continuation
+  well past the side is declined as before (first CI run took those too and broke
+  `run_out::a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation`, whose rib runs on
+  the end face's extension by another route). Before, an end the
+  projection put just past an open side (by more than the march's 1e-6-of-the-domain slack)
+  was declined. The tangent-end branches are unchanged (the pin's change is in the traced
+  march only).
+- Tests: `rib_march::tests::an_end_just_past_an_open_side_of_its_domain_is_marched_to` (the
+  pin's case: patch `(u, v, u^2/10)`, plane `x + 1e-5 y = 0`, end 1e-5 behind `u = 0`; failed
+  before with `Declined`). None removed.
+- sampled: none new (the march is already sampled, owed as before). retries: none.
+  slow-downs: none expected (only ends past the domain, which declined before, now march).
+  solidcore bugs: none. pin-shape: none.
 ## blend-seams-1 slice 1 as built (12-06, area-blend-seams-1-1): core3433 judged by no truth (PF2383 ruling (d)); PF83 audited
 
 - **core3433.** The case `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` (blend-track, credit @dudedagger42) was judged by the issue's round-then-join truth: `TRUTH_CALLS` named call #5 and `TRUTHS` worked out #8 and #11, so the three calls scx builds (Full-clean, the exact run-on solid, "bt-wrong-2 slice 1") landed `built MISSED`. Under ruling (d) the truth is of another operation. t_fillets now has an `AMBIGUOUS` table (case, ruling): every call of a listed case holds `Truth::Ambiguous`, and a build of it lands `built ambiguous`, ranked as a build with no truth (never MISSED, never met). The three TRUTHS/TRUTH_CALLS entries are taken off (their closed forms stay in the AMBIGUOUS doc). fillets_bt_count: #5, #8, #11 `built MISSED` -> `built ambiguous`.
