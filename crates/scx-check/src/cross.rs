@@ -486,7 +486,8 @@ fn pair(
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let (ia, ib) = (a.id(), b.id());
-    let accs = [a, b].map(|f| f.accuracy().unwrap_or(Accuracy::ZERO));
+    // The faces as wholes, boundaries included: their rims' records (research 98).
+    let accs = [a, b].map(|f| f.rim_accuracy().unwrap_or(Accuracy::ZERO));
     let res = body.resolution();
     // The coincidence reach the boolean reads (PF1179, one rule kernel-wide): the tolerance
     // and the rounding of the copies past it, at the largest coordinate the body reaches, so

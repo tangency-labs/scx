@@ -1,0 +1,241 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 1.5,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                24.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                24.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                24.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                24.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 2,
+        "operation": "blend::fillet_geom::p1::FilletBrep::find_fillet_brep_edge"
+      },
+      "error": "the blend failed (status 1001): not_found: the fillet edge matches none of the 15 edges of the fillet B-rep: Unable to map new Fillet Edge back to Edge in Target Brep",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  24.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  24.0,
+                  1.5
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  10.0,
+                  24.0,
+                  1.5
+                ],
+                [
+                  0.0,
+                  24.0,
+                  1.5
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  24.0,
+                  1.5
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.5
+                ]
+              ],
+              "index": 0
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              24.0,
+              0.75
+            ],
+            [
+              5.0,
+              24.0,
+              1.5
+            ],
+            [
+              0.0,
+              12.0,
+              1.5
+            ]
+          ],
+          "tolerance": 1.3031616643105417
+        },
+        "kind": "round",
+        "sizes": [
+          1.5,
+          1.5,
+          1.5
+        ],
+        "turn": "auto"
+      },
+      "refused_as": "the fillet edge matches none of the 15 edges"
+    }
+  ],
+  "case": "20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5",
+  "expected": {
+    "body_count": 1,
+    "method": "with r equal to the thickness the two top rounds take the sides down to the bottom edge and the corner is an eighth of a sphere. Block x 1.5 to 10, y 0 to 22.5, 1.5 high: 8.5 * 22.5 * 1.5 = 286.875; the strip along x = 0 (22.5 long) and the strip along y = 24 (8.5 long) each a quarter disc of section pi r^2 / 4 = 1.767146: 22.5 * 1.767146 + 8.5 * 1.767146 = 54.781526; the corner pi r^3 / 6 = 1.767146. V = 343.423668",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 343.42366776461625,
+    "what": "a 10 x 24 x 1.5 plate; the vertical edge at (0, 24) and the two top edges that meet it rounded 1.5, the plate's thickness, in one call (variant E of the thread; the issue quotes no fillet B-rep edge matches the fillet edge)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 2 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 15 edges of the fillet B-rep: Unable to map new Fillet Edge back to Edge in Target Brep",
+    "ran": false
+  },
+  "records": "20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 2 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 15 edges of the fillet B-rep: Unable to map new Fillet Edge back to Edge in Target Brep",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (not_found: the fillet edge matches none of the 15 edges of the fillet B-rep; the issue quotes no fillet B-rep edge matches the fillet edge): r equals the plate's thickness, so each top round ends exactly on the bottom edge; r 1.49 in one call builds, and the thread builds the same three edges one after the other",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 10 x 24 x 1.5 plate; the vertical edge at (0, 24) and the two top edges that meet it rounded 1.5, the plate's thickness, in one call (variant E of the thread; the issue quotes no fillet B-rep edge matches the fillet edge)",
+  "why_not": []
+}

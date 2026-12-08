@@ -1,0 +1,581 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                10.0,
+                -5.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                -5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                -5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                -5.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                0.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                2.0,
+                0.0,
+                10.0
+              ],
+              "start": [
+                -2.0,
+                0.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                2.0,
+                2.0,
+                10.0
+              ],
+              "start": [
+                2.0,
+                0.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -2.0,
+                2.0,
+                10.0
+              ],
+              "start": [
+                2.0,
+                2.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -2.0,
+                0.0,
+                10.0
+              ],
+              "start": [
+                -2.0,
+                2.0,
+                10.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -2.0,
+                  2.0,
+                  10.0
+                ],
+                [
+                  -2.0,
+                  2.0,
+                  30.0
+                ]
+              ],
+              "index": 21
+            },
+            {
+              "at": [
+                [
+                  2.0,
+                  2.0,
+                  10.0
+                ],
+                [
+                  2.0,
+                  2.0,
+                  30.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  -2.0,
+                  0.0,
+                  10.0
+                ],
+                [
+                  -2.0,
+                  0.0,
+                  30.0
+                ]
+              ],
+              "index": 9
+            },
+            {
+              "at": [
+                [
+                  2.0,
+                  0.0,
+                  10.0
+                ],
+                [
+                  2.0,
+                  0.0,
+                  30.0
+                ]
+              ],
+              "index": 7
+            }
+          ],
+          "points": [
+            [
+              -2.0,
+              2.0,
+              20.0
+            ],
+            [
+              2.0,
+              2.0,
+              20.0
+            ],
+            [
+              -2.0,
+              0.0,
+              20.0
+            ],
+            [
+              2.0,
+              0.0,
+              20.0
+            ]
+          ],
+          "tolerance": 2.264294059551255
+        },
+        "kind": "round",
+        "sizes": [
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::p1::FilletExecutive::create_fillet_corners"
+      },
+      "error": "not supported yet: a corner of this kind is not supported yet by SMLib's blends at (2.500, 0.000, 30.000): a convex and a concave round run into each other at a point where their common face narrows to zero width; the corner they need there is not built yet, so neither round is made",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  1.5,
+                  2.0,
+                  30.0
+                ],
+                [
+                  -1.5,
+                  2.0,
+                  30.0
+                ]
+              ],
+              "index": 25
+            },
+            {
+              "at": [
+                [
+                  -2.0,
+                  1.5,
+                  30.0
+                ],
+                [
+                  -2.0,
+                  0.49999999999999994,
+                  30.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  2.0,
+                  0.5,
+                  30.0
+                ],
+                [
+                  2.0,
+                  1.5,
+                  30.0
+                ]
+              ],
+              "index": 31
+            },
+            {
+              "at": [
+                [
+                  -2.5,
+                  0.0,
+                  30.0
+                ],
+                [
+                  2.5,
+                  0.0,
+                  30.0
+                ]
+              ],
+              "index": 12
+            },
+            {
+              "at": [
+                [
+                  1.5,
+                  2.0,
+                  30.0
+                ],
+                [
+                  2.0,
+                  1.5,
+                  30.0
+                ]
+              ],
+              "index": 32
+            },
+            {
+              "at": [
+                [
+                  -2.0,
+                  1.5,
+                  30.0
+                ],
+                [
+                  -1.5,
+                  2.0,
+                  30.0
+                ]
+              ],
+              "index": 33
+            },
+            {
+              "at": [
+                [
+                  -2.5,
+                  0.0,
+                  30.0
+                ],
+                [
+                  -2.0,
+                  0.49999999999999994,
+                  30.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  2.0,
+                  0.5,
+                  30.0
+                ],
+                [
+                  2.5,
+                  0.0,
+                  30.0
+                ]
+              ],
+              "index": 30
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              2.0,
+              30.0
+            ],
+            [
+              -2.0,
+              1.0,
+              30.0
+            ],
+            [
+              2.0,
+              1.0,
+              30.0
+            ],
+            [
+              4.440892098500626e-16,
+              0.0,
+              29.999999999999996
+            ],
+            [
+              1.8535533905932737,
+              1.8535533905932737,
+              30.0
+            ],
+            [
+              -1.8535533905932737,
+              1.8535533905932737,
+              30.0
+            ],
+            [
+              -2.146446609406726,
+              0.1464466094067262,
+              30.0
+            ],
+            [
+              2.146446609406726,
+              0.14644660940672627,
+              30.0
+            ]
+          ],
+          "tolerance": 2.264294059551255
+        },
+        "kind": "round",
+        "sizes": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-rib-end-edges-after-the-rib-sides-r0-5",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 4000 + 160 = 4160. With A = r^2 (1 - pi/4) = 0.053650 the convex edges (two long outer 20 each, the end's outer edge 4 and its two side edges 2 each: 48 long) take 48 A and the concave ones (two long 20 each and the end's line on the wall, 4: 44 long) give back 44 A, so V = 4160 - 4 A = 4159.785 before the eight corners, where the rounds meet. Each corner's overlap or gap is below r^3 / 2 = 0.0625; there are eight corners, so the interval is 4159.785 +- 0.5",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "volume_mm3": [
+      4159.285,
+      4160.285
+    ],
+    "what": "a 20 x 5 x 40 wall (x -10 to 10, y -5 to 0) with a 4 x 2 x 20 rib joined on its face y = 0 (x -2 to 2, z 10 to 30); the rib's four long edges rounded 0.5 (two outer, two where it meets the wall), then the four edges of the rib's top end at z = 30 (the outer edge, the two side edges and the line where the end meets the wall) rounded 0.5 in a second call (variant C of the thread; the issue quotes Fillet Corner Error: Corner Edge Computation Failure)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.fillet): invalid input: not supported yet: the fillet meets a corner of this kind at (2.500, 0.000, 30.000), which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds): a convex and a concave round run into each other at a point where their common face narrows to zero width; the corner they need there is not built yet, so neither round is made (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "not supported yet: a corner of this kind is not supported yet by SMLib's blends at (2.500, 0.000, 30.000): a convex and a concave round run into each other at a point where their common face narrows to zero width; the corner they need there is not built yet, so neither round is made",
+    "ran": false
+  },
+  "records": "20516-fillet-rib-end-edges-after-the-rib-sides-r0-5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.fillet): invalid input: not supported yet: the fillet meets a corner of this kind at (2.500, 0.000, 30.000), which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds): a convex and a concave round run into each other at a point where their common face narrows to zero width; the corner they need there is not built yet, so neither round is made (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [S] not supported yet: a corner of this kind at (2.500, 0.000, 30.000), which SMLib's blends do not handle yet: a convex and a concave round run into each other at a point where their common face narrows to zero width (the issue quotes status 1001, Corner Edge Computation Failure); the same eight edges in one call, or the end line first and then the three outer edges, build",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 20 x 5 x 40 wall (x -10 to 10, y -5 to 0) with a 4 x 2 x 20 rib joined on its face y = 0 (x -2 to 2, z 10 to 30); the rib's four long edges rounded 0.5 (two outer, two where it meets the wall), then the four edges of the rib's top end at z = 30 (the outer edge, the two side edges and the line where the end meets the wall) rounded 0.5 in a second call (variant C of the thread; the issue quotes Fillet Corner Error: Corner Edge Computation Failure)",
+  "why_not": []
+}

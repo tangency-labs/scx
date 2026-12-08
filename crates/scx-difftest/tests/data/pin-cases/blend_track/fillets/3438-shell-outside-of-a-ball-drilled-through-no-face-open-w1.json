@@ -1,0 +1,247 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "radius": 5.0
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 12.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                -6.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 3.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "merge_faces_keeping_edges",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "keep_edges": 0
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b13"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "OffsetFaces",
+        "kind": 5,
+        "operation": "topology::brep::local_operation::local_operation"
+      },
+      "error": "the offset is refused at face 1: its surface opens across its seam",
+      "inputs": [
+        "b15"
+      ],
+      "op": "offset_faces",
+      "params": {
+        "distance": 1.0,
+        "faces": {
+          "kind": "face",
+          "picked": [
+            {
+              "at": [],
+              "index": 0
+            },
+            {
+              "at": [],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              -3.207455018102304,
+              0.9859031381628495,
+              -3.706781259935768
+            ],
+            [
+              -2.852493551723742,
+              -0.929128913216278,
+              -3.61904761904762
+            ]
+          ],
+          "tolerance": 0.012573584013326627
+        }
+      }
+    }
+  ],
+  "case": "3438-shell-outside-of-a-ball-drilled-through-no-face-open-w1",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form needed for the verdict: the expected result is a hollow ring whose outer skin is the ring offset 1 outward, with tubes of radius 1 round the two rim circles (z = +-4), one closed valid body with a void (two shells)",
+    "outcome": "solid",
+    "shells": 2,
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcore#3438"
+    ],
+    "valid_after_reimport": true,
+    "what": "a sphere of radius 5 (body Ring) drilled through by a cylinder of radius 3, 12 long along Z (z -6 to 6), then an outside shell of 1 with no face removed"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.shell): SMLib offset faces: operation: the offset is refused at face 1: its surface opens across its seam",
+    "kernel_error": "the offset is refused at face 1: its surface opens across its seam",
+    "ran": false
+  },
+  "records": "3438-shell-outside-of-a-ball-drilled-through-no-face-open-w1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.shell): SMLib offset faces: operation: the offset is refused at face 1: its surface opens across its seam",
+    "known_failing": "[unsupported] [P] SMLib offset faces: the offset is refused at face 1: its surface opens across its seam (the reason after the colon is empty): an outside shell of 1, no face removed, of a ball of radius 5 drilled through by a cylinder of radius 3",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3438"
+  ],
+  "traced_ops": [
+    "make_sphere",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "merge_faces_keeping_edges",
+    "copy",
+    "copy",
+    "tagged",
+    "offset_faces"
+  ],
+  "ungraded": [],
+  "what": "a sphere of radius 5 (body Ring) drilled through by a cylinder of radius 3, 12 long along Z (z -6 to 6), then an outside shell of 1 with no face removed",
+  "why_not": []
+}

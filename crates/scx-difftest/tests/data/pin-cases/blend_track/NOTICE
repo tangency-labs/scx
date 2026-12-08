@@ -1,0 +1,18 @@
+Test inputs copied from blend-track
+
+These files are stand-in cases written by the blend-track contributors (@dudedagger42 and the
+contributors of https://github.com/dudedagger42/solidcraft-blend-track, a rebuild of
+SolidCraft's fillet and chamfer core), copied unchanged from that repository's branch
+blend-track at commit daf972716680e2a292d4ebee76a24eaf4d88ad97, directory
+solidcore/crates/solidcore/tests/kernel_cases/fillets: the case files its "issue stand-ins"
+pull requests added (BT-21 to BT-29 and BT-35), each <case>.json with the <case>.bodies.json.gz it
+names. Copyright (c) 2026 the blend-track contributors and the SolidCraft contributors,
+licensed under the Apache License, Version 2.0 (the repository offers MIT OR Apache-2.0; its
+NOTICE and LICENSE-APACHE). They are not material of the SolidCraft brand and interface licence.
+
+They are in the rig's case format (as ../kernel_cases). Each case's "rig" and "outcome" blocks
+are that repository's own run, not the pin's answer and not truth: t_fillets records the
+pin's answer on every blend call (fillets_bt_pin.txt, by scx-pin-record) and judges scx
+against the case's hand-derived "expected" answer and the pin's.
+
+Do not edit these files. `cargo xtask sync-pin-cases` leaves this directory alone.

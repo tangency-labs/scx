@@ -591,7 +591,7 @@ fn lies_on(
     // Within the coincidence and the gap its boundary's merged points record, as stage 4
     // read the piece's edges onto `g` (`imprint::ends_gap`).
     let ends = crate::imprint::ends_gap(&m.draft, view.uses().map(|u| u.record().edge));
-    let reach = ops.coincidence(fa.accuracy(), gb.accuracy()) + ends;
+    let reach = ops.coincidence(fa.rim_accuracy(), gb.rim_accuracy()) + ends;
     let Some(corners) = view
         .uv_box()
         .and_then(|uv| view.surface().box_over(uv))

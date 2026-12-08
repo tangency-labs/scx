@@ -1,0 +1,268 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                10.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                10.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                10.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                10.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  10.0,
+                  20.0
+                ],
+                [
+                  0.0,
+                  10.0,
+                  20.0
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              10.0,
+              20.0
+            ]
+          ],
+          "tolerance": 1.501
+        },
+        "kind": "round",
+        "sizes": [
+          4.5
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 116,
+        "operation": "blend::fillet_executive::session::trim_at_creases"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (10.000, 0.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 5.49",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              0.0,
+              20.0
+            ]
+          ],
+          "tolerance": 1.501
+        },
+        "kind": "round",
+        "sizes": [
+          6.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20515-fillet-wall-back-round-r4-5-then-front-round-r6",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid, no volume pinned: the other order (R6 on the front first, then R4.5 on the back) builds (3750.2568 in the thread), but in either order the later round rolls onto the earlier one, so the two orders need not give the same body",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#20515"
+    ],
+    "what": "a 20 x 10 x 20 wall: the back top edge rounded R4.5, then the front top edge R6; the two rounds are 10.5 wide on the wall's 10 mm top"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (10.000, 0.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 5.49 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (10.000, 0.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 5.49",
+    "ran": false
+  },
+  "records": "20515-fillet-wall-back-round-r4-5-then-front-round-r6.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (10.000, 0.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 5.49 mm",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow; a contact line leaves the face it rolls on, and the largest radius that fits is 5.49 mm: the R6 round after the R4.5 round on the same top is refused, while the other order builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20515"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 20 x 10 x 20 wall: the back top edge rounded R4.5, then the front top edge R6; the two rounds are 10.5 wide on the wall's 10 mm top",
+  "why_not": []
+}

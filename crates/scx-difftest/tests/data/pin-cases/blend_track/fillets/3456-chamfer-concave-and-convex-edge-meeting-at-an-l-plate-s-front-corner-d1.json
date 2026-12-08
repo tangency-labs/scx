@@ -1,0 +1,321 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 50.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                50.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                5.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                50.0,
+                0.0,
+                20.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                5.0,
+                20.0
+              ],
+              "start": [
+                50.0,
+                0.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                5.0,
+                20.0
+              ],
+              "start": [
+                50.0,
+                5.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                20.0
+              ],
+              "start": [
+                20.0,
+                5.0,
+                20.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 2,
+        "operation": "blend::fillet_geom::p1::FilletBrep::find_fillet_brep_edge"
+      },
+      "error": "the blend failed (status 1001): not_found: the fillet edge matches none of the 10 edges of the fillet B-rep",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  5.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  5.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  5.0,
+                  50.0
+                ]
+              ],
+              "index": 10
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              2.5,
+              20.0
+            ],
+            [
+              20.0,
+              5.0,
+              35.0
+            ]
+          ],
+          "tolerance": 3.5453617196894567
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0,
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1",
+  "expected": {
+    "body_count": 1,
+    "method": "the concave chamfer fills a triangle of legs 1 along 5: +2.5. Two orders of the corner are candidates and the maintainers have not chosen (draft solidcraft#24936, the question on this issue). A, the convex chamfer's plane carried on over the concave wedge (the limit of the merged three-chamfer mitre as the third chamfer goes to 0): the convex chamfer takes a triangle of legs 1 along 30, -15, and the part of the wedge with y' < 1 + x' (x' = x - 20, z' = z - 20, y' = 5 - y; x', z' >= 0, x' + z' <= 1), the integral of (1 + x') = 1/2 + 1/6 = 2/3: V = 8000 + 2.5 - 15 - 2/3 = 7986.833333 mm3. B, the concave chamfer made whole and the convex one ending on its plane x' + z' = 1: it takes the integral of (29 - u) over the triangle u + v <= 1 = 29/2 - 1/6, V = 8000 + 2.5 - 29/2 + 1/6 = 7988.166667 mm3. The expectation is the interval between the two until the maintainers answer",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcore#3456",
+      "tangency-labs/solidcraft#23136"
+    ],
+    "volume_mm3": [
+      7986.833333333333,
+      7988.166666666667
+    ],
+    "what": "a 50 x 5 x 50 plate (x, y, z) with a 30 x 5 x 30 box cut from its corner at (20, 0, 20), so it is an L-shaped plate of 8000 mm3; the concave inner-corner edge along y at (20, 20), 5 long, and the convex edge x = 20 on the front face y = 5, 30 long, from z = 20 to 50, meet at the vertex (20, 5, 20), where the third edge (convex, z = 20 on the front face) is left sharp; both chamfered 1 in one call (the issue's own replay: boxes, then the chamfer of the edges at (20, 2.5, 20) and (20, 5, 35))"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 10 edges of the fillet B-rep",
+    "kernel_error": "the blend failed (status 1001): not_found: the fillet edge matches none of the 10 edges of the fillet B-rep",
+    "ran": false
+  },
+  "records": "3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 10 edges of the fillet B-rep",
+    "known_failing": "[unsupported] [I] SMLib status 1001 (not_found: the fillet edge matches none of the 10 edges of the fillet B-rep): the concave edge and one convex edge, with the third edge at their vertex left sharp, are refused inside the blend because the fillet's edge is not found in its B-rep (the thread reads the cause as the corner taking a round's topology); each edge alone builds (the controls here) and a fillet on both builds (the issue's claim, not run here); the expected shape is open between two orders (draft solidcraft#24936), so the volume is an interval",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3456",
+    "tangency-labs/solidcraft#23136"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 50 x 5 x 50 plate (x, y, z) with a 30 x 5 x 30 box cut from its corner at (20, 0, 20), so it is an L-shaped plate of 8000 mm3; the concave inner-corner edge along y at (20, 20), 5 long, and the convex edge x = 20 on the front face y = 5, 30 long, from z = 20 to 50, meet at the vertex (20, 5, 20), where the third edge (convex, z = 20 on the front face) is left sharp; both chamfered 1 in one call (the issue's own replay: boxes, then the chamfer of the edges at (20, 2.5, 20) and (20, 5, 35))",
+  "why_not": []
+}

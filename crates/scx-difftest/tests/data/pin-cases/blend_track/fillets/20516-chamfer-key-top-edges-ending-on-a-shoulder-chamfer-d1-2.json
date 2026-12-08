@@ -1,0 +1,496 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                -10.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 20.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  0.0
+                ],
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  0.0
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              -8.178681931579769,
+              -5.754056122601734,
+              0.0
+            ]
+          ],
+          "tolerance": 3.4070632776030387
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                1.5,
+                9.0,
+                0.0
+              ],
+              "start": [
+                -1.5,
+                9.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                1.5,
+                13.0,
+                0.0
+              ],
+              "start": [
+                1.5,
+                9.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -1.5,
+                13.0,
+                0.0
+              ],
+              "start": [
+                1.5,
+                13.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -1.5,
+                9.0,
+                0.0
+              ],
+              "start": [
+                -1.5,
+                13.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b12",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "continued": true,
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  1.5,
+                  13.0,
+                  0.0
+                ],
+                [
+                  1.5,
+                  13.0,
+                  30.0
+                ]
+              ],
+              "index": 22
+            },
+            {
+              "at": [
+                [
+                  -1.5,
+                  13.0,
+                  0.0
+                ],
+                [
+                  -1.5,
+                  13.0,
+                  30.0
+                ]
+              ],
+              "index": 21
+            }
+          ],
+          "points": [
+            [
+              1.5,
+              13.0,
+              15.0
+            ],
+            [
+              -1.5,
+              13.0,
+              15.0
+            ]
+          ],
+          "tolerance": 3.4070632776030387
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.2,
+          1.2
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b21"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b21"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b22"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+      "inputs": [
+        "b22"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  1.5,
+                  13.0,
+                  0.0
+                ],
+                [
+                  1.5,
+                  13.0,
+                  30.0
+                ]
+              ],
+              "index": 22
+            }
+          ],
+          "points": [
+            [
+              1.5,
+              13.0,
+              15.0
+            ]
+          ],
+          "tolerance": 3.4070632776030387
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.2
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = collar 4000 pi + shaft 4000 pi + the shoulder ring (triangle legs 2, centroid radius 10.6667: 2 * 2 pi * 10.6667 = 134.0413) + the key 3 * 4 * 30 = 360 less its part inside the shaft (30 * the segment 2.887117 = 86.6135) and inside the shoulder ring (the integral of 12 - rho over the key's footprint with 10 < rho < 12 = 6.0199): 25534.1489. The two chamfers each take a triangle of legs 1.2 (0.72) along 30, less the tips that lie in the cone near z = 0 (integrated numerically): V = 25490.9494",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-08
+    },
+    "volume_mm3": 25490.949376674984,
+    "what": "a collar R20 (z -10 to 0) with a shaft R10 on it (z 0 to 40), the inner corner between them chamfered 2 (a cone from r 12 at z = 0 to r 10 at z = 2), and a 3 wide key (x -1.5 to 1.5, y 9 to 13, z 0 to 30) joined to the shaft so its foot stands on the collar's top face and on the cone; the key's two top edges (x = +-1.5, y = 13) chamfered 1.2 (variant G of the thread; the issue quotes Fillet Corner Error: Corner Geometry Computation Failure)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 5 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure (failing edge: pick #1/2 at (1.500, 13.000, 15.000))",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+    "ran": false
+  },
+  "records": "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 5 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure (failing edge: pick #1/2 at (1.500, 13.000, 15.000))",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (Fillet Corner Error: Corner Geometry Computation Failure, failing edge pick 1 at (1.500, 13.000, 15.000)): the chamfer's line on the key's side face (y = 13 - d) ends on the cone instead of the collar's flat top for d > 1.094; d = 1.0 builds (and 1.05, per the thread), and so does the key sketched with its chamfered cross-section (the thread)",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a collar R20 (z -10 to 0) with a shaft R10 on it (z 0 to 40), the inner corner between them chamfered 2 (a cone from r 12 at z = 0 to r 10 at z = 2), and a 3 wide key (x -1.5 to 1.5, y 9 to 13, z 0 to 30) joined to the shaft so its foot stands on the collar's top face and on the cone; the key's two top edges (x = +-1.5, y = 13) chamfered 1.2 (variant G of the thread; the issue quotes Fillet Corner Error: Corner Geometry Computation Failure)",
+  "why_not": []
+}

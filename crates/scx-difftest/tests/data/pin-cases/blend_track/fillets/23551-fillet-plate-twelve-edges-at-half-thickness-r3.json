@@ -1,0 +1,439 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                30.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                30.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                30.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  40.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "index": 9
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  30.0,
+                  0.0
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  40.0,
+                  30.0,
+                  0.0
+                ]
+              ],
+              "index": 11
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  6.0
+                ],
+                [
+                  40.0,
+                  0.0,
+                  6.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  30.0,
+                  6.0
+                ],
+                [
+                  0.0,
+                  30.0,
+                  6.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  30.0,
+                  6.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  6.0
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  0.0,
+                  6.0
+                ],
+                [
+                  40.0,
+                  30.0,
+                  6.0
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  6.0
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  40.0,
+                  0.0,
+                  6.0
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  40.0,
+                  30.0,
+                  6.0
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  30.0,
+                  6.0
+                ]
+              ],
+              "index": 6
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              0.0,
+              0.0
+            ],
+            [
+              20.0,
+              30.0,
+              0.0
+            ],
+            [
+              0.0,
+              15.0,
+              0.0
+            ],
+            [
+              40.0,
+              15.0,
+              0.0
+            ],
+            [
+              20.0,
+              0.0,
+              6.0
+            ],
+            [
+              20.0,
+              30.0,
+              6.0
+            ],
+            [
+              0.0,
+              15.0,
+              6.0
+            ],
+            [
+              40.0,
+              15.0,
+              6.0
+            ],
+            [
+              0.0,
+              0.0,
+              3.0
+            ],
+            [
+              40.0,
+              0.0,
+              3.0
+            ],
+            [
+              40.0,
+              30.0,
+              3.0
+            ],
+            [
+              0.0,
+              30.0,
+              3.0
+            ]
+          ],
+          "tolerance": 2.5189356624028343
+        },
+        "kind": "round",
+        "sizes": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "23551-fillet-plate-twelve-edges-at-half-thickness-r3",
+  "expected": {
+    "body_count": 1,
+    "method": "the 34 x 24 rectangle at z = 3 swelled by r = 3 (Steiner, flat rectangle of area 816 and perimeter 116): V = 816*2r + 116*pi*r^2/2 + 4*pi*r^3/3 = 4896 + 558*pi = 6649.0087 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#23551"
+    ],
+    "volume_mm3": 6649.008700703104,
+    "what": "all 12 edges of a 40 x 30 x 6 plate rounded R3, half its thickness: an exact full round, the four side faces become half cylinders and each corner an eighth of a ball"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 32,
+      "faces": 18,
+      "vertices": 16
+    }
+  },
+  "records": "23551-fillet-plate-twelve-edges-at-half-thickness-r3.bodies.json.gz",
+  "result": [
+    {
+      "body": "Plate",
+      "made": "b6"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 2838.3715789784806,
+      "body_count": 1,
+      "edges": 28,
+      "faces": 14,
+      "vertices": 16,
+      "volume_mm3": 6649.008700703103
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#23551"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "all 12 edges of a 40 x 30 x 6 plate rounded R3, half its thickness: an exact full round, the four side faces become half cylinders and each corner an eighth of a ball",
+  "why_not": []
+}

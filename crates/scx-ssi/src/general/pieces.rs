@@ -35,14 +35,16 @@ use std::cell::OnceCell;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{AlongPart, BezierPatch, Hull, Hulls, Surface};
 
@@ -922,14 +924,36 @@ fn parts(
 /// (the mean value theorem, in interval arithmetic). `acc` is the face's own recorded
 /// accuracy, no new tolerance; an exact face (`acc` zero) has no strip moved. Other kinds of
 /// surface are returned as they are.
+///
+/// A strip whose two sides are seen farther apart than `acc` is not thin, and is told so
+/// without the bound ([`apart_across`], PF2311): the same answer, as the bound times the
+/// width is at least that distance.
 pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Extent2d {
     let Surface::Nurbs(n) = s else {
         return *extent;
     };
     let acc = acc.length().mm();
+    let degree = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
+    let domain = n.domain();
     // Whether the strip of `extent` between `a` and `b` on `axis` is within `acc` of its
     // sides: its parameter width times the bound of the partial across it.
     let thin = |axis: ParamAxis, a: f64, b: f64| -> bool {
+        let (p, q) = match axis {
+            ParamAxis::U => (
+                Point2::new(a, extent.y_min()),
+                Point2::new(b, extent.y_min()),
+            ),
+            ParamAxis::V => (
+                Point2::new(extent.x_min(), a),
+                Point2::new(extent.x_min(), b),
+            ),
+        };
+        if domain.contains_point(p, 0.0)
+            && domain.contains_point(q, 0.0)
+            && apart_across(s, p, q, degree, acc)
+        {
+            return false;
+        }
         let strip = match axis {
             ParamAxis::U => Extent2d::from_bounds(a, extent.y_min(), b, extent.y_max()),
             ParamAxis::V => Extent2d::from_bounds(extent.x_min(), a, extent.x_max(), b),
@@ -955,6 +979,27 @@ pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Exten
     let (u0, u1) = snap(ParamAxis::U, extent.x_min(), extent.x_max());
     let (v0, v1) = snap(ParamAxis::V, extent.y_min(), extent.y_max());
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*extent)
+}
+
+/// Whether the exact points of the NURBS surface `s` at `p` and `q` (in its domain, on one
+/// side of a strip) lie more than `acc` apart: their evaluated distance less the rounding of
+/// the two points (the pin's `evaluation_rounding`, [`point_rounding`] at `degree` and each
+/// point's largest coordinate) and of the distance itself (`gamma(8)` of it). Then the strip's
+/// certified bound of the partial across it, times its width, exceeds `acc` too (it is at
+/// least the exact distance, by the mean value theorem), so [`onto_knots`] reads the strip
+/// as not thin without the bound (PF2311: the bound was a quarter of the Full check on 968).
+///
+/// The mean value argument: `p` and `q` end a segment across the strip, inside it and free
+/// of knots (the strip runs from a window end to the first or last knot), so `S(q) - S(p)`
+/// is the integral of the partial across along it, and `|S(q) - S(p)| <= sup |S_a| (b - a)`
+/// with the sup over the strip. The certified bound's upper end is at least that sup, and its
+/// product with the width is rounded outward: seen apart, the bound's test fails too.
+fn apart_across(s: &Surface, p: Point2, q: Point2, degree: usize, acc: f64) -> bool {
+    let (a, b) = (s.point(p), s.point(q));
+    let size = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
+    let rounding = point_rounding(degree, size(a)) + point_rounding(degree, size(b));
+    let d = (a - b).length();
+    d * (1.0 - gamma(8)) - rounding > acc
 }
 
 /// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed

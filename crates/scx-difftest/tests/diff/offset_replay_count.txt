@@ -90,7 +90,7 @@ wr657-all-chamfered-shell--1-open-z10 truth=vol scx=truth pin=truth
 wr657-all-chamfered-shell-1-open-chamfer0 truth=vol scx=truth pin=truth
 wr657-all-chamfered-shell-1-open-chamfer8 truth=vol scx=truth pin=truth
 wr657-all-chamfered-shell--1-open-chamfer0-refused truth=refuse scx=refused:Boolean.Unsupported.NonManifold pin=refused:OffsetRefused
-issue460-rounded-box-r3-shell-in-2-closed truth=vol scx=truth pin=truth built sampled owed=RailBand
+issue460-rounded-box-r3-shell-in-2-closed truth=vol scx=truth pin=truth
 wr567-disc-rounded-z-5-open-z0-shell-in-1.6 truth=vol scx=truth pin=truth
 wr567-disc-rounded-z-5-open-z0-shell-in-2 truth=vol scx=truth pin=truth
 wr567-disc-rounded-z-5-open-z-5-shell-in-1.6 truth=vol scx=truth pin=truth

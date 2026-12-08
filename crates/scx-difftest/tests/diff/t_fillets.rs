@@ -14,8 +14,9 @@
 //! row PF1674), `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
 //! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
-//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on the case's last step
-//! where that is its one blend or makes its one result; a case whose expected outcome is a refusal takes a
+//! `expected.volume_mm3` (within its `tolerance`, the rig's rule, or inside the interval `[lo, hi]`
+//! a case that brackets its truth gives), judged on the case's last step where that is its one blend
+//! or makes its one result, or on the call [`TRUTH_CALLS`] names; a case whose expected outcome is a refusal takes a
 //! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
 //! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none.
 //!
@@ -209,7 +210,15 @@ const DIFFERS: [(&str, &str); 6] = [
 /// takes off where the ball meets the plate's face through its centre (the pin's
 /// `sphere_on_plane_round`): 21.230274639 - 0.084201229 = 21.146073410. The turn moves only
 /// the seam and the poles, not the volume.
-const TRUTHS: [(&str, usize, f64, f64); 17] = [
+///
+/// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8` and `#11` (blend-track's
+/// stand-in, `@dudedagger42`; the case's truth is its call `#5`, all four edges, in
+/// [`TRUTH_CALLS`]): the same body with two edges and one edge rounded. Each full round of
+/// the 140 x 70 x 50 box takes `(1 - pi/4) r^2 * 50` = 13144.362491906 off, and they do not
+/// overlap, so `V = 641666.666667 + 490000 - k * 13144.362491906` for the case's own loft and
+/// box (the case's `method`): 1105377.941682854 (k 2) and 1118522.304174760 (k 1); k 4 gives
+/// the case's 1079089.216699.
+const TRUTHS: [(&str, usize, f64, f64); 19] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -272,6 +281,70 @@ const TRUTHS: [(&str, usize, f64, f64); 17] = [
     ("pt-5dd9286d12aa2c90", 0, 31638.816646247, ACCURACY),
     ("pt-86450fdcc46646df", 0, 21.146073410325, ACCURACY),
     ("pt-92f9afe6c037f4b1", 0, 21.146073410325, ACCURACY),
+    (
+        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
+        8,
+        1105377.9416828542,
+        1e-9,
+    ),
+    (
+        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
+        11,
+        1118522.3041747604,
+        1e-9,
+    ),
+];
+/// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
+/// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,
+/// `method` and `rig.known_failing`; `@dudedagger42`'s cases). Two kinds:
+/// - a chain of blends where the truth is the last call's (an interval where no closed form
+///   exists): the earlier calls are steps toward it and have no truth of their own;
+/// - a probe: SolidCraft's run failed, and the case goes on with smaller sizes or fewer edges to
+///   find what builds. The truth is of the call that asks what the case's name says (its size,
+///   its edges); the calls after it are other questions and have none.
+const TRUTH_CALLS: [(&str, usize); 16] = [
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
+        9,
+    ),
+    (
+        "16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1",
+        10,
+    ),
+    (
+        "16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5",
+        10,
+    ),
+    (
+        "17991-fillet-neck-underside-round-then-head-bottom-round-r8",
+        8,
+    ),
+    ("19949-fillet-stem-foot-over-narrow-corner-rounds-r8", 8),
+    ("20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998", 8),
+    ("20516-fillet-edge-beside-a-boss-foot-round-r2", 8),
+    ("20516-fillet-rib-end-edges-after-the-rib-sides-r0-5", 8),
+    ("20515-chamfer-bar-top-end-edge-over-a-pocket-d5", 5),
+    ("20515-chamfer-bore-edge-under-a-square-pocket-d2", 7),
+    ("20515-chamfer-plate-end-four-edges-at-half-thickness-d5", 3),
+    (
+        "20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge",
+        3,
+    ),
+    ("20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5", 7),
+    (
+        "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
+        6,
+    ),
+    // the first call is the two edges both chamfered 1.2; the second is the one-edge fallback
+    (
+        "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
+        10,
+    ),
+    // the four edges rounded 35 together; the later calls take two edges and one
+    (
+        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
+        5,
+    ),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",
@@ -293,9 +366,25 @@ fn pt_corpus() -> PathBuf {
 
 /// The calls of [`pt_corpus`] whose names pass [`chosen`]: none while it has no directory.
 fn pt_calls() -> Vec<Call> {
-    let dir = pt_corpus();
+    calls_if_dir(&pt_corpus())
+}
+
+/// blend-track's issue stand-ins (`pin_cases::blend_track`, its `NOTICE`): run by
+/// [`bt_fillets_progress`] beside the rig's corpus, never in it. Their own `rig` blocks are
+/// not read: the pin's answers are recorded here ([`BT`]).
+fn bt_corpus() -> PathBuf {
+    crate::pin_cases::blend_track().join("fillets")
+}
+
+/// The calls of [`bt_corpus`] whose names pass [`chosen`].
+fn bt_calls() -> Vec<Call> {
+    calls_if_dir(&bt_corpus())
+}
+
+/// The calls of the cases in `dir` whose names pass [`chosen`]: none while it has no directory.
+fn calls_if_dir(dir: &Path) -> Vec<Call> {
     if dir.is_dir() {
-        calls_in(&dir, chosen)
+        calls_in(dir, chosen)
     } else {
         Vec::new()
     }
@@ -310,14 +399,47 @@ struct Call {
     /// The record the call's body starts from.
     record: Json,
     trusted: bool,
-    /// The hand-derived volume and its tolerance, where the call is the case's last step and
-    /// its one blend or makes its one result.
-    truth: Option<(f64, Json)>,
+    /// The hand-derived volume (a value within its tolerance, or an interval), where the call
+    /// is the case's last step and its one blend or makes its one result.
+    truth: Option<Truth>,
     /// The case expects a refusal.
     refusal_expected: bool,
     /// The case takes a body or a refusal (`solid_or_refused`): the words a refusal it takes
     /// says (its `refusal`, empty for any).
     refusal_accepted: Option<String>,
+}
+
+/// A call's hand-derived volume: a value within the case's tolerance (the rig's rule), or an
+/// interval `[lo, hi]` the volume lies in (a case that brackets its truth, as blend-track's
+/// stand-ins do where no closed form exists).
+#[derive(Clone, Debug, PartialEq)]
+enum Truth {
+    Point(f64, Json),
+    Interval(f64, f64),
+}
+
+impl Truth {
+    /// The truth a case's `expected.volume_mm3` and `tolerance` give: a number, or a pair
+    /// `[lo, hi]` with `lo <= hi`; none for anything else.
+    fn read(volume: &Json, tolerance: &Json) -> Option<Truth> {
+        if let Some(v) = volume.as_f64() {
+            return Some(Truth::Point(v, tolerance.clone()));
+        }
+        match volume.as_array()?.as_slice() {
+            [lo, hi] => {
+                let (lo, hi) = (lo.as_f64()?, hi.as_f64()?);
+                (lo <= hi).then_some(Truth::Interval(lo, hi))
+            }
+            _ => None,
+        }
+    }
+
+    fn met_by(&self, got: f64) -> bool {
+        match self {
+            Truth::Point(want, tol) => within(got, *want, tol),
+            Truth::Interval(lo, hi) => (*lo..=*hi).contains(&got),
+        }
+    }
 }
 
 /// How one side lands.
@@ -424,7 +546,7 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
     match l {
         Land::Built { volume, .. } => match (&c.truth, volume) {
             _ if c.refusal_expected => Verdict::Missed,
-            (Some((want, tol)), Ok(v)) if within(*v, *want, tol) => Verdict::Met,
+            (Some(t), Ok(v)) if t.met_by(*v) => Verdict::Met,
             (Some(_), _) => Verdict::Missed,
             (None, _) => Verdict::None,
         },
@@ -603,16 +725,21 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
             let truth = TRUTHS
                 .iter()
                 .find(|(c, k, ..)| *c == name && *k == i)
-                .map(|&(.., v, rel)| (v, serde_json::json!({ "rel": rel })))
+                .map(|&(.., v, rel)| Truth::Point(v, serde_json::json!({ "rel": rel })))
                 .or_else(|| {
                     let result = || match (case["result"].as_array()?.as_slice(), &s["outputs"]) {
                         ([r], Json::Array(o)) => Some(o.as_slice() == [r["made"].clone()]),
                         _ => None,
                     };
-                    let own = i + 1 == steps.len()
-                        && (blends.as_slice() == [i] || result().unwrap_or(false));
-                    let v = e["volume_mm3"].as_f64().filter(|_| own)?;
-                    Some((v, e["tolerance"].clone()))
+                    let own = match TRUTH_CALLS.iter().find(|(c, _)| *c == name) {
+                        Some(&(_, k)) => k == i,
+                        None => {
+                            i + 1 == steps.len()
+                                && (blends.as_slice() == [i] || result().unwrap_or(false))
+                        }
+                    };
+                    own.then(|| Truth::read(&e["volume_mm3"], &e["tolerance"]))
+                        .flatten()
                 });
             out.push(Call {
                 case: name.clone(),
@@ -1253,25 +1380,70 @@ pub fn record() {
 }
 // pin driver: end
 
-/// The record of the pin's landings on the pin tests' captured calls ([`pt_corpus`]).
-const PT_PIN_RECORD: &str = "fillets_pin_tests_pin.txt";
-const PT_BLESS_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/diff/fillets_pin_tests_count.txt"
-);
+/// A corpus run beside the rig's ([`calls`]): its calls, the record of the pin's landings on
+/// them and its count file. Each is gated by [`side_progress`] and recorded by [`record_side`],
+/// with the corpus's driver ([`record`]'s).
+struct Side {
+    /// The recorder's name for it, and the record's.
+    name: &'static str,
+    pin_record: &'static str,
+    /// The count file, its path (for the bless) and its blessed text.
+    count_file: &'static str,
+    count: &'static str,
+    /// The outcome table's name, in the test's temporary directory.
+    outcomes: &'static str,
+    calls: fn() -> Vec<Call>,
+}
+
+/// The pin's own blend tests' captured calls ([`pt_corpus`]).
 // PF2280: pt-070317a705827738#0 is recorded as refused blend_too_large though the pin builds it
 // and scx built it before 184673b47 (LSS21-1, scx-ssi rim_touch): a regression, to be restored.
-const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
+const PT: Side = Side {
+    name: "fillets_pin_tests",
+    pin_record: "fillets_pin_tests_pin.txt",
+    count_file: concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/diff/fillets_pin_tests_count.txt"
+    ),
+    count: include_str!("fillets_pin_tests_count.txt"),
+    outcomes: "fillets_pin_tests_outcomes.txt",
+    calls: pt_calls,
+};
+
+/// blend-track's issue stand-ins ([`bt_corpus`]).
+const BT: Side = Side {
+    name: "fillets_bt",
+    pin_record: "fillets_bt_pin.txt",
+    count_file: concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/diff/fillets_bt_count.txt"
+    ),
+    count: include_str!("fillets_bt_count.txt"),
+    outcomes: "fillets_bt_outcomes.txt",
+    calls: bt_calls,
+};
 
 /// Records the pin's landing on every captured pin-test call (the recorder's
-/// `fillets_pin_tests`), with the corpus's driver ([`record`]'s).
+/// `fillets_pin_tests`).
 #[cfg(scx_pin_recorder)]
 pub fn record_pin_tests() {
-    let cs = pt_calls();
+    record_side(&PT);
+}
+
+/// Records the pin's landing on every blend-track stand-in call (the recorder's `fillets_bt`).
+#[cfg(scx_pin_recorder)]
+pub fn record_bt() {
+    record_side(&BT);
+}
+
+/// Records the pin's landing on every call of `side`, as [`record`] does the corpus's.
+#[cfg(scx_pin_recorder)]
+fn record_side(side: &Side) {
+    let cs = (side.calls)();
     if cs.is_empty() {
         return;
     }
-    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    let pins = Pins::open(side.name, side.pin_record, &PIN_DRIVERS);
     pin_cache::par(
         &cs,
         || {
@@ -1914,17 +2086,74 @@ fn fillets_corpus_progress() {
 }
 
 /// The pin's own blend tests' calls (parity table source 2), scx beside the pin's recorded
-/// landing. A count line is `key scx-category pin=<pin's category> <cause>`: the table parity
-/// work reads, not a judgement (the cases carry no truth). It fails only when a call lands in a
-/// worse category than `fillets_pin_tests_count.txt` records; `SCX_BLESS_FILLETS=1` rewrites
-/// the file.
+/// landing ([`side_progress`]; the cases carry no truth).
 #[test]
 fn pin_tests_fillets_progress() {
-    let cs = pt_calls();
+    side_progress(&PT);
+}
+
+/// blend-track's issue stand-ins, scx beside the pin's recorded landing and against each
+/// case's hand-derived truth ([`side_progress`]).
+#[test]
+fn bt_fillets_progress() {
+    side_progress(&BT);
+}
+
+/// A truth is a value within the case's tolerance or an interval, both ends in.
+#[test]
+fn a_truth_is_a_value_within_its_tolerance_or_an_interval() {
+    let rel = serde_json::json!({ "rel": 1e-6 });
+    let point = Truth::read(&serde_json::json!(1000.0), &rel).unwrap();
+    assert!(point.met_by(1000.0005) && !point.met_by(1000.002));
+    let span = Truth::read(&serde_json::json!([5.0, 6.5]), &Json::Null).unwrap();
+    assert!(span.met_by(5.0) && span.met_by(6.5) && span.met_by(5.75));
+    assert!(!span.met_by(4.999) && !span.met_by(6.501));
+    // a reversed pair, a triple and a string are no truth
+    for bad in [
+        serde_json::json!([6.5, 5.0]),
+        serde_json::json!([1.0, 2.0, 3.0]),
+        serde_json::json!("1.0"),
+        Json::Null,
+    ] {
+        assert_eq!(Truth::read(&bad, &rel), None, "{bad}");
+    }
+}
+
+/// Every [`TRUTH_CALLS`] entry names a blend call of a blend-track case that holds a truth, and
+/// no other call of that case does but those [`TRUTHS`] works out (the table's own check; a
+/// renamed case or a moved call fails).
+#[test]
+fn each_truth_call_names_the_one_call_holding_its_case_s_truth() {
+    let dir = bt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for &(name, call) in &TRUTH_CALLS {
+        let cs = calls_in(&dir, |n| n == name);
+        let worked: Vec<usize> = TRUTHS
+            .iter()
+            .filter(|(c, ..)| *c == name)
+            .map(|&(_, k, ..)| k)
+            .collect();
+        let held: Vec<usize> = cs
+            .iter()
+            .filter(|c| c.truth.is_some() && !worked.contains(&c.index))
+            .map(|c| c.index)
+            .collect();
+        assert_eq!(held, [call], "{name}");
+    }
+}
+
+/// A side corpus's calls through scx beside the pin's recorded landings. A count line is
+/// `key scx-category verdict pin=<pin's category> <cause>`: the table parity work reads.
+/// It fails only when a call lands in a worse category (or verdict) than the side's count
+/// file records; `SCX_BLESS_FILLETS=1` rewrites the file.
+fn side_progress(side: &Side) {
+    let cs = (side.calls)();
     if cs.is_empty() {
         return;
     }
-    let rows = run_all_in(&cs, "fillets_pin_tests", PT_PIN_RECORD);
+    let rows = run_all_in(&cs, side.name, side.pin_record);
     let mut table = String::new();
     let mut count = String::new();
     for r in &rows {
@@ -1944,15 +2173,16 @@ fn pin_tests_fillets_progress() {
         );
     }
     let out = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
-        .join("fillets_pin_tests_outcomes.txt");
+        .join(side.outcomes);
     std::fs::write(&out, &table).unwrap();
-    eprintln!("fillets pin tests: {} calls", rows.len());
-    let checks = super::checks::settle("fillets_pin_tests");
+    eprintln!("{}: {} calls", side.name, rows.len());
+    let checks = super::checks::settle(side.name);
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(PT_BLESS_FILE, &count);
+        super::bless::write(side.count_file, &count);
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT
+    let blessed: BTreeMap<&str, (&str, &str)> = side
+        .count
         .lines()
         .filter_map(|l| {
             let mut w = l.split(' ');
@@ -1974,8 +2204,9 @@ fn pin_tests_fillets_progress() {
         })
         .map(|r| {
             format!(
-                "{}: lands worse than {PT_BLESS_FILE:?} records: {}",
+                "{}: lands worse than {:?} records: {}",
                 r.key,
+                side.count_file,
                 r.scx.why()
             )
         })
@@ -2357,7 +2588,7 @@ fn the_pin_refuses_two_sizes_for_one_edge() {
     }
     let cs = calls_in(&dir, |n| n.contains("pt-629f6e9d2876bc65"));
     let c = cs.first().expect("the case is in the pin tests' corpus");
-    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    let pins = Pins::open(PT.name, PT.pin_record, &PIN_DRIVERS);
     let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
     assert_eq!(pin.category(), "refused", "{}", pin.why());
 }

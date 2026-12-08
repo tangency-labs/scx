@@ -1,0 +1,166 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 9,
+        "operation": "blend::fillet_section::GnSectionFsg::certify"
+      },
+      "error": "the blend could not be certified within its tolerance in the work allowed (285 spans halved, 384 stations)",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ],
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              -8.178681931579773,
+              -5.754056122601736,
+              20.0
+            ]
+          ],
+          "tolerance": 1.529992074132168
+        },
+        "kind": "curvature",
+        "sizes": [
+          9.99
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = pi 10^2 x 20 = 6283.1853 mm3. The G2 default section (the G^n section with the equal-area thumbweight, GN_DEFAULT_THUMBWEIGHT in the section generator) takes off the area the ball's circle does, A = r^2 (1 - pi/4) = 21.417285 mm2, and lies in the square [R - r, R] beside the rim, so by Pappus it removes between 2 pi (R - r) A and 2 pi R A: V in [4937.497618, 6281.839619] mm3. The expectation is the issue's: a G2 round just short of the full width builds one closed valid body (the issue allows a refusal that is an event of the geometry, in reasonable time)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#13730"
+    ],
+    "valid_after_reimport": true,
+    "volume_mm3": [
+      4937.497618,
+      6281.839619
+    ],
+    "what": "a cylinder R10, 20 high (axis Z, base at the origin), its top rim rounded 9.99 with type curvature (G2), the radius 0.01 short of the full width of the top face (the case the issue found while retiring the G^n section generator)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 2 (solid.fillet): SMLib G2 fillet: operation: the blend could not be certified within its tolerance in the work allowed (285 spans halved, 384 stations)",
+    "kernel_error": "the blend could not be certified within its tolerance in the work allowed (285 spans halved, 384 stations)",
+    "ran": false
+  },
+  "records": "13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 2 (solid.fillet): SMLib G2 fillet: operation: the blend could not be certified within its tolerance in the work allowed (285 spans halved, 384 stations)",
+    "known_failing": "[unsupported] [G] SMLib G2 fillet: the blend could not be certified within its tolerance in the work allowed (285 spans halved, 384 stations): a G2 round of a rim on a cylinder R10 at r 9.99, 0.01 short of the full width, does not certify; a constant round of the same rim builds in under 0.4 s (thread, 0.40.0-rc.3), and the issue saw status 1001 or a run of over 20 minutes on other kernel configurations",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#13730"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder R10, 20 high (axis Z, base at the origin), its top rim rounded 9.99 with type curvature (G2), the radius 0.01 short of the full width of the top face (the case the issue found while retiring the G^n section generator)",
+  "why_not": []
+}
