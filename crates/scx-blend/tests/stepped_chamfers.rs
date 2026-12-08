@@ -1111,18 +1111,42 @@ fn the_slope_and_cove_edges_build_a_chamfer_of_half_where_the_pin_refuses() {
     }
 }
 
-/// Row `TG89`, gap `PF2326`: the edge above the slope with the cove's, where the cove is
-/// split. The pin builds all but the round of 1 (pin ba1011fe0d, 12-08): its free end at the
-/// split on the same surface (`EndSides::merges` false there) and a rail ending on a face of
-/// more than one loop (`free_pieces`). scx refuses the four, `EndFaces` (a `Crossing`).
+/// Row `TG89`, `PF2326`: the cove's edge alone, which ends at the step where the cove is split.
+/// The pin builds every size below (pin ba1011fe0d, probed 12-08 on this part) with 15 faces,
+/// 36 edges and 23 vertices: one blend face, its rail on the cove running on over the split
+/// to the slope's edge, the end cut on the slope. Its end is the pin's global merge, the
+/// round cut by the faces round the vertex; the cut on the cove's upper face is the rail's
+/// own curve run on (`Ctx::runs_on_rail`). scx gives the pin's volume within 1e-7.
 #[test]
-#[ignore = "PF2326: scx refuses up+cove (EndFaces, Crossing) where the pin builds"]
+fn the_cove_edge_alone_runs_on_over_the_split_as_the_pin() {
+    let part = part();
+    // the size, the pin's volume
+    let rows = [
+        (chamfer(0.5), 33_231.605_007_934),
+        (chamfer(1.0), 33_230.320_336_889),
+        (round(0.5), 33_231.793_015_315),
+        (round(1.0), 33_231.336_729_173),
+    ];
+    for (size, pin) in rows {
+        let asks = set_ask(&part, &[COVE], size.clone());
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        sound(&out);
+        assert_eq!(counts(&out), [15, 36, 23], "{size:?}");
+        let v = vol(&out);
+        assert!((v - pin).abs() <= 1e-7, "{size:?}: {v} against {pin}");
+    }
+}
+
+/// Row `TG89`, `PF2326`: the edge above the slope with the cove's, where the cove is split.
+/// The pin builds the chamfer and the round of 0.5 (pin ba1011fe0d, 12-08) as the two edges'
+/// blends apart: its counts and volume are the sums of the two alone ([`the_up_edge_alone_is_the_pins_blend`],
+/// [`the_cove_edge_alone_runs_on_over_the_split_as_the_pin`]).
+#[test]
 fn the_up_and_cove_edges_are_the_pins_blend() {
     let part = part();
     // the size, the pin's counts and volume
     let rows = [
         (chamfer(0.5), [18, 44, 28], 33_231.091_107_918),
-        (chamfer(1.0), [21, 50, 31], 33_228.371_327_797),
         (round(0.5), [18, 44, 28], 33_231.569_296_455),
     ];
     for (size, pin_counts, pin) in rows {
@@ -1135,17 +1159,34 @@ fn the_up_and_cove_edges_are_the_pins_blend() {
     }
 }
 
-/// Row `TG89`, `PF2326`: what scx answers today to [`the_up_and_cove_edges_are_the_pins_blend`]'s
-/// asks, and to the round of 1 the pin refuses too: `EndFaces` at the step's vertex. Remove
-/// this test with the `ignore` above when the row lands.
+/// Row `TG89`, gap `PF2326`: the chamfer of 1 on the edge above the slope with the cove's. The
+/// cove's end then takes the slope's whole edge with the cove (its cut crosses the upper
+/// block's front and the edge above the slope), where the other blend ends. The pin builds
+/// it (21 faces, 50 edges, 31 vertices), its volume again the sum of the two alone.
 #[test]
-fn the_up_and_cove_edges_are_refused_at_the_step_until_pf2326() {
+#[ignore = "PF2326: scx refuses (Trim of the slope's edge at the step) where the pin builds"]
+fn the_up_and_cove_edges_chamfered_by_one_are_the_pins_blend() {
     let part = part();
-    for size in [chamfer(0.5), chamfer(1.0), round(0.5), round(1.0)] {
+    let asks = set_ask(&part, &[UP, COVE], chamfer(1.0));
+    let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+    sound(&out);
+    assert_eq!(counts(&out), [21, 50, 31]);
+    let v = vol(&out);
+    assert!((v - 33_228.371_327_797).abs() <= 1e-7, "{v}");
+}
+
+/// Row `TG89`, `PF2326`: what scx answers today to the chamfer of 1 on the edge above the
+/// slope with the cove's (the pin builds it, above): `Trim` of the slope's edge at the step;
+/// and the round of 1, which the pin refuses too (`Status(1001)`). Remove the chamfer's row
+/// with the `ignore` above when it lands.
+#[test]
+fn the_up_and_cove_edges_by_one_are_refused() {
+    let part = part();
+    for size in [chamfer(1.0), round(1.0)] {
         let asks = set_ask(&part, &[UP, COVE], size.clone());
         let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
         assert!(
-            matches!(err, InsertError::EndFaces { .. }),
+            matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::Refused),
             "{size:?}: {err:?}"
         );
     }
