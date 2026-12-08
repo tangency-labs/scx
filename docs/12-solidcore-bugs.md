@@ -232,6 +232,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
+- [`concave-nxn-ring-corner-below-torus`](#concave-nxn-ring-corner-below-torus): a concave N x N corner where a ball rolls on a plane round an upright round's cylinder may be filled below the exact ring torus, so the body is a little too small.
 
 ## Wrong solids
 
@@ -2533,6 +2534,15 @@ Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx
 - scx: `q` is NaN once any row is (`mag_or_nan`, `worst`), and a NaN `q` fails every `q < 1` test (PF2066, research 88, "ledger-ssi-20 slice 2 as built").
 
 Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`; scx-difftest t_kraw `operator_better` and `taylor_better` label each recorded input where scx's norm is the NaN and the rest is the pin's to the bit.
+
+### `concave-nxn-ring-corner-below-torus`
+
+**A concave N x N corner where a ball of radius `r` rolls on a plane `T` round an upright round's cylinder may be filled below the exact ring torus, so the body is a little too small.** The corner's four sides are circles of one torus: `K`'s contact circle, `A`'s and `B`'s sections (meridians) and the foot circle on `T`. The rolling-ball surface between them is that torus (every point at `r` from the ball's centre circle). The input: the concave N x N tests of `t_blend_replay` on `box_diff_cyl`-type bodies with every edge rounded 0.5. Each body has four such corners on its plane faces (`r` 0.5, major radius 1, a quarter turn).
+- The truth: the torus. Its volume is Pappus's, met to 1e-9 by scx's torus corner in `scx-blend` `mixed_saddle::boss_corner_below_the_fold_meets_pappus`, where the Coons fill of the same sides was 4.1e-7 off.
+- The pin (303f928276, from the recorded whole-body volumes; the corner faces were not probed): at `K` 1.0 its bodies are 7.5e-3 to 1.2e-2 under scx's. Before row PF2253 scx filled these four corners with a Coons patch, 3.48e-4 under the torus each. The torus put scx 1.39e-3 further from the pin on every body, at `K` 0.3 as well. So the pin's corners are not the torus at the same volume. Part of the gap is the curved-`T` corners' fill shape (`PF1712`), so the plane corners' share is not isolated. A face-level probe is owed before this leaves Suspected.
+- scx (row PF2253, repin-group-6 slice 2): `mixed::concave_nxn::ring_torus` builds the exact torus once every side is proved a circle of it. The four tests' `Own` volumes are scx's torus bodies.
+
+Evidence: research 88, "repin-group-6 slice 2 as built"; `scx-difftest t_blend_replay::a_concave_nxn_corner_{beside_a_net_round,on_a_curved_face,on_a_sphere,on_a_nurbs_face}_takes_the_pins_route`.
 
 ## Fixed in solidcore
 

@@ -485,7 +485,7 @@ pub(crate) fn corner(
                 Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.surface.clone())
             };
             let rounds = [shape(all, k)?, shape(all, a)?, shape(all, b)?];
-            ring_torus(p, &rounds, points, &side_t, tol, size)
+            ring_torus(p, &rounds, points, &side_t, [s0, s1], tol, size)
         }
         _ => None,
     };
@@ -691,14 +691,19 @@ fn coons_face(
 /// the axis, `v` from the tube's outer equator, with `z` from `T` toward the tube.
 ///
 /// Decided from the rounds' shapes and the corner's points before any fill is made: each
-/// axis square or along within `tol` over the corner's `size`, the radii and the centres'
-/// heights and distances within `tol`, and each of `fa`, `fb`, `ta` and `tb` on the torus
-/// within `tol`. `None` (the Coons fill) otherwise, or for a tube that would reach the axis.
+/// axis square or along within `tol` over the corner's `size` (`A`'s and `B`'s also square
+/// to their radials, so their sections are meridians), the radii and the centres' heights
+/// and distances within `tol`, each of `A`'s and `B`'s sides one section and `K`'s one
+/// circle about the axis (its ends at one height, its slopes in `K`'s parameters 0), the arc
+/// on `T` of the circle's weight, and each of `fa`, `fb`, `ta` and `tb` on the torus within
+/// `tol`: each side is then a circle of the torus, not only its ends. `None` (the Coons
+/// fill) otherwise, or for a tube that would reach the axis.
 fn ring_torus(
     top: &scx_surface::Plane,
     [k, a, b]: &[Surface; 3],
     [fa, fb, ta, tb]: [Point3; 4],
     side_t: &TSide,
+    k_slopes: [f64; 2],
     tol: f64,
     size: f64,
 ) -> Option<scx_surface::Torus> {
@@ -738,6 +743,29 @@ fn ring_torus(
     let ((sa, ra), (sb, rb)) = (split(ca), split(cb));
     let (major_a, major_b) = (ra.length(), rb.length());
     if (sa - sb).abs() > tol || (major_a - major_b).abs() > tol {
+        return None;
+    }
+    // each side a circle of the torus: `A`'s and `B`'s sections in meridian planes (each
+    // axis along the tube's circle, square to its radial, and each side one section, its
+    // ends square to the axis), and `K`'s side one circle of its cylinder about the axis
+    // (its ends at one height and the side of constant height in `K`'s parameters)
+    let meridian = |z: Vec3, radial: Vec3, from: Point3, to: Point3| {
+        z.dot(radial).abs() <= lean * radial.length() && (to - from).dot(z).abs() <= tol
+    };
+    if !meridian(az, ra, fa, ta)
+        || !meridian(bz, rb, fb, tb)
+        || (fa - fb).dot(kz).abs() > tol
+        || k_slopes.iter().any(|q| q.abs() > lean)
+    {
+        return None;
+    }
+    // the side on `T` the foot circle's arc: its ends' tangents run along the rails, square
+    // to the radials, so it is that arc where its middle weight is the cosine of half the
+    // angle the radials turn through
+    let half = (0.5 * (1.0 + ra.dot(rb) / (major_a * major_b)))
+        .max(0.0)
+        .sqrt();
+    if w.get(1).is_none_or(|&m| (m - half).abs() > lean) {
         return None;
     }
     let major = 0.5 * (major_a + major_b);
