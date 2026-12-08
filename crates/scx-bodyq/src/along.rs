@@ -301,6 +301,21 @@ impl Field {
         })
     }
 
+    /// A cone's squared distance from `p` to its apex, the most `p` is from the cone: what
+    /// bounds the foot where [`Field::foot`] has no direction near the apex. `None` for
+    /// other surfaces.
+    fn apex_reach2<T: Num>(&self, p: Vec3<T>) -> Option<T> {
+        let Shape::Cone { r, k, .. } = self.shape else {
+            return None;
+        };
+        // the radius `r + k h` is zero at the apex's height
+        let h0 = Ivl::from(-r) / k;
+        let at = |x: f64| T::of(Ivl::from(x) * h0);
+        let apex = Vec3::new(at(self.z.x), at(self.z.y), at(self.z.z)) + lift(self.o);
+        let w = p - apex;
+        Some(w.dot(w))
+    }
+
     /// The implicit polynomial `F` at a point given by its series: zero on the surface, its
     /// gradient a positive or negative multiple of `n0` there.
     fn implicit<T: Num>(&self, q: Vec3<Ser<T>>) -> Ser<T> {
@@ -716,6 +731,28 @@ impl<'a> Edge<'a> {
         (finite(&c) && finite(&dc)).then_some((c, dc))
     }
 
+    /// Whether the piece `[lo, hi]` is at the rounding of the curve's point: the curve moves
+    /// no farther over it (its length times the greatest speed over it) than the width of
+    /// its point's bracket at the middle, so its halves' points are the same to the
+    /// arithmetic and splitting it reads nothing new (PF2390). A point read exactly has the
+    /// floats' own floor: the piece splits while its middle lies strictly inside it.
+    pub(crate) fn resolves(&self, lo: f64, hi: f64) -> bool {
+        let m = 0.5 * (lo + hi);
+        if !(lo < m && m < hi) {
+            return true;
+        }
+        let (p, _) = self.point(m);
+        let width = |x: Ivl| x.hi - x.lo;
+        let rounding = width(p.x).max(width(p.y)).max(width(p.z));
+        let over = self
+            .curve
+            .jet_over::<Ivl, 1>(Ivl::new(lo, hi), Approach::Above);
+        let [d] = over.d;
+        let speed = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt().hi;
+        // not finite (a jet past its domain) reads as moving: split on
+        speed.is_finite() && rounding.is_finite() && (hi - lo) * speed <= rounding
+    }
+
     /// The curve's point and derivative at `t`, as brackets.
     pub(crate) fn point(&self, t: f64) -> (Vec3<Ivl>, Vec3<Ivl>) {
         let j = self.curve.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
@@ -790,11 +827,27 @@ pub(crate) fn chord<T: Num>(n: [Vec3<T>; 2]) -> (T, T) {
 }
 
 /// The squared distance between the two feet of `p`.
+///
+/// Where a field has no direction but a cone's apex is within the point's reach (PF2390:
+/// an edge running into the apex, where `n0` is lost within the point's rounding), the
+/// feet are each no farther from `p` than its reach (the apex's distance, or `|delta|`),
+/// so `|gap|^2` lies in `[0, 2 (reach_a^2 + reach_b^2)]`.
 pub(crate) fn gap2<T: Num>(f: &[Field; 2], p: Vec3<T>) -> Option<T> {
     let [a, b] = f;
-    let (fa, fb) = (a.foot(p)?, b.foot(p)?);
-    let g = fb.n0 * fb.delta - fa.n0 * fa.delta;
-    Some(g.dot(g))
+    match (a.foot(p), b.foot(p)) {
+        (Some(fa), Some(fb)) => {
+            let g = fb.n0 * fb.delta - fa.n0 * fa.delta;
+            Some(g.dot(g))
+        }
+        (fa, fb) => {
+            let reach2 = |field: &Field, ft: Option<Foot<T>>| match ft {
+                Some(ft) => Some(ft.delta * ft.delta),
+                None => field.apex_reach2(p),
+            };
+            let sum = reach2(a, fa)? + reach2(b, fb)?;
+            Some(T::of(Ivl::new(0.0, 1.0)) * (T::num(2.0) * sum))
+        }
+    }
 }
 
 /// Face a's section values minus face b's, each across its own `w = n x T`.
@@ -886,7 +939,11 @@ const PROBE: u8 = 1;
 /// undecided (no piece holding it can decide) and starts a probe: the piece is still split,
 /// its halves searched for a witness elsewhere, to [`PROBE`] levels below the straddle; past
 /// that a probed piece is dropped, the answer being undecided already. A piece too short to
-/// split is undecided at its middle. Each enclosure and each bracket charges one unit to
+/// split is undecided at its middle: one whose halves `resolved` says are the same to the
+/// arithmetic (as [`Edge::resolves`]) is too short. Without that floor a stretch where the
+/// enclosures cannot decide (a cone's apex, where the normal field has no direction within
+/// the point's rounding) is split down to adjacent floats, one piece per float, and the
+/// proof never ends (PF2390). Each enclosure and each bracket charges one unit to
 /// `budget`.
 ///
 /// The ranking among undecided places is by the bracket's upper end, then by parameter, so
@@ -897,6 +954,7 @@ pub(crate) fn prove(
     stop: &Stop,
     mut on_piece: impl FnMut(f64, f64) -> OnPiece,
     mut at_point: impl FnMut(f64) -> AtPoint,
+    resolved: impl Fn(f64, f64) -> bool,
 ) -> Result<Proof, BodyqError> {
     // Each piece with its probe depth: `None` outside a probe, `Some(k)` k levels below a
     // straddling middle.
@@ -922,7 +980,7 @@ pub(crate) fn prove(
         let m = 0.5 * (lo + hi);
         budget.charge(1)?;
         let verdict = at_point(m);
-        let splits = lo < m && m < hi;
+        let splits = !resolved(lo, hi);
         // The halves' probe depth, or `None` where they are not searched: a straddle starts
         // (or deepens) a probe, a hold keeps the piece's own, past the depth a probe stops.
         let below = match (&verdict, probe) {
@@ -1091,6 +1149,7 @@ impl Claim {
             stop,
             |lo, hi| self.over(edge, f, lo, hi),
             |t| self.at(edge, f, t),
+            |lo, hi| edge.resolves(lo, hi),
         )
     }
 }
@@ -1331,6 +1390,7 @@ impl Claim {
                 Some(q) => self.judge(q),
                 None => AtPoint::Open(Ivl::whole()),
             },
+            |lo, hi| edge.resolves(lo, hi),
         )
     }
 }
@@ -1530,5 +1590,85 @@ mod tests {
         let (_, f) = rim([0.0, 0.0, 3.0]);
         let (turned, _) = decide(&circle, &f);
         assert!(turned.is_none());
+    }
+
+    /// A cone narrowing to its apex 15 over its base (radius 6, about z through `o`), the
+    /// plane through its axis square to y, and the generator in that plane from the base
+    /// to the apex, run so that it ends at the apex (PF2390's shape: an edge into the apex,
+    /// where the cone's normal is lost within the point's rounding).
+    fn into_apex() -> (Curve, [Field; 2], f64) {
+        let o = [140.25, -20.5, 7.75];
+        let mm = Length::from_mm;
+        let cone = Surface::Cone(
+            scx_surface::Cone::new(up(o), mm(6.0), fmath::atan(-0.4), Sense::Forward).unwrap(),
+        );
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(
+                scx_num::vector3d::Point3::new(o[0], o[1], o[2]),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let base = scx_num::vector3d::Point3::new(o[0] + 6.0, o[1], o[2]);
+        let dir = Vec3::new(-6.0, 0.0, 15.0);
+        let len = dir.length();
+        let line = Curve::Line(scx_curve::Line::new(base, dir * (1.0 / len)).unwrap());
+        (
+            line,
+            [
+                Field::natural(&cone).unwrap(),
+                Field::natural(&plane).unwrap(),
+            ],
+            len,
+        )
+    }
+
+    #[test]
+    fn an_edge_into_a_cones_apex_proves_its_gap_and_ends() {
+        let (line, f, len) = into_apex();
+        let edge = Edge::across(&line, 0.0, len, Faces::Two(Box::new(f)));
+        let stop = Stop::new();
+        // the gap holds to the apex, where the feet are within the apex's reach of the point
+        let mut budget = Budget::new(10_000);
+        let gap = Claim::Gap(Ivl::from(1e-10)).along(&edge, &f, &mut budget, &stop);
+        let shown = match &gap {
+            Ok(Proof::Holds(b)) => format!("holds {b:?}"),
+            Ok(Proof::Fails(t, b)) => format!("fails {t} {b:?}"),
+            Ok(Proof::Open(t, b)) => format!("open {t} {b:?}"),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(matches!(gap, Ok(Proof::Holds(b)) if b.hi < 1e-5), "{shown}");
+        assert!(budget.used() < 1_000, "{}", budget.used());
+        // the faces meet square: refuted
+        let mut budget = Budget::new(10_000);
+        let angle = angle_claim(1e-3)
+            .unwrap()
+            .along(&edge, &f, &mut budget, &stop)
+            .unwrap();
+        assert!(
+            matches!(angle, Proof::Fails(_, b) if (b.mid() - core::f64::consts::FRAC_PI_2).abs() < 1e-9)
+        );
+    }
+
+    #[test]
+    fn a_proof_that_never_decides_stops_at_the_points_rounding() {
+        // every enclosure open and every middle holding: the pieces split only down to the
+        // rounding of the curve's point, not to adjacent floats
+        let (line, f, len) = into_apex();
+        let edge = Edge::across(&line, len - 1e-9, len, Faces::Two(Box::new(f)));
+        let mut budget = Budget::new(1_000_000);
+        let proof = prove(
+            &edge.pieces(),
+            &mut budget,
+            &Stop::new(),
+            |_, _| OnPiece::Open,
+            |_| AtPoint::Holds,
+            |lo, hi| edge.resolves(lo, hi),
+        )
+        .unwrap();
+        assert!(matches!(proof, Proof::Open(_, b) if b.hi == f64::INFINITY));
+        // 1e-9 over coordinates of about 140 (rounding a few 1e-14): some 10^5 pieces at most
+        assert!(budget.used() < 1_000_000, "{}", budget.used());
     }
 }

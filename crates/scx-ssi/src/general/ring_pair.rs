@@ -42,6 +42,7 @@ use scx_surface::{Surface, Torus};
 use super::Traced;
 use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
+use crate::SsiError;
 
 use core::f64::consts::{PI, TAU};
 
@@ -351,8 +352,10 @@ pub(super) fn closed(
     b: &Surface,
     be: &Extent2d,
     bar: f64,
-) -> Option<Traced> {
-    let mut ring = Ring::of(a, b)?;
+) -> Result<Option<Traced>, SsiError> {
+    let Some(mut ring) = Ring::of(a, b) else {
+        return Ok(None);
+    };
     ring.bar = bar;
     let half = 0.5 * PI;
     // the nodes: `(sigma, top)` at `v = pi / 2`, `(sigma, bottom)` at `-pi / 2`

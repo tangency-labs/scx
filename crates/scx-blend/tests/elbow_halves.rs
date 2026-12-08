@@ -88,9 +88,9 @@ const ASKED: [(&str, [bool; 2]); 3] = [
 
 /// The blend of the halves `asked` of the elbow of `layout` at `size` and `section`: the
 /// body, and the made faces, one a half, checked Full-clean (nothing found, the class
-/// solid). The findings left undecided where the round vanishes at the tangent points are
-/// row PF2295's.
-fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) -> Brep {
+/// solid), and its count of findings left undecided. Those where the round vanishes at the
+/// tangent points are row PF2295's.
+fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) -> (Brep, usize) {
     let doc = Document::default();
     let mut edges = Vec::new();
     let mut sides = Vec::new();
@@ -144,7 +144,7 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
         scx_check::check(&done.done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-    done.done.body
+    (done.done.body, report.undecided.len())
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -168,7 +168,7 @@ fn chamfers_as_one_face(layout: usize) {
     let elbow = truth_halves(R, BEND, 1.0, [false, false]);
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked} chamfer");
-        let done = halves(
+        let (done, _) = halves(
             &b,
             which,
             Size::Chamfer(Chamfer::Equal(Length::from_mm(0.5))),
@@ -215,13 +215,20 @@ fn rounds_and_deletes(layout: usize) {
     let doc = Document::default();
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked}");
-        let done = halves(
+        let (done, undecided) = halves(
             &b,
             which,
             Size::Radius(Length::from_mm(rho)),
             Section::Circle,
             &what,
         );
+        // Row PF2295: the inner half's round alone leaves nothing undecided where it vanishes
+        // at the tangent points: the tubes' runs there are graded to within the round's
+        // `sqrt(2 rho allowed)` (scx-check `corner`, "A face vanishing at the vertex"). The
+        // outer half's, and the two rounds meeting there, still may.
+        if which == [false, true] {
+            assert_eq!(undecided, 0, "{what}: undecided");
+        }
         let (v, t) = (volume(&done), truth_halves(R, BEND, rho, which));
         assert!((v - t).abs() < 1e-7, "{what}: volume {v} against {t}");
         // the made faces, the inner (concave) half's first
@@ -259,6 +266,9 @@ fn rounds_and_deletes(layout: usize) {
                 scx_check::check(&gone, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
             assert_eq!(report.class, Class::Solid, "{at}: {report:?}");
             assert!(report.list.is_empty(), "{at}: {:?}", report.list);
+            // Row PF2295: with a round deleted, nothing is left undecided at the tangent
+            // points, the other half's round kept or not.
+            assert!(report.undecided.is_empty(), "{at}: {:?}", report.undecided);
             let (v, t) = (volume(&gone), truth_halves(R, BEND, rho, left));
             assert!((v - t).abs() < 1e-7, "{at}: volume {v} against {t}");
         }

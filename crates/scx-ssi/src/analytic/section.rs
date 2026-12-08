@@ -323,6 +323,27 @@ pub(super) fn cylinder(
         if dm.abs() - r > tol {
             return Some(());
         }
+        // The plane within the tolerance of the generator at the deepest over the whole
+        // height (row PF839): one tangent line, by the depth rule. The depth `s (r - |delta|)`
+        // is linear in `v` while the plane stays on one side of the axis, so its two ends
+        // bound it. Read from the depths, not the half-widths below: near tangency a
+        // half-width is `sqrt(2 r depth)`, so a lean that rounding alone gives a copy far from
+        // the origin (1e-11 over 30 mm) moves it past the tolerance while the plane stays
+        // within 1e-9 of the generator.
+        let ends = [delta(v0), delta(v1)];
+        let thin = ends[0].signum() == ends[1].signum()
+            && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
+        let tangent = |found: &mut Found| {
+            let deepest = scale(e_r, dm.signum());
+            let dir =
+                touched_end([u0, u1], deepest, |c| s * (r * c - dm.abs()), tol).unwrap_or(deepest);
+            let at = add(scale(dir, r), scale(Z, vm));
+            found.line(axes.point(at), axes.z, Tangent)
+        };
+        if thin {
+            tangent(found)?;
+            return Some(());
+        }
         let hm = half(dm);
         if (half(delta(v0)) - hm)
             .abs()
@@ -332,11 +353,7 @@ pub(super) fn cylinder(
             if s * (r - dm.abs()) <= tol {
                 // The lines no deeper than the tolerance into the cylinder between them
                 // (or a miss within it): one tangent line at the deepest.
-                let deepest = scale(e_r, dm.signum());
-                let dir = touched_end([u0, u1], deepest, |c| s * (r * c - dm.abs()), tol)
-                    .unwrap_or(deepest);
-                let at = add(scale(dir, r), scale(Z, vm));
-                found.line(axes.point(at), axes.z, Tangent)?;
+                tangent(found)?;
             } else {
                 for side in [1.0, -1.0] {
                     let at = add(add(scale(e_r, dm), scale(e_t, side * hm)), scale(Z, vm));
