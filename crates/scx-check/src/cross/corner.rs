@@ -1197,7 +1197,9 @@ pub(super) fn reach_toward(
 
 /// How many times a hole's side halves its step once a doubling leaves the ball ([`hole`]):
 /// a side then stops within `2^-3` of its first step short of the widest, a choice
-/// of method (row `PF2307`).
+/// of method (row `PF2307`). A method constant, not a tolerance: it bounds a sizing search
+/// in which every box kept is proved in the ball by its own image enclosure, so it widens
+/// no bound and changes no answer, only how much of the run the hole takes (ruled 12-08).
 const HOLE_HALVINGS: u32 = 3;
 
 /// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
