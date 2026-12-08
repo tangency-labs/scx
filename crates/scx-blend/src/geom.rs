@@ -174,8 +174,8 @@ impl BlendFace {
 
     /// The analytic round the surface is, where it is one.
     #[must_use]
-    pub const fn exact(&self) -> Option<ExactRound> {
-        self.exact
+    pub fn exact(&self) -> Option<ExactRound> {
+        self.exact.clone()
     }
 
     /// The net's certificate, where the surface is the procedural blend (none for a round).
@@ -2650,7 +2650,11 @@ fn build_face(
     if let (Some(pole), Some(round)) = (run.closed().and_then(|c| c.pole), run.exact()) {
         return ctx.on_pole(round, pole, overs, ends, budget);
     }
-    if let Some((round, curves)) = exact {
+    // a spindle band (row `PF1080b`) keeps its procedural blend face on the exact
+    // revolution net (ruled 12-06, R1): its run is closed form, its face the net's
+    if let Some((round, curves)) = exact
+        && !matches!(round, ExactRound::Spindle(_))
+    {
         return ctx.on_round(round, &curves, overs, ends, caps, budget);
     }
     // the ends decided to run on past before the net (rows PF953, PF1008): the net is
