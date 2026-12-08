@@ -17,6 +17,8 @@
 //! enclosure over a range is the hull of each piece's over its part of the range, the
 //! derivatives times the powers of the scale, and the point widened by the joint's gap.
 
+use core::cmp::Ordering;
+
 use scx_curve::Curve;
 use scx_num::domain::ParamDomain;
 use scx_num::interval::Ivl;
@@ -170,7 +172,10 @@ impl Spine {
             return Err(JoinError::Order);
         }
         if let (Some(b), Some(a)) = (before.first(), after.first())
-            && !(b.joint <= a.joint)
+            && !matches!(
+                b.joint.partial_cmp(&a.joint),
+                Some(Ordering::Less | Ordering::Equal)
+            )
         {
             return Err(JoinError::Order);
         }
@@ -213,7 +218,7 @@ impl Spine {
             .collect();
         for (a, b, p) in self.spans() {
             let (from, to) = (lo.max(a), hi.min(b));
-            if !(from < to) {
+            if from.partial_cmp(&to) != Some(Ordering::Less) {
                 continue;
             }
             match p {
@@ -292,7 +297,7 @@ impl Spine {
         if self.is_single() {
             return self.own.enclose_derivs_over::<K>(t);
         }
-        self.enclose_parts(t, |c, u| c.enclose_derivs_over::<K>(u))
+        self.enclose_parts(t, Curve::enclose_derivs_over::<K>)
     }
 
     /// [`Spine::enclose_derivs_over`] with [`Curve::enclose_derivs_continued`].
@@ -301,7 +306,7 @@ impl Spine {
         if self.is_single() {
             return self.own.enclose_derivs_continued::<K>(t);
         }
-        self.enclose_parts(t, |c, u| c.enclose_derivs_continued::<K>(u))
+        self.enclose_parts(t, Curve::enclose_derivs_continued::<K>)
     }
 
     /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`
@@ -330,7 +335,7 @@ impl Spine {
         }
         if t.lo == t.hi {
             let (curve, u, scale) = self.piece_at(t.lo, side);
-            if scale == 1.0 && core::ptr::eq(curve, &self.own) {
+            if scale == 1.0 && core::ptr::eq(curve, core::ptr::from_ref(&self.own)) {
                 return curve.jet_over::<Ivl, K>(t, side);
             }
             let s = Ivl::from(scale);
@@ -354,7 +359,7 @@ impl Spine {
         let mut out: Option<CurveJet<K, Ivl>> = None;
         for (a, b, p) in self.spans() {
             let (lo, hi) = (t.lo.max(a), t.hi.min(b));
-            if !(lo <= hi) {
+            if !matches!(lo.partial_cmp(&hi), Some(Ordering::Less | Ordering::Equal)) {
                 continue;
             }
             let part = Ivl::new(lo, hi);
