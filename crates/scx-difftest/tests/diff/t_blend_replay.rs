@@ -4456,6 +4456,10 @@ enum CornerVolume {
     /// extrapolated, lands within 4.5e-4 of it, against gaps of 7.5e-3 to 1.2e-2. Both sides
     /// on `T` meet the same ends; scx's lies on `T` (1e-14), the pin's is off `T` by 1e-6 to
     /// 4.8e-6 and from scx's by 1.5e-3 to 1.1e-2 inside (docs/88 blend-rails7 slice 1).
+    /// Row `PF2253` (12-06): each body's four plane-`T` corners where a ball of 0.5 rolls
+    /// round a 0.5 upright are the exact ring torus (major 1), not a Coons fill. That adds
+    /// 3.48e-4 per corner, 1.392e-3 per body, so every `scx` value rose by that much
+    /// (`bug:concave-nxn-ring-corner-below-torus`).
     Own { scx: f64, pin: f64 },
 }
 
@@ -4554,7 +4558,7 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
             8.0,
             1.0,
             Own {
-                scx: 853.702_430_065,
+                scx: 853.703_822_145,
                 pin: 853.694_903_446_897,
             },
         ),
@@ -5001,7 +5005,7 @@ fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
             2.0,
             1.0,
             Own {
-                scx: 984.895_910_627,
+                scx: 984.897_302_706,
                 pin: 984.884_482_061_615,
             },
         ),
@@ -5064,7 +5068,7 @@ fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
             12.0,
             1.0,
             Own {
-                scx: 839.789_036_674,
+                scx: 839.790_428_754,
                 pin: 839.779_235_853_533,
             },
         ),
@@ -5142,19 +5146,19 @@ fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
     // (T, K, the volume, T's distance)
     for (shape, k, want, off) in [
         ("cone", 0.3, Pin(890.709_315_361_820), cone),
-        ("cone", 1.0, own(891.704_171_146, 891.694_916_309_750), cone),
+        ("cone", 1.0, own(891.705_563_226, 891.694_916_309_750), cone),
         ("torusz", 0.3, Pin(834.924_045_816_211), torusz),
         (
             "torusz",
             1.0,
-            own(835.913_421_825, 835.901_203_587_074),
+            own(835.914_813_905, 835.901_203_587_074),
             torusz,
         ),
         ("torusy", 0.3, Pin(835.907_853_177_272), torusy),
         (
             "torusy",
             1.0,
-            own(836.904_862_926, 836.893_554_950_153),
+            own(836.906_255_006, 836.893_554_950_153),
             torusy,
         ),
     ] {
@@ -5477,8 +5481,8 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_build
 /// `a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_builds` with
 /// only the rounds that make it: `K` 0.3; the wall's edge at `V`, `T`'s top edge, the top
 /// of the step's end wall `x = 0`, `T`'s edge on it and the cube's top edge at `x = 5` 0.5
-/// (without that last one scx refuses `NoCrossing` where the pin builds: row PF2207). The pin
-/// (303f928276) builds 894.187172929939, 18 faces, valid.
+/// (without that last one: `a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds`).
+/// The pin (303f928276) builds 894.187172929939, 18 faces, valid.
 #[test]
 fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
     let b = upright_cylinder_step(-19.0, 20.0);
@@ -5501,4 +5505,34 @@ fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 18, 894.187_172_929_939);
+}
+
+/// Row `PF2207`: `a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass` with
+/// the cube's top edge at `x = 5` left sharp. The wall edge at `V` runs from the 3x2 corner
+/// at `V`, where in the second pass its rail on `T` meets the finished round's smooth seam
+/// with no certified crossing (the corner's, unsettled), to the top corner, now a mitre of
+/// its round and `T`'s top round. The overflow is at the open end alone: the top corner, whose
+/// crossings are read, is not refused for it. The pin (303f928276) builds 894.466910412561,
+/// 16 faces, valid.
+#[test]
+fn a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds() {
+    let b = upright_cylinder_step(-19.0, 20.0);
+    let wall = |x: f64| -19.0 + (400.0 - x * x).sqrt();
+    let kk = edge_at(&b, [2.5, wall(2.5), 0.0]).ok().unwrap();
+    let rest: Vec<EdgeId> = [
+        [5.0, wall(5.0), 2.0],
+        [2.5, wall(2.5), 5.0],
+        [0.0, 4.0, 5.0],
+        [0.0, 1.0, 2.5],
+    ]
+    .iter()
+    .map(|p| edge_at(&b, *p).ok().unwrap())
+    .collect();
+    let done = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    split_corner_as_the_pin(&done, 16, 894.466_910_412_561);
 }

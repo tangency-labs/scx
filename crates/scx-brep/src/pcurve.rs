@@ -1936,7 +1936,7 @@ pub struct Projected {
 }
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
-fn poles(surface: &Surface) -> [Option<Pole>; 2] {
+pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
         Surface::Sphere(s) => s.poles().map(Some),
         Surface::Cone(c) => [Some(c.pole()), None],

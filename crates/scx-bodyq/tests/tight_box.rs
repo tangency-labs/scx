@@ -2085,3 +2085,123 @@ fn nurbs_wires_reach_their_true_box_within_the_tolerance() {
         assert_inner("wire", &got, truth, 1e-3 * zone(&body) + 1e-12);
     }
 }
+
+// ---- conic spans in closed form (PF1689, SD222) ---------------------------------------------
+
+/// The work of boxing `body`'s one edge on a fresh scratch: one unit per side for reading
+/// its spans, and one per cell searched.
+fn edge_work(body: &Brep) -> u64 {
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    let e = body.edges().next().unwrap().id();
+    tight_box_charged(
+        body,
+        Entity::Edge(e),
+        &mut scratch,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    budget.used()
+}
+
+/// The largest `sign * coordinate(axis)` of `curve` over `[lo, hi]`, as a value it reaches:
+/// the best of 20 000 even samples, refined by golden section in the cells beside it.
+fn reached_max(curve: &Curve, lo: f64, hi: f64, axis: usize, sign: f64) -> f64 {
+    let f = |t: f64| {
+        let p = curve.point(t);
+        sign * [p.x, p.y, p.z][axis]
+    };
+    let n = 20_000;
+    let at = |i: usize| lo + (hi - lo) * i as f64 / n as f64;
+    let best = (0..=n)
+        .max_by(|&a, &b| f(at(a)).total_cmp(&f(at(b))))
+        .unwrap();
+    let (mut a, mut b) = (at(best.saturating_sub(1)), at((best + 1).min(n)));
+    let g = 0.5 * (5f64.sqrt() - 1.0);
+    for _ in 0..200 {
+        let (c, d) = (b - g * (b - a), a + g * (b - a));
+        if f(c) < f(d) {
+            a = c;
+        } else {
+            b = d;
+        }
+    }
+    f(at(best)).max(f(0.5 * (a + b)))
+}
+
+/// The true box of `curve` over `[lo, hi]` as [`reached_max`] finds it.
+fn reached_box(curve: &Curve, lo: f64, hi: f64) -> [f64; 6] {
+    let mut t = [0.0; 6];
+    for axis in 0..3 {
+        t[axis] = -reached_max(curve, lo, hi, axis, -1.0);
+        t[axis + 3] = reached_max(curve, lo, hi, axis, 1.0);
+    }
+    t
+}
+
+/// A screw sweep's edge, the path of the point `(12, 0, 0)` five turns about z at pitch 4
+/// (the net's row: a rational quadratic arc per station span), is boxed span by span in
+/// closed form: radius 12 across the axis, heights 0 to 20, with no cell searched (per side,
+/// one unit of work for the ends and one for every 256 spans read).
+#[test]
+fn a_screw_path_is_boxed_by_its_conic_spans_with_no_cell() {
+    let doc = Document::default();
+    let m = scx_surface::Screw::new(
+        pt([0.0; 3]),
+        Vec3::new(0.0, 0.0, 1.0),
+        4.0,
+        Extent1d::new(0.0, 5.0 * TAU).unwrap(),
+        None,
+        doc.resolution(),
+    )
+    .unwrap();
+    let path = m.path(pt([12.0, 0.0, 0.0])).unwrap();
+    // A span per station gap: two control points each, and one more at the end.
+    let spans = (path.points().len() as u64 - 1) / 2;
+    let path = Curve::Nurbs(Arc::new(path));
+    let (lo, hi) = (0.0, 5.0 * TAU);
+    let body = wire(&path, lo, hi);
+    let got = boxes(&body, None);
+    let truth = [-12.0, -12.0, 0.0, 12.0, 12.0, 20.0];
+    assert_tight("screw path", &got.outer, truth, zone(&body) + 1e-9);
+    assert_inner("screw path", &got, truth, 1e-3 * zone(&body) + 1e-12);
+    assert_eq!(
+        edge_work(&body),
+        6 * (1 + spans / 256),
+        "no cell is searched"
+    );
+}
+
+/// Rational quadratic spans of any positive weights (a middle weight below 1, an ellipse's;
+/// above 1, a hyperbola's; 1, a parabola's; unequal end weights), joined at double knots:
+/// each side is the reached largest to within the tolerance, the outer box holds it, and no
+/// cell is searched. A cut inside the first span is still searched, and still tight.
+#[test]
+fn rational_quadratic_spans_of_any_weights_are_boxed_in_closed_form() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.5, 2.5, 3.0, 3.0, 3.0];
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [3.0, 7.0, -2.0],
+        [6.0, 1.0, 1.0],
+        [9.0, -6.0, 5.0],
+        [11.0, 2.0, -4.0],
+        [14.0, 9.0, 3.0],
+        [15.0, -1.0, 0.5],
+    ];
+    for w in [
+        [1.0, 0.3, 1.0, 2.5, 1.0, 1.0, 1.0],
+        [0.7, 1.9, 1.3, 0.4, 2.2, 3.0, 0.9],
+    ] {
+        let c = nurbs_curve(2, &knots, &pts, Some(w.to_vec()));
+        for (lo, hi, cells) in [(0.0, 3.0, false), (0.4, 3.0, true)] {
+            let body = wire(&c, lo, hi);
+            let got = boxes(&body, None);
+            let truth = reached_box(&c, lo, hi);
+            assert_tight("conic spans", &got.outer, truth, 3.0 * zone(&body));
+            assert_inner("conic spans", &got, truth, 1e-3 * zone(&body) + 1e-12);
+            if !cells {
+                assert_eq!(edge_work(&body), 6, "weights {w:?}: no cell is searched");
+            }
+        }
+    }
+}

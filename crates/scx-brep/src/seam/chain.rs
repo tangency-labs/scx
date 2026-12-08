@@ -9,14 +9,18 @@
 //! case for this shape).
 
 use scx_curve::Curve;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 
 use super::{FaceEdge, FaceRead, Layout, about_axis};
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
-use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord};
+use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use scx_num::frame::Frame;
 
 fn curve_of(e: &FaceEdge) -> Option<(&Curve, Extent1d)> {
@@ -262,8 +266,13 @@ pub(super) fn carry(draft: &mut Draft, face: FaceId, chain: &Chain, loops: Vec<L
 
 /// Joins the edges at each of the vertices `inner` where they run on, writing the
 /// pcurves of their faces again exactly (the turn wrote them apart), and drops an inner
-/// vertex no edge ends on any more. A join the draft leaves, or whose pcurves the exact
-/// writer refuses, is skipped and the draft put back as it was before it.
+/// vertex no edge ends on any more: the pin's `seam_turn::join_at` (row `PF2274`). A
+/// vertex joins where [`runs_on_smoothly`] holds (the pin's tests), its two edges on one
+/// curve running on ([`Draft::join_edges_at_anew`]) or on two curves
+/// ([`Draft::join_curves_at`], the pin's `delete_topological_vertex_joining`): the two
+/// pieces of a hole's mouth whose wall touches the seam are two intersection curves the
+/// touch split (solidcore#3474). A join the draft leaves, or whose pcurves the exact writer
+/// refuses, is skipped and the draft put back as it was before it.
 pub(super) fn join_inner(draft: &mut Draft, inner: &[VertexId], doc: Document) -> Vec<EdgeJoin> {
     let mut joins = Vec::new();
     for &v in inner {
@@ -271,9 +280,146 @@ pub(super) fn join_inner(draft: &mut Draft, inner: &[VertexId], doc: Document) -
             draft.remove_vertex(v);
             continue;
         }
-        if let Ok(join) = draft.join_edges_at_anew(v, &doc) {
+        if !runs_on_smoothly(draft, v, doc) {
+            continue;
+        }
+        if let Ok(join) = draft
+            .join_edges_at_anew(v, &doc)
+            .or_else(|_| draft.join_curves_at(v, &doc))
+        {
             joins.push(join);
         }
     }
     joins
+}
+
+/// Joins the rim's arc again at the vertex `left` a lifted seam end left (scx's lift,
+/// row `PF994`; not the pin's `join_at`): only where the two pieces are one curve running
+/// on ([`Draft::join_edges_at_anew`]), so that a vertex between two curves stays for the
+/// turn back to carry the seam's end back to. Dropped where no edge ends on it any more.
+pub(super) fn join_left(draft: &mut Draft, left: VertexId, doc: Document) -> Vec<EdgeJoin> {
+    if !draft.edges().any(|e| e.ends().contains(&left)) {
+        draft.remove_vertex(left);
+        return Vec::new();
+    }
+    draft.join_edges_at_anew(left, &doc).into_iter().collect()
+}
+
+/// The pin's `seam_turn::join_at` tests for joining the two edges at `v` on different
+/// curves: `v` joins exactly two edges, between the same two faces; they are G1 there
+/// within the kernel's angular tolerance ([`PARALLEL_ANGLE_RAD`], the pin's
+/// `ang_tol_deg`); `v` is on no pole of either face (the pin's `at_a_pole`: a pole is
+/// marked by a vertex; here also any point of a face without a normal there); and the
+/// faces do not touch at `v` across two creases (the pin's `crease_closes_at`: two tubes
+/// mitred are tangent where the mitre crosses the plane of their axes, and its two halves
+/// are two edges). An edge is smooth (the pin's `is_tangent_edge`) where its faces'
+/// normals are parallel within that tolerance at the pin's five `IsTangentSector`
+/// fractions of its interval.
+fn runs_on_smoothly(draft: &Draft, v: VertexId, doc: Document) -> bool {
+    let Some(at) = draft.vertex(v) else {
+        return false;
+    };
+    let edges: Vec<EdgeId> = at.edges().map(crate::view::Edge::id).collect();
+    let &[a, z] = edges.as_slice() else {
+        return false;
+    };
+    let faces_of = |e: EdgeId| {
+        let mut f: Vec<FaceId> = draft
+            .edge(e)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+        f.sort_unstable();
+        f
+    };
+    let faces = faces_of(a);
+    if faces != faces_of(z) || faces.len() != 2 {
+        return false;
+    }
+    // each edge's direction leaving `v`
+    let leaving = |e: EdgeId| -> Option<Vec3> {
+        let edge = draft.edge(e)?;
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            return None;
+        };
+        let [s, _] = edge.ends();
+        let (t, sign, side) = if s == v {
+            (interval.min(), 1.0, Approach::Above)
+        } else {
+            (interval.max(), -1.0, Approach::Below)
+        };
+        let d = curve.jet::<1>(t, side).d[0] * sign;
+        let n = d.length();
+        (n > 0.0).then(|| d / n)
+    };
+    let (Some(ta), Some(tz)) = (leaving(a), leaving(z)) else {
+        return false;
+    };
+    // G1: the two leave `v` in opposite directions
+    if ta.dot(tz) > -fmath::cos(PARALLEL_ANGLE_RAD) {
+        return false;
+    }
+    let point = at.point();
+    let zone = doc.resolution().zone().mm();
+    let within = at
+        .accuracy()
+        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    let sine = fmath::sin(PARALLEL_ANGLE_RAD);
+    // the face normals at `v`, read through edge `a`'s uses
+    let mut normals = Vec::with_capacity(2);
+    let Some(edge_a) = draft.edge(a) else {
+        return false;
+    };
+    let t_at = if edge_a.ends()[0] == v { 0.0 } else { 1.0 };
+    for &f in &faces {
+        let Some(face) = draft.face(f) else {
+            return false;
+        };
+        let on_pole = crate::pcurve::poles(face.surface())
+            .iter()
+            .flatten()
+            .any(|p| p.point.distance(point) <= within);
+        if on_pole {
+            return false;
+        }
+        let Some(n) = use_normal(draft, a, f, t_at) else {
+            return false;
+        };
+        normals.push(n);
+    }
+    let [n0, n1] = normals.as_slice() else {
+        return false;
+    };
+    if n0.cross(*n1).length() > sine {
+        // the faces are not tangent at `v`: no crease closes there
+        return true;
+    }
+    // the faces touch at `v`: joined only where an edge is smooth
+    [a, z].iter().any(|&e| {
+        SAMPLES.iter().all(|&s| {
+            let ns: Option<Vec<Vec3>> = faces.iter().map(|&f| use_normal(draft, e, f, s)).collect();
+            matches!(ns.as_deref(), Some([p, q]) if p.cross(*q).length() <= sine)
+        })
+    })
+}
+
+/// The pin's `IsTangentSector` sample fractions of an edge's interval.
+const SAMPLES: [f64; 5] = [0.34, 0.78, 0.55, 0.12, 0.93];
+
+/// The unit normal of face `f`'s surface where edge `e`'s use on `f` stands at fraction `s`
+/// of the edge's interval (0 its start, 1 its end); `None` where the edge has no pcurve use
+/// on `f` or the surface no normal there.
+fn use_normal(draft: &Draft, e: EdgeId, f: FaceId, s: f64) -> Option<Vec3> {
+    let edge = draft.edge(e)?;
+    let u = edge.uses().flatten().find(|u| u.face().id() == f)?;
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let t = interval.min() + s * (interval.max() - interval.min());
+    let side = if s >= 1.0 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let uv = curve.point(t);
+    let n = u.face().surface().normal(uv, [side, side])?;
+    Some(n.into())
 }

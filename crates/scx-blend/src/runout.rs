@@ -140,7 +140,9 @@ fn shape(
         leaves
             .iter()
             .find(|l| l.rail() == j && l.end() == end)
-            .map(Leave::onto)
+            // a rail leaving on the end face's own corner leaves onto that face
+            // ([`crate::plan::end_face_corner`])
+            .map(|l| crate::plan::end_face_corner(body, run, l, v).unwrap_or_else(|| l.onto()))
     };
     // a support's own seam that ends at the vertex, running on from the end face's edge on
     // that support, is in the end (the pin's seam side, #2843): the rail ends on the seam

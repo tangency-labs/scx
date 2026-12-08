@@ -2086,8 +2086,8 @@ fn turned_over_in_turns(
 
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
 /// edge not asked ([`crate::crossing_ends::passes`]: a box's top edges after its upright
-/// edges were chamfered past the upright chamfers' short top edges) built in two turns, no
-/// two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
+/// edges were chamfered past the upright chamfers' short top edges) built in turns, two or
+/// more, no two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
 /// planes keeps a half-space near the corner, and intersections commute. The changes and
 /// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
 ///
@@ -2110,7 +2110,8 @@ fn crossing_ends_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let turns = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop);
+    let facet = opts.chamfer_corner == crate::ChamferCorner::Facet;
+    let turns = crate::crossing_ends::passes(body, asks, facet, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
@@ -2119,18 +2120,38 @@ fn crossing_ends_in_turns(
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
-/// edge kept is itself, an edge split is its pieces, and a chamfer's first face is, for each
+/// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
+/// alone is the edges made, and a chamfer's first face is, for each
 /// edge, the piece of it that edge bounds, so `ask` is one ask for each such piece. An edge or
 /// a first face that is gone is asked as it was, for the blend to refuse by name.
 fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
     let mut out: Vec<BlendAsk> = Vec::new();
-    let pieces = ask.edges.iter().flat_map(|e| {
-        before
-            .edges
-            .split_of(*e)
-            .map_or_else(|| core::slice::from_ref(e), |s| s.pieces.as_slice())
-    });
-    for &edge in pieces {
+    let mut pieces: Vec<EdgeId> = Vec::new();
+    for e in &ask.edges {
+        if let Some(s) = before.edges.split_of(*e) {
+            pieces.extend_from_slice(&s.pieces);
+            continue;
+        }
+        // an edge the edit took out and made again, shortened, from it alone (a chamfer of
+        // an earlier turn passing over its end: pin #3184's top chamfers at 3)
+        let remade: Vec<EdgeId> = if before.edges.removed.contains(e) {
+            before
+                .edges
+                .created
+                .iter()
+                .filter(|(_, o)| o.as_slice() == [Origin::Edge(*e)])
+                .map(|(x, _)| *x)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if remade.is_empty() {
+            pieces.push(*e);
+        } else {
+            pieces.extend(remade);
+        }
+    }
+    for &edge in &pieces {
         let size = match &ask.size {
             crate::Size::Chamfer(c) => crate::Size::Chamfer(c.with_along(|along| {
                 let cut = before.faces.split_of(along);
@@ -2621,6 +2642,35 @@ fn blend_seams(
     // #21938 open shaft flat's fits run on into both pieces and cost 522x (round 3.9704) and
     // 748x (chamfer 0.9774) the pin's op, round 3 17.8x, nearly all of it the certified blend
     // net (`scx_surface::blend::net`: `Blend::nurbs`, `system_series`, `certify`)
+    // a mitre's half between two tubes, or a chain whose faces' seams end together: the seams
+    // turned through its end first, so that the run-on below sees one edge (pin #27115,
+    // `seam_pieces::tip_turns`, `across_seams`; row PF2274)
+    // perf: PF2274: the test reads each asked edge's faces once (+<0.01% on a blend it
+    // does not apply to); where it applies, two seam turns and joins before the blend
+    if let Some(off) = crate::seam_pieces::off_mitre_tips(body, asks, cx) {
+        let Blended {
+            done,
+            made,
+            fills,
+            removed,
+        } = blend_run_on(&off.body, &off.asks, opts, cx)?;
+        let changes = off.changes.then(done.changes, &done.body, |o| o);
+        let report = reported(&done.body, done.report.work);
+        return Ok(Blended {
+            removed,
+            ..Blended::new(Done::new(done.body, changes, report), made, fills)
+        });
+    }
+    blend_run_on(body, asks, opts, cx)
+}
+
+/// [`blend_asks`] of `asks` run on across seams' vertices ([`runs_on_across_seams`]).
+fn blend_run_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     match runs_on_across_seams(body, asks)? {
         Some(more) => blend_asks(body, &more, opts, cx),
         None => blend_asks(body, asks, opts, cx),
@@ -6766,8 +6816,25 @@ fn refuse_ends(
         for end in f.ends() {
             match end {
                 FaceEnd::Corner { vertex } => {
-                    let unsettled = plan.overflows().iter().find(|o| {
-                        matches!(o, Overflow::Unsettled { chain: c, run: r, .. } if *c == chain && *r == run)
+                    // an unsettled overflow is at the run's open ends (row PF2207): a corner
+                    // at an end whose crossings are read keeps its route, where every open
+                    // end is a corner of this face, which its own route answers for
+                    let corner_at = |v: VertexId| {
+                        f.ends()
+                            .iter()
+                            .any(|x| matches!(x, FaceEnd::Corner { vertex: c } if *c == v))
+                    };
+                    let unsettled = plan.overflows().iter().find(|o| match o {
+                        Overflow::Unsettled {
+                            chain: c,
+                            run: r,
+                            open,
+                            ..
+                        } if *c == chain && *r == run => open
+                            .iter()
+                            .flatten()
+                            .any(|&v| v == *vertex || !corner_at(v)),
+                        _ => false,
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
                     // (row BL65): the leave there is the corner's; so at a 3x2 corner's

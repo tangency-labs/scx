@@ -61,6 +61,7 @@ use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_beside, turn_back, turn_seam,
+    turn_seam_through,
 };
 use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted};
@@ -68,7 +69,7 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -121,7 +122,7 @@ pub(crate) fn off_split_seams(
             continue;
         };
         turned |= t.carried_whole();
-        joins.extend(t.joins());
+        joins.extend_from_slice(t.joins());
     }
     if !turned {
         return Ok(None);
@@ -357,7 +358,7 @@ pub(crate) fn off_crowded_ends(
         // a refused turn leaves the draft as it was
         if let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) {
             turned.push(f);
-            joins.extend(t.joins());
+            joins.extend_from_slice(t.joins());
         }
     }
     if !own_seams(body, vertex).iter().any(|f| turned.contains(f))
@@ -461,7 +462,7 @@ pub(crate) fn off_near_ends(
             continue;
         };
         turned = true;
-        joins.extend(t.joins());
+        joins.extend_from_slice(t.joins());
         if let Some([arc, piece]) = t.split_arc() {
             for a in &mut asks {
                 if let Some(i) = a.edges.iter().position(|&e| e == arc) {
@@ -507,7 +508,7 @@ fn side_end_in_band(
     v: VertexId,
     f: FaceId,
     w: VertexId,
-    q: scx_num::vector3d::Point3,
+    q: Point3,
     reach: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -579,7 +580,7 @@ pub(crate) fn off_short_pieces(
             continue;
         };
         turned = true;
-        joins.extend(t.joins());
+        joins.extend_from_slice(t.joins());
         if let Some([arc, piece]) = t.split_arc() {
             for a in &mut asks {
                 if let Some(i) = a.edges.iter().position(|&e| e == arc) {
@@ -1085,4 +1086,292 @@ fn no_longer_than(shape: &EdgeShape, reach: f64) -> bool {
         bound += (b - a) * speed;
     }
     bound.is_finite() && bound * (1.0 + MARGIN) <= reach
+}
+
+/// The least sine of the angle between two cylinders' normals at a vertex for them not to
+/// touch there: the pin's `seam_pieces::TOUCH_SINE` (2 degrees, the fillet removal's
+/// tangency).
+const TOUCH_SINE: f64 = 0.034_899_496_702_500_97;
+
+/// [`Off`] for `asks` on `body` where the asked edges are a half of a mitre between two
+/// tubes (pin #27115, `seam_pieces::tip_turns`; the elbow of `tests/elbow_halves.rs`), or
+/// where the seams of both faces of a chain end together at one of its vertices (the pin's
+/// `across_seams`, `chain_end`): each cylinder's seam turned through one end of the half
+/// (or of the chain) by [`turn_seam_through`], so that no seam splits the half and its
+/// pieces are one edge, blended as one face. Decided from the body before the blend, as the
+/// pin decides it in its chain set-up, before the run-on across seams' vertices
+/// ([`crate::insert::runs_on_across_seams`]).
+///
+/// **The half.** Every asked edge lies between the same two cylinder faces, is open, and is
+/// asked at one size and section; no vertex has more than two of them; the ends of the run
+/// (its vertices of one asked edge, or of two where the cylinders touch: both halves asked
+/// together) are two, and the cylinders touch at both (their radials at the vertex within
+/// [`TOUCH_SINE`] of one line), as two tubes do where the mitre's ellipse turns over. The pin
+/// reads a closed run (both halves) as no half; scx cuts it at the two touching vertices, so
+/// both halves asked together are each one face too, as the pin's test asks
+/// (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`).
+///
+/// Where a seam of either face ends at a vertex of the run, each face whose seam does not
+/// already end at the chosen end (the run's end a seam ends at, else its first) is turned
+/// through it; the pieces the old seam end split are joined there, except at a touching end,
+/// where the crease closes and the two halves stay two edges (the pin's
+/// `seam_turn::crease_closes_at`). Vertices inside the run where only two of its pieces meet
+/// (a Boolean left them) are joined too (the pin's `join_split_ends`).
+///
+/// **Seams ending together.** Otherwise, at an asked edge's end where its next piece (asked
+/// alike, running on) and one seam of each of its two cylinder faces end, both seams are
+/// turned through the chain's end that the two pieces reach ([`chain_end`]).
+///
+/// `None` where neither applies, a turn is refused, a join would change what is asked, or the
+/// draft does not finish: the blend then runs on the body as given.
+pub(crate) fn off_mitre_tips(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Off> {
+    let first = asks.first()?;
+    if asks
+        .iter()
+        .any(|a| a.size != first.size || a.section != first.section)
+    {
+        return None;
+    }
+    let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let plan = tip_turns(body, &edges).or_else(|| across_seams_plan(body, &edges))?;
+    let mut draft = body.edit();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
+    for (face, keep) in &plan.turns {
+        let left = seam_ends(body, *face)
+            .into_iter()
+            .find(|v| plan.on_chain.contains(v));
+        let join = !left.is_some_and(|v| keep.contains(&v));
+        let Ok(t) = turn_seam_through(&mut draft, *face, plan.target, join, cx.doc) else {
+            return None;
+        };
+        joins.extend_from_slice(t.joins());
+    }
+    for &v in &plan.joins {
+        if let Ok(j) = draft.join_edges_at_anew(v, cx.doc) {
+            joins.push(j);
+        }
+    }
+    if plan.turns.is_empty() && joins.is_empty() {
+        return None;
+    }
+    mapped(draft, &joins, asks, cx)
+}
+
+/// The turns [`off_mitre_tips`] makes.
+struct TipPlan {
+    /// The end every seam is turned through.
+    target: VertexId,
+    /// Each face turned, with the vertices where its old seam end's pieces stay apart (the
+    /// run's touching ends).
+    turns: Vec<(FaceId, Vec<VertexId>)>,
+    /// The vertices of the asked edges.
+    on_chain: Vec<VertexId>,
+    /// The vertices inside the run where only two of its pieces meet, joined.
+    joins: Vec<VertexId>,
+}
+
+/// The faces of `edge`, sorted.
+fn faces_of(edge: &Edge) -> Vec<FaceId> {
+    let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    on.sort_unstable();
+    on
+}
+
+/// The axis of a cylinder face: its frame's origin and direction.
+fn cylinder_axis(body: &Brep, f: FaceId) -> Option<(Point3, Vec3)> {
+    match body.face(f)?.surface() {
+        Surface::Cylinder(c) => Some((c.frame().origin(), c.frame().z().as_vec())),
+        _ => None,
+    }
+}
+
+/// Whether cylinders about `a` and `b` touch at `p`: their radials there within
+/// [`TOUCH_SINE`] of one line (the pin's test in `tip_turns`).
+fn cylinders_touch_at(a: (Point3, Vec3), b: (Point3, Vec3), p: Point3) -> bool {
+    let radial = |(o, d): (Point3, Vec3)| {
+        let w = p - o;
+        let r = w - d * w.dot(d);
+        let n = r.length();
+        (n > 0.0).then(|| r / n)
+    };
+    match (radial(a), radial(b)) {
+        (Some(x), Some(y)) => x.cross(y).length() <= TOUCH_SINE,
+        _ => false,
+    }
+}
+
+/// The pin's `seam_pieces::tip_turns` (module docs of [`off_mitre_tips`], "The half").
+fn tip_turns(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
+    let first = body.edge(*edges.first()?)?;
+    let pair = faces_of(&first);
+    let &[f, g] = pair.as_slice() else {
+        return None;
+    };
+    if f == g {
+        return None;
+    }
+    let mut count: Vec<(VertexId, usize)> = Vec::new();
+    for &e in edges {
+        let edge = body.edge(e)?;
+        let ends = edge.ends();
+        if faces_of(&edge) != pair || ends[0] == ends[1] {
+            return None;
+        }
+        for v in ends {
+            match count.iter_mut().find(|(w, _)| *w == v) {
+                Some((_, n)) => *n += 1,
+                None => count.push((v, 1)),
+            }
+        }
+    }
+    if count.iter().any(|&(_, n)| n > 2) {
+        return None;
+    }
+    let (af, ag) = (cylinder_axis(body, f)?, cylinder_axis(body, g)?);
+    let touch = |v: VertexId| {
+        body.vertex(v)
+            .is_some_and(|x| cylinders_touch_at(af, ag, x.point()))
+    };
+    let ends: Vec<VertexId> = count
+        .iter()
+        .filter(|&&(v, n)| n == 1 || touch(v))
+        .map(|&(v, _)| v)
+        .collect();
+    let &[ta, tb] = ends.as_slice() else {
+        return None;
+    };
+    if !(touch(ta) && touch(tb)) {
+        return None;
+    }
+    let on_chain: Vec<VertexId> = count.iter().map(|&(v, _)| v).collect();
+    let seam_at: Vec<(FaceId, Vec<VertexId>)> = [f, g]
+        .into_iter()
+        .map(|x| (x, seam_ends(body, x)))
+        .collect();
+    let joins: Vec<VertexId> = count
+        .iter()
+        .filter(|&&(v, n)| {
+            n == 2 && !ends.contains(&v) && body.vertex(v).is_some_and(|x| x.edges().count() == 2)
+        })
+        .map(|&(v, _)| v)
+        .collect();
+    let touched = seam_at
+        .iter()
+        .any(|(_, at)| at.iter().any(|v| on_chain.contains(v)));
+    if !touched && joins.is_empty() {
+        return None;
+    }
+    let target = [ta, tb]
+        .into_iter()
+        .find(|t| seam_at.iter().any(|(_, at)| at.contains(t)))
+        .unwrap_or(ta);
+    let turns = if touched {
+        seam_at
+            .into_iter()
+            .filter(|(_, at)| !at.is_empty() && !at.contains(&target))
+            .map(|(x, _)| (x, vec![ta, tb]))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(TipPlan {
+        target,
+        turns,
+        on_chain,
+        joins,
+    })
+}
+
+/// The pin's `seam_pieces::across_seams` with `chain_end` (module docs of
+/// [`off_mitre_tips`], "Seams ending together"): the first asked edge `e` whose end `v` has,
+/// besides `e`, only its next piece N (asked, between the same two faces, open, running on
+/// from `e` at `v`) and one seam of each of the two faces (each with the face on both its
+/// sides), both faces cylinders; the plan turns both seams through the far end of `e` or of
+/// N that no other asked edge ends at. `None` where there is none.
+fn across_seams_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
+    let on_chain: Vec<VertexId> = edges
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(Edge::ends)
+        .collect();
+    for &e in edges {
+        let edge = body.edge(e)?;
+        let ends = edge.ends();
+        if ends[0] == ends[1] {
+            continue;
+        }
+        let on_e = faces_of(&edge);
+        let &[f, g] = on_e.as_slice() else { continue };
+        if f == g {
+            continue;
+        }
+        for v in ends {
+            let Some(vx) = body.vertex(v) else { continue };
+            let mut seams = [0_usize; 2];
+            let mut next: Vec<EdgeId> = Vec::new();
+            for x in vx.edges().filter(|x| x.id() != e) {
+                let on = faces_of(&x);
+                match on.as_slice() {
+                    [p, q] if p == q && (*p == f || *p == g) => {
+                        if let Some(s) = seams.get_mut(usize::from(*p == g)) {
+                            *s += 1;
+                        }
+                    }
+                    _ => next.push(x.id()),
+                }
+            }
+            let (&[n], [1, 1]) = (next.as_slice(), seams) else {
+                continue;
+            };
+            let Some(ne) = body.edge(n) else { continue };
+            if !edges.contains(&n) || ne.ends()[0] == ne.ends()[1] || faces_of(&ne) != on_e {
+                continue;
+            }
+            if !crate::chain::runs_on(body, e, n, v).unwrap_or(false) {
+                continue;
+            }
+            if cylinder_axis(body, f).is_none() || cylinder_axis(body, g).is_none() {
+                continue;
+            }
+            let Some(target) = chain_end(body, edges, e, n, v) else {
+                continue;
+            };
+            return Some(TipPlan {
+                target,
+                turns: vec![(f, Vec::new()), (g, Vec::new())],
+                on_chain,
+                joins: Vec::new(),
+            });
+        }
+    }
+    None
+}
+
+/// The pin's `seam_pieces::chain_end`: the far vertex of `e`, or else of `n` (two pieces of
+/// the chain `edges` meeting at `at`), that no other chain edge ends at. `None` where the
+/// chain runs on past both.
+fn chain_end(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    n: EdgeId,
+    at: VertexId,
+) -> Option<VertexId> {
+    for piece in [e, n] {
+        let ends = body.edge(piece)?.ends();
+        let far = if ends[0] == at { ends[1] } else { ends[0] };
+        if far == at {
+            continue;
+        }
+        let others = edges
+            .iter()
+            .filter(|&&x| x != piece)
+            .filter_map(|&x| body.edge(x))
+            .filter(|x| x.ends().contains(&far))
+            .count();
+        if others == 0 {
+            return Some(far);
+        }
+    }
+    None
 }

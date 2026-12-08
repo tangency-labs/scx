@@ -38,7 +38,7 @@ fn meridian(c: &scx_curve::Circle, frame: &Frame, reach: f64) -> bool {
 /// root of `centre + A cos(t - phi) = h` on the half turn between the poles that holds the
 /// seam (its height is monotone there). `None` for any other curve, or a height the
 /// meridian does not reach.
-fn at_height(curve: &Curve, interval: Extent1d, frame: &Frame, h: f64) -> Option<f64> {
+pub(super) fn at_height(curve: &Curve, interval: Extent1d, frame: &Frame, h: f64) -> Option<f64> {
     let z = frame.z().as_vec();
     let (lo, hi) = (interval.min(), interval.max());
     let s = match curve {
@@ -400,10 +400,40 @@ fn plan_move(
     from: VertexId,
     to: VertexId,
 ) -> Option<Relink> {
-    let seam = lifted.seam;
+    plan_move_of(
+        draft,
+        face,
+        Ends {
+            seam: lifted.seam,
+            end: lifted.end,
+            left: from,
+            at: lifted.at,
+        },
+        to,
+    )
+}
+
+/// Ends the seam of `ends` at `to` instead of `ends.left`, its loop relinked as
+/// [`plan_move`] plans it (a seam turned through a vertex of its face, `super::through`).
+/// `None`, the draft unchanged, where the loop does not allow it.
+pub(super) fn move_end(draft: &mut Draft, face: FaceId, ends: Ends, to: VertexId) -> Option<()> {
+    let relink = plan_move_of(draft, face, ends, to)?;
+    relink.apply(draft, face);
+    Some(())
+}
+
+/// [`plan_move`] of the seam end `ends` (its seam, end, loop and the vertex `ends.left` it
+/// leaves) to `to`.
+fn plan_move_of(draft: &Draft, face: FaceId, ends: Ends, to: VertexId) -> Option<Relink> {
+    let Ends {
+        seam,
+        end,
+        left: from,
+        at,
+    } = ends;
     let mut uses = draft
         .face(face)
-        .and_then(|f| f.record().loops.get(lifted.at).map(|l| l.uses.clone()))?;
+        .and_then(|f| f.record().loops.get(at).map(|l| l.uses.clone()))?;
     // Start the loop where the walk leaves `from` along the seam.
     let walk = |u: &EdgeUse| {
         let [a, b] = draft.edge(u.edge)?.ends();
@@ -434,12 +464,12 @@ fn plan_move(
     let tail = uses.split_off(cut + 1);
     uses.append(&mut side);
     uses.extend(tail);
-    draft.edge(seam)?.ends().get(lifted.end)?;
+    draft.edge(seam)?.ends().get(end)?;
     Some(Relink {
-        at: lifted.at,
+        at,
         uses,
         seam,
-        end: lifted.end,
+        end,
         to,
     })
 }

@@ -74,9 +74,11 @@ mod across;
 mod chain;
 mod lift;
 mod spline;
+mod through;
 
 pub use across::crossings;
 pub use lift::LiftGone;
+pub use through::turn_seam_through;
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
 pub const SPLIT_DEPTH: u32 = 12;
@@ -222,6 +224,14 @@ pub enum SeamError {
         /// The edge.
         edge: EdgeId,
     },
+    /// A cylinder's seam asked through a vertex ([`turn_seam_through`]) that is not on the
+    /// face's loop, lies on the axis, or that the turned ruling does not reach.
+    OffRuling {
+        /// The face.
+        face: FaceId,
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// The turned surface could not be made.
     Surface {
         /// The face.
@@ -286,6 +296,7 @@ impl SeamError {
             | Self::Crossing { .. }
             | Self::SeamShape { .. }
             | Self::Join { .. } => ErrorKind::Unsupported,
+            Self::OffRuling { .. } => ErrorKind::Refused,
             Self::Surface { cause, .. } => cause.kind(),
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurves { cause, .. } => cause.kind(),
@@ -315,6 +326,12 @@ impl fmt::Display for SeamError {
                 write!(
                     f,
                     "seam: the face's seam meets the edge, which a turn cannot carry"
+                )
+            }
+            Self::OffRuling { .. } => {
+                write!(
+                    f,
+                    "seam: the face's seam cannot be turned through the vertex"
                 )
             }
             Self::Surface { cause, .. } => write!(f, "seam: the face: {cause}"),
@@ -1835,7 +1852,7 @@ fn turn_lifted(
             return Err(e);
         }
     };
-    let joins = chain::join_inner(draft, &[lift.left], doc);
+    let joins = chain::join_left(draft, lift.left, doc);
     Ok(Turned {
         face,
         by,

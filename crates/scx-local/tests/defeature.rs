@@ -9,7 +9,7 @@ use crate::common;
 
 use common::{class, doc, mm, plain, with_cx};
 use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::Class;
 use scx_local::{
     DeleteRefusal, Feature, FeatureBody, LocalError, LocalRefusal, NoClosure, Rebuild, defeature,
@@ -283,8 +283,8 @@ fn a_planar_cap_on_a_curved_neighbour_s_loop_is_a_face_of_its_own() {
 }
 
 /// The edges of `faces` that each share with a face not among them.
-fn rim(b: &Brep, faces: &[FaceId]) -> Vec<scx_brep::EdgeId> {
-    let mut out: Vec<scx_brep::EdgeId> = b
+fn rim(b: &Brep, faces: &[FaceId]) -> Vec<EdgeId> {
+    let mut out: Vec<EdgeId> = b
         .edges()
         .filter(|e| {
             let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
@@ -856,7 +856,7 @@ fn a_dimple_by_the_wall_comes_off_to_the_plain_disc() {
 }
 
 /// A hole's loop edge on face `on` (the circle the hole's wall shares with it).
-fn loop_edge(b: &Brep, hole: FaceId, on: FaceId) -> scx_brep::EdgeId {
+fn loop_edge(b: &Brep, hole: FaceId, on: FaceId) -> EdgeId {
     b.edges()
         .find(|e| {
             let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
@@ -1261,7 +1261,7 @@ fn faces_but(b: &Brep, keep: impl Fn(&scx_brep::Face<'_>) -> bool) -> Vec<FaceId
 }
 
 /// The edge `b`'s faces `a` and `c` share.
-fn shared(b: &Brep, a: FaceId, c: FaceId) -> scx_brep::EdgeId {
+fn shared(b: &Brep, a: FaceId, c: FaceId) -> EdgeId {
     loop_edge(b, a, c)
 }
 
@@ -1672,6 +1672,198 @@ fn a_cone_alone_on_its_gap_runs_on_to_its_apex_or_is_not_enclosed() {
             vol(&done.body),
             PI * 4.0 * (rb * rb + rb * rt + rt * rt) / 3.0,
         );
+        full_clean(&done.body);
+    }
+}
+
+/// A drum of radius `outer` from z 0 to 10 about `z`, made in one turn, with a hole through it
+/// whose wall is turned from `wall` (from `(r10, 10)` down to `(r0, 0)`, in `(radius, z)`),
+/// the wall's face, and the wall's rims on the top and on the bottom.
+fn holed_drum(outer: f64, (r0, r10): (f64, f64), wall: Segment) -> (Brep, FaceId, [EdgeId; 2]) {
+    let p = Point2::new;
+    let segs = vec![
+        Segment::line(p(r0, 0.0), p(outer, 0.0)),
+        Segment::line(p(outer, 0.0), p(outer, 10.0)),
+        Segment::line(p(outer, 10.0), p(r10, 10.0)),
+        wall,
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let hole = b
+        .faces()
+        .find(|f| {
+            !matches!(
+                f.surface(),
+                scx_surface::Surface::Plane(_) | scx_surface::Surface::Cylinder(_)
+            )
+        })
+        .unwrap()
+        .id();
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| {
+                let x = f.bounding_box().unwrap();
+                x.min().z > z - 0.5 && x.max().z < z + 0.5
+            })
+            .unwrap()
+            .id()
+    };
+    let rims = [loop_edge(&b, hole, at(10.0)), loop_edge(&b, hole, at(0.0))];
+    (b, hole, rims)
+}
+
+/// PF2133: a hole round a sphere's or cone's whole turn, one rim closed by the hole's own patch
+/// (the pin's per-loop `FromOtherBrep`): the pin's patch is the wall extended along its
+/// meridians or rulings less itself, and the band beyond the rim runs to the pole, or to the
+/// apex where the cone narrows that way, and closes there (`extended::own_pole`). Pin probe
+/// (ba1011fe0d, the same walls through a 20 x 20 x 10 box): the sphere of radius 7 about the
+/// middle, the bottom rim own and the top capped, builds 4079.587013890941 (the box and the
+/// cap below it, height 2: 76 pi / 3), both rims own 4159.1740277818835 (both caps); the cone
+/// from radius 1 at the bottom to 6 at the top (apex 2 below) builds 4002.094395102391 (the
+/// tip, 2 pi / 3). The cone's top rim own (the band widening without end) the pin refuses
+/// `TangentNeighbours` (its open piece's seam read as a tangent neighbour), scx `NotEnclosed`
+/// as for a lone neighbour (`lone_turn`): both refuse. The cone from radius 13/6 to 23/6, its
+/// apex 13 below the bottom, the pin refuses `NotEnclosed` (extended by 8.67, short of the
+/// apex); scx runs on to the apex (beyond the pin, as a ball's flat runs on to its pole).
+#[test]
+fn a_hole_s_rim_closed_by_its_own_patch_runs_on_to_its_pole_or_apex() {
+    let p = Point2::new;
+    let r = 24f64.sqrt();
+    let sphere = || {
+        holed_drum(
+            8.0,
+            (r, r),
+            Segment::arc(p(0.0, 5.0), p(r, 10.0), p(r, 0.0), Sense::Reversed),
+        )
+    };
+    let drum = |outer: f64| PI * outer * outer * 10.0;
+    let cap = 76.0 * PI / 3.0;
+    let (b, hole, [up, down]) = sphere();
+    for (f, truth, faces) in [
+        (
+            Feature::extended(vec![hole])
+                .loop_closed_by(down, Rebuild::FromFeature)
+                .loop_closed_by(up, Rebuild::PlanarCap),
+            drum(8.0) + cap,
+            4,
+        ),
+        (
+            Feature::extended(vec![hole])
+                .loop_closed_by(down, Rebuild::PlanarCap)
+                .loop_closed_by(up, Rebuild::FromFeature),
+            drum(8.0) + cap,
+            4,
+        ),
+        (
+            Feature::extended(vec![hole])
+                .loop_closed_by(down, Rebuild::FromFeature)
+                .loop_closed_by(up, Rebuild::FromFeature),
+            drum(8.0) + 2.0 * cap,
+            5,
+        ),
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), faces);
+        full_clean(&done.body);
+    }
+    // The cones: the tip below the bottom rim, a third of its base times its height.
+    let tip = |r0: f64, h: f64| PI * r0 * r0 * h / 3.0;
+    for (r0, r10, outer, h) in [(1.0, 6.0, 12.0, 2.0), (13.0 / 6.0, 23.0 / 6.0, 8.0, 13.0)] {
+        let (b, hole, [up, down]) =
+            holed_drum(outer, (r0, r10), Segment::line(p(r10, 10.0), p(r0, 0.0)));
+        let done = run(
+            &b,
+            &[Feature::extended(vec![hole])
+                .loop_closed_by(down, Rebuild::FromFeature)
+                .loop_closed_by(up, Rebuild::PlanarCap)],
+        )
+        .unwrap();
+        close(vol(&done.body), drum(outer) + tip(r0, h));
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+        let err = run(
+            &b,
+            &[Feature::extended(vec![hole])
+                .loop_closed_by(down, Rebuild::PlanarCap)
+                .loop_closed_by(up, Rebuild::FromFeature)],
+        )
+        .unwrap_err();
+        assert_eq!(err, not_enclosed(&[hole]));
+    }
+}
+
+/// A drum of radius 8 from z 0 to 10 about `z`, made in one turn, its top rim grooved by a
+/// torus tube of radius `r` about the circle of radius 8 at height `zt`, and its top face.
+fn grooved_drum(zt: f64, r: f64) -> (Brep, FaceId) {
+    let p = Point2::new;
+    let top = 8.0 - (r * r - (10.0 - zt) * (10.0 - zt)).sqrt();
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(8.0, zt - r)),
+        Segment::arc(p(8.0, zt), p(8.0, zt - r), p(top, 10.0), Sense::Reversed),
+        Segment::line(p(top, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let lid = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 9.5)
+        .unwrap()
+        .id();
+    (b, lid)
+}
+
+/// The pin's `ext_surface_rebuild` on a ring torus alone round its whole turn (a drum's top rim
+/// grooved by a tube, the top taken off, the gap the groove's top rim): the pin grows the tube's
+/// direction only, and the band beyond the gap runs round the tube to the groove's other rim or
+/// the extension's, an open piece. Pin (ba1011fe0d, the same drums, a cylinder less a torus):
+/// tubes of radius 2 at heights 10 and 9 and of radius 1 at 10 refuse `NotEnclosed` (extended
+/// by 24, 25.07 and 28; the drums 1869.4607886991835, 1784.8108868815814, 1973.2352757955032).
+/// Was `NeighbourCount 1`. Capped by its own plane the top is the same body (the pin's too).
+#[test]
+fn a_torus_alone_round_its_gap_is_not_enclosed() {
+    for (zt, r, v0) in [
+        (10.0, 2.0, 1869.4607886991835),
+        (9.0, 2.0, 1784.8108868815814),
+        (10.0, 1.0, 1973.2352757955032),
+    ] {
+        let (b, lid) = grooved_drum(zt, r);
+        close(vol(&b), v0);
+        assert_eq!(b.faces().len(), 4);
+        assert_eq!(
+            run(&b, &[Feature::extended(vec![lid])]).unwrap_err(),
+            not_enclosed(&[lid])
+        );
+        let done = run(&b, &[Feature::capped(vec![lid])]).unwrap();
+        close(vol(&done.body), v0);
         full_clean(&done.body);
     }
 }
