@@ -196,7 +196,7 @@
 4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1#5 built truth pin=built -
 431-fillet-sloped-roof-rounded-block-top-loop-r12#6 built - pin=built -
 9516-fillet-g2-cylinder-rim-full-top-width-r10#3 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 3.141592653589793 is not proved (no Newton root))
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#5 built MISSED pin=refused -
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8 built MISSED pin=refused -
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#11 built MISSED pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#5 built ambiguous pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8 built ambiguous pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#11 built ambiguous pin=refused -
 core3435-fillet-vertical-edge-and-seam-of-a-drafted-corner-r8-5#7 built - pin=built -
