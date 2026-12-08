@@ -115,6 +115,7 @@ pub(super) fn loft_rails_within(
     let doc = cx.doc;
     let stop = cx.stop;
     super::leave::plain_only(how.ends)?;
+    super::build::no_corners(how)?;
     if !(1..=MAX_RAILS).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
     }

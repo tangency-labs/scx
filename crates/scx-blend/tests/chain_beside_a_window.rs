@@ -253,8 +253,10 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
             assert_eq!(class(&out), Class::Solid, "{s} {order:?}");
             let v = vol(&out);
             assert!((v - 4961.45291).abs() < 0.003, "{s} {top} {order:?}: {v}");
-            // the blend's two faces, one along the whole chain and one at the window
-            assert_eq!(out.faces().count(), b.faces().count() + 2, "{order:?}");
+            // the blend's faces: the chain's in three, cut where its foot rolls over the
+            // wall's seams (row PF2260), and one at the window; the pin's answer has as many
+            // (27 faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases)
+            assert_eq!(out.faces().count(), b.faces().count() + 4, "{order:?}");
         }
     }
 }

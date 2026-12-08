@@ -6387,6 +6387,9 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    // blend faces on one surface across an edge become one (row PF2302, the pin's
+    // `boolean_post_process` at the fillet's finish)
+    let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, cx)?;
     // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {

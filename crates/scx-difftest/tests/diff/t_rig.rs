@@ -552,7 +552,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 /// `check-fails` lines give them): a failing line names its row. A failure of an op and kinds
 /// not here is new: file it and add its row.
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
-    ("blend_dropping", "CurveShape:Kink", "PF2117"),
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("blend_dropping", "SurfaceFlaw:NearlySingular", "PF2122"),
     ("loft", "SurfaceFlaw:DegenerateRow", "PF2123"),
