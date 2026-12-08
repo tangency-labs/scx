@@ -1,0 +1,276 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "radius": 25.0
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                -10.1,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  2.7164462514894714,
+                  0.0,
+                  24.851980198019813
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ],
+                [
+                  2.7164462514894714,
+                  0.0,
+                  24.851980198019813
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              -2.7164462582583924,
+              -0.00013353134916582884,
+              24.851980196866133
+            ],
+            [
+              10.94480276776489,
+              9.528559775674228,
+              20.357254446724646
+            ],
+            [
+              -2.7164462582583924,
+              -0.00013353134916582884,
+              24.851980196866133
+            ],
+            [
+              10.944802767764891,
+              -9.528559775674237,
+              20.35725444672464
+            ]
+          ],
+          "tolerance": 3.802311991349417
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form for the build. V0 = the sphere 4 pi 25^3 / 3 less the cylinder's part in it, the integral over the sphere's disc of the chord lengths 2 sqrt(625 - x^2 - z^2) inside x^2 + (z - 10.1)^2 <= 225 (the cylinder reaches z = 25.1, past the sphere's top): 37611.196389 mm3, which is the figure of the 11-27 comment. The expectation is the invariant that the round builds one closed body ; it builds here, as the issue says (the 11-27 comment gives 36554.03 mm3 for the design, a figure not graded here)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#17224",
+      "tangency-labs/solidcraft#17354"
+    ],
+    "what": "a sphere of radius 25 about the origin with a cylinder of radius 15 cut right through it along y from a sketched circle, its axis at x = 0, |z| = 10.1 (the part of the 11-27 comment on the issue, whose volume is the issue's part's, V0 = 37611.196 mm3; the cylinder's seam is at the sketch circle's start, as in the issue's design, not where a primitive cylinder has it); the three edges of the cut's rim at the issue's picks (-11.698, -22.082, 0.712), (2.716, 0, 24.852) and (-11.698, 22.082, 0.712) (up to the sketch's orientation), rounded 2 in one call (the control: the issue says R2 builds)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 11,
+      "faces": 6,
+      "vertices": 7
+    }
+  },
+  "records": "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 7502.873101629312,
+      "body_count": 1,
+      "edges": 10,
+      "faces": 5,
+      "vertices": 7,
+      "volume_mm3": 36554.02865961717
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#17224",
+    "tangency-labs/solidcraft#17354"
+  ],
+  "traced_ops": [
+    "make_sphere",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a sphere of radius 25 about the origin with a cylinder of radius 15 cut right through it along y from a sketched circle, its axis at x = 0, |z| = 10.1 (the part of the 11-27 comment on the issue, whose volume is the issue's part's, V0 = 37611.196 mm3; the cylinder's seam is at the sketch circle's start, as in the issue's design, not where a primitive cylinder has it); the three edges of the cut's rim at the issue's picks (-11.698, -22.082, 0.712), (2.716, 0, 24.852) and (-11.698, 22.082, 0.712) (up to the sketch's orientation), rounded 2 in one call (the control: the issue says R2 builds)",
+  "why_not": []
+}

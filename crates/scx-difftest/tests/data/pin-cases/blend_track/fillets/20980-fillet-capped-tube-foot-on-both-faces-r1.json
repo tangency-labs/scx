@@ -1,0 +1,499 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b13": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b18": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b8": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 100.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                60.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                60.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                60.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                30.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                60.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                25.0,
+                0.0
+              ],
+              "start": [
+                30.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                25.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b3"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "center": [
+                20.0,
+                0.5,
+                25.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 3.0,
+              "reference": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b7"
+      ],
+      "params": {
+        "center": [
+          20.0,
+          0.5,
+          25.0
+        ],
+        "radius": 3.0
+      }
+    },
+    {
+      "inputs": [
+        "b5",
+        "b8"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b12"
+      ],
+      "params": {
+        "center": [
+          80.0,
+          0.5,
+          25.0
+        ],
+        "radius": 3.0
+      }
+    },
+    {
+      "inputs": [
+        "b10",
+        "b13"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b17"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b18"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b20"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b21"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b22"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  79.99999999999999,
+                  1.5608394382936635e-15,
+                  22.041960108450187
+                ],
+                [
+                  82.95803989154982,
+                  0.0,
+                  25.0
+                ]
+              ],
+              "index": 20
+            },
+            {
+              "at": [
+                [
+                  19.999999999999993,
+                  -2.1461542276537873e-15,
+                  22.041960108450187
+                ],
+                [
+                  79.99999999999999,
+                  1.5608394382936635e-15,
+                  22.041960108450187
+                ]
+              ],
+              "index": 21
+            },
+            {
+              "at": [
+                [
+                  17.04196010845019,
+                  0.0,
+                  25.0
+                ],
+                [
+                  19.999999999999993,
+                  -2.1461542276537873e-15,
+                  22.041960108450187
+                ]
+              ],
+              "index": 22
+            },
+            {
+              "at": [
+                [
+                  82.95803989154982,
+                  0.0,
+                  25.0
+                ],
+                [
+                  82.98956518577535,
+                  0.5,
+                  25.250000000000004
+                ]
+              ],
+              "index": 14
+            },
+            {
+              "at": [
+                [
+                  20.000000000000004,
+                  3.0758176320519333,
+                  26.53790881602596
+                ],
+                [
+                  17.04196010845019,
+                  0.0,
+                  25.0
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  20.000000000000004,
+                  3.0758176320519333,
+                  26.53790881602596
+                ],
+                [
+                  80.00000000000001,
+                  3.0758176320519333,
+                  26.53790881602596
+                ]
+              ],
+              "index": 18
+            },
+            {
+              "at": [
+                [
+                  82.98956518577535,
+                  0.5,
+                  25.250000000000004
+                ],
+                [
+                  80.00000000000001,
+                  3.0758176320519333,
+                  26.53790881602596
+                ]
+              ],
+              "index": 19
+            }
+          ],
+          "points": [
+            [
+              82.09165006633519,
+              0.0,
+              22.908349933664812
+            ],
+            [
+              50.0,
+              0.0,
+              22.04196010845019
+            ],
+            [
+              17.908349933664812,
+              0.0,
+              22.90834993366481
+            ],
+            [
+              82.98713917006205,
+              0.25303176212268097,
+              25.126515881061344
+            ],
+            [
+              17.71194620522138,
+              2.1239048308300954,
+              26.061952415415046
+            ],
+            [
+              50.0,
+              3.0758176320519324,
+              26.537908816025965
+            ],
+            [
+              82.06895483482656,
+              2.332754695546823,
+              26.166377347773416
+            ]
+          ],
+          "tolerance": 6.226941982481147
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20980-fillet-capped-tube-foot-on-both-faces-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form for the body's volume is claimed here; the expectation is that the round builds one closed body. Upstream #25421 (12-04) derived the added volume independently (the section by quadrature, the caps by Pappus up to where each round ends, plus the overlap at the mitre): 6.754238 mm3 on the front face, 8.450961 on the slope, 15.275349 for all 7 edges; those are that PR's, not re-derived here and not graded here",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20980"
+    ],
+    "what": "a block (a YZ section (0,0), (60,0), (60,40), (30,40), (0,25) extruded 100 along X; its front face y = 0 meets the slope, which rises 1 in 2, at the sharp edge y = 0, z = 25) with a tube R3 along X from x = 20 to 80 at y = 0.5, z = 25, closed with a sphere R3 at each end, joined; the tube's foot on both the front face and the slope, 7 edges, rounded R1 (the issue's own script, case 2)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 41,
+      "faces": 16,
+      "vertices": 27
+    }
+  },
+  "records": "20980-fillet-capped-tube-foot-on-both-faces-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Block",
+      "made": "b22"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": "[unsupported] [S] fixed upstream by #25421 (12-04), not yet in the track: on this track's solidcore the round of all 7 edges is refused (Fillet Corner Error: Unable to Compute Geometry) where the foot crosses the crease beside the far cap's seam edge, while the released 0.56.0 builds it; after the sync that brings #25421 the listing comes off",
+    "measured": {
+      "area_mm2": 23547.42621048238,
+      "body_count": 1,
+      "edges": 38,
+      "faces": 16,
+      "vertices": 24,
+      "volume_mm3": 218595.6618886579
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20980"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "extrude",
+    "make_sphere",
+    "boolean_tagged",
+    "make_sphere",
+    "boolean_tagged",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a block (a YZ section (0,0), (60,0), (60,40), (30,40), (0,25) extruded 100 along X; its front face y = 0 meets the slope, which rises 1 in 2, at the sharp edge y = 0, z = 25) with a tube R3 along X from x = 20 to 80 at y = 0.5, z = 25, closed with a sphere R3 at each end, joined; the tube's foot on both the front face and the slope, 7 edges, rounded R1 (the issue's own script, case 2)",
+  "why_not": []
+}

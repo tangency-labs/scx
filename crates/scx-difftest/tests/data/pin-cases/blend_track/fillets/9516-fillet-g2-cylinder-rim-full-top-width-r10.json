@@ -1,0 +1,161 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ],
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              -8.178681931579773,
+              -5.754056122601736,
+              20.0
+            ]
+          ],
+          "tolerance": 1.529992074132168
+        },
+        "kind": "curvature",
+        "sizes": [
+          10.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "9516-fillet-g2-cylinder-rim-full-top-width-r10",
+  "expected": {
+    "body_count": 1,
+    "method": "the circular round of the same size builds the dome (a hemisphere R10 on a cylinder 10 high); the G2 section spans the same two contacts (the wall at z = 10 and the top face's centre) and lies inside the corner between them, so it builds as a closed solid of revolution between the cone chamfer (4188.790) and the cylinder (6283.185); its section has no closed form, so the volume is not graded",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#9516"
+    ],
+    "what": "a cylinder R10, 20 high: its top rim rounded with a curvature-continuous (G2) section of size 10, the full width of the top face, so the rail on the top face and the centre line both shrink to a point on the axis"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 2 (solid.fillet): SMLib G2 fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+    "ran": false
+  },
+  "records": "9516-fillet-g2-cylinder-rim-full-top-width-r10.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 2 (solid.fillet): SMLib G2 fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+    "known_failing": "[fail] [G] SMLib G2 fillet: the blend failed (status 1001): Fillet Surface Computation Failure: at the full width of the top face the G2 section is marched along a centre line of no length, which shrinks with the top face's rail to a point on the axis",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#9516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder R10, 20 high: its top rim rounded with a curvature-continuous (G2) section of size 10, the full width of the top face, so the rail on the top face and the centre line both shrink to a point on the axis",
+  "why_not": []
+}

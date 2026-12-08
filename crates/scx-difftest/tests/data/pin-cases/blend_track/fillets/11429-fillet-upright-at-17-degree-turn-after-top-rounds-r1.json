@@ -1,0 +1,345 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b9": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                30.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                58.689142678891,
+                8.771151141682,
+                0.0
+              ],
+              "start": [
+                30.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                58.689142678891,
+                30.0,
+                0.0
+              ],
+              "start": [
+                58.689142678891,
+                8.771151141682,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                30.0,
+                0.0
+              ],
+              "start": [
+                58.689142678891,
+                30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                30.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  30.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  30.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  58.689142678891,
+                  8.771151141682001,
+                  20.0
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              15.0,
+              0.0,
+              20.0
+            ],
+            [
+              44.3445713394455,
+              4.3855755708410005,
+              20.0
+            ]
+          ],
+          "tolerance": 3.444985869738444
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b10"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+      "inputs": [
+        "b11"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  30.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  30.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  58.689142678891,
+                  8.771151141682001,
+                  20.0
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  30.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  30.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 11
+            }
+          ],
+          "points": [
+            [
+              15.0,
+              0.0,
+              20.0
+            ],
+            [
+              44.3445713394455,
+              4.3855755708410005,
+              20.0
+            ],
+            [
+              30.0,
+              0.0,
+              10.0
+            ]
+          ],
+          "tolerance": 3.444985869738444
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "the three edges meet at the 17 degree vertex in one blend; the R1 upright shares the corner with the two R2 top rounds of the same call, and the call is refused for that mix of sizes while R2 alone builds; nothing in the faces they roll on is narrower than the setback (r tan(8.5 deg) = 0.149): one closed valid solid",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#11429"
+    ],
+    "what": "a 20 high prism whose outline turns 17 degrees at one corner: the two top edges meeting at that corner and the upright edge at the corner blended in one call, R2, R2 and R1 (SolidCraft re-blends the earlier round's edges together with the new one)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 6 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+    "ran": false
+  },
+  "records": "11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 6 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow (no room: an offset leaves none inside the body): the R1 round of the upright must carry on along the crease between the two earlier R2 top rounds, and is refused there while R2 builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#11429"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 20 high prism whose outline turns 17 degrees at one corner: the two top edges meeting at that corner and the upright edge at the corner blended in one call, R2, R2 and R1 (SolidCraft re-blends the earlier round's edges together with the new one)",
+  "why_not": []
+}

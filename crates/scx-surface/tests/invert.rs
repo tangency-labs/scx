@@ -22,9 +22,11 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::hash::Rng;
@@ -554,4 +556,84 @@ fn a_point_drops_onto_a_revolved_cone_in_its_meridian() {
         s.point(f.at).distance(Point3::new(0.0, 1.65, 1.05)) <= 1e-9,
         "{f:?}"
     );
+}
+
+/// The foot parameters every point of a box (and of the box widened) inverts to lie in
+/// `foot_over`'s enclosure, as the kind's `closest` computes them, rounding and all
+/// (PF2311): a plane's `u` and `v`, a cylinder's height, at the box's corners and at
+/// samples inside, on frames far from the box and near it; and the enclosure is no wider
+/// than the exact range by more than its rounding allowance.
+#[test]
+fn feet_of_a_box_lie_in_the_foot_enclosure() {
+    let mut rng = Rng::new(0x51_04_23_11);
+    for _ in 0..SEEDS {
+        let f = frame(&mut rng);
+        let plane = Plane::new(f);
+        let cyl = Cylinder::new(f, Length::from_mm(1.0 + rng.next_f64()), sense(&mut rng)).unwrap();
+        for _ in 0..QUERIES {
+            let c = query(&mut rng, &f, 40.0);
+            let half = [0, 1, 2].map(|_| 3.0 * rng.next_f64());
+            let b = Extent3d::from_bounds(
+                c.x - half[0],
+                c.y - half[1],
+                c.z - half[2],
+                c.x + half[0],
+                c.y + half[1],
+                c.z + half[2],
+            )
+            .unwrap();
+            let widen = if rng.next_f64() < 0.5 {
+                0.0
+            } else {
+                1e-3 * rng.next_f64()
+            };
+            let [fu, fv] = plane.foot_over(&b, widen);
+            let fh = cyl.foot_height_over(&b, widen);
+            let check = |p: Point3| {
+                let uv = one(plane.closest(p)).at;
+                assert!(
+                    fu.lo <= uv.x && uv.x <= fu.hi,
+                    "plane u {} not in {fu:?}",
+                    uv.x
+                );
+                assert!(
+                    fv.lo <= uv.y && uv.y <= fv.hi,
+                    "plane v {} not in {fv:?}",
+                    uv.y
+                );
+                let h = match cyl.closest(p) {
+                    Closest::One(foot) => foot.at.y,
+                    Closest::AlongU { v, .. } => v,
+                    other => panic!("a cylinder foot is one or along u: {other:?}"),
+                };
+                assert!(fh.lo <= h && h <= fh.hi, "cylinder v {h} not in {fh:?}");
+            };
+            let (lo, hi) = (b.min(), b.max());
+            for k in 0..8_u8 {
+                let pick = |bit: u8, l: f64, h: f64| {
+                    if k & bit == 0 { l - widen } else { h + widen }
+                };
+                check(Point3::new(
+                    pick(1, lo.x, hi.x),
+                    pick(2, lo.y, hi.y),
+                    pick(4, lo.z, hi.z),
+                ));
+            }
+            for _ in 0..32 {
+                let mut at = |l: f64, h: f64| l + (h - l) * rng.next_f64();
+                check(Point3::new(at(lo.x, hi.x), at(lo.y, hi.y), at(lo.z, hi.z)));
+            }
+            // Not the whole line: the exact range over the widened box, plus the rounding
+            // allowance (twice gamma(8) of at most three times the reach) and its own rounding.
+            let reach = (c - f.origin()).length() + half.iter().sum::<f64>() + 3.0 * widen;
+            let exact = |a: Vec3| {
+                2.0 * (half[0] * a.x.abs() + half[1] * a.y.abs() + half[2] * a.z.abs())
+                    + 2.0 * widen * (a.x.abs() + a.y.abs() + a.z.abs())
+            };
+            let slack = 8.0 * gamma(8) * (1.0 + reach);
+            assert!(fu.hi - fu.lo <= exact(*f.x()) + slack);
+            assert!(fv.hi - fv.lo <= exact(*f.y()) + slack);
+            assert!(fh.hi - fh.lo <= exact(*f.z()) + slack);
+        }
+    }
 }

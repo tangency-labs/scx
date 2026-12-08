@@ -1,0 +1,432 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 1.1,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                22.0,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                -22.0,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                22.0,
+                -12.000000000000002,
+                0.0
+              ],
+              "end": 4.440892098500626e-16,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                30.0,
+                11.999999999999998,
+                0.0
+              ],
+              "start": [
+                30.0,
+                -11.999999999999998,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                22.0,
+                12.000000000000002,
+                0.0
+              ],
+              "end": 1.5707963267948966,
+              "radius": 8.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -4.440892098500626e-16
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -22.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                22.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -22.0,
+                12.000000000000002,
+                0.0
+              ],
+              "end": 3.141592653589793,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                -11.999999999999998,
+                0.0
+              ],
+              "start": [
+                -30.0,
+                11.999999999999998,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -22.0,
+                -12.000000000000002,
+                0.0
+              ],
+              "end": 4.71238898038469,
+              "radius": 8.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 3.1415926535897927
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -22.0,
+                  -20.0,
+                  1.1
+                ],
+                [
+                  22.0,
+                  -20.0,
+                  1.1
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  -30.0,
+                  -11.999999999999998,
+                  1.1
+                ],
+                [
+                  -22.0,
+                  -20.0,
+                  1.1
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  22.0,
+                  -20.0,
+                  1.1
+                ],
+                [
+                  30.0,
+                  -11.999999999999998,
+                  1.1
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  -30.0,
+                  11.999999999999998,
+                  1.1
+                ],
+                [
+                  -30.0,
+                  -11.999999999999998,
+                  1.1
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  30.0,
+                  -11.999999999999998,
+                  1.1
+                ],
+                [
+                  30.0,
+                  11.999999999999998,
+                  1.1
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  -22.0,
+                  20.0,
+                  1.1
+                ],
+                [
+                  -30.0,
+                  11.999999999999998,
+                  1.1
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  30.0,
+                  11.999999999999998,
+                  1.1
+                ],
+                [
+                  22.0,
+                  20.0,
+                  1.1
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  22.0,
+                  20.0,
+                  1.1
+                ],
+                [
+                  -22.0,
+                  20.0,
+                  1.1
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              -20.0,
+              1.1
+            ],
+            [
+              -27.656854249492383,
+              -17.656854249492376,
+              1.1
+            ],
+            [
+              27.656854249492383,
+              -17.65685424949238,
+              1.1
+            ],
+            [
+              -30.0,
+              0.0,
+              1.1
+            ],
+            [
+              30.0,
+              0.0,
+              1.1
+            ],
+            [
+              -27.656854249492383,
+              17.65685424949238,
+              1.1
+            ],
+            [
+              27.656854249492383,
+              17.65685424949238,
+              1.1
+            ],
+            [
+              0.0,
+              20.0,
+              1.1
+            ]
+          ],
+          "tolerance": 3.6069707430870817
+        },
+        "kind": "round",
+        "sizes": [
+          1.3,
+          1.3,
+          1.3,
+          1.3,
+          1.3,
+          1.3,
+          1.3,
+          1.3
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "10843-fillet-plate-thinner-than-round-top-loop-r1-3",
+  "expected": {
+    "method": "the round's rail on each wall lies r below the top, and the wall is 1.1 high, so the ball fits up to r = 1.1 (the rail on the bottom edge); the top face's rail is r inside the outline, well inside the R8 corners. At 1.3 the round is refused as too large, naming a size that builds (1.1 at most)",
+    "outcome": "refused",
+    "refusal": "the largest radius that fits is",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#10843"
+    ],
+    "what": "a 60 x 40 plate with R8 corners, 1.1 thick: its top outline (a smooth loop of lines and arcs, picked by one side) rounded R1.3, more than the plate is thick"
+  },
+  "expressible": false,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 5 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure",
+    "ran": false
+  },
+  "records": "10843-fillet-plate-thinner-than-round-top-loop-r1-3.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "refused, but not because \"the largest radius that fits is\": step 5 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[fail] [Z] the blend failed (status 1001): Fillet Surface Computation Failure: the R1.3 round of a 1.1 thick plate's top loop fails inside instead of being refused with the size that fits (the wall's height, 1.1)",
+    "measured": null,
+    "refused_with": "step 5 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Surface Computation Failure (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#10843"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [
+    "refusal \"the largest radius that fits is\": SolidCraft's wording of the kernel's error"
+  ],
+  "what": "a 60 x 40 plate with R8 corners, 1.1 thick: its top outline (a smooth loop of lines and arcs, picked by one side) rounded R1.3, more than the plate is thick",
+  "why_not": []
+}

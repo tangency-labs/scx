@@ -297,7 +297,7 @@ pub(crate) fn picked_regions(
         }
         let &(r, near, f) = best.first().ok_or_else(defect)?;
         if let Some(&(_, second, g)) = best.get(1) {
-            let acc = |f: FaceId| body.face(f).and_then(scx_brep::Face::accuracy);
+            let acc = |f: FaceId| body.face(f).and_then(scx_brep::Face::rim_accuracy);
             let coin = coincident(res, acc(f).unwrap_or_default(), acc(g).unwrap_or_default());
             if second - near <= coin.mm() {
                 return Err(refused(TrimRefusal::AmbiguousPick(i)));

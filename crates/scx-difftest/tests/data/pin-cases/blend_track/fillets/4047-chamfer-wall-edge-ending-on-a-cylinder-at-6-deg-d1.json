@@ -1,0 +1,266 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b8": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                10.054781046317267,
+                -5.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b7"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b8"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b10"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b11"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b12"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  20.0
+                ],
+                [
+                  1.0452846326765481,
+                  20.0,
+                  20.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              20.522642316338274,
+              20.0,
+              20.0
+            ]
+          ],
+          "tolerance": 3.4727378186811326
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1",
+  "expected": {
+    "body_count": 1,
+    "method": "angle: the circle's tangent at the point where it meets the line y = 20 makes an angle with that line equal to the angle between the radius to that point and the line's normal, and the radius makes cos(a) = (20 - y0)/10 with the normal, so the wall leaves the side at a = 6 deg. Volume before the chamfer: V0 = 32000 + 30 pi 100 - 20 (50 pi - 50 (a - sin a cos a)) = 38283.949217 mm3 (the box, plus the cylinder, minus their overlap: 20 high over a half disc less its cap beyond y = 20, the cap of a circle of R10 with half-angle a having area 100 (a - sin a cos a), half of it at x >= 0). The chamfer takes 1/2 mm2 per mm off the edge. Where the edge's end curve has not begun, from x = 40 down to the point (x = 4.4702) where the cylinder crosses y = 19, the section is the full 1/2, so at least 1/2 x (40 - 4.4702) = 17.764879 mm3 goes. At most 1/2 x 40 goes from the box corner, plus the cylinder's sliver beyond y = 20 within z 19 to 25, 6 x 50 (a - sin a cos a) = 0.229173 mm3: 20.229173 mm3. So V lies in [V0 - 20.229173, V0 - 17.764879] = [38263.7200, 38266.1843]; an interval because the end on the cylinder has no closed form. The expectation is the issue's claim that it builds one closed body",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#4047"
+    ],
+    "volume_mm3": [
+      38263.720044,
+      38266.184338
+    ],
+    "what": "a 40 x 40 x 20 box (x 0 to 40, y -20 to 20, z 0 to 20) with a vertical cylinder R10 (z -5 to 25) joined, its axis at x = 0 and y = 20 - 10 cos(6 deg) = 10.054781, so the cylinder wall leaves the box side y = 20 at 6 deg; the side's top edge, at y = 20 and z = 20, runs from the box end x = 40 to the cylinder at x = 10 sin(6 deg) = 1.0453, and a chamfer of 1 mm on it (picked at (25, 20, 20)) is asked (the public small case in the thread of the issue: a straight edge ending on a cylinder wall at a shallow angle)",
+    "valid_after_reimport": true
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.chamfer): body `B`: the operation failed: SMLib chamfer: SMLib's check refuses the result: 5 failed tests:\nSmFace::Test #34 Face has partially Coincident Edges: Face has partially Coincident Edges. [owner SmFace]\nSmBSplineCurve::Test #14 Bad CurveCusp: 3D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=2.5784254e-08, tolerance=0.00037055426) [owner SmBSplineCurve]\nSmBSplineCurve::Test #13 Bad CurveCusp: 2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=2.5784254e-08, tolerance=0.00037055426) [owner SmBSplineCurve]\nSmBSplineCurve::Test #13 Bad CurveCusp: 2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=1.275472e-08, tolerance=0.00037392532) [owner SmBSplineCurve]\nSmBSplineCurve::Test #15 Bad Repeated CPts: BSplineCurve has Internal Coincident ControlPoints (causes internal point singularity) (tolerance= 1e-06) [owner SmBSplineCurve]\n",
+    "ran": false
+  },
+  "records": "4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1.bodies.json.gz",
+  "result": [
+    {
+      "body": "B",
+      "made": "b12"
+    }
+  ],
+  "rig": {
+    "error": "step 4 (solid.chamfer): body `B`: the operation failed: SMLib chamfer: SMLib's check refuses the result: 5 failed tests:\nSmFace::Test #34 Face has partially Coincident Edges: Face has partially Coincident Edges. [owner SmFace]\nSmBSplineCurve::Test #14 Bad CurveCusp: 3D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=2.5784254e-08, tolerance=0.00037055426) [owner SmBSplineCurve]\nSmBSplineCurve::Test #13 Bad CurveCusp: 2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=2.5784254e-08, tolerance=0.00037055426) [owner SmBSplineCurve]\nSmBSplineCurve::Test #13 Bad CurveCusp: 2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=1.275472e-08, tolerance=0.00037392532) [owner SmBSplineCurve]\nSmBSplineCurve::Test #15 Bad Repeated CPts: BSplineCurve has Internal Coincident ControlPoints (causes internal point singularity) (tolerance= 1e-06) [owner SmBSplineCurve]\n",
+    "known_failing": "[unsupported] [G] the result check refuses it (SMLib's check refuses the result: 5 failed tests, CurveCusp and Repeated CPts on the end curve): a chamfer of a straight edge that ends on a cylinder wall leaving it at 6 degrees, below the 10 degree tangent tolerance, is built with a tangent end whose end curve starts with a hook; the same edge builds at 10.01 and 12 degrees and a fillet builds at 6",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#4047"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 40 x 20 box (x 0 to 40, y -20 to 20, z 0 to 20) with a vertical cylinder R10 (z -5 to 25) joined, its axis at x = 0 and y = 20 - 10 cos(6 deg) = 10.054781, so the cylinder wall leaves the box side y = 20 at 6 deg; the side's top edge, at y = 20 and z = 20, runs from the box end x = 40 to the cylinder at x = 10 sin(6 deg) = 1.0453, and a chamfer of 1 mm on it (picked at (25, 20, 20)) is asked (the public small case in the thread of the issue: a straight edge ending on a cylinder wall at a shallow angle)",
+  "why_not": []
+}

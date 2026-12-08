@@ -28,6 +28,8 @@ const RECORDERS: &[(&str, fn())] = &[
     ("fillets", t_fillets::record),
     // The pin's own blend tests' calls, captured (`scx-pin-record/capture`).
     ("fillets_pin_tests", t_fillets::record_pin_tests),
+    // blend-track's issue stand-ins (`pin-cases/blend_track`).
+    ("fillets_bt", t_fillets::record_bt),
     ("gsolve", t_gsolve::record),
     ("local", t_local::record),
     ("mass", t_mass::record),
