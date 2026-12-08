@@ -291,6 +291,14 @@ pub enum LoftRefusal {
     /// An angle or a strength on a loft that is not a plain loft through sections (rails,
     /// guides, spirals, or to a point).
     LeaveNotPlain,
+    /// A corner ([`Loft::with_corners`](super::Loft::with_corners)) at a section that is not an
+    /// inner one after the corner before, with fewer than four sections to either side of it up
+    /// to the next corner or end, beside an end that is not free, or on a loft that is not a
+    /// plain loft through sections.
+    Corner {
+        /// The section.
+        section: usize,
+    },
     /// A point given on a loft's section is not on it: a segment that is not there, a fraction
     /// outside 0 to 1 or not a number, or (at an end) not on the loft's end within the model
     /// tolerance.
@@ -692,6 +700,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::LeaveFolds { .. }) => "loft_end_folds",
             Self::Refused(LoftRefusal::LeaveDegree { .. }) => "loft_end_degree",
             Self::Refused(LoftRefusal::LeaveNotPlain) => "loft_end_leave_not_plain",
+            Self::Refused(LoftRefusal::Corner { .. }) => "loft_corner",
             Self::Refused(LoftRefusal::PointOffSection { .. }) => "loft_point_off_section",
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
@@ -923,6 +932,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::LeaveNotPlain) => write!(
                 f,
                 "an angle or strength at a loft end is taken by a plain loft or sheet only"
+            ),
+            Self::Refused(LoftRefusal::Corner { section }) => write!(
+                f,
+                "the loft cannot turn a corner at section {section}: a corner needs four sections to each side of it, free ends and a plain loft"
             ),
             Self::Refused(LoftRefusal::PointOffSection { section }) => {
                 write!(f, "the point given is not on section {section}")
