@@ -2271,3 +2271,56 @@ fn a_corner_peak_between_two_searched_spans_is_held() {
     assert_inner("corner", &got, truth, 1e-3 * zone(&body) + 1e-12);
     assert!(edge_work(&body) > 6, "the two spans are searched");
 }
+
+/// A body's box reads each edge once for all the faces that share it (area-mass-perf7): the
+/// whole body's outer box holds every face's reached box, and each of its sides is no
+/// further out than the farthest of the faces' own tight boxes, each face boxed alone.
+#[test]
+fn a_body_box_is_held_between_its_faces_reached_and_own_boxes() {
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere] {
+        let body = generated(kind, 0, 3);
+        let whole = corners(&boxes(&body, None).outer);
+        let mut own = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+        ];
+        for f in body.faces() {
+            let b = boxes(&body, Some(Entity::Face(f.id())));
+            let (inner, outer) = (corners(&b.inner), corners(&b.outer));
+            for k in 0..6 {
+                let (w, i, o) = (whole[k], inner[k], outer[k]);
+                if k < 3 {
+                    assert!(
+                        w <= i,
+                        "{kind:?} face {:?}: side {k} {w} past reached {i}",
+                        f.id()
+                    );
+                    own[k] = own[k].min(o);
+                } else {
+                    assert!(
+                        w >= i,
+                        "{kind:?} face {:?}: side {k} {w} short of reached {i}",
+                        f.id()
+                    );
+                    own[k] = own[k].max(o);
+                }
+            }
+        }
+        for k in 0..6 {
+            let within = if k < 3 {
+                whole[k] >= own[k]
+            } else {
+                whole[k] <= own[k]
+            };
+            assert!(
+                within,
+                "{kind:?}: side {k} {} past the faces' own {}",
+                whole[k], own[k]
+            );
+        }
+    }
+}
