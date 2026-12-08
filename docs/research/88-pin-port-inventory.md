@@ -62771,6 +62771,14 @@ No pin function: this is an scx-only HLR capability (area hlr has no open ledger
 - **Cost.** One pass over each fit's control points (and a clamped copy where one leaves the box) before its certify; no other path changes. Not measured as instructions: it is O(control points) beside a certify of the whole edge.
 - sampled: none. retries: none new (a fit refused for leaving the box goes to the next fit, the pin's own ladder, RD78). slow-downs: the per-fit box pass above, not measured. solidcore bugs: none. pin-shape: none.
 
+## repair-cusps-3 port slice 3 as built (12-08, area-repair-cusps3-3): PF2083 the interior bridge reached
+
+- **Mapping.** Tests only: the interior case of the pin's `try_bridge_3d_cusp_hooks` (keep `[t0, ta]` and `[tb, t1]`, a G1 cubic over `[ta, tb]`), ported as step 3 of `scx_repair::cusps::refit::bridges`, had no integration case. No ledger row moves.
+- **Tests.** + `scx-repair` `tests/cusps.rs` `an_interior_cusp_is_bridged`: a line with 400 fine in-plane wiggles (no refit within 128 control points) and a kink at the middle. The heal keeps the curve beyond the widest bridged span to `1e-9` at 40 parameters, the control count falls but stays above 128 (not a refit, not a least-squares fit), and the shape and gap checks pass. Removed: none.
+- **Still unreached.** The least-squares stage (8, 16 and 32 spans): it needs a candidate within half the tolerance where every bridge is refused. Any curve an even-span cubic meets within half the tolerance has bridges within the tolerance as well, so only the bridges' tangent gates (a chord against the tangent at `ta` or `tb`) can leave it to the least-squares fits. No such case was built; it stays in the test gaps.
+- **Cost.** None in code; the new test runs in under 1 s.
+- sampled: none. retries: none new. slow-downs: none in code. solidcore bugs: none. pin-shape: none.
+
 ## repair-cusps-3 port slice 2 as built (12-08, area-repair-cusps3-2): PF2083 the trim sync on a refit
 
 - **Mapping.** pin `heal/curve_cusps.rs` `sync_trims_for_replaced_3d_curve` (called from `try_accept_3d_candidate` for every refit, bridge and least-squares candidate) -> `scx_repair::cusps::synced`, run in the refit's `accept` before the candidate is finished and certified: each use of the edge whose pcurve's lift is not certified within the edge's tolerance of the candidate at the same parameter (`trim2d::lift_within`, `scx_surface::pcurve_edge_gap`, the pin's `trim_same_parameter_gap_bound_within`), or whose trim failed a shape test before (the pin's `check_bspline` on the trim), is given the first fit of `trim2d::candidates` against the candidate (no failing parameter, as the pin's `&[]`) whose lift is certified within the tolerance; a use with no NURBS pcurve or no such fit refuses the candidate (the pin's `Ok(false)`, cause `TrimFails`). Whole: the `partial` row moved to ported. The 2D pass after the 3D path is unchanged; it now finds a refitted edge's sharp trim already rebuilt.
@@ -65479,3 +65487,39 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
 - **Tests.** Un-ignored: `split_invariance::{corner3_slant_top_round, corner3_strip_top_round, corner3_strip_front_round}`. `corner3_slant_top_g2` now ignored as SD245 (passes, slow) instead of PF2400. Removed: none. The split_invariance, own_splits, taken_whole, cone_wall and quadric_ball tests pass.
 - Mapping: `fit_size::corner_takes_per_radius -> scx_blend::taken_whole::corners_take` (stays ported; a note: it reads the body with the own splits out, the pin's order).
 - sampled: none. retries: none. slow-downs: none on the measured rows (the G2 row passes in about 170 s, SD245's class). solidcore bugs: none (the pin's strip refusals are less than truth; scx builds them). pin-shape: none.
+
+## ball-dip-4 slice 2 as built (12-06, area-ball-dip-4-2): PF1843's knot-line condition closed as not needed
+
+- PF1843 (BD3-1) leaves a span whose pcurve turns and that crosses a knot line to the knot cut, not limited whole.
+  ball-dip-3 then built the 12-08 condition that the turn must lie on the line (the cut's velocity on the turning
+  axis none to rounding), refusing otherwise (`TurnOffKnot`). That regressed 3604#6, bulge48.11/48.2, the
+  cylinder-foot round, pf87's half torus and pin_move_2b's coil twin (CI 48170534595).
+- Reworked per the second 12-08 ruling: the cut was solved first in `limit` and reused by `Verdict::Knot`, with the
+  span deferred only where the turn was proved on the line and otherwise limited whole. Every other case then
+  matched main (bend_ends' rim crossing proved on the line, velocities 3e-17 and 8e-16), but bulge48.11 again fell
+  to sampled RibTrace. Its cut at (46.364, 18.923, 10.0) has turning-axis velocities 6.7e-3 and 1.25e-6: off the
+  line. Limited whole, the end velocity is cut to none and the tangent defect stays.
+- The premise was false, and main is right without it. After the knot cut, a half that still turns keeps
+  `spans.turns`, so `limit` skips it and `Verdict::Turn` cuts it at its own extreme (`turn_vert`, a solved vertex).
+  A turn off the line is cut twice (knot, then extreme), not limited, and nothing is assumed or sampled. Coordinator
+  ruling 12-08 (option A): close the condition as not needed. No code change. The comment in `limit` now says this.
+- Test: scx-ssi `a_turn_off_the_knot_line_a_span_crosses_is_cut_at_its_own_extreme`. A ball of radius 1.5 and a
+  plane z = sqrt(1.25) with a knot line 0.9 along its u (unit circle); the span from 15 to 50 degrees crosses the
+  line at 19.2 degrees and turns at 45. Certify puts a vertex on the line and one at the turn (u velocity none), and
+  keeps both ends' velocities. With the pre-PF1843 limit (cut spans limited whole) it fails: no vertex at the turn.
+- sampled: none. retries: none. slow-downs: none (no behaviour change). solidcore bugs: none. pin-shape: none.
+## sc-hangs-1 slice 1 as built (12-08, area-hangs-1-1): continuity into a cone's apex and faces_contact between side-by-side holes end (PF2390, PF2393)
+
+Two application calls that never returned. Neither is a port; both are hangs in scx's own certified searches, fixed at the cause.
+
+- **PF2390, `continuity` on an edge that runs into a cone's apex.** The cone's normal field (`Field::foot`) has no direction where the point's distance from the axis is within its rounding, so near the apex every piece's enclosure is open while every middle holds. `prove` split such a piece while its middle lay strictly inside it, so the last 1e-13 of the edge was cut into one piece per float: the work grew like the number of floats there (an unbounded budget never ended; 8.8 million units in 60 s). Two changes:
+  - `prove` takes `resolved` (`Edge::resolves`): a piece over which the curve moves no farther (length times the greatest speed over it) than the width of its middle point's bracket is too short to split, as a one-float piece was before. Its halves' points are the same to the arithmetic, so splitting reads nothing new. The answer is the one the old loop would have reached (open there), in bounded work.
+  - The gap claim near a cone's apex: where a field has no foot, `gap2` bounds `|gap|^2` by `[0, 2 (reach_a^2 + reach_b^2)]`, the reach being `|delta|` or a cone's distance to its apex (`Field::apex_reach2`): a foot is never farther from the point than that. So G0 is proved to the apex. Exact, no tolerance.
+  - The repro edge now gives G0 proved, G1 refuted at 90 degrees, in 114 units (4 ms); before, it never returned.
+- **PF2393, `faces_contact` between two holes side by side at Width(7.3e-12).** The nearest points of two parallel cylinders form a whole line, and the lower bounds that applied (boxes, ranges along the line between box middles, `round_gap`) close only in second order as cells shrink. So the pairs needed grew like (length / sqrt(width)) along that line: 12 million units in 60 s with the bracket 4.4e-6 wide, and 28 s even at Width(1e-5). The aim is reachable: it is ten times the search's own rounding floor (`4 ROUND (reach + upper)`, about 7e-13 here), which already ends a search with `Short::Precision` at once (`boxes_apart_by_a_nanometre_...`). No up-front refusal was added: an aim below the floor already ends fast and named.
+  - `profile::tube_gap`: every point of an axial profile (a cylinder or cone cell, a circle's piece) lies within its largest `rho` of the segment of its axis between its heights, and a ball's within its radius of its centre. So two such parts are at least the segments' distance less both radii apart. The segments' distance is bounded below by projecting both along one segment (a 1-Lipschitz map taking it to a point), the larger of the two ways. This is exact to rounding for two parallel holes whose nearest points lie across both axes.
+  - The repro now answers [22.9999999999978, 23.0000000000016] in 3,700 units (30 ms); Width(1e-5) in 11 units (2 ms).
+- Tests: `along::tests::an_edge_into_a_cones_apex_proves_its_gap_and_ends` (its own cone and meridian plane; fails without the apex reach, and the gap proof hangs without the floor), `along::tests::a_proof_that_never_decides_stops_at_the_points_rounding`, `profile::tests::tubes_about_parallel_and_skew_axes`, `contact::two_holes_side_by_side_are_their_axes_gap_less_their_radii` (own plate; 1e-13 of its size, and the zone). None removed.
+- sampled: none. retries: none. solidcore bugs: none (scx-only searches).
+- slow-downs: added work, not measured in instructions apart from the repros: one interval jet of the edge curve per piece split in `prove`, and one tube bound per pair of round parts in `contact::lower`.
+- pin-shape: none.
