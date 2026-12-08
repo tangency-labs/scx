@@ -64299,3 +64299,25 @@ Pin ba1011fe0d, probes on the stand-in of #23831 (scx `part()`, 14 faces, volume
 **Correction to "PF1005 as built" (the `circle, G2, G2` row).** That row says the pin refuses a circular round among G2 rounds at a block corner with no setback asked. Probed at the session level (`FilletSession` with per-edge section types, as `blend_session_on` runs it; no ops call mixes sections), the pin builds it: the corner is no Setback (`classify_setback` returns none when the kinds differ and no setback is asked), so the N x N corner's n-sided patch fills it, G1, 10 faces. Radii 1, 2, 3 on the x, y and z edges: G, C, G 970.888228803; C, G, G 970.836350784; G, G, C 970.857921399 (counts 10/22/14, valid). Radii 1, 1, 1 (the pin's value depends on the order of the sections in the sixth place): 993.6970 to 993.6974. With a setback of 4 asked the pin refuses (`BuildSetBackFill`, corner refused). scx refuses all of these `ViaSetback` (`UnlikeSections`): row PF2327.
 
 **TG89.** Slope alone (chamfer or round, 0.5 and 1.0) and slope with the cove: the pin refuses every one (`TrimLeaks` at 0.5, `TooLarge` of size 0 at 1.0). Up alone builds 17/40/25: chamfer 0.5 33231.389646765, 1.0 33229.954537688; round 0.5 33231.679827920, 1.0 33231.040511583. Up with the cove builds 18/44/28 (chamfer 0.5 33231.091107918, round 0.5 33231.569296455) and 21/50/31 (chamfer 1.0 33228.371327797); round 1.0 is refused. scx refuses up with the cove (`EndFaces`): row PF2326.
+## ledger-ssi-27 port slice 1 as built (12-06, area-ledger-ssi27-1): PF700, halving before the critical trial
+
+- **Where the cost was.** `968-loft-hollow-elbow` (60deg and 90deg) at main fed03b568, perf with frame pointers: in the op (`scx_boolean`), `scx_ssi` general intersection is 84%, and the critical solve (`critical_roots`, Krawczyk) about 80% of that. The loft (tube radius 30) and its bore (18) are 12 mm apart everywhere, so the facing cell pairs hold a continuum of critical points: every one of the 46 op trials (and 39 in the test-side Full check) spent the whole `TRIAL` of 256 boxes, after which `apart_by_halving` proved the pair apart in 3 to 18 units. Over the booleans corpus (394 calls) 364 trials ran out (93,548 units) and halving then proved 346 of them apart; 314 finished inside the trial with no root, 2 with one (halving proves those two apart too).
+- **Change.** scx-ssi `general::loops`: `loops` tries `apart_by_halving` (at most `APART_NODES` parts, the same proof) before the trial solve, not after the trial runs out. A pair every part of which is dropped has no intersection, whatever critical points it holds, so what is answered does not change: only the order of two exact tests. A pair halving does not drop goes to the trial and on as before. Module docs, "Apart before the solve", rewritten for the order.
+- **Mapping.** scx-only (the pin has no critical trial). Ledger: no row moves. PF693 (opposite pieces touching in a plane) was found already built (booleans/1140#6, sweeps/1140#6, 3604#6 build, pin=built; `do_boundary_plane_test` ported over ssi-plane1, ssi-7 to 9 and ssi-14); closed by the coordinator without a slice, the per-stretch contact type left as the ledger note.
+- **Results.** Booleans corpus: every outcome, volume and area identical; budget work `w=` moves on 7 calls only (968-60 x0.867, 968-90 x0.846, 3604 x0.997, 004-housing x0.999, 007-m10 x0.999, 1140 x1.000, 13462#16 x1.001).
+- **Cost** (instructions:u, one pinned core, the booleans difftest with `SCX_BOOLEANS_ONLY` less a run that matches no case (0.80G), best of 3, before -> after):
+
+| Case | solidcore (08ddd4cd09) | Before | After | Over solidcore, before / after |
+|---|---|---|---|---|
+| `968-loft-hollow-elbow-60deg-5sections#6` | 1.584G | 15.94G | 9.25G | 10.1 / 5.84 |
+| `968-loft-hollow-elbow-90deg-10sections#6` | 1.928G | 20.61G | 12.35G | 10.7 / 6.41 |
+| `13462-rod-cut-by-two` | | 88.73G | 87.64G | |
+| `3604-cut-with` | | 98.68G | 92.27G | |
+| `1140-hollow-lofted` | | 46.73G | 46.74G | |
+| `007-external-m10-at` | | 16.40G | 16.39G | |
+| `004-housing` | | 6.73G | 6.72G | |
+
+  Whole booleans corpus, one run each: 2967.3G -> 2938.9G (-1.0%). A crossing pair now pays the halving's tries before its trial; the corpus shows no rise above noise (largest +0.01%, 1140).
+- **Left (PF700).** Still 5.8x and 6.4x the pin. Of what is left: the Full check's own SSI (about half the case run, `pieces::onto_knots` its largest part), `Draft::fitted_loops_near` (about 9% of the op), imprint.
+- **Tests.** scx-ssi `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial` (new): quarter tori of tube 30 and 18 about one circle of 100, as NURBS, never meet (testkit truth); intersection empty; units 20,236 before, 6,924 after (asserted at most 10,000). Removed: none.
+- sampled: none. retries: none. slow-downs: none (the elbow cases fall by 42% and 40%). solidcore bugs: none. pin-shape: none.
