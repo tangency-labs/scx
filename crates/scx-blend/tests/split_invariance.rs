@@ -863,9 +863,9 @@ rows! {
     boxjoin_slant_top_g2: BoxJoin, G2, [SLANT_TOP], &[];
     #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
     boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
+    #[ignore = "SD245: passes, but takes about 57 s; kept out of CI until it is faster"]
     corner3_none_g2: Corner3, G2, [], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2400: the split body's G2 corner refuses in the build (TooLarge, fits 1.99); the unsplit one is Full-clean"]
     corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
 
     // two distances, the first along the split face
