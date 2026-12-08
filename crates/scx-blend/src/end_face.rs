@@ -311,15 +311,6 @@ fn crossing_nearest(
         .min_by(|a, b| (*a - near).length().total_cmp(&(*b - near).length())))
 }
 
-/// The end `k` of `rail`.
-fn rail_end(rail: &FaceRail, k: usize) -> Point3 {
-    rail.curve.point(if k == 0 {
-        rail.over.min()
-    } else {
-        rail.over.max()
-    })
-}
-
 /// The round `f`'s cut by the end face's surface `end` from `from` (the crease's end) to `to`
 /// (its rail's end on the side edge): in closed form where there is one (a cylinder's, a
 /// cone's or an axial torus's by a plane, [`side_cut`]), its ends' feet on it within `reach`;
@@ -480,7 +471,7 @@ pub(crate) fn mitre(
     }
     // A and B: each rail on its wall ends on its side edge, on F (the pin's
     // `rail_end_on_side_edge`)
-    let ends = [rail_end(&wa, a.2), rail_end(&wb, b.2)];
+    let ends = [wa.end_point(a.2), wb.end_point(b.2)];
     for (x, side) in ends.into_iter().zip(sides) {
         let within = side_reach(body, side, reach);
         if !(off_edge(body, side, x, budget, stop)? <= within
@@ -491,7 +482,7 @@ pub(crate) fn mitre(
     }
     // the side edges are of the rounds' convexity (the pin's `same_convexity_edges`), read
     // at the rounds' width
-    let size = (rail_end(&ta, a.2) - ends[0]).length();
+    let size = (ta.end_point(a.2) - ends[0]).length();
     for (blended, side) in [fa.edge, fb.edge].into_iter().zip(sides) {
         if character(body, side, size, budget, stop)?
             != character(body, blended, size, budget, stop)?

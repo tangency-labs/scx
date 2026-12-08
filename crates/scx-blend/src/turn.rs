@@ -74,6 +74,24 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
         .find(|r| r.edge() == e)
 }
 
+/// The foot of `run`'s rail on support `j` at its end at `v`, `at` (row `PF2334`): the end by
+/// the edge's own ends (the rails run by its parameter, [`crate::runout::end_at`]), never as
+/// the rail end nearer the vertex, which a short piece against its radius or a radius falling
+/// steeply away from `v` makes the far one (`L^2 + r_far^2 < r_near^2` on two planes). A
+/// closed edge has both its ends at `v`, so there the nearer is the one at `v`.
+fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<Point3> {
+    let support = run.blend().supports().get(j)?;
+    let t = run.rails().get(j).copied()?;
+    let foot = |t: f64| support.surface().point(support.rail().point(t));
+    let [p0, p1] = [foot(t[0]), foot(t[1])];
+    Some(match crate::runout::end_at(body, run.edge(), v) {
+        Some(0) => p0,
+        Some(_) => p1,
+        None if (p0 - at).length() <= (p1 - at).length() => p0,
+        None => p1,
+    })
+}
+
 /// Whether the turn at `corner` of two chamfers, chords or rounds on curved supports is
 /// [`net_mitre`]'s: both runs are nets (no analytic round), and the two rails beside the
 /// sharp edge leave their supports at one point, within four tolerances and the runs'
@@ -351,16 +369,8 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
         let run = run_of(plan, e)?;
         bound = bound.max(run.bound());
         let j = run.faces().iter().position(|f| beside.contains(f))?;
-        let support = run.blend().supports().get(j)?;
-        let t = run.rails().get(j).copied()?;
-        let foot = |t: f64| support.surface().point(support.rail().point(t));
-        // the rail's end at the vertex: the nearer of its run's two ends
-        let [p0, p1] = [foot(t[0]), foot(t[1])];
-        let end = if (p0 - at).length() <= (p1 - at).length() {
-            p0
-        } else {
-            p1
-        };
+        // the rail's end at the vertex
+        let end = foot_at(body, run, j, v, at)?;
         read.push((
             end,
             run.exact(),
@@ -2011,18 +2021,11 @@ pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
         if curved {
             return false;
         }
-        let (Some(support), Some(t)) = (run.blend().supports().get(j), run.rails().get(j).copied())
-        else {
+        let Some(end) = foot_at(body, run, j, v, at) else {
             return false;
         };
         shared.push(other);
-        let foot = |t: f64| support.surface().point(support.rail().point(t));
-        let [p0, p1] = [foot(t[0]), foot(t[1])];
-        ends.push(if (p0 - at).length() <= (p1 - at).length() {
-            p0
-        } else {
-            p1
-        });
+        ends.push(end);
     }
     let tol = body.resolution().approx().mm();
     let reach = 4.0 * tol + bound;
@@ -2064,21 +2067,14 @@ pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
             return false;
         };
-        let (Some(support), Some(t)) = (run.blend().supports().get(j), run.rails().get(j).copied())
-        else {
+        let Some(end) = foot_at(body, run, j, v, at) else {
             return false;
         };
         let Some(&other) = run.faces().get(1 - j) else {
             return false;
         };
         shared.push(other);
-        let foot = |t: f64| support.surface().point(support.rail().point(t));
-        let [p0, p1] = [foot(t[0]), foot(t[1])];
-        ends.push(if (p0 - at).length() <= (p1 - at).length() {
-            p0
-        } else {
-            p1
-        });
+        ends.push(end);
     }
     let tol = body.resolution().approx().mm();
     let reach = 4.0 * tol + bound;
@@ -2212,19 +2208,15 @@ fn end_exact(
     let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
         return Err(CornerError::Faces);
     };
-    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let (p, q) = (curve.point(over.min()), curve.point(over.max()));
-    // the side point: the mitre's end nearer the side rails' ends
-    let side = |r: &FaceRail| {
-        let (e0, e1) = (r.curve.point(r.over.min()), r.curve.point(r.over.max()));
-        let near = if (e0 - vertex).length() <= (e1 - vertex).length() {
-            e0
-        } else {
-            e1
-        };
-        (p - near).length() <= (q - near).length()
+    // the side point: the mitre's end nearer the side rail's end at the vertex, face a's end
+    // by its index (row `PF2334`, [`FaceRail::end_point`])
+    let near = a1.end_point(a.2);
+    let (c, x) = if (p - near).length() <= (q - near).length() {
+        (q, p)
+    } else {
+        (p, q)
     };
-    let (c, x) = if side(a1) { (q, p) } else { (p, q) };
     // each rail's end: the shared ones at the crossing, the side ones at the side point
     let mut ts = Vec::with_capacity(4);
     for (rail, p) in [(a0, c), (a1, x), (b0, c), (b1, x)] {
