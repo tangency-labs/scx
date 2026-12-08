@@ -65195,3 +65195,31 @@ Proposal:
 8. **The triangular re-reading fails.** Mapping (u, v) to the triangle ((1-v)u, 1-v) turns `(1-v) G(u, v)` into `b G(a/b, 1-b)`, which is not polynomial for p ≥ 2. A triangle Bézier reading is exact only for p ≤ 1, so it is rejected.
 9. **Reader B's assumptions.** These are a constant radius, `r κ_s < 1` (no self-intersection of the canal, which a valid round already satisfies), and an enclosed spine parameter. If any one is missing, B refuses. B must not be applied to a fit-within-bound procedural face, only to an exact net.
 10. **Cost.** A runs only at a vertex with a Collapsed use, so there is no change elsewhere. B would run on every blend face at a ball, so it needs its own perf count before it replaces the chart there.
+## split-gaps-3 slice 1 as built (12-06, area-split-gaps-3-1): a foot round rolls over a smooth seam round its closed edge (PF2381)
+
+- **The case.** `plate_and_boss`: a 60 x 40 x 10 plate with its x = 60 top edge rounded R 8, and a boss R 10 at (38, 20) on it. The boss's foot edge is closed, and its vertex is at (48, 20, 10). From 4.5 the foot's band on the top reaches past the tangent edge x = 52 onto the R 8 round. The rail crosses that smooth seam twice, and the edge's vertex lies between the two crossings. Before this slice:
+  - The first plan read the crossing as an unsettled `NoCrossing`.
+  - The across-seams plan needs a next link (`chain_on`), which a closed chain of one link has none of.
+  - So the case refused `Geom AtSeam` (or `RollOn`).
+- **The pin** (ba1011fe0d):
+  - Builds 4 (10 faces) and 9 (12 faces; round 29419.175362798, chamfer 31258.037693782).
+  - Refuses 4.5 and 6 as TooLarge, naming 3.99.
+  - Its rollover (`re_calc_fillet_geom_through`, `topology_split`) traces the round across the seam round the closed edge and splits it into pieces.
+- **Built**: the PF2075 roll-on round a closed one-link chain, which was for slight creases, now takes smooth seams too.
+  - `plan`: where the first plan does not settle (`NoCrossing`), a closed chain of one link (`one_closed`) reads its run's leaves with the smooth crossings (`round_closed_leaves`, `leave::leaves_in` with seams).
+  - Each smooth crossing that is not cut rolls on with `round_closed` and is no overflow.
+  - `round_unmet` refuses `RollOn` by name where the last pieces from the run's two ends reach the vertex on different faces.
+  - `trace::roll_on::chained`: the PF2075 arm no longer asks that a piece be on the run's own faces. A piece past a smooth seam meets the other end's piece past the vertex.
+  - `Insert::creased_closed` keys on the roll-on pieces' `next`, not on a crease swing, so `creased_ring` writes both kinds.
+- **Outcome:** sizes 4.5, 6 and 9 build, round and chamfer.
+  - At 9: 12 faces, Full-clean, and the pin's volume to 1e-8.
+  - The chamfers at 4.5 and 6 are Full-clean.
+  - The rounds at 4.5 and 6 build, but the Full check leaves face 8 against faces 12 and 13 undecided (`SsiRefused`, Procedural). Those two rows stay ignored under PF2381. The pin refuses both sizes, though 4 and 9 build there.
+- **Tests:**
+  - New: `split_invariance::foot_at_9_rolls_onto_the_plate_round_as_the_pin` (the pin's volumes, pin-recorded).
+  - Un-ignored: `named_size_round_9`, `named_size_chamfer_4_5`, `_6`, `_9`. `named_size_round_4_5` and `_6` stay ignored, with a new note.
+  - Removed: none.
+- **Mapping**:
+  - `re_calc_fillet_geom_through -> scx_blend::plan + trace::roll_on::chained` (replaced; smooth seams round a closed chain added).
+  - `topology_split -> Insert::creased_ring` (replaced; smooth-seam pieces added).
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
