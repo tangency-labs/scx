@@ -19,7 +19,7 @@ use super::{cuboid, run, unit};
 use crate::BooleanError;
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint, imprint, slack};
+use crate::imprint::{Imprint, imprint};
 
 fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let doc = Document::default();
@@ -407,7 +407,7 @@ fn a_direction_trimmed_a_hair_past_a_knot_is_as_good_as_its_span() {
         (0.5 + hair, 1.0),
         (0.5 - hair, 0.0),
     ] {
-        let got = slack(&curve, t, toward, zone);
+        let got = curve.direction_slack(t, toward, zone);
         assert!((got - want).abs() <= 1e-9 * want, "{t} {toward}: {got}");
     }
 }
@@ -423,7 +423,7 @@ fn a_direction_on_a_closed_span_is_measured_by_the_part_kept() {
     .unwrap();
     let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(net));
     let kept = (curve.point(0.5) - curve.point(0.0)).length();
-    let got = slack(&curve, 0.0, 0.5, 1e-6);
+    let got = curve.direction_slack(0.0, 0.5, 1e-6);
     assert!((got - 3e-6 / kept).abs() <= 1e-18, "{got}");
 }
 

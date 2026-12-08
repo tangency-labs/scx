@@ -43,6 +43,42 @@ impl Curve {
         };
         (v / v.max_dimension()).normalized()
     }
+
+    /// How far, in radians, the direction of this curve at its end `t` (the other end
+    /// `toward`) may stand from the direction of the curve it approximates. An exact kind
+    /// (a line, a conic) is its own truth: 0. A NURBS curve (a fit or a trace) stands within
+    /// `zone` of the truth, so the direction along its end's knot span, of chord length `L`
+    /// and degree `p`, is good to about `p zone / L`; a trace's end found at a grazing
+    /// crossing, which converges only to about the square root of the rounding, stands that
+    /// far off its end point, and a short end span turns that into a large angle (81 §34c).
+    /// A span of no length: a whole turn.
+    #[must_use]
+    pub fn direction_slack(&self, t: f64, toward: f64, zone: f64) -> f64 {
+        let Self::Nurbs(n) = self else {
+            return 0.0;
+        };
+        let knots = n.knots();
+        let above = if toward > t {
+            knots.partition_point(|&k| k <= t)
+        } else {
+            knots.partition_point(|&k| k < t)
+        };
+        let below = above.checked_sub(1).and_then(|i| knots.get(i));
+        let (lo, hi) = (
+            below.copied().unwrap_or(t),
+            knots.get(above).copied().unwrap_or(t),
+        );
+        let chord = |a: f64, b: f64| (self.point(b) - self.point(a)).length();
+        // The whole span, not only the part the interval keeps: an interval ending a rounding
+        // past a knot keeps a sliver, whose polynomial is as good as the span it is cut from.
+        // A span that closes on itself is measured by the part kept.
+        let span = chord(lo, hi).max(chord(t, toward.clamp(lo, hi)));
+        if span > 0.0 {
+            n.degree() as f64 * zone / span
+        } else {
+            core::f64::consts::TAU
+        }
+    }
 }
 
 impl Curve2 {
