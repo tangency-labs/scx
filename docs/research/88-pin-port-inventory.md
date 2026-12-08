@@ -64618,3 +64618,12 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - Tests: + scx-surface `gap::tests::a_many_knot_curve_over_a_nurbs_patch_is_bracketed_in_few_cuts` (a 400-span cubic 1e-3 over a tilted NURBS plane, Width(1e-7): the bracket holds the height and the search uses under 800,000 units; 360,600 now, 1,609,660 with the basis form alone). No test removed.
 - Mapping: none (scx's own search). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none (one more curve jet per piece, net -11% to -13% on the search-heavy cases, 0.0% on 854). solidcore bugs: none. pin-shape: none.
+
+## perf-nurbs-search-1 slice 2 as built (12-06, area-perf-nurbs-search-1): seeding the gap search's global inverts does not pay; its safety test lands (PF2338)
+
+- **Tried (not landed).** `CurveToNurbs` took `Field::between` and passed the neighbours' feet, joined linearly, as `near` to `invert_gapped`. That only adds a Newton start: `nearest` still runs the whole-net exclusion from the root after it, with no early accept, so a start can change only the incumbent the exclusion begins with.
+- **Same decisions and geometry** (seeded vs unseeded, the same build): over the 16 STEP bodies, outcome, face count, patch report and edge/face shape hashes are identical; 8 bodies move only recorded accuracies, use bounds, Full-check numbers and the volume's error (26180's import `spent` too). The fillets, rig, booleans and step_replay progress tests pass.
+- **Cost** (instructions:u, best of 3, one pinned core): 25210 35.238G -> 35.264G (+0.08%), 854 +0.02%, STEP 25538 -0.09%, 25572 +0.03%, 26180 +0.02%. The seed corner's Newton already finds the global foot on these cases, and the extra Newton costs about what it saves. Not landed: no gain, and it moves recorded brackets.
+- Tests: + scx-surface `nurbs_invert::tests::a_start_at_a_local_minimum_changes_nothing`. On a net with two ridges, Newton alone from the lower ridge stays at its local foot. `invert_gapped` given that start returns the same foot and gap bits as with no start, and nothing of the net is nearer than that foot less the gap. No test removed.
+- Mapping: none. No ledger row moves.
+- sampled: none. retries: none. slow-downs: none (nothing in the kernel changes). solidcore bugs: none. pin-shape: none.
