@@ -59,6 +59,7 @@ mod crease_closings;
 mod crease_curved_end;
 mod crease_pieces;
 mod creased_arm;
+mod crossing_passes;
 mod crowded_ball;
 mod curved_apex;
 mod curved_end_face;
