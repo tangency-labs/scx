@@ -412,8 +412,20 @@ pub(crate) fn held(
     end: usize,
     c: Point3,
 ) -> Result<Option<Held>, TraceError> {
+    held_along(body, run, end, c, run.blend().spine())
+}
+
+/// [`held`] on the spine `curve` in place of the run's own: its spine run on past the end
+/// along the next link (row `PF2333`, [`crate::trace`]'s `spine_past`), on the run's own
+/// parameter.
+pub(crate) fn held_along(
+    body: &Brep,
+    run: &Run,
+    end: usize,
+    c: Point3,
+    curve: &Curve,
+) -> Result<Option<Held>, TraceError> {
     let (_, over) = curve_of(body, run.edge())?;
-    let curve = run.blend().spine();
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
         return Ok(None);
     };
