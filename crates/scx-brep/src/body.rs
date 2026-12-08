@@ -270,7 +270,7 @@ impl Boxes {
             let old = was.get(id.slot()).copied().flatten();
             let bx = match old {
                 Some(b) if !dirty.get(id.slot()).copied().unwrap_or(true) => b,
-                _ => crate::query::face_box(t, rec, resolution),
+                _ => crate::query::face_box(rec, resolution),
             };
             same &= old == Some(bx);
             match bx {

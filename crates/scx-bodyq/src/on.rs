@@ -13,11 +13,11 @@ use crate::geom::{coincidence, edge_foot, face_foot, may_reach, recorded};
 /// id of its dimension; `None` when it lies on none.
 ///
 /// The candidates are the faces whose box holds `p` (every box is grown by the entity's
-/// accuracy and the resolution, and a face's accuracy covers its edges' and vertices'), and
+/// accuracy and the resolution; a face's accuracy covers its uses' pcurve bounds, so its box
+/// holds its edge curves, but not its edges' or vertices' own records: research 98), and
 /// their edges and vertices. A face counts when its foot's uv is `Inside` it. A foot only
 /// `Near` the face's boundary gives `On` through that boundary's edge, when the edge is
-/// within coincidence (72 §12.4 row 2); on a valid body it is, since the face's accuracy
-/// covers its edges. A wire edge or a lone vertex bounds no face and is not found.
+/// within coincidence (72 §12.4 row 2). A wire edge or a lone vertex bounds no face and is not found.
 pub(crate) fn on_entity(
     body: &Brep,
     p: Point3,
