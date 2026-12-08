@@ -179,11 +179,14 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
         (Turn::Axial { .. }, Turn::Axial { .. }) => {
             let one = axial_gap(x, y, by);
             let other = axial_gap(y, x, bx);
-            match (one, other) {
+            let shared = match (one, other) {
                 (Some(p), Some(q)) => Some(p.max(q)),
                 (p, q) => p.or(q),
-            }
+            };
+            max_of(shared, tube_gap(x, y))
         }
+        (Turn::Axial { .. }, Turn::Ball { .. }) => max_of(axial_gap(x, y, by), tube_gap(x, y)),
+        (Turn::Ball { .. }, Turn::Axial { .. }) => max_of(axial_gap(y, x, bx), tube_gap(x, y)),
         (Turn::Axial { .. }, _) => axial_gap(x, y, by),
         (_, Turn::Axial { .. }) => axial_gap(y, x, bx),
         (Turn::Flat { n: na, o: oa, .. }, Turn::Flat { n: nb, o: ob, .. }) => {
@@ -257,6 +260,61 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
             Some(seg3_gap(a0, a1, b0, b1) - 16.0 * ROUND * mag)
         }
     }
+}
+
+/// The larger of two optional bounds.
+fn max_of(p: Option<f64>, q: Option<f64>) -> Option<f64> {
+    match (p, q) {
+        (Some(p), Some(q)) => Some(p.max(q)),
+        (p, q) => p.or(q),
+    }
+}
+
+/// The tube a profile lies in: a segment of its axis and a radius no point of the part is
+/// farther from it. An axial profile `(rho, z)` from `(rho0, z0)` to `(rho1, z1)` is linear,
+/// so each of its points is over the axis between heights `z0` and `z1` and at most the
+/// larger `rho` from it; a ball is its centre and radius. `None` for other profiles.
+fn tube(t: Turn<'_>) -> Option<(Point3, Point3, f64)> {
+    match t {
+        Turn::Axial {
+            o,
+            d,
+            seg: [(r0, z0), (r1, z1)],
+        } => Some((o + d * z0, o + d * z1, r0.max(r1))),
+        Turn::Ball { c, r } => Some((c, c, r)),
+        _ => None,
+    }
+}
+
+/// A lower bound on the gap between two parts on round surfaces about different axes or
+/// centres (PF2393): a point of each lies within its tube's radius of its axis segment
+/// ([`tube`]), so the points are at least the segments' distance less both radii apart.
+/// The segments' distance is bounded below by projecting both along one segment's
+/// direction (a 1-Lipschitz map that takes that segment to a point), the larger of the two
+/// ways. Exact, to rounding, for two parallel cylinders whose nearest points lie across
+/// both axes, where a part's box and range close only in second order as cells shrink and
+/// the nearest points form a whole line: two holes side by side.
+fn tube_gap(x: Turn<'_>, y: Turn<'_>) -> Option<f64> {
+    let (a0, a1, ra) = tube(x)?;
+    let (b0, b1, rb) = tube(y)?;
+    let g = flat_seg_gap(a0, a1, b0, b1).max(flat_seg_gap(b0, b1, a0, a1));
+    let mag = seg3_mag(a0, a1) + seg3_mag(b0, b1) + ra + rb;
+    Some(g - ra - rb - 16.0 * ROUND * mag)
+}
+
+/// A lower bound on the distance between the segments `a0 a1` and `b0 b1`: seen along
+/// `a1 - a0` (the plane square to it), `a` is a point and `b` a segment; a point when the
+/// first segment has no length.
+fn flat_seg_gap(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
+    let u = a1 - a0;
+    let len = u.length();
+    if !(len > 0.0 && len.is_finite()) {
+        return (a0 - closest_on(b0, b1, a0)).length();
+    }
+    let u = u * (1.0 / len);
+    let flat = |p: Point3| p - u * u.dot(p - a0);
+    let (q0, q1) = (flat(b0), flat(b1));
+    (a0 - closest_on(q0, q1, a0)).length()
 }
 
 /// The gap from the profile `axial` (a [`Turn::Axial`]) to the part `other` in box `bx`,
@@ -601,6 +659,38 @@ mod tests {
             p(2.0, 0.0, 3.0),
         );
         assert!((g - 2.0_f64.sqrt()).abs() < 1e-15);
+    }
+
+    #[test]
+    fn tubes_about_parallel_and_skew_axes() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let c = Point3::new(30.0, 0.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let hole = |o, r| Turn::Axial {
+            o,
+            d: z,
+            seg: [(r, 0.0), (r, 10.0)],
+        };
+        // two parallel holes, radii 3 and 4, axes 30 apart: 23, to rounding
+        let g = tube_gap(hole(o, 3.0), hole(c, 4.0)).unwrap();
+        assert!(g <= 23.0 && 23.0 - g < 1e-11, "{g}");
+        // a ball of radius 2 about a point 10 over the hole's top: 10 - 3 - 2 at most
+        let ball = Turn::Ball {
+            c: Point3::new(0.0, 0.0, 20.0),
+            r: 2.0,
+        };
+        let g = tube_gap(hole(o, 3.0), ball).unwrap();
+        assert!(g <= 10.0 - 3.0 - 2.0 + 1e-12, "{g}");
+        // skew axes 5 apart (x along z at the origin, y along x at height 5 off y)
+        let across = Turn::Axial {
+            o: Point3::new(-10.0, 5.0, 4.0),
+            d: Vec3::new(1.0, 0.0, 0.0),
+            seg: [(1.0, 0.0), (1.0, 20.0)],
+        };
+        let g = tube_gap(hole(o, 3.0), across).unwrap();
+        assert!(g <= 5.0 - 3.0 - 1.0 && 1.0 - g < 1e-11, "{g}");
+        // a plane has no tube
+        assert!(tube(Turn::Line { p0: o, p1: c }).is_none());
     }
 
     #[test]

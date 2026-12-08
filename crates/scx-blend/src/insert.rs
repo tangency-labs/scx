@@ -1654,9 +1654,18 @@ fn blend_asked(
     if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
         return Err(refused);
     }
+    // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin
+    // takes them out in ops (`without_splits_with_ends`) before its session sizes anything
+    let clean = crate::own_splits::out(body, asks, opts, cx);
     // a straight edge its corners take whole, refused naming the length that leaves some
-    // of it (the fork's a3d6d81, `corner_takes_per_radius`)
-    if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
+    // of it (the fork's a3d6d81, `corner_takes_per_radius`), on the body without those
+    // splits, as the pin's session sees it: a split that cuts a corner's edge short is not an
+    // edge the corner takes (row `PF2400`)
+    // perf: own_splits is read here, before the refusals below, once (it was read after them)
+    let (sized_body, sized_asks) = clean
+        .as_ref()
+        .map_or((body, asks), |c| (&c.body, c.asks.as_slice()));
+    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, cx)? {
         return Err(refused);
     }
     // a knife edge's equal chamfer whose chord takes the whole part, refused naming the
@@ -1686,7 +1695,7 @@ fn blend_asked(
         return crate::keep_features::blend_kept(body, asks, &kept, opts, cx);
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
-    let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
+    let Some(clean) = clean else {
         return blend_clean(body, asks, opts, pass, cx);
     };
     let Blended {
