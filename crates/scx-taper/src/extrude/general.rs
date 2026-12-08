@@ -1128,7 +1128,19 @@ impl Build<'_> {
                 on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
             }
         };
-        let uses = vec![
+        // A drafted wall's rims are its net's rows, which stand off its definition by up to
+        // the net's bound (4.4e-6 mm at the top of four cubics drafted 5 degrees over 10,
+        // PF2371), so its rim uses carry that bound (01 §2.1: `None` on a use is exact).
+        // A ruled wall's rows are its own surface's, exact.
+        let rim = match (wall, rule) {
+            (Wall::Drafted(surface), None) => {
+                Some(Arc::new(surface.row_record().ok_or(
+                    SurfaceError::Procedural(ProceduralError::NotFinite),
+                )?))
+            }
+            _ => None,
+        };
+        let mut uses = vec![
             on_line(
                 lo,
                 Sense::Forward,
@@ -1146,6 +1158,11 @@ impl Build<'_> {
             )?,
             seam(left_seam, u0, left_seam.1.reversed(), w0)?,
         ];
+        for k in [0, 2] {
+            if let Some(u) = uses.get_mut(k) {
+                u.bound.clone_from(&rim);
+            }
+        }
         let f = self
             .w
             .face_records(face_surface, vec![LoopRecord::new(uses)])?;
