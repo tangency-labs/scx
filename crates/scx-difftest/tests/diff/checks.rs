@@ -124,16 +124,6 @@ const KNOWN: &[Known] = &[
         row: "PF2122",
     },
     Known {
-        case: "fillets_bt:20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3",
-        kinds: "SurfaceFlaw:Folds",
-        row: "PF2366",
-    },
-    Known {
-        case: "fillets_bt:20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8",
-        kinds: "CurveShape:Kink",
-        row: "PF2367",
-    },
-    Known {
         case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",

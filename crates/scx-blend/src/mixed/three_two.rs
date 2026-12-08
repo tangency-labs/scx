@@ -192,6 +192,23 @@ pub enum ThreeTwoStep {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// The extended round's side rail meets `Eu`'s line (`fv2`) past the cross round's side
+    /// face as the pin extends it (row `PF2366`): the pin's corner extends that face's
+    /// surface all round its box by [`SIDE_EXTENSION_RADII`] times the extended round's
+    /// radius (`make_3x2_mixed_corner_topology`, `find_surface_extension_dist_at_corner`),
+    /// and refuses where the extended round's cut of it ends off the round's side face
+    /// (`calc_rail_int_extended_edgeuse`, `IntersectionEndsOffFace`). Past that reach the
+    /// corner's patch spans a long run of the extended round where its sides meet at a
+    /// shallow angle, and folds (the shallow crease of the blend-track stand-in
+    /// `20516` r1.5).
+    PastSideExtension {
+        /// The extended round's edge.
+        edge: EdgeId,
+        /// How far `fv2` lies past the side face's box, in mm.
+        past: f64,
+        /// The pin's reach, in mm.
+        reach: f64,
+    },
 }
 
 impl ThreeTwoStep {
@@ -210,8 +227,63 @@ impl ThreeTwoStep {
             Self::Fill { .. } => "mixed_3x2_fill",
             Self::Folded { .. } => "mixed_3x2_folded",
             Self::SplitAcrossPasses { .. } => "mixed_3x2_split_across_passes",
+            Self::PastSideExtension { .. } => "mixed_3x2_past_side_extension",
         }
     }
+}
+
+/// The pin's reach of a 3x2 corner's side-face extension, in radii of the extended round
+/// (`find_surface_extension_dist_at_corner`'s `rad_factor`, 7.5: the pin's note says a larger
+/// extension creased a surface in one of its tests).
+pub(crate) const SIDE_EXTENSION_RADII: f64 = 7.5;
+
+/// Refuses the corner where `fv2` lies past the cross round's side face `side` as the pin
+/// extends it ([`ThreeTwoStep::PastSideExtension`]): the face's region in its plane's frame,
+/// grown on every side by [`SIDE_EXTENSION_RADII`] times the extended round `re`'s radius
+/// (the pin's extended surface: the face's plane over its box, `extended_sides` on all four
+/// box sides by that distance). A plane side face only: the pin extends any other surface
+/// in its own parameters, not ported (its cases are not reached; the corner keeps its other
+/// checks there). A round whose size is not a ball's radius takes no limit here (the pin
+/// reads a variable radius at the vertex; 3x2 corners take constant rounds today).
+fn within_side_extension(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[crate::BlendAsk],
+    side: FaceId,
+    re: &Round,
+    fv2: Point3,
+    tol: f64,
+) -> Result<(), CornerError> {
+    let Some(r) = crate::corner::size_of(plan, asks, re.edge) else {
+        return Ok(());
+    };
+    let Some(Surface::Plane(plane)) = surface(body, side) else {
+        return Ok(());
+    };
+    let Some(region) = body.face(side).and_then(scx_brep::Face::uv_extent) else {
+        return Ok(());
+    };
+    let frame = plane.frame();
+    let d = fv2 - frame.origin();
+    let uv = Point2::new(d.dot(*frame.x()), d.dot(*frame.y()));
+    let past = [
+        region.x_min() - uv.x,
+        uv.x - region.x_max(),
+        region.y_min() - uv.y,
+        uv.y - region.y_max(),
+    ]
+    .into_iter()
+    .fold(0.0_f64, f64::max);
+    let reach = SIDE_EXTENSION_RADII * r.mm();
+    // the pin finds the cut's end on the side face within ten times its tolerance
+    if past > reach + 10.0 * tol {
+        return Err(refuse(ThreeTwoStep::PastSideExtension {
+            edge: re.edge,
+            past,
+            reach,
+        }));
+    }
+    Ok(())
 }
 
 const fn refuse(step: ThreeTwoStep) -> CornerError {
@@ -260,6 +332,7 @@ struct Made {
 pub(crate) fn corner(
     body: &Brep,
     plan: &Plan,
+    asks: &[crate::BlendAsk],
     all: &mut [Vec<crate::BlendFace>],
     v: VertexId,
     edges: [EdgeId; 2],
@@ -408,6 +481,7 @@ pub(crate) fn corner(
         (h1.0, h0.0)
     };
     roles(body, plan, eu, rc.edge, (fv0 - vp).length(), budget, stop)?;
+    within_side_extension(body, plan, asks, rc.side, &re, fv2, tol)?;
 
     // the rails' crossing on T nearest V, inside both runs: in closed form where T is a plane
     // and the rails lines or circles in it, else by the rails themselves (the pin's

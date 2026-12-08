@@ -138,7 +138,7 @@
 20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13 built MISSED pin=refused owed=NurbsEdgeFoot
 20516-fillet-boss-foot-tangent-to-a-block-end-r1#5 built truth pin=built -
 20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5#3 refused - pin=refused blend_too_large
-20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3 built MISSED pin=refused owed=MixedCorner
+20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3 refused - pin=refused blend_corner_solve
 20516-fillet-edge-beside-a-boss-foot-round-r2#5 built - pin=built -
 20516-fillet-edge-beside-a-boss-foot-round-r2#8 unsupported - pin=refused BL16: blend_unrolled Rollover
 20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65#3 built truth pin=built -
@@ -154,7 +154,7 @@
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#3 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#3 built - pin=built -
-20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 built MISSED pin=refused owed=SideFaceTurn
+20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 unsupported - pin=refused blend_mitre
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 built truth pin=built -
 21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 built truth pin=built -
