@@ -749,9 +749,10 @@ pub(crate) fn chained(
                     found
                 }
                 // row PF2075: round a closed chain of one edge the piece's link at the join
-                // is the run itself, past the edge's seam vertex
+                // is the run itself, past the edge's seam vertex; row PF2381: on the faces
+                // it rolled onto (the run's own where it rolled back), the piece from the
+                // run's other end meeting it there
                 None if round_closed
-                    && faces == first.faces()
                     && body
                         .edge(first.edge())
                         .is_some_and(|x| x.ends().contains(&at.vertex)) =>

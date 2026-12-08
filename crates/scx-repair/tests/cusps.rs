@@ -17,6 +17,8 @@
 //!   heals, far outside it is refused.
 //! - **The pin's foldback hook.** A hook at an edge's end: its curve heals, then its
 //!   pcurve's sharp turn (the 2D trim path).
+//! - **A drifted pcurve.** The foldback hook with its pcurve's stem `0.02` off the curve (past
+//!   the edge's tolerance, within the use's bound): the refit's trim sync rebuilds it.
 //! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
 //!   from its trace.
 //! - **The pin's collapsed pole.** A pcurve with a hairpin on an iso-curve edge of a Bezier
@@ -84,6 +86,18 @@ fn sheet_with(
     corners: &[Point3],
     acc: f64,
 ) -> Brep {
+    sheet_bound(first, first_pc, interval, corners, acc, acc)
+}
+
+/// [`sheet_with`] with the first edge's use bounded by `bound` (the rest `acc`).
+fn sheet_bound(
+    first: Curve,
+    first_pc: Option<Curve2>,
+    interval: Extent1d,
+    corners: &[Point3],
+    acc: f64,
+    bound: f64,
+) -> Brep {
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let vs: Vec<VertexId> = corners
@@ -128,7 +142,7 @@ fn sheet_with(
                 interval: over,
             },
         );
-        u.bound = recorded(acc);
+        u.bound = recorded(if k == 0 { bound } else { acc });
         uses.push(u);
     }
     d.add_face(FaceRecord::new(
@@ -393,6 +407,22 @@ fn gaps(b: &Brep) -> Findings {
 /// sharply at `x = 1.0035` and comes back to `(1, 0, 0)`, in the sheet's plane (the pin's is
 /// off its bottom face), accuracy `1e-2`.
 fn hook_sheet() -> Brep {
+    let (knots, points) = hook();
+    sheet(
+        spline(knots, points),
+        Extent1d::new(-0.1, 0.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        1e-2,
+    )
+}
+
+/// The foldback hook's knots and control points.
+fn hook() -> (Vec<f64>, Vec<[f64; 3]>) {
     let at = |s: f64, dy: f64| [s, dy, 0.0];
     let knots = vec![
         -0.1, -0.1, -0.1, -0.1, -0.02, -0.02, -0.004, -0.004, -0.002, -0.002, 0.0, 0.0, 0.0, 0.0,
@@ -409,8 +439,24 @@ fn hook_sheet() -> Brep {
         at(1.001, 0.0002),
         at(1.0, 0.0),
     ];
-    sheet(
+    (knots, points)
+}
+
+/// The foldback hook with its pcurve off the curve: the stem's inner control points moved
+/// `0.02` in `v`, so the pcurve's lift stands about `0.02` off the edge, past the edge's
+/// tolerance (`1e-2`) but within the use's own bound (`5e-2`).
+fn drifted_hook_sheet() -> Brep {
+    let (knots, points) = hook();
+    let pc: Vec<[f64; 2]> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| [p[0], p[1] + if (1..=4).contains(&i) { 0.02 } else { 0.0 }])
+        .collect();
+    let kv = KnotVector::new(3, knots.clone()).unwrap();
+    let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, pc, None).unwrap()));
+    sheet_bound(
         spline(knots, points),
+        Some(pc),
         Extent1d::new(-0.1, 0.0).unwrap(),
         &[
             Point3::new(0.0, 0.0, 0.0),
@@ -419,7 +465,52 @@ fn hook_sheet() -> Brep {
             Point3::new(0.0, 1.0, 0.0),
         ],
         1e-2,
+        5e-2,
     )
+}
+
+/// The first edge's pcurve's lift against its curve, certified to a tenth of `about`.
+fn first_lift(b: &Brep, about: f64) -> scx_surface::Bracket {
+    let e = b.edges().next().unwrap();
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        panic!()
+    };
+    let u = e.uses().next().unwrap();
+    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        panic!()
+    };
+    scx_surface::pcurve_edge_gap(
+        u.face().surface(),
+        pc,
+        curve,
+        interval,
+        scx_surface::Aim::near(about),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// The pin's trim sync on a drifted pcurve (`sync_trims_for_replaced_3d_curve`): the hook's
+/// pcurve stands about `0.02` off the edge, past its tolerance. The curve's refit leaves it
+/// off; the sync rebuilds it against the new curve, so the heal leaves a pcurve certified
+/// within the edge's tolerance, every shape test passing and no accuracy grown.
+#[test]
+fn a_drifted_pcurve_follows_the_refit() {
+    let b = drifted_hook_sheet();
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let off = first_lift(&b, 1e-2);
+    assert_eq!(off.exceeds(1e-2), Some(true), "{off:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    let on = first_lift(&done.body, 1e-2);
+    assert_eq!(on.exceeds(1e-2), Some(false), "{on:?}");
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(&b, &done.body);
 }
 
 /// A cubic Bezier `(0,0) (5,0) (10,0) (10,0.01)` on `[0, 1]`: it runs along `x` and turns up

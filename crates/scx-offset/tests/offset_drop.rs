@@ -1058,3 +1058,100 @@ fn explore_lo36_g2_front_block() {
         }
     }
 }
+
+/// Every face of `b` asked at `d`.
+fn every(b: &Brep, d: f64) -> Vec<(FaceId, Length)> {
+    b.faces().map(|f| (f.id(), mm(d))).collect()
+}
+
+/// A body by name, its closed-form inward offset, and the walls tried.
+type Case<'a> = (&'static str, Brep, &'a dyn Fn(f64) -> f64, &'static [f64]);
+
+#[test]
+fn a_solid_offset_inward_past_its_rounds_drops_them() {
+    // The pin's solid offset (`offset_solid`, extended) drops a face whose offset collapses
+    // and mates its neighbours across it, as the shell's cavity does: the offset is the sharp
+    // body's. scx refused these `Blend { Chain }` or `Collapses { Tube }` before (PF1090).
+    // Each against its closed form; the pin builds the same (od4 probe, pin ba1011fe0d):
+    // box 2496 and 1344, L 2312.388830351362 and 1667.5884991765377, boss 5898.74333882308.
+    let l_inset = |t: f64| l_cavity(t);
+    let d_inset = |t: f64| d_area(10.0 - t, 5.0 - t) * (10.0 - 2.0 * t);
+    let boss_inset = |t: f64| {
+        (40.0 - 2.0 * t) * (30.0 - 2.0 * t) * (10.0 - 2.0 * t) + PI * (5.0 - t) * (5.0 - t) * 10.0
+    };
+    let cases: [Case<'_>; 4] = [
+        (
+            "box",
+            all_round(),
+            &|t: f64| (30.0 - 2.0 * t) * (20.0 - 2.0 * t) * (10.0 - 2.0 * t),
+            &[2.0, 3.0],
+        ),
+        ("l", l_block(), &l_inset, &[1.5, 2.0, 3.0]),
+        ("boss", boss(), &boss_inset, &[1.5, 2.0, 3.0]),
+        ("d", d_disc(), &d_inset, &[1.5, 2.0, 3.0]),
+    ];
+    for (name, b, inset, ts) in cases {
+        for &t in ts {
+            let made = with_cx(|cx| scx_offset::offset_faces(&b, &every(&b, -t), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{name} {t}: {e:?}"));
+            let want = inset(t);
+            let got = vol(&made.body);
+            assert!(
+                (got - want).abs() <= 1e-8 * want,
+                "{name} {t}: {got} vs {want}"
+            );
+            assert_eq!(class(&made.body), Class::Solid, "{name} {t}");
+        }
+    }
+    for (t, pin) in [(2.0, 2496.0), (3.0, 1344.0)] {
+        let b = all_round();
+        let made =
+            with_cx(|cx| scx_offset::offset_faces(&b, &every(&b, -t), Join::Extend, cx)).unwrap();
+        assert!((vol(&made.body) - pin).abs() <= 1e-8 * pin, "the pin's");
+        assert_eq!(made.body.faces().len(), 6);
+    }
+    for (t, pin) in [(1.5, 2312.388830351362), (2.0, 1667.5884991765377)] {
+        assert!((l_cavity(t) - pin).abs() <= 1e-9 * pin, "the pin's");
+    }
+    assert!((boss_inset(2.0) - 5898.74333882308).abs() <= 1e-9 * 5898.74333882308);
+}
+
+#[test]
+fn a_solid_offset_short_of_its_rounds_keeps_them() {
+    // Inward by 0.5 every round stays (radius 1.5 left on the box, 0.5 on the L's): no drop,
+    // as before and as the pin (box 4853.429 by Steiner, L 3958.7440221884303).
+    let b = all_round();
+    let made =
+        with_cx(|cx| scx_offset::offset_faces(&b, &every(&b, -0.5), Join::Extend, cx)).unwrap();
+    assert_eq!(made.body.faces().len(), 26);
+    let (a, bb, c, r) = (26.0, 16.0, 6.0, 1.5);
+    let want = a * bb * c
+        + 2.0 * r * (a * bb + bb * c + c * a)
+        + PI * r * r * (a + bb + c)
+        + 4.0 / 3.0 * PI * r * r * r;
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    let b = l_block();
+    let made =
+        with_cx(|cx| scx_offset::offset_faces(&b, &every(&b, -0.5), Join::Extend, cx)).unwrap();
+    assert_eq!(made.body.faces().len(), 38);
+    let got = vol(&made.body);
+    assert!(
+        (got - 3958.7440221884303).abs() <= 1e-9 * 3958.7440221884303,
+        "{got}"
+    );
+}
+
+#[test]
+fn a_plain_cylinder_offset_past_its_radius_is_still_refused() {
+    // The pin's WR-346 golden: an r 1, h 4 cylinder's extended inset by 1 or 1.5 collapses its
+    // side with no round beside it to mate across, refused `Collapses`. Its side has no rail
+    // (no ruling meets a neighbour), so nothing is dropped and the refusal stands.
+    let c = with_cx(|cx| scx_make::cylinder(&at([0.0; 3]), mm(1.0), mm(4.0), cx))
+        .unwrap()
+        .body;
+    for t in [1.0, 1.5] {
+        let got = with_cx(|cx| scx_offset::offset_faces(&c, &every(&c, -t), Join::Extend, cx));
+        assert!(got.is_err(), "{t}: {:?}", got.map(|m| vol(&m.body)));
+    }
+}

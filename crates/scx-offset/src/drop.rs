@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The faces an inward shell drops: the pin's executive collapsed-face drop (WR-346, WR-464,
-//! WR-567: `offset_collapses` of a cylinder, sphere, torus, round or surface of revolution,
+//! The faces an inward shell or solid offset drops: the pin's executive collapsed-face drop
+//! (WR-346, WR-464, WR-567: `offset_collapses` of a cylinder, sphere, torus, round or surface of revolution,
 //! the face put in `collapsed_faces` and its neighbours mated across it), decided up front
 //! from the faces' closed forms, never by catching a failed join.
 //!
@@ -24,7 +24,9 @@
 //! end lie in the material past the face it ends on, so the body is the opening of the body
 //! without it, `delete(body, C)`, and both erode alike: a ball of the wall's radius `t >= r`
 //! inside the body is a union of balls of radius `r` inside it.
-//! The cavity is the offset of that body, and the shell the body less it (the Boolean).
+//! The cavity is the offset of that body, and the shell the body less it (the Boolean). A
+//! solid offset inward with every face asked at one distance is that cavity itself
+//! ([`offset_dropped`]; the pin's `offset_solid` extended, which drops alike).
 //! At a convex end the body is no longer that opening (the opening would round the end's
 //! edges too), but it still holds the opening of the body without it, `open_r(B') ⊆ B ⊆ B'`:
 //! the round's own material lies in its supports' corner beyond its ball's centre line,
@@ -39,7 +41,7 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_local::TANGENT_ANGLE;
 use scx_num::units::Length;
@@ -49,7 +51,7 @@ use scx_surface::{Definition, Surface, collapses_everywhere};
 use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
 use crate::error::{OffsetError, OffsetSurfaceError, Part};
 use crate::faces::offsets_by;
-use crate::join::{Join, offset_body_by};
+use crate::join::{Join, Offset, offset_body_by};
 use crate::shell::{Shelled, by_boolean, wall};
 use crate::surface::offset_over;
 
@@ -212,9 +214,78 @@ fn everywhere(
     }
 }
 
+/// The faces an inward [`Join::Extend`] offset of every face of `asks` drops: those whose
+/// offsets collapse whole ([`collapsing`]) and the plane strips whose inset closes between
+/// their rails (the pin's `eliminated_strip`, PF1869: `crate::strip`). The one decision for
+/// the shell's cavity and the solid offset alike.
+///
+/// # Errors
+///
+/// Those of [`collapsing`].
+pub(crate) fn dropped(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut dropped = collapsing(body, asks, cx)?;
+    dropped.extend(crate::strip::eliminated(body, asks));
+    Ok(dropped)
+}
+
+/// The inward [`Join::Extend`] offset of `body` by `distance`, every face asked but `opened`,
+/// with `dropped` deleted first (module docs): the offset of `delete(body, dropped)`, its
+/// cone apexes balled as on the direct route. The changes run from `body` through the
+/// deletion. A refusal of the deletion or of that offset is the offset's; there is no other
+/// route for this geometry.
+///
+/// # Errors
+///
+/// [`OffsetError::Local`] where the gap does not close; the offset's.
+pub(crate) fn offset_dropped(
+    body: &Brep,
+    dropped: &BTreeSet<FaceId>,
+    distance: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
+    let changes = deleted.then(other.changes, &other.body, |o| o);
+    Ok(Done::new(other.body, changes, other.report))
+}
+
+/// The offset of `delete(body, dropped)` by `distance`, every face asked but `opened`, apexes
+/// balled; with the deletion's changes beside it (the offset's own run from the source, whose
+/// kept faces are `body`'s), and the deletion's work added to the offset's.
+fn source_offset(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    dropped: &BTreeSet<FaceId>,
+    distance: Length,
+    cx: &mut Cx<'_>,
+) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
+    let faces: Vec<FaceId> = dropped.iter().copied().collect();
+    let source = scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local)?;
+    let deleted = source.report.work;
+    let asks: Vec<(FaceId, Length)> = source
+        .body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !opened.contains(f))
+        .map(|f| (f, distance))
+        .collect();
+    let other = offset_body_by(&source.body, &asks, Join::Extend, cx)?;
+    // The source's cone apexes take the ball about them, as on the shell's direct route (the
+    // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
+    let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
+    let work = other.report.work.saturating_add(deleted);
+    Ok((
+        source.changes,
+        Done::new(other.body, other.changes, Report::empty(work)),
+    ))
+}
+
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
-/// (module docs): the body less the offset of `delete(body, dropped)`. A refusal of the
-/// deletion or of that offset is the shell's; there is no other route for this geometry.
+/// (module docs): the body less the offset of `delete(body, dropped)`. A refusal of the deletion or of that
+/// offset is the shell's; there is no other route for this geometry.
 ///
 /// # Errors
 ///
@@ -226,22 +297,9 @@ pub(crate) fn hollow_dropped(
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let faces: Vec<FaceId> = dropped.iter().copied().collect();
-    let source = scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local)?;
-    let deleted = source.report.work;
-    let source = source.body;
-    let asks: Vec<(FaceId, Length)> = source
-        .faces()
-        .map(scx_brep::Face::id)
-        .filter(|f| !opened.contains(f))
-        .map(|f| (f, thickness))
-        .collect();
-    let other = offset_body_by(&source, &asks, Join::Extend, cx).map_err(|e| wall(e, thickness))?;
-    // The source's cone apexes take the ball about them, as on the shell's direct route (the
-    // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
-    let other = crate::apex::capped(&source, &asks, Join::Extend, other, cx)
-        .map_err(|e| wall(e, thickness))?;
-    let work = other.report.work.saturating_add(deleted);
+    let (_, other) =
+        source_offset(body, opened, dropped, thickness, cx).map_err(|e| wall(e, thickness))?;
+    let work = other.report.work;
     by_boolean(body, &other, opened, thickness.mm(), work, cx)
 }
 

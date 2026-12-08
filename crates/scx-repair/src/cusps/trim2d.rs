@@ -43,7 +43,7 @@
 //! (`allowed_gap`, which may exceed the edge's tolerance); here the first fit the check
 //! certifies is kept, with no more gap findings than the edge had.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -52,7 +52,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{End, least_squares};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Aim, GapError, Short, Surface, SurfaceError, pcurve_edge_gap};
 
 use crate::error::RepairError;
 
@@ -371,6 +371,37 @@ impl Source<'_> {
         uvs.push(uv1);
         self.suppress_outliers(ps, &mut uvs, budget, stop)?;
         Ok(Some(uvs))
+    }
+}
+
+/// Whether the lift of `pc` onto `surface` is certified within `tol` of `curve` at the same
+/// parameter over `ivl` ([`pcurve_edge_gap`] decided against `tol`; the pin's
+/// `trim_same_parameter_gap_bound_within`). An undecided or failed reading is `false`; the
+/// budget's and the stop's ends are errors.
+///
+/// # Errors
+///
+/// [`RepairError::Exhausted`], [`RepairError::Cancelled`].
+pub(super) fn lift_within(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    ivl: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, RepairError> {
+    match pcurve_edge_gap(surface, pc, curve, &ivl, Aim::near(tol), budget, stop) {
+        Ok(b) => Ok(b.exceeds(tol) == Some(false)),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(_),
+            ..
+        }) => Err(RepairError::Exhausted { item: 0, work: 0 }),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(RepairError::Cancelled),
+        Err(_) => Ok(false),
     }
 }
 
