@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Debts, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
@@ -241,7 +241,7 @@ pub struct Scratch {
     /// Work the budgeted makers charged, summed ([`Scratch::charged`]).
     charged: u64,
     /// The proofs owed for retries taken and not yet settled on a result ([`Scratch::owe`]).
-    owed: Vec<Owing>,
+    owed: Vec<Debt>,
 }
 
 impl Default for Scratch {
@@ -481,7 +481,19 @@ impl Scratch {
     /// decided, or `None` where it is no one entity. The operation records the notes on its
     /// result when it finishes ([`settle`]).
     pub fn owe(&mut self, owed: Owed, at: Option<Entity>) {
-        self.owed.push(Owing { owed, at });
+        self.owed.push(Debt { owed, at });
+    }
+
+    /// A scope for speculative work: debts paid into the scratch inside it are dropped when it
+    /// ends unless it is kept ([`DebtScope::keep`]), so abandoned candidates leave nothing on
+    /// the result.
+    pub fn debt_scope(&mut self) -> DebtScope<'_> {
+        let mark = self.owed.len();
+        DebtScope {
+            scratch: self,
+            mark,
+            keep: false,
+        }
     }
 
     /// Where the notes of an operation starting now begin: an operation takes this at its start
@@ -493,7 +505,7 @@ impl Scratch {
     }
 
     /// The notes since `mark`, in the order they were made, taken out of the scratch.
-    pub fn take_owed(&mut self, mark: OwedMark) -> Vec<Owing> {
+    pub fn take_owed(&mut self, mark: OwedMark) -> Vec<Debt> {
         self.owed.split_off(mark.0.min(self.owed.len()))
     }
 
@@ -706,13 +718,95 @@ pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     })
 }
 
-/// A proof an operation owes for a retry it took ([`Scratch::owe`]).
+/// A proof an operation owes, noted in its scratch: for a retry it took ([`Scratch::owe`]), or
+/// for a sampled answer paid at an entity of its result ([`Debts::owe_at`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Owing {
-    /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`].
+pub struct Debt {
+    /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`] for a retry.
     pub owed: Owed,
-    /// The entity of the result the retry made or decided, if one.
+    /// The entity of the result the retry or answer made or decided, if one.
     pub at: Option<Entity>,
+}
+
+/// Where a debt paid into a [`Scratch`] lands: an entity of the operation's result, or none,
+/// with the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Located {
+    /// The entity the sampled answer made or decided.
+    Entity(Entity),
+    /// No one entity: why.
+    NoEntity(Why),
+}
+
+/// Why a debt lands on no one entity ([`Located::NoEntity`]); the ledger names the reason.
+/// [`settle`] records such a debt as the whole body's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Why {
+    /// The answer decided the result as a whole (which of two routes ran, say), not one entity
+    /// of it.
+    Whole,
+}
+
+impl Located {
+    /// The entity, where there is one.
+    #[must_use]
+    pub const fn entity(self) -> Option<Entity> {
+        match self {
+            Self::Entity(e) => Some(e),
+            Self::NoEntity(_) => None,
+        }
+    }
+}
+
+/// A scratch takes a sampled answer's debt as an operation note ([`Scratch::owe`]), settled on
+/// the result when the operation finishes ([`settle`]), exactly as a retry's note is.
+impl Debts for Scratch {
+    type At = Located;
+
+    fn owe_at(&mut self, owed: Owed, at: Located) {
+        self.owe(owed, at.entity());
+    }
+}
+
+/// Debts paid into a [`Scratch`] by work that may yet be abandoned ([`Scratch::debt_scope`]):
+/// dropped with the scope unless [`DebtScope::keep`] is called. It derefs to the scratch, so
+/// the scoped work reads and pays into it as usual; the borrow ends the scope before the
+/// operation can settle its notes.
+#[must_use = "a debt scope drops its debts unless kept"]
+pub struct DebtScope<'s> {
+    scratch: &'s mut Scratch,
+    mark: usize,
+    keep: bool,
+}
+
+impl DebtScope<'_> {
+    /// Keeps the debts paid in the scope: the work was chosen.
+    pub fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl core::ops::Deref for DebtScope<'_> {
+    type Target = Scratch;
+
+    fn deref(&self) -> &Scratch {
+        self.scratch
+    }
+}
+
+impl core::ops::DerefMut for DebtScope<'_> {
+    fn deref_mut(&mut self) -> &mut Scratch {
+        self.scratch
+    }
+}
+
+impl Drop for DebtScope<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.scratch.owed.truncate(self.mark);
+        }
+    }
 }
 
 /// Where an operation's notes begin in a [`Scratch`] ([`Scratch::owed_mark`]).
@@ -914,6 +1008,45 @@ mod tests {
     fn step(body: &Brep, doc: Document) -> Done<()> {
         let (body, changes) = body.edit().finish(&doc).expect("an empty edit finishes");
         Done::new(body, changes, Report::empty(1))
+    }
+
+    /// A debt paid into the scratch is the note `Scratch::owe` makes, at the entity or at none;
+    /// a scope drops the debts paid inside it unless kept, and leaves earlier ones alone.
+    #[test]
+    fn a_paid_debt_is_an_operation_note_and_a_scope_drops_it_unless_kept() {
+        use scx_num::cert::Owing;
+        let mut scratch = Scratch::new();
+        let mark = scratch.owed_mark();
+        let e = Entity::Vertex(VertexId::from_raw(4));
+        let v = Owing::sampled(Owed::RibTrace, 1).pay(&mut scratch, Located::Entity(e));
+        assert_eq!(v, 1);
+        Owing::exact(()).pay(&mut scratch, Located::Entity(e));
+        scratch.owe_at(Owed::TraceAtSeam, Located::NoEntity(Why::Whole));
+        let before = [
+            Debt {
+                owed: Owed::RibTrace,
+                at: Some(e),
+            },
+            Debt {
+                owed: Owed::TraceAtSeam,
+                at: None,
+            },
+        ];
+        {
+            let mut dropped = scratch.debt_scope();
+            dropped.owe_at(Owed::RailsCross, Located::Entity(e));
+        }
+        {
+            let mut kept = scratch.debt_scope();
+            kept.owe_at(Owed::MitreNet, Located::NoEntity(Why::Whole));
+            kept.keep();
+        }
+        let mut want = before.to_vec();
+        want.push(Debt {
+            owed: Owed::MitreNet,
+            at: None,
+        });
+        assert_eq!(scratch.take_owed(mark), want);
     }
 
     #[test]

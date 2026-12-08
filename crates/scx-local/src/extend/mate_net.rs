@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::Owing;
+use scx_brep::op::Debt;
 use scx_brep::{EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_nurbs_surface::{Boundary, ParamAxis};
@@ -113,7 +113,7 @@ impl Grow<'_, '_> {
         )
         .map_err(|err| grow_error(err, face, e))?;
         for owed in grown.owed {
-            self.owed.push(Owing {
+            self.owed.push(Debt {
                 owed,
                 at: Some(Entity::Face(face)),
             });

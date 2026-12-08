@@ -115,7 +115,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Owing, Raise, Report, record_owed, sampled_warnings};
+use scx_brep::op::{Cx, Debt, Done, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
@@ -427,7 +427,7 @@ struct Grow<'a, 'b> {
     mating: Option<Surface>,
     /// The retries taken (a surface grown by a shorter ask, RD4), each with the face it grew:
     /// noted on the operation when it finishes (`Scratch::owe`).
-    owed: Vec<Owing>,
+    owed: Vec<Debt>,
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -1897,7 +1897,7 @@ impl Grow<'_, '_> {
         }
         .map_err(|err| grow_error(err, face, e))?;
         if let Some(owed) = by.retried {
-            self.owed.push(Owing {
+            self.owed.push(Debt {
                 owed,
                 at: Some(Entity::Face(face)),
             });
