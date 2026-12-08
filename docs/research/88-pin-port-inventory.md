@@ -65469,3 +65469,29 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
 - sampled: none new (v2's record is the existing Owed::SaddleReach). retries: none.
   slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
   (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.
+
+## blend-probe-gaps-6 slice 1 as built (12-06, area-blend-probe-gaps-6-1): a reach bound before the two-pass test (SD248)
+
+- What: `scx_blend::past_ends::out_of_reach`, asked in `past_ends::passes` before
+  `walks_past` (E's plan and face geometry alone). For a constant round (circular section)
+  or an equal chamfer (chord) of size `s` on an edge with a plane support `P`, the part the
+  blend takes lies within `h = s (1 + c)` of `P`, `c` bounding `|n_S . n_P|` over the other
+  support (exact for a plane; `|n_P x a|` for a cylinder about `a`; else 1). Where every far
+  vertex `w` is farther than `h` (plus the zone) from `P`, the slope edge `x` leaves the part
+  the blend takes before `w`, so the cut does not walk round `w`, and the geometry is not
+  read. Any other size, section or support pair reads the geometry as before. No pin
+  function (an scx decision ahead of an scx-only route, PF2326); no ledger row moves.
+- Bound's reach: it covers the section between its rails; the cut's continuation past a rail
+  (`Ctx::round_cuts`, where no crossing is found) is not bounded, and is not reached where
+  `x` leaves the part the blend takes. A wrong "out of reach" would send the case to the
+  joint build (the pin's route).
+- Cost (op only, instructions:u, one pinned core, best of 3, TG89 up+cove 0.5, main 7193ca304
+  vs branch): chamfer 1285.1M -> 805.3M (-37.3%), round 2938.1M -> 1929.7M (-34.3%) (before
+  PF2326 they were 796M and 1865M on an older main; the pin's chamfer op 1825M). Up+cove 1
+  is not settled by the bound (`w` 0.96 from the side plane, `h` 1) and keeps PF2326's cost.
+- Tests: `past_ends::tests::a_far_vertex_past_the_size_from_a_square_plane_support_is_out_of_reach`
+  (plate 2 thick, round and chamfer 1.9 out of reach, 2.1 in; chord-section round and chord
+  width not bounded), `past_ends::tests::the_reach_grows_with_the_supports_normals` (slanted
+  top: 1.6 out, 1.7 in). TG89 `stepped_chamfers` tests unchanged and passing. None removed.
+- sampled: none. retries: none. slow-downs: none (a few dot products per candidate End;
+  removes work). solidcore bugs: none. pin-shape: none.
