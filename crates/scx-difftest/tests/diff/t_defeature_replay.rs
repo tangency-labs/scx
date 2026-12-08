@@ -2745,13 +2745,24 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
             _ => {}
         }
     }
+    // The pin's `add_feature` declines a feature whose faces another feature already holds
+    // (`collect_faces` finds no partition) and goes on with the rest: its call, outcome and
+    // `feature_volumes` are those of the features it made, so those are what scx is asked.
+    let made: Vec<bool> = pin["made"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m.as_bool() == Some(true))
+        .collect();
     let feats: Vec<&serde_json::Value> = inputs["features"]
         .as_array()
         .into_iter()
         .flatten()
+        .enumerate()
+        .filter(|&(i, _)| made.get(i).copied().unwrap_or(false))
+        .map(|(_, f)| f)
         .collect();
-    let made: Vec<&serde_json::Value> = pin["made"].as_array().into_iter().flatten().collect();
-    if made.iter().any(|m| m.as_bool() != Some(true)) {
+    if feats.is_empty() {
         return Ok(Out::Unsupported(
             "not-replayed-the_pin_makes_no_feature_of_an_add".to_owned(),
         ));

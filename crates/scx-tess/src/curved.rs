@@ -558,6 +558,48 @@ impl Rules {
     }
 }
 
+/// Whether the boundary side `i`-`j` of a triangle that folds against the surface folds
+/// whatever point is put inside: the triangle on the side and the surface's point a third of
+/// the way from the side's middle to the third corner in `uv` faces against the surface there.
+/// Then no point added mends it, and the side is cut instead. Only the triangle's longest side
+/// is asked: a triangle held out by its sag or its shape, or a sliver folded by a far corner
+/// across a short side, is refined as before (a round's sharp tip, PF1817, takes its points). On a grid face (PF2318): a chamfer strip 0.28
+/// wide along a rim whose edge's chords sag over a millimetre at a coarse chord, each chord off
+/// the strip. On a ball (PF2317): a side from a point near the pole to the seam, whose straight
+/// line in `uv` bows toward the pole on the ball, so every point refining puts beside it lies
+/// across its chord. A triangle at a pole is left to the rounds.
+pub(crate) fn side_folds(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
+    let k = 3 - i - j;
+    let (Some(&a), Some(&b), Some(&w)) = (c.at.get(i), c.at.get(j), c.uv.get(k)) else {
+        return false;
+    };
+    if c.pole.contains(&true) {
+        return false;
+    }
+    let (Some(&ua), Some(&ub), Some(&far)) = (c.uv.get(i), c.uv.get(j), c.at.get(k)) else {
+        return false;
+    };
+    // Only the longest side of a triangle that folds itself: a triangle held out by its sag
+    // or its shape, or folded by a far corner across a short side, is refined.
+    let side = (b - a).length_squared();
+    if side < (far - a).length_squared() || side < (far - b).length_squared() {
+        return false;
+    }
+    let Some(nt) = surface.normal(middle(c.uv, c.pole), [Approach::Above; 2]) else {
+        return false;
+    };
+    if (b - a).cross(far - a).dot(nt.as_vec()) > 0.0 {
+        return false;
+    }
+    let mid = ua.midpoint(ub);
+    let toward = mid + (w - mid) / 3.0;
+    let Some(ns) = surface.normal(toward, [Approach::Above; 2]) else {
+        return false;
+    };
+    let q = surface.point(toward);
+    (b - a).cross(q - a).dot(ns.as_vec()) <= 0.0
+}
+
 /// The longest an edge's segment may be on a ring torus face for the spec's turning bound
 /// (PF1697), where the use's pcurve `curve` is a parallel (one `v`) or a meridian (one `u`),
 /// both of which the torus's own seams and its cuts square to its axis are: along a parallel
@@ -1502,7 +1544,9 @@ pub(crate) fn curved_face(
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
-    let side = |c: &Corners, i: usize, j: usize| rules.side_fails(surface, c, i, j);
+    let side = |c: &Corners, i: usize, j: usize| {
+        rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j)
+    };
     refine(
         mesh, face, s, scale, chord, bound, &side, rules.zone, fallback, budget, stop,
     )

@@ -312,7 +312,7 @@ pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     // the cylinder's side face, a plane (the pin's D prism; equal ones meeting at one point
     // are [`plane_turn`]'s)
     let flat = s.shared[0] == s.shared[1] && plane(s.shared[0]);
-    let torus_cut = match (ea, eb) {
+    let torus_cut = match (&ea, &eb) {
         (ExactRound::Cylinder(_), ExactRound::Torus(_)) => plane(s.side[0]),
         (ExactRound::Torus(_), ExactRound::Cylinder(_)) => plane(s.side[1]),
         _ => false,
@@ -320,7 +320,7 @@ pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     // two tori on a plane support (row `PF1595`): the pin's `calc_nx2_vert_fillet_x_fillet`
     // meets the two rounds whatever they are, and its `FilletXSideFace` cuts the deeper by
     // the shallower's side face whatever that is
-    let tori = matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)));
+    let tori = matches!((&ea, &eb), (ExactRound::Torus(_), ExactRound::Torus(_)));
     (curved && (s.close || cut || tori)) || (flat && !s.close && torus_cut) || (flat && tori)
 }
 
@@ -373,7 +373,7 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
         return None;
     };
     Some(Sides {
-        exact: [*ea, *eb],
+        exact: [ea.clone(), eb.clone()],
         shared: [*sa, *sb],
         side: [*fa, *fb],
         close: (*pa - *pb).length() <= reach,
@@ -1960,15 +1960,15 @@ impl CurveFn<3> for Lift {
 /// `BL54d`): `exact` the rounds' forms in the corner's order, `shared` the support both
 /// rails reach; with the cylinder's index.
 fn plane_pair(
-    exact: [Option<ExactRound>; 2],
+    exact: [Option<&ExactRound>; 2],
     shared: &Surface,
 ) -> Option<(Cylinder, Torus, Plane, usize)> {
     let Surface::Plane(plane) = shared else {
         return None;
     };
     match exact {
-        [Some(ExactRound::Cylinder(c)), Some(ExactRound::Torus(t))] => Some((c, t, *plane, 0)),
-        [Some(ExactRound::Torus(t)), Some(ExactRound::Cylinder(c))] => Some((c, t, *plane, 1)),
+        [Some(ExactRound::Cylinder(c)), Some(ExactRound::Torus(t))] => Some((*c, *t, *plane, 0)),
+        [Some(ExactRound::Torus(t)), Some(ExactRound::Cylinder(c))] => Some((*c, *t, *plane, 1)),
         _ => None,
     }
 }
@@ -2082,14 +2082,14 @@ pub(crate) fn plane_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     }
     let tol = body.resolution().approx().mm();
     let reach = 4.0 * tol + bound;
-    let ([fa, fb], [pa, pb], &[ea, eb]) = (shared.as_slice(), ends.as_slice(), exact.as_slice())
+    let ([fa, fb], [pa, pb], [ea, eb]) = (shared.as_slice(), ends.as_slice(), exact.as_slice())
     else {
         return false;
     };
     let Some(face) = body.face(*fa).filter(|_| fa == fb) else {
         return false;
     };
-    let Some((cyl, tor, plane, _)) = plane_pair([ea, eb], face.surface()) else {
+    let Some((cyl, tor, plane, _)) = plane_pair([ea.as_ref(), eb.as_ref()], face.surface()) else {
         return false;
     };
     let Some(spines) = Spines::of(&cyl, &tor, &plane, tol) else {
@@ -2136,7 +2136,8 @@ pub(crate) fn plane_mitre(
     };
     let support = body.face(a0.face).ok_or(CornerError::Faces)?;
     let (cyl, tor, plane, _) =
-        plane_pair([fa.exact, fb.exact], support.surface()).ok_or(CornerError::Shape)?;
+        plane_pair([fa.exact.as_ref(), fb.exact.as_ref()], support.surface())
+            .ok_or(CornerError::Shape)?;
     let tol = res.approx().mm();
     let spines = Spines::of(&cyl, &tor, &plane, tol).ok_or(CornerError::Shape)?;
     let end = |r: &FaceRail, k: usize| {
