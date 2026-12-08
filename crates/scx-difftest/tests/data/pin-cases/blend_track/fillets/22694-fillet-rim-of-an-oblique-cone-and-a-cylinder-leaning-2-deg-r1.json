@@ -1,0 +1,263 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "loft",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "degree": 1,
+        "sections": [
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  25.0,
+                  0.0,
+                  0.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 25.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": 2.731793149646559e-17
+              }
+            }
+          ],
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  15.0,
+                  0.0,
+                  30.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 15.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": -1.2291549077205329e-17
+              }
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": -0.03490658503988659,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                15.0,
+                0.0,
+                30.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  30.0,
+                  -1.8437323615807994e-16,
+                  30.0
+                ],
+                [
+                  30.0,
+                  -1.8437323615807994e-16,
+                  30.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              2.2579209350943167e-32,
+              2.02134343487911e-15,
+              30.0
+            ]
+          ],
+          "tolerance": 4.351381972607323
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "at the rim point (0, 0, 30) the cone's wall is vertical and the collar's leans out 2 deg, so the faces meet at 2 deg there (the least; 2 deg is below the 10 deg tangent tolerance of the blend, yet the round builds), and at most atan(2/3) + 2 deg = 35.69 deg at u = 0 (the same formula with the leaning wall). The collar is a frustum from R15 to R = 15 + 20 tan 2 deg = 15.69842: pi 20/3 (225 + 15 R + R^2); with the oblique frustum 12250 pi, V0 = 53290.134070 mm3. The concave round adds material, at most 2 L A(phi_max) with L = 30 pi, A = 0.01048 mm2 (the factor 2 as in the failing case): V in [53290.1341, 53292.1090]; the round has no closed form",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#22694",
+      "tangency-labs/solidcraft#12047"
+    ],
+    "volume_mm3": [
+      53290.13407,
+      53292.109034
+    ],
+    "what": "the same loft as the failing case of this issue (R25 about (25, 0) at z = 0, R15 about (15, 0) at z = 30), with the collar extruded 20 up from z = 30 with a 2 degree taper (the walls lean outward, the circle is the section at z = 30), so the cone and the cylinder no longer touch: the issue's remark that the problem disappears when the ends are extruded out at a slight angle; the rim rounded R1"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 7,
+      "faces": 5,
+      "vertices": 4
+    }
+  },
+  "records": "22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Part",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 8729.461328967262,
+      "body_count": 1,
+      "edges": 7,
+      "faces": 5,
+      "vertices": 4,
+      "volume_mm3": 53290.47545925999
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#22694",
+    "tangency-labs/solidcraft#12047"
+  ],
+  "traced_ops": [
+    "loft",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "the same loft as the failing case of this issue (R25 about (25, 0) at z = 0, R15 about (15, 0) at z = 30), with the collar extruded 20 up from z = 30 with a 2 degree taper (the walls lean outward, the circle is the section at z = 30), so the cone and the cylinder no longer touch: the issue's remark that the problem disappears when the ends are extruded out at a slight angle; the rim rounded R1",
+  "why_not": []
+}

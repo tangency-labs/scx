@@ -1,0 +1,988 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "revolve",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "angle": 6.283185307179586,
+        "cap": true,
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          3.0
+        ],
+        "profile": [
+          {
+            "line": {
+              "end": [
+                145.0,
+                0.0,
+                3.0
+              ],
+              "start": [
+                -145.0,
+                0.0,
+                3.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                119.62365727002765,
+                0.0,
+                2.999462908011595
+              ],
+              "end": 0.6705898270856689,
+              "radius": 25.376342735656145,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 2.1165066772613136e-05
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                135.58761006809306,
+                0.0,
+                15.662304387792766
+              ],
+              "end": 1.4995808211603494,
+              "radius": 5.000000000000007,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6705898270856687
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                84.0,
+                0.0,
+                -707.5
+              ],
+              "end": 1.6421315461890758,
+              "radius": 730.0000000000003,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.4995808211603483
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                -0.0,
+                1.0,
+                -0.0
+              ],
+              "center": [
+                31.256696812944746,
+                0.0,
+                30.61797428928583
+              ],
+              "end": 1.8806753075716396,
+              "radius": 10.000000000000094,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.4994611074007174
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                -67.0
+              ],
+              "end": 1.8806753075716451,
+              "radius": 92.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.260917346018154
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                -0.0,
+                1.0,
+                -0.0
+              ],
+              "center": [
+                -31.25669681294528,
+                0.0,
+                30.61797428928555
+              ],
+              "end": 1.6421315461890762,
+              "radius": 9.999999999999908,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.2609173460181482
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                -84.0,
+                0.0,
+                -707.5
+              ],
+              "end": 1.6420118324294448,
+              "radius": 730.0000000000001,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.4994611074007183
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                -135.58761006809294,
+                0.0,
+                15.662304387792565
+              ],
+              "end": 2.471002826504128,
+              "radius": 4.999999999999981,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.6420118324294457
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "center": [
+                -119.62365727002765,
+                0.0,
+                2.999462908011595
+              ],
+              "end": 3.1415714885230206,
+              "radius": 25.37634273565578,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 2.4710028265041286
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 55.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -23.764857456221563,
+                -12.77514513750452,
+                -55.0
+              ],
+              "end": 0.6109541779258304,
+              "radius": 45.75120309514059,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.13979868890741112
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -0.020515226704094107,
+                -5.489318159144774,
+                -55.0
+              ],
+              "end": 2.116486807600788,
+              "radius": 23.409032304869626,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.9440065846664395
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                39.13116330153082,
+                -21.98152348199092,
+                -55.0
+              ],
+              "end": 2.8686635159454625,
+              "radius": 62.96165954449316,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 2.5231805421562297
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -14.535971623535861,
+                -7.675374301250519,
+                -55.0
+              ],
+              "end": 4.573269029169152,
+              "radius": 7.456668920769143,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 2.7760583061845803
+            }
+          },
+          {
+            "line": {
+              "end": [
+                13.88,
+                -15.91,
+                -55.0
+              ],
+              "start": [
+                -15.570000000000002,
+                -15.06000000000001,
+                -55.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                14.49239208224037,
+                -8.563320015768795,
+                -55.0
+              ],
+              "end": 0.29782804307111155,
+              "radius": 7.372159171714492,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -1.6539603698181953
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  21.54,
+                  -6.4,
+                  21.903055860183354
+                ],
+                [
+                  21.54,
+                  -6.4,
+                  65.0
+                ]
+              ],
+              "index": 36
+            },
+            {
+              "at": [
+                [
+                  13.710000000000004,
+                  13.470000000000002,
+                  19.729554801863635
+                ],
+                [
+                  13.709999999999997,
+                  13.469999999999999,
+                  65.0
+                ]
+              ],
+              "index": 34
+            },
+            {
+              "at": [
+                [
+                  -12.169999999999987,
+                  14.520000000000003,
+                  19.12086821850467
+                ],
+                [
+                  -12.169999999999987,
+                  14.520000000000003,
+                  65.0
+                ]
+              ],
+              "index": 32
+            },
+            {
+              "at": [
+                [
+                  -21.5,
+                  -5.009999999999998,
+                  22.327892569662605
+                ],
+                [
+                  -21.5,
+                  -5.009999999999998,
+                  65.0
+                ]
+              ],
+              "index": 30
+            },
+            {
+              "at": [
+                [
+                  -15.57,
+                  -15.06000000000001,
+                  17.892830350043262
+                ],
+                [
+                  -15.57,
+                  -15.06000000000001,
+                  65.0
+                ]
+              ],
+              "index": 28
+            },
+            {
+              "at": [
+                [
+                  13.88,
+                  -15.91,
+                  17.390624181693315
+                ],
+                [
+                  13.88,
+                  -15.91,
+                  65.0
+                ]
+              ],
+              "index": 26
+            }
+          ],
+          "points": [
+            [
+              21.54,
+              -6.4,
+              43.45152793009167
+            ],
+            [
+              13.710000000000004,
+              13.470000000000002,
+              42.364777400931814
+            ],
+            [
+              -12.169999999999987,
+              14.520000000000003,
+              42.060434109252334
+            ],
+            [
+              -21.5,
+              -5.009999999999998,
+              43.6639462848313
+            ],
+            [
+              -15.57,
+              -15.06000000000001,
+              41.44641517502163
+            ],
+            [
+              13.88,
+              -15.91,
+              41.195312090846656
+            ]
+          ],
+          "tolerance": 15.152295518516675
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  13.82895637370024,
+                  -15.908526754419192,
+                  17.403776050372016
+                ],
+                [
+                  -15.451042135149647,
+                  -15.06343341884968,
+                  17.918125807959417
+                ]
+              ],
+              "index": 26
+            },
+            {
+              "at": [
+                [
+                  13.82895637370024,
+                  -15.908526754419192,
+                  17.403776050372016
+                ],
+                [
+                  13.925144559200477,
+                  -15.913623485741937,
+                  17.376381201528424
+                ]
+              ],
+              "index": 25
+            },
+            {
+              "at": [
+                [
+                  -15.707587716419019,
+                  -15.039423942912498,
+                  17.880073395401816
+                ],
+                [
+                  -15.451042135149647,
+                  -15.06343341884968,
+                  17.918125807959417
+                ]
+              ],
+              "index": 9
+            },
+            {
+              "at": [
+                [
+                  21.577230308683813,
+                  -6.525233128950737,
+                  21.85074999409165
+                ],
+                [
+                  13.925144559200477,
+                  -15.913623485741937,
+                  17.376381201528424
+                ]
+              ],
+              "index": 24
+            },
+            {
+              "at": [
+                [
+                  -15.707587716419019,
+                  -15.039423942912498,
+                  17.880073395401816
+                ],
+                [
+                  -21.52709208453822,
+                  -5.0818928392541975,
+                  22.302414925828415
+                ]
+              ],
+              "index": 12
+            },
+            {
+              "at": [
+                [
+                  21.577230308683813,
+                  -6.525233128950737,
+                  21.85074999409165
+                ],
+                [
+                  21.519682765345586,
+                  -6.25724658244324,
+                  21.955908826067976
+                ]
+              ],
+              "index": 23
+            },
+            {
+              "at": [
+                [
+                  -21.4769845624048,
+                  -4.9279905606288,
+                  22.35463722478293
+                ],
+                [
+                  -21.52709208453822,
+                  -5.0818928392541975,
+                  22.302414925828415
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  21.519682765345586,
+                  -6.25724658244324,
+                  21.955908826067976
+                ],
+                [
+                  20.16654647500387,
+                  0.0,
+                  23.27491569240876
+                ]
+              ],
+              "index": 22
+            },
+            {
+              "at": [
+                [
+                  -21.4769845624048,
+                  -4.9279905606288,
+                  22.35463722478293
+                ],
+                [
+                  -19.8686943085291,
+                  0.0,
+                  23.340937489458362
+                ]
+              ],
+              "index": 14
+            },
+            {
+              "at": [
+                [
+                  13.912973639292096,
+                  13.177766559714296,
+                  19.92186988665412
+                ],
+                [
+                  20.16654647500387,
+                  0.0,
+                  23.27491569240876
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  -12.41957223937517,
+                  14.166674782766854,
+                  19.388012019509592
+                ],
+                [
+                  -19.8686943085291,
+                  0.0,
+                  23.340937489458362
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  13.912973639292096,
+                  13.177766559714296,
+                  19.92186988665412
+                ],
+                [
+                  13.413677200735345,
+                  13.681108734196926,
+                  19.614293498187052
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  -11.787370458454207,
+                  14.747378987510967,
+                  18.981188886926596
+                ],
+                [
+                  -12.41957223937517,
+                  14.166674782766854,
+                  19.388012019509592
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  -11.787370458454207,
+                  14.747378987510967,
+                  18.981188886926596
+                ],
+                [
+                  13.413677200735345,
+                  13.681108734196926,
+                  19.614293498187052
+                ]
+              ],
+              "index": 18
+            }
+          ],
+          "points": [
+            [
+              -0.7802413617163716,
+              -15.486869094823133,
+              19.317439235648
+            ],
+            [
+              13.8772536730766,
+              -15.91050532970234,
+              17.39068682131863
+            ],
+            [
+              -15.579111730167183,
+              -15.05560739787127,
+              17.89505924113354
+            ],
+            [
+              20.35980873666888,
+              -13.02674352844964,
+              18.479617458190837
+            ],
+            [
+              -21.039119361033265,
+              -11.32379496086693,
+              19.577077988023454
+            ],
+            [
+              21.54396112605425,
+              -6.392674663852823,
+              21.90453194035194
+            ],
+            [
+              -21.500519937628813,
+              -5.005566982240216,
+              22.328912625646396
+            ],
+            [
+              20.962673025253125,
+              -3.151186097053067,
+              22.844741444630742
+            ],
+            [
+              -20.732222731870973,
+              -2.4739481262591654,
+              22.994211088044523
+            ],
+            [
+              17.470215290930128,
+              7.045078567364824,
+              22.608014293170474
+            ],
+            [
+              -16.454320785871666,
+              7.589142329997477,
+              22.60726867756682
+            ],
+            [
+              13.690698581344929,
+              13.446787641757158,
+              19.751924569725553
+            ],
+            [
+              -12.143936099533692,
+              14.4830739788299,
+              19.158689874955012
+            ],
+            [
+              1.017776424734656,
+              17.896674753280276,
+              16.627439765879252
+            ]
+          ],
+          "tolerance": 15.152295518516675
+        },
+        "kind": "round",
+        "sizes": [
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9,
+          1.9
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form for the stem on the revolved bar. The body before the foot round is derived from the script by integration (no kernel): the bar pi * int R(x)^2 dx with the R5 and R10 profile rounds as tangent circles = 330341.110; the stem above the bar, the outline area 1186.198 integrated with 62 - sqrt(R^2 - y^2) = 49996.543; the six R2 corner rounds, each r^2 (tan(phi / 2) - phi / 2) times its height above the bar, taking at the convex turns (19.08, 23.30, 6.32 degrees) and adding at the concave kinks (5.31, 3.11, 9.05 degrees) = -0.780; V0 = 380336.873 (the reporter's own measurement, 380336.75, agrees to 3e-7). The foot round fills a concave edge, so it only adds material: V >= 380336.8 (V0 rounded down). The bar is convex and its ridge (y = 0) and bulge top (x = 0) lie inside the stem's footprint, so the bar falls away from every foot point and the empty wedge at the foot is at least 90 degrees: the round's section is at most r^2 (1 - pi/4) = 0.7747 mm2. The outline of the stem is 128.01 mm long (five arcs and one line); the 3D foot loop is 132.62 mm, and the Pappus lengthening of the section's centroid path is at most 11.2 mm at R8, so the length is at most 173.01 and V <= 380470.90",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20176"
+    ],
+    "volume_mm3": [
+      380336.8,
+      380470.9
+    ],
+    "what": "a bar made by revolving a profile about X (outer radius 17.5 to 22.5 mm with a bulge in the middle, its profile corners rounded 5 and 10), a D-shaped stem profile at z = 65 (arcs and one line, about 43 x 33 mm) extruded 55 mm down and joined to the bar so it runs into the bulge, the stem's six vertical edges rounded 2 (tangent_chain false: the R2 corner rounds, three of them concave faces 0.11 to 0.32 mm wide where the outline kinks inward), then the edge where the stem meets the bar rounded 1.9 along its tangent chain all the way round the stem (the script of #19949, its last step at radius 1.9 instead of 8)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 84,
+      "faces": 36,
+      "vertices": 50
+    }
+  },
+  "records": "20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9.bodies.json.gz",
+  "result": [
+    {
+      "body": "Handle",
+      "made": "b16"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 41359.92172676419,
+      "body_count": 1,
+      "edges": 84,
+      "faces": 36,
+      "vertices": 50,
+      "volume_mm3": 380364.0480107678
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20176"
+  ],
+  "traced_ops": [
+    "revolve",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a bar made by revolving a profile about X (outer radius 17.5 to 22.5 mm with a bulge in the middle, its profile corners rounded 5 and 10), a D-shaped stem profile at z = 65 (arcs and one line, about 43 x 33 mm) extruded 55 mm down and joined to the bar so it runs into the bulge, the stem's six vertical edges rounded 2 (tangent_chain false: the R2 corner rounds, three of them concave faces 0.11 to 0.32 mm wide where the outline kinks inward), then the edge where the stem meets the bar rounded 1.9 along its tangent chain all the way round the stem (the script of #19949, its last step at radius 1.9 instead of 8)",
+  "why_not": []
+}

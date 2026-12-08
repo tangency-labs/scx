@@ -1,0 +1,319 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 5.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 1.5,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                5.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                5.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                5.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                5.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                20.0,
+                5.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                5.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                5.0
+              ],
+              "start": [
+                20.0,
+                20.0,
+                5.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (20.000, 10.000, 5.000): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.7499999999997726",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  20.0,
+                  5.0
+                ],
+                [
+                  20.0,
+                  0.0,
+                  5.0
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  20.0,
+                  6.5
+                ],
+                [
+                  20.0,
+                  0.0,
+                  6.5
+                ]
+              ],
+              "index": 13
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              10.0,
+              5.0
+            ],
+            [
+              20.0,
+              10.0,
+              6.5
+            ]
+          ],
+          "tolerance": 2.260563010849664
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20515-fillet-step-riser-concave-and-convex-edges-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid: each edge alone takes R1; sharp the step is 40*20*5 + 20*20*1.5 = 4600 mm3 and each R1 round changes the volume by (1 - pi/4) * 20 = 4.292 mm3 (added at the concave edge, removed at the convex one), so the volume lies in [4595.7, 4604.3]",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20515"
+    ],
+    "volume_mm3": [
+      4595.707963267949,
+      4604.292036732051
+    ],
+    "what": "a 40 x 20 step, 5 high on one side and 6.5 on the other, one riser 1.5 high between; one R1 round on both of the riser's edges, the concave one at its foot and the convex one at its top, overlap on the riser"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (20.000, 10.000, 5.000): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.75 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (20.000, 10.000, 5.000): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.7499999999997726",
+    "ran": false
+  },
+  "records": "20515-fillet-step-riser-concave-and-convex-edges-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (20.000, 10.000, 5.000): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.75 mm",
+    "known_failing": "[unsupported] [I] the fillet is larger than the faces beside its edges allow; one blend runs inside the band another takes off a face they share, and the largest radius that fits is 0.75 mm: the R1 rounds on both edges of a 1.5 high riser each build alone and overlap on the riser",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20515"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 20 step, 5 high on one side and 6.5 on the other, one riser 1.5 high between; one R1 round on both of the riser's edges, the concave one at its foot and the convex one at its top, overlap on the riser",
+  "why_not": []
+}

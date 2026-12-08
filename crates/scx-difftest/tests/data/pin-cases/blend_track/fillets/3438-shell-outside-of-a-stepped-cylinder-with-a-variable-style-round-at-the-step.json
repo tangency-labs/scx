@@ -1,0 +1,384 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 40.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 100.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                20.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 50.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "fillet_variable",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "degree": 1,
+        "edge": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  32.71472772631909,
+                  23.016224490406948,
+                  20.0
+                ],
+                [
+                  32.71472772631909,
+                  23.016224490406948,
+                  20.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              -32.71472772631909,
+              -23.016224490406945,
+              20.0
+            ]
+          ],
+          "tolerance": 8.334391810599975
+        },
+        "knots": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "radii": [
+          5.0,
+          5.0
+        ],
+        "start": [
+          40.0,
+          0.0,
+          20.0
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "merge_faces_keeping_edges",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "keep_edges": 0
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b18"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "OffsetFaces",
+        "kind": 5,
+        "operation": "topology::brep::local_operation::local_operation"
+      },
+      "error": "the offset is refused at face 0: its surface opens across its seam",
+      "inputs": [
+        "b20"
+      ],
+      "op": "offset_faces",
+      "params": {
+        "distance": 3.0,
+        "faces": {
+          "kind": "face",
+          "picked": [
+            {
+              "at": [],
+              "index": 0
+            },
+            {
+              "at": [],
+              "index": 1
+            },
+            {
+              "at": [],
+              "index": 2
+            },
+            {
+              "at": [],
+              "index": 3
+            },
+            {
+              "at": [],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              -38.0443219664012,
+              -12.39199278867151,
+              15.341082508827599
+            ],
+            [
+              -38.03324735631656,
+              -12.3883855095504,
+              0.9523809523809523
+            ],
+            [
+              1.4813567841864028,
+              -37.1558637067487,
+              0.0
+            ],
+            [
+              1.8516959802330604,
+              -46.44482963343588,
+              20.0
+            ],
+            [
+              -47.54155919539569,
+              -15.48548188693796,
+              24.761904761904763
+            ]
+          ],
+          "tolerance": 0.16666883621199952
+        }
+      }
+    }
+  ],
+  "case": "3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form (the outside shell of a body with a rounded concave circular edge). The expectation is the issue's: the outside shell builds one closed valid body, as it does without the fillet or on the inside",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcore#3438"
+    ],
+    "valid_after_reimport": true,
+    "what": "a cylinder of diameter 80, 20 high, with a cylinder of diameter 100, 100 high joined on its top face (a step at z = 20); the step's concave circular edge (picked at (-40, 0, 20)) rounded with type variable, radius 5 at both ends, smooth, start (40, 0, 20); then an outside shell of 3 with the top face (z = 120) open, tangent chain on (the issue's script)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.shell): SMLib offset faces: operation: the offset is refused at face 0: its surface opens across its seam",
+    "kernel_error": "the offset is refused at face 0: its surface opens across its seam",
+    "ran": false
+  },
+  "records": "3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.shell): SMLib offset faces: operation: the offset is refused at face 0: its surface opens across its seam",
+    "known_failing": "[unsupported] [P] SMLib offset faces: the offset is refused at face 0: its surface opens across its seam (the reason after the colon is empty): an outside shell of a body whose concave circular edge carries a variable-style round (radius 5 at both ends); without the round, or on the inside, it builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3438"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "fillet_variable",
+    "copy",
+    "tagged",
+    "merge_faces_keeping_edges",
+    "copy",
+    "copy",
+    "tagged",
+    "offset_faces"
+  ],
+  "ungraded": [],
+  "what": "a cylinder of diameter 80, 20 high, with a cylinder of diameter 100, 100 high joined on its top face (a step at z = 20); the step's concave circular edge (picked at (-40, 0, 20)) rounded with type variable, radius 5 at both ends, smooth, start (40, 0, 20); then an outside shell of 3 with the top face (z = 120) open, tangent chain on (the issue's script)",
+  "why_not": []
+}

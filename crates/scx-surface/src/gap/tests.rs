@@ -3037,3 +3037,48 @@ fn a_falling_line_over_a_patch_is_bracketed_with_its_later_cuts_settled() {
     holds_within(b, 0.3, W);
     assert_eq!(b, ngap(&d, over(0.0, 1.5), &s, W));
 }
+
+/// `PF2338`: a curve of many knots at a height `h` over a plane's NURBS patch, curved in the
+/// plane, is bracketed to the width holding `h`; its pieces take `C''` about their middles
+/// ([`nurbs::second_about_middle`]), so the search settles them in few cuts. The basis form of
+/// `C''` grows with the control points over the span's length squared: on fillets 25210's band
+/// gap it held the search at 15,721 pieces where the centred form takes 3,581; here it took
+/// four and a half times the budget.
+#[test]
+fn a_many_knot_curve_over_a_nurbs_patch_is_bracketed_in_few_cuts() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let h = 1e-3;
+    let spans = 400_u32;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0; 4]);
+    let pts = (0..spans + 3)
+        .map(|i| {
+            let a = f64::from(i) / f64::from(spans + 2);
+            let p = at(&f, -0.8 + 1.6 * a, 0.4 * fmath::sin(TAU * a), h);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap(),
+    ));
+    let mut budget = Budget::new(100_000_000);
+    let b = curve_surface_gap(
+        &c,
+        &over(0.0, 1.0),
+        &s,
+        Aim::Width(1e-7),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(
+        b.lower() <= h + 1e-12 && h <= b.upper() + 1e-12,
+        "{b:?} does not hold {h}"
+    );
+    assert!(b.width() <= 1e-7, "{b:?}");
+    // 360,600 units with the centred form; the basis form alone took 1,609,660.
+    assert!(budget.used() < 800_000, "{} units", budget.used());
+}

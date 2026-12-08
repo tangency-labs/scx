@@ -1,0 +1,499 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                42.0,
+                -9.0,
+                -40.0
+              ],
+              "start": [
+                -42.0,
+                -9.0,
+                -40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                42.0,
+                57.0,
+                -40.0
+              ],
+              "start": [
+                42.0,
+                -9.0,
+                -40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -42.0,
+                57.0,
+                -40.0
+              ],
+              "start": [
+                42.0,
+                57.0,
+                -40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -42.0,
+                -9.0,
+                -40.0
+              ],
+              "start": [
+                -42.0,
+                57.0,
+                -40.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                -20.0,
+                -12.0,
+                0.0
+              ],
+              "start": [
+                -20.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -2.0,
+                -12.0,
+                0.0
+              ],
+              "end": 4.71238898038469,
+              "radius": 18.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 3.141592653589793
+            }
+          },
+          {
+            "line": {
+              "end": [
+                2.0,
+                -30.0,
+                0.0
+              ],
+              "start": [
+                -2.0,
+                -30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                2.0,
+                -12.0,
+                0.0
+              ],
+              "end": 0.0,
+              "radius": 18.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                -12.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  2.000000000000003,
+                  57.0,
+                  -30.0
+                ],
+                [
+                  -2.0,
+                  57.0,
+                  -30.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  57.0,
+                  -12.0
+                ],
+                [
+                  2.000000000000003,
+                  57.0,
+                  -30.0
+                ]
+              ],
+              "index": 20
+            },
+            {
+              "at": [
+                [
+                  -2.0,
+                  57.0,
+                  -30.0
+                ],
+                [
+                  -20.0,
+                  57.0,
+                  -12.0
+                ]
+              ],
+              "index": 18
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  57.0,
+                  0.0
+                ],
+                [
+                  20.0,
+                  57.0,
+                  -12.0
+                ]
+              ],
+              "index": 16
+            },
+            {
+              "at": [
+                [
+                  -20.0,
+                  57.0,
+                  -12.0
+                ],
+                [
+                  -20.0,
+                  57.0,
+                  0.0
+                ]
+              ],
+              "index": 17
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              57.0,
+              -30.0
+            ],
+            [
+              14.727922061357857,
+              57.00000000000001,
+              -24.727922061357855
+            ],
+            [
+              -14.727922061357857,
+              57.00000000000001,
+              -24.727922061357855
+            ],
+            [
+              20.0,
+              57.0,
+              -6.0
+            ],
+            [
+              -20.0,
+              57.0,
+              -6.0
+            ]
+          ],
+          "tolerance": 7.052950084905594
+        },
+        "kind": "round",
+        "sizes": [
+          8.0,
+          8.0,
+          8.0,
+          8.0,
+          8.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (0.000, 57.000, -40.000): a contact line leaves the face it rolls on; the largest radius that fits is 1.9899999999999858",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  42.0,
+                  57.0,
+                  -40.0
+                ],
+                [
+                  -42.0,
+                  57.0,
+                  -40.0
+                ]
+              ],
+              "index": 31
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              57.0,
+              -40.0
+            ]
+          ],
+          "tolerance": 7.052950084905594
+        },
+        "kind": "round",
+        "sizes": [
+          8.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "17991-fillet-neck-underside-round-then-head-bottom-round-r8",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid, no closed form for the S-shaped meeting of the two rounds: V0 = 84 * 66 * 40 + (40 * 12 + pi * 18^2 / 2 + 4 * 18) * 40 = 264197.520; the bottom round takes a (1 - pi/4) * 64 = 13.73 mm2 wedge out of the convex bottom edge (84 long: 1153 mm3 at most) and the neck round adds up to the same area along the concave junction chain of 4 + 2 * 28.27 + 2 * 12 = 84.6 mm (1162 mm3 at most), so V lies in [V0 - 1153, V0 + 1162]",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#17991"
+    ],
+    "volume_mm3": [
+      263044.5,
+      265359.5
+    ],
+    "what": "an 84 x 66 x 40 head with a D-shaped neck (40 wide, 30 deep: flat top, 12 high sides, two R18 quarter arcs and a 4 wide flat sole, 40 long) joined to its 66 mm front face with the tops flush, which leaves the front face 10 mm high below the neck; the round R8 along the neck's underside where it meets the front face, then R8 on the head's bottom front edge (the issue's step 4: the reverse order of its steps 2 and 3)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 11 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 57.000, -40.000): a contact line leaves the face it rolls on; the largest radius that fits is 1.99 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (0.000, 57.000, -40.000): a contact line leaves the face it rolls on; the largest radius that fits is 1.9899999999999858",
+    "ran": false
+  },
+  "records": "17991-fillet-neck-underside-round-then-head-bottom-round-r8.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 11 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 57.000, -40.000): a contact line leaves the face it rolls on; the largest radius that fits is 1.99 mm",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow, at the edge at (0.000, 57.000, -40.000): a contact line leaves the face it rolls on; the largest radius that fits is 1.99 mm: the neck's R8 round runs 8 down the front face from z = -30 to -38 and leaves 2 mm for the bottom round, which needs 8, while the other order builds (the issue quotes status 1001 for this order)",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#17991"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "an 84 x 66 x 40 head with a D-shaped neck (40 wide, 30 deep: flat top, 12 high sides, two R18 quarter arcs and a 4 wide flat sole, 40 long) joined to its 66 mm front face with the tops flush, which leaves the front face 10 mm high below the neck; the round R8 along the neck's underside where it meets the front face, then R8 on the head's bottom front edge (the issue's step 4: the reverse order of its steps 2 and 3)",
+  "why_not": []
+}

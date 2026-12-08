@@ -1,0 +1,263 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "loft",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "degree": 1,
+        "sections": [
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  25.0,
+                  0.0,
+                  0.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 25.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": 2.731793149646562e-17
+              }
+            }
+          ],
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  25.0,
+                  0.0,
+                  30.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 15.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": -1.2291549077205301e-17
+              }
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                25.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  -1.8437323615807952e-16,
+                  30.0
+                ],
+                [
+                  40.0,
+                  -1.8437323615807952e-16,
+                  30.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              2.0213434348791094e-15,
+              30.0
+            ]
+          ],
+          "tolerance": 4.331127018922194
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "volume before the round: the frustum pi 30/3 (625 + 225 + 375) = 12250 pi plus the cylinder 4500 pi = 16750 pi. The rim is a concave edge of two surfaces of revolution, so the round is a torus and the added volume is 2 pi rho A by Pappus. In the half-plane (rho, z) the corner V = (15, 30) has the wall going up (0, 1) and the cone going down (1, -3)/sqrt(10), which turn by phi = atan(1/3) = 18.4349 deg; the round's ball has centre O = (15 + r, 30 + r tan(phi/2)) and touches the wall at T1 = (15, 30 + r tan(phi/2)) and the cone at T2 = V + r tan(phi/2) (1, -3)/sqrt(10). The added section is the kite V T1 O T2 less the circular sector O T1 T2 of angle phi: A = r^2 (tan(phi/2) - phi/2) = 0.001402383 mm2, with the centroid at rho = 15.010309060 from the kite's centroid and the sector's (2 r sin(phi/2)/(3 phi/2) along the bisector) = the added volume 0.132262319 mm3 and V = 16750 pi + that = 52621.809210 mm3 (r = 1)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#22694",
+      "tangency-labs/solidcraft#12047"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 52621.80921,
+    "what": "the same part with both circles centred on the axis x = 25: the loft of R25 at z = 0 and R15 at z = 30 is a right circular frustum (the cone leans in by atan(10/30) = 18.43 deg everywhere, no touching line), the cylinder R15 extruded 20 up from z = 30 is joined, and the rim, the circle at z = 30 through (40, 0, 30), is rounded R1 (the control of the failing case of this issue: the same dimensions without the line where the faces touch)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 7,
+      "faces": 5,
+      "vertices": 4
+    }
+  },
+  "records": "22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Part",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 8528.888849980794,
+      "body_count": 1,
+      "edges": 7,
+      "faces": 5,
+      "vertices": 4,
+      "volume_mm3": 52621.80920994771
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#22694",
+    "tangency-labs/solidcraft#12047"
+  ],
+  "traced_ops": [
+    "loft",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "the same part with both circles centred on the axis x = 25: the loft of R25 at z = 0 and R15 at z = 30 is a right circular frustum (the cone leans in by atan(10/30) = 18.43 deg everywhere, no touching line), the cylinder R15 extruded 20 up from z = 30 is joined, and the rim, the circle at z = 30 through (40, 0, 30), is rounded R1 (the control of the failing case of this issue: the same dimensions without the line where the faces touch)",
+  "why_not": []
+}

@@ -40,7 +40,8 @@
 //!   piece is bounded through a correspondence `uv(t)`, since `min_uv |C - S| <=
 //!   |C(t) - S(uv(t))|` for any: the feet of its ends joined linearly (the chain rule over
 //!   the box the feet span, `u'' = v'' = 0`), and either foot held (`S` a constant, the chord
-//!   bound on `C` alone); the smallest. Held feet keep a piece bounded where the linear one
+//!   bound on `C` alone); the smallest. `C''` over a piece is met with its centred form
+//!   ([`second_about_middle`]), as on a pcurve. Held feet keep a piece bounded where the linear one
 //!   is not: the feet on either side of a seam, or across a C0 line.
 //!
 //! The gap of a curve from a NURBS surface is from the whole surface over its domain (the
@@ -1138,9 +1139,12 @@ impl CurveToNurbs<'_> {
     /// [`Field::over`]'s bound, which does no work to charge.
     fn piece(&self, (ta, fa): (f64, Foot), (tb, fb): (f64, Foot)) -> f64 {
         let h = tb - ta;
-        let cj = self
-            .curve
-            .jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
+        let i = Ivl::new(ta, tb);
+        let mut cj = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        // `C''` met with its centred form, as the pcurve gap takes it (research 80, EC2d):
+        // the search's cuts are the curve's knots, so each piece is one polynomial piece
+        // of it. On fillets 25210's band gap: 15,721 pieces cut to 3,581 (PF2338).
+        cj.d[1] = second_about_middle(self.curve, i, cj.d[1]);
         let cj = jets3(cj.point, cj.d[0], cj.d[1]);
         let best = held(cj, fa.s, (fa.g, norm(sub3(fb.c, fa.s))), h).min(held(
             cj,

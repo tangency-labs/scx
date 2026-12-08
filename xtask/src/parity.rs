@@ -21,7 +21,8 @@
 //! - `GAP-WRONG`: scx builds off the truth where the pin is right (or not known wrong).
 //! - `GAP-INVALID`: scx builds a body that breaks the contract where the pin's is right.
 //! - `UNDECIDED`: both build (or the pin refuses and scx builds) and there is no truth.
-//! - `BOTH-REFUSE`: neither builds a right answer (refusals, and a wrong build beside a refusal).
+//! - `BOTH-REFUSE`: neither builds a right answer (refusals, a wrong build beside a refusal, or
+//!   the same wrong body on both sides).
 //! - `PIN-WRONG-SCX-REFUSES`: the truth (or a ruling) is a refusal and the pin builds.
 //! - `PIN-UNKNOWN`: scx refuses or names it unsupported in a replay of the pin's own test whose
 //!   count line does not say what the pin does (no ` pin=built|refused|app` at its end).
@@ -227,9 +228,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
 }
 
 /// Each suite whose count file the table reads.
-const SUITES: [(&str, &str); 9] = [
+const SUITES: [(&str, &str); 10] = [
     ("booleans", "booleans_count.txt"),
     ("fillets", "fillets_count.txt"),
+    // blend-track's issue stand-ins (`pin-cases/blend_track`), judged as `t_fillets`' corpus
+    ("fillets_bt", "fillets_bt_count.txt"),
     ("offset_replay", "offset_replay_count.txt"),
     ("blend_replay", "blend_replay_count.txt"),
     ("defeature_replay", "defeature_replay_count.txt"),
@@ -243,7 +246,11 @@ const SUITES: [(&str, &str); 9] = [
 /// The pin's verdict against the truth, by case, from the outcome tables (`truth`, `MISSED`).
 fn pin_verdicts(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
-    for name in ["booleans_outcomes.txt", "fillets_outcomes.txt"] {
+    for name in [
+        "booleans_outcomes.txt",
+        "fillets_outcomes.txt",
+        "fillets_bt_outcomes.txt",
+    ] {
         let path = dir.join(name);
         if !path.exists() {
             continue;
@@ -355,7 +362,7 @@ fn row(
     let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
     let j = match suite {
         "booleans" => booleans(rest, verdicts.get(key).map(String::as_str)),
-        "fillets" => fillets(rest, verdicts.get(key).map(String::as_str)),
+        "fillets" | "fillets_bt" => fillets(rest, verdicts.get(key).map(String::as_str)),
         "offset_replay" => offset(rest),
         "rig" if key.contains('#') => rig_call(rest),
         "rig" => rig_case(rest),
@@ -364,6 +371,8 @@ fn row(
     let base = key.split('#').next().unwrap_or(key);
     let area = match base.split_once('/') {
         Some((a, _)) if areas.values().any(|v| v == a) => a.to_owned(),
+        // the stand-ins are all blend cases, in no kernel-case area
+        _ if suite == "fillets_bt" => "fillets".to_owned(),
         _ => areas.get(base).cloned().unwrap_or_else(|| suite.to_owned()),
     };
     let scx = if suite == "offset_replay" {
@@ -569,6 +578,13 @@ fn fillets(rest: &str, pin_verdict: Option<&str>) -> Judged {
             &format!("input {}", cause_of(why)),
         ),
         ("built", "built") => match verdict {
+            // the same body as the pin's, and the pin misses the truth too: no gap to scx
+            "MISSED" if !differs && pin_verdict == Some("MISSED") => judged(
+                Group::BothRefuse,
+                "built MISSED",
+                truth,
+                "both miss the truth",
+            ),
             "MISSED" => judged(Group::GapWrong, pin, truth, "misses the truth"),
             "-" if differs => judged(Group::Undecided, pin, truth, "volumes differ, no truth"),
             _ if differs && pin_verdict == Some("MISSED") => judged(
@@ -977,6 +993,19 @@ mod tests {
     #[test]
     fn a_fillet_lands_by_both_sides_and_the_truth() {
         assert_eq!(fillets("built truth pin=built -", None).group, Group::Same);
+        // a Sampled build with nothing to judge it by (no truth, the pin refuses) is `MISSED` too
+        assert_eq!(
+            fillets("built MISSED pin=refused owed=X", None).group,
+            Group::Undecided
+        );
+        assert_eq!(
+            fillets("built MISSED pin=built owed=X", Some("MISSED")).group,
+            Group::BothRefuse
+        );
+        assert_eq!(
+            fillets("built MISSED pin=built - differs=1e-4", Some("MISSED")).group,
+            Group::GapWrong
+        );
         assert_eq!(
             fillets("built - pin=built - differs=1e-4", None).group,
             Group::Undecided

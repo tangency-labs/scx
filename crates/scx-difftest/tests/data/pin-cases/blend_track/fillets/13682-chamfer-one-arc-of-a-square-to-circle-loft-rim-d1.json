@@ -1,0 +1,81 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b1"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  7.071067811865475,
+                  -7.071067811865477,
+                  30.0
+                ],
+                [
+                  7.071067811865475,
+                  7.0710678118654755,
+                  30.0
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              0.0,
+              30.0
+            ]
+          ],
+          "tolerance": 0.01
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+  "expected": {
+    "body_count": 1,
+    "method": "the issue's last table row: one arc of the rim, chamfer 1, was status 1001 and builds on main (the 12-02 and 12-05 rechecks: the chamfer as its definition, two plane end faces). A chamfer of a ruled wall has no closed-form volume at this precision, so the expectation is the invariant: one closed valid body",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#13682"
+    ],
+    "valid_after_reimport": true,
+    "what": "a ruled loft (degree 1) from the square of side 30 at z = 0 (four lines) to the circle r10 at z = 30 (four quarter arcs centred on the square's sides' directions): six faces, the top a plane disc (the loft of the issue). One arc of the top rim, the one centred on +x (picked at (10, 0, 30)), chamfered 1 alone"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "records": "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1.bodies.json.gz",
+  "result": [
+    {
+      "made": "b2"
+    }
+  ],
+  "sources": [
+    "tangency-labs/solidcraft#13682"
+  ],
+  "ungraded": [],
+  "what": "a ruled loft (degree 1) from the square of side 30 at z = 0 (four lines) to the circle r10 at z = 30 (four quarter arcs centred on the square's sides' directions): six faces, the top a plane disc (the loft of the issue). One arc of the top rim, the one centred on +x (picked at (10, 0, 30)), chamfered 1 alone",
+  "why_not": []
+}
