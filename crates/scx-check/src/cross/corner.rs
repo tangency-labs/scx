@@ -41,13 +41,23 @@
 //! height's Hessian there. Directions in the plane are kept as [`BINS`] bins round a
 //! turn, every set an outward cover.
 //!
+//! **Spheres** (row `PF2297`). A sphere's own chart is singular at its poles and stretched
+//! near them, so at a vertex at or beside a pole (a round's end ball meeting a cone at the
+//! ball's pole) no box about the foot is a chart over the plane, and the ball was open. A
+//! sphere is read instead on its own centre and radius turned so the vertex lies on its
+//! equator ([`regular_chart`]): the same points, each read at a regular point. The feet,
+//! the plane, the Hessians and the tangency are read on it; the sectors and the holes on the
+//! face's own edges and chart, which do not need the surface's partials at the vertex.
+//!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
-//! another, neither a seam nor collapsed; no other boundary edge of the face comes within
-//! `r`. Each of the two edges leaves `V`'s end within the ball over a parameter run whose
-//! derivative is enclosed ([`Curve::enclose_derivs_over`]); by the mean value theorem every
-//! point of that run lies along a direction of the enclosure's projection from the edge's
-//! end (a cone), and the rest of the edge is past `r`. The loop has the face on its left
-//! about the surface's own normal `S_u x S_v` (record orientation), so in the plane the face
+//! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
+//! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
+//! no other boundary edge of the face comes within `r`. Each of the two edges leaves `V`'s
+//! end within the ball over a parameter run whose derivative is enclosed
+//! ([`Curve::enclose_derivs_over`]); by the mean value theorem every point of that run lies
+//! along a direction of the enclosure's projection from the edge's end (a cone), and the
+//! rest of the edge is past `r`. The loop has the face on its left about the surface's own
+//! normal `S_u x S_v` (record orientation), so in the plane the face
 //! within the ball lies in the sector swept from the out edge's cone to the in edge's,
 //! counter-clockwise about `n` where `S_u x S_v` points along `n` and clockwise otherwise,
 //! the two cones included.
@@ -367,8 +377,10 @@ fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
     let w = f
         .loops()
         .flat_map(scx_brep::Loop::uses)
-        .find(|u| u.end().id() == vertex && u.next().start().id() == vertex)?
-        .next();
+        .filter(|u| !collapsed(u.edge().shape()))
+        .map(|u| (u, past_collapsed(u.next())))
+        .find(|(u, w)| u.end().id() == vertex && w.start().id() == vertex)?
+        .1;
     let e = w.edge();
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return None;
@@ -382,6 +394,26 @@ fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
         return None;
     };
     Some(pc.point(tv))
+}
+
+/// Whether an edge is collapsed to a point (a sphere's pole in its loop's uv): no passage of
+/// its own, its vertex is passed in along the use before it and out along the use after it
+/// (module doc, "Each face's sector").
+const fn collapsed(shape: &EdgeShape) -> bool {
+    matches!(shape, EdgeShape::Collapsed)
+}
+
+/// `w`, or the first use after it round its loop whose edge is not collapsed ([`collapsed`]);
+/// `w` itself where every use is.
+fn past_collapsed(w: scx_brep::Use<'_>) -> scx_brep::Use<'_> {
+    let mut x = w;
+    for _ in 0..w.lp().len() {
+        if !collapsed(x.edge().shape()) {
+            return x;
+        }
+        x = x.next();
+    }
+    w
 }
 
 /// The uv box over which face `f`'s surface is read about `foot` for a ball of `reach`
@@ -450,8 +482,8 @@ fn meet_reach(
 fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> {
     let mut found: Option<Passage> = None;
     for l in f.loops() {
-        for u in l.uses() {
-            let w = u.next();
+        for u in l.uses().filter(|u| !collapsed(u.edge().shape())) {
+            let w = past_collapsed(u.next());
             if u.end().id() != vertex || w.start().id() != vertex {
                 continue;
             }
@@ -617,15 +649,17 @@ pub(super) fn local(
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
-    let Some(At {
+    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex) else {
+        return Local::Open;
+    };
+    let [sa, sb] = at.surfaces([sa, sb]);
+    let At {
         v,
         feet,
         own,
         frame: [e1, e2, n],
-    }) = at_vertex(body, [a, b], [sa, sb], vertex)
-    else {
-        return Local::Open;
-    };
+        ..
+    } = at;
     // The ball (module doc, "The ball"): past the rim angle's radius and four times the
     // reach out to which the faces may stay within the claim and allowance of each other,
     // cut to the nearest boundary edge that does not end at the vertex.
@@ -871,6 +905,46 @@ struct At {
     feet: [Point2; 2],
     own: [Option<Extent2d>; 2],
     frame: [Vec3; 3],
+    /// A face's surface charted afresh about the vertex ([`regular_chart`], a sphere's);
+    /// `None` where the face's own is read.
+    charts: [Option<Surface>; 2],
+}
+
+impl At {
+    /// The surfaces as the ball reads them: each face's own (`given`), or its [`regular_chart`].
+    fn surfaces<'s>(&'s self, given: [&'s Surface; 2]) -> [&'s Surface; 2] {
+        let [a, b] = given;
+        let [ca, cb] = &self.charts;
+        [ca.as_ref().unwrap_or(a), cb.as_ref().unwrap_or(b)]
+    }
+}
+
+/// A sphere charted about `v` afresh (module doc, "Spheres", row `PF2297`): the same sphere
+/// (centre, radius and sense) on a frame whose polar axis is square to the direction from
+/// the centre to `v`, which then lies on its equator at `(1/2, 1/2)`. Its own chart is
+/// singular at the poles and stretched near them (a vertex at or beside a pole has no
+/// first-order ellipse there, or one wider than a turn), while about the equator its first
+/// form is `r^2` times a constant over every ball the corner reads. Its points are the
+/// sphere's (each the same point of space), so every claim the ball proves of it holds of
+/// the face, whose points it holds; it is read whole (no uv box of the face's applies to
+/// it). Chosen from the surface's kind, before anything is read. `None` where `s` is not a
+/// sphere, or the frame has no direction (`v` at the centre).
+fn regular_chart(s: &Surface, v: Point3) -> Option<(Surface, Point2)> {
+    let Surface::Sphere(sp) = s else {
+        return None;
+    };
+    let f = sp.frame();
+    let out = v - f.origin();
+    // The polar axis: of the old frame's axes, the one least along `out` (any square to it
+    // would do); the frame takes `x` toward `-out`, so `v` lies at `u = 1/2` (the
+    // sphere's `-X`), latitude 0.
+    let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
+    let pole = axes
+        .into_iter()
+        .min_by(|p, q| p.dot(out).abs().total_cmp(&q.dot(out).abs()))?;
+    let frame = scx_num::frame::Frame::new(f.origin(), pole.cross(out), -out)?;
+    let turned = scx_surface::Sphere::new(frame, sp.radius(), sp.sense()).ok()?;
+    Some((Surface::Sphere(turned), Point2::new(0.5, 0.5)))
 }
 
 /// [`At`] for faces `a` and `b` (read as `sa` and `sb`) at `vertex`; `None` where a face has
@@ -878,12 +952,22 @@ struct At {
 fn at_vertex(
     body: &Brep,
     [a, b]: [Face<'_>; 2],
-    [sa, _]: [&Surface; 2],
+    [sa, sb]: [&Surface; 2],
     vertex: VertexId,
 ) -> Option<At> {
     let v = body.vertex(vertex)?.point();
-    let feet = [foot(a, vertex)?, foot(b, vertex)?];
-    let n = sa
+    let mut feet = [foot(a, vertex)?, foot(b, vertex)?];
+    let mut own = [a.uv_box(), b.uv_box()];
+    let mut charts = [None, None];
+    for (k, s) in [sa, sb].into_iter().enumerate() {
+        if let (Some(f), Some(o), Some(c)) = (feet.get_mut(k), own.get_mut(k), charts.get_mut(k))
+            && let Some((turned, at)) = regular_chart(s, v)
+        {
+            (*f, *o, *c) = (at, None, Some(turned));
+        }
+    }
+    let first = charts[0].as_ref().unwrap_or(sa);
+    let n = first
         .normal(feet[0], [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)?;
     let seed = if n.x.abs() < 0.6 {
@@ -895,8 +979,9 @@ fn at_vertex(
     Some(At {
         v,
         feet,
-        own: [a.uv_box(), b.uv_box()],
+        own,
         frame: [e1, n.cross(e1), n],
+        charts,
     })
 }
 
@@ -915,13 +1000,9 @@ pub(super) fn widest(
     vertex: VertexId,
     allowed: f64,
 ) -> Option<f64> {
-    let At {
-        v,
-        feet,
-        own,
-        frame,
-    } = at_vertex(body, faces, surfaces, vertex)?;
-    let (_, kappa) = meet_reach(surfaces, own, feet, frame, allowed)?;
+    let at = at_vertex(body, faces, surfaces, vertex)?;
+    let (_, kappa) = meet_reach(at.surfaces(surfaces), at.own, at.feet, at.frame, allowed)?;
+    let v = at.v;
     Some((0.25 / kappa).min(cap(bounds, body, vertex, v)))
 }
 
@@ -1048,6 +1129,50 @@ mod tests {
     use super::*;
 
     const DEG: f64 = core::f64::consts::PI / 180.0;
+
+    /// A ball's pole has no first-order ellipse; the ball turned about it holds the same
+    /// points (radius and centre kept), has the pole at its foot `(1/2, 1/2)` on its
+    /// equator, and an ellipse there.
+    #[test]
+    fn a_sphere_turned_about_its_pole_has_the_pole_on_its_equator_and_a_ball_there() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let f = Frame::new(
+            Point3::new(1.0, -2.0, 3.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let s = Surface::Sphere(
+            scx_surface::Sphere::new(f, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        let pole = Point3::new(1.0, -2.0, 5.0);
+        assert!((s.point(Point2::new(0.25, 1.0)) - pole).length() < 1e-12);
+        assert!(general::ball_box(&s, Point2::new(0.25, 1.0), 0.1).is_none());
+        let Some((turned, at)) = regular_chart(&s, pole) else {
+            panic!("a sphere has a chart about any point off its centre")
+        };
+        assert_eq!(at, Point2::new(0.5, 0.5));
+        assert!(
+            (turned.point(at) - pole).length() < 1e-12,
+            "{:?}",
+            turned.point(at)
+        );
+        let Surface::Sphere(t) = &turned else {
+            panic!("still a sphere")
+        };
+        assert_eq!(t.radius(), Length::from_mm(2.0));
+        assert_eq!(t.sense(), Sense::Forward);
+        for uv in [(0.1, 0.3), (0.7, 0.9), (0.45, 0.55)] {
+            let p = turned.point(Point2::new(uv.0, uv.1));
+            assert!(((p - f.origin()).length() - 2.0).abs() < 1e-12, "{p:?}");
+        }
+        let Some(b) = general::ball_box(&turned, at, 0.1) else {
+            panic!("the equator has a first-order ellipse")
+        };
+        assert!(b.contains_point(at, 0.0), "{b:?}");
+        assert!(regular_chart(&Surface::Plane(scx_surface::Plane::new(f)), pole).is_none());
+    }
 
     /// A box's directions are the arc between its outermost corners; a box over the origin
     /// has none.
