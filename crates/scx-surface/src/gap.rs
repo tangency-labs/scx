@@ -50,6 +50,11 @@
 //! tighter of the two enclosures; for a curve in a plane through the axis (a meridian) `off`
 //! is zero to rounding.
 //!
+//! **A line against a plane, sphere or cylinder** (PF2235) is not searched: its gap is
+//! closed ([`line_closed_form`]): in intervals, or where those do not meet the aim, in exact
+//! sums, a few units of its own last place wide, where the series' squares leave the search
+//! a floor of about `eps rho^2` at the axis.
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `distance_bound::surface_distance_lower_bound`, `face_distance_lower_bound`: a lower bound on a point's distance to a surface piece by Bezier hulls | [`point_curve_gap`] for curves (a bracket); a point to an analytic surface is its closed form ([`Surface::invert`]); to a NURBS surface, [`Surface::invert`]'s certified nearest |
@@ -75,6 +80,7 @@ use scx_curve::{AngleAxis, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -1614,12 +1620,267 @@ pub fn curve_surface_gap_then(
             once => once,
         };
     };
+    // A line's closed form: in intervals, and where that bracket does not meet the aims, in
+    // exact sums (both certified; the exact one is a few units of its last place wide). Each
+    // read is charged before it is made, as the search charges the points it evaluates: the
+    // two ends and the foot, [`CLOSED_FORM_POINTS`]. A read the budget cannot pay is not
+    // made, and the gap is undecided with the bracket known before it.
+    let meets = |b: Bracket| first.met(b) && (!carry_on(b) || then.met(b));
+    let charge = |known: Bracket, budget: &mut Budget| {
+        stop.check().map_err(|_| GapError::Undecided {
+            reached: known,
+            why: Short::Stopped,
+        })?;
+        budget
+            .charge(CLOSED_FORM_POINTS)
+            .map_err(|e| GapError::Undecided {
+                reached: known,
+                why: Short::Exhausted(e),
+            })
+    };
+    let unknown = Bracket {
+        lower: 0.0,
+        upper: f64::INFINITY,
+    };
+    let mut closed = None;
+    if line_closed_form_applies(curve, kind) {
+        charge(unknown, budget)?;
+        closed = line_closed_form::<Ivl>(curve, (lo, hi), kind, &axes);
+        if let Some(b) = closed
+            && !meets(b)
+        {
+            charge(b, budget)?;
+            closed = line_closed_form::<Expansion>(curve, (lo, hi), kind, &axes).or(closed);
+        }
+    }
+    if let Some(b) = closed {
+        let met = |aim: Aim| {
+            if aim.met(b) {
+                Ok(b)
+            } else {
+                Err(GapError::Undecided {
+                    reached: b,
+                    why: Short::Precision,
+                })
+            }
+        };
+        let a = met(first)?;
+        return Ok((a, if carry_on(a) { Some(met(then)?) } else { None }));
+    }
     let src = Source::new(curve, axes);
     let alt = src
         .cancels(lo + (hi - lo) / 2.0)
         .then_some(Source::Jet { curve, axes });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+}
+
+/// A number [`line_closed_form`] reads its gap in: an interval (cheap, the rounding of each
+/// step outward) or an exact sum ([`Expansion`], read once).
+trait Exact: Sized {
+    fn of(x: f64) -> Self;
+    fn difference(x: f64, y: f64) -> Self;
+    fn plus(&self, b: &Self) -> Self;
+    fn minus(&self, b: &Self) -> Self;
+    fn times(&self, b: &Self) -> Self;
+    /// An interval holding the value.
+    fn enclosed(&self) -> Ivl;
+}
+
+impl Exact for Ivl {
+    fn of(x: f64) -> Self {
+        Ivl::from(x)
+    }
+    fn difference(x: f64, y: f64) -> Self {
+        Ivl::from(x) - Ivl::from(y)
+    }
+    fn plus(&self, b: &Self) -> Self {
+        *self + *b
+    }
+    fn minus(&self, b: &Self) -> Self {
+        *self - *b
+    }
+    fn times(&self, b: &Self) -> Self {
+        *self * *b
+    }
+    fn enclosed(&self) -> Ivl {
+        *self
+    }
+}
+
+impl Exact for Expansion {
+    fn of(x: f64) -> Self {
+        Expansion::of(x)
+    }
+    fn difference(x: f64, y: f64) -> Self {
+        Expansion::difference(x, y)
+    }
+    fn plus(&self, b: &Self) -> Self {
+        self.add(b)
+    }
+    fn minus(&self, b: &Self) -> Self {
+        self.sub(b)
+    }
+    fn times(&self, b: &Self) -> Self {
+        self.mul(b)
+    }
+    fn enclosed(&self) -> Ivl {
+        self.enclosure()
+    }
+}
+
+/// Whether [`line_closed_form`] reads `curve` against `kind`: a line against a plane, sphere
+/// or cylinder.
+const fn line_closed_form_applies(curve: &Curve, kind: Kind) -> bool {
+    matches!(curve, Curve::Line(_))
+        && matches!(
+            kind,
+            Kind::Plane | Kind::Sphere { .. } | Kind::Cylinder { .. }
+        )
+}
+
+/// The budget units one closed-form read of a line's gap is charged: its two ends and the
+/// foot of the perpendicular, one unit per point as the search charges.
+const CLOSED_FORM_POINTS: u64 = 3;
+
+/// A line's gap over `[lo, hi]` from a plane, sphere or cylinder in closed form, read in `N`
+/// (row PF2235): no search; the caller charges [`CLOSED_FORM_POINTS`] per read. `None` for any
+/// other curve or kind, or where an enclosure is not finite (the search answers those).
+///
+/// The search's brackets cannot close past the rounding of the series' squares, about
+/// `eps rho^2` at the axis's scale (a seam line 1e-5 off a 31 mm cylinder brackets 8.8e-13
+/// wide, `pt-e3856ff3`); read in exact sums ([`Expansion`]) the gap here is held to a few
+/// units of its own last place, and in intervals about as wide as the search's floor, at a
+/// fraction of its cost. A plane's height `z` is affine along the line, so its largest `|z|`
+/// is at an end. A sphere's distance from its centre (world coordinates: no frame) and a
+/// cylinder's from its axis (its frame's `x` and `y`, read as exact, as the kinds' closed
+/// forms read them) are `rho = |c + a t|`, convex in `t`: `rho - r` is largest at an end and
+/// least at `t* = -c.a / a.a` where that lies inside, `rho^2 = (c.c a.a - (c.a)^2) / a.a`
+/// there. Each `rho - r` is read as `(rho^2 - r^2) / (rho + r)`, the numerator in `N`, so in
+/// exact sums a gap far below `r` keeps its digits. The gap is the larger of the largest
+/// `rho - r` and the largest `r - rho`.
+fn line_closed_form<N: Exact>(
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+    kind: Kind,
+    axes: &Axes,
+) -> Option<Bracket> {
+    let Curve::Line(l) = curve else {
+        return None;
+    };
+    let (p, d) = (l.origin(), l.direction());
+    let rel = [
+        N::difference(p.x, axes.o.x),
+        N::difference(p.y, axes.o.y),
+        N::difference(p.z, axes.o.z),
+    ];
+    let dir = [N::of(d.x), N::of(d.y), N::of(d.z)];
+    let on = |w: Vec3, v: &[N; 3]| {
+        v[0].times(&N::of(w.x))
+            .plus(&v[1].times(&N::of(w.y)))
+            .plus(&v[2].times(&N::of(w.z)))
+    };
+    let b = match kind {
+        Kind::Plane => {
+            let (c, a) = (on(axes.z, &rel), on(axes.z, &dir));
+            let z = |t: f64| c.plus(&a.times(&N::of(t))).enclosed();
+            let (za, zb) = (z(lo), z(hi));
+            if !(za.is_finite() && zb.is_finite()) {
+                return None;
+            }
+            Bracket::new(za.mig().max(zb.mig()), za.mag().max(zb.mag()))
+        }
+        Kind::Sphere { r } => radial(&rel, &dir, r, (lo, hi)),
+        Kind::Cylinder { r } => radial(
+            &[on(axes.x, &rel), on(axes.y, &rel)],
+            &[on(axes.x, &dir), on(axes.y, &dir)],
+            r,
+            (lo, hi),
+        ),
+        Kind::Cone { .. } | Kind::Torus { .. } => None,
+    }?;
+    b.upper.is_finite().then_some(b)
+}
+
+/// [`line_closed_form`]'s gap of `rho = |c + a t|` from `r` over `[lo, hi]`, or `None` where
+/// an enclosure is not finite. Where the sign that places `t*` inside or outside the range
+/// is not decided, or `a.a` may be zero (in intervals), the least is read over the whole
+/// range at once.
+fn radial<N: Exact>(c: &[N], a: &[N], r: f64, (lo, hi): (f64, f64)) -> Option<Bracket> {
+    let dot = |u: &[N], v: &[N]| {
+        u.iter()
+            .zip(v)
+            .fold(N::of(0.0), |s, (p, q)| s.plus(&p.times(q)))
+    };
+    let r_ = Ivl::from(r);
+    let r2 = N::of(r).times(&N::of(r));
+    // `rho - r` at `t`: `(rho^2 - r^2) / (rho + r)`.
+    let at = |t: f64| {
+        let tt = N::of(t);
+        let q: Vec<N> = c
+            .iter()
+            .zip(a)
+            .map(|(ci, ai)| ci.plus(&ai.times(&tt)))
+            .collect();
+        let q2 = dot(&q, &q);
+        q2.minus(&r2).enclosed() / (q2.enclosed().sqrt() + r_)
+    };
+    let (ga, gb) = (at(lo), at(hi));
+    let ends = Ivl::new(ga.lo.min(gb.lo), ga.hi.min(gb.hi));
+    // the least `rho - r`: at `t*` where it lies inside, else at an end.
+    let aa = dot(a, a);
+    let ca = dot(c, a);
+    let sign = |v: Ivl| {
+        if v.lo >= 0.0 {
+            Some(true)
+        } else if v.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let ae = aa.enclosed();
+    let inside = if ae.hi <= 0.0 {
+        Some(false)
+    } else {
+        let past_lo = sign(
+            ca.times(&N::of(-1.0))
+                .minus(&aa.times(&N::of(lo)))
+                .enclosed(),
+        );
+        let short_of_hi = sign(aa.times(&N::of(hi)).plus(&ca).enclosed());
+        match (past_lo, short_of_hi) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
+    };
+    let foot = || {
+        let n = dot(c, c).times(&aa).minus(&ca.times(&ca));
+        let ne = n.enclosed();
+        n.minus(&r2.times(&aa)).enclosed() / (ae * ((ne / ae).sqrt() + r_))
+    };
+    // Over the whole range at once: `rho^2` from the coordinates' enclosures there.
+    let whole = || {
+        let t = Ivl::new(lo, hi);
+        let q2 = c.iter().zip(a).fold(Ivl::from(0.0), |s, (ci, ai)| {
+            let x = ci.enclosed() + ai.enclosed() * t;
+            let (m, big) = (x.mig(), x.mag());
+            s + Ivl::checked(m * m, big * big)
+        });
+        (q2 - r2.enclosed()) / (q2.sqrt() + r_)
+    };
+    let least = match inside {
+        Some(false) => ends,
+        Some(true) => Some(foot()).filter(|g| g.is_finite()).unwrap_or_else(whole),
+        None => whole(),
+    };
+    if !(ga.is_finite() && gb.is_finite() && least.is_finite()) {
+        return None;
+    }
+    let lower = ga.lo.max(gb.lo).max(-least.hi).max(0.0);
+    let upper = ga.hi.max(gb.hi).max(-least.lo);
+    Bracket::new(lower, upper)
 }
 
 /// [`curve_surface_gap_then`] on `field`: the search to `first`, watching for `then`, and

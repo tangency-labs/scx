@@ -956,7 +956,17 @@ impl Build<'_> {
             if gap.upper().is_nan() || gap.upper() > within {
                 return Err(refused);
             }
-            self.record_gap(edge, gap.upper())?;
+            // The writer's `miss` is its own rounded reading of a distance the bracket holds,
+            // so it may stand a few units in the last place above a bracket held to its own
+            // last digits (a line's closed form, PF2235: 8.6e-17 over on `pt-08fb8142`).
+            // The record takes the larger where the reading is within the coincidence: still
+            // a bound on the edge's distance, and the writer's next reading is within it.
+            let mm = if miss <= within {
+                gap.upper().max(miss)
+            } else {
+                gap.upper()
+            };
+            self.record_gap(edge, mm)?;
             recorded.push(edge);
         }
     }
