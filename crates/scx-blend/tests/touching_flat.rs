@@ -184,6 +184,21 @@ fn rounds_as_derived(r: usize, scope: Scope) {
             .collect();
         assert!(on_cone.is_empty(), "r {r}: {on_cone:?}");
     }
+    if matches!(scope, Scope::Full) && !SPHERE_UNDECIDED.contains(&r) {
+        let on_ball = |f: &scx_brep::FaceId| {
+            out.face(*f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+        };
+        let on_balls: Vec<_> = (report.undecided.iter())
+            .filter(|u| match u {
+                Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. } => {
+                    on_ball(a) || on_ball(b)
+                }
+                _ => false,
+            })
+            .collect();
+        assert!(on_balls.is_empty(), "r {r}: {on_balls:?}");
+    }
     assert_eq!(report.class, Class::Solid, "r {r}");
     assert_eq!(out.faces().len(), faces + 6, "r {r}");
     assert!(made.removed.is_empty(), "r {r}: {:?}", made.removed);
@@ -199,6 +214,14 @@ fn rounds_as_derived(r: usize, scope: Scope) {
 /// `PF2307`): the uv box of the cone along its rim, between a tube's dropped end and the
 /// corner's ball, goes unresolved.
 const CONE_UNDECIDED: [usize; 3] = [3, 14, 15];
+
+/// The radii at which the full check leaves a ball's crossing of the rim's round undecided
+/// (row `PF2297`). Through 9 the round's tube along the ball's edge is never taken, so the
+/// pair is asked as it is and refused (the round is procedural); at 15 to 17 the tube drops
+/// its run at the pole, but an ask beside the ball's other vertex goes unresolved. At the
+/// other radii the corner ball at the pole, on the ball turned so the pole is on its
+/// equator, proves what the tube dropped.
+const SPHERE_UNDECIDED: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17];
 
 /// Where a flat just touches a cone's top rim, the flat's outline and the rim, one tangent
 /// chain, round to the body one rolling ball leaves (the pin's
