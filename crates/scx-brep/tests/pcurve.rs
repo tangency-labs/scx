@@ -1051,9 +1051,17 @@ fn an_end_claim_does_not_widen_the_pcurve_reach() {
     };
     let cases = [
         ("none", None, false),
-        ("end claim", Some(cert(Claim::EndsAtVertex(EdgeEnd::End))), false),
+        (
+            "end claim",
+            Some(cert(Claim::EndsAtVertex(EdgeEnd::End))),
+            false,
+        ),
         ("measured", Some(Basis::Measured), true),
-        ("to intersection", Some(cert(Claim::CurveToIntersection)), true),
+        (
+            "to intersection",
+            Some(cert(Claim::CurveToIntersection)),
+            true,
+        ),
     ];
     for (name, basis, reaches) in cases {
         d.edge_mut(e).unwrap().accuracy = basis.map(|basis| {
@@ -1063,7 +1071,10 @@ fn an_end_claim_does_not_widen_the_pcurve_reach() {
         match written(&d) {
             Ok(Some(r)) if reaches => {
                 let got = r.acc.length().mm();
-                assert!(got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0, "{name}: {got}");
+                assert!(
+                    got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0,
+                    "{name}: {got}"
+                );
             }
             Err(PcurveWriteError::PastReach { edge, .. }) if !reaches && edge == e => {}
             got => panic!("{name}: {got:?}"),

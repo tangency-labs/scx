@@ -825,7 +825,8 @@ impl Draft {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
-                            let bound = off_surfaces(view.accuracy()).and_then(|r| on_chart_of(surface, r));
+                            let bound =
+                                off_surfaces(view.accuracy()).and_then(|r| on_chart_of(surface, r));
                             // A curve proved near the surface: its exact form's gap is the
                             // chart's of that distance. A recorded edge's use has its bound.
                             let proof = bound
@@ -878,7 +879,8 @@ impl Draft {
                                 let bound = given_bound(&g, surface, curve, interval, zone, re)?;
                                 (g.pcurve, false, bound, None)
                             } else {
-                                let rec = off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
+                                let rec =
+                                    off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
                                 // A curve off the surface: its projection's exact form
                                 // first (PF46).
