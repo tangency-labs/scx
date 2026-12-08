@@ -201,7 +201,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::patch::{Jet, Jet1, Near, Patch, dot, lift, mid};
+use super::patch::{Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, System, meets};
 use crate::error::{SingularKind, SsiError};
@@ -964,12 +964,7 @@ impl<'s> Survey<'s> {
                 points: vec![c],
             })));
         }
-        let sys = Crit {
-            a: *pa,
-            b: *pb,
-            e1,
-            e2,
-        };
+        let sys = Crit::new(*pa, *pb, e1, e2);
         let start = [
             ivl_u(&p.a.uv),
             ivl_v(&p.a.uv),
@@ -1106,12 +1101,7 @@ impl<'s> Survey<'s> {
             return Ok(None);
         };
         let (e1, e2) = across(e.as_vec());
-        let sys = Crit {
-            a: *pf,
-            b: *ps,
-            e1,
-            e2,
-        };
+        let sys = Crit::new(*pf, *ps, e1, e2);
         let start = [ivl_u(uf), ivl_v(uf), ivl_u(us), ivl_v(us)];
         // No valley where an equation excludes 0 over the whole pair: the solve drops it in
         // its first box. One unit, as the solve's box.
@@ -1290,12 +1280,7 @@ impl<'s> Survey<'s> {
                     Side::VLow => (true, ou.min().y, ivl_u(ou)),
                     Side::VHigh => (true, ou.max().y, ivl_u(ou)),
                 };
-                let sys = Iso {
-                    curve: *own,
-                    along_u,
-                    fixed,
-                    other: *other,
-                };
+                let sys = Iso::new(*own, along_u, fixed, *other);
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
@@ -1328,12 +1313,7 @@ impl<'s> Survey<'s> {
         if u.partial_cmp(&end) != Some(core::cmp::Ordering::Less) {
             return Ok(Vec::new());
         }
-        let sys = Iso {
-            curve: *pa,
-            along_u: true,
-            fixed: v,
-            other: *pb,
-        };
+        let sys = Iso::new(*pa, true, v, *pb);
         let start = [Ivl::new(u, end), ivl_u(&p.b.uv), ivl_v(&p.b.uv)];
         let mut out = Vec::new();
         for r in solve::roots(&sys, start, self.found.floor(), budget, stop)? {
@@ -1714,6 +1694,20 @@ struct Crit<'s> {
     b: Patch<'s>,
     e1: Vec3,
     e2: Vec3,
+    /// Each patch's expansions, kept by box ([`Expansions`]).
+    near: [Expansions<'s, 2>; 2],
+}
+
+impl<'s> Crit<'s> {
+    fn new(a: Patch<'s>, b: Patch<'s>, e1: Vec3, e2: Vec3) -> Self {
+        Self {
+            a,
+            b,
+            e1,
+            e2,
+            near: [Expansions::new(a), Expansions::new(b)],
+        }
+    }
 }
 
 impl Crit<'_> {
@@ -1734,9 +1728,10 @@ impl<'s> System<4> for Crit<'s> {
     }
 
     fn near(&self, x: &[Ivl; 4]) -> Option<CritNear<'s>> {
+        let [na, nb] = &self.near;
         Some(CritNear {
-            a: self.a.near(x[0], x[1])?,
-            b: self.b.near(x[2], x[3])?,
+            a: na.near(x[0], x[1])?,
+            b: nb.near(x[2], x[3])?,
             e1: self.e1,
             e2: self.e2,
         })
@@ -1897,6 +1892,20 @@ struct Iso<'s> {
     along_u: bool,
     fixed: f64,
     other: Patch<'s>,
+    /// The line's patch's expansions and the other's, kept by box ([`Expansions`]).
+    near: [Expansions<'s, 1>; 2],
+}
+
+impl<'s> Iso<'s> {
+    fn new(curve: Patch<'s>, along_u: bool, fixed: f64, other: Patch<'s>) -> Self {
+        Self {
+            curve,
+            along_u,
+            fixed,
+            other,
+            near: [Expansions::new(curve), Expansions::new(other)],
+        }
+    }
 }
 
 impl Iso<'_> {
@@ -1958,7 +1967,10 @@ impl Iso<'_> {
         if !offset.is_finite() {
             return Ok(None);
         }
-        let sys = IsoTouch { iso: self };
+        let sys = IsoTouch {
+            iso: self,
+            near: [Expansions::new(self.curve), Expansions::new(self.other)],
+        };
         let box4 = [near[0], near[1], near[2], Ivl::new(-offset, offset)];
         let found = match solve::roots(&sys, box4, floor, budget, stop) {
             Ok(found) => found,
@@ -2031,11 +2043,12 @@ impl<'s> System<3> for Iso<'s> {
     fn near(&self, x: &[Ivl; 3]) -> Option<IsoNear<'s>> {
         let f = Ivl::from(self.fixed);
         let (u, v) = if self.along_u { (x[0], f) } else { (f, x[0]) };
+        let [curve, other] = &self.near;
         Some(IsoNear {
-            curve: self.curve.near(u, v)?,
+            curve: curve.near(u, v)?,
             along_u: self.along_u,
             fixed: f,
-            other: self.other.near(x[1], x[2])?,
+            other: other.near(x[1], x[2])?,
         })
     }
 
@@ -2087,6 +2100,8 @@ impl solve::Near<3> for IsoNear<'_> {
 /// differs from the surface's (module docs, "Edge touches").
 struct IsoTouch<'i, 's> {
     iso: &'i Iso<'s>,
+    /// The line's patch's expansions and the other's, kept by box ([`Expansions`]).
+    near: [Expansions<'s, 2>; 2],
 }
 
 impl IsoTouch<'_, '_> {
@@ -2117,11 +2132,12 @@ impl<'s> System<4> for IsoTouch<'_, 's> {
         let i = self.iso;
         let f = Ivl::from(i.fixed);
         let (u, v) = if i.along_u { (x[0], f) } else { (f, x[0]) };
+        let [curve, other] = &self.near;
         Some(IsoTouchNear {
-            curve: i.curve.near(u, v)?,
+            curve: curve.near(u, v)?,
             along_u: i.along_u,
             fixed: f,
-            other: i.other.near(x[1], x[2])?,
+            other: other.near(x[1], x[2])?,
         })
     }
 
@@ -2237,12 +2253,12 @@ mod tests {
         // (the `lambda` column and the tangency row) walked the stretch box by box.
         let s = arched();
         let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-        let sys = Iso {
-            curve: Patch::new(&s, &uv).unwrap(),
-            along_u: false,
-            fixed: 0.3,
-            other: Patch::new(&s, &uv).unwrap(),
-        };
+        let sys = Iso::new(
+            Patch::new(&s, &uv).unwrap(),
+            false,
+            0.3,
+            Patch::new(&s, &uv).unwrap(),
+        );
         let start = [Ivl::new(0.0, 1.0); 3];
         let w = 1e-6;
         let x = [
