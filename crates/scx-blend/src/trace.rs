@@ -7120,7 +7120,7 @@ impl<'a> Tracer<'a> {
             UvSide::Near if depth == 0 => {
                 if end.t() == to
                     && self.point_side(j, uv(&end))? == UvSide::Outside
-                    && !self.along_boundary(j, a, b, from, &end, budget, stop)?
+                    && !self.held_on_face(j, &end, budget, stop)?
                 {
                     self.bracket(j, a, b, from, to, end, budget).map(Some)
                 } else {
@@ -7138,22 +7138,20 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// Whether rail `j` runs along a boundary edge of its face over the span from `from` to
-    /// `end` (row `MR1j`): the feet at both ends lie within the tolerance (and the edge's
-    /// accuracy) of one boundary edge, by that edge's own inversion in space. The
-    /// point-in-face test reads a foot's rounded parameters against the loops exactly, so a
-    /// rail that runs along a boundary edge (a round as wide as the face beside it, whose
-    /// rail is that face's other rim) reads in or out by rounding alone, and which depends on
-    /// where the body stands. Along the edge it is on the face to the tolerance, as the
-    /// edge's own points are. A rail that crosses the edge (its foot at `from` away from it)
-    /// still exits here; one that leaves the edge later is proved off a span later.
-    #[allow(clippy::too_many_arguments)]
-    fn along_boundary(
+    /// Whether the foot of rail `j` at `end`, read outside its face, is still on it: within the
+    /// tolerance (and the edge's accuracy) of one of the face's boundary edges, by that
+    /// edge's own inversion in space (rows `MR1j`, `SD238`; ruling 12-08 on grazing touches).
+    /// The point-in-face test reads a foot's rounded parameters against the loops exactly, so
+    /// a foot on a boundary edge reads in or out by rounding alone: a rail that runs along the
+    /// edge (a round as wide as the face beside it, whose rail is that face's other rim), or
+    /// one that touches it tangentially (`pt-747b9a6030ae77ca`: the plane rail grazes the
+    /// block's rim where the boss cylinder's arcs join, its foot at `y = -4.4e-16`). Within the
+    /// tolerance it is on the face, as the edge's own points are; an exit counts only where a
+    /// foot is past the tolerance. A rail that truly crosses the edge is proved off a span
+    /// later, bracketed from this foot.
+    fn held_on_face(
         &self,
         j: usize,
-        a: &RailKnot,
-        b: &RailKnot,
-        from: f64,
         end: &Station,
         budget: &mut Budget,
         stop: &Stop,
@@ -7167,18 +7165,8 @@ impl<'a> Tracer<'a> {
         let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
             return Ok(false);
         };
-        let mut start = None;
         for c in &cands {
-            if !self.near_edge(c, foot, budget, stop)? {
-                continue;
-            }
-            if start.is_none() {
-                start = Some(self.station_at(a, b, from, budget)?);
-            }
-            let Some(first) = start.as_ref().and_then(|s| s.feet().get(j).copied()) else {
-                return Ok(false);
-            };
-            if self.near_edge(c, first, budget, stop)? {
+            if self.near_edge(c, foot, budget, stop)? {
                 return Ok(true);
             }
         }
