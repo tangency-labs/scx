@@ -1,0 +1,529 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 22.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                75.0,
+                -30.0,
+                0.0
+              ],
+              "start": [
+                -75.0,
+                -30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                75.0,
+                30.0,
+                0.0
+              ],
+              "start": [
+                75.0,
+                -30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -75.0,
+                30.0,
+                0.0
+              ],
+              "start": [
+                75.0,
+                30.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -75.0,
+                -30.0,
+                0.0
+              ],
+              "start": [
+                -75.0,
+                30.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -75.0,
+                  -30.0,
+                  0.0
+                ],
+                [
+                  -75.0,
+                  -30.0,
+                  22.0
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  -75.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  -75.0,
+                  30.0,
+                  22.0
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  -30.0,
+                  0.0
+                ],
+                [
+                  75.0,
+                  -30.0,
+                  22.0
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  30.0,
+                  0.0
+                ],
+                [
+                  75.0,
+                  30.0,
+                  22.0
+                ]
+              ],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              -75.0,
+              -30.0,
+              11.0
+            ],
+            [
+              -75.0,
+              30.0,
+              11.0
+            ],
+            [
+              75.0,
+              -30.0,
+              11.0
+            ],
+            [
+              75.0,
+              30.0,
+              11.0
+            ]
+          ],
+          "tolerance": 8.153300288875528
+        },
+        "kind": "round",
+        "sizes": [
+          4.6,
+          4.6,
+          4.6,
+          4.6
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -70.4,
+                  -30.0,
+                  22.0
+                ],
+                [
+                  70.4,
+                  -30.0,
+                  22.0
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  -70.4,
+                  -30.0,
+                  22.0
+                ],
+                [
+                  -75.0,
+                  -25.4,
+                  22.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  -25.4,
+                  22.0
+                ],
+                [
+                  70.4,
+                  -30.0,
+                  22.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  -75.0,
+                  25.4,
+                  22.0
+                ],
+                [
+                  -75.0,
+                  -25.4,
+                  22.0
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  -25.4,
+                  22.0
+                ],
+                [
+                  75.0,
+                  25.4,
+                  22.0
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  -75.0,
+                  25.4,
+                  22.0
+                ],
+                [
+                  -70.4,
+                  30.0,
+                  22.0
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  70.4,
+                  30.0,
+                  22.0
+                ],
+                [
+                  75.0,
+                  25.4,
+                  22.0
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  70.4,
+                  30.0,
+                  22.0
+                ],
+                [
+                  -70.4,
+                  30.0,
+                  22.0
+                ]
+              ],
+              "index": 6
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              -30.0,
+              22.0
+            ],
+            [
+              -73.65269119345812,
+              -28.65269119345812,
+              22.0
+            ],
+            [
+              73.65269119345812,
+              -28.65269119345812,
+              22.0
+            ],
+            [
+              -75.0,
+              0.0,
+              22.0
+            ],
+            [
+              75.0,
+              0.0,
+              22.0
+            ],
+            [
+              -73.65269119345812,
+              28.65269119345812,
+              22.0
+            ],
+            [
+              73.65269119345812,
+              28.65269119345812,
+              22.0
+            ],
+            [
+              0.0,
+              30.0,
+              22.0
+            ]
+          ],
+          "tolerance": 8.153300288875528
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "SmApiShellBrepFull",
+        "kind": 203,
+        "operation": "offset::offset_executive::step_gaps"
+      },
+      "error": "the offset is refused: an edge of its offset closes to nothing: a vertex moves onto or past the edge's other end",
+      "inputs": [
+        "b15"
+      ],
+      "op": "shell",
+      "params": {
+        "open_faces": {
+          "kind": "face",
+          "picked": [
+            {
+              "at": [],
+              "index": 0
+            }
+          ]
+        },
+        "thickness": -4.5
+      }
+    }
+  ],
+  "case": "14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form (the chamfer runs over the round corners and the inward offset of the chamfer face closes to nothing there); the expectation is an invariant: one closed valid body, as it is with no chamfer",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#14775"
+    ],
+    "valid_after_reimport": true,
+    "what": "a box 150 x 60 x 22 (x -75 to 75, y -30 to 30, z 0 to 22) with its four vertical edges rounded 4.6 and the top loop (picked at (0, -30, 22), tangent chain on) chamfered 1, then shelled 4.5 inward with the top face removed (section 2 of the issue, reduced as the thread's last comment reduces it; no file used)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.shell): invalid input: shell: a wall of 4.5 mm does not fit: an edge of the wall closes to nothing, where the wall is as thick as the part is there (a thin crest or ridge, for example); a wall of 2.25 mm builds",
+    "kernel_error": "the offset is refused: an edge of its offset closes to nothing: a vertex moves onto or past the edge's other end",
+    "ran": false
+  },
+  "records": "14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.shell): invalid input: shell: a wall of 4.5 mm does not fit: an edge of the wall closes to nothing, where the wall is as thick as the part is there (a thin crest or ridge, for example); a wall of 2.25 mm builds",
+    "known_failing": "[unsupported] [G] (offset event; seen as G) the kernel shell is refused: the offset is refused: an edge of its offset closes to nothing: a vertex moves onto or past the edge's other end (the thread's recheck on main names EdgeVanishes); a 1 mm chamfer round the top loop running over the 4.6 round corners, shelled 4.5 inward; with no chamfer it builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#14775"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "shell"
+  ],
+  "ungraded": [],
+  "what": "a box 150 x 60 x 22 (x -75 to 75, y -30 to 30, z 0 to 22) with its four vertical edges rounded 4.6 and the top loop (picked at (0, -30, 22), tangent chain on) chamfered 1, then shelled 4.5 inward with the top face removed (section 2 of the issue, reduced as the thread's last comment reduces it; no file used)",
+  "why_not": []
+}

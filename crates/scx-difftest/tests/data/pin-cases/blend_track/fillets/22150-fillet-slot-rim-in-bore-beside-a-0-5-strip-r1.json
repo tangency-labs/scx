@@ -1,0 +1,439 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 58.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                -31.0
+              ],
+              "end": 2.723246267143985,
+              "radius": 31.99999999998751,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.4183463864462413
+            }
+          },
+          {
+            "line": {
+              "end": [
+                29.240383034379427,
+                13.000000000076014,
+                -31.0
+              ],
+              "start": [
+                -29.240383034385058,
+                13.000000000063345,
+                -31.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 15.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                -15.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 19.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 19.7,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -3.0,
+                25.0,
+                -19.7
+              ],
+              "end": 4.71238898038469,
+              "radius": 4.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                3.0,
+                20.5,
+                -19.7
+              ],
+              "start": [
+                -3.0,
+                20.5,
+                -19.7
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                3.0,
+                25.0,
+                -19.7
+              ],
+              "end": 1.5707963267948966,
+              "radius": 4.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -3.0,
+                29.5,
+                -19.7
+              ],
+              "start": [
+                3.0,
+                29.5,
+                -19.7
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -3.000000000000001,
+                  20.5,
+                  18.761663039293722
+                ],
+                [
+                  -3.0,
+                  29.5,
+                  18.761663039293722
+                ]
+              ],
+              "index": 15
+            },
+            {
+              "at": [
+                [
+                  3.0,
+                  20.5,
+                  18.76166303929372
+                ],
+                [
+                  -3.000000000000001,
+                  20.5,
+                  18.761663039293722
+                ]
+              ],
+              "index": 16
+            },
+            {
+              "at": [
+                [
+                  3.0,
+                  29.5,
+                  18.76166303929372
+                ],
+                [
+                  3.0,
+                  20.5,
+                  18.76166303929372
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  3.0,
+                  29.5,
+                  18.76166303929372
+                ],
+                [
+                  3.0,
+                  20.5,
+                  18.76166303929372
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  3.0,
+                  29.5,
+                  18.76166303929372
+                ],
+                [
+                  -3.0,
+                  29.5,
+                  18.761663039293722
+                ]
+              ],
+              "index": 14
+            }
+          ],
+          "points": [
+            [
+              -7.4999999996564615,
+              24.999987299386376,
+              17.457090250316302
+            ],
+            [
+              1.3406763857361626e-15,
+              20.5,
+              19.0
+            ],
+            [
+              7.49999999965646,
+              25.000012700613627,
+              17.457090250316305
+            ],
+            [
+              7.49999999965646,
+              25.000012700613627,
+              17.457090250316305
+            ],
+            [
+              1.3406763857361626e-15,
+              29.5,
+              19.0
+            ]
+          ],
+          "tolerance": 4.227405091796891
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid, no volume pinned: the same call at R0.5 builds, and with the strip 1 or 1.5 wide R0.7 and R1 build, so the narrow strip is what stops it; the round has to roll over the strip onto the face past it",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#22150"
+    ],
+    "what": "a block (a circle segment R32 extruded 58) with a D38 bore along Y from y = 20, and a 15 x 9 slot with R4.5 ends cut down from the top into the bore; the slot's near side is 0.5 from the bore's end wall, which leaves a strip 0.5 wide of the bore's face; the five edges where the slot meets the bore rounded R1"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 44 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow",
+    "kernel_error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+    "ran": false
+  },
+  "records": "22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 44 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow, with no edge or size named: the R1 round of the slot's rim must roll over the 0.5 wide strip of the bore's face onto the face past it; R0.5 builds, and with the strip 1.5 wide R1 builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#22150"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a block (a circle segment R32 extruded 58) with a D38 bore along Y from y = 20, and a 15 x 9 slot with R4.5 ends cut down from the top into the bore; the slot's near side is 0.5 from the bore's end wall, which leaves a strip 0.5 wide of the bore's face; the five edges where the slot meets the bore rounded R1",
+  "why_not": []
+}

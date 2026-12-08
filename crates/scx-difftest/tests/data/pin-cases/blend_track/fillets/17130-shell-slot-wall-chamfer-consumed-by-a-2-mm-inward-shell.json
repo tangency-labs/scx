@@ -1,0 +1,318 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 7.5,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                37.5,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                37.5,
+                37.5,
+                0.0
+              ],
+              "start": [
+                37.5,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                22.5,
+                37.5,
+                0.0
+              ],
+              "start": [
+                37.5,
+                37.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                22.5,
+                20.0,
+                0.0
+              ],
+              "start": [
+                22.5,
+                37.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                12.5,
+                20.0,
+                0.0
+              ],
+              "start": [
+                22.5,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                12.5,
+                37.5,
+                0.0
+              ],
+              "start": [
+                12.5,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                37.5,
+                0.0
+              ],
+              "start": [
+                12.5,
+                37.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                37.5,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.5,
+                  37.5,
+                  7.5
+                ],
+                [
+                  22.5,
+                  20.0,
+                  7.5
+                ]
+              ],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              22.5,
+              28.75,
+              7.5
+            ]
+          ],
+          "tolerance": 2.679035660703569
+        },
+        "kind": "chamfer",
+        "sizes": [
+          0.5
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "shell",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "open_faces": {
+          "kind": "face",
+          "picked": [
+            {
+              "at": [],
+              "index": 10
+            }
+          ]
+        },
+        "thickness": -2.0
+      }
+    }
+  ],
+  "case": "17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell",
+  "expected": {
+    "body_count": 1,
+    "method": "the chamfer face is 0.5 sqrt(2) wide and the inward offset narrows it by 2 t tan(22.5 deg), so it closes at t = 0.854 and the 2 mm wall consumes it: the cavity is the unchamfered part's. Cavity: the footprint offset in by 2 (mitre) is [2, 35.5]^2 less the slot widened to [10.5, 24.5] x [18, 35.5]: 33.5^2 - 14 x 17.5 = 877.25 mm2, from z = 0 (open) to 5.5: 4824.875. The outside keeps the chamfer: (37.5^2 - 10 x 17.5) x 7.5 - (0.5^2/2) x 17.5 = 9232.1875. V = 4407.3125 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#17130"
+    ],
+    "tolerance": {
+      "rel": 1e-08
+    },
+    "valid_after_reimport": true,
+    "volume_mm3": 4407.3125,
+    "what": "a 37.5 x 37.5 block, 7.5 tall, with a 10 wide slot (x 12.5 to 22.5) from y = 20 to the side y = 37.5, extruded from the sketch; the top edge of the slot's right wall (x = 22.5, z = 7.5, y 20 to 37.5, picked at (22.5, 28.75, 7.5)) chamfered 0.5, then shelled 2 inward with the bottom (z = 0) open (the first script of the issue)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 51,
+      "faces": 20,
+      "vertices": 34
+    }
+  },
+  "records": "17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 4774.374368670765,
+      "body_count": 1,
+      "edges": 51,
+      "faces": 20,
+      "vertices": 34,
+      "volume_mm3": 4407.3125
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#17130"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "shell"
+  ],
+  "ungraded": [],
+  "what": "a 37.5 x 37.5 block, 7.5 tall, with a 10 wide slot (x 12.5 to 22.5) from y = 20 to the side y = 37.5, extruded from the sketch; the top edge of the slot's right wall (x = 22.5, z = 7.5, y 20 to 37.5, picked at (22.5, 28.75, 7.5)) chamfered 0.5, then shelled 2 inward with the bottom (z = 0) open (the first script of the issue)",
+  "why_not": []
+}

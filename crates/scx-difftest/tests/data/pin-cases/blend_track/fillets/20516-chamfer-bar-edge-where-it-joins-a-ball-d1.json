@@ -1,0 +1,237 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "radius": 10.0
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 3.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                -1.5,
+                -1.5
+              ],
+              "start": [
+                0.0,
+                -1.5,
+                -1.5
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                1.5,
+                -1.5
+              ],
+              "start": [
+                20.0,
+                -1.5,
+                -1.5
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                1.5,
+                -1.5
+              ],
+              "start": [
+                20.0,
+                1.5,
+                -1.5
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -1.5,
+                -1.5
+              ],
+              "start": [
+                0.0,
+                1.5,
+                -1.5
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  9.77241014284603,
+                  -1.5,
+                  1.5
+                ],
+                [
+                  20.0,
+                  -1.5,
+                  1.5
+                ]
+              ],
+              "index": 9
+            }
+          ],
+          "points": [
+            [
+              14.886205071423015,
+              -1.5,
+              1.5
+            ]
+          ],
+          "tolerance": 1.4231462653327893
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "20516-chamfer-bar-edge-where-it-joins-a-ball-d1",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 4000 pi / 3 + 180 less the bar's part inside the ball, the integral of sqrt(100 - y^2 - z^2) over y, z in [-1.5, 1.5] = 89.3214: 4279.4688. The chamfer takes the triangle y in [-1.5, -0.5], z in [0.5, 1.5], (y + 1.5) + (1.5 - z) <= 1, along the bar from the ball's surface to x = 20: the integral over it of 20 - sqrt(100 - y^2 - z^2) = 5.071; V = 4274.3974 (integrated numerically)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-08
+    },
+    "volume_mm3": 4274.397432780466,
+    "what": "a ball R10 about the origin with a 3 x 3 bar (y, z -1.5 to 1.5) from x = 0 to 20 joined to it, so the bar's edges end on the ball; the bar's long edge at y = -1.5, z = 1.5 chamfered 1 (variant H of the thread; the issue quotes CalcFilletIntSideFace; its mirror image, the edge at y = +1.5, z = 1.5, builds)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "ran": false
+  },
+  "records": "20516-chamfer-bar-edge-where-it-joins-a-ball-d1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "known_failing": "[unsupported] [P] SMLib status 1001 (SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face): the mirror edge at y = +1.5 builds (and, per the thread, so does the bar moved sideways to y 0 to 3); the thread's guess is the ball's seam or the start of its u range under the bar's end, not confirmed",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "make_sphere",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a ball R10 about the origin with a 3 x 3 bar (y, z -1.5 to 1.5) from x = 0 to 20 joined to it, so the bar's edges end on the ball; the bar's long edge at y = -1.5, z = 1.5 chamfered 1 (variant H of the thread; the issue quotes CalcFilletIntSideFace; its mirror image, the edge at y = +1.5, z = 1.5, builds)",
+  "why_not": []
+}

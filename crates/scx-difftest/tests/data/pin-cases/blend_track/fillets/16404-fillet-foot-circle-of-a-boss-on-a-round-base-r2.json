@@ -1,0 +1,242 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 15.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 25.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 25.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                15.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 17.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  14.312693380264607,
+                  10.069598214553043,
+                  15.0
+                ],
+                [
+                  14.312693380264607,
+                  10.069598214553043,
+                  15.0
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              -14.312693380264594,
+              -10.069598214553027,
+              15.0
+            ]
+          ],
+          "tolerance": 3.5168718360093396
+        },
+        "kind": "round",
+        "sizes": [
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "16404-fillet-foot-circle-of-a-boss-on-a-round-base-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = pi 25^2 15 + pi 17.5^2 25 = 53505.249881. The concave round adds the spandrel of a quarter-round section, area (1 - pi/4) r^2, whose centroid lies x = r (10 - 3 pi) / (12 - 3 pi) outside the boss wall, turned once round the axis at radius 17.5 + x (Pappus): dV = (1 - pi/4) r^2 2 pi (17.5 + 0.22337 r) = 96.796302; V = 53602.046183 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#16404"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 53602.04618335911,
+    "what": "a cylinder of diameter 50 and height 15 with a concentric cylinder of diameter 35 and height 25 joined on its top face, the foot circle where the boss meets the base (picked at (17.5, 0, 15)) rounded 2 (the issue's steps up to its fillet; the shell and the opening cut are left out: the thread's rebuild with them builds 2, 1 and 0.5 and says the refusal does not depend on them)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 8,
+      "faces": 6,
+      "vertices": 5
+    }
+  },
+  "records": "16404-fillet-foot-circle-of-a-boss-on-a-round-base-r2.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 8939.471367367496,
+      "body_count": 1,
+      "edges": 8,
+      "faces": 6,
+      "vertices": 5,
+      "volume_mm3": 53602.046183359125
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#16404"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder of diameter 50 and height 15 with a concentric cylinder of diameter 35 and height 25 joined on its top face, the foot circle where the boss meets the base (picked at (17.5, 0, 15)) rounded 2 (the issue's steps up to its fillet; the shell and the opening cut are left out: the thread's rebuild with them builds 2, 1 and 0.5 and says the refusal does not depend on them)",
+  "why_not": []
+}

@@ -1,0 +1,277 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 9.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                13.0,
+                -10.0,
+                26.0
+              ],
+              "start": [
+                5.0,
+                -10.0,
+                26.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                13.0,
+                10.0,
+                26.0
+              ],
+              "start": [
+                13.0,
+                -10.0,
+                26.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                5.0,
+                10.0,
+                26.0
+              ],
+              "start": [
+                13.0,
+                10.0,
+                26.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                5.0,
+                -10.0,
+                26.0
+              ],
+              "start": [
+                5.0,
+                10.0,
+                26.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  5.0,
+                  8.077747210701755,
+                  26.0
+                ],
+                [
+                  5.0,
+                  -8.077747210701766,
+                  26.0
+                ]
+              ],
+              "index": 8
+            }
+          ],
+          "points": [
+            [
+              5.0,
+              -7.105427357601002e-15,
+              26.0
+            ]
+          ],
+          "tolerance": 1.9525328476513435
+        },
+        "kind": "curvature",
+        "sizes": [
+          2.5
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5",
+  "expected": {
+    "body_count": 1,
+    "method": "the notch removes four circle segments beyond x = 5 over z 26 to 30 (the box leaves the cylinder's x = 5 to 9.5 part from z 26 up): V_notched = pi 9.5^2 30 - 4 [9.5^2 acos(5/9.5) - 5 sqrt(65.25)] = 8300.448102 mm3. The concave G2 round adds the equal-area section A = r^2 (1 - pi/4) = 1.341261 mm2 at x in [5, 5 + r], run along y across the cylinder's chord 2 sqrt(90.25 - x^2): V in [V_notched + 2 A sqrt(90.25 - (5 + r)^2), V_notched + 2 A sqrt(65.25)] = [8316.089764, 8322.116844]. On the build before the fix of #21178 (12-02) r 1, 1.5 and 2.5 gave 'SMLib's result is not a closed solid' and r 0.5, 1.2 and 2 built",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#21178"
+    ],
+    "valid_after_reimport": true,
+    "volume_mm3": [
+      8316.089764,
+      8322.116844
+    ],
+    "what": "a cylinder R9.5, 30 high (axis Z, base at the origin), a box 8 x 20 x 6 cut from it (x 5 to 13, y -10 to 10, z 26 to 32: a notch across the top), the straight edge where the notch's ceiling meets its wall (x = 5, z = 26, y within the cylinder), picked at (5, 0, 26), rounded 2.5 with type curvature (G2); the edge's ends lie on the cylinder (the issue's script)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 12,
+      "faces": 6,
+      "vertices": 8
+    }
+  },
+  "records": "21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 2330.5496039579957,
+      "body_count": 1,
+      "edges": 12,
+      "faces": 6,
+      "vertices": 8,
+      "volume_mm3": 8321.070949741563
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#21178"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder R9.5, 30 high (axis Z, base at the origin), a box 8 x 20 x 6 cut from it (x 5 to 13, y -10 to 10, z 26 to 32: a notch across the top), the straight edge where the notch's ceiling meets its wall (x = 5, z = 26, y within the cylinder), picked at (5, 0, 26), rounded 2.5 with type curvature (G2); the edge's ends lie on the cylinder (the issue's script)",
+  "why_not": []
+}

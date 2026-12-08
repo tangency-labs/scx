@@ -1,0 +1,306 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                10.0,
+                6.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                6.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                16.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                6.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                16.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                16.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                6.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                16.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -7.9999999999999964,
+                  6.000000000000003,
+                  20.000000000000004
+                ],
+                [
+                  7.999999999999997,
+                  6.000000000000002,
+                  20.000000000000004
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  -7.9999999999999964,
+                  6.000000000000003,
+                  20.000000000000004
+                ],
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  8.178681931579773,
+                  5.754056122601737,
+                  20.0
+                ],
+                [
+                  7.999999999999997,
+                  6.000000000000002,
+                  20.000000000000004
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              6.0,
+              20.0
+            ],
+            [
+              0.014174762451234285,
+              -9.999989953800428,
+              20.0
+            ],
+            [
+              8.090550847325597,
+              5.877328218403245,
+              20.000000000000004
+            ]
+          ],
+          "tolerance": 1.5567159980571577
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 20 (pi 10^2 - segment) with the segment 10^2 acos(0.6) - 6 * 8 = 44.7295, so V0 = 5388.5949. Removed along the loop at r = 2: the flat's edge (16 long, 90 degrees) takes A * 16 with A = r^2 (1 - pi/4) = 0.858407; the arc (sweep 253.74 degrees = 4.42870 rad, convex, radius 10) takes the section turned about the axis (Pappus), 4.42870 (A * 10 - M) with M = r^3 (5/6 - pi/4) the section's first moment about the wall = 0.383373: 36.3237. At each of the two corners (interior angle 126.87 degrees) the two strips overlap by 2 M cot(63.43 degrees) = 0.3834, which is given back: V = 5388.5949 - 13.7345 - 36.3237 + 0.7667 = 5339.310. The corner is a curved mitre (a cylinder round meets a plane round), which the formula takes as straight; its overlap is at most the section A = 0.858 along the strip's length r cot(63.43 degrees) = 1 at the corner, so each corner's term is off by at most 0.858 (the formula gives 0.383) and the two corners by at most 1.72: the interval is V +- 1.72",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "volume_mm3": [
+      5337.59,
+      5341.03
+    ],
+    "what": "a cylinder R10 and 20 high (axis Z) with a flat cut at y = 6 (a 20 x 10 x 20 box removed from y = 6 up), then the flat's top edge and the cylinder's top arc rounded 2 in one call (one closed loop: the flat's top edge meets the arc at the two corners (+-8, 6, 20), where they are not tangent); the issue's own first script"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "there is no room for it: an offset leaves none inside the body, or a blend is larger than its faces allow",
+    "ran": false
+  },
+  "records": "20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [P] not supported yet: the fillet is larger than the faces beside its edges allow, no edge and no size named (the issue quotes status 1001, Fillet Surface Computation Failure); R0.5 builds, and so does the same flat at y = 5 or y = 0. Bucket P is the issue's own guess (the cylinder's seam lies about 0.15 mm from the flat's end and may leave a sliver face), not confirmed",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder R10 and 20 high (axis Z) with a flat cut at y = 6 (a 20 x 10 x 20 box removed from y = 6 up), then the flat's top edge and the cylinder's top arc rounded 2 in one call (one closed loop: the flat's top edge meets the arc at the two corners (+-8, 6, 20), where they are not tangent); the issue's own first script",
+  "why_not": []
+}

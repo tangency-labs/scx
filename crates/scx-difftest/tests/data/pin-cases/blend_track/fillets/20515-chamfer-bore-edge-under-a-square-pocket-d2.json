@@ -1,0 +1,920 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                40.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 2.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                24.0,
+                16.0,
+                4.0
+              ],
+              "start": [
+                16.0,
+                16.0,
+                4.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                24.0,
+                24.0,
+                4.0
+              ],
+              "start": [
+                24.0,
+                16.0,
+                4.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                16.0,
+                24.0,
+                4.0
+              ],
+              "start": [
+                24.0,
+                24.0,
+                4.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                16.0,
+                16.0,
+                4.0
+              ],
+              "start": [
+                16.0,
+                24.0,
+                4.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                20.0,
+                20.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 2.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 111,
+        "operation": "blend::fillet_executive::session::trim_at_creases"
+      },
+      "continued": true,
+      "error": "the blend is larger than its faces allow at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.4900000000000002",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b16"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b16"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b17"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b18"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.49
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b20"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b21"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b22"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.491
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b24"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b24"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b25"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b25"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b26"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.493
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b28"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b28"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b29"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b29"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b30"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.497
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b32"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b32"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b33"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 111,
+        "operation": "blend::fillet_executive::session::trim_at_creases"
+      },
+      "continued": true,
+      "error": "the blend is larger than its faces allow at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.4899999999999987",
+      "inputs": [
+        "b33"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.5050000000000001
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b34"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b34"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b35"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b35"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b36"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.5010000000000001
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b38"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b38"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b39"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b39"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b40"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.5030000000000001
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b42"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b42"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b43"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 111,
+        "operation": "blend::fillet_executive::session::trim_at_creases"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.4899999999999982",
+      "inputs": [
+        "b43"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ],
+                [
+                  22.044670482894944,
+                  21.438514030650435,
+                  4.0
+                ]
+              ],
+              "index": 23
+            }
+          ],
+          "points": [
+            [
+              17.955329517105056,
+              18.561485969349565,
+              4.0
+            ]
+          ],
+          "tolerance": 2.8452925306655783
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.504
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "20515-chamfer-bore-edge-under-a-square-pocket-d2",
+  "expected": {
+    "body_count": 1,
+    "method": "the chamfer is the cone from R2.5 at z = 2 to R4.5 at z = 4 cut from the plate: V = 9600 - 128 (pocket) - pi*2.5^2*4 (bore below the pocket) - (pi*2/3*(4.5^2 + 4.5*2.5 + 2.5^2) - pi*2.5^2*2) = 9393.4602 - 39.7935 = 9353.6667 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20515"
+    ],
+    "volume_mm3": 9353.6667,
+    "what": "a 40 x 40 x 6 plate with an 8 x 8 x 2 square pocket and a R2.5 bore through its floor on the same axis, so the floor is a ring only 1.5 wide where the pocket's sides come closest to the bore; the bore's edge at the floor chamfered 2"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.chamfer): not supported yet: the chamfer is larger than the faces beside its edges allow, at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.503 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.4899999999999982",
+    "ran": false
+  },
+  "records": "20515-chamfer-bore-edge-under-a-square-pocket-d2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.chamfer): not supported yet: the chamfer is larger than the faces beside its edges allow, at the edge at (17.955, 18.561, 4.000): the blend runs off a face into the material; the largest distance that fits is 1.503 mm",
+    "known_failing": "[unsupported] [S] the chamfer is larger than the faces beside its edges allow; the blend runs off a face into the material, and the largest distance that fits is 1.503 mm: the chamfer of 2 on the bore's edge reaches under the pocket's sides, and 1.503 builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20515"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 40 x 6 plate with an 8 x 8 x 2 square pocket and a R2.5 bore through its floor on the same axis, so the floor is a ring only 1.5 wide where the pocket's sides come closest to the bore; the bore's edge at the floor chamfered 2",
+  "why_not": []
+}
