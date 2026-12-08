@@ -36,7 +36,7 @@ use scx_surface::{Surface, recognize};
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::face_pair::OutwardPlane;
-use crate::geom::{ABOVE, coincidence, face_foot};
+use crate::geom::{ABOVE, coincidence, face_foot, rim_reach};
 use crate::reach::{finite_point, unit3};
 use crate::reads::faces_at;
 use crate::tight::tight_body_box;
@@ -83,10 +83,18 @@ fn normal_on(
 ) -> Result<Option<(Vec3, f64)>, BodyqError> {
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let foot = face_foot(f, p, budget, stop)?;
-    let band = coincidence(body, f.rim_accuracy());
-    if foot.distance > band {
-        return Ok(None);
-    }
+    // The face's own accuracy, else the record of the edge or vertex of its rim `p` lies on
+    // (a vertex off the surface by its record): a record counts where it is (research 98,
+    // PF2329 S3).
+    let own = coincidence(body, f.accuracy());
+    let band = if foot.distance <= own {
+        own
+    } else {
+        match rim_reach(body, f, p, budget, stop)? {
+            Some(c) if foot.distance <= c => c,
+            _ => return Ok(None),
+        }
+    };
     let (front, back) = (
         f.shell(FaceSide::Front).region().is_solid(),
         f.shell(FaceSide::Back).region().is_solid(),
@@ -517,8 +525,10 @@ fn flat_over(
     let Some(over) = f.uv_box() else {
         return Ok(false);
     };
-    // A face with no recorded accuracy is within the body's resolution.
-    let accuracy = match f.rim_accuracy() {
+    // A face with no recorded accuracy is within the body's resolution. The face's own
+    // accuracy: its edges' and vertices' records are not about its surface (research 98,
+    // PF2329 S3).
+    let accuracy = match f.accuracy() {
         Some(a) => a,
         None => scx_num::units::Accuracy::new(body.resolution().zone())
             .unwrap_or(scx_num::units::Accuracy::ZERO),
@@ -615,7 +625,8 @@ pub fn face_square_level(
     let on = face_foot(f, first, budget, stop)?.point;
     Ok(Some(SquareFaceLevel {
         level: (on - origin).dot(d),
-        tolerance: coincidence(body, f.rim_accuracy()),
+        // The face's own coincidence: its plane's, not its rim's (research 98, PF2329 S3).
+        tolerance: coincidence(body, f.accuracy()),
     }))
 }
 
