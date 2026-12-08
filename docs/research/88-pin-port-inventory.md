@@ -65203,3 +65203,21 @@ Proposal:
 8. **The triangular re-reading fails.** Mapping (u, v) to the triangle ((1-v)u, 1-v) turns `(1-v) G(u, v)` into `b G(a/b, 1-b)`, which is not polynomial for p ≥ 2. A triangle Bézier reading is exact only for p ≤ 1, so it is rejected.
 9. **Reader B's assumptions.** These are a constant radius, `r κ_s < 1` (no self-intersection of the canal, which a valid round already satisfies), and an enclosed spine parameter. If any one is missing, B refuses. B must not be applied to a fit-within-bound procedural face, only to an exact net.
 10. **Cost.** A runs only at a vertex with a Collapsed use, so there is no change elsewhere. B would run on every blend face at a ball, so it needs its own perf count before it replaces the chart there.
+## offset-drop-4 port slice 1 as built (12-06, area-offset-drop-4): the solid offset drops collapsing faces (PF1090)
+
+- **Before.** The collapsed-face drop (offset-collapse slices 1-4) ran only for a shell's cavity. The solid offset (`offset_faces` with every face asked at one inward distance, `Join::Extend`; the pin's `offset_solid` extended) still went face by face and refused when a round's offset collapsed: the all-round box 30 x 20 x 10 r2 at -2 and -3, the all-round L block r1 at -1.5 to -3 and the D-shaped disc r1 at -1.5 to -3 `Unsupported(Blend { Chain })`, the boss with its rim rounded 1 at -1.5 to -3 `Faces(Collapses { Tube })`. The pin builds them (probe on pin ba1011fe0d): box 2496 and 1344, L 2312.388830351362 and 1667.5884991765377, boss 5898.74333882308 (op alone 1955M, 7600M and 4108M instructions).
+- **Built.** `drop::dropped` (collapsing faces plus eliminated strips) is now the one decision for the shell and the solid offset. `drop::offset_dropped` is the offset of `delete(body, C)` with every face asked, apexes balled, changes composed from the body through the deletion; `hollow_dropped` shares its body (`source_offset`) and takes the Boolean as before. `by_shell::offset_faces_by_shell` calls it for a body without cavities, inward, `Join::Extend`, before `terms::inset`. The argument is the shell's (module docs of `drop`): the cavity there is exactly this offset.
+- **Mapping.** `OffsetExecutive::edgeuse_across_collapsed_face` (p1 and offset_geometry_creation), `mate_edges_across_with_marked`, `radial_collapsed_face` -> `scx_offset::drop::{hollow_dropped, offset_dropped}` (edgeuse rows stay partial: a whole loop that is a hole, a NURBS junction of three rounded faces, a solid with cavities whose cavity rounds collapse).
+- **Truth.** Every case equals its closed form (the sharp body's inset) to 1e-8 and is Solid: box (30-2t)(20-2t)(10-2t); L `l_cavity(t)`; boss (40-2t)(30-2t)(10-2t) + pi (5-t)^2 10; D `d_area(10-t, 5-t)(10-2t)`. Where the pin was probed it matches to 1e-12.
+- **Tests** (scx-offset): `offset_drop::{a_solid_offset_inward_past_its_rounds_drops_them, a_solid_offset_short_of_its_rounds_keeps_them, a_plain_cylinder_offset_past_its_radius_is_still_refused}` (the last is the pin golden `wr346_collapsed_insets_are_accounted_for`'s cylinder: r1 h4 at -1 and -1.5 still refused, no rail). Changed: `offset_smooth::a_rounded_box_offset_past_its_rounds_is_refused` is now `a_rounded_box_offset_past_its_rounds_drops_them` (the r3 box at -3.5 builds 23 x 13 x 3, the pin's route; it asserted the old refusal). Removed: none. The whole scx-offset program passes.
+- **Cost** (instructions:u, one pinned core, best of 3, op = run less the run that only builds the body):
+
+| Case | main (refused) | branch (built) | pin op |
+|---|---|---|---|
+| box r2 at -3 | 10.9M | 8.5M | 1955M |
+| L r1 at -2 | 80.3M | 54.9M | 7600M |
+| boss r1 at -2 | 36.5M | 85.2M | 4108M |
+| D r1 at -2 | 150.2M | 88.3M | - |
+
+  A solid offset inward that drops nothing now pays `drop::dropped` first (the shell already did): `offset_revolved::an_oblate_spheroid_grows_and_shrinks_by_either_join` whole test 40296.7M -> 40295.2M (noise).
+- sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
