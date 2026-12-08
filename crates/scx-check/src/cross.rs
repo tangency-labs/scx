@@ -91,9 +91,13 @@
 //! both ways: the true point `q` near a fitted point `p` lies within `c` of it, `p` lies
 //! within `c` of each surface (`q` is on both), so `p`'s foot is within `2 c` of `q` and
 //! `min(sd_a, sd_b)` differs between them by at most `3 c`. The search settles a bracket at
-//! the allowance once it is within [`NEAR`]` allowed` plus twice the largest claim, the
-//! width the certificate leaves, unless its top piece reaches into a shared corner's ball
-//! ("Shared corners" below), where cutting still decides.
+//! the allowance once it is within [`NEAR`]` allowed` plus the claims of the two pieces its
+//! ends were read on (the top piece's, and the best lower bound's), the width their
+//! certificates leave, unless its top piece reaches into a shared corner's ball ("Shared
+//! corners" below), where cutting still decides. A piece of a tight branch is not held at
+//! the width another, looser branch of the pair leaves (row `PF2379`: halfcyl3's torus and
+//! cylinder, whose piece beside a vertex claims 1.9e-6 and was settled at 4.6e-4, twice
+//! another branch's claim and 46 times the allowance).
 //!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
 //! the signed distance in space from `p` to the face's boundary edges (positive inside the
@@ -162,7 +166,12 @@
 //! its box) is then taken out of every ask: a common point with either face's parameters in
 //! its hole lies in the ball, so the points left to find have both outside, and the asks
 //! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
-//! ball is not proved leaves the asks whole, as before.
+//! ball is not proved leaves the asks whole, as before. An ask with either box's image
+//! inside a proved ball is not asked either (row `PF2378`), by the same proof as a hole's:
+//! the hole is one box about the foot, and the cuts by the bands and the holes leave
+//! slivers beside it that lie in the ball too (dprism's torus beside its fill patch,
+//! between a tube's dropped run and the hole, where the faces touch along the joint and
+//! the intersector refuses).
 //! The same is done where the faces also share an edge, at a vertex where the edge's tube
 //! drops an end run (row `PF1653`; `band` module doc, "Tubes": a straight edge coming in
 //! beside the joint, rig 1207 r0-5). The run is left to the asks, where the faces touch
@@ -194,6 +203,14 @@
 //! contact or touch to find, and the ask is not made. The answer is the one the intersector
 //! owes them, nothing. Decided from the boxes before any ask, never after a refusal; a pair
 //! asked as a procedural surface is still refused at its first ask.
+//!
+//! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
+//! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
+//! turn its circles' arcs are enclosed by, 0.0064 of a turn past its trim. An ask's box that
+//! [`Face::side_of_cell`] proves outside its face holds no point of it, so no common point,
+//! and is not asked; beside a smooth joint such a sliver against the other face touches it
+//! along the joint's continuation, and the intersector refuses. Decided before any ask, as
+//! "Asks apart" is.
 //!
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
@@ -719,6 +736,9 @@ fn pair(
             .iter()
             .map(|k| dropped_at(body, &bands, k.vertex))
             .collect();
+        // The balls proved, each by its centre and radius: an ask with a box inside one is
+        // not asked (module doc, "Corners decided first").
+        let mut balls: Vec<(Point3, f64)> = Vec::new();
         for (k, &least) in corners(body, a, b)
             .iter()
             .zip(&runs)
@@ -763,6 +783,7 @@ fn pair(
             ) else {
                 continue;
             };
+            balls.push((at, r));
             let (Some(ha), Some(hb)) = (
                 corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0]),
                 corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1]),
@@ -786,6 +807,20 @@ fn pair(
         let mut all = Vec::with_capacity(asked.len());
         for (ea, eb) in asked {
             if !refused_at_once && boxes_apart([sa, sb], [&ea, &eb], reach) {
+                continue;
+            }
+            // A box whose image lies in a proved ball (module doc, "Corners decided first"),
+            // or that holds no point of its face (module doc, "Outside the face"), leaves no
+            // common point to find.
+            // perf: an image enclosure per ask and ball, and a cell's side per ask (row
+            // PF2378, docs/research/88 "split-gaps-1 slice 2").
+            let spent = [(a, charted[0], ea), (b, charted[1], eb)]
+                .into_iter()
+                .any(|(f, s, bx)| {
+                    balls.iter().any(|&(at, r)| corner::within(s, bx, at, r))
+                        || f.side_of_cell(bx) == Some(UvSide::Outside)
+                });
+            if !refused_at_once && spent {
                 continue;
             }
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
@@ -3051,9 +3086,9 @@ impl Pair<'_> {
         // The highest lower bound found, and its point.
         let mut best: Option<(f64, Point3)> = None;
         let floor = |b: Option<(f64, Point3)>| b.map_or(f64::NEG_INFINITY, |x| x.0);
-        // The width the certificates leave: twice the largest claim.
-        let claims = items.iter().map(|i| i.claim).fold(0.0, f64::max);
-        let near = NEAR * allowed + 2.0 * claims;
+        // The claim of the piece the best lower bound was read on.
+        let mut best_claim = 0.0_f64;
+        let claim = |pc: &Piece| items.get(pc.item).map_or(f64::INFINITY, |i| i.claim);
         let bracket = |lo: f64, hi: f64| {
             let lo = lo.max(0.0);
             Bracket::new(lo, hi.max(lo)).unwrap_or_else(whole)
@@ -3074,6 +3109,7 @@ impl Pair<'_> {
                 Ok((lo, p, pc)) => {
                     if lo > floor(best) {
                         best = Some((lo, p));
+                        best_claim = it.claim;
                     }
                     heap.push(pc);
                 }
@@ -3102,6 +3138,9 @@ impl Pair<'_> {
                     .and_then(|pc| self.tangent_corner(items, pc))
                     .map_or(why, |vertex| Why::TangentCorner { vertex })
             };
+            // The width the certificates leave: the claims of the pieces the bracket's two
+            // ends were read on (module doc, "A traced branch is a fitted curve").
+            let near = NEAR * allowed + heap.peek().map_or(0.0, claim) + best_claim;
             if top - lo.max(0.0) <= near
                 && !heap.peek().is_some_and(|pc| self.reaches_ball(items, pc))
             {
@@ -3131,6 +3170,7 @@ impl Pair<'_> {
                     Ok((v, p, next)) => {
                         if v > floor(best) {
                             best = Some((v, p));
+                            best_claim = claim(&pc);
                         }
                         heap.push(next);
                     }

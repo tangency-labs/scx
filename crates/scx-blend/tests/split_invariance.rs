@@ -863,9 +863,9 @@ rows! {
     boxjoin_slant_top_g2: BoxJoin, G2, [SLANT_TOP], &[];
     #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
     boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
     corner3_none_g2: Corner3, G2, [], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
     corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
 
     // two distances, the first along the split face
@@ -903,10 +903,9 @@ rows! {
     #[ignore = "SD240: passes (PF2375), but takes about 150 s with its unsplit body (the pin 1.1 s); kept out of CI until it is faster"]
     halfcyljoin_slant_side_round: HalfCylJoin, Round, [HC_SLANT], &[];
     halfcyljoin_slant_side_chamfer: HalfCylJoin, Chamfer, [HC_SLANT], &[];
-    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
     halfcyl3_none_round: HalfCyl3, Round, [], &[];
     halfcyl3_none_chamfer: HalfCyl3, Chamfer, [], &[];
-    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
+    #[ignore = "SD244: passes, but takes about 71 s; kept out of CI until it is faster"]
     halfcyl3_slant_side_round: HalfCyl3, Round, [HC_SLANT], &[];
     #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; parity: the pin fails too"]
     halfcyl3_slant_side_chamfer: HalfCyl3, Chamfer, [HC_SLANT], &[];
@@ -918,9 +917,8 @@ rows! {
     setback3_strip_near_round: Setback3, Round, [split(TOP, [2.0, 0.0, 0.0], X)], SB_NEAR, SB_SPLIT_SIZES;
     #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
     setback3_split_far_round: Setback3, Round, [split(TOP, [80.0 / 3.0, 0.0, 0.0], X)], SB_FAR, SB_SPLIT_SIZES;
-    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); gap: the pin builds it"]
     dprism_none_round: DPrism, Round, [], &[];
-    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); parity: the pin fails too"]
+    #[ignore = "PF2378: the split body's setback fill refuses (TooLong; the unsplit one is Full-clean); parity: the pin fails too"]
     dprism_strip_round: DPrism, Round, [split([0.0, 0.0, 10.0], [4.0, 7.0, 0.0], [1.0, 2.0, 0.0])], D_STRIP, D_STRIP_SIZES;
 }
 
