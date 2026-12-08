@@ -399,6 +399,17 @@ fn try_built(ex: &Exchange) -> Result<Built, BuildError> {
     build(ex, &r.bodies[0], &mut cx)
 }
 
+/// [`try_built`] read under `opts`.
+fn try_built_with(ex: &Exchange, opts: &ReadOptions) -> Result<Built, BuildError> {
+    let r = read(ex, opts).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
 /// [`try_built`] in a document of resolution `res` mm.
 fn try_built_at(ex: &Exchange, res: f64) -> Result<Built, BuildError> {
     use scx_num::units::{Length, Resolution};
@@ -6417,6 +6428,57 @@ fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_toler
         near(vol(&s), 6000.0);
     }
 }
+/// PF2387, the pin's `feature_tolerance` under [`ProvedTo::Source`]: a plate 10 x 20 x 0.004 mm
+/// in a file stating 0.01 mm (an exporter's round uncertainty beside a 4 um feature, as
+/// Fusion writes them). Its 4 um edges are shorter than twice the stated, so its gaps are
+/// proved to a quarter of them, 1 um (noted), not to the stated 10 um at which an edge would
+/// be no edge; proved to the document, no note. Either way the plate is whole, with its
+/// volume, 0.8 mm3.
+#[test]
+fn an_edge_shorter_than_the_stated_tolerance_proves_the_source_to_a_quarter_of_it() {
+    use scx_step::ProvedTo;
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 0.004],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('plate',#{shell})"));
+    let ex = w.file_in(&[solid], 0.01, false);
+    for proved in [ProvedTo::Document, ProvedTo::Source] {
+        let s = try_built_with(&ex, &ReadOptions::default().proving_to(proved))
+            .unwrap_or_else(|e| panic!("{proved:?}: {e} ({})", e.name()));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{proved:?}");
+        assert!((vol(&s) - 0.8).abs() < 1e-9, "{proved:?} {}", vol(&s));
+        let finer: Vec<_> = s
+            .notes
+            .iter()
+            .filter_map(|n| match *n {
+                Note::ProvedFinerThanStated {
+                    stated,
+                    smallest,
+                    proved_to,
+                } => Some((stated, smallest, proved_to)),
+                _ => None,
+            })
+            .collect();
+        match proved {
+            ProvedTo::Source => {
+                let [(stated, smallest, to)] = finer[..] else {
+                    panic!("{finer:?}")
+                };
+                assert_eq!(stated, 0.01);
+                assert!((smallest - 0.004).abs() < 1e-12, "{smallest}");
+                assert!((to - 0.001).abs() < 1e-12, "{to}");
+            }
+            _ => assert!(finer.is_empty(), "{finer:?}"),
+        }
+    }
+}
+
 /// The pin's `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit`: a
 /// strip between two rational helices of 24 turns (pitch 1.25 mm, 96 quarters), 0.5 mm apart,
 /// under a coarse 0.1 mm uncertainty. The pin splits each helix so its Hermite pcurve fit holds

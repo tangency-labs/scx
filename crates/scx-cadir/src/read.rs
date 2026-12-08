@@ -856,7 +856,14 @@ impl<'m> Reader<'m> {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<(Brep, Assembled), BuildError> {
-        let mut asm = Assembler::new(cx.doc, kind, uncertainty, shells, join);
+        let mut asm = Assembler::new(
+            cx.doc,
+            kind,
+            uncertainty,
+            scx_step::ProvedTo::Document,
+            shells,
+            join,
+        );
         let stop = cx.stop;
         for (p, &shell) in plans.iter().zip(at) {
             let face = key(Kind::Face, p.face);

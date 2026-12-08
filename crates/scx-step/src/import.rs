@@ -471,6 +471,18 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// Under [`ProvedTo::Source`](crate::ProvedTo) the body has a feature (an edge, or a
+    /// strip between two circles) under twice its stated uncertainty, which that uncertainty
+    /// cannot tell apart: its gaps are proved to a quarter of that feature instead (the pin's
+    /// `feature_tolerance`, PF2387).
+    ProvedFinerThanStated {
+        /// The body's allowance (mm): its stated uncertainty, never below the zone.
+        stated: f64,
+        /// The smallest feature (mm).
+        smallest: f64,
+        /// What its gaps are proved to (mm).
+        proved_to: f64,
+    },
     /// The face's B-spline surface repeats `count` knots `degree + 1` times inside its domain
     /// (breaks, a Bézier chain written with full multiplicity): each is joined, the two control
     /// lines either side made their mean and one knot copy dropped, so the surface is C0 there.

@@ -26,7 +26,7 @@ use scx_surface::{GapError, Surface, pcurve_edge_gap};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{Assembler, Result};
+use super::{Assembler, Reach, Result};
 use crate::GapKind;
 use crate::import::BuildError;
 
@@ -117,7 +117,7 @@ pub(super) fn onto_seam(
             };
             let entity = entities.get(&u.edge).copied().unwrap_or(0);
             let bound = Assembler::gap(
-                zone,
+                Reach::document(zone),
                 entity,
                 GapKind::PcurveToEdge,
                 |(aim, then, carry_on)| {

@@ -64907,3 +64907,51 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - Tests: scx-surface `edit::tests::restricting_a_net_is_splitting_the_whole_net_bit_for_bit` (a dense net, polynomial and rational, degrees 3 and 2 with a double knot each way: `restrict` over six boxes is the whole net split at each end, knots, points and weights bit for bit). The point cache is covered by the approximate tests' exact values and the rig's record hashes above. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-accuracy-1 slice 1 as built (12-06, area-step-accuracy-1): how tight edge gaps are proved, `ProvedTo` (PF2387; PF2172's feature measure)
+
+- **What.** `ReadOptions::proved_to` takes a new `#[non_exhaustive]` enum `scx_step::ProvedTo`.
+  - **`Document`** is the default and does what scx did before: every gap is decided against the zone and searched to half the zone.
+  - **`Source`** decides each gap against the body's reach. The reach is the stated uncertainty, never below the zone and capped at 1 mm (the pin's `MAX_FIT_TOLERANCE`). It is lowered to a quarter of the body's smallest feature where that feature is under twice the stated value.
+    - A gap decided within the reach but past the zone records the upper bound that decision reached. It never records the zone and never records none.
+    - A gap past the reach is raised past the file's claim anyway, so it is searched to half the zone, as under `Document`. A looser bound there only widens a raise: an earlier variant that searched it to half the reach put six edges on four extracts past the validity limit.
+  - Vertex gaps and the `continued_patch` trials ask the same `Reach`. The proofs near seams (`seam::near_proofs`) stay at the document's zone, because they run before the feature measure.
+- **Short features (the pin's `feature_tolerance`).** `assemble::reach::feature_reach` ports it: the reach is `max(0.25 * smallest, zone)` capped at the stated value, unless `smallest >= 2 * stated * (1 - 1e-9)`. The factor 2 and the margin are the pin's own. `FEATURE_MARGIN = 0.25` cites the pin's 96-solid measurement: two solids with a 3.4 um shortest edge fail the check at 1/2 and at 0.9 and are valid at 1/4.
+  - `smallest_feature` is the smaller of `shortest_edge` and `narrowest_strip`, and is measured from the proved draft. There is no second read.
+  - The new note `Note::ProvedFinerThanStated { stated, smallest, proved_to }` says when the rule lowers the reach.
+  - The pin's go-back rules (`fine_read_holds`, `stated_read_takes_in_every_gap`) are not ported. Both choose between two whole reads of the file; scx makes one read and records a true bound for every gap, so there is nothing to choose between.
+  - On the 16 slow STEP extracts the rule fires on 7, and scx's smallest features equal the pin's exactly:
+
+    | extract | smallest feature | reach |
+    |---|---|---|
+    | 25430 | 1.306e-3 | 3.265e-4 |
+    | 25461 | 1.306e-3 | 3.265e-4 |
+    | 25538 | 8.886e-5 | 2.222e-5 |
+    | 25572 | 8.886e-5 | 2.222e-5 |
+    | 25604 | 1.251e-3 | 3.127e-4 |
+    | 26140 | 3.116e-3 | 7.790e-4 |
+    | 26145 | 1.464e-2 | 3.661e-3 |
+- **Departure.** A file that states no uncertainty is proved to the zone under `Source`, where the pin takes 1e-3 mm. That is accepted.
+- **Mapping** (ledger, `solidcore_step::topology::*`):
+  - `feature_tolerance`, `smallest_feature`, `shortest_edge` and `narrowest_strip` are ported. These are PF2172's feature part.
+  - `fine_read_holds` and `stated_read_takes_in_every_gap` are not needed.
+  - Still open in PF2172:
+    - partial: `Builder::curve_from_faces`, `Builder::faces_using`, `read_with`;
+    - not ported: `eval::form::on_apex`, `kernel::closed_conic_on_surfaces`, `Builder::conic_left_by_loops`, `face_edge_loops`.
+- **Cost** (16 extracts, instructions:u, best of 3 on one core, build only):
+  - `Document` is unchanged by this slice.
+  - `Source` against `Document`: 245.7G -> 181.3G in total (-26%), and every extract is equal or faster. The pin with no check takes 244.9G.
+  - Largest single changes: 26809 31.1G -> 14.0G (pin 11.4G), 25461 51.3G -> 30.2G, 26180 2.03G -> 1.04G.
+  - Volumes agree with `Document` to about 1e-9 relative.
+- **What `Source` costs in records.** On a 0.01 mm file in a 1e-5 document, a gap decided within the reach keeps a bound just under scx's validity limit (1e-2).
+  - Edges at or past half the limit, `Document` -> `Source`: 0 -> 11 to 47 on eight extracts that have no feature rule, and 8 -> 94 on 25780.
+  - Full check on `Source`: there are no WideEdge findings. Document's two at-the-allowance FacesCross on 25780 (depth >= 1.20e-3 against 1.05e-3) go.
+  - One FacesCross appears on 26809, faces 58 and 59. 12 of face 58's 14 edges record 5.6e-3 to 1.0e-2 where `Document` proves 1.6e-5 or less. The witness is 2.4 mm off plane 59, so this is not a real crossing; it is the check's reading at an allowance of 1e-2.
+  - `Document` stays the default.
+- Tests:
+  - `assemble::tests::an_edge_just_past_the_zone_records_a_true_bound_either_way`: three gaps 1.1 zone off a face, including a saddle. Both modes build. The `Source` bound holds the true gap, is above the zone and at most the allowance. `Document`'s is within half a zone of the gap and no looser than `Source`'s.
+  - `assemble::tests::an_edge_shorter_than_the_stated_tolerance_lowers_the_source_reach`.
+  - `assemble::reach::tests::feature_reach_is_a_quarter_of_a_feature_under_twice_the_stated`.
+  - `tp_step::an_edge_shorter_than_the_stated_tolerance_proves_the_source_to_a_quarter_of_it`: a 0.004 mm plate in a 0.01 mm file, same topology and volume in both modes, one note under `Source`.
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (`Document` is unchanged and `Source` is faster). solidcore bugs: none. pin-shape: none.
