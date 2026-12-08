@@ -829,16 +829,13 @@ rows! {
     // a three-edge corner
     corner3_strip_far_round: Corner3, Round, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
     corner3_strip_far_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_top_round: Corner3, Round, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
     #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_top_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_front_round: Corner3, Round, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
     #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_strip_front_chamfer: Corner3, Chamfer, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
     corner3_through_vertex_round: Corner3, Round, [split(TOP, [0.0; 3], [1.0, -1.0, 0.0])], &[];
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; gap: the pin builds it"]
     corner3_slant_top_round: Corner3, Round, [SLANT_TOP], C3_TOP;
     #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
     corner3_slant_top_chamfer: Corner3, Chamfer, [SLANT_TOP], C3_TOP;
@@ -865,7 +862,7 @@ rows! {
     boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
     #[ignore = "SD245: passes, but takes about 57 s; kept out of CI until it is faster"]
     corner3_none_g2: Corner3, G2, [], &[];
-    #[ignore = "PF2400: the split body's G2 corner refuses in the build (TooLarge, fits 1.99); the unsplit one is Full-clean"]
+    #[ignore = "SD245: passes (PF2400), but takes about 170 s with its unsplit body; kept out of CI until it is faster"]
     corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
 
     // two distances, the first along the split face
