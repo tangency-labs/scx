@@ -973,7 +973,7 @@ fn write_path(
     max_deviation: &mut f64,
 ) -> core::result::Result<(), WriteCause> {
     let style = PathStyle::Exact;
-    admit_path(path, style).map_err(WriteCause::Path)?;
+    admit_path(path).map_err(WriteCause::Path)?;
     let pieces: &[Seg2] = match path {
         PlanarPath::Open(s) => s,
         PlanarPath::Closed(lp) => lp.segs.as_slice(),
