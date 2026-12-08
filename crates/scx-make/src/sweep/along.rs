@@ -34,8 +34,8 @@
 //!   generator placed by the end's [`Placement`] (a similarity, so a line stays a line over
 //!   `[0, 1]`, a circle a circle over the same angles and an arc's rational form its image).
 //!   A profile vertex's path is the net's row through it on the wall whose generator starts
-//!   there: on that wall exactly the net's, on the wall ending there within both nets'
-//!   bounds of it, since both are within their bound of the one definition curve.
+//!   there. Both walls beside it are read by their definitions, which meet on the one
+//!   definition curve, so each use along it records that net's bound (PF2389).
 //! - **Bands** (PF1758): on a straight path, an arc centred on the path's line with a wall of
 //!   another kind beside it at both ends is turned onto its own circle by the twist and grown
 //!   about its centre by the end scale, so its wall is a band of an exact cylinder or cone
@@ -57,6 +57,7 @@ use std::sync::Arc;
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
+use scx_num::cert::Recorded;
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -136,13 +137,17 @@ struct Round {
 }
 
 /// One edge of a vertex's path along the walls: the face's `u` at its parameter `t` is
-/// `u_at_zero + per t`, over `over`.
+/// `u_at_zero + per t`, over `over`. `bound` is the net's bound where the edge's curve is a
+/// wall's net row ([`scx_surface::Procedural::row_record`]): every face beside it is read
+/// by its definition, which runs within that bound of the row (PF2389); `None` where the
+/// edge is the point's exact path.
 #[derive(Clone)]
 struct Rail {
     edge: EdgeId,
     u_at_zero: f64,
     per: f64,
     over: Extent1d,
+    bound: Option<Arc<Recorded>>,
 }
 
 /// A pinch of the region (`Region::with_pinches`): its point in the profile's plane, its
@@ -1005,6 +1010,7 @@ fn loop_walls(
                     u_at_zero: piece.u0 - piece.per * piece.over.min(),
                     per: piece.per,
                     over: piece.over,
+                    bound: None,
                 });
                 from = to;
             }
@@ -1014,6 +1020,10 @@ fn loop_walls(
                 .net()
                 .iso(ParamAxis::V, v)
                 .map_err(|e| procedural(ProceduralError::Net(e)))?;
+            let bound = Some(Arc::new(
+                s.row_record()
+                    .ok_or_else(|| procedural(ProceduralError::NotFinite))?,
+            ));
             if by_band && shape.twist != 0.0 {
                 // Beside a twisted band the row runs by the turn's angle, `t = |twist| u
                 // / L` (its knots scaled, the curve unchanged), so the band's pcurve is
@@ -1026,6 +1036,7 @@ fn loop_walls(
                     u_at_zero: 0.0,
                     per,
                     over,
+                    bound,
                 }]
             } else {
                 vec![Rail {
@@ -1033,6 +1044,7 @@ fn loop_walls(
                     u_at_zero: 0.0,
                     per: 1.0,
                     over: along,
+                    bound,
                 }]
             }
         };
@@ -1088,13 +1100,18 @@ fn loop_walls(
         let along_at =
             |r: &Rail, v: f64| pc(Point2::new(r.u_at_zero, v), Vec2::new(r.per, 0.0), r.over);
         let mut uses = Vec::new();
+        let on_rail = |r: &Rail, sense: Sense, geom: UseGeom| {
+            let mut u = EdgeUse::new(r.edge, sense, geom);
+            u.bound.clone_from(&r.bound);
+            u
+        };
         if let Some(ax) = &w.axial {
             let band = band(ax, (t0, length), shape.twist, zone)?;
             let at_lo = band.phi;
             let at_hi = at_lo + ax.turn.sign() * ax.angle;
             let on_band = |r: &Rail, phi: f64| band.path(r, phi, shape.twist, length);
             for r in rail(p_lo)? {
-                uses.push(EdgeUse::new(r.edge, Sense::Forward, on_band(r, at_lo)?));
+                uses.push(on_rail(r, Sense::Forward, on_band(r, at_lo)?));
             }
             uses.push(EdgeUse::new(
                 get(&rims1, i)?,
@@ -1102,7 +1119,7 @@ fn loop_walls(
                 band.rim(ax, at_lo + shape.twist, band.up * length)?,
             ));
             for r in rail(p_hi)?.iter().rev() {
-                uses.push(EdgeUse::new(r.edge, Sense::Reversed, on_band(r, at_hi)?));
+                uses.push(on_rail(r, Sense::Reversed, on_band(r, at_hi)?));
             }
             uses.push(EdgeUse::new(
                 get(&rims0, i)?,
@@ -1121,7 +1138,7 @@ fn loop_walls(
         }
         let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
         for r in rail(p_lo)? {
-            uses.push(EdgeUse::new(r.edge, Sense::Forward, along_at(r, lo)?));
+            uses.push(on_rail(r, Sense::Forward, along_at(r, lo)?));
         }
         uses.push(EdgeUse::new(
             get(&rims1, i)?,
@@ -1129,7 +1146,7 @@ fn loop_walls(
             pc(Point2::new(length, 0.0), v_dir, w.range)?,
         ));
         for r in rail(p_hi)?.iter().rev() {
-            uses.push(EdgeUse::new(r.edge, Sense::Reversed, along_at(r, hi)?));
+            uses.push(on_rail(r, Sense::Reversed, along_at(r, hi)?));
         }
         uses.push(EdgeUse::new(
             get(&rims0, i)?,

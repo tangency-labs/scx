@@ -68,6 +68,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_curve::arcs::{ArcTrig, Arcs};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -77,6 +78,7 @@ use scx_num::jet::{CurveJet, SurfaceJet};
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -1841,6 +1843,36 @@ impl Procedural {
                 ended,
             },
         }
+    }
+
+    /// The net's bound as a use records it where an edge's curve is one of the net's rows
+    /// (or `u` columns) and the face is this surface, evaluated by its definition: the
+    /// pcurve's image runs within the net's bound of the row ([`Claim::PcurveOnSurface`],
+    /// certified where the fit came within its aim, else [`Basis::Unproven`] with the
+    /// certificate reached; [`Self::proof`]). `None` for a bound that is not finite, which
+    /// no record can carry; the caller refuses the edge. 01 §2.1: `None` on a use claims
+    /// the form exact, so a row's uses must carry this (PF2371, PF2389).
+    #[must_use]
+    pub fn row_record(&self) -> Option<Recorded> {
+        let (bound, proved) = match self.proof() {
+            NetProof::Certified { bound } => (bound, true),
+            NetProof::Unproven { bound, .. } => (bound, false),
+        };
+        let acc = Accuracy::new(Length::from_mm(bound))?;
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        };
+        Some(Recorded {
+            acc,
+            basis: if proved {
+                Basis::Certified(cert)
+            } else {
+                Basis::Unproven(cert)
+            },
+        })
     }
 
     /// The definition.

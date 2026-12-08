@@ -64917,6 +64917,24 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - Mapping: none; no ledger row moves (`ext_surface_rebuild` stays as it was).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## mass-ref port slice 1 as built (12-06, mass-ref-1, area-mass-ref-1): PF2371 and PF2389, net rows recorded as exact
+
+- Case (PF2371): four cubics drafted 5 degrees over 10. The volume about the origin was 2875.595517945 and about `z = 10` 2875.595558891 (the closed form is 2875.595558891117), each stating an error near 1e-9. The body was open past what it stated, and mass was right to trust the record:
+  - A drafted wall (`DraftWall`) is `Surface::Procedural` and is read by its definition. Its rim edges are its net's rows (`Wall::rows`), and the rim uses were written with no bound. On a use, `None` claims the form exact (01 §2.1), but the top rims stood 4.42e-6 mm off the wall. The top plane is bounded by the fitted row, 4.1e-6 mm² short of the walls' rim, so the flux moved with the reference by that area times the height.
+  - The Full check cannot see it, since it reads `None` as within the resolution.
+- Fix: `Procedural::row_record` (scx-surface, one implementation) gives the net's bound as a use records it: `PcurveOnSurface`, Certified where the fit came within its aim, else Unproven with the certificate reached. A non-finite bound refuses with `ProceduralError::NotFinite`.
+  - scx-taper `draft_face`: both rim uses of a drafted (not ruled) wall carry it.
+  - scx-make `sweep/along.rs` (PF2389): a vertex's path that is a wall's net row (no exact `PathMotion::rail`) carries it on every use along it, banded or not. The square twisted 45 degrees and grown 1.5x along a line had eight uses 3.74e-7 mm off, recorded exact.
+  - Mass's gap closure (`closure.rs`) then closes each face onto the rims, so the faces bound one surface.
+- Result: four-cubic volume 2875.595558891115 about the origin, ...116 at `z = 5`, ...117 at `z = 10`, ...096 at `z = -100`, and volume() ...117. Each error is about 2.2e-8 (5.9e-8 at `z = -100`), and every value is within its error of the closed form.
+- Cost (instructions:u per call, one pinned core, best of 3, 20 calls less the build alone; main 03e73c505 -> branch). Four-cubic mass about the origin: 193.5M -> 211.9M (+9.5%) at 1e-6 and 259.9M -> 278.8M (+7.3%) at 1e-9. volume(): 92.3M -> 103.0M (+11.6%) at 1e-6 and 92.0M -> 102.8M (+11.7%) at 1e-9. The cost is the closure strips along the eight rims, which were skipped before because the record falsely claimed them exact. Body build: unchanged (one record per rim). The law sweep's mass was not measured: the closure is the same strip per bounded use, eight here.
+- Tests: + scx-taper `general::a_drafted_round_has_one_volume_whatever_the_reference`, + scx-make `sweep_laws::a_law_sweep_s_vertex_paths_carry_the_net_s_bound`. Removed: none.
+- Census of other net-row edges on procedural faces with no bound (PF2389):
+  - scx-make `screw.rs` `Walls::path`: each vertex's helix is `Screw::path`, the net's row within `Screw::approx`, on procedural screw walls with `EdgeUse::new` (no bound). A twisted square along a line (taken as a screw, PF1756) has eight uses 4.75e-6 mm off. Not fixed here: its bound is the screw's approx, not `row_record`, so it is slice 2.
+  - scx-make `sheet_blend/fillet.rs` `rolling_face` -> `face_nurbs::nurbs_face`: a procedural blend face bounded by its net's iso curves with no use bound; the proof is returned but not recorded. Not probed on a case.
+  - scx-local `extend.rs` (around line 1970): a moved procedural face's edges are its net's isos ("a blend's exactly", which is not so for a fitted blend net). Not probed.
+  - scx-blend `geom.rs` (rails, `traced = net_bound + run bound`) and `crease_net.rs` (record on rows), scx-offset `moved_round.rs` (sampled edge accuracy): record a bound in code.
+- sampled: none. retries: none. slow-downs: mass/volume +7.3% to +11.7% on drafted-wall bodies (above; the stated error now holds); law-sweep bodies pay the same closure strips, not measured. solidcore bugs: none (the pin's walls are the NURBS whose rows the edges are, so its records are consistent). pin-shape: none.
 ## repin-bool-gaps-4 slice 1 as built (12-06, area-repin-bool-gaps4-1): no inner-pole span beside a cut (PF2247)
 
 - **Census on main (a4d39edc5).** Of the 23 `booleans_pin_tests` calls listed in `checks::KNOWN` under PF2247, 19 (the `poles_within_tolerance` cases, StartPoles/EndPoles) already passed the Full check (warned only). They are slow-listed, so the gate never checks them and the stale lines stayed. The 4 frame-14 `Loops` cases RBG3-1 built (pt-2f6b76d2, 4dfb55ab, 5ab051ab, e3ba1db2) failed `CurveShape:InnerPoles`.
