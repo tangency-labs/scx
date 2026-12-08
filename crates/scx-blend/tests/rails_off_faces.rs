@@ -699,7 +699,7 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
     let p = Point2::new;
     let c = 0.55;
     let pin = |w: f64, h: f64, r: f64| -> Option<f64> {
-        let rows: [(f64, f64, f64, f64); 22] = [
+        let rows: [(f64, f64, f64, f64); 24] = [
             (1.0, 1.0, 1.2, 10.2194946509526),
             (1.0, 1.0, 1.6, 7.271141668161416),
             (1.0, 1.0, 2.0, 4.579015693886204),
@@ -722,6 +722,10 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
             (1.5, 1.0, 3.0, 3.3488882344729807),
             (1.2, 1.2, 3.0, 2.782539523787408),
             (1.0, 1.5, 3.0, 3.522884792740162),
+            // built by PF2074 (2): W's top rail crosses the body's inner top edge at about
+            // 3e-4 rad inside their coincidence band
+            (3.0, 1.0, 3.0, 19.095445634031385),
+            (1.2, 1.2, 1.2, 16.519682613228223),
         ];
         rows.iter()
             .find(|q| q.0 == w && q.1 == h && q.2 == r)
@@ -776,10 +780,26 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                     assert!(solid(&b.done.body), "w {w} h {h} r {r}");
                     // built by PF2074, and by the section's box cut to the wall's
                     // domain: clean under the full check (12-08 ruling)
-                    if (w, h, r) == (1.0, 3.0, 3.0) || (w, h, r) == (1.0, 1.5, 3.0) {
+                    if [(1.0, 3.0, 3.0), (1.0, 1.5, 3.0), (3.0, 1.0, 3.0)].contains(&(w, h, r)) {
                         let report =
                             with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
                         assert!(report.list.is_empty(), "w {w} h {h} r {r}: {report:?}");
+                    }
+                    // Known to fail the full check, exactly so, until PF2204 mends it: the
+                    // lens between the inner top edge and the rail from their shared vertex
+                    // to the crossing is under 2e-5 wide, and its two edges read as within
+                    // coincidence. A clean check takes this line off.
+                    if (w, h, r) == (1.2, 1.2, 1.2) {
+                        let report =
+                            with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
+                        assert!(
+                            !report.list.is_empty()
+                                && report.list.iter().all(|f| matches!(
+                                    f,
+                                    scx_check::Finding::EdgesWithinCoincidence { .. }
+                                )),
+                            "w {w} h {h} r {r} (known PF2204): {report:?}"
+                        );
                     }
                 }
                 (None, Err(InsertError::Unrolled { .. })) => {}
