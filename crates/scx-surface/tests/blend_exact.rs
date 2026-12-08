@@ -235,12 +235,12 @@ fn a_plane_and_a_perpendicular_cylinder_give_a_torus() {
     };
     assert!(t.pole().is_some(), "{t:?}");
     let b = boss(1.5, 1.0, true, Size::Constant(mm(1.0)), Section::Circle);
-    assert_eq!(b.exact(), None);
+    assert!(matches!(b.exact(), Some(ExactRound::Spindle(_))));
 }
 
 /// Plane and a perpendicular cylinder whose hole is narrower than twice the ball (row
 /// `PF1080b`): the centres circle the axis at `R = big - r < r`, so the balls sweep a spindle
-/// torus, which [`Blend::exact`] has no kind for; [`Blend::spindle_round`] is its apple's band,
+/// torus, a band of its apple ([`ExactRound::Spindle`]),
 /// about the axis at the ball's height, `R` and `r` its radii. Every station's feet lie on
 /// it (the distance from the tube circle, closed form) and the apple's own normal there,
 /// read off its revolution, agrees with the round's closed-form normal and with support 0's.
@@ -250,8 +250,7 @@ fn a_plane_and_a_perpendicular_cylinder_give_a_torus() {
 fn a_hole_narrower_than_twice_the_ball_is_a_spindle_band() {
     for (big, r) in [(1.5, 1.0), (1.9, 1.0), (11.1125, 11.0)] {
         let b = boss(big, r, true, Size::Constant(mm(r)), Section::Circle);
-        assert_eq!(b.exact(), None);
-        let k = b.spindle_round().unwrap();
+        let k = spindle(&b).unwrap();
         let rho = big - r;
         assert!((k.major().mm() - rho).abs() < 1e-12 * big, "{k:?}");
         assert!((k.minor().mm() - r).abs() < 1e-12 * big, "{k:?}");
@@ -291,7 +290,7 @@ fn a_hole_narrower_than_twice_the_ball_is_a_spindle_band() {
         Section::Circle,
     )
     .unwrap();
-    let k = dome.spindle_round().unwrap();
+    let k = spindle(&dome).unwrap();
     assert_eq!(k.sense(), Sense::Forward);
     assert!(k.frame().origin().distance(Point3::new(0.0, 0.0, -r)) < 1e-12 * big);
     assert!((k.major().mm() - (big - r)).abs() < 1e-12 * big, "{k:?}");
@@ -299,17 +298,25 @@ fn a_hole_narrower_than_twice_the_ball_is_a_spindle_band() {
     // a ring torus, a horn torus and a hole as wide as the ball are not spindle bands
     for (big, r, hole) in [(3.0, 1.0, false), (5.0, 1.0, true), (2.0, 1.0, true)] {
         let b = boss(big, r, hole, Size::Constant(mm(r)), Section::Circle);
-        assert_eq!(b.spindle_round(), None, "{big} {r} {hole}");
+        assert_eq!(spindle(&b), None, "{big} {r} {hole}");
     }
     let chord = boss(1.5, 1.0, true, Size::Constant(mm(1.0)), Section::Chord);
-    assert_eq!(chord.spindle_round(), None);
+    assert_eq!(spindle(&chord), None);
+}
+
+/// The spindle band `b` is, if any.
+fn spindle(b: &Blend) -> Option<SpindleRound> {
+    match b.exact() {
+        Some(ExactRound::Spindle(k)) => Some(k),
+        _ => None,
+    }
 }
 
 /// Every station of `b` at `ts` has its feet on the spindle band `k`, and the band's surface
 /// passes through each foot with its normal along the closed form's (away from the tube's
 /// centre for the sense forward, towards it reversed) and agreeing with support 0's there.
 fn spindle_stations_on(b: &Blend, k: &SpindleRound, ts: &[f64]) {
-    let surface = k.surface().unwrap();
+    let surface = k.surface();
     let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
     let sign = if k.sense() == Sense::Forward {
         1.0

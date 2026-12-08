@@ -129,8 +129,8 @@ fn rounds_past_half_the_earlier_radius() {
             "r {r}: {got} want {want}"
         );
         if r > 1.5 && r < 3.0 {
-            // the spindle has no exact kind: its face is the round's net (at 3 the torus is
-            // a sphere)
+            // the spindle's face is the round's revolution net, its run closed form (row
+            // `PF1080b`, ruled 12-06 R1; at 3 the torus is a sphere)
             assert!(
                 built
                     .faces()

@@ -30,13 +30,14 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces, shell};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -349,7 +350,10 @@ fn a_shell_whose_floors_cross_under_a_blind_hole_keeps_the_floor_solid() {
 /// circle of radius `b` is `pi (a b² + pi a² b / 2 + 2 a³ / 3)`.
 ///
 /// Already right on main: scx's seam trim needs no `Contains` root (research 88
-/// `PF7/PF9 as built`).
+/// `PF7/PF9 as built`). The round is a spindle band (ball 11 about a centre circle of
+/// 0.1125, row `PF1080b`): its face is the procedural blend on its revolution net, so the
+/// shell carries it as a blend (re-rounded at `r - t`), not as a net that the join refuses
+/// and the plain-hole retry (#24675) then tries again (`PF617`).
 #[test]
 fn a_dome_on_a_chamfered_base_shells_open_at_its_bottom() {
     let cyl = |r: f64, l: f64| PI * r * r * l;
@@ -376,10 +380,24 @@ fn a_dome_on_a_chamfered_base_shells_open_at_its_bottom() {
     let top = circle_at(&body, dome, h + dome);
     let body = rounded(&body, top, 11.0);
     close("built", vol(&body), outer, 1e-9);
+    assert!(
+        body.faces()
+            .any(|f| matches!(f.surface(), Surface::Procedural(p)
+            if matches!(p.definition(), Definition::Blend(_)))),
+        "the spindle band is a procedural blend face"
+    );
     let bottom = plane(&body, Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let got = with_cx(|cx| shell(&body, &[bottom], mm(-t), Join::Extend, cx))
         .unwrap_or_else(|e| panic!("refused: {e:?}"))
         .body;
     assert_eq!(class(&got), Class::Solid);
     close("shell", vol(&got), outer - cavity, 1e-9);
+    // no retry built it (the plain-hole retry records the pin's)
+    assert!(
+        !got.edges().any(|e| matches!(
+            e.accuracy().and_then(|r| r.basis.owed()),
+            Some(Owed::PinRetry | Owed::ScxRetry)
+        )),
+        "a retry built the shell"
+    );
 }

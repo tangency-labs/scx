@@ -1473,21 +1473,11 @@ fn centre_of(
                 .then_some((Centre::Axis { o: f.origin(), z }, r))
         }
         (Curve::Circle(s), ExactRound::Torus(t)) => {
-            let f = t.frame();
-            let z = f.z().as_vec();
-            let sf = s.frame();
-            let w = sf.origin() - f.origin();
-            let coaxial = z.cross(sf.z().as_vec()).length() <= ON_RADIUS
-                && (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + s.radius().mm());
-            let r = t.minor().mm();
-            (coaxial && near(r)).then_some((
-                Centre::Ring {
-                    o: f.origin(),
-                    z,
-                    major: t.major().mm(),
-                },
-                r,
-            ))
+            ring(s, t.frame(), t.major().mm(), t.minor().mm()).filter(|(_, r)| near(*r))
+        }
+        // a spindle band (row `PF1080b`): its centre circle, as a ring torus's
+        (Curve::Circle(s), ExactRound::Spindle(k)) => {
+            ring(s, k.frame(), k.major().mm(), k.minor().mm()).filter(|(_, r)| near(*r))
         }
         (Curve::Circle(s), ExactRound::Sphere(k)) => {
             // the ball's centre stands on the spine's axis (a sphere-class rim, BL31b)
@@ -1498,6 +1488,24 @@ fn centre_of(
         }
         _ => None,
     }
+}
+
+/// The centre circle of a round about `f`'s axis (centres `major` from it, ball `minor`) where
+/// the spine circle `s` is coaxial with it, and the ball's radius.
+fn ring(s: &Circle, f: &Frame, major: f64, minor: f64) -> Option<(Centre, f64)> {
+    let z = f.z().as_vec();
+    let sf = s.frame();
+    let w = sf.origin() - f.origin();
+    let coaxial = z.cross(sf.z().as_vec()).length() <= ON_RADIUS
+        && (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + s.radius().mm());
+    coaxial.then_some((
+        Centre::Ring {
+            o: f.origin(),
+            z,
+            major,
+        },
+        minor,
+    ))
 }
 
 /// The nearest point of `s` to `c`: its parameters and point; `None` where the inversion has
