@@ -1018,7 +1018,17 @@ fn plan(
         let to_own = of(Some(Rebuild::FromFeature));
         let (to_cap, to_run) = (of(Some(Rebuild::PlanarCap)), of(None));
         let rest: Vec<Vec<Bound>> = to_cap.iter().chain(&to_run).cloned().collect();
-        let own = if to_own.is_empty() {
+        // One rim of a whole-turn torus face own, the other run on: the band trimmed by the
+        // neighbour's run on (PF2133).
+        let banded = if let ([o], [r], true) =
+            (to_own.as_slice(), to_run.as_slice(), to_cap.is_empty())
+            && let Some(a) = along_gone(body, gone, o)?
+        {
+            extended::own_band_run(work, &a, r, &mut plan, cx)?
+        } else {
+            None
+        };
+        let own = if to_own.is_empty() || banded.is_some() {
             None
         } else {
             Some(own_capped(
@@ -1030,7 +1040,9 @@ fn plan(
                 cx,
             )?)
         };
-        let added = if rest.is_empty() {
+        let added = if let Some(r) = banded {
+            Reach::whole(r)
+        } else if rest.is_empty() {
             Reach::whole(own.ok_or(LocalDefect::Boundary)?)
         } else if to_run.is_empty() {
             capped(work, &faces, &rest, (reach, strict), &mut plan, cx)?

@@ -1931,6 +1931,91 @@ fn groove_rims(b: &Brep, lid: FaceId) -> (FaceId, EdgeId, EdgeId) {
     )
 }
 
+/// The section of [`grooved_drum`]'s tube (radius 2) left of the wall (`x = r - 8 <= 0`) and
+/// below the top (`y = z - zt <= 10 - zt`): its area and first moment in `x`.
+fn groove_section(zt: f64) -> (f64, f64) {
+    let c: f64 = 10.0 - zt;
+    let area = c / 2.0 * (4.0 - c * c).sqrt() + 2.0 * scx_num::fmath::asin(c / 2.0) + PI;
+    let moment = -0.5 * ((4.0 * c - c * c * c / 3.0) + 16.0 / 3.0);
+    (area, moment)
+}
+
+/// PF2133: the groove of [`grooved_drum`] deleted, its top rim closed by its own patch and the
+/// wall run on (the pin's per-loop `FromOtherBrep` and `ExtendSurface`): the pin's patches,
+/// joined and cut by each other, keep the band round the tube from the top rim to where it meets
+/// the wall's line, and the wall run on up to it (`extended::own_band_run`). The body is the drum
+/// and the tube's part inside the wall. Pin probe (ba1011fe0d, a cylinder less a torus): tube 2
+/// at heights 10.5, 10.2, 10, 9.8, 9.5 and 9 builds 2195.3623842, 2169.3455436,
+/// 2151.7778078957517, 2134.2100722, 2108.1932316 and 2067.1279060781494 (5 faces). Truth by
+/// Pappus: the drum, plus the tube's section left of the wall and above the top.
+#[test]
+fn a_groove_s_top_rim_closed_by_its_own_patch_meets_the_wall_run_on() {
+    for (zt, pin) in [
+        (10.5, 2195.3623842),
+        (10.2, 2169.3455436),
+        (10.0, 2151.7778078957517),
+        (9.8, 2134.2100722),
+        (9.5, 2108.1932316),
+        (9.0, 2067.1279060781494),
+    ] {
+        let (area, moment) = groove_section(zt);
+        let truth = 640.0 * PI + 2.0 * PI * (8.0 * (2.0 * PI - area) + (-16.0 / 3.0 - moment));
+        assert!((truth - pin).abs() < 1e-6, "{zt}: {truth} {pin}");
+        let (b, lid) = grooved_drum(zt, 2.0);
+        let (groove, top, wall) = groove_rims(&b, lid);
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(top, Rebuild::FromFeature)
+                .loop_closed_by(wall, Rebuild::Extend)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
+
+/// PF2133: the groove of [`grooved_drum`] deleted, its wall rim closed by its own patch and the
+/// top run on: the band round the tube from the wall rim outward to where it meets the top's
+/// plane, and the top grown out to it (`extended::own_band_run`). The body is the drum and the
+/// tube's part outside the wall below the top. Pin probe (ba1011fe0d): tube 2 at heights 10.5,
+/// 10.2 and 10 builds 2129.398982, 2162.7106008 and 2185.288129534044 (5 faces); at 9.8, 9.5
+/// and 9, where the band passes the torus's outer equator (its `v` seam) before it meets the
+/// plane, the pin refuses `NotEnclosed` (extended by 24.04, 24.25 and 25.07): scx builds the
+/// closure there too (beyond the pin).
+/// Truth by Pappus: the drum, plus the tube's section right of the wall and below the top (the
+/// mirror of [`groove_section`]).
+#[test]
+fn a_groove_s_wall_rim_closed_by_its_own_patch_meets_the_top_run_on() {
+    for (zt, pin) in [
+        (10.5, Some(2129.398982)),
+        (10.2, Some(2162.7106008)),
+        (10.0, Some(2185.288129534044)),
+        (9.8, None),
+        (9.5, None),
+        (9.0, None),
+    ] {
+        let (area, moment) = groove_section(zt);
+        let truth = 640.0 * PI + 2.0 * PI * (8.0 * area - moment);
+        if let Some(pin) = pin {
+            assert!((truth - pin).abs() < 1e-6, "{zt}: {truth} {pin}");
+        }
+        let (b, lid) = grooved_drum(zt, 2.0);
+        let (groove, top, wall) = groove_rims(&b, lid);
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(top, Rebuild::Extend)
+                .loop_closed_by(wall, Rebuild::FromFeature)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
+
 /// PF2133: a groove round a drum's top rim (a ring torus face round its whole turn about the
 /// axis) deleted with both rims closed by its own patch (the pin's per-loop `FromOtherBrep`):
 /// the pin's patch is the torus grown round the tube less the face, the rest of the tube from
@@ -1943,10 +2028,7 @@ fn groove_rims(b: &Brep, lid: FaceId) -> (FaceId, EdgeId, EdgeId) {
 #[test]
 fn a_groove_s_rims_both_closed_by_its_own_patch_are_the_whole_tube() {
     for (zt, pin) in [(10.0, 2501.115470368902), (9.0, 2416.4655685513003)] {
-        let c: f64 = 10.0 - zt;
-        // The section inside the drum: its area, and its first moment in x.
-        let area = c / 2.0 * (4.0 - c * c).sqrt() + 2.0 * scx_num::fmath::asin(c / 2.0) + PI;
-        let moment = -0.5 * ((4.0 * c - c * c * c / 3.0) + 16.0 / 3.0);
+        let (area, moment) = groove_section(zt);
         let truth = 640.0 * PI + 64.0 * PI * PI - 2.0 * PI * (8.0 * area + moment);
         close(truth, pin);
         let (b, lid) = grooved_drum(zt, 2.0);
