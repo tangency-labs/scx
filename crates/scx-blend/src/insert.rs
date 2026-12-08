@@ -7198,12 +7198,19 @@ enum PastEndBand {
 /// no use. This is the pin's own route for an unmeasured edge, not a second try: no gap is
 /// searched again.
 ///
+/// The band test reads only the largest accuracy of its edges, so `held` (at least the zone)
+/// is the largest the caller already has: an accuracy at or under it is not measured, as the
+/// answer cannot move the caller's (row `PF2325`). The answer is then any value at or under
+/// `held`; above it, the accuracy above.
+///
 /// perf: two certified gap searches per face of each blended edge whose stated accuracy is
-/// past the zone (the whole surface's and each use's lift's; only bodies read from records
-/// that state tolerances); none otherwise.
+/// past `held` (the whole surface's and each use's lift's, each skipped where it cannot move
+/// the answer, [`scx_brep::need::face_gap`]; only bodies read from records that state
+/// tolerances); none otherwise.
 fn band_accuracy(
     body: &Brep,
     edge: scx_brep::Edge<'_>,
+    held: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, InsertError> {
@@ -7212,13 +7219,16 @@ fn band_accuracy(
     let stated = edge
         .accuracy()
         .is_some_and(|r| matches!(r.basis, Basis::Stated));
-    if !stated || recorded <= zone {
+    if !stated || recorded <= zone.max(held) {
         return Ok(recorded);
     }
-    let gap = scx_brep::need::face_gap(edge, zone, budget, stop).map_err(|u| match u {
-        Unsettled::Exhausted(x) => InsertError::Exhausted(x),
-        Unsettled::Stopped => InsertError::Stopped,
-    })?;
+    let gap =
+        scx_brep::need::face_gap(edge, zone, held.max(zone), budget, stop).map_err(
+            |u| match u {
+                Unsettled::Exhausted(x) => InsertError::Exhausted(x),
+                Unsettled::Stopped => InsertError::Stopped,
+            },
+        )?;
     Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
 }
 
@@ -8705,10 +8715,15 @@ impl Insert<'_> {
         // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
         // `approx_tol_3d`, `TOL_FACTOR` times the accuracy of each blend's edge (p2.rs:821-831,
         // [`band_accuracy`]), at least the zone
-        let mut tol = TOL_FACTOR * body.resolution().zone().mm();
+        // (`TOL_FACTOR` times the largest accuracy: the same float as the largest product)
+        let mut held = body.resolution().zone().mm();
+        let mut seen = BTreeSet::new();
         for e in blended.iter().filter_map(|&e| body.edge(e)) {
-            tol = tol.max(TOL_FACTOR * band_accuracy(body, e, budget, self.stop)?);
+            if seen.insert(e.id()) {
+                held = held.max(band_accuracy(body, e, held, budget, self.stop)?);
+            }
         }
+        let tol = TOL_FACTOR * held;
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
@@ -15437,7 +15452,7 @@ mod tests {
         };
         let read = |b: &Brep| {
             let edge = b.edge(e).unwrap();
-            super::band_accuracy(b, edge, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            super::band_accuracy(b, edge, 0.0, &mut Budget::unlimited(), &Stop::new()).unwrap()
         };
         assert_eq!(read(&cube), zone);
         let stated = with(Basis::Stated);
@@ -15447,6 +15462,24 @@ mod tests {
         );
         assert_eq!(read(&stated), zone);
         assert_eq!(read(&with(Basis::Measured)), 1e-3);
+        // row PF2325: an accuracy the caller already holds is not measured past (the band
+        // test reads only the largest): at or over the stated one, nothing is searched and
+        // the stated one is answered; under it, the answer is at most the held one
+        let held = |h: f64| {
+            let mut budget = Budget::unlimited();
+            let a = super::band_accuracy(
+                &stated,
+                stated.edge(e).unwrap(),
+                h,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            (a, budget.used())
+        };
+        assert_eq!(held(1e-3), (1e-3, 0));
+        let (a, used) = held(5e-4);
+        assert!(a <= 5e-4 && used > 0, "{a} {used}");
     }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row

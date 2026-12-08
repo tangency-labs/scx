@@ -54,7 +54,7 @@ fn an_exact_block_needs_the_zone_everywhere() {
     let b = block();
     let z = zone(&b);
     for e in b.edges() {
-        let gap = face_gap(e, z, &mut Budget::unlimited(), &Stop::new())
+        let gap = face_gap(e, z, 0.0, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
         assert!((0.0..=z).contains(&gap), "{gap}");
@@ -105,7 +105,7 @@ fn an_edge_off_its_face_needs_the_gap() {
     }
     let lifted = draft.finish(&doc()).unwrap().0;
     for e in lifted.edges() {
-        let gap = face_gap(e, z, &mut Budget::unlimited(), &Stop::new())
+        let gap = face_gap(e, z, 0.0, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
         if tops.contains(&e.id()) {
@@ -120,10 +120,30 @@ fn an_edge_off_its_face_needs_the_gap() {
             .unwrap()
             .unwrap();
             assert_eq!(need, gap);
+            floor_moves_only_what_is_under_it(e, z, gap);
         } else {
             assert!(gap <= z, "{gap}");
         }
     }
+}
+
+/// Row `PF2325`: `face_gap` with a floor under the gap answers exactly as with none, and
+/// one over it answers the floor having run fewer searches (a face whose lift is under the
+/// floor is not searched on its whole surface).
+fn floor_moves_only_what_is_under_it(e: scx_brep::Edge<'_>, z: f64, gap: f64) {
+    let run = |floor: f64| {
+        let mut budget = Budget::unlimited();
+        let got = face_gap(e, z, floor, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        (got, budget.used())
+    };
+    let (none, all) = run(0.0);
+    assert_eq!(none, gap);
+    assert_eq!(run(0.5 * gap).0, gap);
+    let (over, fewer) = run(2.0 * gap);
+    assert_eq!(over, 2.0 * gap);
+    assert!(fewer < all, "{fewer} of {all}");
 }
 
 /// A corner moved `d` (1e-3) off its three edges' ends, stated at 2e-3 so the body finishes:
