@@ -291,23 +291,33 @@ fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 
 }
 
 /// A uv box about `uv` on `s` that holds every point of the surface within `reach` of
-/// `s(uv)`, from the least stretch of the parameters there (a uv step of `reach / least`
-/// moves the point by at least `reach` to first order; twice that for the second order over
-/// the box); `None` where `s` has no normal at `uv`.
+/// `s(uv)`, from the first form `G` of the parameters there: to first order the steps that
+/// move the point by at most `reach` are the ellipse `dᵀ G d <= reach²`, whose box has the
+/// half sides `reach sqrt(g22 / det G)` along `u` and `reach sqrt(g11 / det G)` along `v`;
+/// twice those for the second order over the box. `None` where `s` has no normal at `uv`.
+///
+/// Each half side is at most `reach / least`, `least` the parameters' least stretch (the
+/// ellipse's longest half axis), which an earlier square box took along both: on a surface
+/// stretched far more one way than the other (a cone's `u`, radius times angle, against
+/// its slant `v`) that square spanned most of a turn in `u`, no chart over the tangent
+/// plane, where the ellipse's box spans `2 reach / radius` (row `PF2297`).
 #[must_use]
 pub fn ball_box(s: &Surface, uv: Point2, reach: f64) -> Option<Extent2d> {
     let t = turn(s, uv)?;
     let (g11, g12, g22) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
-    let d = g11 - g22;
-    let least = (0.5 * (g11 + g22) - (0.25 * d * d + g12 * g12).sqrt())
-        .max(0.0)
-        .sqrt();
-    // NaN partials give 0 here (`max` drops NaN), so this also refuses them.
-    if least <= 0.0 {
+    let det = g11 * g22 - g12 * g12;
+    // NaN partials fail this too, so this also refuses them.
+    if det.is_nan() || det <= 0.0 {
         return None;
     }
-    let w = 2.0 * reach / least;
-    Extent2d::from_bounds(uv.x - w, uv.y - w, uv.x + w, uv.y + w)
+    let (wu, wv) = (
+        2.0 * reach * (g22 / det).sqrt(),
+        2.0 * reach * (g11 / det).sqrt(),
+    );
+    if !(wu.is_finite() && wv.is_finite()) {
+        return None;
+    }
+    Extent2d::from_bounds(uv.x - wu, uv.y - wv, uv.x + wu, uv.y + wv)
 }
 
 /// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`,
@@ -431,7 +441,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::{Cylinder, Plane, Sphere};
+    use scx_surface::{Cone, Cylinder, Plane, Sphere};
 
     const RES: f64 = 1e-6;
 
@@ -627,5 +637,36 @@ mod tests {
             .unwrap(),
         ));
         assert_eq!(on_ground(&tilted, &plane_extent(), at), None);
+    }
+
+    /// On a cone of radius about 50 with `u` in turns and `v` its height, the parameters are
+    /// square and `u` is stretched about 280 times more than `v`. The box holding the points
+    /// within 2 mm spans `2 x 2 x 2` over each stretch, the first order ellipse's box twice
+    /// over (row `PF2297`): an eighth of a radian round the axis, over which the tangent plane
+    /// is a chart and the height's Hessian is enclosed. A square of the least stretch's side
+    /// spanned more than a turn in `u`, where no plane is a chart.
+    #[test]
+    fn a_cone_s_ball_box_is_as_narrow_in_its_angle_as_its_radius_makes_it() {
+        let cone = Surface::Cone(
+            Cone::new(
+                Frame::WORLD,
+                Length::from_mm(50.0),
+                scx_num::fmath::atan(0.5),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let at = Point2::new(0.3, 0.0);
+        let t = turn(&cone, at).unwrap();
+        let (su, sv) = (t.su.length(), t.sv.length());
+        assert!(t.su.dot(t.sv).abs() < 1e-9 && su > 250.0 * sv, "{su} {sv}");
+        let bx = ball_box(&cone, at, 2.0).unwrap();
+        let (wu, wv) = (bx.x_length(), bx.y_length());
+        assert!((wu - 8.0 / su).abs() < 1e-12, "{bx:?}");
+        assert!((wv - 8.0 / sv).abs() < 1e-12, "{bx:?}");
+        assert!(8.0 / sv > 1.0);
+        let e1 = Vec3::from(t.su.normalized().unwrap());
+        let frame = [e1, t.n.cross(e1), t.n];
+        assert!(height_hessian(&cone, at, 2.0, frame).is_some());
     }
 }
