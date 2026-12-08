@@ -115,7 +115,7 @@ feature_executive/generated::single_face_defillet_6 refused-by-name Refused:Dele
 feature_executive/generated::single_face_defillet_7 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_defillet_8 match-pin pin_volume+features_match
 feature_executive/generated::single_face_fillet1019_0 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
-feature_executive/generated::single_face_fillet1019_1 unsupported Boolean:Unsupported:Nurbs pin=refused
+feature_executive/generated::single_face_fillet1019_1 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
 feature_executive/generated::single_face_fillet1019_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_fillet1019_3 match-pin pin_volume+features_match
 feature_executive/generated::single_face_fillet1019_4 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours

@@ -1323,3 +1323,48 @@ fn a_circle_across_the_seam_crossed_by_rulings() {
         );
     }
 }
+
+/// A rod's side cut by a plane sheet tangent to it along a whole ruling (PF2370's tangent
+/// contact: the round's cylinder on the plane it rolls onto), with the plane through the axis
+/// across it: the tangent ruling is a cut like any other, and the side falls into quarters
+/// of `pi r h / 2` (the upper half is two, parted at the side's seam).
+#[test]
+fn a_rod_s_side_by_a_tangent_plane_sheet() {
+    let doc = Document::default();
+    // r 5 along y from 0 to 10, its axis at z = 5: the plane z = 0 touches it along x = 0.
+    let rod = cylinder(
+        &frame([0.0, 0.0, 5.0], [0.0, 1.0, 0.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let side = rod
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let floor: [[f64; 3]; 4] = [
+        [-10.0, -2.0, 0.0],
+        [10.0, -2.0, 0.0],
+        [10.0, 12.0, 0.0],
+        [-10.0, 12.0, 0.0],
+    ];
+    let (sheet_body, sf) = sheet(&[(&floor, [0.0, 0.0, 1.0])], doc);
+    let tangent = Tool::Sheet {
+        sheet: &sheet_body,
+        facing: sf[0],
+    };
+    let across = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let done = cut(&rod, &[side], &[tangent, Tool::Surface(&across)]).unwrap();
+    covers(&rod, &[side], &done);
+    let quarter = 0.5 * PI * 5.0 * 10.0;
+    same(&piece_areas(&done, side), want(&mut [quarter; 4]));
+    // The tangent ruling is an edge of the two lower pieces.
+    let on_ruling = done.body.edges().any(|e| {
+        let (a, b) = (e.start().point(), e.end().point());
+        [a, b].iter().all(|p| p.x.abs() < 1e-9 && p.z.abs() < 1e-9) && (a.y - b.y).abs() > 9.0
+    });
+    assert!(on_ruling);
+}
