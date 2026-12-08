@@ -3649,19 +3649,25 @@ fn first_station(
 }
 
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
-/// the edge's point, or outside the face. `None` where both feet are on their faces.
+/// the edge's point, or outside the face (at an end of the edge, `at_end`, outside by more
+/// than the tolerance: [`on_boundary`]). `None` where both feet are on their faces.
 fn feet_off(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     first: &Station,
     reach: f64,
+    at_end: bool,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
         if !((*foot - reading.p).length() <= reach) {
             return Ok(Some(face));
         }
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
-        if tracer.point_side(k, uv)? == UvSide::Outside {
+        if tracer.point_side(k, uv)? == UvSide::Outside
+            && !(at_end && on_boundary(tracer, face, *foot, budget, stop)?)
+        {
             return Ok(Some(face));
         }
     }
@@ -3694,7 +3700,7 @@ fn rolls_across(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let Some(face) = feet_off(tracer, reading, first, reach)? else {
+    let Some(face) = feet_off(tracer, reading, first, reach, false, budget, stop)? else {
         return Ok(false);
     };
     let k = usize::from(reading.faces.first() != Some(&face));
@@ -3734,6 +3740,45 @@ fn rolls_across(
     Ok(smooth.iter().any(|(e, _)| *e == seam))
 }
 
+/// Row `PF2222`: whether `foot`, a point on `face`'s surface that the face's region tells
+/// outside, lies within the tracer's tolerance of the face's boundary, so on it. Asked only
+/// of a station at an end of the edge ([`feet_off`]'s `at_end`), where a foot on the
+/// boundary is the usual case: an end face's cut runs through the end's section there
+/// (pt-11f84741: at the strip's open back end the section's foot on the slanted face lies on
+/// that face's edge with the back face, and is read 5.2e-13 outside). The region read at a
+/// point tells a point a few rounding errors past the boundary outside; its distance to the
+/// face's edges, each by its distance to the edge itself ([`crate::geom::nearest_run`]),
+/// tells it on. An edge whose inversion is refused is passed over, so such a foot stays
+/// outside. A middle station's foot on the boundary stays off its face, the overflow's, as
+/// before (pt-4c10d463: a plate's top rounded by its thickness, every foot on the bottom
+/// edge, which the run started off the middle builds).
+fn on_boundary(
+    tracer: &Tracer<'_>,
+    face: FaceId,
+    foot: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(f) = tracer.body.face(face) else {
+        return Ok(false);
+    };
+    let runs = f.loops().flat_map(scx_brep::Loop::uses).filter_map(|u| {
+        let x = u.record().edge;
+        match tracer.body.edge(x).map(scx_brep::Edge::shape) {
+            Some(scx_brep::EdgeShape::Curve { curve, interval }) => {
+                Some((curve, Some(*interval), x))
+            }
+            _ => None,
+        }
+    });
+    let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
+        Ok(n) => n,
+        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+    };
+    Ok(nearest.nearest.is_some_and(|(d, _)| d <= tracer.tol))
+}
+
 /// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end
 /// (row `PF1495`: an inner link of a chain whose rail leaves its face partway), whose section
 /// in the edge's own plane there, solved from the edge's own point there, has both feet on
@@ -3768,7 +3813,7 @@ fn end_on_faces(
         let Ok(station) = tracer.blend.station_from(t, here.uv) else {
             continue;
         };
-        if feet_off(tracer, &here, &station, reach)?.is_none() {
+        if feet_off(tracer, &here, &station, reach, true, budget, stop)?.is_none() {
             return Ok(Some((t, station.uv())));
         }
     }
@@ -3832,7 +3877,9 @@ fn march_run<R: Reach>(
     if let Some(out) = R::solved(reading.faces, first, &tracer.blend) {
         return Ok(out);
     }
-    if let Some(face) = feet_off(tracer, reading, &first, reach)? {
+    // a station at an end of the edge (row PF2222): a foot on the boundary there is on
+    let at_end = tracer.edge_t.contains(&tm);
+    if let Some(face) = feet_off(tracer, reading, &first, reach, at_end, budget, stop)? {
         return Err(TraceError::StartsOutside { edge: e, face });
     }
     // the first station is on both faces: a trace that asks no more ends here (row `PF987`)

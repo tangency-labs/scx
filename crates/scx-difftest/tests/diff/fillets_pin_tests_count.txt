@@ -97,7 +97,7 @@ pt-1154e814f9962406#0 built - pin=built -
 pt-1173c7a786554e1e#0 built - pin=built -
 pt-11785038634bd32e#0 built - pin=built -
 pt-118fabf9923343f5#0 built - pin=built -
-pt-11f84741e96e9833#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-11f84741e96e9833#0 built - pin=built -
 pt-1255b3989e47b372#0 built - pin=built -
 pt-12643e9c2fce47b2#0 built sampled pin=built owed=RailBand
 pt-12775fb0b0c20595#0 built - pin=built -
@@ -363,7 +363,7 @@ pt-3b1aa87652e1a25e#0 built - pin=built -
 pt-3b1bbbae6452f27f#0 built sampled pin=built owed=RailBand
 pt-3b1cace50ff3cac2#0 built - pin=built -
 pt-3b55f1bc13b899e2#0 built sampled pin=built owed=RibTrace
-pt-3b8a208cd6c2fad9#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-3b8a208cd6c2fad9#0 built - pin=built -
 pt-3bcb4c3cc3509107#0 unsupported - pin=refused BL16: blend_unrolled Blocked
 pt-3bcdafb31ec710fa#0 built - pin=built -
 pt-3c8b6fa7f36328e9#0 built - pin=built -

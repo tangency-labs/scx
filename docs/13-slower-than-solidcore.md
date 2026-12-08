@@ -19,6 +19,21 @@ Each entry gives:
 
 ## Entries
 
+### The slanted block's chain round rolling from the strip onto the 90 round (PF2222, fillets pin tests, 2026-12-06)
+
+scx `area-repin-fillet-gaps6-1` against solidcore ba1011fe0d: user-mode instructions on one pinned core, best of 3. The pin's op is a probe that loads the record and runs `blend_ordered`, less the same run with the op skipped; scx's is `scx_blend::blend_with` alone, less the run that skips it (no volume, no check).
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| pin_tests/fillets pt-11f84741e96e9833#0 (r 14) | 0.886G | 7.411G | 8.4 |
+| pin_tests/fillets pt-3b8a208cd6c2fad9#0 (r 10 sqrt 2 - 0.01) | 0.822G | 7.387G | 9.0 |
+
+**Where the time goes** (perf, pt-11f84741): the certified blend nets of the chain's round, `scx_surface::blend::net` series products and sums (about 16%), interval products and NURBS surface enclosures. The start rule PF2222 adds (one `nearest_run` over the face's edges at an end station) is not visible. Main refused both (unsupported), so there is no earlier built cost.
+
+**Tried:** nothing beyond the profile; the cost is the net route the trace takes for the arc link and the roll-on pieces, not this slice's change.
+
+**Ideas left:** split the 7.4G by link (the arc link's net, the top line's roll-on piece) before choosing; not measured.
+
 ### The drafted peg's front and concave rounds together (PF1014, fillets, 2026-12-04)
 
 scx `pf1014` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh fillets <case> pf1014`: user-mode instructions on one core.

@@ -2546,3 +2546,57 @@ fn a_rim_round_ending_on_a_notch_of_a_large_ring_meets_the_notch_round_as_the_pi
         "sampled into the tangent end"
     );
 }
+
+/// Row PF2222: the pin's T-4583 test (`a_chain_round_that_rolls_onto_a_round_its_end_face_misses_names_the_size_that_builds`,
+/// #26637) on its own input bodies: the slanted prism with its top front edge rounded 90, the
+/// slanted face's chain rounded 14 (`pt-11f84741e96e9833`) and at the size the pin names, 10
+/// sqrt 2 less its fit margin (`pt-3b8a208cd6c2fad9`). On the top edge the ball's foot on the
+/// 10-wide strip lies on the strip only near the edge's open back end, so the link's trace
+/// starts from that end's section and its rail rolls across the strip's smooth edge onto the
+/// 90 round. At that end the section's foot on the slanted face lies on the face's edge with
+/// the back face, and the pin's body puts it 5.2e-13 outside: it is on the boundary within
+/// the tolerance (`trace::on_boundary`). Before, the link was read off the strip from every
+/// start (`blend_unrolled NotLine`). Each builds the pin's volume, a solid with no Full-check
+/// finding; the one pair the check leaves undecided at the roll-across is row PF2331.
+#[test]
+fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    // the pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 4131bc6f52f977ed, 4131ba9dfc63a12e)
+    for (name, pin) in [
+        ("pt-11f84741e96e9833", 1_162_351.324_119_086_6),
+        ("pt-3b8a208cd6c2fad9", 1_161_885.985_895_227_2),
+    ] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let read = scx_built(c, |body, _, _, cx, _| {
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .map_err(|e| format!("check {e:?}"))?;
+            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+                return Err(format!("{}: {:?}", found.class.name(), found.list));
+            }
+            // row PF2331: the check leaves the strip against the new round undecided where
+            // the rail rolls across the strip's smooth edge onto the 90 round (y = 90), the
+            // two meeting tangentially there; nothing else is undecided
+            let pf2331 = |u: &scx_check::Undecided| {
+                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                    if a.index() == 0 && b.index() == 8)
+            };
+            if found.undecided.len() != 1 || !found.undecided.iter().all(pf2331) {
+                return Err(format!("undecided {:?}", found.undecided));
+            }
+            scx_volume(&body)
+        });
+        let v = match read {
+            Ok(Ok(v)) => v,
+            Ok(Err(why)) => panic!("{name}: {why}"),
+            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+        };
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{name}: {v} against the pin's {pin}"
+        );
+    }
+}
