@@ -124,7 +124,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map};
 use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
-    LoopRecord, UseGeom, VertexId,
+    LoopRecord, Origin, UseGeom, VertexId,
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
@@ -1960,9 +1960,15 @@ fn join_in(
                     return Err(defect());
                 };
                 let x = t.add_edge(g).map_err(|_| defect())?;
+                // Each piece lies on the hole's edge: a piece of it (PF2315).
+                t.derive(x, Origin::Edge(r.edge)).map_err(|_| defect())?;
                 es.insert(b.edge, x);
                 uses.push(EdgeUse::new(x, sense, placeholder.clone()));
                 at = next;
+                // A vertex between two pieces is new, on the hole's edge.
+                if at != r.start {
+                    t.derive(at, Origin::Edge(r.edge)).map_err(|_| defect())?;
+                }
             }
             if at != r.start {
                 return Err(defect());
@@ -2013,10 +2019,19 @@ fn join_in(
                 g.ends = map_ends(g.ends)?;
                 let ends = g.ends;
                 let x = t.add_edge(g).map_err(|_| defect())?;
+                // Each half lies on the hole's edge: a piece of it (PF2315).
+                t.derive(x, Origin::Edge(r.edge)).map_err(|_| defect())?;
                 es.insert(b.edge, x);
                 halves.push((x, ends));
             }
             halves.sort_by_key(|(_, ends)| !ends.contains(&r.end));
+            // The middle, the halves' shared end, is new, on the hole's edge.
+            let middle = halves.first().and_then(|(_, [p, q])| {
+                [*p, *q].into_iter().find(|v| *v != r.end && *v != r.start)
+            });
+            if let Some(v) = middle {
+                t.derive(v, Origin::Edge(r.edge)).map_err(|_| defect())?;
+            }
             let uses: Vec<EdgeUse> = halves
                 .iter()
                 .enumerate()
