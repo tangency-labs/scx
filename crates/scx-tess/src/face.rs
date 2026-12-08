@@ -28,7 +28,7 @@ use crate::cdt::{CdtError, Lenient, triangulate_as};
 pub(crate) use crate::curved::Written;
 use crate::curved::{
     CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners, curved_face, folds,
-    gather, refine, side_key,
+    gather, refine, side_folds, side_key,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
@@ -1765,7 +1765,7 @@ fn grid_face(
         g.place(mesh, lines, face, s, grid, budget)?;
     }
     let from = mesh.triangles.len();
-    let side = |c: &Corners, i: usize, j: usize| Grid::side_fails(surface, c, i, j);
+    let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
     refine(
         mesh, face, s, grid.mesh, chord, bound, &side, grid.zone, None, budget, stop,
     )?;
