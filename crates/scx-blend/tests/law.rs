@@ -2018,7 +2018,9 @@ fn curved_law_on(body: &Brep, whole: f64, l: &[f64]) -> (usize, f64, f64) {
         .faces()
         .find(|f| matches!(f.surface(), Surface::Procedural(_)))
         .unwrap_or_else(|| panic!("{l:?}: no round face"));
-    let bound = round.accuracy().map_or(0.0, |a| a.length().mm());
+    // The net's certified record rides on its rim edges (`crease_net`), not on the face's
+    // pcurve bounds, so the face's rim record is the net's bound (research 98).
+    let bound = round.rim_accuracy().map_or(0.0, |a| a.length().mm());
     let most = l.iter().copied().fold(0.0, f64::max);
     let area = core::f64::consts::FRAC_PI_2 * most * (20.0 + 2.0 * most);
     (out.faces().count(), whole - v, bound * area)

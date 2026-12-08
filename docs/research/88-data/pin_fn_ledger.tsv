@@ -3975,7 +3975,7 @@ solidcore::topology::face::p2::surface	solidcore-kernel	topology/face/p2.rs	252	
 solidcore::topology::face::p2::surface_deref	solidcore-kernel	topology/face/p2.rs	257	3	brep	replaced	scx-brep views (Face, Edge, ... iterators over the records)	JUDGED	PI-brep	face accessors, collections and class-kind plumbing
 solidcore::topology::face::p2::uv_domain	solidcore-kernel	topology/face/p2.rs	266	3	brep	replaced	direct call of `face` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::topology::face::p2::rectangular_trim	solidcore-kernel	topology/face/p2.rs	276	3	brep	replaced	direct call of `face` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::topology::face::p2::tolerance	solidcore-kernel	topology/face/p2.rs	285	3	brep	replaced	direct call of `face` (forwarder: no logic of its own)	JUDGED	R5	
+solidcore::topology::face::p2::tolerance	solidcore-kernel	topology/face/p2.rs	285	3	brep	replaced	scx_brep::query::face_accuracy	JUDGED	R5	face-accuracy-2 (12-08, PF2329 S1): the pin's face tolerance is its own (least of its edges' at load, raised only by an edge-to-face gap); scx derives it from the uses' pcurve bounds only, never the edges' or vertices' records (research 98)
 solidcore::topology::face::p2::set_uv_domain	solidcore-kernel	topology/face/p2.rs	294	4	brep	replaced	direct call of `face_mut` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::topology::face::p2::set_faceuse	solidcore-kernel	topology/face/p2.rs	304	4	brep	replaced	direct call of `face_mut` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::topology::face::p2::upward_faceuse	solidcore-kernel	topology/face/p2.rs	315	3	brep	replaced	direct call of `face` (forwarder: no logic of its own)	JUDGED	R5	
