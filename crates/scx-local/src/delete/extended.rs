@@ -1501,6 +1501,7 @@ pub(super) fn own_band_run(
         Surface::Cylinder(k) => k.frame(),
         Surface::Cone(k) => k.frame(),
         Surface::Sphere(k) => k.frame(),
+        Surface::Torus(k) => k.frame(),
         Surface::Plane(pl) => pl.frame(),
         _ => return Ok(None),
     };
@@ -1517,8 +1518,8 @@ pub(super) fn own_band_run(
     if n != 4 || (i + 2) % n != j || !rims.contains(&a.pos) {
         return Ok(None);
     }
-    // A cylinder's or cone's axis must be the torus's, a sphere's centre on it (a plane across
-    // it is square to it already).
+    // A cylinder's, cone's or torus's axis must be the torus's, a sphere's centre on it (a
+    // plane across it is square to it already).
     let z = t.frame().z().as_vec();
     let o = t.frame().origin();
     let off = nframe.origin() - o;
@@ -1549,7 +1550,7 @@ pub(super) fn own_band_run(
     // from the axis, height along it) about the torus's centre: the tube's section is the
     // circle about `(big, 0)` of radius `small`. A cylinder's meridian is the line at its
     // radius, a plane's the line at its height, a cone's the line through two of its points, a
-    // sphere's the circle about its centre. The band first meets it on its way round from the
+    // sphere's the circle about its centre, a torus's its tube's circle. The band first meets it on its way round from the
     // own rim.
     let (big, small) = (t.major().mm(), t.minor().mm());
     let w = p_own - o;
@@ -1588,6 +1589,13 @@ pub(super) fn own_band_run(
         Surface::Sphere(k) => {
             tube_meets_circle(big, small, Point2::new(0.0, off.dot(z)), k.radius().mm())
         }
+        // A coaxial ring torus's meridian is its own tube's section.
+        Surface::Torus(k) if k.pole().is_none() => tube_meets_circle(
+            big,
+            small,
+            Point2::new(k.major().mm(), off.dot(z)),
+            k.minor().mm(),
+        ),
         _ => return Ok(None),
     };
     if meets.is_empty() {
@@ -1809,12 +1817,26 @@ fn seam_run(
         Surface::Cylinder(k) => Some(k.invert(p, None).foot().at),
         Surface::Cone(k) => Some(k.invert(p, None).foot().at),
         Surface::Sphere(k) => Some(k.invert(p, None).foot().at),
+        Surface::Torus(k) => Some(k.invert(p, None).foot().at),
         _ => None,
     };
     let (Some(fb), Some(fc)) = (foot(p_b), foot(pc)) else {
         return Ok(None);
     };
     let (ub, vb, vc) = (fb.x, fb.y, fc.y);
+    // A torus's `v` is periodic too: the run on (the plain `v` interval between the rim and
+    // the circle) must lie off the face, so it must not overlap the face's own `v` span (its
+    // record's, at any turn) by more than the length resolution read round the tube.
+    if let (Surface::Torus(k), Some(uv)) = (nb.surface(), nrec.uv_extent()) {
+        let slack = work.tol / (core::f64::consts::TAU * k.minor().mm());
+        let (lo, hi) = (vb.min(vc), vb.max(vc));
+        let (flo, fhi) = (uv.min().y, uv.max().y);
+        for turn in [-1.0, 0.0, 1.0] {
+            if hi.min(fhi + turn) - lo.max(flo + turn) > slack {
+                return Ok(None);
+            }
+        }
+    }
     let wall = Extent2d::from_corners(
         Point2::new(ub, vb.min(vc)),
         Point2::new(ub + period, vb.max(vc)),
@@ -1844,7 +1866,7 @@ fn tube_meets_line(big: f64, small: f64, m: Point2, d: Vec2) -> Vec<Point2> {
 }
 
 /// Where the tube's section, the circle about `(big, 0)` of radius `small`, meets the circle
-/// about `c` of radius `r` (a sphere's meridian): none, or both.
+/// about `c` of radius `r` (a sphere's meridian, or a coaxial torus's tube): none, or both.
 fn tube_meets_circle(big: f64, small: f64, c: Point2, r: f64) -> Vec<Point2> {
     let t = Point2::new(big, 0.0);
     let dv = c - t;

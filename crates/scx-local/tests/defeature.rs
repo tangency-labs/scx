@@ -2356,3 +2356,94 @@ fn a_groove_s_rim_closed_by_its_own_patch_with_the_other_capped_is_refused() {
         }
     }
 }
+
+/// A drum of radius 8 and height 7 waisted by a ring torus (major 11, minor 4, its centre circle
+/// at height 5: the wall is the torus's inner side from height `5 - sqrt 7` up), grooved by a
+/// tube of radius 1 about the top rim circle (radius `11 - sqrt 12`, on the waist): the body,
+/// the tube's centre, the wall's foot on the waist, and the groove's rims on the waist (`W`,
+/// below) and on the top (`T`); `Q` the tube's other meeting with the waist (above).
+fn waisted_drum() -> (Brep, Point2, Point2, [Point2; 3]) {
+    let p = Point2::new;
+    let o = p(11.0, 5.0);
+    let c = p(11.0 - 12.0_f64.sqrt(), 7.0);
+    let foot = p(8.0, 5.0 - 7.0_f64.sqrt());
+    let [a, b] = circles_meet(c, 1.0, o, 4.0);
+    let (w, q) = if a.y < b.y { (a, b) } else { (b, a) };
+    let t = p(c.x - 1.0, 7.0);
+    let body = revolved(vec![
+        Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), foot),
+        Segment::arc(o, foot, w, Sense::Reversed),
+        Segment::arc(c, w, t, Sense::Reversed),
+        Segment::line(t, p(0.0, 7.0)),
+        Segment::line(p(0.0, 7.0), p(0.0, 0.0)),
+    ]);
+    (body, c, foot, [w, t, q])
+}
+
+/// PF2133: the groove of [`waisted_drum`] deleted, one rim closed by its own patch and the other
+/// run on. Top rim own: the band round the tube from the top rim over to where it meets the
+/// waist's tube again (`Q`), and the waist run on up to it (`extended::own_band_run`, a coaxial
+/// ring torus's meridian its tube's circle, its `v` run kept off the face's own span). Wall rim
+/// own: the band from the wall rim outward round the tube to the top's plane (a plane
+/// neighbour, as LL12-2), at the tube's outer equator. Pin probe (ba1011fe0d, a cylinder less
+/// two tori): top own builds 1292.1177641934712, wall own 1291.7763271672209 (6 faces). Truth by
+/// Pappus.
+#[test]
+fn a_waist_groove_s_rim_closed_by_its_own_patch_meets_the_other_run_on() {
+    let p = Point2::new;
+    let o = p(11.0, 5.0);
+    let turn = |a: f64| a.rem_euclid(2.0 * PI);
+    let (b, c, foot, [w, t, q]) = waisted_drum();
+    for (top_own, pin) in [(true, 1292.1177641934712), (false, 1291.7763271672209)] {
+        let truth = if top_own {
+            turned_volume(&[
+                Mer::L(p(0.0, 0.0), p(8.0, 0.0)),
+                Mer::L(p(8.0, 0.0), foot),
+                Mer::A(o, 4.0, turn(ang(o, foot)), turn(ang(o, q))),
+                Mer::A(c, 1.0, ang(c, q), ang(c, t)),
+                Mer::L(t, p(0.0, 7.0)),
+                Mer::L(p(0.0, 7.0), p(0.0, 0.0)),
+            ])
+        } else {
+            let out = p(c.x + 1.0, 7.0);
+            turned_volume(&[
+                Mer::L(p(0.0, 0.0), p(8.0, 0.0)),
+                Mer::L(p(8.0, 0.0), foot),
+                Mer::A(o, 4.0, turn(ang(o, foot)), turn(ang(o, w))),
+                Mer::A(c, 1.0, ang(c, w), 0.0),
+                Mer::L(out, p(0.0, 7.0)),
+                Mer::L(p(0.0, 7.0), p(0.0, 0.0)),
+            ])
+        };
+        assert!((truth - pin).abs() < 1e-6, "{top_own}: {truth} {pin}");
+        let tori: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+            .map(|f| (f.id(), f.bounding_box().unwrap().max().z))
+            .collect();
+        // The groove reaches the top (height 7); the waist stays below the tube.
+        let groove = tori.iter().find(|f| f.1 > 6.99).unwrap().0;
+        let waist = tori.iter().find(|f| f.1 <= 6.99).unwrap().0;
+        let lid = b
+            .faces()
+            .find(|f| f.bounding_box().unwrap().min().z > 6.99)
+            .unwrap()
+            .id();
+        let (on_top, on_waist) = (loop_edge(&b, groove, lid), loop_edge(&b, groove, waist));
+        let (tr, wr) = if top_own {
+            (Rebuild::FromFeature, Rebuild::Extend)
+        } else {
+            (Rebuild::Extend, Rebuild::FromFeature)
+        };
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(on_top, tr)
+                .loop_closed_by(on_waist, wr)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        full_clean(&done.body);
+    }
+}
