@@ -718,6 +718,56 @@ fn a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// Row `PF2274` (the pin's `seam_turn::join_at`, its `delete_topological_vertex_joining`;
+/// the pin test's own body, case `pt-27a2c0d4`): [`a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin`]
+/// with the mouth's two pieces on two curve values, as the pin's body carries them (two
+/// intersection curves the touch split), not one. The second piece's curve is the same
+/// curve with a knot inserted, so the solid is unchanged and the twin's volume and counts
+/// are still its truth. The seam turn joins the pieces across two curves where they run on
+/// G1 ([`scx_brep::Draft::join_curves_at`]), as the pin joins them, and the blend then
+/// builds the twin's solid, which checks clean; with the pieces left apart the round's
+/// joint at the touch stood 5e-3 off its rib and was refused (`Unbounded`).
+#[test]
+fn a_hole_s_mouth_pieces_on_two_curves_join_across_the_seam_turn() {
+    let off = 2.0 + 1e-5;
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for (name, size, section) in kinds(0.3) {
+        let twin = radial_hole(90.0, off, 20.0, &[10.0]);
+        let picked = mouth(&twin, 90.0, off, 10.0);
+        let reference = blended_counts(&twin, &[(picked, size.clone(), section)], false)
+            .unwrap_or_else(|e| panic!("{name} on the twin a quarter turn round: {e}"));
+        let body = radial_hole(0.0, off, 20.0, &[10.0]);
+        let both = mouth(&body, 0.0, off, 10.0);
+        assert_eq!(both.len(), 2, "the mouth's pieces");
+        let mut draft = body.edit();
+        let g = draft.edge_mut(both[1]).unwrap();
+        let EdgeShape::Curve { curve, interval } = &mut g.shape else {
+            panic!("the second piece has a curve");
+        };
+        let scx_curve::Curve::Nurbs(n) = curve else {
+            panic!("the mouth's pieces are B-spline curves: {curve:?}");
+        };
+        let d = n.domain();
+        let at = d.min() + 0.37 * (d.max() - d.min());
+        *curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(n.insert_knot(at, 1).unwrap()));
+        let _ = interval;
+        let (body, _) = draft.finish(&doc).unwrap();
+        let curve_of = |e: EdgeId| match body.edge(e).unwrap().shape() {
+            EdgeShape::Curve { curve, .. } => curve.clone(),
+            EdgeShape::Collapsed => panic!("collapsed"),
+        };
+        assert_ne!(curve_of(both[0]), curve_of(both[1]), "two curve values");
+        match blended_counts(&body, &[(both.clone(), size.clone(), section)], true) {
+            Ok(got) if (got.0 - reference.0).abs() < 1e-7 * reference.0 && got.1 == reference.1 => {
+            }
+            Ok(got) => failed.push(format!("{name}: {got:?} against the twin's {reference:?}")),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// The pin's `a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart`
 /// (solidcore#3474): two of [`radial_hole`]'s holes at z 8 and z 22 of a cylinder r 10, h 30,
 /// both walls 1e-5 from its seam, so that both mouths touch the seam. A round or chamfer on

@@ -551,7 +551,7 @@ pub(super) fn turn(
             return Err(shape());
         }
         let mut t = laid(draft, face, (read, rec, w), c, by, doc)?;
-        t.joins = super::chain::join_inner(draft, &[l.left], doc);
+        t.joins = super::chain::join_left(draft, l.left, doc);
         t.slid = true;
         t.lifted = Some((carried, input));
         Ok(t)

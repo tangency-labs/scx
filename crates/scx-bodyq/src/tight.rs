@@ -17,7 +17,9 @@
 //!   Across a knot of a NURBS curve the derivative's enclosure holds both sides, so a kink
 //!   is a candidate until it is pinned down. A B-spline's spans (rational or not) are first
 //!   read by their control hulls, and only those whose hull passes the best known value by
-//!   more than the tolerance are searched.
+//!   more than the tolerance are searched. A whole rational quadratic span between double
+//!   knots (a circle's or a screw path's arc) has its largest in closed form instead
+//!   ([`conic_span_max`]), so it is never searched.
 //! - **The interior.** The face's uv hull is searched the same way with
 //!   [`Surface::along`], which also encloses the two partials of the coordinate. A cell with a
 //!   partial that excludes 0 has no critical point; a cell [`Face::side_of_cell`] proves
@@ -34,7 +36,9 @@
 //!   that proves it outside has its largest on the boundary. A revolution about a world
 //!   axis is bounded from its generator: along the axis by the generator's own extreme,
 //!   across it by the generator's largest distance from the axis (PF1689, `Run::revolved`);
-//!   a face that holds a point reaching the bound within the tolerance takes the bound.
+//!   a face that holds a point reaching the bound within the tolerance takes the bound. An
+//!   extrusion or a drafted wall is affine along its `v` lines, so, as a plane, it has no
+//!   interior extreme the boundary does not reach (PF1689).
 //!   Only a NURBS or other procedural face, a horn torus, or a region test that cannot tell
 //!   (the point near the boundary) runs the cells. The search's cells each ask the region, which is what made a sphere's
 //!   view cost milliseconds.
@@ -1496,7 +1500,8 @@ struct HullScan {
     /// The largest float value there (the middle of each enclosure): a value the curve
     /// reaches, up to rounding.
     reached: f64,
-    /// The largest control-hull top over the spans left out of `loose`.
+    /// The largest top over the spans left out of `loose`: a control hull's, or a conic
+    /// span's closed form.
     cap: f64,
     /// The pieces of the interval, one per span, whose hull top passes the largest known
     /// value by more than the tolerance: the interval search's starting cells.
@@ -1510,6 +1515,14 @@ struct HullScan {
 /// `NurbsCurve` holds them), so its largest coordinate is at most theirs. Where that top is within `tol` of the largest value known (`known`, or the
 /// curve's value at a knot inside `iv`), the span needs no search; the rest are returned
 /// as cells for it. `None` on any other curve, or where `iv` leaves the knot range.
+///
+/// A degree-2 span that `iv` holds whole and that starts and ends at a knot of multiplicity
+/// 2 or more is a rational quadratic Bezier arc through its first and last control points:
+/// its top is [`conic_span_max`]'s closed form, within a few roundings of the true largest,
+/// so it is never loose, and its end value is the control point's own (no evaluation). A
+/// screw path is all such spans (PF1689: 322 a side on the five-turn screw, which the
+/// search read at every knot and, on its 24 sides, searched in 1624 cells for 72 loose
+/// spans).
 ///
 /// A field-path joint curve is a cubic of tens of thousands of short spans, each within
 /// a hundred nanometres of its chord, so nearly every hull is tight and only the spans at a
@@ -1537,12 +1550,13 @@ fn hull_scan(
     }
     let knots = n.knots();
     let points = n.points();
+    let weights = n.weights();
     let value = |t: f64| {
         let q = curve.point_over(Ivl::from(t));
         signed(pick(q.x, q.y, q.z, axis), sign)
     };
     // The spans meeting `iv`, each as its piece of `iv` and its hull top.
-    let mut spans: Vec<(f64, f64, f64)> = Vec::new();
+    let mut spans: Vec<(f64, f64, f64, bool)> = Vec::new();
     let mut floor = f64::NEG_INFINITY;
     let mut reached = f64::NEG_INFINITY;
     let first = knots.partition_point(|&k| k <= a).checked_sub(1)?;
@@ -1555,6 +1569,48 @@ fn hull_scan(
             continue;
         }
         let cps = points.get(i.checked_sub(p)?..=i)?;
+        let (s0, s1) = (k0.max(a), k1.min(b));
+        // A whole conic span: its largest in closed form, decided with no cell.
+        let whole = s0 == k0 && s1 == k1;
+        let conic = match cps {
+            [q0, q1, q2]
+                if p == 2
+                    && whole
+                    && knots.get(i - 1) == Some(&k0)
+                    && knots.get(i + 2) == Some(&k1) =>
+            {
+                let w = match weights.map(|w| w.get(i - 2..=i)) {
+                    None => Some([1.0; 3]),
+                    Some(Some(&[w0, w1, w2])) => Some([w0, w1, w2]),
+                    Some(_) => None,
+                };
+                match ([q0, q1, q2].map(|q| q.get(axis).copied()), w) {
+                    ([Some(x0), Some(x1), Some(x2)], Some(w)) => {
+                        let x = [sign * x0, sign * x1, sign * x2];
+                        conic_span_max(x, w).map(|peak| (peak, x[2]))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        // (`None` only for control values or weights not finite, which the hull below
+        // reads as before.)
+        if let Some((peak, end)) = conic {
+            if let Some(t) = peak.at {
+                let v = value(k0 + t * (k1 - k0));
+                if v.is_finite() {
+                    reached = reached.max(v.mid());
+                }
+            }
+            if s1 < b {
+                // The span ends at its last control point (a knot of multiplicity 2).
+                floor = floor.max(end);
+                reached = reached.max(end);
+            }
+            spans.push((s0, s1, peak.top, true));
+            continue;
+        }
         let mut top = f64::NEG_INFINITY;
         for q in cps {
             top = top.max(sign * q.get(axis).copied()?);
@@ -1563,7 +1619,6 @@ fn hull_scan(
         if !top.is_finite() {
             return None;
         }
-        let (s0, s1) = (k0.max(a), k1.min(b));
         if s1 < b {
             let v = value(s1);
             if !v.is_finite() {
@@ -1572,13 +1627,13 @@ fn hull_scan(
             floor = floor.max(v.hi);
             reached = reached.max(v.mid());
         }
-        spans.push((s0, s1, top));
+        spans.push((s0, s1, top, false));
     }
     let known = known.max(floor);
     let mut cap = f64::NEG_INFINITY;
     let mut loose = Vec::new();
-    for &(s0, s1, top) in &spans {
-        if top - known <= tol {
+    for &(s0, s1, top, exact) in &spans {
+        if exact || top - known <= tol {
             cap = cap.max(top);
         } else {
             loose.push((s0, s1, 0));
@@ -1593,10 +1648,60 @@ fn hull_scan(
     })
 }
 
+/// The largest value over `t` in `[0, 1]` of the rational quadratic Bezier span with control
+/// values `x` and positive weights `w` (one coordinate of a conic span of a NURBS curve: a
+/// circle's or a screw path's), in closed form: its top rounded up, and the Bezier parameter
+/// of an interior peak (`None` where the largest is at an end).
+///
+/// The span is `N(t) / D(t)` with `D > 0`, so it stays at or below `c` exactly where
+/// `N - c D`, the quadratic of Bernstein coefficients `w_j (x_j - c)`, does. With both end
+/// coefficients at or below 0 and the middle one above, that holds iff the middle's square
+/// is at most the ends' product. Where `x_1` is above both ends, the largest `c` is the root
+/// of `w_1^2 s^2 = w_0 w_2 (s - u_0)(s - u_2)` in `s = x_1 - c` between 0 and
+/// `min(u_0, u_2)` (`u_j = x_1 - x_j`), which is
+/// `s = 2 W u_0 u_2 / (W (u_0 + u_2) + sqrt(W (W (u_0 - u_2)^2 + 4 V u_0 u_2)))`
+/// (`W = w_0 w_2`, `V = w_1^2`): every term positive, so its enclosure holds no
+/// cancellation and its lower end bounds the top from above to within a few roundings
+/// of `x_1`. Elsewhere the largest is the larger end, a control value the span passes
+/// through. The peak is where the quadratic's middle meets its ends,
+/// `t / (1 - t) = w_1 s / (w_2 (u_2 - s))`.
+fn conic_span_max(x: [f64; 3], w: [f64; 3]) -> Option<Peak> {
+    let [x0, x1, x2] = x;
+    if !(x.iter().chain(&w).all(|v| v.is_finite()) && w.iter().all(|&v| v > 0.0)) {
+        return None;
+    }
+    let ends = x0.max(x2);
+    if x1 <= ends {
+        return Some(Peak {
+            top: ends,
+            at: None,
+        });
+    }
+    let (u0, u2) = (Ivl::from(x1) - Ivl::from(x0), Ivl::from(x1) - Ivl::from(x2));
+    let ww = Ivl::from(w[0]) * Ivl::from(w[2]);
+    let v = Ivl::from(w[1]) * Ivl::from(w[1]);
+    let d = u0 - u2;
+    let disc = ww * (ww * d * d + Ivl::from(4.0) * v * u0 * u2);
+    let s = Ivl::from(2.0) * ww * u0 * u2 / (ww * (u0 + u2) + disc.sqrt());
+    if !(s.is_finite() && s.lo >= 0.0) {
+        return None;
+    }
+    let top = (Ivl::from(x1) - Ivl::from(s.lo)).hi.min(x1).max(ends);
+    let sm = s.mid();
+    let y = w[1] * sm / (w[2] * (u2.mid() - sm));
+    let t = y / (1.0 + y);
+    Some(Peak {
+        top,
+        at: (t > 0.0 && t < 1.0).then_some(t),
+    })
+}
+
 /// The closed form of one side's interior extreme on an analytic surface (research 74, BW12).
 ///
 /// Over a surface the coordinate's critical points are:
 /// - a plane: none (linear, or constant when the normal is along the axis);
+/// - an extrusion or a drafted wall (procedural, affine in `v`): none the boundary does not
+///   reach, as for a plane along each `v` line;
 /// - a cylinder: only where its axis is square to the coordinate, and then a whole generator
 ///   line at the coordinate's top, which a face holding any of it leaves by its boundary;
 /// - a cone: its apex, and the generator line where the coordinate is flat (same argument);
@@ -1612,6 +1717,19 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
     let uv = face.uv_box();
     match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => Interior::Boundary,
+        // Ruled along `v`: an extrusion `G(u) + v d` and a drafted wall
+        // `place(G(u) + v (k + t n(u)))` are affine in `v` at each `u`. Through a point inside
+        // the face, the `v` line runs both ways to the face's boundary (its uv region is
+        // bounded), and the coordinate is affine along it, so it is no larger inside than at
+        // one of those two boundary points.
+        Surface::Procedural(p)
+            if matches!(
+                p.definition(),
+                Definition::Extrusion(_) | Definition::DraftWall(_)
+            ) =>
+        {
+            Interior::Boundary
+        }
         Surface::Sphere(s) => {
             let o = s.frame().origin();
             let r = s.radius().mm();

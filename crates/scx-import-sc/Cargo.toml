@@ -22,6 +22,8 @@ scx-stitch = { path = "../scx-stitch" }
 scx-mass = { path = "../scx-mass" }
 # A Boolean on an opened threaded body (PF1270).
 scx-boolean = { path = "../scx-boolean" }
+# The full check of opened bodies (PF2119).
+scx-check = { path = "../scx-check" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 

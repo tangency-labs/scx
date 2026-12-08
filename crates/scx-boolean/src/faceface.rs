@@ -211,6 +211,19 @@ impl Stated {
             on_surface: [a0.max(b0), a1.max(b1)],
         }
     }
+
+    /// The bounds of the curve moved by at most `d` (mm) anywhere: each grows by `d`, the
+    /// claim kept (PF2118's moved end control point).
+    fn moved(self, d: f64) -> Self {
+        let d = Length::from_mm(d);
+        Self {
+            curve: match self.curve {
+                CurveBound::ToIntersection(l) => CurveBound::ToIntersection(l + d),
+                CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(l + d),
+            },
+            on_surface: self.on_surface.map(|o| o + d.mm()),
+        }
+    }
 }
 
 /// An operand edge lying on a face of the other operand over a piece inside that face.
@@ -2613,6 +2626,11 @@ impl Found {
             if a.contact != b.contact {
                 continue;
             }
+            // A speck at the node is dropped, not joined (PF2118).
+            if let Some(a_is) = speck_of(&a.curve, &b.curve, tol.mm()) {
+                past_speck(&mut arcs, i, j, a_is)?;
+                continue;
+            }
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 continue;
             };
@@ -2668,6 +2686,11 @@ impl Found {
             let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
                 break;
             };
+            // A speck across the rim is dropped, not joined (PF2118).
+            if let Some(a_is) = speck_of(&a.curve, &b.curve, tol.mm()) {
+                past_speck(&mut arcs, i, j, a_is)?;
+                continue;
+            }
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 break;
             };
@@ -2787,6 +2810,101 @@ struct Arc3 {
     closed: bool,
     /// Its sampled deviation where it was taken by the sampled span test (`Found::sampled`).
     sampled: Option<Measured>,
+}
+
+/// Where one of two arcs met end to start (`a`'s end at `b`'s start, at a seam node or
+/// across a rim) is a speck, whether it is `a` (PF2118). A speck is an arc whose control
+/// points all lie within `tol` of the joint (the arc lies in their hull, its weights all
+/// positive): no span of the section at the resolution, but a window cut a rounding past a
+/// periodic face's seam (the trace there starts within a rounding before the seam it then
+/// crosses). Joined, it would leave the edge a first or last span of no length, its two end
+/// control points one point, which the curve's shape check fails (`StartPoles`) as its
+/// trim's does (`TrimShape:Sharp`). `None` where neither is one, or both are.
+fn speck_of(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> Option<bool> {
+    let joint = a.points().last()?;
+    let is = |x: &NurbsCurve<3>| {
+        x.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
+            && x.points().iter().all(|p| {
+                let d: f64 = p.iter().zip(joint).map(|(u, v)| (u - v) * (u - v)).sum();
+                d.sqrt() <= tol
+            })
+    };
+    match (is(a), is(b)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// Arcs `i` (ending at the joint) and `j` (starting there) as the one that is not a speck
+/// ([`speck_of`]; `a_is` says it is arc `i`), which takes the speck's far end. Its own end
+/// control point at the joint moves to the speck's far end (within `tol`): the arc then ends
+/// at the node it is said to end at, not the speck's length short of it, where the edge it
+/// makes would otherwise be stretched back to its vertex. A control point moved by `d` moves
+/// the curve by at most `d` (its rational basis function is at most one where the weights
+/// are positive), so the kept arc states the worse of the two bounds widened by `d`, and its
+/// sampled deviation likewise (a curve's weights are positive by construction). A move
+/// [`with_end`] cannot make (no point, a point not finite) refuses the branch as
+/// uncertified: keeping the unmoved curve would leave the gap at the joint.
+fn past_speck(arcs: &mut Vec<Arc3>, i: usize, j: usize, a_is: bool) -> Result<(), SsiError> {
+    let (lo, hi) = (i.min(j), i.max(j));
+    let x = arcs.remove(hi);
+    let y = arcs.remove(lo);
+    let (a, b) = if i == hi { (x, y) } else { (y, x) };
+    let (ends, rims) = ([a.ends[0], b.ends[1]], [a.rims[0], b.rims[1]]);
+    let (stated, sampled) = (a.stated.max(b.stated), worse(a.sampled, b.sampled));
+    let (kept, far, last) = if a_is {
+        (b, a.curve.points().first().copied(), false)
+    } else {
+        (a, b.curve.points().last().copied(), true)
+    };
+    let pts = kept.curve.points();
+    let old = if last { pts.last() } else { pts.first() }.copied();
+    let (Some(p), Some(old)) = (far, old) else {
+        return Err(uncertified(&kept.curve));
+    };
+    let Some(curve) = with_end(&kept.curve, last, p) else {
+        return Err(uncertified(&kept.curve));
+    };
+    let d = p
+        .iter()
+        .zip(&old)
+        .map(|(u, v)| (u - v) * (u - v))
+        .sum::<f64>()
+        .sqrt();
+    let sampled = match sampled {
+        Some(m) => Some(Measured {
+            acc: Accuracy::new(m.acc.length() + Length::from_mm(d))
+                .ok_or_else(|| uncertified(&kept.curve))?,
+            ..m
+        }),
+        None => None,
+    };
+    let kept = Arc3 {
+        curve,
+        stated: stated.moved(d),
+        ends,
+        rims,
+        sampled,
+        ..kept
+    };
+    arcs.insert(lo, kept);
+    Ok(())
+}
+
+/// `c` with its last (or first) control point moved to `p`: within the distance moved of
+/// `c` everywhere (the point's basis function is at most one), through `p` at that end.
+/// `None` where `c` cannot be rebuilt so (`p` not finite).
+fn with_end<const D: usize>(c: &NurbsCurve<D>, last: bool, p: [f64; D]) -> Option<NurbsCurve<D>> {
+    let mut points = c.points().to_vec();
+    let i = if last {
+        points.len().checked_sub(1)?
+    } else {
+        0
+    };
+    *points.get_mut(i)? = p;
+    let kv = KnotVector::new(c.degree(), c.knots().to_vec()).ok()?;
+    NurbsCurve::new(kv, points, c.weights().map(<[f64]>::to_vec)).ok()
 }
 
 /// The larger of two sampled deviations, where either is one, owing the lesser kind of
@@ -5740,5 +5858,144 @@ mod rim_join_tests {
             arc(1.0, Contact::Tangent, false),
         ];
         assert!(rim_join(&kinds, seams, 1e-9).is_none());
+    }
+}
+
+#[cfg(test)]
+mod speck_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::units::Length;
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_ssi::analytic::Contact;
+    use scx_ssi::general::CurveBound;
+
+    use super::{Arc3, Stated, past_speck, speck_of, with_end};
+
+    const TOL: f64 = 1e-6;
+
+    /// The degree-1 segment from `p` to `q`.
+    fn segment(p: [f64; 3], q: [f64; 3]) -> NurbsCurve<3> {
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![p, q],
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The cubic Bézier through `pts`.
+    fn cubic(pts: [[f64; 3]; 4]) -> NurbsCurve<3> {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts.to_vec(), None).unwrap()
+    }
+
+    /// PF2118's threads: a window cut a rounding past the chamfer cone's seam leaves an arc
+    /// 4.8e-13 long beside the trace across it. Either side of the joint, the speck is the
+    /// one dropped; two arcs of length are joined, and two specks are left to the join.
+    #[test]
+    fn a_speck_beside_an_arc_of_length_is_the_one_dropped() {
+        let o = [0.0, 0.0, 0.0];
+        let long = cubic([o, [0.3, 0.1, 0.0], [0.7, 0.1, 0.0], [1.0, 0.0, 0.0]]);
+        let before = segment([-4.8e-13, 0.0, 0.0], o);
+        assert_eq!(speck_of(&before, &long, TOL), Some(true));
+        let end = [1.0, 0.0, 0.0];
+        let after = cubic([
+            end,
+            [1.0 + 1e-13, 0.0, 0.0],
+            [1.0 + 3e-13, 0.0, 0.0],
+            [1.0 + 4.8e-13, 0.0, 0.0],
+        ]);
+        assert_eq!(speck_of(&long, &after, TOL), Some(false));
+        let next = segment(end, [2.0, 0.0, 0.0]);
+        assert_eq!(speck_of(&long, &next, TOL), None);
+        assert_eq!(
+            speck_of(&before, &segment(o, [4.8e-13, 0.0, 0.0]), TOL),
+            None
+        );
+    }
+
+    /// An arc whose control points reach past the tolerance from the joint is not a speck,
+    /// however short its chord: its hull, not its end points, bounds it.
+    #[test]
+    fn a_short_arc_bulging_past_the_tolerance_is_not_a_speck() {
+        let o = [0.0, 0.0, 0.0];
+        let loop_ish = cubic([o, [0.0, 1e-3, 0.0], [1e-12, 1e-3, 0.0], [1e-12, 0.0, 0.0]]);
+        let long = segment([1e-12, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            speck_of(&segment([-1.0, 0.0, 0.0], o), &loop_ish, TOL),
+            None
+        );
+        assert_eq!(speck_of(&loop_ish, &long, TOL), None);
+    }
+
+    /// The arc of `curve` between nodes `ends`, crossing, stating `bound` (mm).
+    fn arc(curve: NurbsCurve<3>, ends: [usize; 2], bound: f64) -> Arc3 {
+        Arc3 {
+            curve,
+            pcurves: [None, None],
+            stated: Stated {
+                curve: CurveBound::ToIntersection(Length::from_mm(bound)),
+                on_surface: [bound, bound],
+            },
+            contact: Contact::Transversal,
+            ends: ends.map(Some),
+            rims: [false, false],
+            closed: false,
+            sampled: None,
+        }
+    }
+
+    /// The arc kept past a speck ends at the speck's far node, and states a bound that
+    /// covers the move: no point of the moved curve lies farther from the unmoved one than
+    /// the bound grew by, and the bound grew by the move (PF2118).
+    #[test]
+    fn the_arc_kept_past_a_speck_ends_at_its_far_node_and_states_the_move() {
+        let end = [1.0, 0.0, 0.0];
+        let long = cubic([[0.0, 0.0, 0.0], [0.3, 0.1, 0.0], [0.7, 0.1, 0.0], end]);
+        let far = [1.0 + 3e-7, 4e-7, 0.0];
+        let speck = segment(end, far);
+        assert_eq!(speck_of(&long, &speck, TOL), Some(false));
+        let mut arcs = vec![arc(long.clone(), [0, 1], 1e-9), arc(speck, [1, 2], 1e-9)];
+        past_speck(&mut arcs, 0, 1, false).unwrap();
+        let [kept] = arcs.as_slice() else {
+            panic!("one arc, got {}", arcs.len());
+        };
+        assert_eq!(kept.ends, [Some(0), Some(2)]);
+        assert_eq!(kept.curve.points().last(), Some(&far));
+        let moved = 5e-7;
+        let grew = kept.stated.curve.to_surfaces().mm() - 1e-9;
+        assert!((grew - moved).abs() <= 1e-15, "{grew}");
+        assert!(
+            kept.stated
+                .on_surface
+                .iter()
+                .all(|&o| (o - 1e-9 - moved).abs() <= 1e-15)
+        );
+        let d = long.domain();
+        let worst = (0..=200)
+            .map(|k| d.min() + (d.max() - d.min()) * f64::from(k) / 200.0)
+            .map(|t| {
+                let p = long.point(t, Approach::Above).unwrap();
+                let q = kept.curve.point(t, Approach::Above).unwrap();
+                p.iter()
+                    .zip(&q)
+                    .map(|(u, v)| (u - v) * (u - v))
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst <= grew + 1e-15, "{worst} past {grew}");
+        assert!(worst >= moved * (1.0 - 1e-9), "the end moved {worst}");
+    }
+
+    /// A move [`with_end`] cannot make answers `None`, which [`past_speck`] refuses
+    /// (uncertified) rather than keep the unmoved curve and its gap at the joint.
+    #[test]
+    fn an_end_that_cannot_be_moved_is_none() {
+        let long = segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(with_end(&long, true, [f64::NAN, 0.0, 0.0]).is_none());
+        let moved = with_end(&long, false, [0.0, 1e-7, 0.0]).unwrap();
+        assert_eq!(moved.points(), &[[0.0, 1e-7, 0.0], [1.0, 0.0, 0.0]]);
     }
 }

@@ -417,6 +417,75 @@ pub(crate) fn band_clear(
         .all(|x| piece_boxes(x.curve, x.over).is_some_and(|ys| apart_from(&ys, apart + margin)))
 }
 
+/// Whether no point of `rail` can lie inside the band of a straight `band` rail beside `run`
+/// as [`rail_in_band`] judges a point (row `PF2286`): the closed form of the band test where
+/// the band's rail is a line, proved on certified boxes, so a pass needs no samples and owes
+/// no [`Owed::RailBand`](scx_num::cert::Owed::RailBand).
+///
+/// With `a + s u` the band's line, `m` the unit normal of `u` toward the run's first point
+/// and `n` the unit normal of both, a point `p` whose nearest point `r` of the rail's kept
+/// part is inside that part has `p - r = d m + h n`, `d = (p - a)·m`, `h = (p - a)·n`. Every
+/// chord [`rail_in_band`] measures `p` along runs from such an `r` to a point `q` of the run
+/// (its foot on the run, or, past an end of the band's own edge, from the line's point across
+/// from that end to the end: [`past_end_inside`]), and `p` is inside only where
+/// `(p - r)·c / |c| > tol`. Where every point of the run has `(q - a)·m >= 0`, `m·c >= 0`, so
+/// `(p - r)·c / |c| <= max(d, 0) + |h|`. So where that is at most `tol` over the whole rail,
+/// no point of it is inside, and the corner wedge ([`in_corner_wedge`]) is read only for one
+/// that is. Both forms are linear in the point, so certified piece boxes
+/// ([`BAND_PIECES`] a curve) bound them. False where the band's rail is not a line, a piece
+/// cannot be enclosed, or a bound is not met: the samples then judge the pair.
+///
+/// perf: 32 enclosures of the rail and of each run edge, a handful of interval products each.
+pub(crate) fn straight_band_clear(
+    rail: &FaceRail,
+    band: &FaceRail,
+    run: &[RunEdge<'_>],
+    tol: f64,
+) -> bool {
+    let Curve::Line(line) = band.curve() else {
+        return false;
+    };
+    let Some(first) = run.first() else {
+        return false;
+    };
+    let iv = |p: Point3| p.map(Ivl::from);
+    let boxed = |x: &Extent3d| {
+        let (lo, hi) = (x.min(), x.max());
+        Point3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        )
+    };
+    let a = iv(line.origin());
+    let d = line.direction();
+    let u = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+    // `m` along the part of `w` normal to `u`, `n` normal to both: exact up to the
+    // intervals' rounding
+    let w = iv(first.ends[0]) - a;
+    let m = w * u.dot(u) - u * u.dot(w);
+    let n = u.cross(m);
+    let (nm, nn) = (m.dot(m).sqrt(), n.dot(n).sqrt());
+    if !(nm.lo > 0.0 && nn.lo > 0.0) {
+        return false;
+    }
+    let toward = |x: &Extent3d| (boxed(x) - a).dot(m);
+    let run_on_side = run.iter().all(|x| {
+        piece_boxes(x.curve, x.over).is_some_and(|ys| ys.iter().all(|y| toward(y).lo >= 0.0))
+    });
+    if !run_on_side {
+        return false;
+    }
+    piece_boxes(rail.curve(), rail.over()).is_some_and(|xs| {
+        xs.iter().all(|x| {
+            let from = boxed(x) - a;
+            let (across, off) = (from.dot(m) / nm, from.dot(n) / nn);
+            let bound = Ivl::from(across.hi.max(0.0)) + Ivl::from(off.mag());
+            bound.hi <= tol
+        })
+    })
+}
+
 /// A sound bound on the band's width over `band`: no point of the band rail lies farther
 /// than it from the run (the pin's `band_reach_bound`, its first part, #16645). The rail is
 /// enclosed on [`BAND_PIECES`] pieces and each piece is bounded by its farthest distance to
@@ -1523,7 +1592,7 @@ mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, Vec3,
         band_width_bound, in_corner_wedge, judge, misses_line, one_circle, only_touch,
-        rail_in_band, runs_along,
+        rail_in_band, runs_along, straight_band_clear,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
@@ -1880,6 +1949,62 @@ mod tests {
         assert!(wide >= 2.0, "{wide}");
         // a straight edge is read whole: the bound is the width itself, to rounding
         assert!(wide < 2.0 + 1e-12, "{wide}");
+    }
+
+    /// The closed form of the band test on a straight band (row `PF2286`), the band between
+    /// the rail at y = 2 and its edge at y = 0: a rail wholly at or past the band's rail (y = 3,
+    /// a rail leaning out from y = 2, an arc above it) is proved clear and the samples agree;
+    /// one that dips into the band by more than `tol` anywhere (y = 1, a slanted rail ending
+    /// at y = 1.5, an arc about `(50, 11.98)` dipping 0.02 between samples) is not, nor a band
+    /// whose rail is not a line. A rail on the band's rail within `tol` is clear.
+    #[test]
+    fn a_straight_band_is_read_in_closed_form() {
+        use core::f64::consts::PI;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(100.0, 2.0));
+        let tol = 1e-6;
+        let samples = |a: &FaceRail| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+            rail_in_band(a, &band, &run, own, tol, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let arc_about = |cy: f64| {
+            let frame = Frame::new(
+                p(50.0, cy),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let c =
+                Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+            rail(c, 1.5 * PI - 1.1, 1.5 * PI + 2.1)
+        };
+        for clear in [
+            line(p(20.0, 3.0), p(80.0, 3.0)),
+            line(p(20.0, 2.0), p(80.0, 9.0)),
+            line(p(20.0, 2.0 - 0.5 * tol), p(80.0, 2.0)),
+            arc_about(12.5),
+        ] {
+            assert!(straight_band_clear(&clear, &band, &run, tol));
+            assert!(samples(&clear).is_empty());
+        }
+        for dips in [
+            line(p(20.0, 1.0), p(80.0, 1.0)),
+            line(p(20.0, 3.0), p(80.0, 1.5)),
+            arc_about(11.98),
+        ] {
+            assert!(!straight_band_clear(&dips, &band, &run, tol));
+        }
+        let curved = arc(50.0, 0.25 * PI, 0.75 * PI);
+        assert!(!straight_band_clear(
+            &line(p(20.0, 30.0), p(80.0, 30.0)),
+            &curved,
+            &run,
+            tol
+        ));
     }
 
     /// The band between the rail at y = 2 and its edge at y = 0: a rail at y = 1 beside the

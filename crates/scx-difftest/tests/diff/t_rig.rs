@@ -553,7 +553,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 /// not here is new: file it and add its row.
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("blend_dropping", "CurveShape:Kink", "PF2117"),
-    ("boolean", "CurveShape:StartPoles,TrimShape:Sharp", "PF2118"),
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("blend_dropping", "VerticesWithinCoincidence", "PF2120"),
     ("blend_dropping", "SurfaceFlaw:SidesOverlap", "PF2121"),
@@ -780,6 +779,63 @@ fn round_then_cross(
         })
         .collect();
     (found, refused)
+}
+
+/// PF2119: booleans/307's plate (recorded `b77`, seven holes, three pairs touching along a
+/// line) as the pin saves it: each touch line twice, between the same two vertices, each copy
+/// joining one hole's half to the other's. Opened, each pair is one edge of four fins (the
+/// holes' walls tangent along it, ordered by their bends), no vertex moved, and the full check
+/// finds no edge held twice; the subtraction of the eighth hole (call 6) is clean too.
+#[test]
+fn rig_307_touch_line_copies_open_as_edges_of_four_fins() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("booleans/307-tangent-hole-contacts-ring-against-grid.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let open = |rec: &str| {
+        scx_rig::record::open(&tree(&recs[rec]).unwrap(), &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|l| panic!("{rec} opens: {}", l.why()))
+    };
+    let plate = open("b77");
+    let fours = plate.body.edges().filter(|e| e.fins().len() == 4).count();
+    assert_eq!(fours, 3, "one edge of four fins at each touch");
+    assert_eq!(
+        (plate.body.edges().count(), plate.body.vertices().count()),
+        (48, 28),
+        "the record's 51 edges less the three copies, its 28 vertices"
+    );
+    let joined = plate
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.kind == scx_brep::op::WarningKind::Coincident)
+        .count();
+    assert_eq!(joined, 3, "a warning on each kept edge");
+    assert!(matches!(
+        checked(&plate.body, &doc),
+        Verdict::Clean | Verdict::Warned { .. }
+    ));
+    let hole = open("b76");
+    let made = call(
+        "boolean",
+        &case["calls"][6]["params"],
+        &[
+            Operand::opened(&plate.body, &plate.index),
+            Operand::opened(&hole.body, &hole.index),
+        ],
+        &doc,
+    )
+    .unwrap_or_else(|l| panic!("the subtraction builds: {}", land_text(&l)));
+    let [body] = made.as_slice() else {
+        panic!("one body, got {}", made.len());
+    };
+    assert_eq!(body.edges().filter(|e| e.fins().len() == 4).count(), 4);
+    let v = checked(body, &doc);
+    assert!(
+        matches!(v, Verdict::Clean | Verdict::Warned { .. }),
+        "{v:?}"
+    );
 }
 
 /// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b12`) is

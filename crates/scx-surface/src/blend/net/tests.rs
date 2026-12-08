@@ -850,8 +850,9 @@ fn parts(n: &BlendNet) -> NetParts {
         fit: n.fit(),
         joints: n.joints().to_vec(),
         claims: n.spans().iter().map(|s| s.proof().into()).collect(),
-        net: n.net().clone(),
+        net: n.hermite().clone(),
         revolved: n.revolved_run(),
+        reserve: n.reserve(),
     }
 }
 
@@ -1458,6 +1459,7 @@ fn the_class_takes_its_revolution_net_and_reads_back() {
     // the Hermite parts of the same net are not a build's
     let hermite = BlendNet::from_parts(NetParts {
         revolved: None,
+        reserve: None,
         ..parts(&n)
     });
     assert!(hermite.is_err());
@@ -1682,4 +1684,117 @@ fn a_walled_round_past_its_spine_keeps_the_hermite_net() {
         )
         .unwrap();
     assert_eq!(reduced.net().knot_vector(ParamAxis::U).degree(), 3);
+}
+
+/// The distinct span ends of a net's `u` knots.
+fn span_count(s: &NurbsSurface<3>) -> usize {
+    let mut k = s.knots(ParamAxis::U).to_vec();
+    k.dedup();
+    k.len() - 1
+}
+
+/// Truth row (PF2287): a certified net coarsened with no reserve has far fewer spans, its
+/// bound is the certified bound plus how far it moved and within the tolerance, and every
+/// point of the coarse net over a fine grid lies within that bound of the cylinder.
+#[test]
+fn a_coarse_net_is_within_its_bound_of_the_cylinder() {
+    for r in [0.5, 2.0] {
+        for (spine, along) in [(x_line(r), run(-1.0, 3.0)), (bent(r), run(1.3, 1.8))] {
+            let fine = net(&square(r, Section::Circle, spine), along, 1e-7);
+            let coarse = fine.coarsened(0.0);
+            let (before, after) = (span_count(fine.net()), span_count(coarse.net()));
+            assert_eq!(before, fine.spans().len());
+            assert_eq!(coarse.spans(), fine.spans());
+            assert_eq!(coarse.hermite(), fine.hermite());
+            assert!(after < before, "{after} of {before}");
+            let bound = coarse.bound().unwrap();
+            assert!(bound >= fine.bound().unwrap() + coarse.removed(), "{bound}");
+            assert!(bound <= 1e-7, "{bound}");
+            let d = coarse.net().domain();
+            for i in 0..=400 {
+                let t = d.x_interval().min() + d.x_interval().length() * f64::from(i) / 400.0;
+                for j in 0..=8 {
+                    let tau = f64::from(j) / 8.0;
+                    let [x, y, z] = coarse.net().point([t, tau], ABOVE).unwrap();
+                    let gap = (Vec2::new(y - r, z - r).length() - r).abs();
+                    assert!(gap <= bound + 1e-12, "{gap} > {bound} at {x} {t}");
+                }
+            }
+        }
+    }
+}
+
+/// A reserve that leaves no budget keeps the certified net, the reserve recorded; a reserve
+/// that leaves some coarsens less than none.
+#[test]
+fn the_reserve_limits_the_coarse_net() {
+    let fine = net(
+        &square(1.0, Section::Circle, bent(1.0)),
+        run(1.2, 1.8),
+        1e-7,
+    );
+    let none = fine.coarsened(1e-7);
+    assert_eq!(none.net(), fine.net());
+    assert_eq!(none.removed(), 0.0);
+    assert_eq!(none.reserve(), Some(1e-7));
+    assert_eq!(none.bound(), fine.bound());
+    let [all, half] = [0.0, 0.5e-7].map(|r| fine.coarsened(r));
+    assert!(span_count(all.net()) <= span_count(half.net()));
+    assert!(half.bound().unwrap() + 0.5e-7 <= 1e-7);
+    // not a reserve: kept as built
+    assert_eq!(fine.coarsened(f64::NAN).net(), fine.net());
+}
+
+/// The coarse net keeps a spine's knot as a span end, and a sampled or revolution net is not
+/// coarsened.
+#[test]
+fn the_coarse_net_keeps_its_breaks_and_leaves_other_nets() {
+    for m in 1..=3 {
+        let fine = net(
+            &square(1.0, Section::Circle, knotted(m)),
+            run(0.0, 2.0),
+            1e-6,
+        );
+        let coarse = fine.coarsened(0.0);
+        assert!(coarse.net().knots(ParamAxis::U).contains(&1.0), "{m}");
+        assert!(span_count(coarse.net()) <= fine.spans().len(), "{m}");
+        assert!(coarse.bound().unwrap() <= 1e-6, "{m}");
+    }
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let sampled = b
+        .to_nurbs_sampled(
+            run(1.2, 1.8),
+            &[],
+            1e-7,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(sampled.coarsened(0.0).net(), sampled.net());
+    let revolved = net(&rim(), run(0.0, 1.2), 1e-6);
+    assert_eq!(revolved.coarsened(0.0).net(), revolved.net());
+}
+
+/// A coarse net reads back the same from its parts (the certified net and the reserve), and
+/// an edit keeps coarsening it with its reserve.
+#[test]
+fn a_coarse_net_reads_back_and_edits_coarse() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let fine = net(&b, run(1.2, 1.8), 1e-7);
+    for n in [
+        fine.coarsened(0.0),
+        fine.coarsened(0.3e-7),
+        fitted(&b, run(1.2, 1.8), 1e-7, NetFit::Taper { bound: 1e-5 }).coarsened(0.0),
+    ] {
+        assert!(n.removed() > 0.0);
+        let back = stored(&n).unwrap();
+        assert_eq!(back, n);
+        let edited = n
+            .edited(run(1.2, 1.9), &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(edited.reserve(), n.reserve());
+        assert!(edited.removed() > 0.0);
+        assert!(span_count(edited.net()) < edited.spans().len());
+    }
 }

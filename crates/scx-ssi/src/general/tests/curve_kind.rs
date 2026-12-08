@@ -194,7 +194,7 @@ fn a_cylinder_on_its_tangent_plane_is_tangent() {
 }
 
 /// The pin's region boundary: two squares of the plane `z = 0` overlapping in `[1, 2]^2` are
-/// one surface there, a coincident piece, not a curve.
+/// one surface there, a coincident piece, not a curve; two NURBS sides too (row PF2277).
 #[test]
 fn overlapping_squares_of_one_plane_are_coincident_not_a_curve() {
     let q = |o: f64| {
@@ -208,7 +208,11 @@ fn overlapping_squares_of_one_plane_are_coincident_not_a_curve() {
         )
     };
     let (a, b) = (q(0.0), q(1.0));
-    for (a, b) in [(a.clone(), b.clone()), (nurbs(&a), b.clone())] {
+    for (a, b) in [
+        (a.clone(), b.clone()),
+        (nurbs(&a), b.clone()),
+        (nurbs(&a), nurbs(&b)),
+    ] {
         assert_eq!(coincident(&a, &b).len(), 1);
     }
 }
@@ -308,36 +312,10 @@ fn a_knot_line_without_a_turn_is_marched_as_before() {
 /// with a tangent curve once an end whose point it could not type stopped failing the test;
 /// here the two are one surface, so the answer is the coincident piece they share, the edge,
 /// with nothing to type at its ends: on each square the overlap runs between the edge's ends.
-/// Plane and plane, and either side as its NURBS image (both:
-/// [`two_nurbs_squares_of_one_plane_are_coincident`]).
+/// Plane and plane, either side as its NURBS image, and both (row PF2277: before, two NURBS
+/// sides refused `Singular` there).
 #[test]
 fn coplanar_squares_sharing_an_edge_are_coincident_along_it() {
-    squares_sharing_an_edge(false);
-}
-
-/// Both sides of the two pairs above as NURBS: the same coincident pieces as plane and plane.
-/// Row PF2277: two NURBS patches of one plane refuse `Singular` here.
-#[test]
-#[ignore = "row PF2277: two NURBS patches of one plane refuse Singular"]
-fn two_nurbs_squares_of_one_plane_are_coincident() {
-    squares_sharing_an_edge(true);
-    let q = |o: f64| {
-        (
-            Surface::Plane(Plane::new(frame(
-                [o, o, 0.0],
-                [0.0, 0.0, 1.0],
-                [1.0, 0.0, 0.0],
-            ))),
-            rect(0.0, 0.0, 2.0, 2.0),
-        )
-    };
-    let (a, b) = (q(0.0), q(1.0));
-    assert_eq!(coincident(&nurbs(&a), &nurbs(&b)).len(), 1);
-}
-
-/// [`coplanar_squares_sharing_an_edge_are_coincident_along_it`]: plane and plane and either
-/// side as NURBS, or (`both`) both sides as NURBS.
-fn squares_sharing_an_edge(both: bool) {
     let q = |o: f64| {
         (
             Surface::Plane(Plane::new(frame(
@@ -349,16 +327,12 @@ fn squares_sharing_an_edge(both: bool) {
         )
     };
     let (a, b) = (q(0.0), q(1.0));
-    let pairs = if both {
-        vec![(nurbs(&a), nurbs(&b))]
-    } else {
-        vec![
-            (a.clone(), b.clone()),
-            (nurbs(&a), b.clone()),
-            (a.clone(), nurbs(&b)),
-        ]
-    };
-    for (x, y) in pairs {
+    for (x, y) in [
+        (a.clone(), b.clone()),
+        (nurbs(&a), b.clone()),
+        (a.clone(), nurbs(&b)),
+        (nurbs(&a), nurbs(&b)),
+    ] {
         let o = coincident(&x, &y);
         assert_eq!(o.len(), 1, "{o:?}");
         assert_eq!(
@@ -386,4 +360,65 @@ fn ends(p: &[Point2]) -> Vec<Point2> {
     e.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
     e.dedup();
     e
+}
+
+/// A degree-1 net over `[u0, u0 + 1] x [v0, v0 + 1]` through `o`, `o + a` and `o + b`
+/// (a parallelogram).
+fn net(o: [f64; 3], a: [f64; 3], b: [f64; 3], at: [f64; 2]) -> Patch {
+    let [u0, v0] = at;
+    let ku = KnotVector::new(1, vec![u0, u0, u0 + 1.0, u0 + 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![v0, v0, v0 + 1.0, v0 + 1.0]).unwrap();
+    let p = |s: f64, t: f64| core::array::from_fn(|i| o[i] + s * a[i] + t * b[i]);
+    let pts = vec![p(0.0, 0.0), p(0.0, 1.0), p(1.0, 0.0), p(1.0, 1.0)];
+    let n = NurbsSurface::new(ku, kv, Net::new(2, 2, pts).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        rect(u0, v0, u0 + 1.0, v0 + 1.0),
+    )
+}
+
+/// Two rectangle nets of one turned plane, 2 by 3 mm each over unit knot spans (so not the
+/// plane's own uv), sharing a long side: coincident along it, each piece in its own net's uv,
+/// either way round (row PF2277). A net whose corner lifts off the plane (`1e-3`, far past the
+/// coincidence) is no plane: the pair goes on to the general method, which finds no coincident
+/// piece.
+#[test]
+fn rectangle_nets_of_one_turned_plane_share_their_side() {
+    let (x, y) = ([0.6, 0.8, 0.0], [0.0, 0.0, 1.0]);
+    let scaled = |v: [f64; 3], k: f64| v.map(|c| c * k);
+    let o = [10.0, -4.0, 7.0];
+    let a = net(o, scaled(x, 2.0), scaled(y, 3.0), [0.0, 0.0]);
+    let far: [f64; 3] = core::array::from_fn(|i| o[i] + 3.0 * y[i]);
+    let b = net(far, scaled(x, 2.0), scaled(y, 3.0), [5.0, -2.0]);
+    let o_ab = coincident(&a, &b);
+    assert_eq!(o_ab.len(), 1, "{o_ab:?}");
+    assert_eq!(
+        ends(&o_ab[0].on_a),
+        [Point2::new(0.0, 1.0), Point2::new(1.0, 1.0)]
+    );
+    assert_eq!(
+        ends(&o_ab[0].on_b),
+        [Point2::new(5.0, -2.0), Point2::new(6.0, -2.0)]
+    );
+    let o_ba = coincident(&b, &a);
+    assert_eq!(ends(&o_ba[0].on_a), ends(&o_ab[0].on_b));
+    assert_eq!(ends(&o_ba[0].on_b), ends(&o_ab[0].on_a));
+    // The far net's last corner lifted off the plane: a twisted net, read as no plane.
+    let (Surface::Nurbs(n), e) = &b else { panic!() };
+    let mut pts = n.points().points().to_vec();
+    if let Some(p) = pts.last_mut() {
+        let lift = [0.8, -0.6, 0.0];
+        *p = core::array::from_fn(|i| p[i] + 1e-3 * lift[i]);
+    }
+    let twisted = NurbsSurface::new(
+        n.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+        n.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+        Net::new(2, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let twisted = (Surface::Nurbs(Arc::new(twisted)), *e);
+    if let Ok(Answer::Closed(Intersection::Coincident(o))) = ask(&a, &twisted) {
+        panic!("a twisted net read as a plane: {o:?}");
+    }
 }

@@ -80,11 +80,12 @@
 //! [`distance_floor`]: crate::deviation::distance_floor
 
 use core::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Method;
 use scx_num::extent1d::Extent1d;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::{Jet2, norm, vector_bound};
 use scx_num::trig::Trig;
@@ -378,7 +379,7 @@ enum Certify<'a, const D: usize> {
 /// control points and `w` the weights on the same knots, so the branch and bound takes the jets
 /// of each over a piece in Taylor form ([`fit_over`]) and divides them, not the basis form of
 /// the quotient, whose excess would not fall as the spans are halved.
-struct Homogeneous<const D: usize> {
+pub(super) struct Homogeneous<const D: usize> {
     numerator: NurbsCurve<D>,
     weight: NurbsCurve<1>,
 }
@@ -404,14 +405,53 @@ impl<const D: usize> Homogeneous<D> {
 
 /// The source as the branch and bound reads it: points by [`CurveFn::eval`], and jets over a
 /// piece by the same unless it is a rational B-spline ([`Homogeneous`]).
-#[derive(Clone, Copy)]
-struct Source<'a, S, const D: usize> {
-    curve: &'a S,
-    homogeneous: Option<&'a Homogeneous<D>>,
+pub(super) struct Source<'a, S, const D: usize> {
+    pub(super) curve: &'a S,
+    pub(super) homogeneous: Option<&'a Homogeneous<D>>,
+    /// The source's enclosures already taken in this search, by their parameters' bits: the
+    /// source is the same every round, so each is the same bits again.
+    pub(super) memo: &'a mut Memo<D>,
+}
+
+/// [`Source`]'s enclosures taken so far. A hit is the very enclosure a recompute would give
+/// (the source is a pure function of the parameters), so nothing the search decides moves.
+pub(super) struct Memo<const D: usize> {
+    over: HashMap<(u64, u64), [Jet2; D], FixedState>,
+    at: HashMap<u64, [Ivl; D], FixedState>,
+}
+
+impl<const D: usize> Memo<D> {
+    pub(super) fn new() -> Self {
+        Self {
+            over: HashMap::with_hasher(FixedState),
+            at: HashMap::with_hasher(FixedState),
+        }
+    }
 }
 
 impl<S: CurveFn<D>, const D: usize> Source<'_, S, D> {
-    fn over(&self, a: f64, b: f64) -> [Jet2; D] {
+    pub(super) fn over(&mut self, a: f64, b: f64) -> [Jet2; D] {
+        let key = (a.to_bits(), b.to_bits());
+        if let Some(j) = self.memo.over.get(&key) {
+            return *j;
+        }
+        let j = self.over_uncached(a, b);
+        self.memo.over.insert(key, j);
+        j
+    }
+
+    /// `C(t)` enclosed at the point `t`, memoised.
+    pub(super) fn at(&mut self, t: f64) -> [Ivl; D] {
+        let key = t.to_bits();
+        if let Some(j) = self.memo.at.get(&key) {
+            return *j;
+        }
+        let j = self.curve.eval(Ivl::from(t));
+        self.memo.at.insert(key, j);
+        j
+    }
+
+    fn over_uncached(&self, a: f64, b: f64) -> [Jet2; D] {
         match self.homogeneous {
             Some(h) => {
                 let [w] = fit_over(&h.weight, a, b);
@@ -548,6 +588,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     };
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
+    let mut memo = Memo::new();
     loop {
         stop.check().map_err(FitError::from)?;
         let knots = KnotVector::new(p, knots_of(&breaks, p)).map_err(FitError::from)?;
@@ -578,6 +619,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
         let mut round = Round {
             certify: &certify,
             source,
+            memo: &mut memo,
             curve: &curve,
             breaks: &breaks,
             cuts: &cuts,
@@ -704,6 +746,7 @@ impl Verdict {
 struct Round<'a, S, const D: usize> {
     certify: &'a Certify<'a, D>,
     source: &'a S,
+    memo: &'a mut Memo<D>,
     curve: &'a NurbsCurve<D>,
     breaks: &'a [f64],
     cuts: &'a [f64],
@@ -716,18 +759,23 @@ struct Round<'a, S, const D: usize> {
     whole: Option<(Vec<Span>, Vec<f64>)>,
 }
 
-impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
-    /// The source as the branch and bound reads it.
-    fn source(&self) -> Source<'a, S, D> {
-        Source {
-            curve: self.source,
-            homogeneous: match self.certify {
-                Certify::Rational(_, h) => Some(&**h),
-                Certify::Polynomial(_) | Certify::General => None,
-            },
-        }
+/// The source as the branch and bound reads it, with the search's memo.
+fn source_of<'b, S: CurveFn<D>, const D: usize>(
+    curve: &'b S,
+    certify: &'b Certify<'_, D>,
+    memo: &'b mut Memo<D>,
+) -> Source<'b, S, D> {
+    Source {
+        curve,
+        memo,
+        homogeneous: match certify {
+            Certify::Rational(_, h) => Some(&**h),
+            Certify::Polynomial(_) | Certify::General => None,
+        },
     }
+}
 
+impl<S: CurveFn<D>, const D: usize> Round<'_, S, D> {
     /// FT1's bound of every span, for a B-spline source.
     fn hull(&mut self) -> Result<Vec<Span>, FitError> {
         if let Some(h) = &self.hull {
@@ -747,10 +795,10 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
     /// spans that share it.
     fn bounds(&mut self, budget: &mut Budget) -> Result<&mut Vec<Bound>, FitError> {
         if self.bounds.is_none() {
-            let source = self.source();
+            let mut source = source_of(self.source, self.certify, &mut *self.memo);
             let mut gs = Vec::with_capacity(self.breaks.len());
             for &t in self.breaks {
-                gs.push(at_point(self.source, self.curve, t, budget)?);
+                gs.push(at_point(&mut source, self.curve, t, budget)?);
             }
             let enough = Enough {
                 within: self.within,
@@ -764,7 +812,7 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
                 };
                 let span = Extent1d::new(a, b).ok_or(DEFECT_SPAN)?;
                 bounds.push(Bound::start(
-                    &source,
+                    &mut source,
                     self.curve,
                     span,
                     (ga, gb),
@@ -829,7 +877,7 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
                         past: true,
                     };
                     let b = branch_and_bound(
-                        &self.source(),
+                        &mut source_of(self.source, self.certify, &mut *self.memo),
                         self.curve,
                         s.extent,
                         self.cuts,
@@ -850,13 +898,14 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
                 Ok((spans, ranks))
             }
             Certify::General => {
-                let (source, curve) = (self.source(), self.curve);
+                let curve = self.curve;
                 let mut spans = Vec::new();
                 // Taken out and put back so the source and the bounds are borrowed apart.
                 let mut bounds = core::mem::take(self.bounds(budget)?);
+                let mut source = source_of(self.source, self.certify, &mut *self.memo);
                 for b in &mut bounds {
                     while !b.finished {
-                        b.step(&source, curve, budget, stop)?;
+                        b.step(&mut source, curve, budget, stop)?;
                     }
                     spans.push(b.span());
                 }
@@ -899,7 +948,7 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
     /// branch and bounds, the largest so far first ([`Round::verdict`]).
     fn largest_bound(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Verdict, FitError> {
         let within = self.within;
-        let (source, curve) = (self.source(), self.curve);
+        let curve = self.curve;
         let mut bounds = core::mem::take(self.bounds(budget)?);
         // A bound so far that is not a number is no bound of what follows: then every span's
         // search is run in full, as the certificate does.
@@ -908,6 +957,7 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
             let (spans, ranks) = self.spans_and_ranks(budget, stop)?;
             return Ok(Verdict::of(&spans, &ranks, within));
         }
+        let mut source = source_of(self.source, self.certify, &mut *self.memo);
         let mut order: BinaryHeap<Largest> = bounds
             .iter()
             .enumerate()
@@ -928,7 +978,7 @@ impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
                     rounding: s.bound <= FLOOR_UNITS * s.width,
                 });
             }
-            if let Err(e) = b.step(&source, curve, budget, stop) {
+            if let Err(e) = b.step(&mut source, curve, budget, stop) {
                 break Err(e);
             }
             order.push(Largest { top: b.top(), at });
@@ -1191,15 +1241,15 @@ impl Ord for Piece {
 }
 
 /// `|F(t) - C(t)|` enclosed at the point `t`.
-fn at_point<const D: usize>(
-    source: &impl CurveFn<D>,
+fn at_point<S: CurveFn<D>, const D: usize>(
+    source: &mut Source<'_, S, D>,
     fit: &NurbsCurve<D>,
     t: f64,
     budget: &mut Budget,
 ) -> Result<Ivl, FitError> {
     budget.charge(1)?;
+    let f = source.at(t);
     let t = Ivl::from(t);
-    let f = source.eval(t);
     let c = fit.point_over(t, Approach::Above);
     let mut g = f;
     for (x, y) in g.iter_mut().zip(c) {
@@ -1223,7 +1273,7 @@ fn rounding_floor<const D: usize>(source: &impl CurveFn<D>, lo: f64, hi: f64) ->
 
 /// A bound of `|F - C|` over `[a, b]` from the jets of both over it and `|g|` at its ends.
 fn over_piece<S: CurveFn<D>, const D: usize>(
-    source: &Source<'_, S, D>,
+    source: &mut Source<'_, S, D>,
     fit: &NurbsCurve<D>,
     (a, b): (f64, f64),
     ends: (Ivl, Ivl),
@@ -1309,7 +1359,7 @@ struct Enough {
 /// SU6's branch and bound on `|F - C|` over the span, cut first at the source's breaks inside
 /// it (module docs), run to its end.
 fn branch_and_bound<S: CurveFn<D>, const D: usize>(
-    source: &Source<'_, S, D>,
+    source: &mut Source<'_, S, D>,
     fit: &NurbsCurve<D>,
     span: Extent1d,
     cuts: &[f64],
@@ -1318,8 +1368,8 @@ fn branch_and_bound<S: CurveFn<D>, const D: usize>(
     stop: &Stop,
 ) -> Result<Span, FitError> {
     let ends = (
-        at_point(source.curve, fit, span.min(), budget)?,
-        at_point(source.curve, fit, span.max(), budget)?,
+        at_point(source, fit, span.min(), budget)?,
+        at_point(source, fit, span.max(), budget)?,
     );
     Bound::start(source, fit, span, ends, cuts, enough, budget)?.finish(source, fit, budget, stop)
 }
@@ -1343,7 +1393,7 @@ impl Bound {
     /// The span's first pieces: cut at the source's breaks inside it, `|g|` at its ends given
     /// (`ends`) and enclosed at every cut.
     fn start<S: CurveFn<D>, const D: usize>(
-        source: &Source<'_, S, D>,
+        source: &mut Source<'_, S, D>,
         fit: &NurbsCurve<D>,
         span: Extent1d,
         ends: (Ivl, Ivl),
@@ -1358,7 +1408,7 @@ impl Bound {
         let mut gs = Vec::with_capacity(ts.len());
         gs.push(ends.0);
         for &t in ts.iter().skip(1).take(ts.len() - 2) {
-            gs.push(at_point(source.curve, fit, t, budget)?);
+            gs.push(at_point(source, fit, t, budget)?);
         }
         gs.push(ends.1);
         let largest = gs.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
@@ -1398,7 +1448,7 @@ impl Bound {
     /// ([`Enough`]), at [`MAX_PIECES`], or the piece has no floating-point room.
     fn step<S: CurveFn<D>, const D: usize>(
         &mut self,
-        source: &Source<'_, S, D>,
+        source: &mut Source<'_, S, D>,
         fit: &NurbsCurve<D>,
         budget: &mut Budget,
         stop: &Stop,
@@ -1433,7 +1483,7 @@ impl Bound {
             return Ok(());
         };
         self.heap.pop();
-        let gm = at_point(source.curve, fit, m, budget)?;
+        let gm = at_point(source, fit, m, budget)?;
         self.largest = self.largest.max(gm.mag());
         self.width = self.width.max(gm.hi - gm.lo);
         let left = over_piece(source, fit, (top.a, m), (top.ga, gm), budget)?;
@@ -1457,7 +1507,7 @@ impl Bound {
     /// The search run to its end, and the span's bound.
     fn finish<S: CurveFn<D>, const D: usize>(
         mut self,
-        source: &Source<'_, S, D>,
+        source: &mut Source<'_, S, D>,
         fit: &NurbsCurve<D>,
         budget: &mut Budget,
         stop: &Stop,

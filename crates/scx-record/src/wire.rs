@@ -46,7 +46,11 @@ use crate::tag::{SlotKind, Tag};
 ///   rounds, amended"): the blend face's fields, then its run, then its `t` range past the
 ///   feet if any. Earlier versions wrote none (a round of the class had the Hermite net), so
 ///   their layout is the same, and their nets read back as the Hermite nets they are.
-pub const FORMAT_VERSION: u16 = 12;
+/// - 13: adds the coarsened blend face (`blend_coarse`, row PF2287): the blend face's fields
+///   (its certified net), then the reserve it was coarsened with, then its `t` range past the
+///   feet if any; the coarse net is made again from the two. Earlier versions wrote none (no
+///   net was coarsened), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 13;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

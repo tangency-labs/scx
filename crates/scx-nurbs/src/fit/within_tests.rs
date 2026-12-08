@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Unplugged, Work, search, search_by};
+use super::within::{Memo, Source, Unplugged, Work, search, search_by};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -1057,4 +1057,79 @@ fn a_plugged_certificate_drives_the_same_search() {
         .unwrap_err();
         assert!(matches!(e, FitError::Defect { .. }), "{e:?}");
     }
+}
+
+/// A source that counts how often it is asked: its own evaluations, in any scalar.
+struct Counted<F> {
+    inner: Analytic<F>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl<F: Form> CurveFn<3> for Counted<F> {
+    fn domain(&self) -> Extent1d {
+        self.inner.domain()
+    }
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.eval(t)
+    }
+}
+
+/// A memo hit is the enclosure a recompute gives, bit for bit, and a hit does not ask the
+/// source again: points and jets over a piece, repeated and in another order.
+#[test]
+fn a_memo_hit_equals_a_recompute() {
+    let src = Counted {
+        inner: Analytic {
+            lo: 0.0,
+            hi: 3.0,
+            f: Involute,
+        },
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let asked = || src.asked.load(std::sync::atomic::Ordering::Relaxed);
+    let bits = |j: &[Jet2; 3]| format!("{j:?}");
+    let ibits = |v: &[Ivl; 3]| v.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+    let pieces = [(0.0, 1.5), (0.25, 0.5), (1.5, 3.0), (0.0, 1.5), (0.25, 0.5)];
+    let points = [0.0, 0.7, 1.5, 0.7, 3.0, 0.0];
+    let mut memo = Memo::new();
+    let mut hot = Source {
+        curve: &src,
+        homogeneous: None,
+        memo: &mut memo,
+    };
+    for (a, b) in pieces {
+        // A recompute: a source with a memo of its own, never filled before.
+        let mut fresh_memo = Memo::new();
+        let mut fresh = Source {
+            curve: &src,
+            homogeneous: None,
+            memo: &mut fresh_memo,
+        };
+        assert_eq!(bits(&hot.over(a, b)), bits(&fresh.over(a, b)), "[{a}, {b}]");
+    }
+    for t in points {
+        let mut fresh_memo = Memo::new();
+        let mut fresh = Source {
+            curve: &src,
+            homogeneous: None,
+            memo: &mut fresh_memo,
+        };
+        assert_eq!(ibits(&hot.at(t)), ibits(&fresh.at(t)), "t = {t}");
+    }
+    // A repeat asks the source nothing.
+    let before = asked();
+    for (a, b) in pieces {
+        hot.over(a, b);
+    }
+    for t in points {
+        hot.at(t);
+    }
+    assert_eq!(asked(), before, "a hit asks the source again");
+    // A neighbouring parameter is its own key, not the same entry.
+    assert_ne!(ibits(&hot.at(0.7)), ibits(&hot.at(0.7000000000000001)));
 }

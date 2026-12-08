@@ -127,6 +127,7 @@ mod rebuild;
 mod sections;
 #[cfg(test)]
 mod tests;
+mod tips;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,6 +503,12 @@ pub(crate) fn delete_facing(
     if let Some(wider) = round_junction(body, &gone, tol) {
         gone = wider;
     }
+    // Pieces joined by shared edges that touch only at vertices (two rounds of a mitre's
+    // halves, meeting at its tips) pinch the gap there: each piece is taken off on its own, in
+    // turn, as the pin's fillet removal takes its groups (`joined_groups`, `delete_group`).
+    if let Some(groups) = pinched_groups(body, &gone)? {
+        return delete_groups(body, &groups, reach, strict, (rebuild, loops), facing, cx);
+    }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget: Budget = cx.budget();
     let mut work = Work {
@@ -578,6 +585,72 @@ pub(crate) fn delete_facing(
             made,
             changes,
             Report::new(Vec::new(), Vec::new(), raised, calls),
+        ),
+        turned,
+    ))
+}
+
+/// The deleted faces in their pieces joined by shared edges (pieces by their lowest face),
+/// where there is more than one and two of them share a vertex; else `None`.
+fn pinched_groups(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+) -> Result<Option<Vec<Vec<FaceId>>>, LocalError> {
+    let piece = pieces(body, gone)?;
+    let mut groups: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+    for (&f, &p) in &piece {
+        groups.entry(p).or_default().push(f);
+    }
+    if groups.len() < 2 {
+        return Ok(None);
+    }
+    let mut vertices: BTreeMap<VertexId, BTreeSet<usize>> = BTreeMap::new();
+    for (&f, &p) in &piece {
+        for v in face_vertex_ids(body, f)? {
+            vertices.entry(v).or_default().insert(p);
+        }
+    }
+    if vertices.values().all(|ps| ps.len() < 2) {
+        return Ok(None);
+    }
+    Ok(Some(groups.into_values().collect()))
+}
+
+/// [`delete_facing`] of each of `groups` in turn, on the body the one before left (module
+/// docs of [`pinched_groups`]); the changes composed, the reports joined.
+fn delete_groups(
+    body: &Brep,
+    groups: &[Vec<FaceId>],
+    reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
+    rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
+    facing: Facing,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Deleted>, bool), LocalError> {
+    let mut at = body.clone();
+    let mut changes: Option<scx_brep::Changes> = None;
+    let (mut raised, mut work, mut turned) = (Vec::new(), 0, false);
+    for g in groups {
+        // a face of a later group is untouched by the earlier ones, its id kept
+        if g.iter().any(|&f| at.face(f).is_none()) {
+            return Err(LocalDefect::Boundary.into());
+        }
+        let (done, t) = delete_facing(&at, g, reach, strict, rebuild, facing, cx)?;
+        turned |= t;
+        work += done.report.work;
+        raised.extend(done.report.raised);
+        changes = Some(match changes {
+            None => done.changes,
+            Some(c) => c.then(done.changes, &done.body, |o| o),
+        });
+        at = done.body;
+    }
+    let changes = changes.ok_or(LocalDefect::Boundary)?;
+    Ok((
+        Done::new(
+            at,
+            changes,
+            Report::new(Vec::new(), Vec::new(), raised, work),
         ),
         turned,
     ))
@@ -2602,6 +2675,12 @@ fn own_capped(
                 }
                 .into());
             }
+            // A sphere's or cone's face round its whole turn, the cycle one of its rims: the
+            // band beyond it runs to the pole or apex and closes there.
+            if let Some(b) = extended::own_pole(work, &along, plan, cx)? {
+                cover = Some(cover.map_or(b, |x| x.union(b)));
+                continue;
+            }
             let b =
                 extended::feature_patch(work, faces, &along, edge, plan, cx)?.ok_or_else(owed)?;
             cover = Some(cover.map_or(b, |x| x.union(b)));
@@ -2905,14 +2984,16 @@ fn close(
             }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {
-                // One neighbour round a sphere's whole turn (a ball's flat): the pin's
-                // extended-surface rebuild runs it on to its pole ([`extended::pole`]).
+                // One neighbour round a sphere's whole turn (a ball's flat), or a cone's
+                // narrowing toward the gap: the pin's extended-surface rebuild runs it on to its
+                // pole or apex ([`extended::pole`]).
                 if let Some(reach) = extended::pole(work, c, plan, cx)? {
                     return Ok(reach);
                 }
-                // One neighbour round a NURBS surface's or a cylinder's whole turn, its
-                // extension with no pole: the pin's one sheet keeps an open piece (PF1228).
-                if extended::lone_turn(work.body, c, cx)? {
+                // One neighbour round a NURBS surface's, a cylinder's or a ring torus's whole
+                // turn, its extension with no pole: the pin's one sheet keeps an open piece
+                // (PF1228).
+                if extended::lone_turn(work.body, c, cx)? || extended::lone_torus(work.body, c)? {
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.to_vec(),
                         why: NoClosure::NotEnclosed,
@@ -4447,6 +4528,13 @@ fn collapse(
         .into());
     };
     let k = runs.len();
+    // a round narrowing to nothing at both ends closes along the neighbours' meeting, its
+    // tips kept (the pin's `lens_plan`, tried first as the pin tries it)
+    if k == 2
+        && let Some(patch) = tips::close(work, faces, &runs, plan)?
+    {
+        return Ok(patch);
+    }
     if k == 2
         && let Some(patch) = lens::close(work, faces, &runs, given, plan)?
     {
@@ -7371,7 +7459,7 @@ fn apply(
                         let e = match ins {
                             Ins::Old(e) => e,
                             Ins::New(i) => *nth(&new_ids, i)?,
-                            Ins::Pole(_) => return Err(LocalDefect::Boundary.into()),
+                            Ins::Pole(k) => *nth(&pole_ids, k)?,
                         };
                         lp.push(EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)));
                     }

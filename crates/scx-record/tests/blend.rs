@@ -666,8 +666,9 @@ fn rim_parts() -> NetParts {
         fit: net.fit(),
         joints: Vec::new(),
         claims: net.spans().iter().map(|s| s.proof().into()).collect(),
-        net: net.net().clone(),
+        net: net.hermite().clone(),
         revolved: net.revolved_run(),
+        reserve: net.reserve(),
     }
 }
 
@@ -965,4 +966,39 @@ fn a_blend_face_past_its_feet_round_trips() {
         }
     }
     assert!(!txt(&on).contains("blend_across") && txt(&on).contains("blend_net"));
+}
+
+/// A coarsened net's face (row PF2287) is written as `blend_coarse`, its certified net and its
+/// reserve, and reads back to the bit, placed or not, with its coarse net and bound.
+#[test]
+fn a_coarse_blend_face_round_trips() {
+    let fine = chord_rim()
+        .to_nurbs(
+            Extent1d::new(0.0, 1.2).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    for reserve in [0.0, 0.1e-6, 1.0] {
+        let net = fine.coarsened(reserve);
+        assert_eq!(net.reserve(), Some(reserve));
+        if reserve < 1.0 {
+            assert!(
+                net.removed() > 0.0 && net.net() != net.hermite(),
+                "{} {:?}",
+                fine.spans().len(),
+                fine.bound()
+            );
+        }
+        let place = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+        for face in [
+            face_of(net.clone(), &Affine::IDENTITY),
+            face_of(net, &place),
+        ] {
+            face_round_trips(&face);
+            assert!(txt(&face).starts_with("blend_coarse"));
+        }
+    }
 }

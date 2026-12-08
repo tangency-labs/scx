@@ -291,8 +291,8 @@ fn a_line_asked_alone_runs_on_past_the_smooth_vertex_into_the_arc() {
     // the wall rail runs across the smooth seam onto the tangent cylinder: unsettled
     assert!(matches!(
         plan.overflows(),
-        [Overflow::Unsettled { chain: 0, run: 0, cause: TraceError::NoCrossing { edge, .. } }]
-            if *edge == line
+        [Overflow::Unsettled { chain: 0, run: 0, cause: TraceError::NoCrossing { edge, .. }, open }]
+            if *edge == line && open.iter().flatten().count() == 1
     ));
 }
 

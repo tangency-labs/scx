@@ -779,6 +779,12 @@ fn merge(
                     takes_boundary(m, flat, on, doc)
                 }
             }
+            // Two different nets of one plane (row PF2291: scx-ssi answers such a pair
+            // coincident since PF2277) stay as the operands had them: the merged face would be
+            // written on the survivor's net, which need not reach the other's loops (a loft's
+            // cap inside a wall's face), and no net is made to hold both. As before PF2277,
+            // when the pair had no closed form.
+            (Surface::Nurbs(_), Surface::Nurbs(_)) => false,
             // Coincident surfaces have parallel normals where they meet, so the normals, read
             // first, also spare the surface test for faces at an angle. Two procedural
             // records on one surface (twin walls on collinear pieces of a line, PF1560) stay

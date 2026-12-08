@@ -114,6 +114,7 @@ use super::station::{self, Over, SizeAt};
 use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose};
 use crate::Surface;
 
+mod coarse;
 mod deboor;
 mod revolve;
 mod ser;
@@ -2101,6 +2102,10 @@ pub struct BlendNet {
     /// What the net owes: [`Owed::PinRetry`] where a walled net's plane foot took the pin's
     /// retry (RD80, [`Blend::to_nurbs_walled`]); `None` otherwise.
     owed: Option<Owed>,
+    /// The coarse net its faces read, where [`BlendNet::coarsened`] merged spans (row PF2287).
+    coarse: Option<coarse::Coarse>,
+    /// The reserve [`BlendNet::coarsened`] was asked to leave, where it was asked.
+    reserve: Option<f64>,
 }
 
 /// A decided span as the net stores it: its run, its rows of control points along `u` (the
@@ -2945,11 +2950,7 @@ fn build_led(
     let degree = done
         .first()
         .map_or(HERMITE_DEGREE, |s| s.rows.len().saturating_sub(1));
-    let mut ku = Vec::new();
-    let mut weighted = Vec::new();
-    let mut weights = Vec::new();
     let mut spans = Vec::new();
-    let refuse = |e| NetError::Net(e);
     for (i, span) in done.iter().enumerate() {
         let ([lo, hi], c) = (span.t, &span.rows);
         if !coefs_valid(c) || c.len() != degree + 1 || c.iter().any(|r| r.len() != cols) {
@@ -2960,16 +2961,6 @@ fn build_led(
                     weight: f64::NAN,
                 },
             )));
-        }
-        // clamped, each inner span end `degree` times: the net in Bézier form along `u`
-        let times = if i == 0 { degree + 1 } else { degree };
-        ku.extend(core::iter::repeat_n(lo, times));
-        let skip = usize::from(i != 0);
-        for row in c.iter().skip(skip) {
-            for &[x, y, z, w] in row {
-                weighted.push([x, y, z]);
-                weights.push(w);
-            }
         }
         // the spine parameters of the span's ends: the run's own at its ends
         let ta = if i == 0 { along.min() } else { leader.t(lo) };
@@ -3000,6 +2991,54 @@ fn build_led(
         Leader::Spine => Extent1d::new(first, last).ok_or(NetError::Refused)?,
         Leader::Arcs(_) => along,
     };
+    let net = surface_of(
+        layout,
+        degree,
+        done.iter().map(|s| (s.t, s.rows.as_slice())),
+    )?;
+    Ok(BlendNet {
+        blend: blend.clone(),
+        along,
+        tolerance,
+        fit: NetFit::Exact,
+        layout,
+        spans,
+        joints: Vec::new(),
+        how,
+        leader,
+        net,
+        owed: None,
+        coarse: None,
+        reserve: None,
+    })
+}
+
+/// The net of `spans` in order, each its run and `degree + 1` rows along `u` (the last row
+/// the next span's first): clamped, each inner span end `degree` times, the net in Bézier
+/// form along `u`.
+fn surface_of<'a>(
+    layout: Layout,
+    degree: usize,
+    spans: impl Iterator<Item = ([f64; 2], &'a [Vec<Hom<f64>>])>,
+) -> Result<NurbsSurface<3>, NetError> {
+    let cols = layout.controls();
+    let refuse = |e| NetError::Net(e);
+    let mut ku = Vec::new();
+    let mut weighted = Vec::new();
+    let mut weights = Vec::new();
+    let mut last = f64::NAN;
+    for (i, ([lo, hi], c)) in spans.enumerate() {
+        let times = if i == 0 { degree + 1 } else { degree };
+        ku.extend(core::iter::repeat_n(lo, times));
+        let skip = usize::from(i != 0);
+        for row in c.iter().skip(skip) {
+            for &[x, y, z, w] in row {
+                weighted.push([x, y, z]);
+                weights.push(w);
+            }
+        }
+        last = hi;
+    }
     ku.extend(core::iter::repeat_n(last, degree + 1));
     let rows = weighted.len() / cols.max(1);
     let (pv, kv) = layout.knots();
@@ -3015,26 +3054,13 @@ fn build_led(
             cause,
         })
     })?;
-    let net = NurbsSurface::from_homogeneous(
+    NurbsSurface::from_homogeneous(
         ku,
         kv,
         Net::new(rows, cols, weighted).map_err(refuse)?,
         Net::new(rows, cols, weights).map_err(refuse)?,
     )
-    .map_err(refuse)?;
-    Ok(BlendNet {
-        blend: blend.clone(),
-        along,
-        tolerance,
-        fit: NetFit::Exact,
-        layout,
-        spans,
-        joints: Vec::new(),
-        how,
-        leader,
-        net,
-        owed: None,
-    })
+    .map_err(refuse)
 }
 
 /// `span` raised to `degree` along `u` (exact, in homogeneous form; as it is at its own
@@ -3116,11 +3142,14 @@ pub struct NetParts {
     pub joints: Vec<NetJoint>,
     /// What is said of each span, in order.
     pub claims: Vec<SpanClaim>,
-    /// The net.
+    /// The net: the certified one ([`BlendNet::hermite`]).
     pub net: NurbsSurface<3>,
     /// The run (spine parameters) of a revolution net ([`Blend::to_nurbs_revolved`], led by
     /// the arcs map, so its `u` knots are not the run); `None` for the Hermite net.
     pub revolved: Option<Extent1d>,
+    /// The reserve the net was coarsened with ([`BlendNet::coarsened`], [`BlendNet::reserve`]);
+    /// `None` where it was not.
+    pub reserve: Option<f64>,
 }
 
 /// Why [`BlendNet::from_parts`] refused a net's parts.
@@ -3230,6 +3259,7 @@ impl BlendNet {
             claims,
             net,
             revolved,
+            reserve,
         } = parts;
         if let Some(along) = revolved {
             return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
@@ -3305,6 +3335,8 @@ impl BlendNet {
             leader: Leader::Spine,
             net,
             owed: None,
+            coarse: None,
+            reserve: None,
         };
         let open = n.open(along).ok_or(NetError::Parts(PartsCause::Proof))?;
         let at = JointsAt::of(open, &n.joints).map_err(|_| NetError::Parts(PartsCause::Joint))?;
@@ -3326,7 +3358,11 @@ impl BlendNet {
                 *bound = b;
             }
         }
-        Ok(n)
+        // the coarse net is a function of the certified one and the reserve: made again
+        Ok(match reserve {
+            Some(r) => n.coarsened(r),
+            None => n,
+        })
     }
 
     /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
@@ -3471,10 +3507,96 @@ impl BlendNet {
         self.fit
     }
 
-    /// The net.
+    /// The net the faces read: the coarse net where [`Self::coarsened`] merged spans, else
+    /// the certified one ([`Self::hermite`]).
     #[must_use]
-    pub const fn net(&self) -> &NurbsSurface<3> {
+    pub fn net(&self) -> &NurbsSurface<3> {
+        self.coarse.as_ref().map_or(&self.net, |c| &c.surface)
+    }
+
+    /// The certified net, span by span as [`Self::spans`]: what a record stores
+    /// ([`NetParts::net`]).
+    #[must_use]
+    pub const fn hermite(&self) -> &NurbsSurface<3> {
         &self.net
+    }
+
+    /// How far [`Self::net`] stands from the certified net at most, every rounding counted:
+    /// `0` where no span was merged. Every bound the net reports includes it.
+    #[must_use]
+    pub fn removed(&self) -> f64 {
+        self.coarse.as_ref().map_or(0.0, |c| c.removed)
+    }
+
+    /// The reserve [`Self::coarsened`] was asked to leave, `None` where it was not asked.
+    #[must_use]
+    pub const fn reserve(&self) -> Option<f64> {
+        self.reserve
+    }
+
+    /// The net with its spans merged where the merge fits the bound budget (row PF2287,
+    /// module `coarse`): for each certified span its allowance less its bound, less
+    /// `reserve` (what the net's readers add to its bound), the least of these over the net.
+    /// The spans and their certificates stay as built; [`Self::net`] is the coarse net and
+    /// [`Self::removed`] how far it moved, added to every bound.
+    ///
+    /// The net is kept as it is (with the reserve recorded) where the budget is not positive,
+    /// or the net is the pin's sampled fit, led by the arcs map, not cubic along `u` (a walled
+    /// net), or has a span not certified but a closing piece. Every run end, spine break and
+    /// knot, rail joint and closing piece's end stays a span end. The result is a function of
+    /// the certified net and `reserve` alone, so a record that stores both reads back the same
+    /// net to the bit ([`Self::from_parts`]). A reserve not finite and positive or zero
+    /// coarsens nothing and records none.
+    #[must_use]
+    pub fn coarsened(&self, reserve: f64) -> Self {
+        let mut out = Self {
+            coarse: None,
+            reserve: None,
+            ..self.clone()
+        };
+        if !(reserve >= 0.0) || !reserve.is_finite() {
+            return out;
+        }
+        out.coarse = self.coarse_net(reserve);
+        out.reserve = Some(reserve);
+        out
+    }
+
+    fn coarse_net(&self, reserve: f64) -> Option<coarse::Coarse> {
+        if self.how != How::Certified
+            || self.leader != Leader::Spine
+            || self.degree() != HERMITE_DEGREE
+        {
+            return None;
+        }
+        let open = self.open(self.along)?;
+        let mut slack = f64::INFINITY;
+        for s in &self.spans {
+            match s.proof {
+                SpanProof::Certified { bound } => {
+                    let (a, b) = (s.along.min(), s.along.max());
+                    let allow = self.fit.allowance(self.tolerance, open, a, b);
+                    slack = slack.min(round_down(round_down(allow - bound) - reserve));
+                }
+                SpanProof::Closing { .. } => {}
+                SpanProof::Unproven { .. } => return None,
+            }
+        }
+        if !(slack > 0.0) || !slack.is_finite() {
+            return None;
+        }
+        let spine = self.blend.spine();
+        let cut = cuts(spine, self.along);
+        let joint = |t: f64| self.joints.iter().any(|j| j.t == t);
+        let keep = |t: f64| cut.contains(&t) || joint(t) || breaks::at_spine_knot(spine, t);
+        let spans = coarse::coarsen(self.laid().collect(), slack, keep)?;
+        if spans.len() == self.spans.len() {
+            return None;
+        }
+        let removed = spans.iter().fold(0.0_f64, |m, s| m.max(s.moved));
+        let rows = spans.iter().map(|s| (s.t, s.rows.as_slice()));
+        let surface = surface_of(self.layout, HERMITE_DEGREE, rows).ok()?;
+        Some(coarse::Coarse { surface, removed })
     }
 
     /// How the net's `u` runs along the spine: the spine parameter itself, or on a revolution
@@ -3544,14 +3666,26 @@ impl BlendNet {
     /// a closing piece's included ([`BlendNet::backward`] bounds that only backward).
     #[must_use]
     pub fn bound(&self) -> Option<f64> {
-        certified(self.spans.iter(), false)
+        self.with_removed(certified(self.spans.iter(), false))
+    }
+
+    /// `b` and how far the coarse net moved ([`Self::removed`]), summed rounding up.
+    fn with_removed(&self, b: Option<f64>) -> Option<f64> {
+        let r = self.removed();
+        b.map(|b| {
+            if r == 0.0 {
+                b
+            } else {
+                (Ivl::from(b) + Ivl::from(r)).hi
+            }
+        })
     }
 
     /// The largest certified bound over the spans before the closing pieces: `Some` where
     /// every span is certified or closing.
     #[must_use]
     pub fn bound_open(&self) -> Option<f64> {
-        certified(self.spans.iter(), true)
+        self.with_removed(certified(self.spans.iter(), true))
     }
 
     /// [`Self::bound`] (with `open`, [`Self::bound_open`]) over the spans that meet `over`
@@ -3561,7 +3695,7 @@ impl BlendNet {
     #[must_use]
     pub fn bound_over(&self, over: Extent1d, open: bool) -> Option<f64> {
         let meets = |s: &&SpanBound| s.along.min() < over.max() && s.along.max() > over.min();
-        certified(self.spans.iter().filter(meets), open)
+        self.with_removed(certified(self.spans.iter().filter(meets), open))
     }
 
     /// Over the closing pieces ([`SpanProof::Closing`]), the largest backward bound: how far
@@ -3601,7 +3735,7 @@ impl BlendNet {
                 _ => return None,
             }
         }
-        (floor && self.is_far()).then_some(most)
+        self.with_removed((floor && self.is_far()).then_some(most))
     }
 
     /// In place, over the spans that meet `over` ([`Self::bound_over`]; with `open`, a closing
@@ -3634,7 +3768,7 @@ impl BlendNet {
                 _ => return None,
             }
         }
-        floor.then_some(most)
+        self.with_removed(floor.then_some(most))
     }
 
     /// Where the net was built by the pin's sampled fit ([`Blend::to_nurbs_sampled`]): the
@@ -3730,6 +3864,19 @@ impl BlendNet {
     /// an end of the net or runs back over it, or is too short to cut; [`NetError::Station`] where a piece's feet have no section; those of the
     /// net's build.
     pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
+        self.closed_fine(closes).map(|n| self.coarsened_as(n))
+    }
+
+    /// `net` coarsened with this net's reserve, where this one was ([`Self::coarsened`]).
+    fn coarsened_as(&self, net: Self) -> Self {
+        match self.reserve {
+            Some(r) => net.coarsened(r),
+            None => net,
+        }
+    }
+
+    /// [`Self::closed`] before it is coarsened.
+    fn closed_fine(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
         if self.leader != Leader::Spine && !closes.is_empty() {
             // a revolution net's stations are one section turned, so its supports never
             // close: no tangent close meets its run
@@ -3829,6 +3976,17 @@ impl BlendNet {
     ///
     /// Those of [`Blend::to_nurbs`].
     pub fn edited(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        self.edited_fine(along, budget, stop)
+            .map(|n| self.coarsened_as(n))
+    }
+
+    /// [`Self::edited`] before it is coarsened.
+    fn edited_fine(
         &self,
         along: Extent1d,
         budget: &mut Budget,

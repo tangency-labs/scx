@@ -1684,6 +1684,75 @@ pub fn between_samples(
     zone: Length,
     reach: Length,
 ) -> Between {
+    standing(surface, pc, curve, over, zone, reach, Narrow::First)
+}
+
+/// [`between_samples`] for a caller that reads only whether the curve is within `reach`
+/// ([`Between::Exact`] and [`Between::Within`] alike do the same for it): where it can, one
+/// search decides `reach` itself and never narrows the gap first to a thousandth of the zone.
+///
+/// It is never weaker than [`between_samples`]. It narrows to the reach alone only where
+/// `reach` is at least `zone`, the surface is a plane, cylinder, cone, sphere or torus and
+/// the pcurve is no chart pcurve; anywhere else it is [`between_samples`]. Over those,
+/// [`pcurve_edge_gap`]'s steps (the points and pieces it cuts, in order, on the same budget)
+/// do not depend on the aim, and the aim only says when to stop; the plane's closed form is
+/// one more step that does not read the allowance. A chart pcurve's closed form reads it (as
+/// its target), so those go the long way.
+///
+/// [`between_samples`] stops at the first step that meets `Decide { fine, w }` (`fine = zone /
+/// 1024`, `w = zone / 64`), and this stops at the first that meets `Decide { reach, w }`. Where
+/// the first meets with a lower end past `fine`, not past `reach`, and an upper end past
+/// `reach`, [`between_samples`] runs its second search, which is this one. Any other bracket
+/// that meets the first meets the second: an upper end within `fine` is within `reach`, a lower
+/// end past `fine` and not meeting the second is the case above, a width within `w` is the
+/// same width. So this stops no later, on a bracket that meets the first search's aim, or
+/// earlier on one within `reach` (it proves more). It stops on a straddling width `w`
+/// only where the first search does too (`fine + w` is below `reach`), and that is the second
+/// search again. A budget that runs out does so at the same step. What [`between_samples`]
+/// decides ([`Between::Exact`], [`Between::Within`], [`Between::Off`]) this decides alike, and
+/// it may decide more.
+#[must_use]
+pub fn within_reach(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+) -> Between {
+    let alone = reach >= zone
+        && matches!(
+            surface,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        )
+        && !matches!(pc, Curve2::OnChart(_));
+    let narrow = if alone { Narrow::Reach } else { Narrow::First };
+    standing(surface, pc, curve, over, zone, reach, narrow)
+}
+
+/// How far [`standing`]'s search narrows the gap before it decides against the reach.
+#[derive(Clone, Copy)]
+enum Narrow {
+    /// To the fine distance first, so that [`Between::Exact`] is told from
+    /// [`Between::Within`].
+    First,
+    /// Not at all: straight to the reach.
+    Reach,
+}
+
+fn standing(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+    narrow: Narrow,
+) -> Between {
     if !matches!(curve, Curve::Nurbs(_)) {
         return Between::NotHere;
     }
@@ -1712,11 +1781,16 @@ pub fn between_samples(
     };
     let width = zone / 64.0;
     let mut gap = search(Aim::Decide {
-        allowance: fine,
+        allowance: match narrow {
+            Narrow::First => fine,
+            Narrow::Reach => reach,
+        },
         width,
     });
     // a search that finds it past the fine distance ends there, its upper end anywhere
-    if gap.is_some_and(|g| g.lower() > fine && g.lower() <= reach && g.upper() > reach) {
+    if matches!(narrow, Narrow::First)
+        && gap.is_some_and(|g| g.lower() > fine && g.lower() <= reach && g.upper() > reach)
+    {
         gap = search(Aim::Decide {
             allowance: reach,
             width,
@@ -1862,7 +1936,7 @@ pub struct Projected {
 }
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
-fn poles(surface: &Surface) -> [Option<Pole>; 2] {
+pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
         Surface::Sphere(s) => s.poles().map(Some),
         Surface::Cone(c) => [Some(c.pole()), None],

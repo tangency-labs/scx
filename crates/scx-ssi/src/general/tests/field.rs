@@ -2615,11 +2615,11 @@ fn an_arc_clipping_a_faces_corner_stays_a_crossing() {
     }
 }
 
-/// PF2290: the same corner clip with the sphere's field over the plane's net answers empty,
-/// either order (the arc lies in the net's corner square, whose sides see no sign change).
-/// The truth is the arc, as above.
+/// PF2290, the same corner clip with the sphere's field over the plane's net, either order:
+/// the arc's ends are the crossings of two of the net's own sides, each within the window
+/// that takes a crossing at a segment's end. Main took both at the net's corner, an arc of
+/// no length, and answered empty. The truth is the arc, as above.
 #[test]
-#[ignore = "PF2290"]
 fn an_arc_clipping_a_net_faces_corner_is_found() {
     let ([s, f], ends) = corner_clip();
     for (k, pair) in [[s.clone(), nurbs(&f.0, f.1)], [nurbs(&f.0, f.1), s]]

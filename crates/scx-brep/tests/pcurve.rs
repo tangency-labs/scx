@@ -23,7 +23,7 @@ use scx_brep::pcurve::shifted;
 use scx_brep::{
     Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FitCause,
     Given, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
-    VertexRecord, between_samples, undecided,
+    VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line};
@@ -1573,6 +1573,114 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
     let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
     let got = between_samples(&s, &side, &circle, over, zone, zone);
     assert_eq!(got, Between::NotHere);
+}
+
+/// A caller that reads only whether a spline is within the reach ([`within_reach`]) gets the
+/// answer [`between_samples`] gives, with [`Between::Exact`] and [`Between::Within`] one, and
+/// more where that is undecided: on a NURBS face's row and on a plane's, on the surface, inside
+/// the zone and past it, and where no proof decides. A circle is not looked at.
+#[test]
+fn a_reach_only_search_agrees_with_between_samples() {
+    let near = |b: &Between| matches!(b, Between::Exact | Between::Within(_));
+    let zone = doc().resolution().zone();
+    let over = span(0.0, 1.0);
+    // `within_reach` decides what `between_samples` does: near, off or undecided alike, or
+    // near where `between_samples` is undecided (it may decide more, never less)
+    let agree = |s: &Surface, pc: &Curve2, c: &Curve, reach: Length, what: &str| {
+        let (full, short) = (
+            between_samples(s, pc, c, over, zone, reach),
+            within_reach(s, pc, c, over, zone, reach),
+        );
+        let ok = match full {
+            Between::Exact | Between::Within(_) => near(&short),
+            Between::Off(_) => matches!(short, Between::Off(_)),
+            Between::Undecided => !matches!(short, Between::Off(_)),
+            Between::NotHere => short == Between::NotHere,
+        };
+        assert!(ok, "{what} reach {reach:?}: {full:?} against {short:?}");
+    };
+    let reaches = [zone, Length::from_mm(3.0 * zone.mm())];
+    // a NURBS face (searched the long way)
+    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [16.0, 0.0, 0.0],
+        [16.0, 1.0, 0.0],
+    ];
+    let patch = NurbsSurface::new(lin(), lin(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    let face = Surface::Nurbs(Arc::new(patch));
+    let side =
+        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let row = |h: f64| {
+        spline(
+            1,
+            (0..=16)
+                .map(|k| [f64::from(k), 0.0, if k % 2 == 1 { h } else { 0.0 }])
+                .collect(),
+        )
+    };
+    let heights = [0.0, 3e-6, 0.9 * zone.mm(), 1.5 * zone.mm(), 1.0];
+    for h in heights {
+        for reach in reaches {
+            agree(&face, &side, &row(h), reach, &format!("face h {h}"));
+        }
+    }
+    // a plane with the projection of a ring `h` off it (the plane's closed form and the search),
+    // and the cylinder wall with a ruling run up and back
+    for f in frames() {
+        let plane = Surface::Plane(Plane::new(f));
+        let ring = |h: f64| {
+            let at = |k: i32| {
+                let (s, c) = fmath::sin_cos(TAU * f64::from(k % 16) / 16.0);
+                let up = if k % 2 == 1 { h } else { 0.0 };
+                let p = f.origin() + *f.x() * c + f.z().cross(*f.x()) * s + *f.z() * up;
+                [p.x, p.y, p.z]
+            };
+            spline(1, (0..=16).map(at).collect())
+        };
+        for h in heights {
+            let c = ring(h);
+            let own = ring(0.0);
+            let Ok(pc) = pcurve_of(&own, &plane, over, doc().resolution()) else {
+                continue;
+            };
+            for reach in reaches {
+                agree(&plane, &pc, &c, reach, &format!("plane ring h {h}"));
+            }
+        }
+    }
+    // a plane whose pcurve is a hair off the curve's projection, and with a knot of its own:
+    // the closed form does not apply and the search ends on its limit
+    let pts: Vec<[f64; 3]> = (0..=4000)
+        .map(|k| {
+            let a = TAU * f64::from(k % 4000) / 4000.0;
+            let r = 1000.0 + 50.0 * fmath::sin_cos(400.0 * a).0;
+            let (s, c) = fmath::sin_cos(a);
+            [r * c, r * s, 0.0]
+        })
+        .collect();
+    let c = spline(3, pts);
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let pc = pcurve_of(&c, &plane, over, doc().resolution()).unwrap();
+    let Curve2::Nurbs(n) = &pc else {
+        panic!("{pc:?}")
+    };
+    let ks = n.knots().to_vec();
+    let at = ks[10] + (ks[11] - ks[10]) / 2.0;
+    let mut pts = n.points().to_vec();
+    pts[5][0] = pts[5][0].next_up();
+    let hair = NurbsCurve::new(KnotVector::new(3, ks).unwrap(), pts, None).unwrap();
+    let hair = Curve2::Nurbs(Arc::new(hair.insert_knot(at, 1).unwrap()));
+    for reach in reaches {
+        agree(&plane, &pc, &c, reach, "rosette");
+        agree(&plane, &hair, &c, reach, "rosette hair");
+    }
+    let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    assert_eq!(
+        within_reach(&face, &side, &circle, over, zone, zone),
+        Between::NotHere
+    );
 }
 
 /// A given pcurve on an offset held by its definition, whose net is known to within a bound

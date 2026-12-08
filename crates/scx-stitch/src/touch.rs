@@ -3,19 +3,28 @@
 //! itself along a line (pin #26967, `split_end_joins` and `glue_copies_sharing_ends` in
 //! `api_brep.rs`).
 //!
-//! A record saved by a kernel that keeps the two sides of a self-touch apart (two solids
-//! touching along a line, saved as two shells with a copy of the line and a vertex at each of
-//! its ends each) opens as a valid body, but its two vertices at each end lie within
-//! coincidence of each other: a Boolean meeting them refuses them
-//! ([`VerticesWithinCoincidence`](crate::StitchRefusal::VerticesWithinCoincidence) on the
-//! Boolean's side). Operands are finished bodies and the caller pays, so the join is made
-//! once, where such a body is opened, not scanned for by every Boolean.
+//! A record saved by a kernel that keeps the two sides of a self-touch apart opens as a valid
+//! body holding the touch line twice, once for each side, in one of two spellings:
+//!
+//! - two solids touching along a line, saved as two shells with a copy of the line and a
+//!   vertex at each of its ends each: the two vertices at each end lie within coincidence of
+//!   each other, and a Boolean meeting them refuses them
+//!   ([`VerticesWithinCoincidence`](crate::StitchRefusal::VerticesWithinCoincidence) on the
+//!   Boolean's side);
+//! - a solid pinched along a line (two holes of a plate touching, `booleans/307`), saved as
+//!   two copies of the line between the same two vertices, each joining one side's faces:
+//!   the full check reads them as one edge held twice (`EdgesWithinCoincidence`, PF2119).
+//!
+//! scx's spelling of both is one edge of four fins. Operands are finished bodies and the
+//! caller pays, so the join is made once, where such a body is opened, not scanned for by
+//! every Boolean.
 //!
 //! The join is all or nothing:
 //!
 //! 1. Vertices within coincidence of each other (the Boolean's rule,
 //!    [`coincidence_reach_3d`] of their accuracies, the rounding of copies read at the
-//!    vertices' largest coordinate) form classes, which must be pairwise within it.
+//!    vertices' largest coordinate) form classes, which must be pairwise within it; a
+//!    vertex with none is a class of its own.
 //! 2. Two curve edges are copies when each has two fins, they share no face, their ends lie
 //!    in the same two classes and both directed [`curve_curve_gap`]s are proved within the
 //!    pair's coincidence (no assumed correspondence). An edge with two or more possible
@@ -24,9 +33,10 @@
 //!    cubes saved meeting at a corner) stay apart, and no edge may have both ends in one
 //!    merged class.
 //! 4. Each pair is one edge of four fins, put in radial order by the angle each face leaves
-//!    it at (`d = σ N × T` at the edge's middle, as the Boolean's own radial order reads it),
-//!    and the shells meeting across each sector are one shell, which must lie in one
-//!    region. Faces leaving in one direction (tangent along the line) leave the body as it
+//!    it at (`d = σ N × T` at the edge's middle) and, where faces leave in one direction
+//!    (tangent along the line), by their bends: [`Draft::order_fins`], the Boolean's and
+//!    the stitch's one radial rule (PF2259). The shells meeting across each sector are one
+//!    shell, which must lie in one region. Faces whose bends tie too leave the body as it
 //!    is.
 //!
 //! A body with nothing to join comes back as `None`, untouched: no draft is made.
@@ -40,20 +50,17 @@
 //! | `glue_self_touching_edges` / `glue_copies_sharing_ends` | one edge of four fins in radial order, the sectors' shells linked |
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::TAU;
 
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FitCause, PcurveWriteError, ShellId,
-    UseGeom, VertexId,
+    Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FinOrderError, FitCause, PcurveWriteError,
+    ShellId, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use crate::error::{StitchDefect, StitchError};
@@ -62,10 +69,6 @@ use crate::stitch::measured;
 
 /// Work charged per entity read.
 const UNIT: u64 = 1;
-
-/// Two faces leaving an edge closer than this, in radians, leave it in one direction (the
-/// Boolean's radial order's tie).
-const TIED: f64 = 1e-9;
 
 /// A body whose self-touching copies [`join_touching`] joined.
 #[derive(Debug, Clone)]
@@ -115,7 +118,8 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         return Ok(None);
     };
     // perf: every body opened pays this sweep (about 2,000 instructions a vertex, 2.8% of
-    // opening 64 separate boxes); a body with no vertex pair within reach stops here.
+    // opening 64 separate boxes) and step 2's grouping of edges by end classes (PF2119:
+    // 0.41M instructions an open of 64 separate boxes, 1.0%, about 530 an edge).
     // A sweep along the axis the vertices spread furthest on: two points within the widest
     // reach differ by at most it there.
     let widest = reach(widest, widest);
@@ -155,9 +159,9 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             }
         }
     }
-    if pairs.is_empty() {
-        return Ok(None);
-    }
+    // No vertex pair within reach: copies can still share their two vertices (the pin's
+    // `glue_self_touching_edges` then glues them alone, `glue_copies_sharing_ends`), so
+    // step 2 runs over classes of one vertex each (PF2119).
     let mut parent: Vec<usize> = (0..verts.len()).collect();
     for &(i, j) in &pairs {
         let (ri, rj) = (
@@ -169,7 +173,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         }
     }
     let mut classes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..verts.len() {
+    for i in (0..verts.len()).filter(|_| !pairs.is_empty()) {
         let r = crate::single::find(&mut parent, i);
         classes.entry(r).or_default().push(i);
     }
@@ -186,13 +190,24 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             }
         }
     }
-    let index: BTreeMap<VertexId, usize> =
-        verts.iter().enumerate().map(|(i, v)| (v.0, i)).collect();
+    // Each vertex's place in `verts`, by its id's slot (a dense side table).
+    let mut index: Vec<Option<usize>> =
+        vec![None; verts.iter().map(|v| v.0.index() + 1).max().unwrap_or(0)];
+    for (i, v) in verts.iter().enumerate() {
+        if let Some(slot) = index.get_mut(v.0.index()) {
+            *slot = Some(i);
+        }
+    }
     let class = |parent: &mut Vec<usize>, v: VertexId| {
-        index.get(&v).map(|&i| crate::single::find(parent, i))
+        index
+            .get(v.index())
+            .copied()
+            .flatten()
+            .map(|i| crate::single::find(parent, i))
     };
-    // 2. Copies: edges grouped by their (unordered) end classes, one of them a class of two.
-    let mut groups: BTreeMap<[usize; 2], Vec<EdgeId>> = BTreeMap::new();
+    // 2. Copies: edges grouped by their (unordered) end classes (the pin's buckets by vertex
+    // pair, `glue_copies_sharing_ends`, after the vertex joins).
+    let mut keyed: Vec<([usize; 2], EdgeId)> = Vec::new();
     for e in body.edges() {
         budget.charge(UNIT)?;
         if e.fins().len() != 2 || !matches!(e.shape(), EdgeShape::Curve { .. }) {
@@ -202,17 +217,14 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         let (Some(c0), Some(c1)) = (class(&mut parent, v0), class(&mut parent, v1)) else {
             return Err(StitchError::Defect(StitchDefect::Draft));
         };
-        let shared = classes.get(&c0).is_some_and(|m| m.len() > 1)
-            || classes.get(&c1).is_some_and(|m| m.len() > 1);
-        if c0 != c1 && shared {
-            groups
-                .entry([c0.min(c1), c0.max(c1)])
-                .or_default()
-                .push(e.id());
+        if c0 != c1 {
+            keyed.push(([c0.min(c1), c0.max(c1)], e.id()));
         }
     }
+    keyed.sort_unstable();
     let mut joined: Vec<(EdgeId, EdgeId, f64)> = Vec::new();
-    for edges in groups.values().filter(|g| g.len() > 1) {
+    for run in keyed.chunk_by(|x, y| x.0 == y.0).filter(|g| g.len() > 1) {
+        let edges: Vec<EdgeId> = run.iter().map(|x| x.1).collect();
         let mut found: Vec<(EdgeId, EdgeId, f64)> = Vec::new();
         for (k, &x) in edges.iter().enumerate() {
             for &y in edges.iter().skip(k + 1) {
@@ -372,9 +384,18 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             });
             rec.accuracy = Some(after);
         }
-        let Some(order) = radial(&draft, s) else {
-            return Ok(None);
-        };
+        // The one radial rule (the Boolean's and the stitch's): faces leaving in one
+        // direction are ordered by their bends; a tie leaves the body as it is.
+        match draft.order_fins(s, zone) {
+            Ok(()) => {}
+            Err(FinOrderError::Tied { .. }) => return Ok(None),
+            Err(_) => return Err(StitchError::Defect(StitchDefect::Draft)),
+        }
+        let order: Vec<Fin> = draft
+            .edge(s)
+            .ok_or(StitchError::Defect(StitchDefect::Draft))?
+            .fins()
+            .collect();
         for (i, fin) in order.iter().enumerate() {
             let next = *order
                 .get((i + 1) % order.len())
@@ -392,10 +413,6 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
                 links.push([p, q]);
             }
         }
-        draft
-            .adjacency_mut(s)
-            .ok_or(StitchError::Defect(StitchDefect::Draft))?
-            .fins = order;
         warnings.push(Warning {
             entity: Entity::Edge(s),
             kind: WarningKind::Coincident,
@@ -520,48 +537,6 @@ fn rewrite(
         }
         Err(cause) => Err(StitchError::Defect(StitchDefect::Pcurve { face, cause })),
     }
-}
-
-/// The fins of `edge` counter-clockwise about its direction, each face leaving it at its
-/// middle in the direction `d = σ N × T` (the Boolean's radial order without its bends:
-/// faces leaving in one direction give `None`).
-fn radial(draft: &Draft, edge: EdgeId) -> Option<Vec<Fin>> {
-    let e = draft.edge(edge)?;
-    let EdgeShape::Curve { curve, interval } = e.shape()? else {
-        return None;
-    };
-    let s = 0.5 * (interval.min() + interval.max());
-    let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
-    let mut leaving: Vec<(f64, Fin)> = Vec::new();
-    let mut e1 = None;
-    for u in e.uses() {
-        let u = u?;
-        let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
-            return None;
-        };
-        let n = u
-            .face()
-            .surface()
-            .normal(pc.point(s), [Approach::Above; 2])?
-            .as_vec();
-        let d = (n.cross(tan) * u.sense().sign()).normalized()?.as_vec();
-        let e1 = *e1.get_or_insert(d);
-        let a = fmath::atan2(d.dot(tan.cross(e1)), d.dot(e1));
-        leaving.push((if a < 0.0 { a + TAU } else { a }, u.fin()));
-    }
-    leaving.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let n = leaving.len();
-    for i in 0..n {
-        let (Some(a), Some(b)) = (leaving.get(i), leaving.get((i + 1) % n)) else {
-            return None;
-        };
-        let (a, b) = (a.0, b.0);
-        let g = if i + 1 == n { b + TAU - a } else { b - a };
-        if g <= TIED {
-            return None;
-        }
-    }
-    Some(leaving.into_iter().map(|l| l.1).collect())
 }
 
 /// The shells `links` pairs made one, each class into its least shell: faces' sides

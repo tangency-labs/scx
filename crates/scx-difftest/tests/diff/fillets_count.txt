@@ -91,9 +91,9 @@
 193-paste-copies-the-fillets#3 built - pin=built -
 193-paste-copies-the-fillets#7 built - pin=built -
 1986-chamfer-arc-edge-of-joined-sectors#3 built truth pin=built -
-199-fillet-uses-up-end-face#3 built sampled pin=built owed=RailBand
+199-fillet-uses-up-end-face#3 built truth pin=built -
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built truth pin=built -
-20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built sampled pin=built owed=RailBand
+20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 built truth pin=built -
 20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 built truth pin=built -
 219-pattern-of-filleted-pockets#3 built truth pin=built -
@@ -132,7 +132,7 @@
 2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
 2752-fillet-rim-of-flat-cut-on-sphere#3 built truth pin=built -
 2797-chamfer-two-distances-circular-rim#3 built truth pin=built -
-2811-fillet-rib-roots#3 built sampled pin=built owed=RailBand
+2811-fillet-rib-roots#3 built truth pin=built -
 2852-fillet-outer-round-concentric-with-inner#3 built truth pin=built -
 2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth pin=refused plan_trace trace_size (at the edge: the chamfer's angle 1.580797063408824 at the edge is not below 1.5707963267948963, pi less the wedge)
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth pin=built -
@@ -160,7 +160,7 @@
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -
 4143-fillet-notch-rim-on-bspline-ramp#3 built truth pin=built -
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
-4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built sampled pin=built owed=RailBand
+4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
 4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
 4365-fillet-top-outline-chain-ending-at-boss#3 built sampled pin=built owed=RibTrace
 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 built sampled pin=built owed=RibTrace
@@ -168,8 +168,8 @@
 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth pin=built -
 4782-fillet-bar-edge-wider-than-both-faces#3 built truth pin=built -
 4782-fillet-end-top-edge-half-the-wall#3 built truth pin=built -
-4782-fillet-full-round-two-end-verticals#3 built sampled pin=built owed=RailBand
-4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built sampled pin=built owed=RailBand
+4782-fillet-full-round-two-end-verticals#3 built truth pin=built -
+4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth pin=built -
 4782-fillet-two-end-verticals-past-a-full-round#3 refused truth pin=refused blend_too_large
 485-fillet-d-prism-top-outline-arc-and-flat#3 built truth pin=built -
 4859-chamfer-inside-corner-of-thin-wall-ring#3 built truth pin=built -
@@ -307,7 +307,7 @@ every-l-bracket-inside-bend-r3-curvature#3 built truth pin=built -
 every-l-bracket-inside-bend-r3#3 built truth pin=built -
 every-l-bracket-inside-bend-r35-uses-both-faces#3 built truth pin=built -
 every-l-bracket-outside-bend-r5#3 built truth pin=built -
-every-pocket-floor-and-rim-edges-r2#3 built sampled pin=built owed=RailBand differs=1e-4
+every-pocket-floor-and-rim-edges-r2#3 built truth pin=built - differs=1e-4
 every-pocket-floor-edges-r2#3 built truth pin=built -
 every-pocket-rim-edges-r2#3 built truth pin=built - differs=1e-4
 every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth pin=built -

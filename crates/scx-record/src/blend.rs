@@ -459,7 +459,7 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), Write
     w.list(base.joints(), put_joint)?;
     w.list(base.spans(), |w, s| put_claim(w, s.proof().into()))?;
     w.line();
-    base.net().put(w)?;
+    base.hermite().put(w)?;
     w.line();
     put_placing(w, b)
 }
@@ -501,12 +501,56 @@ pub(crate) fn take_revolved<R: Source>(r: &mut R, at: usize) -> Result<Surface, 
     take_led(r, at, false, true)
 }
 
+/// A coarsened net's face (the `blend_coarse` kind, format version 13, row PF2287):
+/// [`put_face`]'s fields, the certified net among them, then the reserve the net was
+/// coarsened with ([`BlendNet::coarsened`]), then whether the section's `t` range past its
+/// feet follows ([`BlendSurface::across`]) and, if so, that range.
+pub(crate) fn put_coarse<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    put_face(w, b)?;
+    w.f64(b.base().reserve().unwrap_or(f64::NAN))?;
+    w.bool(b.across().is_some());
+    if let Some(across) = b.across() {
+        w.f64(across.min())?;
+        w.f64(across.max())?;
+    }
+    Ok(())
+}
+
+/// The face [`put_coarse`] wrote: the certified net proved again, then coarsened again with
+/// the reserve read, the same net to the bit ([`BlendNet::from_parts`]).
+pub(crate) fn take_coarse<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    take_parts(r, at, Kind::Coarse)
+}
+
+/// Which blend face [`take_parts`] reads: what follows the fields [`put_face`] writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Nothing, or with `true` the `t` range past the feet.
+    Face(bool),
+    /// The run and the range's flag ([`put_revolved`]).
+    Revolved,
+    /// The reserve and the range's flag ([`put_coarse`]).
+    Coarse,
+}
+
 fn take_led<R: Source>(
     r: &mut R,
     at: usize,
     across: bool,
     revolved: bool,
 ) -> Result<Surface, ReadError> {
+    take_parts(
+        r,
+        at,
+        if revolved {
+            Kind::Revolved
+        } else {
+            Kind::Face(across)
+        },
+    )
+}
+
+fn take_parts<R: Source>(r: &mut R, at: usize, kind: Kind) -> Result<Surface, ReadError> {
     let blend = Blend::take(r)?;
     r.line();
     let tolerance = r.f64()?;
@@ -528,15 +572,26 @@ fn take_led<R: Source>(
         claims,
         net,
         revolved: None,
+        // the `blend_coarse` kind's, read below
+        reserve: None,
     };
     let (place, flip) = take_placing(r)?;
     let not_finite = || face_refused(at)(ProceduralError::NotFinite);
-    let across = if revolved {
-        let (lo, hi) = (r.f64()?, r.f64()?);
-        parts.revolved = Some(Extent1d::new(lo, hi).ok_or_else(not_finite)?);
-        r.bool()?
-    } else {
-        across
+    let across = match kind {
+        Kind::Face(across) => across,
+        Kind::Revolved => {
+            let (lo, hi) = (r.f64()?, r.f64()?);
+            parts.revolved = Some(Extent1d::new(lo, hi).ok_or_else(not_finite)?);
+            r.bool()?
+        }
+        Kind::Coarse => {
+            let reserve = r.f64()?;
+            if !(reserve.is_finite() && reserve >= 0.0) {
+                return Err(not_finite());
+            }
+            parts.reserve = Some(reserve);
+            r.bool()?
+        }
     };
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);

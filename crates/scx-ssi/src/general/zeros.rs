@@ -1975,23 +1975,37 @@ impl<R: Rules> Cell<'_, R> {
                 (a - o_along) as f64 / side,
                 (b - o_along) as f64 / side,
             ];
-            self.crossings(g, horizontal, at, [a, b], ends)
+            self.crossings(g, horizontal, at, [line, a, b], ends)
         } else {
             let at = [line, a, b].map(|x| x as f64 / SCALE);
-            self.crossings(&self.g, horizontal, at, [a, b], ends)
+            self.crossings(&self.g, horizontal, at, [line, a, b], ends)
         };
         memo.segments.insert((horizontal, line, a, b), out.clone());
         out
     }
 
-    /// The crossings of the segment `[a, b]` (grid units) of field `g`, which holds it at
-    /// `at`: the line and the segment's ends in `g`'s own unit square.
+    /// Whether the grid point at `end` along the line `line` (grid units; horizontal: `t =
+    /// line`) is a corner of the traced extent: the line and the side through the point
+    /// both on its rim.
+    fn rim_corner(&self, horizontal: bool, line: u64, end: u64) -> bool {
+        let full = 1_u64 << MAX_LEVEL;
+        let on = |k: usize, at: u64, edge: u64| at == edge && self.rim.get(k) == Some(&true);
+        let side = |at: u64, lo: usize| on(lo, at, 0) || on(lo + 1, at, full);
+        if horizontal {
+            side(line, 2) && side(end, 0)
+        } else {
+            side(line, 0) && side(end, 2)
+        }
+    }
+
+    /// The crossings of the segment `[a, b]` of the line `line` (grid units) of field `g`,
+    /// which holds it at `at`: the line and the segment's ends in `g`'s own unit square.
     fn crossings(
         &self,
         g: &Bounded,
         horizontal: bool,
         at: [f64; 3],
-        [a, b]: [u64; 2],
+        [line, a, b]: [u64; 3],
         ends: [bool; 2],
     ) -> Segment {
         let [c, ga, gb] = at;
@@ -2025,14 +2039,21 @@ impl<R: Rules> Cell<'_, R> {
         };
         let roots = bernstein_roots(&e, 0.0, 1.0, RootLimits::DEFAULT);
         let mut near_end = [false; 2];
+        // The roots within the window of each end, counted, and the last one seen.
+        let mut near = [(0_usize, 0.0_f64); 2];
         let mut inner = Vec::new();
         for &x in &roots.places {
-            if x < w {
-                near_end[0] = true;
+            let k = if x < w {
+                0
             } else if x > 1.0 - w {
-                near_end[1] = true;
+                1
             } else {
                 inner.push(x);
+                continue;
+            };
+            if let (Some(f), Some(n)) = (near_end.get_mut(k), near.get_mut(k)) {
+                *f = true;
+                *n = (n.0 + 1, x);
             }
         }
         let mut local = if roots.isolated {
@@ -2061,10 +2082,26 @@ impl<R: Rules> Cell<'_, R> {
             if !(near_end[0] || near_end[1] || small <= 4.0 * err) {
                 return None;
             }
+            // At a corner of the traced extent (the segment and the side through that end
+            // both on its rim) the end is no grid point another square shares along this
+            // line, and the crossing of the side through it is a second end there: taken
+            // at the corner, an arc clipping the corner would have both its ends at one
+            // point and no length (PF2290, the PF2280 corner clip over a net face). The
+            // one root in the window is then taken where it lies.
+            let k = usize::from(!at_start);
+            let x = match near.get(k) {
+                Some(&(1, x))
+                    if self.rim_corner(horizontal, line, if at_start { a } else { b }) =>
+                {
+                    x
+                }
+                _ if at_start => 0.0,
+                _ => 1.0,
+            };
             if at_start {
-                local.insert(0, 0.0);
+                local.insert(0, x);
             } else {
-                local.push(1.0);
+                local.push(x);
             }
         }
         Some(local.into_iter().map(|x| lerp(fa, fb, x)).collect())

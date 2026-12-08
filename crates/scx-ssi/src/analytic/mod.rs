@@ -143,6 +143,7 @@ mod bend;
 mod clip;
 mod coaxial;
 mod extruded;
+mod flat;
 mod generator;
 mod mirrored;
 mod nodal;
@@ -433,6 +434,12 @@ pub fn intersect(
     // (PF1551). perf: one definition match per pair with a sphere.
     if let Some(x) = turned::sphere_revolution(a, ae, b, be, tol) {
         return x;
+    }
+    // Two NURBS patches of one plane, one a rectangle net, as the plane and the other (row
+    // PF2277). perf: a degree check per NURBS pair; a plane test of the other net's points where
+    // one is such a net.
+    if let Some(x) = flat::coplanar(a, ae, b, be, tol, res) {
+        return Closed::Solved(x);
     }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the

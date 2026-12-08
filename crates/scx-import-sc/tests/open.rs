@@ -644,6 +644,170 @@ fn a_line_shared_over_part_of_its_length_is_not_joined() {
     );
 }
 
+/// `r` with every vertex standing exactly where an earlier one does merged into it (edges
+/// renamed, the later vertex removed): two shells saved touching along a line with a copy of
+/// it each but one vertex at each end, the spelling of the pin's pinched solids (PF2119).
+fn shared_ends(mut r: record::Brep) -> record::Brep {
+    let mut kept: Vec<record::Vertex> = Vec::new();
+    let map: Vec<u32> = r
+        .vertices
+        .iter()
+        .map(|v| {
+            let at = kept
+                .iter()
+                .position(|k| k.point == v.point)
+                .unwrap_or_else(|| {
+                    kept.push(v.clone());
+                    kept.len() - 1
+                });
+            u32::try_from(at).unwrap()
+        })
+        .collect();
+    for e in &mut r.edges {
+        e.vertices = e.vertices.map(|v| map[v as usize]);
+    }
+    r.vertices = kept;
+    r
+}
+
+/// A prism along y from 0 to 10 over the section `xz` (x, z pairs, a convex polygon), as a
+/// record of one shell and one solid region, faces' normals out of the material.
+fn prism(xz: &[[f64; 2]]) -> Prism {
+    let n = xz.len();
+    let points: Vec<[f64; 3]> = [0.0, 10.0]
+        .iter()
+        .flat_map(|&y| xz.iter().map(move |&[x, z]| [x, y, z]))
+        .collect();
+    let sum = points
+        .iter()
+        .fold([0.0; 3], |m, p| [m[0] + p[0], m[1] + p[1], m[2] + p[2]]);
+    let mid = sum.map(|c| c / points.len() as f64);
+    let mut cycles: Vec<Vec<usize>> = vec![(0..n).collect(), (n..2 * n).collect()];
+    cycles.extend((0..n).map(|k| vec![k, (k + 1) % n, n + (k + 1) % n, n + k]));
+    for c in &mut cycles {
+        let [o, p, q] = [0, 1, 2].map(|k| points[c[k]]);
+        let (a, b) = (
+            [p[0] - o[0], p[1] - o[1], p[2] - o[2]],
+            [q[0] - o[0], q[1] - o[1], q[2] - o[2]],
+        );
+        let nrm = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let out = [o[0] - mid[0], o[1] - mid[1], o[2] - mid[2]];
+        if nrm[0] * out[0] + nrm[1] * out[1] + nrm[2] * out[2] < 0.0 {
+            c.reverse();
+        }
+    }
+    (points, cycles)
+}
+
+/// A prism's points and its faces' cycles of point indices.
+type Prism = (Vec<[f64; 3]>, Vec<Vec<usize>>);
+
+/// `bodies` as one record, a shell and a solid region each, vertices of their own.
+fn solids(bodies: &[Prism]) -> record::Brep {
+    let mut points = Vec::new();
+    let mut cycles: Vec<Vec<Vec<usize>>> = Vec::new();
+    for (p, c) in bodies {
+        let at = points.len();
+        points.extend_from_slice(p);
+        cycles.push(
+            c.iter()
+                .map(|c| c.iter().map(|i| i + at).collect())
+                .collect(),
+        );
+    }
+    let shells: Vec<Vec<&[usize]>> = cycles
+        .iter()
+        .map(|s| s.iter().map(Vec::as_slice).collect())
+        .collect();
+    let shells: Vec<&[&[usize]]> = shells.iter().map(Vec::as_slice).collect();
+    let n = u32::try_from(bodies.len()).unwrap();
+    let mut regions = vec![infinite((0..n).collect())];
+    regions.extend((0..n).map(|s| Region {
+        shells: vec![s],
+        void: false,
+    }));
+    faceted(&points, &shells, regions)
+}
+
+/// The kinds of the full check's findings on `b`, as the rig names them.
+fn findings(b: &Brep) -> Vec<String> {
+    run(|cx| {
+        let found = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+        let mut k: Vec<String> = found
+            .list
+            .iter()
+            .map(|f| {
+                let t = format!("{f:?}");
+                t[..t.find([' ', '{', '(']).unwrap_or(t.len())].to_owned()
+            })
+            .collect();
+        k.sort();
+        k.dedup();
+        k
+    })
+}
+
+/// PF2119 (the pin's `glue_copies_sharing_ends`): #26967's wall and floor plate saved with one
+/// vertex at each end of the touch line and a copy of the line each, as the pin saves a solid
+/// pinched along a line. No two vertices lie within coincidence, yet the copies are one edge:
+/// opened, it is the edge of four fins #26967's split ends give, warned, its changes naming
+/// the copy, and the full check finds no edge held twice (as written, it would).
+#[test]
+fn copies_of_a_touch_line_sharing_their_ends_are_one_edge_of_four_fins() {
+    let housing = shared_ends(boxes(&[
+        ([0., 0., 0.], [1., 10., 10.]),
+        ([1., 0., -1.], [11., 10., 0.]),
+    ]));
+    assert_eq!(housing.vertices.len(), 14);
+    assert_eq!(housing.edges.len(), 24);
+    let o = opened(&housing, Trust::Exact).unwrap();
+    assert_eq!(counts(&o.body), [12, 23, 14]);
+    assert_eq!(o.body.edges().filter(|e| e.fins().len() == 4).count(), 1);
+    let coincident: Vec<Entity> = o
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.kind == WarningKind::Coincident)
+        .map(|w| w.entity)
+        .collect();
+    assert_eq!(coincident.len(), 1, "the edge alone: no vertex moved");
+    assert!(matches!(coincident[0], Entity::Edge(_)));
+    assert!(!o.changes.is_empty(), "the copy is absorbed");
+    let f = findings(&o.body);
+    assert!(!f.iter().any(|k| k == "EdgesWithinCoincidence"), "{f:?}");
+    near(measures(&o.body).0, 200.0, 1e-9, "volume");
+    let block = shared_ends(boxes(&[([0., 0., -5.], [1., 10., 0.])]));
+    let r = united(&housing, &block);
+    near(measures(&r).0, 250.0, 1e-9, "volume");
+    assert_eq!(counts(&r), [10, 24, 16]);
+}
+
+/// PF2119's negative: a wedge whose sector overlaps the wall's (it leaves the touch line at
+/// 45 and 135 degrees in the xz plane, the wall at 90 and 180), saved with the wall's two
+/// vertices at the line's ends. The copies share their ends and lie on one line, but their
+/// faces alternate round it, so no radial order puts a void between the two solids: the
+/// body opens as written, nothing joined, and the full check still finds the edge held
+/// twice.
+#[test]
+fn copies_whose_sectors_overlap_are_not_joined() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let wall = prism(&[[0., 0.], [1., 0.], [1., 10.], [0., 10.]]);
+    let wedge = prism(&[[1., 0.], [1. + h, h], [1. - h, h]]);
+    let r = shared_ends(solids(&[wall, wedge]));
+    let o = opened(&r, Trust::Exact).unwrap();
+    assert!(
+        o.changes.is_empty() && o.report.warnings.is_empty(),
+        "{o:?}"
+    );
+    assert_eq!(o.body.edges().filter(|e| e.fins().len() == 4).count(), 0);
+    let f = findings(&o.body);
+    assert!(f.iter().any(|k| k == "EdgesWithinCoincidence"), "{f:?}");
+}
+
 /// `cube`'s edge along x at y = 0, z = 10 lifted `gap` up, its accuracy and its ends' at
 /// [`reach`] of it (`Measured`), its uses on the top and the front projected within that.
 fn lifted_front(cube: &Brep, gap: f64) -> Brep {
