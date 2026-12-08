@@ -921,7 +921,11 @@ fn rig_1207_after_boss_round_asks_apart_are_not_made() {
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
     // Main (33d70a174) spent 191,728 units with every ask made; each ask not made saves one.
-    assert!(found.spent.work < 191_728, "{}", found.spent.work);
+    // Re-based 12-08 (coordinator ruling "12-08 CU4-1 rig_1207 asks cap", row PF2307): the
+    // corner holes that reach the dropped tube runs decide pair 2/9, which main refused at
+    // its first ask (Unresolved); its remaining asks now run, 208,268 units in all, the cap
+    // at the same margin over the measured run as before (none).
+    assert!(found.spent.work <= 208_268, "{}", found.spent.work);
     assert_eq!(
         refused.len(),
         found.undecided.len(),
@@ -938,7 +942,7 @@ fn rig_1207_after_boss_round_asks_apart_are_not_made() {
         .count();
     assert_eq!(
         (procedural, unresolved, refused.len()),
-        (0, 1, 1),
+        (0, 0, 0),
         "{refused:?}"
     );
 }
