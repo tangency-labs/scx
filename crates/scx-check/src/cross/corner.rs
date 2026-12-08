@@ -1062,7 +1062,12 @@ fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f
 /// is the ball's own test: a point of the face whose parameters lie in the box lies in the
 /// box's image, so in the ball. Each box is proved by its own bound, so this sizes the hole
 /// by a stated bound; it re-asks nothing.
-/// `s` is the face's surface as [`local`] read it.
+/// `s` is the face's surface as [`local`] read it. Where a shared edge's tube dropped an end
+/// run at the vertex, `toward` holds the run's pcurve enclosure: a box kept square about the
+/// foot stops where its far corner on the other side leaves the ball, short of the run that
+/// leaves the vertex along one side (row `PF2307`), so each side of the first box `toward`
+/// lies beyond first grows on its own toward it while the image stays in the ball, and the
+/// square doubling after keeps that growth.
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
@@ -1072,6 +1077,7 @@ pub(super) fn hole(
     vertex: VertexId,
     at: Point3,
     r: f64,
+    toward: &[Extent2d],
 ) -> Option<Extent2d> {
     let p = passage(f, vertex, at, r)?;
     let off = (s.point(p.foot) - at).length();
@@ -1084,6 +1090,12 @@ pub(super) fn hole(
     if !h.into_iter().all(positive) {
         return None;
     }
+    let fits = |cand: Extent2d| {
+        s.box_over(cand).is_some_and(|img| {
+            // The farthest corner of the image's box, rounded up.
+            img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r
+        })
+    };
     // Rounding of the box's sides moves its image by a few ulps of the parameters times the
     // speeds, far inside the half of `r` left over.
     let about = |[hu, hv]: [f64; 2]| {
@@ -1094,9 +1106,63 @@ pub(super) fn hole(
             (p.foot.y + hv).min(uv.y_max()),
         )
     };
-    let mut bx = about(h)?;
+    let mut run = about(h)?;
+    if let Some(toward) = toward_hull(p.foot, toward, uv) {
+        // Toward a dropped end run first (row `PF2307`): each side of the first box that `toward`
+        // (the foot and the dropped runs, [`toward_hull`]) lies beyond grows on its own, at most to
+        // `toward`'s side, doubling its step while the box's image stays in the ball and halving
+        // it [`HOLE_HALVINGS`] times once a step leaves it. Every box kept is proved in the ball
+        // by its own image enclosure; a step that leaves it is not taken, so this only sizes the
+        // hole (no answer is re-asked).
+        // perf: at most `HOLE_HALVINGS + 1` image enclosures more per side, plus one per
+        // doubling, only at a vertex where a tube dropped a run (row PF2307).
+        let goal = [
+            toward.x_min().max(uv.x_min()),
+            toward.x_max().min(uv.x_max()),
+            toward.y_min().max(uv.y_min()),
+            toward.y_max().min(uv.y_max()),
+        ];
+        let side = |b: Extent2d, k: usize| match k {
+            0 => b.x_min(),
+            1 => b.x_max(),
+            2 => b.y_min(),
+            _ => b.y_max(),
+        };
+        let with = |b: Extent2d, k: usize, x: f64| match k {
+            0 => Extent2d::from_bounds(x, b.y_min(), b.x_max(), b.y_max()),
+            1 => Extent2d::from_bounds(b.x_min(), b.y_min(), x, b.y_max()),
+            2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
+            _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
+        };
+        for (k, &g) in goal.iter().enumerate() {
+            // The way side `k` grows: down for the low sides, up for the high ones.
+            let out = if k % 2 == 0 { -1.0 } else { 1.0 };
+            if (g - side(run, k)) * out <= 0.0 {
+                continue;
+            }
+            let first = h.get(k / 2).copied().unwrap_or(0.0);
+            let mut step = first;
+            let mut halvings = 0;
+            while (g - side(run, k)) * out > 0.0 && halvings <= HOLE_HALVINGS {
+                let x = side(run, k) + out * step;
+                let x = if (x - g) * out > 0.0 { g } else { x };
+                if let Some(cand) = with(run, k, x).filter(|&cand| fits(cand)) {
+                    run = cand;
+                    if halvings == 0 {
+                        step *= 2.0;
+                    }
+                } else {
+                    step *= 0.5;
+                    halvings += 1;
+                }
+            }
+        }
+    }
+    // The square doubling then keeps the grown run (each candidate is its box joined with
+    // the run's), so a side widened about the foot cannot take the room the run needs.
     // perf: at most one image enclosure per doubling, a few per hole on the cases measured
     // (rows PF1502, PF1257).
+    let mut bx = run;
     let mut grow = [true; 2];
     while grow.contains(&true) {
         for k in 0..2 {
@@ -1108,13 +1174,7 @@ pub(super) fn hole(
                 continue;
             }
             *w *= 2.0;
-            // The farthest corner of the image's box, rounded up.
-            let next = about(wide).filter(|&cand| {
-                s.box_over(cand).is_some_and(|img| {
-                    img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r
-                })
-            });
-            let Some(cand) = next else {
+            let Some(cand) = about(wide).map(|c| c.union(run)).filter(|&cand| fits(cand)) else {
                 *g = false;
                 continue;
             };
@@ -1129,6 +1189,47 @@ pub(super) fn hole(
     }
     Some(bx)
 }
+
+/// The least uv box holding `foot` and every box of `toward` (a tube's dropped end runs'
+/// pcurve enclosures at the vertex, row `PF2307`), cut to `uv`. A hole that holds it leaves
+/// no part of a dropped run outside it. `None` where `toward` is empty.
+fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent2d> {
+    let first = toward.first()?;
+    let all = toward.iter().fold(*first, |h, b| h.union(*b));
+    Extent2d::from_bounds(
+        all.x_min().min(foot.x).max(uv.x_min()),
+        all.y_min().min(foot.y).max(uv.y_min()),
+        all.x_max().max(foot.x).min(uv.x_max()),
+        all.y_max().max(foot.y).min(uv.y_max()),
+    )
+}
+
+/// How far from `at` the hole about `vertex` on face `f` (surface `s`, uv box `uv`) must
+/// reach to hold the vertex's foot and the dropped end runs `toward` of the tubes at the
+/// vertex (row `PF2307`, [`toward_hull`]): the farthest point of that box's certified image.
+/// The ball is sized at least so, so that [`hole`] can grow over the runs and leave no
+/// column of the face between it and the kept tube, which holds the joint and which the
+/// intersector does not resolve. `None` where there is no run or its image cannot be
+/// enclosed: sizing only.
+pub(super) fn reach_toward(
+    f: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    vertex: VertexId,
+    at: Point3,
+    toward: &[Extent2d],
+) -> Option<f64> {
+    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    let d = s.box_over(hull)?.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON);
+    d.is_finite().then_some(d)
+}
+
+/// How many times a hole's side halves its step once a doubling leaves the ball ([`hole`]):
+/// a side then stops within `2^-3` of its first step short of the widest, a choice
+/// of method (row `PF2307`). A method constant, not a tolerance: it bounds a sizing search
+/// in which every box kept is proved in the ball by its own image enclosure, so it widens
+/// no bound and changes no answer, only how much of the run the hole takes (ruled 12-08).
+const HOLE_HALVINGS: u32 = 3;
 
 /// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
 /// then below and above it between them); `bx` itself when they do not overlap.
@@ -1466,7 +1567,7 @@ mod tests {
         let Some(uv) = q0.uv_box() else {
             panic!("a quad has a box")
         };
-        let Some(h) = hole(q0, q0.surface(), uv, middle, at, r) else {
+        let Some(h) = hole(q0, q0.surface(), uv, middle, at, r, &[]) else {
             panic!("the quad passes the vertex plainly")
         };
         let Some(img) = q0.surface().box_over(h) else {
@@ -1481,6 +1582,103 @@ mod tests {
             far > 0.6 * r,
             "the hole's image reaches only {far:e} of the ball's {r:e}"
         );
+    }
+
+    /// A hole grows toward a tube's dropped end run (row PF2307, `touching_flat` r14/r15): on the
+    /// flat quad of unit speeds the square hole stops at `r / 2` a side, short of a run along
+    /// the quad's edge from the vertex out to `0.8 r`. Given the run's enclosure, the side the
+    /// run lies beyond grows on its own past it (the image still in the ball: its far corner lies `sqrt(0.8^2 + 0.5^2) r` from the vertex) while the other
+    /// side stays as it was; and the reach that holds the foot and the run
+    /// ([`reach_toward`]) is the run's far end, `0.8 r` from the vertex.
+    #[test]
+    fn a_corner_hole_grows_toward_a_dropped_run_while_its_image_stays_in_the_ball() {
+        let (body, middle) = middle_quads();
+        let quads: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> Vec<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
+        let (Some(&q0), Some(&q)) = (
+            quads.first(),
+            quads.iter().skip(1).find(|&&q| {
+                quads
+                    .first()
+                    .is_some_and(|&q0| edges(q0).iter().all(|e| !edges(q).contains(e)))
+            }),
+        ) else {
+            panic!("a quad and the one across the vertex")
+        };
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
+            panic!("both quads have edges")
+        };
+        let Local::Ball { at, r, .. } = local(
+            &body,
+            [q0, q],
+            [q0.surface(), q.surface()],
+            [&ba, &bb],
+            middle,
+            0.0,
+            1e-5,
+            0.0,
+            0.0,
+        ) else {
+            panic!("the quads across the vertex get a ball")
+        };
+        let (Some(uv), Some(f)) = (q0.uv_box(), foot(q0, middle)) else {
+            panic!("a quad has a box and the vertex a foot")
+        };
+        // The quad lies on one side of its corner at the vertex: the run goes along u into it.
+        let du = if (f.x - uv.x_min()).abs() < (f.x - uv.x_max()).abs() {
+            1.0
+        } else {
+            -1.0
+        };
+        let dv = if (f.y - uv.y_min()).abs() < (f.y - uv.y_max()).abs() {
+            1.0
+        } else {
+            -1.0
+        };
+        let far = f.x + du * 0.8 * r;
+        let Some(run) = Extent2d::from_bounds(
+            f.x.min(far),
+            f.y.min(f.y + dv * 1e-3 * r),
+            f.x.max(far),
+            f.y.max(f.y + dv * 1e-3 * r),
+        ) else {
+            panic!("a run's box")
+        };
+        let (Some(plain), Some(grown)) = (
+            hole(q0, q0.surface(), uv, middle, at, r, &[]),
+            hole(q0, q0.surface(), uv, middle, at, r, &[run]),
+        ) else {
+            panic!("the quad passes the vertex plainly")
+        };
+        let along = |b: Extent2d| (b.x_max() - b.x_min(), b.y_max() - b.y_min());
+        assert!(along(plain).0 < 0.8 * r, "{plain:?} already holds the run");
+        assert!(
+            grown.x_min() <= run.x_min() && grown.x_max() >= run.x_max(),
+            "{grown:?} does not hold {run:?}"
+        );
+        assert!(
+            (along(grown).1 - along(plain).1).abs() <= 1e-12 * r,
+            "{plain:?} -> {grown:?}"
+        );
+        let Some(img) = q0.surface().box_over(grown) else {
+            panic!("a plane's box is enclosed")
+        };
+        assert!(
+            img.max_distance_to_point(at) <= r,
+            "{grown:?} leaves the ball"
+        );
+        let Some(reach) = reach_toward(q0, q0.surface(), uv, middle, at, &[run]) else {
+            panic!("a run's reach")
+        };
+        assert!(
+            (reach - 0.8 * r).abs() <= 1e-3 * r,
+            "{reach:e} against {:e}",
+            0.8 * r
+        );
+        assert!(reach_toward(q0, q0.surface(), uv, middle, at, &[]).is_none());
     }
 
     /// A shared edge decides its band only where the two faces lie on opposite sides of it:
