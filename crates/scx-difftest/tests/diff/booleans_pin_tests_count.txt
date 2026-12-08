@@ -252,7 +252,7 @@ pin_tests/pt-2f3539eea2d71061#0 built pin=built -
 pin_tests/pt-2f463d0a2d4c3f1f#0 built pin=built -
 pin_tests/pt-2f54428915b245ad#0 built pin=built -
 pin_tests/pt-2f5c27f5929edd7d#0 built pin=built -
-pin_tests/pt-2f6b76d2cde39039#0 failed pin=built imprint_loops
+pin_tests/pt-2f6b76d2cde39039#0 built pin=built owed=TangentContact
 pin_tests/pt-2f6b8f77b87cb554#0 built pin=built -
 pin_tests/pt-2f8ecbec326ce239#0 built pin=built -
 pin_tests/pt-2fce0c4f1ff1cc31#0 built pin=built -
@@ -425,7 +425,7 @@ pin_tests/pt-4d62d2a7227958ad#0 built pin=built -
 pin_tests/pt-4d65591b37ed8a81#0 built pin=built -
 pin_tests/pt-4d7f95d74c0c982c#0 built pin=built -
 pin_tests/pt-4d841d73239ad061#0 built pin=built -
-pin_tests/pt-4dfb55ab30c09ed2#0 failed pin=built imprint_loops
+pin_tests/pt-4dfb55ab30c09ed2#0 built pin=built owed=TangentContact
 pin_tests/pt-4f096698b7a04571#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-4f6a42d86fcc1e76#0 built pin=built -
 pin_tests/pt-4f88754ed430dcc6#0 built pin=built -
@@ -490,7 +490,7 @@ pin_tests/pt-58ec1dfe4a6462a6#0 built pin=built -
 pin_tests/pt-59b3da21288dcdf9#0 built pin=built -
 pin_tests/pt-5a1a63f9217e484e#0 built pin=built -
 pin_tests/pt-5a3816a1ab101b86#0 built pin=built -
-pin_tests/pt-5ab051ab30e24d8b#0 failed pin=built imprint_loops
+pin_tests/pt-5ab051ab30e24d8b#0 built pin=built owed=TangentContact
 pin_tests/pt-5ac8e23fc6a594b6#0 built pin=built -
 pin_tests/pt-5af554f3e9e90259#0 built pin=built -
 pin_tests/pt-5b0fccb8c8cddb7f#0 built pin=built owed=NurbsEdgeFoot
@@ -1109,7 +1109,7 @@ pin_tests/pt-d24114fbd2bbe8a5#0 built pin=built -
 pin_tests/pt-d2fd4f1cbcb6f153#0 built pin=built -
 pin_tests/pt-d32c481f53af7b2d#0 built pin=built -
 pin_tests/pt-d354658137419d3f#0 built pin=built -
-pin_tests/pt-d383221505e7a59b#0 failed pin=built build
+pin_tests/pt-d383221505e7a59b#0 built pin=built owed=ScxRetry
 pin_tests/pt-d3bc42d0d60831e3#0 refused pin=built thinner_than_resolution
 pin_tests/pt-d41e21e7e4f4ddfc#0 built pin=built -
 pin_tests/pt-d4579db1ded6b09a#0 built pin=built -
@@ -1181,7 +1181,7 @@ pin_tests/pt-e3527316067d6a2d#0 built pin=built -
 pin_tests/pt-e376f85900bdb195#0 built pin=built -
 pin_tests/pt-e3856ff3499a3a4c#0 unsupported pin=built no_exact_pcurve
 pin_tests/pt-e3b8ba4b776e5d7e#0 built pin=built owed=NurbsEdgeFoot
-pin_tests/pt-e3ba1db280ceaf1d#0 failed pin=built imprint_loops
+pin_tests/pt-e3ba1db280ceaf1d#0 built pin=built owed=TangentContact
 pin_tests/pt-e3cedd7aeab2d62d#0 built pin=built -
 pin_tests/pt-e40dbb08f5be1def#0 failed pin=built imprint_trace
 pin_tests/pt-e42a8007b5f26ea2#0 built pin=built -

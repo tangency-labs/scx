@@ -50,23 +50,34 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, VertexId};
+use scx_brep::{Brep, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_curve::{Curve2, Line2};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
 use scx_surface::{Surface, pcurve_of};
 
 use crate::BlendAsk;
-use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, end_on, ends_at, face_at};
-use crate::geom::FaceEnd;
+use crate::corner::{
+    At, Contact, CornerError, CornerFace, SidesFrom, ask_of, end_on, ends_at, face_at,
+};
+use crate::geom::{FaceEnd, Rib};
 use crate::law_ball::{Leg, leg};
 use crate::mixed::algebra::{self, Crv};
-use crate::mixed::concave_nxn::pin_fill;
-use crate::mixed::round::to_curve;
+use crate::mixed::concave_nxn::{FillBlend, net_patch, pin_fill};
+use crate::mixed::round::{patch_of, to_curve};
 use crate::mixed::tangent_sides::{On, tangent_to_sides};
 use crate::plan::{Bend, Corner, CornerKind, Plan};
+
+/// Pieces of each side's tangent-field fit (`pin_fill`; the pin's `approximate_tangent_field`
+/// is adaptive). Measured on the block corner of a circle among G2 rounds (row `PF2327`): the
+/// volume is `1.4e-3` off the 64-piece fill at 4 pieces (the Mixed corner's
+/// `FIELD_PIECES`) and `7e-6` off at 8; the pin's own fit leaves it `1e-4` off.
+const FIELD_PIECES: usize = 8;
 
 /// One round's end: the station along its edge, its ball's centre there and its cone's unit
 /// axis (the centre line's direction).
@@ -90,6 +101,10 @@ pub(crate) struct Layout {
     tb: Point3,
     x: Point3,
     ends: [End; 3],
+    /// `K`'s crossings are at two stations (rounds of unlike sections, row `PF2327`): its
+    /// side runs across its round from `fa` to `fb`, the pin's cross section between two
+    /// `RailXRail` vertices, not a parallel.
+    across: bool,
 }
 
 /// The three legs of a convex corner of linear rolling-ball law rounds (or a constant radius
@@ -136,8 +151,13 @@ impl Legs {
             return None;
         };
         let legs = [l0, l1, l2];
-        // three radii are the constant-radius corner's (the setback route)
-        if !legs.iter().any(|l| l.law) {
+        // three radii of one kind are the constant-radius corner's (the setback route); of
+        // unlike kinds, a circle among Gⁿ rounds, the pin sets none back
+        // (`classify_setback`: one kind or none) and the corner is its convex N x N one
+        // (row `PF2327`). A law has circle sections only ([`leg`]).
+        let smooth = legs.iter().filter(|l| l.smooth).count();
+        let law = legs.iter().any(|l| l.law);
+        if !(law || (smooth > 0 && smooth < legs.len())) {
             return None;
         }
         let vertex = body.vertex(v)?.point();
@@ -256,6 +276,10 @@ pub(crate) fn layout(
 ) -> Option<Layout> {
     let g = Legs::read(body, plan, asks, corner)?;
     let tol = g.tol;
+    // constant radii of unlike sections (row `PF2327`): `K` may meet `A` and `B` at two
+    // stations, the pin's convex N x N corner without a setback, its side the cross section
+    // between the two crossings
+    let constant = !g.rounds.iter().any(|l| l.law);
     let n = |i: usize, j: usize| g.n(i, j);
     let foot = |i: usize, nf: Vec3, s: f64| g.foot(i, nf, s);
     let st = |i: usize, j: usize| g.st(i, j);
@@ -270,7 +294,7 @@ pub(crate) fn layout(
             let (end, own) = (st(i, k)?, st(i, j)?);
             Some(end > own && foot(i, n_t, end)?.distance(foot(i, n_t, own)?) > tol)
         };
-        if k_both && past(a, b)? && past(b, a)? {
+        if (k_both || constant) && past(a, b)? && past(b, a)? {
             if found.is_some() {
                 return None;
             }
@@ -278,10 +302,14 @@ pub(crate) fn layout(
         }
     }
     let (k, a, b) = found?;
-    let (sk, sa, sb) = (0.5 * (st(k, a)? + st(k, b)?), st(a, k)?, st(b, k)?);
     let (n_ak, n_bk, n_t) = (n(a, k)?, n(b, k)?, n(a, b)?);
-    let fa = foot(k, n_ak, sk)?;
-    let fb = foot(k, n_bk, sk)?;
+    let across = !(foot(k, n_ak, st(k, a)?)?.distance(foot(k, n_ak, st(k, b)?)?) <= tol);
+    let (sk, sa, sb) = (0.5 * (st(k, a)? + st(k, b)?), st(a, k)?, st(b, k)?);
+    let (fa, fb) = if across {
+        (foot(k, n_ak, st(k, a)?)?, foot(k, n_bk, st(k, b)?)?)
+    } else {
+        (foot(k, n_ak, sk)?, foot(k, n_bk, sk)?)
+    };
     // A's and B's feet there are K's (the crossings), to the tolerance
     if !(foot(a, n_ak, sa)?.distance(fa) <= tol) || !(foot(b, n_bk, sb)?.distance(fb) <= tol) {
         return None;
@@ -307,6 +335,7 @@ pub(crate) fn layout(
         tb,
         x,
         ends,
+        across,
     })
 }
 
@@ -336,6 +365,63 @@ pub(crate) fn arc_crv(centre: Point3, p: Point3, q: Point3) -> Result<Crv, Corne
             algebra::point(q, 1.0),
         ]],
     })
+}
+
+/// A side on a round and, on a net round, its own patch and its pcurve there (row
+/// `PF2327`).
+struct Side {
+    crv: Crv,
+    /// On a net round: the net's patch the side lies on, as a surface, and the side's
+    /// pcurve, the line in the net's parameters (the same on the net itself).
+    net: Option<(Arc<Surface>, Curve2)>,
+}
+
+/// A net round's side from rail end `from` to rail end `to` (row `PF2327`, as the concave
+/// corner's on a net round, row `PF1717`): the line between the two points' parameters on
+/// the net ([`net_patch`]) composed with the net's patch exactly ([`algebra::compose`]), so
+/// the side lies on the round, its pcurve that line. Between two rail ends at one station
+/// it is the net's own section there (constant `u`); between `K`'s two crossings it is the
+/// pin's cross section between two `RailXRail` vertices (`calc_cross_section`,
+/// `create_uv_curve_on_face`, which lifts the line in the round's parameters by a fit).
+fn net_side(
+    f: &crate::BlendFace,
+    from: (FaceId, Point3),
+    to: (FaceId, Point3),
+    reach: f64,
+) -> Result<Side, CornerError> {
+    let (srf, p0, p1) = net_patch(f, from, to, reach).ok_or(CornerError::Patch)?;
+    let line = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![[p0[0], p0[1], 0.0, 1.0], [p1[0], p1[1], 0.0, 1.0]]],
+    };
+    let crv = algebra::compose(&srf, &line).map_err(|_| CornerError::Patch)?;
+    let patch = algebra::srf_to_bspline(&srf).map_err(|_| CornerError::Patch)?;
+    let pc = Line2::new(
+        Point2::new(p0[0], p0[1]),
+        Vec2::new(p1[0] - p0[0], p1[1] - p0[1]),
+    )
+    .map_err(|_| CornerError::Patch)?;
+    Ok(Side {
+        crv,
+        net: Some((Arc::new(Surface::Nurbs(Arc::new(patch))), Curve2::Line(pc))),
+    })
+}
+
+/// `K`'s side across its cylinder from `p` to `q` (row `PF2327`): the line between the two
+/// points' parameters on its exact rational Bezier patch ([`patch_of`]), `u` the height
+/// along the axis, `v` 0 at `p`'s rail and 1 at `q`'s, composed with the patch exactly.
+fn cylinder_across(f: &crate::BlendFace, p: Point3, q: Point3) -> Result<Crv, CornerError> {
+    let Surface::Cylinder(c) = &f.surface else {
+        return Err(CornerError::Faces);
+    };
+    let srf = patch_of(&f.surface, f.edge, p, q).map_err(|_| CornerError::Patch)?;
+    let fr = c.frame();
+    let h = |x: Point3| (x - fr.origin()).dot(fr.z().as_vec());
+    let line = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![[h(p), 0.0, 0.0, 1.0], [h(q), 1.0, 0.0, 1.0]]],
+    };
+    algebra::compose(&srf, &line).map_err(|_| CornerError::Patch)
 }
 
 /// Solves the four-sided law corner at `v` ([`layout`]): each round trimmed at its parallel
@@ -399,14 +485,21 @@ pub(crate) fn solve(
             [lay.fb, lay.tb]
         }
     };
-    // each round's parallel's centre and its cone
+    // whether each round's section is a Gⁿ one (row `PF2327`): its face is a net
+    let smooth = |i: usize| -> Result<bool, CornerError> {
+        let e = *blended.get(i).ok_or(CornerError::Faces)?;
+        let ask = ask_of(plan, asks, e).ok_or(CornerError::Faces)?;
+        Ok(matches!(ask.section, Section::Smooth { .. }))
+    };
+    // each round's parallel's centre, its surface and its trimmed rail ends on their faces
     let mut arcs: Vec<Option<(Point3, Arc<Surface>)>> = vec![None, None, None];
+    let mut ends_on: Vec<Vec<(FaceId, Point3)>> = vec![Vec::new(); 3];
     let mut top = None;
     for i in 0..3 {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        // a cone, or a constant radius's cylinder (slope 0)
-        if !matches!(f.surface, Surface::Cone(_) | Surface::Cylinder(_)) {
+        // a cone, or a constant radius's cylinder (slope 0); a Gⁿ round's net
+        if !smooth(i)? && !matches!(f.surface, Surface::Cone(_) | Surface::Cylinder(_)) {
             return Err(CornerError::Faces);
         }
         let (surface, edge) = (f.surface.clone(), f.edge);
@@ -417,7 +510,21 @@ pub(crate) fn solve(
         let centre = end.centre + end.axis * h;
         let mut trimmed = Vec::with_capacity(2);
         for r in &mut f.rails {
-            let p = crate::corner::trim_rail(body, &surface, r, x.2, centre, end.axis, res, edge)?;
+            // `K` across its round: each rail at its own crossing, the one its line runs
+            // through
+            let at = if i == k && lay.across {
+                // a line, or a Gⁿ round's straight rail run at its proved rate
+                let o = r.curve.point(r.over.min());
+                let rate = crate::corner::straight_rate(&r.curve, r.over, res.zone().mm());
+                let near = |q: Point3| match rate {
+                    Some(u) => (q - o).cross(u).length() / u.length(),
+                    None => f64::INFINITY,
+                };
+                if near(p0) <= near(p1) { p0 } else { p1 }
+            } else {
+                centre
+            };
+            let p = crate::corner::trim_rail(body, &surface, r, x.2, at, end.axis, res, edge)?;
             trimmed.push((r.face, p));
         }
         for &want in &[p0, p1] {
@@ -446,6 +553,9 @@ pub(crate) fn solve(
         if let Some(slot) = arcs.get_mut(i) {
             *slot = Some((centre, Arc::new(surface)));
         }
+        if let Some(slot) = ends_on.get_mut(i) {
+            *slot = trimmed;
+        }
     }
     let top = top.ok_or(CornerError::Faces)?;
     let support = body.face(top).ok_or(CornerError::Faces)?.surface().clone();
@@ -461,11 +571,35 @@ pub(crate) fn solve(
     let (ck, sk) = centre_of(k)?;
     let (ca, sa) = centre_of(a)?;
     let (cb, sb) = centre_of(b)?;
+    // round i's side from p to q: its parallel's arc; on a Gⁿ round's net the line between
+    // the two rail ends in its parameters ([`net_side`]); `K` crossed at two stations the
+    // cross section between them
+    let mut side = |i: usize, centre: Point3, p: Point3, q: Point3| -> Result<Side, CornerError> {
+        let x = *xs.get(i).ok_or(CornerError::Faces)?;
+        let rails = ends_on.get(i).ok_or(CornerError::Faces)?;
+        let face_of = |want: Point3| -> Result<FaceId, CornerError> {
+            rails
+                .iter()
+                .find(|(_, at)| at.distance(want) <= reach)
+                .map(|(f, _)| *f)
+                .ok_or(CornerError::Faces)
+        };
+        let f = face_at(all, x)?;
+        if smooth(i)? {
+            return net_side(f, (face_of(p)?, p), (face_of(q)?, q), reach);
+        }
+        let crv = if i == k && lay.across {
+            cylinder_across(f, p, q)?
+        } else {
+            arc_crv(centre, p, q)?
+        };
+        Ok(Side { crv, net: None })
+    };
     // the sides as the Mixed corner orders them: K fb to fa (v = 0), T tb to ta (v = 1),
     // B fb to tb (u = 0), A fa to ta (u = 1)
-    let side_k = arc_crv(ck, lay.fb, lay.fa)?;
-    let side_a = arc_crv(ca, lay.fa, lay.ta)?;
-    let side_b = arc_crv(cb, lay.fb, lay.tb)?;
+    let side_k = side(k, ck, lay.fb, lay.fa)?;
+    let side_a = side(a, ca, lay.fa, lay.ta)?;
+    let side_b = side(b, cb, lay.fb, lay.tb)?;
     let conic = Crv {
         brk: vec![0.0, 1.0],
         seg: vec![vec![
@@ -481,21 +615,33 @@ pub(crate) fn solve(
         )))
     };
     let (curve_k, curve_t, curve_b, curve_a) = (
-        nurbs(&side_k)?,
+        nurbs(&side_k.crv)?,
         nurbs(&conic)?,
-        nurbs(&side_b)?,
-        nurbs(&side_a)?,
+        nurbs(&side_b.crv)?,
+        nurbs(&side_a.crv)?,
     );
     let support = Arc::new(support);
     let uv = |c: &Curve, s: &Surface| pcurve_of(c, s, unit, res).map_err(CornerError::Pcurve);
+    // each side's support and its pcurve there: a net round's own patch and line
+    let on_round = |side: &Side, curve: &Curve, s: &Arc<Surface>| match &side.net {
+        Some((patch, pc)) => Ok(Some((Arc::clone(patch), pc.clone()))),
+        None => Ok::<_, CornerError>(Some((Arc::clone(s), uv(curve, s)?))),
+    };
     let on: On = [
-        Some((Arc::clone(&sk), uv(&curve_k, &sk)?)),
+        on_round(&side_k, &curve_k, &sk)?,
         Some((Arc::clone(&support), uv(&curve_t, &support)?)),
-        Some((Arc::clone(&sb), uv(&curve_b, &sb)?)),
-        Some((Arc::clone(&sa), uv(&curve_a, &sa)?)),
+        on_round(&side_b, &curve_b, &sb)?,
+        on_round(&side_a, &curve_a, &sa)?,
     ];
-    let srf = pin_fill([&side_k, &conic, &side_b, &side_a], on.clone())
-        .map_err(|_| CornerError::Patch)?;
+    let srf = pin_fill(
+        [&side_k.crv, &conic, &side_b.crv, &side_a.crv],
+        on.clone(),
+        FIELD_PIECES,
+        FillBlend::Euclidean,
+    )
+    .map_err(|_| CornerError::Patch)?;
+    // perf: on a circle among Gn rounds the corner costs 1.7x to 3.9x the pin's op, most of it
+    // the interval enclosures of this patch and the nets downstream (row `SD241`)
     let face = Surface::Nurbs(Arc::new(
         tangent_to_sides(&srf, &on).map_err(|_| CornerError::Patch)?,
     ));
@@ -509,11 +655,38 @@ pub(crate) fn solve(
     });
     let mut ribs = Vec::with_capacity(3);
     // each rib the side itself over [0, 1] (exact: the arc as a rational quadratic), so its
-    // pcurve on the patch is a side of the patch's domain
-    let sides = [(k, &curve_k), (a, &curve_a), (b, &curve_b)];
-    for (slot, (i, curve)) in sides.into_iter().enumerate() {
+    // pcurve on the patch is a side of the patch's domain; on a net round its pcurve there
+    // is the side's line in the net's parameters (row `PF2327`)
+    let sides = [
+        (k, &curve_k, &side_k),
+        (a, &curve_a, &side_a),
+        (b, &curve_b, &side_b),
+    ];
+    for (slot, (i, curve, side)) in sides.into_iter().enumerate() {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
-        end_on(all, x, v, slot, curve, unit, &face, res, &mut ribs)?;
+        match &side.net {
+            None => end_on(all, x, v, slot, curve, unit, &face, res, &mut ribs)?,
+            Some((_, pc)) => {
+                let on_corner = pcurve_of(curve, &face, unit, res).map_err(CornerError::Pcurve)?;
+                ribs.push((slot, on_corner));
+                if let Some(end) = face_at(all, x)?.ends.get_mut(x.2) {
+                    *end = FaceEnd::Rounded {
+                        vertex: v,
+                        slot,
+                        rib: Rib {
+                            curve: curve.clone(),
+                            over: unit,
+                            on_blend: pc.clone(),
+                            on_face: None,
+                            sampled: None,
+                            grown: None,
+                            stands: None,
+                            standoff: None,
+                        },
+                    };
+                }
+            }
+        }
         if let Some(FaceEnd::Rounded { rib, .. }) = face_at(all, x)?.ends.get_mut(x.2) {
             rib.sampled = Some(Arc::clone(&sampled));
         }
