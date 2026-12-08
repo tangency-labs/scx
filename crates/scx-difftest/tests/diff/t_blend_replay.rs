@@ -4456,10 +4456,11 @@ enum CornerVolume {
     /// extrapolated, lands within 4.5e-4 of it, against gaps of 7.5e-3 to 1.2e-2. Both sides
     /// on `T` meet the same ends; scx's lies on `T` (1e-14), the pin's is off `T` by 1e-6 to
     /// 4.8e-6 and from scx's by 1.5e-3 to 1.1e-2 inside (docs/88 blend-rails7 slice 1).
-    /// Row `PF2253` (12-06): each body's four plane-`T` corners where a ball of 0.5 rolls
-    /// round a 0.5 upright are the exact ring torus (major 1), not a Coons fill. That adds
-    /// 3.48e-4 per corner, 1.392e-3 per body, so every `scx` value rose by that much
-    /// (`bug:concave-nxn-ring-corner-below-torus`).
+    /// Row `PF2253` (12-06): each body's two plane-`T` corners (on `y = 5` and `z = 5`) where
+    /// a ball of 0.5 rolls round a 0.5 upright are the exact ring torus (major 1), not a
+    /// Coons fill. That adds 1.392e-3 per body, so every `scx` value rose by that much. The
+    /// pin's faces there are the same tori (within 2.1e-15, row `PF2308`'s probe), so the gap
+    /// to the pin is the curved-`T` corner's.
     Own { scx: f64, pin: f64 },
 }
 
