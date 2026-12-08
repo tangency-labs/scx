@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod ball_pin;
+mod cavity_rim_chamfer;
 mod chamfers_consumed;
 mod crossing_lenses;
 mod crossing_loops;

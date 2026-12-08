@@ -1765,18 +1765,9 @@ fn grid_face(
         g.place(mesh, lines, face, s, grid, budget)?;
     }
     let from = mesh.triangles.len();
+    let side = |c: &Corners, i: usize, j: usize| Grid::side_fails(surface, c, i, j);
     refine(
-        mesh,
-        face,
-        s,
-        grid.mesh,
-        chord,
-        bound,
-        &|_, _, _| false,
-        grid.zone,
-        None,
-        budget,
-        stop,
+        mesh, face, s, grid.mesh, chord, bound, &side, grid.zone, None, budget, stop,
     )?;
     guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }

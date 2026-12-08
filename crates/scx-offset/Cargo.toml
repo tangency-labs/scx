@@ -43,6 +43,7 @@ scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
+scx-tess = { path = "../scx-tess" }
 
 [lints]
 workspace = true
