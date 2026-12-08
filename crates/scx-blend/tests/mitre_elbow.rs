@@ -28,11 +28,14 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_make::Turn;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 /// The legs' length from the mitre, along their axes.
@@ -47,24 +50,61 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
 }
 
+/// How the elbow's tubes are made: by the cylinder maker, or as a rectangle turned a whole
+/// turn about the tube's axis (the pin's test revolves its tubes so).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tube {
+    /// `scx_make::cylinder`.
+    Made,
+    /// `scx_make::revolve` of the rectangle from the axis to radius `r`, its seam in the
+    /// rectangle's plane.
+    Revolved,
+}
+
 /// The elbow of radius `r` and bend `bend` (radians), the cylinders' seams turned `seam_a`
 /// about A's axis from +x and `seam_b` about B's from its in-plane side.
 pub(crate) fn elbow(r: f64, bend: f64, seam_a: f64, seam_b: f64) -> Brep {
+    elbow_of(Tube::Made, r, bend, seam_a, seam_b)
+}
+
+/// [`elbow`] with its tubes made as `tube` says.
+pub(crate) fn elbow_of(tube: Tube, r: f64, bend: f64, seam_a: f64, seam_b: f64) -> Brep {
     let doc = Document::default();
     let (s, c) = fmath::sin_cos(bend);
     let (hs, hc) = fmath::sin_cos(0.5 * bend);
     let m = Vec3::new(hs, 0.0, hc);
     let side = Vec3::new(-hc, 0.0, hs);
     let far = 200.0;
-    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
-        scx_make::cylinder(
-            &frame(o, z, x),
-            mm(r),
-            mm(LEG + 3.0 * r),
-            &mut PlainCx::new().cx(&doc),
-        )
-        .unwrap()
-        .body
+    let height = LEG + 3.0 * r;
+    // the tube from `o` along `z`, its seam toward `x`
+    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| match tube {
+        Tube::Made => {
+            scx_make::cylinder(
+                &frame(o, z, x),
+                mm(r),
+                mm(height),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body
+        }
+        Tube::Revolved => {
+            // the revolve's frame: its y the axis, its x the seam (the rectangle's plane)
+            let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+            let f = Frame::new(Point3::new(o[0], o[1], o[2]), v(x).cross(v(z)), v(x)).unwrap();
+            let corners = [(0.0, 0.0), (r, 0.0), (r, height), (0.0, height)];
+            let segs = corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .map(|(&(ax, ay), &(bx, by))| {
+                    Segment::line(Point2::new(ax, ay), Point2::new(bx, by))
+                })
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            scx_make::revolve(&region, &f, Turn::Full, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        }
     };
     let (sa, ca) = fmath::sin_cos(seam_a);
     let (sb, cb) = fmath::sin_cos(seam_b);
