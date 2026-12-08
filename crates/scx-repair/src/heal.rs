@@ -241,10 +241,7 @@ pub fn heal(
 }
 
 /// The reach of a recorded accuracy: finish's rule, at least the zone.
-pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
-    let zone = res.zone().mm();
-    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
-}
+pub(crate) use scx_brep::need::reach;
 
 fn ivl3(p: Point3) -> Point3<Ivl> {
     p.map(Ivl::from)

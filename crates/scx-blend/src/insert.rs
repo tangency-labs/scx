@@ -73,6 +73,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_brep::need::Unsettled;
 use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
@@ -7185,18 +7186,21 @@ enum PastEndBand {
 /// ([`Basis::Stated`], an imported record's stored tolerance) past the zone. The pin measures
 /// such an edge's gap from its faces (`parameters_edge_gap`) and takes it, at least the
 /// B-rep's tolerance and never more than the stored one: so here the largest certified gap
-/// of the edge's curve from each face's surface ([`scx_surface::curve_surface_gap`], to the
-/// zone), at least the zone, at most the stated accuracy. A recorded accuracy of any other
-/// basis is the gap scx measured or proved when it made or read the edge.
+/// of the edge's curve from a face ([`scx_brep::need::face_gap`], to the zone: each face's
+/// the smaller of its whole surface's and its uses' lifts'; the one measure the tightening
+/// of stated accuracies reads too, row `PF2298`), at least the zone, at most the stated
+/// accuracy. A recorded accuracy of any other basis is the gap scx measured or proved when it
+/// made or read the edge.
 ///
-/// Where no gap is bounded on a face (a procedural surface whose net is not certified, a
-/// range that is not finite: [`GapError`](scx_surface::GapError) other than a stop or the
-/// budget), that face bounds nothing and the stated accuracy stands, as the pin's
-/// `parameters_edge_gap` takes the stored tolerance where it measures no use. This is the
-/// pin's own route for an unmeasured edge, not a second try: no gap is searched again.
+/// Where no gap is bounded on a face (neither answer reads it: a range that is not finite, a
+/// procedural surface whose net is not certified and no use's lift), the stated accuracy
+/// stands, as the pin's `parameters_edge_gap` takes the stored tolerance where it measures
+/// no use. This is the pin's own route for an unmeasured edge, not a second try: no gap is
+/// searched again.
 ///
-/// perf: one certified gap search per face of each blended edge whose stated accuracy is
-/// past the zone (only bodies read from records that state tolerances); none otherwise.
+/// perf: two certified gap searches per face of each blended edge whose stated accuracy is
+/// past the zone (the whole surface's and each use's lift's; only bodies read from records
+/// that state tolerances); none otherwise.
 fn band_accuracy(
     body: &Brep,
     edge: scx_brep::Edge<'_>,
@@ -7211,31 +7215,10 @@ fn band_accuracy(
     if !stated || recorded <= zone {
         return Ok(recorded);
     }
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(recorded);
-    };
-    let mut gap = None::<f64>;
-    for u in edge.uses() {
-        let upper = match scx_surface::curve_surface_gap(
-            curve,
-            interval,
-            u.face().surface(),
-            Aim::Width(zone),
-            budget,
-            stop,
-        ) {
-            Ok(b) => b.upper(),
-            Err(GapError::Undecided { reached, why }) => match why {
-                Short::Exhausted(x) => return Err(InsertError::Exhausted(x)),
-                Short::Stopped => return Err(InsertError::Stopped),
-                // a bracket cut as fine as floating point (or a search inside the gap that
-                // failed) still bounds the gap from above
-                _ => reached.upper(),
-            },
-            Err(_) => f64::INFINITY,
-        };
-        gap = Some(gap.map_or(upper, |g: f64| g.max(upper)));
-    }
+    let gap = scx_brep::need::face_gap(edge, zone, budget, stop).map_err(|u| match u {
+        Unsettled::Exhausted(x) => InsertError::Exhausted(x),
+        Unsettled::Stopped => InsertError::Stopped,
+    })?;
     Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
 }
 
