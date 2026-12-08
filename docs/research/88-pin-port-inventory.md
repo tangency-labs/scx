@@ -64281,3 +64281,11 @@ sampled: none. retries: none (a reach chosen up front, no second attempt). slow-
 - **Change.** Test only: `boxes_a_hair_apart::blocks_apart_by_the_resolution_itself` now holds each built body to `scx_check::check(Full)` (no findings, nothing undecided) as well as the contract (12-08 built-bodies ruling). All eight bodies are clean.
 - Mapping: none (no pin function moves). Tests: changed `blocks_apart_by_the_resolution_itself` (Full check added); none removed.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none new (`boxes-a-hair-apart-difference-empty` updated). pin-shape: none.
+
+## TG89 / TG94 pin probes as built (12-08)
+
+Pin ba1011fe0d, probes on the stand-in of #23831 (scx `part()`, 14 faces, volume 33231.903546780 in both kernels) and on the block corner.
+
+**Correction to "PF1005 as built" (the `circle, G2, G2` row).** That row says the pin refuses a circular round among G2 rounds at a block corner with no setback asked. Probed at the session level (`FilletSession` with per-edge section types, as `blend_session_on` runs it; no ops call mixes sections), the pin builds it: the corner is no Setback (`classify_setback` returns none when the kinds differ and no setback is asked), so the N x N corner's n-sided patch fills it, G1, 10 faces. Radii 1, 2, 3 on the x, y and z edges: G, C, G 970.888228803; C, G, G 970.836350784; G, G, C 970.857921399 (counts 10/22/14, valid). Radii 1, 1, 1 (the pin's value depends on the order of the sections in the sixth place): 993.6970 to 993.6974. With a setback of 4 asked the pin refuses (`BuildSetBackFill`, corner refused). scx refuses all of these `ViaSetback` (`UnlikeSections`): row PF2327.
+
+**TG89.** Slope alone (chamfer or round, 0.5 and 1.0) and slope with the cove: the pin refuses every one (`TrimLeaks` at 0.5, `TooLarge` of size 0 at 1.0). Up alone builds 17/40/25: chamfer 0.5 33231.389646765, 1.0 33229.954537688; round 0.5 33231.679827920, 1.0 33231.040511583. Up with the cove builds 18/44/28 (chamfer 0.5 33231.091107918, round 0.5 33231.569296455) and 21/50/31 (chamfer 1.0 33228.371327797); round 1.0 is refused. scx refuses up with the cove (`EndFaces`): row PF2326.
