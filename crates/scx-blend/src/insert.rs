@@ -2086,8 +2086,8 @@ fn turned_over_in_turns(
 
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
 /// edge not asked ([`crate::crossing_ends::passes`]: a box's top edges after its upright
-/// edges were chamfered past the upright chamfers' short top edges) built in two turns, no
-/// two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
+/// edges were chamfered past the upright chamfers' short top edges) built in turns, two or
+/// more, no two meeting edges in one turn, each turn as [`blend_seams`] builds it: a chamfer between
 /// planes keeps a half-space near the corner, and intersections commute. The changes and
 /// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
 ///
@@ -2110,7 +2110,8 @@ fn crossing_ends_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let turns = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop);
+    let facet = opts.chamfer_corner == crate::ChamferCorner::Facet;
+    let turns = crate::crossing_ends::passes(body, asks, facet, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
@@ -2119,18 +2120,38 @@ fn crossing_ends_in_turns(
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
-/// edge kept is itself, an edge split is its pieces, and a chamfer's first face is, for each
+/// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
+/// alone is the edges made, and a chamfer's first face is, for each
 /// edge, the piece of it that edge bounds, so `ask` is one ask for each such piece. An edge or
 /// a first face that is gone is asked as it was, for the blend to refuse by name.
 fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
     let mut out: Vec<BlendAsk> = Vec::new();
-    let pieces = ask.edges.iter().flat_map(|e| {
-        before
-            .edges
-            .split_of(*e)
-            .map_or_else(|| core::slice::from_ref(e), |s| s.pieces.as_slice())
-    });
-    for &edge in pieces {
+    let mut pieces: Vec<EdgeId> = Vec::new();
+    for e in &ask.edges {
+        if let Some(s) = before.edges.split_of(*e) {
+            pieces.extend_from_slice(&s.pieces);
+            continue;
+        }
+        // an edge the edit took out and made again, shortened, from it alone (a chamfer of
+        // an earlier turn passing over its end: pin #3184's top chamfers at 3)
+        let remade: Vec<EdgeId> = if before.edges.removed.contains(e) {
+            before
+                .edges
+                .created
+                .iter()
+                .filter(|(_, o)| o.as_slice() == [Origin::Edge(*e)])
+                .map(|(x, _)| *x)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if remade.is_empty() {
+            pieces.push(*e);
+        } else {
+            pieces.extend(remade);
+        }
+    }
+    for &edge in &pieces {
         let size = match &ask.size {
             crate::Size::Chamfer(c) => crate::Size::Chamfer(c.with_along(|along| {
                 let cut = before.faces.split_of(along);
