@@ -129,7 +129,11 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
                     .filter_map(|u| u.bound().map(|r| r.acc.length().mm()))
                     .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
                 assert_eq!(acc, uses, "{name}: face {}", f.id());
-                assert!(acc.is_none_or(|a| a < k * wide), "{name}: face {} {acc:?}", f.id());
+                assert!(
+                    acc.is_none_or(|a| a < k * wide),
+                    "{name}: face {} {acc:?}",
+                    f.id()
+                );
             }
         }
         assert_eq!(using, 2, "{name}: an edge of a block bounds two faces");
@@ -180,8 +184,14 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
             let edge = u.edge();
             if let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() {
                 for i in 0..=16 {
-                    let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
-                    assert!(holds(fb, curve.point(t)), "{}: edge {} curve", f.id(), edge.id());
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+                    assert!(
+                        holds(fb, curve.point(t)),
+                        "{}: edge {} curve",
+                        f.id(),
+                        edge.id()
+                    );
                 }
             }
         }
@@ -192,11 +202,21 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
     let vp = b.vertex(v).unwrap().point();
     let reach = |bx: Extent3d, p: Point3| {
         let (lo, hi) = (bx.min(), bx.max());
-        [p.x - lo.x, p.y - lo.y, p.z - lo.z, hi.x - p.x, hi.y - p.y, hi.z - p.z]
-            .into_iter()
-            .fold(f64::INFINITY, f64::min)
+        [
+            p.x - lo.x,
+            p.y - lo.y,
+            p.z - lo.z,
+            hi.x - p.x,
+            hi.y - p.y,
+            hi.z - p.z,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
     };
-    assert!(reach(eb, vp) >= edge_wide, "the edge box is grown by its own record");
+    assert!(
+        reach(eb, vp) >= edge_wide,
+        "the edge box is grown by its own record"
+    );
 }
 
 /// (name, map, ratio, the narrow edge's bound after, every other entity's bound after)
