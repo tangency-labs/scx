@@ -65649,3 +65649,22 @@ Two application calls that never returned. Neither is a port; both are hangs in 
   far copies now build.
 - sampled: none. retries: none. slow-downs: none (two linear evaluations per
   along-the-axis cylinder/plane section). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-3 slice 2 as built (12-09, PF2329 S3, first reader)
+
+- FA3-1 cost (owed, instructions:u, one pinned core, best of 3, main before FA3-1 d355a50e0 vs
+  its merge 84667282c, same host): shell/26766 (`rig_corpus_progress`, SCX_RIG_ONLY=26766)
+  59,408,053,873 (refused) -> 342,834,753,602 (built truth); rig_1207
+  (`rig_1207_after_boss_round_asks_apart_are_not_made`) 99,311,496,352 -> 99,329,516,397
+  (+0.018%). Counts are the performance-core PMU line; a few runs on both sides also logged
+  2.7e9 to 1.7e10 on the other PMU line, left out.
+- `scx_bodyq::on::on_entity`: a face is met within its own accuracy (`Face::accuracy`), not
+  its rim's (`Face::rim_accuracy`). Edges and vertices are tested on their own records and
+  win over the face, so a point near a recorded boundary entity is still found through it;
+  a point off the face's middle by less than an edge's record is no longer on the face.
+- Test: scx-bodyq `classify::a_face_is_met_within_its_own_accuracy_not_its_edges_record`
+  (unit cube, top edge recorded 1e-3: a point 5e-4 above the top's middle is outside, was
+  On(Face); one 5e-4 above the edge's middle is On(Edge)). Fails on the old reader. None
+  removed.
+- sampled: none. retries: none. slow-downs: none (one accuracy read in place of another, the
+  narrower one; no work added). solidcore bugs: none. pin-shape: none.
