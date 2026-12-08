@@ -258,7 +258,7 @@ enum Candidate {
 pub(crate) struct Parts {
     pub(crate) vertices: Vec<VertexId>,
     pub(crate) edges: Vec<EdgeId>,
-    /// The face's accuracy ([`Face::accuracy`]: its uses, edges and their end vertices),
+    /// The face's accuracy ([`Face::accuracy`]: its uses' pcurve bounds, research 98),
     /// read where two faces meet.
     pub(crate) accuracy: Option<Accuracy>,
     /// The largest recorded bound of the face's uses and edges: its accuracy away from its
