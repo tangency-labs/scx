@@ -65505,3 +65505,36 @@ Two application calls that never returned. Neither is a port; both are hangs in 
 - sampled: none. retries: none. solidcore bugs: none (scx-only searches).
 - slow-downs: added work, not measured in instructions apart from the repros: one interval jet of the edge curve per piece split in `prove`, and one tube bound per pair of round parts in `contact::lower`.
 - pin-shape: none.
+
+### blend-far-1 port slice 1 as built (12-08, PF839)
+
+- Cause: the far copies (1e5 and 1e6 mm, `relations::far`) of
+  `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3` and `...-r4-4-edges#3` failed in the gap's
+  crease Boolean, at a round's cylinder against the wall it rests on. Rounding leans the
+  cylinder's axis on that plane by 1e-12 to 1e-11, so the depth of the plane into the cylinder
+  runs from -7e-10 to 5e-11 along the 30-40 mm of the round. `scx_ssi::analytic::section`'s
+  cylinder arm, plane along the axis, compared the half-widths of the true section at the ends
+  with the middle. Near tangency a half-width is `sqrt(2 r depth)`, so that 1e-10 spread of
+  depth became 2e-5 of half-width, past the tolerance (1e-5). The pair went to the general
+  tracer, which refused it (`SsiPair` Uncertified at 1e6; a loose section and a `Trace`
+  defect at 1e5 for the four edges).
+- Fix: before the half-width test, the arm reads the depth `s (r - |delta|)` at both ends of
+  the height (linear in `v` on one side of the axis, so the ends bound it, research 04 SS4's
+  thin-lens rule). Both within the tolerance gives one `Tangent` line at the deepest, as the
+  half-width branch already did when its middle depth was within the tolerance. Only pairs
+  that went to the general tracer before change answer; the two-line answer is unchanged.
+- Pin (ba1011fe0d) on the far copies: builds both, valid, at 1e4, 1e5 and 1e6, with counts
+  13/33/22 and 15/37/24 and volumes within 3e-12 relative of in place. scx now does the same:
+  volumes 144461.196346700 (r4-2) and 144347.325815285 (r4-4) at 1e6.
+- Pin PR #23575's far-origin part (#22467: centred rational enclosures in
+  `curve_surface_gap`, `bezier_arc_circle`, `revolution_from_rows`) is not this cause. Its
+  ledger rows were already replaced or ported (scx encloses about the piece middle). Its tests
+  come in the next slice.
+- Tests: scx-ssi `tangent::cylinder_on_a_plane_leaning_within_the_tolerance_is_one_tangent_line`
+  (lean +-5e-10 over 2 mm, both operand orders; before the fix, not a closed answer),
+  scx-blend `basin_walls::rounds_wider_than_the_rim_fill_the_gap_far_from_the_origin` (two and
+  four edges, both makes, 1e5 and 1e6: pin counts, the closed-form volume to 1e-9). Removed on
+  purpose: the two PF839 `VARIANTS_KNOWN` entries in scx-difftest `t_fillets.rs`, because the
+  far copies now build.
+- sampled: none. retries: none. slow-downs: none (two linear evaluations per
+  along-the-axis cylinder/plane section). solidcore bugs: none. pin-shape: none.
