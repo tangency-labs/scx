@@ -778,27 +778,24 @@ fn a_ledge_twin_rolls_over_with_its_edges_turn_rules() {
 
 /// The twin rounded 1 and 1. Its split ends at V, where the cliff's rim does too, so it stays
 /// there. The pin refuses this one (`a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal`),
-/// and so does scx: the convex round's edge runs on at V's foot only into the concave round's end
-/// arc, which shares no face with it, so it is no smooth vertex's end (the pin's
-/// `continuing_edges`, row `PF982`). Main ended it flat at y = -1 (row `PF951`).
+/// and so does scx, as the pin does: a convex and a concave round at a vertex of four edges
+/// that is not the Mixed corner (`MixedOfFourEdges`, row `PF2332`; before it, the convex
+/// round's end was refused as no smooth vertex's end, row `PF982`). Main ended it flat at
+/// y = -1 (row `PF951`).
 #[test]
 fn a_ledge_twin_of_two_equal_rounds_is_refused_as_the_pin() {
     let b = stair_twin_of_four_edges();
     let e1 = edge_at(&b, [0.0, -5.0, 0.0]);
     let e2 = edge_at(&b, [5.0, 0.0, 0.0]);
     let got = round(&b, vec![e1, e2], 1.0).map(|b| vol(&b));
-    assert!(refused_at_its_end(&got), "{got:?}");
+    assert!(refused_as_four_edges(&got), "{got:?}");
 }
 
 /// Refused at a round's end, as the pin's `continuing_edges` leaves it (row `PF982`).
-fn refused_at_its_end<T>(got: &Result<T, InsertError>) -> bool {
-    matches!(
-        got,
-        Err(InsertError::Corner {
-            kind: scx_blend::CornerKind::End(_),
-            ..
-        } | InsertError::EndFaces { .. })
-    )
+/// The pin's `MIXED_CORNER_OF_FOUR_EDGES` (#10876), refused after the Roll-over is tried
+/// (row `PF2332`).
+fn refused_as_four_edges<T>(got: &Result<T, InsertError>) -> bool {
+    matches!(got, Err(InsertError::MixedOfFourEdges { .. }))
 }
 
 /// #25385: the twin with its slab's bottom z = -10 split on its own plane along the diagonal
@@ -946,7 +943,8 @@ fn a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round() {
 
 /// The pin's `a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal`: both edges of the
 /// four-edge twin at 1, or one at 0.9. The pin refuses the corner of four edges, and so does scx
-/// (row `PF982`; main ended the convex round on the concave one, row `PF951`).
+/// (`MixedOfFourEdges`, row `PF2332`; main ended the convex round on the concave one, row
+/// `PF951`).
 #[test]
 fn a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal() {
     let b = stair_twin_of_four_edges();
@@ -959,13 +957,15 @@ fn a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal() {
             ],
         )
         .map(|b| vol(&b));
-        assert!(refused_at_its_end(&got), "{r1} {r2}: {got:?}");
+        assert!(refused_as_four_edges(&got), "{r1} {r2}: {got:?}");
     }
 }
 
 /// The pin's `a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner`: the riser runs
-/// out past the slab's wall, so the edge between them is concave and no ledge's seam. The pin
-/// refuses it, and so does scx (row `PF982`; main ended the convex round on the concave one).
+/// out past the slab's wall, so the edge between them is concave and no ledge's seam. The
+/// vertex has four edges, a convex and a concave round meeting there, and the pin refuses it
+/// up front (`MIXED_CORNER_OF_FOUR_EDGES`, #10876); so does scx, before either pass (row
+/// `PF2332`; before it scx refused only at the convex round's end cap).
 #[test]
 fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
     let b = op(
@@ -973,9 +973,24 @@ fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
         &block([-5.0, 0.0, 0.0], [15.0, 10.0, 10.0]),
         BooleanOp::Union,
     );
-    let picks = vec![edge_at(&b, [0.0, -5.0, 0.0]), edge_at(&b, [5.0, 0.0, 0.0])];
-    let got = round(&b, picks, 1.0).map(|b| vol(&b));
-    assert!(refused_at_its_end(&got), "{got:?}");
+    let (convex, concave) = (edge_at(&b, [0.0, -5.0, 0.0]), edge_at(&b, [5.0, 0.0, 0.0]));
+    let got = round(&b, vec![convex, concave], 1.0).map(|b| vol(&b));
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::MixedOfFourEdges { edges, rolled: None, .. })
+                if edges == [convex, concave]
+        ),
+        "{got:?}"
+    );
+    // each alone builds, as in the pin (3497.854 and 3502.146): the slab's edge 10 long,
+    // the riser's 10, each strip (1 - pi/4) r^2 over its length
+    let strip = 10.0 * (1.0 - PI / 4.0);
+    for (e, want) in [(convex, 3500.0 - strip), (concave, 3500.0 + strip)] {
+        let one = round(&b, vec![e], 1.0).unwrap();
+        sound("alone", &one);
+        assert!(rel(vol(&one), want) < 1e-9, "{} {want}", vol(&one));
+    }
 }
 
 /// The pin's `an_oversized_ledge_chain_keeps_its_refusal`: the chain at 12, past the riser's

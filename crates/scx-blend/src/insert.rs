@@ -560,6 +560,19 @@ pub enum InsertError {
         /// where none was tried.
         rolled: Option<Box<Self>>,
     },
+    /// A convex and a concave round meet at `vertex`, a vertex of four edges, and are not
+    /// the pin's Mixed corner ([`Self::MixedRounds`]'s): on their common face one lies in the
+    /// material and the other outside it, so they have no crossing to mitre on, at any size.
+    /// Neither round is made (the pin's `MIXED_CORNER_OF_FOUR_EDGES`, #10876).
+    MixedOfFourEdges {
+        /// The vertex.
+        vertex: VertexId,
+        /// The convex round's edge, then the concave one's.
+        edges: [EdgeId; 2],
+        /// Why the corner Roll-over tried first (row `PF901`, the ledge) built neither round;
+        /// `None` where none was tried.
+        rolled: Option<Box<Self>>,
+    },
     /// A swept turn was asked ([`TurnChoice::Swept`](crate::TurnChoice::Swept)) at the turn
     /// at `vertex`, where it is not built: row `PT8b`, or refused where the side edge leaves
     /// the ball no room ([`SweptRefusal::NoRoom`](crate::SweptRefusal::NoRoom)).
@@ -862,6 +875,7 @@ impl InsertError {
             | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
+            | Self::MixedOfFourEdges { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
@@ -946,6 +960,7 @@ impl InsertError {
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
+            Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -985,7 +1000,10 @@ impl InsertError {
 
     /// This refusal, of a corner whose Roll-over was refused before it for `why`.
     fn after_rolling(mut self, why: Option<Box<Self>>) -> Self {
-        if let Self::RailsCross { rolled, .. } | Self::MixedRounds { rolled, .. } = &mut self {
+        if let Self::RailsCross { rolled, .. }
+        | Self::MixedRounds { rolled, .. }
+        | Self::MixedOfFourEdges { rolled, .. } = &mut self
+        {
             *rolled = why;
         }
         self
@@ -1097,6 +1115,16 @@ impl fmt::Display for InsertError {
                     "the convex and concave rounds of two edges run into each other at \
                      the vertex, where their common face narrows to zero width: the corner they \
                      need there is not built, so neither round is made (row PT15f)"
+                )?;
+                after_roll(f, rolled.as_deref())
+            }
+            Self::MixedOfFourEdges { rolled, .. } => {
+                write!(
+                    f,
+                    "a convex and a concave round meeting at a vertex of four edges are not \
+                     supported unless one continues the other across a tangent seam: they lie \
+                     on opposite sides of their faces there and have no crossing to mitre on, at \
+                     any size"
                 )?;
                 after_roll(f, rolled.as_deref())
             }
@@ -5297,6 +5325,26 @@ fn passes(
             return Err(InsertError::MixedRounds {
                 vertex: at,
                 edges: [ring.convex, ring.concave],
+                rolled: None,
+            });
+        }
+    }
+    // a convex and a concave round at a vertex of four edges that is not the pin's Mixed
+    // corner (above) is refused, as the pin's `FilletCorner::create` refuses it
+    // (`MIXED_CORNER_OF_FOUR_EDGES`, #10876): on their common face the convex round lies in
+    // the material and the concave one outside it, so they have no crossing to mitre on, at
+    // any size. Decided from the plan's topology and convexities before either pass; the
+    // Roll-overs among them (the ledge, row PF901) were tried before this
+    for corner in plan.corners() {
+        let at = corner.vertex();
+        if routes
+            .iter()
+            .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
+            && let Some(edges) = corner::mixed_of_four_edges(plan, asks, corner)
+        {
+            return Err(InsertError::MixedOfFourEdges {
+                vertex: at,
+                edges,
                 rolled: None,
             });
         }

@@ -306,7 +306,13 @@ fn a_ledge_rolls_over_alike_in_any_order() {
 }
 
 /// The pin's `a_ledge_rounded_concave_first_refuses_its_convex_chain_with_its_reason`: the
-/// concave edge as its own feature first, then the convex edge with the round's end.
+/// concave edge as its own feature first, then the convex edge with the round's end. The
+/// concave round's end cap is merged into the bore's flat wall `x = 0` (as the pin merges
+/// it), so the chain's arc is rounded against that wall: the ball of 0.5 against the wall and
+/// the concave round's cylinder (radius 0.5) has its rail on the wall a circle of radius 1
+/// about the cylinder's axis, which lies wholly behind the front `y = 0` the chain ends on.
+/// The round would run past its end face into the riser (the pin's trim leaks): refused
+/// `RailPastEndFace` (row `PF2332`).
 #[test]
 fn a_ledge_rounded_concave_first_refuses_its_convex_chain() {
     let b = ledge(0.0);
@@ -323,10 +329,10 @@ fn a_ledge_rounded_concave_first_refuses_its_convex_chain() {
     assert!(
         matches!(
             got,
-            Err(InsertError::Corner {
-                kind: scx_blend::CornerKind::End(_),
+            Err(InsertError::Geom {
+                cause: scx_blend::GeomError::RailPastEndFace { .. },
                 ..
-            } | InsertError::EndFaces { .. })
+            })
         ),
         "{got:?}"
     );

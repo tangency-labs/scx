@@ -1204,6 +1204,29 @@ pub(crate) fn tangent_within(
     }
 }
 
+/// The convex and the concave blended edge of `corner` where it is a convex and a concave
+/// blend, not both chamfers, meeting at a vertex of four edges (two blended, two not): the
+/// pin's `FilletCorner::create` refuses that corner, other than its Mixed one
+/// ([`mixed_rounds`], read first by the caller), with `MIXED_CORNER_OF_FOUR_EDGES` (#10876).
+/// `None` for any other corner. Work: topology and the plan's convexities.
+pub(crate) fn mixed_of_four_edges(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<[EdgeId; 2]> {
+    let (CornerKind::Mixed, &[a, b]) = (corner.kind(), corner.blended()) else {
+        return None;
+    };
+    if corner.others().len() != 2 || all_chords(plan, asks, corner.blended()) {
+        return None;
+    }
+    match (bend_of(plan, a)?, bend_of(plan, b)?) {
+        (Bend::Convex, Bend::Concave) => Some([a, b]),
+        (Bend::Concave, Bend::Convex) => Some([b, a]),
+        _ => None,
+    }
+}
+
 /// Whether every edge at the corner is blended by a chord or a chamfer.
 fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
     !blended.is_empty()
