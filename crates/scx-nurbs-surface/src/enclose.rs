@@ -459,15 +459,17 @@ impl<const D: usize> NurbsSurface<D> {
         let uv_of = |f: usize, s: usize| if u_first { (f, s) } else { (s, f) };
         let t = work.get_mut(..(first.orders + 1) * st).unwrap_or_default();
         for s in 0..=second.deg {
-            // t[fa] = Σ_f N_fa,f P(f, s), each lane: exact net entries, point products.
-            for fa in 0..=first.orders {
-                let ta = t.get_mut(fa * st..(fa + 1) * st).unwrap_or_default();
-                ta.fill(IZ);
-                let w_too = want_w(fa, 0) || want_w(0, fa);
-                for f in 0..=first.deg {
+            // t[fa] = Σ_f N_fa,f P(f, s), each lane: exact net entries, point products. Each
+            // net entry is read once for every order `fa`; each `t[fa]` still takes its terms
+            // in the order of `f`, so the sums are the same bits.
+            t.fill(IZ);
+            for f in 0..=first.deg {
+                let (i, j) = uv_of(f, s);
+                let (point, w) = net(i, j);
+                for fa in 0..=first.orders {
+                    let ta = t.get_mut(fa * st..(fa + 1) * st).unwrap_or_default();
+                    let w_too = want_w(fa, 0) || want_w(0, fa);
                     let n = get(first.n, fa * (first.deg + 1) + f);
-                    let (i, j) = uv_of(f, s);
-                    let (point, w) = net(i, j);
                     let (tx, tw) = ta.split_at_mut(D);
                     for (te, &x) in tx.iter_mut().zip(&point) {
                         *te = *te + n.times_point(x);
