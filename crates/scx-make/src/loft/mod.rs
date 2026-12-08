@@ -44,8 +44,8 @@ mod two_rails;
 mod warp;
 
 pub use build::{
-    DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, SQUARE_MOST_ORDER, loft,
-    loft_to_point,
+    DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, RailHeld, RailSpan,
+    SQUARE_MOST_ORDER, loft, loft_to_point,
 };
 pub use centerline::{
     CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet,

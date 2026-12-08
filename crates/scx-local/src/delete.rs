@@ -1018,7 +1018,17 @@ fn plan(
         let to_own = of(Some(Rebuild::FromFeature));
         let (to_cap, to_run) = (of(Some(Rebuild::PlanarCap)), of(None));
         let rest: Vec<Vec<Bound>> = to_cap.iter().chain(&to_run).cloned().collect();
-        let own = if to_own.is_empty() {
+        // One rim of a whole-turn torus face own, the other run on: the band trimmed by the
+        // neighbour's run on (PF2133).
+        let banded = if let ([o], [r], true) =
+            (to_own.as_slice(), to_run.as_slice(), to_cap.is_empty())
+            && let Some(a) = along_gone(body, gone, o)?
+        {
+            extended::own_band_run(work, &a, r, &mut plan, cx)?
+        } else {
+            None
+        };
+        let own = if to_own.is_empty() || banded.is_some() {
             None
         } else {
             Some(own_capped(
@@ -1030,7 +1040,9 @@ fn plan(
                 cx,
             )?)
         };
-        let added = if rest.is_empty() {
+        let added = if let Some(r) = banded {
+            Reach::whole(r)
+        } else if rest.is_empty() {
             Reach::whole(own.ok_or(LocalDefect::Boundary)?)
         } else if to_run.is_empty() {
             capped(work, &faces, &rest, (reach, strict), &mut plan, cx)?
@@ -1070,11 +1082,19 @@ fn plan(
         }
         let mut gap: Option<Extent3d> = None;
         let mut boxes = Vec::with_capacity(faces.len());
-        for &g in &faces {
-            let b = gap_box(body, held, g)?;
-            hull = hull.union(b);
-            gap = Some(gap.map_or(b, |x| x.union(b)));
-            boxes.push(b);
+        // A piece with a loop left open (PF2132) is filled by nothing: what its closed cycles
+        // add is all the heal puts there, so the gate reads that alone, not the deleted faces'
+        // boxes (the pin's per-loop `validate_patch` checks each loop's own patch, PF2136).
+        if faces.iter().any(|f| plan.opened.contains(f)) {
+            boxes.clone_from(&added.parts);
+            gap = Some(hull);
+        } else {
+            for &g in &faces {
+                let b = gap_box(body, held, g)?;
+                hull = hull.union(b);
+                gap = Some(gap.map_or(b, |x| x.union(b)));
+                boxes.push(b);
+            }
         }
         let gap = gap.ok_or(LocalDefect::NoBox)?;
         // A band's reach is its pieces, each deleted face's box with each piece it meets (a

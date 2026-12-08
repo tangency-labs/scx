@@ -92,6 +92,7 @@ pub fn loft_end_frames(
     let to = Holds {
         apex: None,
         connectors: &how.connectors,
+        corners: &[],
         rails: &[],
         way: Way::Step,
     };

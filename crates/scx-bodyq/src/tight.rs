@@ -1504,13 +1504,13 @@ impl Turned<'_> {
 }
 
 /// The points of one curve over one interval that each of its six sides reads: the
-/// interval's ends and the knots [`hull_scan`] ends its spans at, each evaluated (as an
-/// enclosure at the float parameter) the first time a side asks.
+/// interval's ends, each evaluated as an enclosure at the float parameter, and the knots
+/// [`hull_scan`] ends its spans at, each a float point; each the first time a side asks.
 #[derive(Default)]
 struct CurvePoints {
     ends: [Option<Point3<Ivl>>; 2],
     /// By the index of the span the knot ends.
-    knots: Vec<Option<Point3<Ivl>>>,
+    knots: Vec<Option<Point3>>,
 }
 
 impl CurvePoints {
@@ -1522,22 +1522,26 @@ impl CurvePoints {
         }
     }
 
-    /// The enclosure of the point at `t`, the knot that ends span `span`.
-    fn knot(&mut self, curve: &Curve, span: usize, t: f64) -> Point3<Ivl> {
+    /// The float point at `t`, the knot that ends span `span`: a point the curve reaches,
+    /// up to rounding. No bound rests on it ([`HullScan::floor`]), so it needs no enclosure.
+    fn knot(&mut self, curve: &Curve, span: usize, t: f64) -> Point3 {
         if self.knots.len() <= span {
             self.knots.resize(span + 1, None);
         }
         match self.knots.get_mut(span) {
-            Some(slot) => *slot.get_or_insert_with(|| curve.point_over(Ivl::from(t))),
-            None => curve.point_over(Ivl::from(t)),
+            Some(slot) => *slot.get_or_insert_with(|| curve.point(t)),
+            None => curve.point(t),
         }
     }
 }
 
 /// What [`hull_scan`] reads off a B-spline's spans.
 struct HullScan {
-    /// The largest enclosure's top of the coordinate at the knots strictly inside the
-    /// interval: a value the curve reaches, up to rounding upward.
+    /// The largest float value of the coordinate at the knots strictly inside the
+    /// interval: a value the curve reaches, up to rounding. Only a bar for the search: the
+    /// side is proved by the spans (each one's hull or closed form in `cap`, or its cells
+    /// searched), never by this value, so a float point (a few hundred instructions) serves
+    /// where an enclosure cost thousands (PF1689, staper).
     floor: f64,
     /// The largest float value there (the middle of each enclosure): a value the curve
     /// reaches, up to rounding.
@@ -1594,9 +1598,10 @@ fn hull_scan(
     let knots = n.knots();
     let points = n.points();
     let weights = n.weights();
+    // A float value at `t`: only `reached` and the search's bar read it.
     let value = |t: f64| {
-        let q = curve.point_over(Ivl::from(t));
-        signed(pick(q.x, q.y, q.z, axis), sign)
+        let q = curve.point(t);
+        sign * pick(q.x, q.y, q.z, axis)
     };
     // The spans meeting `iv`, each as its piece of `iv` and its hull top.
     let mut spans: Vec<(f64, f64, f64, bool)> = Vec::new();
@@ -1643,7 +1648,7 @@ fn hull_scan(
             if let Some(t) = peak.at {
                 let v = value(k0 + t * (k1 - k0));
                 if v.is_finite() {
-                    reached = reached.max(v.mid());
+                    reached = reached.max(v);
                 }
             }
             if s1 < b {
@@ -1664,12 +1669,12 @@ fn hull_scan(
         }
         if s1 < b {
             let q = memo.knot(curve, i, s1);
-            let v = signed(pick(q.x, q.y, q.z, axis), sign);
+            let v = sign * pick(q.x, q.y, q.z, axis);
             if !v.is_finite() {
                 return None;
             }
-            floor = floor.max(v.hi);
-            reached = reached.max(v.mid());
+            floor = floor.max(v);
+            reached = reached.max(v);
         }
         spans.push((s0, s1, top, false));
     }

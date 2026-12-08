@@ -5260,8 +5260,7 @@ pub(crate) fn mitre(
             || (matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)))
                 && plane_shared(body, all, [a, b])?))
     {
-        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
-            .map(|()| None);
+        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // a cylinder and a torus on one plane support (row `BL54d`); where their side rails
     // leave apart, the torus cut by the cylinder's side face ([`crate::turn::exact_turn`])
@@ -5273,8 +5272,7 @@ pub(crate) fn mitre(
         if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
             && !((xa - xb).length() <= reach)
         {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
-                .map(|()| None);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
         }
         return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);
@@ -5294,8 +5292,7 @@ pub(crate) fn mitre(
         // apart and they meet in a quartic, not an ellipse; the pin's mitre, the two
         // surfaces' intersection
         if shares_support(all, [a, b])? {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
-                .map(|()| None);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
         }
         return Err(CornerError::AxesApart { gap });
     }

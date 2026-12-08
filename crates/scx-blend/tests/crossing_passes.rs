@@ -296,9 +296,10 @@ fn top_chamfers_after_an_upright_chamfer_of_an_l_prism_do_not_follow_the_pick_or
 
 /// The pin's `a_meeting_top_edge_that_runs_straight_on_stays_in_its_chain`: the cube's side
 /// x = 20 drawn as two faces, so its top edge is two edges in line. The half meeting the front
-/// edge runs straight on, so it stays and the front edge goes alone: 7814. The pin has twelve
-/// faces; scx thirteen, since it keeps the two in-line halves' chamfer faces apart where the
-/// pin merges the coplanar pair (row PF2302, as for the plain prism chamfer, before any crossing).
+/// edge runs straight on, so it stays and the front edge goes alone: 7814. Twelve faces, the
+/// pin's count: the cube's eleven with the side's extra face, the two in-line halves' chamfers
+/// on one plane merged into one face after the pass, as the pin's finish merges them (row
+/// PF2302, `tests/made_merge.rs`).
 #[test]
 fn a_meeting_top_edge_that_runs_straight_on_stays_in_its_chain() {
     let section = [
@@ -328,7 +329,7 @@ fn a_meeting_top_edge_that_runs_straight_on_stays_in_its_chain() {
         let sized: Vec<Group> = groups.iter().map(|&g| (g, &[2.0][..])).collect();
         let (v, faces) = chamfered(&prism(&section, 20.0), &sized, ChamferCorner::Mitre);
         assert!(close(v, 7814.0), "{groups:?}: {v} vs 7814");
-        assert_eq!(faces, 13, "{groups:?}");
+        assert_eq!(faces, 12, "{groups:?}");
     }
 }
 

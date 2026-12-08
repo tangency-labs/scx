@@ -1175,6 +1175,7 @@ fn written(
                 through,
                 wires: rows.len(),
                 spans: Vec::new(),
+                held: Vec::new(),
             },
         });
         edges.push(cells.rows);
@@ -1567,6 +1568,7 @@ fn free_sheet(
             drafts.each_ref().map(Option::as_ref),
             &wires,
             v,
+            &[],
             zone,
         ),
         None => Ok(skin(&wires, v, degree, &open)?),
