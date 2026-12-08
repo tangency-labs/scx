@@ -64526,3 +64526,23 @@ Builder perf-shell-2, branch `area-perf-shell-2-1`, from perf-shell-1's WIP (sli
 - **Tests.** scx-difftest `t_fillets::a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse` extended from 5 to 7 pin bodies (the two above). Removed: none.
 - **Cost.** instructions:u, best of 3, one pinned core, op only (`blend_with` alone less the run that skips it; the pin's `blend_ordered` on the record likewise), same host. Pin: 2b540f49 0.979G, c8f98506 0.969G. Main (f2fbd8dff): 2b540f49 302.6G refused, c8f98506 310.9G refused, 0de850a5 43.20G, 79376c50 140.89G. Branch: 2b540f49 43.38G (44.3x pin), c8f98506 43.23G (44.6x pin), 0de850a5 27.23G (0.63x main), 79376c50 49.01G (0.35x main). The certified net along the run stays the cost (slice 1's profile; SD row asked there).
 - sampled: none. retries: none (route decided from the supports). slow-downs: the two new builds are 44.3x and 44.6x the pin (op only; SD238 class, noted, not fixed); the two slice-1 calls measured got cheaper (0.63x, 0.35x main). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-29: round_once parked (12-08, area-ledger-ssi29-parked, not merged): PF700
+
+- **What was tried.** scx-boolean `faceface`: a closed section whose traced pcurve on a NURBS wall runs once round the surface (rim to rim, or one period on: `round_once`) kept that pcurve, where the section is not turned, instead of dropping it for the writer to fit. The branch is kept unmerged at 80d78c6b9 (6c704b916 rebased on 38ab3d394), with its test `a_loop_round_a_nurbs_wall_keeps_its_traced_pcurve` and `round_once_tests`.
+- **Cost** (instructions:u, whole case, one pinned core, booleans difftest with `SCX_BOOLEANS_ONLY`; "fitted" is the same binary with `round_once` switched off by a temporary switch, which is main's route; a no-match run is 0.23G on both):
+
+| Case | Fitted (main's route) | Traced pcurve kept | Change |
+|---|---|---|---|
+| `793-coil-split-by-a-plane-across-its-axis` | 73.59G | 85.21G | +11.62G (+15.8%) |
+| `793-coil-cut-by-a-box-above-a-plane` | 2.94G | 2.38G | -0.56G |
+| `968-loft-hollow-elbow-60deg-5sections` | 9.08G | 8.26G | -0.82G |
+| `968-loft-hollow-elbow-90deg-10sections` | 12.10G | 11.23G | -0.87G |
+| `443-loft-intersect-cone-meets-wall-below-top` | 4.35G | 6.88G | +2.53G (the Full check's SSI on face pair 4/6, PF2311) |
+
+  Net about +11.9G over these five, so the change is not taken.
+- **Why 793 split rises.** The loop's traced 3D curve has 62,630 knots. Every interior knot is double, so the curve is made of C1 cubic pieces, and the traced pcurve shares those knots (the intersector's invariant). On main the writer fits the coil wall's pcurve with 213 knots. scx-mass splits a trim at every knot span (the pin's `trim_curve_breaks`) and gives each span at least the 5-point rule, each point an inner integral on a rational NURBS wall. Mass work on the wall rises from 0.28M to 6.33M units (22x). The fit that is no longer made had cost about 5G of the op; mass then costs about 17G more.
+- **Tried in mass, and dropped.** Integrating across a trim's C2 knots instead of splitting at them (a probe that was not committed) changes nothing here, because no knot of this trace is C2. Certified knot removal (`NurbsCurve::remove_knots`, the pin's) is quadratic in the knot count, so it is out of reach at 62,630 knots.
+- **Ruling (coordinator, 12-08, "PF700 round_once").** (a): parked, not merged. (b) is PF2369 (tier T): a certified linear-time simplification of a traced section, the 3D curve and both pcurves together. The trace's density already costs on main: the edge, the check and the plane cap's mass all read the 62,630 knots. (c), keeping the traced pcurve below a span count, is refused as an arbitrary constant.
+- **PF700 left.** The elbows stay at research 88 "ledger-ssi-27 port slice 1 as built": 9.25G and 12.35G as cases, 5.84 and 6.41 times the pin's 1.584G and 1.928G. Ledger: no row moves (scx-only route). Measured again here, the case totals are 9.08G and 12.10G at 38ab3d394.
+- Tests: none land. sampled: none. retries: none. slow-downs: none land (the parked change's +15.8% on 793 split is why it is parked). solidcore bugs: none. pin-shape: none.
