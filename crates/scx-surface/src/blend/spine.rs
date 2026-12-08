@@ -641,4 +641,60 @@ mod tests {
             Some(JoinError::Order)
         );
     }
+
+    #[test]
+    fn an_enclosure_across_a_joint_holds_both_pieces_and_a_single_spine_reads_as_its_curve() {
+        let (s, joint) = ellipse_then_line();
+        let t = Ivl::new(joint - 0.3, joint + 0.4);
+        let j = s.enclose_derivs_over::<2>(t);
+        let inside = |x: Ivl, v: f64| x.lo <= v && v <= x.hi;
+        for k in 0..=20 {
+            let at = t.lo + (t.hi - t.lo) * f64::from(k) / 20.0;
+            for side in [Approach::Below, Approach::Above] {
+                let p = s.jet::<2>(at, side);
+                assert!(
+                    inside(j.point.x, p.point.x) && inside(j.point.y, p.point.y),
+                    "{at}"
+                );
+                for (d, e) in j.d.iter().zip(p.d) {
+                    assert!(inside(d.x, e.x) && inside(d.y, e.y), "{at}: {d:?} {e:?}");
+                }
+            }
+        }
+        // the joint's gap widens the point
+        assert!(j.point.z.lo <= -1e-12 && j.point.z.hi >= 1e-12);
+        // a single spine: its curve's own enclosure, bit for bit
+        let one = Spine::from(s.own().clone());
+        assert_eq!(one.single(), Some(s.own()));
+        assert_eq!(
+            one.enclose_derivs_over::<2>(Ivl::new(0.1, 0.7)),
+            s.own().enclose_derivs_over::<2>(Ivl::new(0.1, 0.7))
+        );
+        assert!(s.single().is_none());
+    }
+
+    #[test]
+    fn the_joints_are_breaks_and_the_pieces_read_back_from_their_parts() {
+        let (s, joint) = ellipse_then_line();
+        assert_eq!(s.breaks(0.0, 3.0), vec![joint]);
+        assert!(s.breaks(0.0, joint).is_empty());
+        assert!(!s.smooth_at(joint) && s.smooth_at(1.0));
+        let back = Spine::from_pieces(s.own().clone(), s.before().to_vec(), s.after().to_vec());
+        assert_eq!(back, Ok(s.clone()));
+        let mut bad = s.after().to_vec();
+        bad[0].scale = 0.0;
+        assert_eq!(
+            Spine::from_pieces(s.own().clone(), Vec::new(), bad).err(),
+            Some(JoinError::Speed)
+        );
+        let twice = [s.after()[0].clone(), s.after()[0].clone()].to_vec();
+        assert_eq!(
+            Spine::from_pieces(s.own().clone(), Vec::new(), twice).err(),
+            Some(JoinError::Order)
+        );
+        // the line past the joint runs on with no end; the ellipse's tangent there is -x
+        assert_eq!(s.ends(), [None, None]);
+        let d = s.tangent_dir(joint + 0.1, Approach::Above).unwrap();
+        assert!((Vec3::from(d) - Vec3::new(-1.0, 0.0, 0.0)).length() <= 1e-15);
+    }
 }
