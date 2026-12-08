@@ -303,7 +303,7 @@ impl Parts {
         Self {
             vertices,
             edges,
-            accuracy: face.accuracy(),
+            accuracy: face.rim_accuracy(),
             off_vertices: off,
             wide: ends,
             at: face.bounding_box(),

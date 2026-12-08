@@ -154,6 +154,15 @@ impl Face<'_, Finished> {
         face_accuracy(self.rec)
     }
 
+    /// The largest record of the face's rim: its accuracy, its edges' and their end
+    /// vertices' records. The reach of a test that places a point against the face as a
+    /// whole, boundary included, without naming which boundary entity it is near (research
+    /// 98 §5); a test at a named edge or vertex reads that entity's record instead.
+    #[must_use]
+    pub fn rim_accuracy(self) -> Option<Accuracy> {
+        rim_accuracy(self.at.t, self.rec)
+    }
+
     /// A box holding the face and its rim: grown by its accuracy, its edges' and their end
     /// vertices' records and the body's resolution, so a broad phase that finds boundary
     /// entities through face boxes finds each within its own record (research 98 §5 point 2);

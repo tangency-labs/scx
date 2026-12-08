@@ -541,7 +541,7 @@ impl Run<'_> {
         let mut fail: Option<BodyqError> = None;
         let res: Res<()> = (|| {
             for face in self.body.faces() {
-                let margin = self.margin(face.accuracy().map(|a| a.length().mm()));
+                let margin = self.margin(face.rim_accuracy().map(|a| a.length().mm()));
                 self.floor = so_far.floor(margin);
                 let raw = self.face_raw(face)?;
                 so_far.add(raw, self.floor, margin, face.bounding_box());
@@ -835,7 +835,7 @@ impl Run<'_> {
         // of many spans may have none); the search does not need it.
         let loose = face.bounding_box();
         let raw = self.face_raw(face)?;
-        let acc = face.accuracy().map(|a| a.length().mm());
+        let acc = face.rim_accuracy().map(|a| a.length().mm());
         let out = grown(Some(raw.outer), self.margin(acc))
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() }))?;
         Ok(TightBox {
@@ -862,7 +862,7 @@ impl Run<'_> {
             loops.push(uses);
         }
         let input = FaceIn {
-            margin: self.margin(face.accuracy().map(|a| a.length().mm())),
+            margin: self.margin(face.rim_accuracy().map(|a| a.length().mm())),
             surface: face.surface().clone(),
             loops,
         };

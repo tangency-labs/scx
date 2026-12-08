@@ -179,6 +179,20 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
         } else {
             assert_eq!(acc, None, "{}: takes no edge or vertex record", f.id());
         }
+        // The rim's records still reach the face as a whole: the largest of its accuracy,
+        // its edges' and their end vertices' records.
+        let at_v = f
+            .uses()
+            .any(|u| u.edge().start().id() == v || u.edge().end().id() == v);
+        let at_e = f.uses().any(|u| u.edge().id() == e);
+        let rim = f.rim_accuracy().map(|a| a.length().mm());
+        if at_v {
+            assert!(close(rim, vertex_wide), "{}: rim {rim:?}", f.id());
+        } else if at_e {
+            assert!(close(rim, edge_wide), "{}: rim {rim:?}", f.id());
+        } else {
+            assert_eq!(rim, None, "{}: rim", f.id());
+        }
         let fb = f.bounding_box().unwrap();
         for u in f.uses() {
             let edge = u.edge();

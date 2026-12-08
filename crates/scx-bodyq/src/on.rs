@@ -42,7 +42,8 @@ pub(crate) fn on_entity(
             continue;
         }
         let foot = face_foot(face, p, budget, stop)?;
-        if foot.distance <= coincidence(body, face.accuracy()) && foot.side == Some(UvSide::Inside)
+        if foot.distance <= coincidence(body, face.rim_accuracy())
+            && foot.side == Some(UvSide::Inside)
         {
             // Faces come in id order, so the first is the lowest.
             on_face = Some(face.id());

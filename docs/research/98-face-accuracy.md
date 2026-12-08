@@ -215,3 +215,15 @@ before/after) and through CI once.
    through the face box, read that entity's record instead; then (a1e) can be re-measured
    (21687 is its test). Only sites a moved line or a test shows; each with a negative test.
 4. **Open, for a ruling only if wanted:** the surface-certificate term (§6).
+
+**Slice 1 as built, after CI (12-08).** Narrowing `Face::accuracy` alone broke readers that
+place a point against a face as a whole, boundary included (the pf48_49 unions, where an
+edge 0.005 and corner vertex 0.01 records must reach the face; the cross check's allowed
+depth; the crease net's volume bound, whose certified record rides on the rim edges). So
+slice 1 also adds `Face::rim_accuracy` (the face's accuracy and its edges' and end vertices'
+records, the old face value) and the face box grows by it. Readers moved to it: scx-bodyq
+`on`, `project`, `rays`, `measure`, `tight`, `still`; scx-boolean `classify` (piece reach),
+`contact` (Parts::accuracy), `faceface` (net rim foot), `pinch`; scx-check `cross` (pair
+reach). They behave as before. What reads the narrow value: the pcurve fitter (slice 2) and
+the offset rail band (issue460). Moving each whole-face reader onto the named boundary
+entity's record is item 3 (slice 3), one site at a time with a negative test.
