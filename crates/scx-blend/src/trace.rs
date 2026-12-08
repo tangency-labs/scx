@@ -6198,7 +6198,17 @@ impl<'a> Tracer<'a> {
                 1.0
             };
             let off_face = leg.exits.iter().any(Option::is_some) || here.past.contains(&true);
-            if !here.inside_edge(knot.t())
+            // row PF2346: inside the edge too, where a rail has left its face toward an end
+            // whose stall the plan settles (the stall's own condition, above): such a leg can
+            // only run out there, whether it creeps to [`MAX_SPANS`] or ends at its first
+            // span whose feet each move less than the tolerance. `end_rail_rollover`'s r 1.9
+            // forward leg, its second rail off its face at t 2.6445, crept toward a limit
+            // point of the sections at t 3.10925422 inside the edge in 65,536 spans (steps
+            // down to 2.3e-13; its feet moved less than the tolerance from about span 9,000).
+            let toward = usize::from(dir > 0.0);
+            let settled = (here.settles || here.runs_out.get(toward) == Some(&true))
+                && leg.exits.iter().any(Option::is_some);
+            if (!here.inside_edge(knot.t()) || settled)
                 && off_face
                 && cur
                     .station()
