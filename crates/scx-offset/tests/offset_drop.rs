@@ -1155,3 +1155,59 @@ fn a_plain_cylinder_offset_past_its_radius_is_still_refused() {
         assert!(got.is_err(), "{t}: {:?}", got.map(|m| vol(&m.body)));
     }
 }
+
+/// A 40 cube less the cube 10..30, the cavity's edges rounded 2 (`inner`) or the outside's.
+fn cavity_block(inner: bool) -> Brep {
+    let a = with_cx(|cx| scx_make::block(&at([0.0; 3]), [40.0; 3].map(mm), cx))
+        .unwrap()
+        .body;
+    let c = with_cx(|cx| scx_make::block(&at([10.0; 3]), [20.0; 3].map(mm), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&a, &c, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let within = |p: Point3| [p.x, p.y, p.z].iter().all(|&x| x > 5.0 && x < 35.0);
+    let edges = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => within(curve.point(interval.mid())) == inner,
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+#[test]
+fn a_solid_with_a_rounded_cavity_offset_past_its_rounds_drops_them() {
+    // The pin offsets a solid with cavities shell by shell (PF1901) and drops collapsing faces
+    // within each shell's offset. Grown by 3, the cavity's rounds of 2 collapse: the cavity is
+    // the sharp cube 13..27 (pin 94592); shrunk by 3, the outside's do: 34^3 less the sharp
+    // cavity 26^3 (pin 21728). Both were refused `Blend { Chain }`. Short of the rounds
+    // nothing drops (pin 68301.014762423 and 44127.48079679251).
+    for (inner, d, want) in [
+        (true, 3.0, 46.0 * 46.0 * 46.0 - 14.0 * 14.0 * 14.0),
+        (false, -3.0, 34.0 * 34.0 * 34.0 - 26.0 * 26.0 * 26.0),
+        (true, 1.0, 68301.014762423),
+        (false, -1.0, 44127.48079679251),
+    ] {
+        let b = cavity_block(inner);
+        let made = with_cx(|cx| scx_offset::offset_faces(&b, &every(&b, d), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{inner} {d}: {e:?}"));
+        let got = vol(&made.body);
+        assert!(
+            (got - want).abs() <= 1e-8 * want,
+            "{inner} {d}: {got} vs {want}"
+        );
+        assert_eq!(class(&made.body), Class::Solid, "{inner} {d}");
+        if d.abs() > 2.0 {
+            assert_eq!(made.body.faces().len(), 12, "{inner} {d}");
+        }
+    }
+}
