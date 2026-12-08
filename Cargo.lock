@@ -783,6 +783,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-planar",
  "scx-record",
  "scx-stitch",
  "scx-surface",
