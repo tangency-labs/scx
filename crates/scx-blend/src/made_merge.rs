@@ -15,6 +15,11 @@
 //! face of this pass ([`MadeFace`]) or a face merged from one; the pass's caps, corner patches
 //! and fills are not (partial: the pin also takes those).
 //!
+//! **Planes only.** Both faces planes. The pin's test also refuses an edge along the seam of a
+//! closed surface, so two rounds on one cylinder stay apart where its records put a seam on
+//! the edge between them (#23551, a plate's full round: 18 faces); scx's records put seams
+//! elsewhere, so curved faces are left as they are until that reading is ported (partial).
+//!
 //! **One surface.** Two faces whose records are equal, or two analytic records of one point
 //! set to the records' own rounding ([`crate::own_splits::one_point_set`]: not within the
 //! zone, so planes a near-straight kink apart stay two faces; the pin's
@@ -38,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, FaceId};
 use scx_num::units::Length;
+use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
 use crate::own_splits::{one_point_set, put, side_alike};
@@ -100,6 +106,13 @@ pub(crate) fn merged(
             continue;
         };
         let (sl, sh) = (fl.surface(), fh.surface());
+        // planes only: the pin keeps two rounds on one cylinder apart where its seam test
+        // (`is_topological`: no edge along a closed surface's seam) holds them, which turns on
+        // where its records put their seams (#23551: a plate's full round, 18 faces); that
+        // reading is not ported, so curved faces stay as they are (partial)
+        if !matches!((sl, sh), (Surface::Plane(_), Surface::Plane(_))) {
+            continue;
+        }
         let bound = if sl == sh {
             None
         } else {
