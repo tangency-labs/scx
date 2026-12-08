@@ -1454,6 +1454,18 @@ pub(crate) fn cut_pairs(
             ends_on(&mut at);
             continue;
         }
+        if one_circle(p.geo, q.geo, pad) {
+            // Arcs of one circle at the resolution (PF2394): every point of either is within
+            // `pad` of the other's circle, so they cross nowhere the arrangement can tell from
+            // a touch, and their shared stretch is cut where an end of one lies on the other,
+            // as `pieces` then groups the stretch as one curve (`same_curve`). The crossings
+            // would halve such a stretch to the resolution: work in its length over the
+            // resolution, which no answer needs.
+            budget.charge(1).map_err(RegionBooleanError::Exhausted)?;
+            stop.check().map_err(|_| RegionBooleanError::Stopped)?;
+            ends_on(&mut at);
+            continue;
+        }
         let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
             CrossError::Exhausted(x) => RegionBooleanError::Exhausted(x),
             CrossError::Stopped(_) => RegionBooleanError::Stopped,
@@ -2148,6 +2160,18 @@ pub(crate) struct Built {
     /// For each loop of `region` (the outer first) and each of its segments, the run of
     /// kept pieces it was made from, where the pieces carry sources (empty otherwise).
     pub(crate) provs: Vec<Vec<Prov>>,
+}
+
+/// Whether two arcs lie on one circle to within `zone` everywhere, in either sense: their
+/// centres' distance and radii's difference together within it (a point of either circle
+/// is then within `zone` of the other).
+fn one_circle(a: Geo, b: Geo, zone: f64) -> bool {
+    match (a, b) {
+        (Geo::Arc { c: c1, r: r1, .. }, Geo::Arc { c: c2, r: r2, .. }) => {
+            dist(c1, c2) + (r1 - r2).abs() <= zone
+        }
+        _ => false,
+    }
 }
 
 fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
