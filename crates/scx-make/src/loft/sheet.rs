@@ -1175,6 +1175,7 @@ fn written(
                 through,
                 wires: rows.len(),
                 spans: Vec::new(),
+                held: Vec::new(),
             },
         });
         edges.push(cells.rows);

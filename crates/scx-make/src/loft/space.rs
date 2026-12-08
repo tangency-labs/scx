@@ -30,13 +30,16 @@
 //! central difference of its rows' middles); each is turned to agree with the one before.
 //!
 //! A rail meets a planar section where it crosses the plane, the nearest point of the curve
-//! within the resolution. It meets a section in space at the rail's point nearest the curve:
+//! within the larger of the resolution and the loft's tolerance (`PF2320`; the pin holds it
+//! to the resolution). It meets a section in space at the rail's point nearest the curve:
 //! the section is cut into 64 chords and the rail into its knot spans (16 pieces each past
 //! degree 1); the spans whose boxes, padded by the tolerance, the longest chord and the
 //! span's sag, meet the section's are seeded by the nearest point between the span's chord
 //! and the section's, and a golden-section search of 48 steps on the true distance to the
 //! curve refines each; the span's ends and the seed are tried too. The nearest within the
-//! larger of the resolution and the loft's tolerance is the rail's point there. With any
+//! larger of the resolution and the loft's tolerance is the rail's point there. A rail met
+//! farther than the resolution, either way, is held through the section's point and the move
+//! reported ([`LoftCertificate::held`](super::LoftCertificate::held)). With any
 //! section in space, a rail's parameters at the sections must run one way.
 //!
 //! From there the loft is the rail loft's ([`loft_rails`](super::loft_rails)): stations on
@@ -77,7 +80,7 @@ use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
-use super::rails::{Anchor, MAX_RAILS, Parts, Railed, middle};
+use super::rails::{Anchor, MAX_RAILS, Parts, Railed, Reach, middle};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -240,6 +243,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
+                held: done.held,
             },
         },
     })
@@ -356,7 +360,7 @@ fn held(
         normals.push(if n.dot(prev) < 0.0 { -n } else { n });
     }
     let any_space = sections.iter().any(|s| s.plane.is_none());
-    let reach = res.max(tolerance.length().mm());
+    let reach = Reach::new(res, tolerance);
     let crossed: Vec<Rail> = rails
         .iter()
         .map(|r| Rail::Nurbs(Arc::new(r.clone())))
@@ -366,6 +370,7 @@ fn held(
         .map(|c| Curve::Nurbs(Arc::new(c.clone())))
         .collect();
     let mut anchors = Vec::with_capacity(rails.len());
+    let mut held = Vec::new();
     for (rail, (r, crossing)) in rails.iter().zip(&crossed).enumerate() {
         let mut per: Vec<Anchor> = Vec::with_capacity(sections.len());
         for (section, ((s, on), (c, n))) in sections
@@ -374,9 +379,9 @@ fn held(
             .zip(curves.iter().zip(&normals))
             .enumerate()
         {
-            // A planar section is met where the rail crosses its plane, within the
-            // resolution; one in space where the rail passes nearest, within the reach.
-            let (hit, within) = if let Some((origin, _)) = s.plane {
+            // A planar section is met where the rail crosses its plane, one in space where
+            // the rail passes nearest; either within the reach.
+            let hit = if let Some((origin, _)) = s.plane {
                 let unit = n
                     .normalized()
                     .ok_or_else(|| refused(LoftRefusal::StepInPlane))?;
@@ -388,13 +393,11 @@ fn held(
                     })
                 })?;
                 let foot = nearest(on, point, budget, stop)?;
-                (Hit { t, point, foot }, res)
+                Hit { t, point, foot }
             } else {
-                (space_hit(r, on, c, reach, budget, stop)?, reach)
+                space_hit(r, on, c, reach.within, budget, stop)?
             };
-            if hit.foot.distance.is_nan() || hit.foot.distance > within {
-                return Err(refused(LoftRefusal::OffSection { rail, section }).into());
-            }
+            held.extend(reach.meet(rail, section, hit.foot.distance)?);
             per.push(Anchor {
                 t: hit.t,
                 u: hit.foot.at,
@@ -436,6 +439,7 @@ fn held(
             closed,
             sections: sections.len(),
             res,
+            held,
         },
         &compatible,
     )?;

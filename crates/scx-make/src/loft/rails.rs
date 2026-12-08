@@ -17,9 +17,13 @@
 //! [`loft_rails`]: a loft held to one or more rails (research 75 §4.1; task `MK10b`).
 //!
 //! The sections are matched and skinned as [`loft`](super::loft)'s: that skin is the *plain
-//! loft*. Each rail meets each section where it crosses the section's plane, at a point of
-//! the section within the document's resolution; that point's `u` is the rail's guided point
-//! there, and the step from the crossing to it is its nudge. A station `f` of the way across
+//! loft*. Each rail meets each section where it crosses the section's plane, at the nearest
+//! point of the section within the larger of the document's resolution and the loft's
+//! tolerance; that point's `u` is the rail's guided point there, and the step from the
+//! crossing to it is its nudge. A rail met farther than the resolution is held through the
+//! section's point, and the move is reported ([`LoftCertificate::held`]) as a repair is
+//! (`PF2320`: a rail drawn a hair off a section, past the pin's zone but within the
+//! caller's tolerance, is built, not refused). A station `f` of the way across
 //! the span between two sections takes the plain loft's row there, the guided point at the
 //! `u` `f` of the way between the span's two (round the loop the shorter way), and the rail's
 //! crossing of the plane through that point square to the sections' normals turned `f` of the
@@ -42,7 +46,8 @@
 //!
 //! **Refused**, naming why: no rail or more than sixteen; a rail that does not cross a
 //! section's or station's plane once ([`LoftRefusal::RailCrossing`]); a rail crossing a
-//! section's plane away from the section; two rails at one point of a section; a station that
+//! section's plane farther from the section than the resolution and the tolerance
+//! ([`LoftRefusal::OffSection`]); two rails at one point of a section; a station that
 //! shrinks to nothing (one rail through the middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
@@ -58,7 +63,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::build::{Loft, LoftFaces, Plan};
+#[cfg(doc)]
+use super::build::LoftCertificate;
+use super::build::{Loft, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{Guides, RailNode, Wire, WireAt, check_tolerance, guided};
@@ -127,7 +134,8 @@ pub(super) fn loft_rails_within(
         plan.plain = plan.skin(&plan.curves, &plan.v)?;
     }
     let res = doc.resolution().zone().mm();
-    let guides = Railed::new(&plan, rails, crossed, fit, res, budget, stop)?;
+    let reach = Reach::new(res, tolerance);
+    let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
     guided(&plan, &guides, tolerance, cx, budget)
 }
 
@@ -192,7 +200,8 @@ fn loft_rails_to_point_within(
     )?;
     plan.owe(cx);
     let res = doc.resolution().zone().mm();
-    let guides = Railed::new(&plan, rails, crossed, fit, res, budget, stop)?;
+    let reach = Reach::new(res, tolerance);
+    let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
     guided(&plan, &guides, tolerance, cx, budget)
 }
 
@@ -250,6 +259,52 @@ fn normals(placed: &[Placed]) -> Vec<Vec3> {
     normals
 }
 
+/// How far from a section a rail may meet it: within `res`, the document's resolution, it
+/// meets it; past that, within the loft's tolerance, it is held through the section's point
+/// and the move recorded ([`RailHeld`], `PF2320`); past both, refused.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reach {
+    pub(super) res: f64,
+    /// The larger of the resolution and the loft's tolerance (mm).
+    pub(super) within: f64,
+}
+
+impl Reach {
+    pub(super) fn new(res: f64, tolerance: Accuracy) -> Self {
+        Self {
+            res,
+            within: res.max(tolerance.length().mm()),
+        }
+    }
+
+    /// The move to record (`Some` past the resolution) for a rail `d` from its section.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftRefusal::OffSection`] past the reach (or `d` not a number).
+    pub(super) fn meet(
+        self,
+        rail: usize,
+        section: usize,
+        d: f64,
+    ) -> Result<Option<RailHeld>, LoftError> {
+        if d.is_nan() || d > self.within {
+            Err(LoftError::Refused(LoftRefusal::OffSection {
+                rail,
+                section,
+            }))
+        } else if d > self.res {
+            Ok(Some(RailHeld {
+                rail,
+                section,
+                moved: d,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 /// Where a rail meets a section: its parameter, the guided `u`, the point there and the
 /// nudge onto it from the rail's crossing (or, for a section in space, its nearest point).
 #[derive(Debug, Clone, Copy)]
@@ -276,6 +331,8 @@ pub(super) struct Railed<'a> {
     closed: bool,
     size: f64,
     res: f64,
+    /// The rails held through a section's point past the resolution.
+    held: Vec<RailHeld>,
 }
 
 /// What a [`Railed`] is made of, past its anchors.
@@ -292,6 +349,8 @@ pub(super) struct Parts<'a> {
     /// The sections met: two rails within the resolution on one of these is refused.
     pub(super) sections: usize,
     pub(super) res: f64,
+    /// The rails held through a section's point past the resolution.
+    pub(super) held: Vec<RailHeld>,
 }
 
 /// A station's construction before its map: its row of the plain loft, the plane's normal,
@@ -311,7 +370,7 @@ impl<'a> Railed<'a> {
         rails: &'a [NurbsCurve<3>],
         crossed: Vec<Rail>,
         fit: RailFit,
-        res: f64,
+        reach: Reach,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
@@ -327,6 +386,7 @@ impl<'a> Railed<'a> {
         };
         let mut normals = normals(&plan.placed);
         let mut anchors = Vec::with_capacity(rails.len());
+        let mut held = Vec::new();
         for (rail, at) in plan.crossings.iter().enumerate() {
             let mut per = Vec::with_capacity(plan.placed.len());
             for (section, (p, &Crossing { t, hit })) in plan.placed.iter().zip(at).enumerate() {
@@ -337,12 +397,7 @@ impl<'a> Railed<'a> {
                     }
                     None => on_section(p, hit),
                 };
-                if d.is_nan() || d > res {
-                    return Err(LoftError::Refused(LoftRefusal::OffSection {
-                        rail,
-                        section,
-                    }));
-                }
+                held.extend(reach.meet(rail, section, d)?);
                 per.push(Anchor {
                     t,
                     u,
@@ -379,7 +434,8 @@ impl<'a> Railed<'a> {
                 pieces: plan.walls(),
                 closed: true,
                 sections: plan.placed.len(),
-                res,
+                res: reach.res,
+                held,
             },
             &plan.curves,
         )
@@ -400,6 +456,7 @@ impl<'a> Railed<'a> {
             closed,
             sections,
             res,
+            held,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
@@ -430,6 +487,7 @@ impl<'a> Railed<'a> {
             closed,
             size,
             res,
+            held,
         })
     }
 
@@ -527,6 +585,10 @@ pub(super) fn middle(
 impl Guides for Railed<'_> {
     fn rails(&self) -> &[NurbsCurve<3>] {
         self.rails
+    }
+
+    fn held(&self) -> Vec<RailHeld> {
+        self.held.clone()
     }
 
     fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
