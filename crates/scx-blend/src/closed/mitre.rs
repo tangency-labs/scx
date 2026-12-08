@@ -19,6 +19,12 @@
 //! offsets, whose meeting is the spine, and closes it with its tangent end piece; here the
 //! round's rails are exact.
 //!
+//! Row `PF2221`: where the seam is kept as a rational quadratic arc of its ellipse (the pin's
+//! own bodies), the spine is that arc scaled about `O` and each rail its image under the
+//! affine map `O + B(c - O)`, a rational quadratic on the same parameter; its pcurve is the
+//! curve through the cylinder's chart ([`scx_surface::pcurve_of`], an `OnChart`), and the
+//! closing knot's bound reads that pcurve's second derivative, enclosed near the tip.
+//!
 //! The rails meet where the spine's point is square to both axes, the end of the seam where
 //! the two cylinders touch: there the round vanishes
 //! ([`TraceEnd::Vanishes`](crate::TraceEnd::Vanishes)), as the lune's tip ([`super::still`]).
@@ -31,16 +37,18 @@
 
 use core::f64::consts::FRAC_PI_2;
 use scx_brep::UvSide;
-use scx_curve::{Curve, Ellipse};
+use scx_curve::{Curve, Curve2, Ellipse, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::blend::{Blend, Section, Size, TangentClose};
+use scx_surface::{Cylinder, Surface};
 
 use super::still::{Turned, on_rim};
 use super::{Ask, ROUNDING, Rail3, Shape, foot_on, up};
@@ -51,11 +59,18 @@ use crate::chain::curve_of;
 const READS: usize = 9;
 
 /// The mitre seam's closed-form run (module docs) with the end its round vanishes at, or
-/// `None` where `ask` is no such run: its spine not an ellipse, its supports not two
-/// cylinders of one radius whose axes pass through the ellipse's centre, the spine not the
+/// `None` where `ask` is no such run: its spine neither an ellipse nor a NURBS curve, its
+/// supports not two cylinders of one radius whose axes pass through the spine's centre (an
+/// ellipse's own, a NURBS spine's the axes' meeting point, [`axes_meet`]), the spine not the
 /// centres of the ball of its size on them, no end the tip with the other joined, a rail's
 /// middle not inside its face or its joined end not on its face's rim there.
-pub(super) fn ellipse(
+///
+/// Row `PF2221`: the pin's own bodies keep the seam as a rational quadratic arc of its
+/// ellipse, so the spine ([`crate::trace`]'s `centre::mitre`, the seam scaled about `O`) is
+/// one too, on the seam's parameter. Each rail is then the spine's image under the affine
+/// map `c -> O + B(c - O)` ([`Curve::transformed`]: control points mapped, weights and knots
+/// kept), a rational quadratic on the same parameter, exact as the ellipse rails are.
+pub(super) fn seam(
     ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
     budget: &mut Budget,
@@ -65,9 +80,10 @@ pub(super) fn ellipse(
         return Ok(None);
     };
     let ball = radius.mm();
-    let Curve::Ellipse(spine) = ask.blend.spine() else {
+    let spine = ask.blend.spine();
+    if !matches!(spine, Curve::Ellipse(_) | Curve::Nurbs(_)) {
         return Ok(None);
-    };
+    }
     // the run is the edge's own interval (the asked limits reach past an unjoined end)
     let (_, lims) = curve_of(ask.body, ask.edge)?;
     let tm = 0.5 * (lims[0] + lims[1]);
@@ -83,7 +99,13 @@ pub(super) fn ellipse(
     if !((r - c1.radius().mm()).abs() <= ask.tol && ball < r) {
         return Ok(None);
     }
-    let o = spine.frame().origin();
+    let o = match spine {
+        Curve::Ellipse(e) => e.frame().origin(),
+        _ => match axes_meet(&c0, &c1, ask.tol) {
+            Some(o) => o,
+            None => return Ok(None),
+        },
+    };
     let axes = [c0, c1].map(|c| c.frame().z().as_vec());
     for (c, z) in [c0, c1].iter().zip(axes) {
         let w = o - c.frame().origin();
@@ -99,36 +121,16 @@ pub(super) fn ellipse(
             return Ok(None);
         }
     }
-    // each rail: the spine's ellipse through the radial map out from its axis
-    let f = spine.frame();
-    let sign = spine.sense().sign();
-    let semi = [
-        f.x().as_vec() * spine.semi_x().mm(),
-        f.y().as_vec() * (spine.semi_y().mm() * sign),
-    ];
+    // each rail: the spine through the radial map out from its axis
     let out = 1.0 / k - 1.0;
-    let mut rails = Vec::with_capacity(2);
-    for z in axes {
-        let [x, y] = semi.map(|v| v + (v - z * v.dot(z)) * out);
-        let (Some(xu), Some(zu)) = (x.normalized(), x.cross(y).normalized()) else {
-            return Ok(None);
-        };
-        let Some(frame) = Frame::new(o, zu.as_vec(), xu.as_vec()) else {
-            return Ok(None);
-        };
-        let Ok(e) = Ellipse::new(
-            frame,
-            Length::from_mm(x.length()),
-            Length::from_mm(y.length()),
-            Sense::Forward,
-        ) else {
-            return Ok(None);
-        };
-        rails.push(Curve::Ellipse(e));
-    }
-    let [Some(rail0), Some(rail1)] = [rails.first(), rails.get(1)] else {
+    let rails = match spine {
+        Curve::Ellipse(e) => ellipse_rails(e, axes, out),
+        _ => image_rails(spine, o, axes, out),
+    };
+    let Some(rails) = rails else {
         return Ok(None);
     };
+    let [rail0, rail1] = &rails;
 
     // the tip: the edge's end where the rails meet; the other end joined
     let Some(edge) = ask.body.edge(ask.edge) else {
@@ -203,6 +205,70 @@ pub(super) fn ellipse(
     )))
 }
 
+/// The rails of an ellipse spine: each the spine's ellipse through the radial map out from its
+/// axis by `1 + out` ([`seam`]). The seam's minor axis is square to both axes, so the map
+/// keeps the spine's two axes square: the rail's axes are their images, on the spine's own
+/// angle parameter.
+fn ellipse_rails(spine: &Ellipse, axes: [Vec3; 2], out: f64) -> Option<[Curve; 2]> {
+    let f = spine.frame();
+    let o = f.origin();
+    let sign = spine.sense().sign();
+    let semi = [
+        f.x().as_vec() * spine.semi_x().mm(),
+        f.y().as_vec() * (spine.semi_y().mm() * sign),
+    ];
+    let rail = |z: Vec3| {
+        let [x, y] = semi.map(|v| v + (v - z * v.dot(z)) * out);
+        let (xu, zu) = (x.normalized()?, x.cross(y).normalized()?);
+        let frame = Frame::new(o, zu.as_vec(), xu.as_vec())?;
+        Ellipse::new(
+            frame,
+            Length::from_mm(x.length()),
+            Length::from_mm(y.length()),
+            Sense::Forward,
+        )
+        .ok()
+        .map(Curve::Ellipse)
+    };
+    let [z0, z1] = axes;
+    Some([rail(z0)?, rail(z1)?])
+}
+
+/// The rails of a NURBS spine (row `PF2221`): each the spine's image under
+/// `c -> o + B(c - o)`, `B(w) = w + out (w - (w . z) z)` the radial map out from the axis
+/// `z` through `o`, on the spine's own parameter (an affine map moves a NURBS curve's
+/// control points and keeps its weights and knots). `None` where the map moves the
+/// parameter.
+fn image_rails(spine: &Curve, o: Point3, axes: [Vec3; 2], out: f64) -> Option<[Curve; 2]> {
+    let rail = |z: Vec3| {
+        let b = |w: Vec3| w + (w - z * w.dot(z)) * out;
+        let [bx, by, bz] = [Vec3::X, Vec3::Y, Vec3::Z].map(b);
+        let w = o.to_vec();
+        let origin = o - (bx * w.x + by * w.y + bz * w.z);
+        let map = Affine::from_axes(bx, by, bz, origin);
+        match spine.transformed(&map) {
+            Ok((rail, shift)) if shift == ParamShift::NONE => Some(rail),
+            _ => None,
+        }
+    };
+    let [z0, z1] = axes;
+    Some([rail(z0)?, rail(z1)?])
+}
+
+/// Where the axes of the cylinders `a` and `b` meet: the middle of their nearest points, where
+/// those are within `tol` of each other. `None` for parallel axes (no one nearest pair).
+pub(crate) fn axes_meet(a: &Cylinder, b: &Cylinder, tol: f64) -> Option<Point3> {
+    let (p, u) = (a.frame().origin(), a.frame().z().as_vec());
+    let (q, v) = (b.frame().origin(), b.frame().z().as_vec());
+    let w = p - q;
+    let c = u.dot(v);
+    let square = 1.0 - c * c;
+    let s = (c * v.dot(w) - u.dot(w)) / square;
+    let t = (v.dot(w) - c * u.dot(w)) / square;
+    let (x, y) = (p + u * s, q + v * t);
+    ((x - y).length() <= tol && x.is_finite() && y.is_finite()).then(|| x + (y - x) * 0.5)
+}
+
 /// The seam's closing piece at the tip (ruled 12-07, option (a)): the pin's tangent close
 /// ([`Blend::tangent_close`]) from a knot `dt` short of the tip, the rails exact up to it.
 ///
@@ -220,8 +286,12 @@ pub(super) fn ellipse(
 /// `Undecided` at `dt = 2e-4`, certified from `1e-3` out). Returned with the gap it adds to
 /// the run's bound.
 ///
-/// `None` where a rail is not an ellipse on a cylinder (not this module's run) or no room is
-/// left.
+/// A NURBS spine's rail (row `PF2221`) is read the same way, with `max|u''|` and `max|v''|`
+/// of its pcurve (the curve through the cylinder's chart) enclosed over the half of the run
+/// next to the tip, where the knot lies, through the rail's control hulls.
+///
+/// `None` where a rail is not an ellipse, or a NURBS curve with a chart pcurve, on a cylinder
+/// (not this module's run), its enclosure is not finite, or no room is left.
 ///
 /// # Errors
 ///
@@ -238,23 +308,51 @@ pub(super) fn close(
         return Ok(None);
     }
     let edge = ask.edge;
+    let run = (tip - far).abs();
+    // the closing piece's knot lies within half the run of the tip
+    let near = if tip > far {
+        Ivl::new(tip - 0.5 * run, tip)
+    } else {
+        Ivl::new(tip, tip + 0.5 * run)
+    };
     let mut most = 0.0_f64;
     for (s, rail) in blend.supports().iter().zip(rails) {
-        let (Surface::Cylinder(c), Rail3::Curve(Curve::Ellipse(e))) = (s.surface(), rail) else {
+        let (Surface::Cylinder(c), Rail3::Curve(rail)) = (s.surface(), rail) else {
             return Ok(None);
         };
-        // `|u''(phi)|` over one arc (the turn's arcs are copies), and `|S_u|` per unit `u`
+        // `|S_u|` per unit `u`
         let arcs = c.arcs();
-        let (_, [_, d2]) = arcs.parameter_jet::<Ivl, 2>(Ivl::new(0.0, FRAC_PI_2), Approach::Above);
-        let z = c.frame().z().as_vec();
-        let f = e.frame();
-        let amp = fmath::hypot(
-            f.x().as_vec().dot(z) * e.semi_x().mm(),
-            f.y().as_vec().dot(z) * e.semi_y().mm(),
-        );
-        most = most.max(c.radius().mm() * arcs.rates_most()[0] * d2.mag() + amp);
+        let per_u = c.radius().mm() * arcs.rates_most()[0];
+        match (rail, s.rail()) {
+            (Curve::Ellipse(e), _) => {
+                // `|u''(phi)|` over one arc (the turn's arcs are copies)
+                let (_, [_, d2]) =
+                    arcs.parameter_jet::<Ivl, 2>(Ivl::new(0.0, FRAC_PI_2), Approach::Above);
+                let z = c.frame().z().as_vec();
+                let f = e.frame();
+                let amp = fmath::hypot(
+                    f.x().as_vec().dot(z) * e.semi_x().mm(),
+                    f.y().as_vec().dot(z) * e.semi_y().mm(),
+                );
+                most = most.max(per_u * d2.mag() + amp);
+            }
+            // a NURBS spine's rail (row `PF2221`): its pcurve through the cylinder's chart,
+            // whose second derivative is enclosed over the near half of the run through the
+            // rail's control hulls ([`Curve::enclose_derivs_over`])
+            (Curve::Nurbs(_), Curve2::OnChart(pc)) => {
+                let j = pc.jet_through::<Ivl, 2>(near, Approach::Above, |t| {
+                    rail.enclose_derivs_over::<2>(t)
+                });
+                let [_, d2] = j.d;
+                let bend = per_u * d2.x.mag() + d2.y.mag();
+                if !bend.is_finite() {
+                    return Ok(None);
+                }
+                most = most.max(bend);
+            }
+            _ => return Ok(None),
+        }
     }
-    let run = (tip - far).abs();
     let dt = (8.0 * room / most).sqrt().min(0.5 * run);
     if !(dt > 0.0) {
         return Ok(None);

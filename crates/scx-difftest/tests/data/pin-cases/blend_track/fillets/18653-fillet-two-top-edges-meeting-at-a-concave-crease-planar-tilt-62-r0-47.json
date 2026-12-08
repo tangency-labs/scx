@@ -1,0 +1,517 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b20": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b22": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b9": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 400.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                30.0,
+                -46.0,
+                -200.0
+              ],
+              "start": [
+                -30.0,
+                -46.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                30.0,
+                -38.0,
+                -200.0
+              ],
+              "start": [
+                30.0,
+                -46.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                -38.0,
+                -200.0
+              ],
+              "start": [
+                30.0,
+                -38.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                -46.0,
+                -200.0
+              ],
+              "start": [
+                -30.0,
+                -38.0,
+                -200.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 400.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                60.0,
+                -46.0,
+                -200.0
+              ],
+              "start": [
+                0.0,
+                -46.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                60.0,
+                -28.0,
+                -200.0
+              ],
+              "start": [
+                60.0,
+                -46.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -28.0,
+                -200.0
+              ],
+              "start": [
+                60.0,
+                -28.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -46.0,
+                -200.0
+              ],
+              "start": [
+                0.0,
+                -28.0,
+                -200.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b7"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b8"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 400.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                30.0,
+                -86.0,
+                -200.0
+              ],
+              "start": [
+                -30.0,
+                -86.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                30.0,
+                -38.0,
+                -200.0
+              ],
+              "start": [
+                30.0,
+                -86.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                -38.0,
+                -200.0
+              ],
+              "start": [
+                30.0,
+                -38.0,
+                -200.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                -86.0,
+                -200.0
+              ],
+              "start": [
+                -30.0,
+                -38.0,
+                -200.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b9",
+        "b12"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "op": "intersect"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b17"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 3.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                300.0,
+                -300.0,
+                -3.0
+              ],
+              "start": [
+                -300.0,
+                -300.0,
+                -3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                300.0,
+                300.0,
+                -3.0
+              ],
+              "start": [
+                300.0,
+                -300.0,
+                -3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -300.0,
+                300.0,
+                -3.0
+              ],
+              "start": [
+                300.0,
+                300.0,
+                -3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -300.0,
+                -300.0,
+                -3.0
+              ],
+              "start": [
+                -300.0,
+                300.0,
+                -3.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b20",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "op": "intersect"
+      }
+    },
+    {
+      "inputs": [
+        "b22"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b24"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b24"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b25"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Solver Error: Unable to Process Rollover",
+      "inputs": [
+        "b25"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -30.0,
+                  -46.0,
+                  56.42179396038995
+                ],
+                [
+                  0.0,
+                  -46.0,
+                  0.0
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  -46.0,
+                  0.0
+                ],
+                [
+                  30.0,
+                  -54.03847577293368,
+                  -56.42179396038995
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              -15.0,
+              -46.0,
+              28.210896980194974
+            ],
+            [
+              15.0,
+              -50.019237886466854,
+              -28.210896980194978
+            ]
+          ],
+          "tolerance": 6.722964028510197
+        },
+        "kind": "round",
+        "sizes": [
+          0.47,
+          0.47
+        ],
+        "turn": "auto"
+      },
+      "refused_as": "Unable to Process Rollover"
+    }
+  ],
+  "case": "18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 3 * A / cos 62 with A = 60 * 8 + (1/2) * 30 * 30 tan 15 = 600.577 the outline's area (the plate is 3 / cos 62 high over it) = 3837.786; each run is a prism of section area R^2 (cot(th/2) - (pi - th)/2) for the interior angle th between the top and its wall (90 and 76.8 degrees) and edge lengths 30 / e_x (63.90 and 64.41), 3.029 + 5.139 + the mitre's end effect: removed 8.169 here, 8.179 in the issue's own derivation, so removed 8.17 +- 0.09",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#18653"
+    ],
+    "volume_mm3": [
+      3829.526,
+      3829.706
+    ],
+    "what": "a 3 thick plate whose top is tilted 62 degrees, cut to an outline of two planar walls: y = -46 and the same plane turned 15 degrees, which meet in a concave crease; the two top edges (7.17 degrees off tangent) rounded 0.47 in one call (the issue's public script B-stage2)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 10 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Solver Error: Unable to Process Rollover",
+    "ran": false
+  },
+  "records": "18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 10 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Solver Error: Unable to Process Rollover",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (Fillet Solver Error: Unable to Process Rollover): the upright wall's round has its contact line reach the crease before the two rounds meet and roll onto the turned wall, and the mitred corner has no cross-section edge for the roll-over; the same plate tilted 25 degrees builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#18653"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 3 thick plate whose top is tilted 62 degrees, cut to an outline of two planar walls: y = -46 and the same plane turned 15 degrees, which meet in a concave crease; the two top edges (7.17 degrees off tangent) rounded 0.47 in one call (the issue's public script B-stage2)",
+  "why_not": []
+}

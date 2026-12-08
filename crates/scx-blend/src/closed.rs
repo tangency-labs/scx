@@ -526,7 +526,7 @@ pub(crate) fn run(
                 }
                 // a mitre seam between two cylinders of one radius: exact ellipse rails on
                 // the centre's ellipse, vanishing at the seam's tip (row `PF1862`)
-                None => mitre::ellipse(ask, &side, budget, stop)?.map(|(t, end)| {
+                None => mitre::seam(ask, &side, budget, stop)?.map(|(t, end)| {
                     tip = Some(end);
                     t
                 }),

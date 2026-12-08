@@ -1,0 +1,468 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 8.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                45.0,
+                -45.0,
+                0.0
+              ],
+              "start": [
+                -45.0,
+                -45.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                45.0,
+                45.0,
+                0.0
+              ],
+              "start": [
+                45.0,
+                -45.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -45.0,
+                45.0,
+                0.0
+              ],
+              "start": [
+                45.0,
+                45.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -45.0,
+                -45.0,
+                0.0
+              ],
+              "start": [
+                -45.0,
+                45.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 8.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                -12.0,
+                3.0
+              ],
+              "start": [
+                -20.0,
+                -12.0,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                12.0,
+                3.0
+              ],
+              "start": [
+                20.0,
+                -12.0,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -20.0,
+                12.0,
+                3.0
+              ],
+              "start": [
+                20.0,
+                12.0,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -20.0,
+                -12.0,
+                3.0
+              ],
+              "start": [
+                -20.0,
+                12.0,
+                3.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -12.99995,
+                0.0,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 5.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 0,
+        "operation": "NotSolid"
+      },
+      "error": "SMLib's result is not a closed solid",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  -12.0,
+                  3.0
+                ],
+                [
+                  20.0,
+                  12.0,
+                  3.0
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  -20.0,
+                  12.0,
+                  3.0
+                ],
+                [
+                  -20.0,
+                  -12.0,
+                  3.0
+                ]
+              ],
+              "index": 21
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  12.0,
+                  3.0
+                ],
+                [
+                  -20.0,
+                  12.0,
+                  3.0
+                ]
+              ],
+              "index": 23
+            },
+            {
+              "at": [
+                [
+                  -20.0,
+                  -12.0,
+                  3.0
+                ],
+                [
+                  20.0,
+                  -12.0,
+                  3.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  -7.99995,
+                  0.0,
+                  3.0
+                ],
+                [
+                  -7.99995,
+                  0.0,
+                  3.0
+                ]
+              ],
+              "index": 24
+            },
+            {
+              "at": [
+                [
+                  -7.99995,
+                  0.0,
+                  3.0
+                ],
+                [
+                  -7.99995,
+                  0.0,
+                  3.0
+                ]
+              ],
+              "index": 24
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              0.0,
+              3.0
+            ],
+            [
+              -20.0,
+              0.0,
+              3.0
+            ],
+            [
+              0.0,
+              12.0,
+              3.0
+            ],
+            [
+              0.0,
+              -12.0,
+              3.0
+            ],
+            [
+              -17.99995,
+              6.123233995736766e-16,
+              3.0
+            ],
+            [
+              -17.99995,
+              6.123233995736766e-16,
+              3.0
+            ]
+          ],
+          "tolerance": 6.377519426771944
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      },
+      "refused_as": "not a closed solid"
+    }
+  ],
+  "case": "24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "the same plate, pocket, boss and rounds as #23835's touching case (gap exactly 2), the rounds 5e-5 apart instead of touching: V = 60426.827737 by parts (plate 64800 - pocket 60000 + boss 125 pi + the floor loop's strips 27.469035 less their four corner overlaps 0.383481 + the foot round 7.043102); the rounds share no volume, and the gap at 2 r + 1e-4 builds this volume",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#24200"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 60426.82773651297,
+    "what": "the model of #23835 (a 90 x 90 x 8 plate with a 40 x 24 x 5 pocket, a R5 boss from a sketched circle, the floor loop and the boss's foot rounded 1) with the boss 2 r + 5e-5 = 2.00005 mm from the pocket's -x wall (the circle's centre at x = -12.99995): the two rounds' rails miss by 5e-5, just past the solvers' tolerance of 4e-5, so the touch step splits nothing (the issue's item 2, 'sketched circle at -x')"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 7 (solid.fillet): SMLib fillet: operation: SMLib's result is not a closed solid",
+    "ran": false
+  },
+  "records": "24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 7 (solid.fillet): SMLib fillet: operation: SMLib's result is not a closed solid",
+    "known_failing": "[unsupported] [I] SMLib fillet: operation: SMLib's result is not a closed solid (the issue's own refusal, before and after #24045): the two rounds' rails are 5e-5 apart, past the solvers' tolerance of 4e-5, so the rails are not split where they nearly touch, and the insertion of the rails into the floor takes them as touching; at 2 r + 1e-4 it builds at the -x wall (run on 0.56; the issue reports the +5e-5 placements refused at either wall, and the +x wall was not run)",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#24200"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "the model of #23835 (a 90 x 90 x 8 plate with a 40 x 24 x 5 pocket, a R5 boss from a sketched circle, the floor loop and the boss's foot rounded 1) with the boss 2 r + 5e-5 = 2.00005 mm from the pocket's -x wall (the circle's centre at x = -12.99995): the two rounds' rails miss by 5e-5, just past the solvers' tolerance of 4e-5, so the touch step splits nothing (the issue's item 2, 'sketched circle at -x')",
+  "why_not": []
+}

@@ -293,9 +293,25 @@ fn pt_corpus() -> PathBuf {
 
 /// The calls of [`pt_corpus`] whose names pass [`chosen`]: none while it has no directory.
 fn pt_calls() -> Vec<Call> {
-    let dir = pt_corpus();
+    calls_if_dir(&pt_corpus())
+}
+
+/// blend-track's issue stand-ins (`pin_cases::blend_track`, its `NOTICE`): run by
+/// [`bt_fillets_progress`] beside the rig's corpus, never in it. Their own `rig` blocks are
+/// not read: the pin's answers are recorded here ([`BT`]).
+fn bt_corpus() -> PathBuf {
+    crate::pin_cases::blend_track().join("fillets")
+}
+
+/// The calls of [`bt_corpus`] whose names pass [`chosen`].
+fn bt_calls() -> Vec<Call> {
+    calls_if_dir(&bt_corpus())
+}
+
+/// The calls of the cases in `dir` whose names pass [`chosen`]: none while it has no directory.
+fn calls_if_dir(dir: &Path) -> Vec<Call> {
     if dir.is_dir() {
-        calls_in(&dir, chosen)
+        calls_in(dir, chosen)
     } else {
         Vec::new()
     }
@@ -1253,25 +1269,70 @@ pub fn record() {
 }
 // pin driver: end
 
-/// The record of the pin's landings on the pin tests' captured calls ([`pt_corpus`]).
-const PT_PIN_RECORD: &str = "fillets_pin_tests_pin.txt";
-const PT_BLESS_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/diff/fillets_pin_tests_count.txt"
-);
+/// A corpus run beside the rig's ([`calls`]): its calls, the record of the pin's landings on
+/// them and its count file. Each is gated by [`side_progress`] and recorded by [`record_side`],
+/// with the corpus's driver ([`record`]'s).
+struct Side {
+    /// The recorder's name for it, and the record's.
+    name: &'static str,
+    pin_record: &'static str,
+    /// The count file, its path (for the bless) and its blessed text.
+    count_file: &'static str,
+    count: &'static str,
+    /// The outcome table's name, in the test's temporary directory.
+    outcomes: &'static str,
+    calls: fn() -> Vec<Call>,
+}
+
+/// The pin's own blend tests' captured calls ([`pt_corpus`]).
 // PF2280: pt-070317a705827738#0 is recorded as refused blend_too_large though the pin builds it
 // and scx built it before 184673b47 (LSS21-1, scx-ssi rim_touch): a regression, to be restored.
-const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
+const PT: Side = Side {
+    name: "fillets_pin_tests",
+    pin_record: "fillets_pin_tests_pin.txt",
+    count_file: concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/diff/fillets_pin_tests_count.txt"
+    ),
+    count: include_str!("fillets_pin_tests_count.txt"),
+    outcomes: "fillets_pin_tests_outcomes.txt",
+    calls: pt_calls,
+};
+
+/// blend-track's issue stand-ins ([`bt_corpus`]).
+const BT: Side = Side {
+    name: "fillets_bt",
+    pin_record: "fillets_bt_pin.txt",
+    count_file: concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/diff/fillets_bt_count.txt"
+    ),
+    count: include_str!("fillets_bt_count.txt"),
+    outcomes: "fillets_bt_outcomes.txt",
+    calls: bt_calls,
+};
 
 /// Records the pin's landing on every captured pin-test call (the recorder's
-/// `fillets_pin_tests`), with the corpus's driver ([`record`]'s).
+/// `fillets_pin_tests`).
 #[cfg(scx_pin_recorder)]
 pub fn record_pin_tests() {
-    let cs = pt_calls();
+    record_side(&PT);
+}
+
+/// Records the pin's landing on every blend-track stand-in call (the recorder's `fillets_bt`).
+#[cfg(scx_pin_recorder)]
+pub fn record_bt() {
+    record_side(&BT);
+}
+
+/// Records the pin's landing on every call of `side`, as [`record`] does the corpus's.
+#[cfg(scx_pin_recorder)]
+fn record_side(side: &Side) {
+    let cs = (side.calls)();
     if cs.is_empty() {
         return;
     }
-    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    let pins = Pins::open(side.name, side.pin_record, &PIN_DRIVERS);
     pin_cache::par(
         &cs,
         || {
@@ -1914,17 +1975,29 @@ fn fillets_corpus_progress() {
 }
 
 /// The pin's own blend tests' calls (parity table source 2), scx beside the pin's recorded
-/// landing. A count line is `key scx-category pin=<pin's category> <cause>`: the table parity
-/// work reads, not a judgement (the cases carry no truth). It fails only when a call lands in a
-/// worse category than `fillets_pin_tests_count.txt` records; `SCX_BLESS_FILLETS=1` rewrites
-/// the file.
+/// landing ([`side_progress`]; the cases carry no truth).
 #[test]
 fn pin_tests_fillets_progress() {
-    let cs = pt_calls();
+    side_progress(&PT);
+}
+
+/// blend-track's issue stand-ins, scx beside the pin's recorded landing and against each
+/// case's hand-derived truth ([`side_progress`]).
+#[test]
+fn bt_fillets_progress() {
+    side_progress(&BT);
+}
+
+/// A side corpus's calls through scx beside the pin's recorded landings. A count line is
+/// `key scx-category verdict pin=<pin's category> <cause>`: the table parity work reads.
+/// It fails only when a call lands in a worse category (or verdict) than the side's count
+/// file records; `SCX_BLESS_FILLETS=1` rewrites the file.
+fn side_progress(side: &Side) {
+    let cs = (side.calls)();
     if cs.is_empty() {
         return;
     }
-    let rows = run_all_in(&cs, "fillets_pin_tests", PT_PIN_RECORD);
+    let rows = run_all_in(&cs, side.name, side.pin_record);
     let mut table = String::new();
     let mut count = String::new();
     for r in &rows {
@@ -1944,15 +2017,16 @@ fn pin_tests_fillets_progress() {
         );
     }
     let out = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
-        .join("fillets_pin_tests_outcomes.txt");
+        .join(side.outcomes);
     std::fs::write(&out, &table).unwrap();
-    eprintln!("fillets pin tests: {} calls", rows.len());
-    let checks = super::checks::settle("fillets_pin_tests");
+    eprintln!("{}: {} calls", side.name, rows.len());
+    let checks = super::checks::settle(side.name);
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(PT_BLESS_FILE, &count);
+        super::bless::write(side.count_file, &count);
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT
+    let blessed: BTreeMap<&str, (&str, &str)> = side
+        .count
         .lines()
         .filter_map(|l| {
             let mut w = l.split(' ');
@@ -1974,8 +2048,9 @@ fn pin_tests_fillets_progress() {
         })
         .map(|r| {
             format!(
-                "{}: lands worse than {PT_BLESS_FILE:?} records: {}",
+                "{}: lands worse than {:?} records: {}",
                 r.key,
+                side.count_file,
                 r.scx.why()
             )
         })
@@ -2357,7 +2432,7 @@ fn the_pin_refuses_two_sizes_for_one_edge() {
     }
     let cs = calls_in(&dir, |n| n.contains("pt-629f6e9d2876bc65"));
     let c = cs.first().expect("the case is in the pin tests' corpus");
-    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    let pins = Pins::open(PT.name, PT.pin_record, &PIN_DRIVERS);
     let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
     assert_eq!(pin.category(), "refused", "{}", pin.why());
 }
@@ -2608,8 +2683,10 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 /// spine was the seam itself, whose normal planes miss the small ellipse of the ball's centres
 /// when `R` is near `r` (a wrong root, `blend_unrolled NotLine`). The seam scaled about the
 /// legs' axes' meeting point is that centre ellipse on the seam's own parameter
-/// (`trace::centre::mitre`). Each builds the pin's volume and counts, a solid with no
-/// Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// (`trace::centre::mitre`), and the run on it is closed form (`closed::mitre`, slice 2):
+/// each rail the spine's affine image, so `R` just below `r` (`pt-2b540f49`, `pt-c8f98506`)
+/// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
+/// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335.
 #[test]
@@ -2628,6 +2705,11 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
         ("pt-79376c5043f77c86", 6_516.748_952_572_674),
         ("pt-fb69463afbda2034", 4_139.848_905_842_665),
         ("pt-03f7d800b1b08368", 9_147.202_852_884_824),
+        // row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled
+        // near the seam's vanishing tip; now the closed-form run on the NURBS spine (rails its
+        // affine images, `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
+        ("pt-2b540f49d49be709", 6_514.680_508_661_958),
+        ("pt-c8f98506ad72dd3d", 4_131.830_880_027_002),
     ] {
         let cs = calls_in(&dir, |n| n.contains(name));
         let c = cs.first().expect("the case is in the pin tests' corpus");

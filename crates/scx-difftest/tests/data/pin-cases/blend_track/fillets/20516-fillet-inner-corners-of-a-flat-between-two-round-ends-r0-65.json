@@ -1,0 +1,276 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 2.5,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                -25.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                25.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -25.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 5.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.5707963267948966
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -20.0,
+                0.6,
+                0.0
+              ],
+              "start": [
+                -20.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.6,
+                0.0
+              ],
+              "start": [
+                -20.0,
+                0.6,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                0.6,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                25.0,
+                0.0,
+                0.0
+              ],
+              "end": 7.853981633974483,
+              "radius": 5.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 3.141592653589793
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -20.0,
+                  0.6,
+                  0.0
+                ],
+                [
+                  -20.0,
+                  0.6,
+                  2.5
+                ]
+              ],
+              "index": 16
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  0.6,
+                  0.0
+                ],
+                [
+                  20.0,
+                  0.6,
+                  2.5
+                ]
+              ],
+              "index": 6
+            }
+          ],
+          "points": [
+            [
+              -20.0,
+              0.6,
+              1.25
+            ],
+            [
+              20.0,
+              0.6,
+              1.25
+            ]
+          ],
+          "tolerance": 3.007489232358326
+        },
+        "kind": "round",
+        "sizes": [
+          0.65,
+          0.65
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65",
+  "expected": {
+    "body_count": 1,
+    "method": "outline area: two ends (3/4 pi 25 + 25) and the bar 40 * 4.4 = 343.809735 mm2, V0 = 859.524311. Each round (centre (+-19.350221, -0.05), r = 0.65, tangent to y = 0.6 and to the arc, 5.65 from the arc's centre) fills the area between the corner and its circle: the integral over y from -0.044248 to 0.6 of the width between the wall (x = +-20 for y >= 0, the arc below) and the circle's far side = 0.0905296 mm2 (integrated numerically; the thread's by-hand 0.090585 is 5.5e-5 high). V = 859.524311 + 2 * 2.5 * 0.0905296 = 859.976959",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 859.9769591738068,
+    "what": "a 2.5 thick plate on the outline: top line y = 5 from x -25 to 25, a 270 degree arc R5 about each end (centres (+-25, 0), left and right), and between the ends a bottom line y = 0.6 from x -20 to 20 joined to each arc's start by a short line x = +-20, y 0 to 0.6 (tangent to the arc); the two 90 degree inner corners (+-20, 0.6) rounded 0.65 (variant F of the thread; the issue quotes the trim leaks, and this order builds today)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 18,
+      "faces": 8,
+      "vertices": 12
+    }
+  },
+  "records": "20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b6"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 1032.3974828617274,
+      "body_count": 1,
+      "edges": 18,
+      "faces": 8,
+      "vertices": 12,
+      "volume_mm3": 859.9769591711305
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 2.5 thick plate on the outline: top line y = 5 from x -25 to 25, a 270 degree arc R5 about each end (centres (+-25, 0), left and right), and between the ends a bottom line y = 0.6 from x -20 to 20 joined to each arc's start by a short line x = +-20, y 0 to 0.6 (tangent to the arc); the two 90 degree inner corners (+-20, 0.6) rounded 0.65 (variant F of the thread; the issue quotes the trim leaks, and this order builds today)",
+  "why_not": []
+}

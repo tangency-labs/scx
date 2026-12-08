@@ -1,0 +1,1113 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b22": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b27": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b32": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b37": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b42": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b47": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b52": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b57": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b62": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 12.0,
+        "draft": 0.6154797086703875,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                0.0,
+                10.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                10.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -10.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -10.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          -0.0,
+          -0.0,
+          -1.0
+        ],
+        "distance": 12.0,
+        "draft": 0.6154797086703875,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                0.0,
+                10.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                10.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -10.0,
+                0.0
+              ],
+              "start": [
+                -10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -10.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  10.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  -1.7763568394002505e-15,
+                  10.000000000000002,
+                  0.0
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              5.0,
+              5.000000000000001,
+              0.0
+            ]
+          ],
+          "tolerance": 1.733050807568877
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  -10.000000000000002,
+                  0.0
+                ],
+                [
+                  9.000000000000002,
+                  -0.9999999999999988,
+                  0.0
+                ]
+              ],
+              "index": 8
+            }
+          ],
+          "points": [
+            [
+              4.500000000000001,
+              -5.5,
+              0.0
+            ]
+          ],
+          "tolerance": 1.675813422444422
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -1.0,
+                  9.000000000000002,
+                  0.0
+                ],
+                [
+                  -10.000000000000002,
+                  -1.7763568394002505e-15,
+                  0.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              -5.500000000000001,
+              4.499999999999999,
+              0.0
+            ]
+          ],
+          "tolerance": 1.6196414056238646
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b22"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b24"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b24"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b25"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b25"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b26"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -9.000000000000002,
+                  -0.9999999999999997,
+                  0.0
+                ],
+                [
+                  -1.000000000000001,
+                  -9.0,
+                  0.0
+                ]
+              ],
+              "index": 8
+            }
+          ],
+          "points": [
+            [
+              -5.000000000000002,
+              -5.0,
+              0.0
+            ]
+          ],
+          "tolerance": 1.5646495771111888
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b27"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b29"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b29"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b30"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b30"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b31"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.000000000000002,
+                  -3.6604677898207894e-15,
+                  2.0000000000000036
+                ],
+                [
+                  0.0,
+                  -8.881784197001252e-16,
+                  9.999999999999993
+                ]
+              ],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              3.999999999999999,
+              -5.329070518200752e-16,
+              5.9999999999999964
+            ]
+          ],
+          "tolerance": 1.5109668870541497
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b32"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b34"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b34"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b35"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b35"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b36"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.000000000000009,
+                  5.329070518200751e-15,
+                  -2.0000000000000018
+                ],
+                [
+                  0.0,
+                  -8.881784197001252e-16,
+                  -9.999999999999993
+                ]
+              ],
+              "index": 24
+            }
+          ],
+          "points": [
+            [
+              3.9999999999999987,
+              -5.329070518200752e-16,
+              -5.9999999999999964
+            ]
+          ],
+          "tolerance": 1.4783286702694158
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b37"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b39"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b39"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b40"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b40"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b41"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -7.9999999999999964,
+                  1.7763568394002505e-15,
+                  2.000000000000001
+                ],
+                [
+                  -1.0000000000000013,
+                  -7.993605777301125e-16,
+                  8.999999999999993
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              -4.499999999999999,
+              -4.884981308350688e-16,
+              5.499999999999996
+            ]
+          ],
+          "tolerance": 1.446683229480096
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b42"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b44"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b44"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b45"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b45"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b46"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -8.000000000000004,
+                  -1.7763568394002505e-15,
+                  -1.9999999999999984
+                ],
+                [
+                  -0.9999999999999984,
+                  -7.993605777301128e-16,
+                  -8.999999999999996
+                ]
+              ],
+              "index": 20
+            }
+          ],
+          "points": [
+            [
+              -4.5,
+              -4.884981308350689e-16,
+              -5.4999999999999964
+            ]
+          ],
+          "tolerance": 1.4160971698084905
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b47"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b49"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b49"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b50"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b50"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b51"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -2.6645352591003757e-15,
+                  7.999999999999996,
+                  2.000000000000001
+                ],
+                [
+                  -6.661338147750947e-16,
+                  2.0,
+                  7.9999999999999964
+                ]
+              ],
+              "index": 25
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              4.999999999999999,
+              4.999999999999997
+            ]
+          ],
+          "tolerance": 1.3866406460551017
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b52"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b54"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b54"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b55"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b55"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b56"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -4.440892098500626e-15,
+                  7.999999999999997,
+                  -1.9999999999999984
+                ],
+                [
+                  0.0,
+                  2.0000000000000018,
+                  -7.999999999999998
+                ]
+              ],
+              "index": 18
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              5.0,
+              -4.9999999999999964
+            ]
+          ],
+          "tolerance": 1.3866406460551017
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b57"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b59"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b59"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b60"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b60"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b61"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  8.881784197001252e-16,
+                  -8.0,
+                  1.999999999999999
+                ],
+                [
+                  1.7763568394002505e-15,
+                  -2.0,
+                  7.999999999999998
+                ]
+              ],
+              "index": 38
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              -4.999999999999999,
+              4.999999999999998
+            ]
+          ],
+          "tolerance": 1.3866406460551015
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b62"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b64"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b64"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b65"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b65"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b66"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  1.7763568394002505e-15,
+                  -7.999999999999998,
+                  -2.0000000000000013
+                ],
+                [
+                  -2.220446049250311e-16,
+                  -1.9999999999999982,
+                  -7.999999999999995
+                ]
+              ],
+              "index": 42
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              -4.999999999999998,
+              -4.999999999999997
+            ]
+          ],
+          "tolerance": 1.3866406460551013
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.449489742783178
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449",
+  "expected": {
+    "body_count": 1,
+    "method": "the chamfer of the edge from (10, 0, 0) to (0, 10, 0) is the plane x + y = 8 (sqrt(6) across each face), so the solid is {|x| + |y| + |z| <= 10, |x| + |y| <= 8, |y| + |z| <= 8, |z| + |x| <= 8}; in one octant each chamfer takes the wedge beyond it, the integral of s (10 - s) for s from 8 to 10, 52/3, two wedges share a region of 8/3, and no region is in all three, so an octant loses 3 * 52/3 - 3 * 8/3 = 44, the octahedron 4000/3 loses 352: V = 2944/3 = 981.333333 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#13706"
+    ],
+    "tolerance": {
+      "abs_mm": 0.001
+    },
+    "volume_mm3": 981.3333333333334,
+    "what": "the octahedron |x| + |y| + |z| <= 10 (two square pyramids from the diamond with corners (+-10, 0) and (0, +-10) drafted at atan(1/sqrt(2)) from the vertical), its twelve edges chamfered sqrt(6) each in turn, each chamfer ending on the ones made before it, the four chamfers at each corner meeting in a point (the issue's case chamfer/octahedron-all-edges-mitered)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 48,
+      "faces": 20,
+      "vertices": 30
+    }
+  },
+  "records": "13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449.bodies.json.gz",
+  "result": [
+    {
+      "body": "Oct",
+      "made": "b66"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 518.1447576478594,
+      "body_count": 1,
+      "edges": 48,
+      "faces": 20,
+      "vertices": 30,
+      "volume_mm3": 981.3333333333329
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#13706"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "the octahedron |x| + |y| + |z| <= 10 (two square pyramids from the diamond with corners (+-10, 0) and (0, +-10) drafted at atan(1/sqrt(2)) from the vertical), its twelve edges chamfered sqrt(6) each in turn, each chamfer ending on the ones made before it, the four chamfers at each corner meeting in a point (the issue's case chamfer/octahedron-all-edges-mitered)",
+  "why_not": []
+}

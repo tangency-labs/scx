@@ -224,8 +224,8 @@ pub enum Claim {
 - `reads` names the inputs (curve, surface, vertex positions) by entity id. Because a changed entity
   is a new entity in a `Draft`, a certificate can never outlive its inputs.
 - An edge's or vertex's accuracy is its `Recorded::acc`. A face's accuracy is derived (the maximum of
-  its surface's span bounds over its uv box and the records of its edges and vertices), a face cell and
-  never stored. Nothing is set by hand except on import.
+  its surface's span bounds over its uv box and its uses' pcurve bounds; 12-08, research 98: not its
+  edges' or vertices' own records), a face cell and never stored. Nothing is set by hand except on import.
 - Exact kinds carry no accuracy and no runtime proof (01 §4.1; this replaces "`Method::Exact` and
   bound 0").
 - As built in `scx-num::cert` (11-26, 01 §10.1 item 5; for owner review). The ids in the sketch

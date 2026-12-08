@@ -1,0 +1,211 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                10.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                10.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  10.0,
+                  0.0,
+                  30.0
+                ],
+                [
+                  10.0,
+                  20.0,
+                  30.0
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              10.0,
+              30.0
+            ]
+          ],
+          "tolerance": 1.8718286933869708
+        },
+        "kind": "round",
+        "sizes": [
+          5.6569e-05
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569",
+  "expected": {
+    "body_count": 1,
+    "method": "V = 6000 - (1 - pi/4) r^2 20 = 5999.999999986 mm3. The round changes the volume by 1.4e-8, so the check cannot tell a round from none (the area 2200 - (2 - pi/2) r 20 - 2 (1 - pi/4) r^2 is not graded by this rig); it checks that the call builds one closed body",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcore#3245"
+    ],
+    "tolerance": {
+      "rel": 1e-11
+    },
+    "volume_mm3": 5999.999999986265,
+    "what": "a 10 x 20 x 30 box with the edge x = 10, z = 30 (20 long, picked at (10, 10, 30)) rounded 5.6569e-5, just above the smallest round the app admits (5.65686e-5): the app's analogue of the issue's round at the limit"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 15,
+      "faces": 7,
+      "vertices": 10
+    }
+  },
+  "records": "3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b6"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 2199.999514406175,
+      "body_count": 1,
+      "edges": 15,
+      "faces": 7,
+      "vertices": 10,
+      "volume_mm3": 5999.999999986266
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3245"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 10 x 20 x 30 box with the edge x = 10, z = 30 (20 long, picked at (10, 10, 30)) rounded 5.6569e-5, just above the smallest round the app admits (5.65686e-5): the app's analogue of the issue's round at the limit",
+  "why_not": []
+}

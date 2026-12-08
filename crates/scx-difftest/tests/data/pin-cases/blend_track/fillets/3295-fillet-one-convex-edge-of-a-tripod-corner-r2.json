@@ -1,0 +1,508 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                40.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                80.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                80.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                80.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                80.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                40.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                80.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                80.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                80.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                40.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                80.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 40.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                40.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                40.0,
+                40.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                40.0,
+                40.0
+              ],
+              "start": [
+                40.0,
+                40.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                40.0
+              ],
+              "start": [
+                0.0,
+                40.0,
+                40.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b12",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  80.0,
+                  40.0,
+                  40.0
+                ],
+                [
+                  40.0,
+                  40.0,
+                  40.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              60.0,
+              40.0,
+              40.0
+            ]
+          ],
+          "tolerance": 6.929203230275511
+        },
+        "kind": "round",
+        "sizes": [
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "3295-fillet-one-convex-edge-of-a-tripod-corner-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "one round takes (1 - pi/4) r^2 per unit length off the 40 long edge: V = 256000 - 40 * 4 (1 - pi/4) = 255965.663706 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcore#3295"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 255965.6637061436,
+    "what": "four 40 mm cubes: one at the origin and three joined onto its +x, +y and +z faces (the issue's tripod; V0 = 4 * 64000 = 256000 mm3). The vertex (40, 40, 40) has six edges, three convex (the edges of the three outer cubes that run out from it, picked at (60, 40, 40), (40, 40, 60), (40, 60, 40)) and three concave (picked at (40, 40, 20), (40, 20, 40), (20, 40, 40)), 40 long each; one convex edge, through (60, 40, 40), rounded R2 (the issue's table: 1 convex builds; the control for the two entries above)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 31,
+      "faces": 13,
+      "vertices": 20
+    }
+  },
+  "records": "3295-fillet-one-convex-edge-of-a-tripod-corner-r2.bodies.json.gz",
+  "result": [
+    {
+      "body": "Core",
+      "made": "b21"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 28765.66370614359,
+      "body_count": 1,
+      "edges": 30,
+      "faces": 12,
+      "vertices": 20,
+      "volume_mm3": 255965.6637061436
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3295"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "four 40 mm cubes: one at the origin and three joined onto its +x, +y and +z faces (the issue's tripod; V0 = 4 * 64000 = 256000 mm3). The vertex (40, 40, 40) has six edges, three convex (the edges of the three outer cubes that run out from it, picked at (60, 40, 40), (40, 40, 60), (40, 60, 40)) and three concave (picked at (40, 40, 20), (40, 20, 40), (20, 40, 40)), 40 long each; one convex edge, through (60, 40, 40), rounded R2 (the issue's table: 1 convex builds; the control for the two entries above)",
+  "why_not": []
+}

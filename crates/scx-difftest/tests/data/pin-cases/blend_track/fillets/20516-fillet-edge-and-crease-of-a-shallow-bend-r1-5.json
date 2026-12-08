@@ -1,0 +1,234 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 12.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                -6.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                -6.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                90.0,
+                -5.0,
+                -6.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                -6.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                90.0,
+                20.0,
+                -6.0
+              ],
+              "start": [
+                90.0,
+                -5.0,
+                -6.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                -6.0
+              ],
+              "start": [
+                90.0,
+                20.0,
+                -6.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                -6.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                -6.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  0.0,
+                  0.0,
+                  -6.0
+                ],
+                [
+                  40.0,
+                  0.0,
+                  -6.0
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  0.0,
+                  -6.0
+                ],
+                [
+                  40.0,
+                  0.0,
+                  6.0
+                ]
+              ],
+              "index": 11
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              0.0,
+              -6.0
+            ],
+            [
+              40.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "tolerance": 4.709768416475799
+        },
+        "kind": "round",
+        "sizes": [
+          1.5,
+          1.5
+        ],
+        "turn": "auto"
+      },
+      "refused_as": "Vertex Computation Failure"
+    }
+  ],
+  "case": "20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 12 * (800 + 1125) = 23100 (the outline: the rectangle x 0 to 40 is 40 * 20 = 800 and the trapezoid x 40 to 90 has mean height 22.5, 50 * 22.5 = 1125). The lower edge is a 90 degree convex edge of length 40 and takes r^2 (1 - pi/4) * 40 = 19.3142. The crease turns by delta = atan(5 / 50) = 0.099669 rad, concave, 12 long, so its round adds r^2 (tan(delta / 2) - delta / 2) * 12 = 0.0011. V = 23080.687. Where the edge round ends on the crease its strip is cut at a mitre, which changes the volume by at most M cot(87.14 degrees) = 0.0081 with M = r^3 (5/6 - pi/4) = 0.1617, so the interval is +-0.07",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "volume_mm3": [
+      23080.6,
+      23080.75
+    ],
+    "what": "a 12 thick plate (z -6 to 6) extruded from the outline (0, 0), (40, 0), (90, -5), (90, 20), (0, 20), so its face y = 0 bends away by 5.71 degrees at x = 40 (a shallow concave crease); the face's lower edge at z = -6 (x 0 to 40) and the crease edge at x = 40 rounded 1.5 in one call (variant D of the thread; the issue quotes Fillet Corner Error: Vertex Computation Failure)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure",
+    "ran": false
+  },
+  "records": "20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure",
+    "known_failing": "[unsupported] [G] SMLib status 1001 (Fillet Corner Error: Vertex Computation Failure): the two edges meet at the crease's end, where the crease's faces are 5.7 degrees from tangent; the same two rounds one after the other build (crease first, then the edge with tangent_chain false)",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 12 thick plate (z -6 to 6) extruded from the outline (0, 0), (40, 0), (90, -5), (90, 20), (0, 20), so its face y = 0 bends away by 5.71 degrees at x = 40 (a shallow concave crease); the face's lower edge at z = -6 (x 0 to 40) and the crease edge at x = 40 rounded 1.5 in one call (variant D of the thread; the issue quotes Fillet Corner Error: Vertex Computation Failure)",
+  "why_not": []
+}

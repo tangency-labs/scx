@@ -1,0 +1,258 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (20.000, 20.000, 10.000): the blends take the whole of a face they roll on; the largest radius that fits is 4.989999999999947",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  10.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  40.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  0.0
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  0.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 6
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              20.0,
+              10.0
+            ],
+            [
+              40.0,
+              20.0,
+              5.0
+            ],
+            [
+              20.0,
+              20.0,
+              0.0
+            ],
+            [
+              0.0,
+              20.0,
+              5.0
+            ]
+          ],
+          "tolerance": 2.29228784747792
+        },
+        "kind": "round",
+        "sizes": [
+          5.0,
+          5.0,
+          5.0,
+          5.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20515-fillet-plate-end-four-edges-at-half-thickness-r5",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid, no volume pinned: at R4.999 the same call builds, and the volume moves smoothly toward the exact full round",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#20515"
+    ],
+    "what": "a 40 x 20 x 10 plate whose end face y = 20 is rounded on its four edges at R5, half the thickness: the end face is consumed and the rounds meet in a half cylinder"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 2 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (20.000, 20.000, 10.000): the blends take the whole of a face they roll on; the largest radius that fits is 4.99 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (20.000, 20.000, 10.000): the blends take the whole of a face they roll on; the largest radius that fits is 4.989999999999947",
+    "ran": false
+  },
+  "records": "20515-fillet-plate-end-four-edges-at-half-thickness-r5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 2 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (20.000, 20.000, 10.000): the blends take the whole of a face they roll on; the largest radius that fits is 4.99 mm",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow; the blends take the whole of a face they roll on, and the largest radius that fits is 4.99 mm: at half the plate's thickness the four rounds consume the end face (an exact full round), which the refusal takes for a limit",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20515"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 20 x 10 plate whose end face y = 20 is rounded on its four edges at R5, half the thickness: the end face is consumed and the rounds meet in a half cylinder",
+  "why_not": []
+}

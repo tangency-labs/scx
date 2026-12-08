@@ -1,0 +1,264 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "radius": 25.0
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                -10.1,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (-2.716, -0.000, 24.852); the largest radius that fits is 3.7148749999989743",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  2.7164462514894714,
+                  0.0,
+                  24.851980198019813
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  17.262386856978964,
+                  10.1
+                ],
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  15.0,
+                  -17.262386856978964,
+                  10.1
+                ],
+                [
+                  2.7164462514894714,
+                  0.0,
+                  24.851980198019813
+                ]
+              ],
+              "index": 3
+            }
+          ],
+          "points": [
+            [
+              -2.7164462582583924,
+              -0.00013353134916582884,
+              24.851980196866133
+            ],
+            [
+              10.94480276776489,
+              9.528559775674228,
+              20.357254446724646
+            ],
+            [
+              -2.7164462582583924,
+              -0.00013353134916582884,
+              24.851980196866133
+            ],
+            [
+              10.944802767764891,
+              -9.528559775674237,
+              20.35725444672464
+            ]
+          ],
+          "tolerance": 3.802311991349417
+        },
+        "kind": "round",
+        "sizes": [
+          6.0,
+          6.0,
+          6.0,
+          6.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form for the build. V0 = the sphere 4 pi 25^3 / 3 less the cylinder's part in it, the integral over the sphere's disc of the chord lengths 2 sqrt(625 - x^2 - z^2) inside x^2 + (z - 10.1)^2 <= 225 (the cylinder reaches z = 25.1, past the sphere's top): 37611.196389 mm3, which is the figure of the 11-27 comment. The expectation is the invariant that the round builds one closed body (the issue's R6 fails on its design; the 11-27 comment on the issue says the round exists up to 7.52 mm on this part; not run here)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#17224",
+      "tangency-labs/solidcraft#17354"
+    ],
+    "what": "a sphere of radius 25 about the origin with a cylinder of radius 15 cut right through it along y from a sketched circle, its axis at x = 0, |z| = 10.1 (the part of the 11-27 comment on the issue, whose volume is the issue's part's, V0 = 37611.196 mm3; the cylinder's seam is at the sketch circle's start, as in the issue's design, not where a primitive cylinder has it); the three edges of the cut's rim at the issue's picks (-11.698, -22.082, 0.712), (2.716, 0, 24.852) and (-11.698, 22.082, 0.712) (up to the sketch's orientation), rounded 6 in one call"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 6 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-2.716, -0.000, 24.852); the largest radius that fits is 3.714875 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (-2.716, -0.000, 24.852); the largest radius that fits is 3.7148749999989743",
+    "ran": false
+  },
+  "records": "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 6 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-2.716, -0.000, 24.852); the largest radius that fits is 3.714875 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [Z] not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-2.716, 0, 24.852); the largest radius that fits is 3.714875 mm: the issue's R6 on the seam-at-the-start rebuild is refused with a size, where the issue's message is Fillet Corner Error: Unable to Compute Geometry (status 1001) on 0.42.0; the 11-27 comment says the round exists up to 7.52 mm (not run here) and that this design fits up to 3.72",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#17224",
+    "tangency-labs/solidcraft#17354"
+  ],
+  "traced_ops": [
+    "make_sphere",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a sphere of radius 25 about the origin with a cylinder of radius 15 cut right through it along y from a sketched circle, its axis at x = 0, |z| = 10.1 (the part of the 11-27 comment on the issue, whose volume is the issue's part's, V0 = 37611.196 mm3; the cylinder's seam is at the sketch circle's start, as in the issue's design, not where a primitive cylinder has it); the three edges of the cut's rim at the issue's picks (-11.698, -22.082, 0.712), (2.716, 0, 24.852) and (-11.698, 22.082, 0.712) (up to the sketch's orientation), rounded 6 in one call",
+  "why_not": []
+}
