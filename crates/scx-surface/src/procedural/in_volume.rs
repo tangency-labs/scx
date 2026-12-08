@@ -35,7 +35,7 @@ use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
     through_flip,
 };
-use super::series::{MAX, Ser};
+use super::series::{Ser, SeriesPoint};
 use super::{Procedural, ProceduralError};
 use crate::Surface;
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
@@ -216,22 +216,13 @@ impl InVolume {
     }
 
     /// The partials `S^(i,j)`, `i + j <= D`, from the definition, on the pieces `side` picks
-    /// at a break; NaN past order [`MAX`].
+    /// at a break; NaN past order [`MAX`](super::series::MAX).
     pub(crate) fn jet<const D: usize>(
         &self,
         uv: Point2,
         side: [Approach; 2],
     ) -> SurfaceJet<Vec3, D> {
-        let order = D.min(MAX);
-        let u = Ser::<f64>::variable(uv.x, 1.0, 0, order);
-        let v = Ser::<f64>::variable(uv.y, 1.0, 1, order);
-        let p = self.def().eval::<Ser<f64>, Top>(u, v, side);
-        SurfaceJet::from_fn(|i, j| {
-            if i + j > MAX {
-                return Vec3::splat(f64::NAN);
-            }
-            Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
-        })
+        super::series::jet::<D>(&(self.def(), side), uv)
     }
 
     /// The base's domain, each flipped direction negated.
@@ -285,6 +276,13 @@ impl InVolume {
             bound,
             ..self.clone()
         })
+    }
+}
+
+/// The volume map read on the pieces `side` picks, for [`InVolume::jet`].
+impl SeriesPoint for (Def<'_>, [Approach; 2]) {
+    fn point<const W: usize>(&self, u: Ser<f64, W>, v: Ser<f64, W>) -> Point3<Ser<f64, W>> {
+        self.0.eval::<Ser<f64, W>, Top>(u, v, self.1)
     }
 }
 

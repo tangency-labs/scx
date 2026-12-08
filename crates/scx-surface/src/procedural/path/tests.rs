@@ -367,6 +367,19 @@ fn the_jet_is_the_derivative_of_the_point() {
         let s = sweep_of(pa, &c, twist, scale);
         let h = 1e-5;
         for uv in grid(&s, 7, 5) {
+            if let Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Path(m),
+            }) = &s.def
+            {
+                let at = crate::procedural::PathAt {
+                    m,
+                    profile,
+                    near: uv.y,
+                    side: Approach::Above,
+                };
+                crate::procedural::series::assert_sized_like_default(&at, uv);
+            }
             let j = s.jet::<2>(uv, ABOVE);
             let at = |du: f64, dv: f64| s.point(Point2::new(uv.x + du, uv.y + dv)).to_vec();
             let su = (at(h, 0.0) - at(-h, 0.0)) / (2.0 * h);
