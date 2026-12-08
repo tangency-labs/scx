@@ -328,7 +328,11 @@ fn by_block(
         (inside, outside)
     };
     Ok(Sides {
-        done: Done::new(built.body, built.changes, Report::empty(budget.used())),
+        done: Done::new(
+            built.body,
+            built.changes,
+            Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+        ),
         front,
         back,
     })
@@ -428,7 +432,11 @@ fn by_sheet(
         }
     }
     Ok(Sides {
-        done: Done::new(built.body, built.changes, Report::empty(budget.used())),
+        done: Done::new(
+            built.body,
+            built.changes,
+            Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+        ),
         front,
         back,
     })

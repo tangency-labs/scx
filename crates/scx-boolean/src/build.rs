@@ -62,6 +62,7 @@ use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
 mod handles;
+mod lens;
 mod run_on;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -99,6 +100,10 @@ pub(crate) struct Built {
     pub(crate) body: Brep,
     pub(crate) changes: Changes,
     pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
+    /// What the build says besides: each lens it collapsed (PF2204).
+    pub(crate) warnings: Vec<scx_brep::op::Warning>,
+    /// The edges whose accuracy a collapsed lens raised.
+    pub(crate) raised: Vec<scx_brep::op::Raise>,
 }
 
 /// The kept piece of `side`'s face `of` that loses the tangent contact `e`, if one does:
@@ -629,6 +634,18 @@ fn selected(
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
+    // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
+    let (warnings, raised) = if cellular {
+        (Vec::new(), Vec::new())
+    } else {
+        let (w, r) = lens::lenses(&mut m, doc, budget, stop)?;
+        for x in &w {
+            if let Entity::Face(f) = x.entity {
+                kept.remove(&f);
+            }
+        }
+        (w, r)
+    };
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
@@ -676,6 +693,8 @@ fn selected(
         body,
         changes,
         cells,
+        warnings,
+        raised,
     })
 }
 

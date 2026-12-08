@@ -836,9 +836,11 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                         "w {w} h {h} r {r}: {v} vs {want}"
                     );
                     assert!(solid(&b.done.body), "w {w} h {h} r {r}");
-                    // built by PF2074, and by the section's box cut to the wall's
-                    // domain: clean under the full check (12-08 ruling)
-                    if [(1.0, 3.0, 3.0), (1.0, 1.5, 3.0), (3.0, 1.0, 3.0)].contains(&(w, h, r)) {
+                    // built by PF2074 (and w 1 h 1.5 r 3 by the section's box cut to the
+                    // wall's domain): clean under the full check (12-08 ruling)
+                    if [(1.0, 3.0, 3.0), (1.0, 1.5, 3.0), (3.0, 1.0, 3.0), (1.2, 1.2, 1.2)]
+                        .contains(&(w, h, r))
+                    {
                         let report =
                             with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
                         assert!(report.list.is_empty(), "w {w} h {h} r {r}: {report:?}");
@@ -857,20 +859,15 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                             "w {w} h {h} r {r}: {found:?} {counts:?}"
                         );
                     }
-                    // Known to fail the full check, exactly so, until PF2204 mends it: the
-                    // lens between the inner top edge and the rail from their shared vertex
-                    // to the crossing is under 2e-5 wide, and its two edges read as within
-                    // coincidence. A clean check takes this line off.
+                    // PF2204: at w 1.2 h 1.2 r 1.2 both lenses lie under the coincidence
+                    // (2e-5) all along, so the Boolean collapses each into one edge: the
+                    // pin's 5 faces and 11 edges, clean under the full check.
                     if (w, h, r) == (1.2, 1.2, 1.2) {
-                        let report =
-                            with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
+                        let found = lenses(&b.done.body);
+                        let counts = (b.done.body.faces().count(), b.done.body.edges().count());
                         assert!(
-                            !report.list.is_empty()
-                                && report.list.iter().all(|f| matches!(
-                                    f,
-                                    scx_check::Finding::EdgesWithinCoincidence { .. }
-                                )),
-                            "w {w} h {h} r {r} (known PF2204): {report:?}"
+                            found.is_empty() && counts == (5, 11),
+                            "w {w} h {h} r {r}: {found:?} {counts:?}"
                         );
                     }
                 }

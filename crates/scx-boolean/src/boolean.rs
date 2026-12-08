@@ -292,7 +292,11 @@ pub(crate) fn staged(
         cx.stop,
     )?;
     Ok((
-        Done::new(built.body, built.changes, Report::empty(budget.used())),
+        Done::new(
+            built.body,
+            built.changes,
+            Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+        ),
         (found, ff),
     ))
 }
