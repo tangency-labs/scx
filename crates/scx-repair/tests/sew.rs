@@ -180,7 +180,7 @@ fn a_gap_within_the_asked_one_is_sewn_each_sewn_edge_carrying_its_gap() {
             .raised
             .iter()
             .filter_map(|r| match r.entity {
-                Entity::Edge(e) => Some((e, r.after.length().mm())),
+                Entity::Edge(e) => Some((e, r.after.reveal_length().mm())),
                 _ => None,
             })
             .collect();
@@ -189,7 +189,7 @@ fn a_gap_within_the_asked_one_is_sewn_each_sewn_edge_carrying_its_gap() {
         for &(e, after) in &raised {
             assert!(after >= delta && after <= delta + width, "{delta}: {after}");
             let rec: &Recorded = s.edge(e).unwrap().accuracy().unwrap();
-            assert_eq!(rec.acc.length().mm(), after);
+            assert_eq!(rec.acc.reveal_length().mm(), after);
             // The edge's use on the dropped face carries the certificate: its lift's gap
             // from the kept curve, `PcurveOnSurface`, the edge's accuracy.
             let certs: Vec<f64> = s
@@ -210,7 +210,10 @@ fn a_gap_within_the_asked_one_is_sewn_each_sewn_edge_carrying_its_gap() {
         // Every other edge keeps the zone: only the sewn ones carry the gap.
         let loose = s
             .edges()
-            .filter(|e| e.accuracy().is_some_and(|r| r.acc.length().mm() > ZONE))
+            .filter(|e| {
+                e.accuracy()
+                    .is_some_and(|r| r.acc.reveal_length().mm() > ZONE)
+            })
             .count();
         assert_eq!(loose, 4, "{delta}");
 
@@ -410,7 +413,7 @@ fn sheets_across_a_gap_past_the_ratio_limit_sew_once_rebased_to_the_zone_the_ref
             .raised
             .iter()
             .filter(|r| matches!(r.entity, Entity::Vertex(_)))
-            .map(|r| r.after.length().mm())
+            .map(|r| r.after.reveal_length().mm())
             .collect();
         assert_eq!(raised.len(), 2, "tolerance {tol}: {:?}", done.report.raised);
         for r in raised {

@@ -551,7 +551,7 @@ fn pair(
     // A plane meeting a NURBS face only next to sides of its domain, from the nets (`side`
     // module doc): every common point is within the allowance of that face's boundary, so
     // no crossing.
-    let accs_mm = accs.map(|acc| acc.length().mm());
+    let accs_mm = accs.map(|acc| acc.reveal_length().mm());
     let faces = [a, b];
     let fits = |k: usize, strip, room| {
         let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
@@ -616,7 +616,7 @@ fn pair(
         // search to separate them at the narrow strip's rim (module doc).
         let wide = accs.map(|acc| {
             if slow {
-                allowed - acc.length().mm()
+                allowed - acc.reveal_length().mm()
             } else {
                 narrow
             }
@@ -624,7 +624,9 @@ fn pair(
         // Each face's narrow ends (module doc, "Narrow ends"), decided from the geometry
         // before anything is asked: no common point with its parameters there crosses.
         let ends = [(a, &nets[0], ea, 0), (b, &nets[1], eb, 1)].map(|(f, net, bx, k)| {
-            let acc = asked_accs.get(k).map_or(allowed, |x| x.length().mm());
+            let acc = asked_accs
+                .get(k)
+                .map_or(allowed, |x| x.reveal_length().mm());
             narrow::ends(f, net, bx, allowed - acc, budget)
         });
         let (Some(ia_box), Some(ib_box)) = (
@@ -1155,7 +1157,7 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
 /// accuracy (row PF1632).
 fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
     let [a, b] = [(accs[0], pads[0]), (accs[1], pads[1])]
-        .map(|(acc, pad)| Accuracy::new(Length::from_mm(acc.length().mm() + pad)));
+        .map(|(acc, pad)| Accuracy::new(Length::from_mm(acc.reveal_length().mm() + pad)));
     match (a, b) {
         (Some(a), Some(b)) => Ok([a, b]),
         (None, _) => Err(0),
@@ -1215,7 +1217,9 @@ fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
         .intersection(&of_b)
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
-            let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            let reach = v
+                .accuracy()
+                .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
             let p = v.point();
             let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
             let gap = [a, b]
@@ -2567,7 +2571,7 @@ impl Pair<'_> {
             if !matches!(face.surface(), Surface::Plane(_)) || bounds.is_empty() {
                 continue;
             }
-            let acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+            let acc = face.accuracy().map_or(0.0, |a| a.reveal_length().mm());
             let c = it.claim / 3.0;
             let need = (Ivl::from(c) + Ivl::from(acc)).hi;
             let mut least = f64::INFINITY;
@@ -3325,7 +3329,7 @@ mod tests {
         let Some(acc) = Accuracy::new(Length::from_mm(1e-6)) else {
             panic!("1e-6 mm is an accuracy")
         };
-        let mm = |a: Accuracy| a.length().mm();
+        let mm = |a: Accuracy| a.reveal_length().mm();
         let Ok([a, b]) = grown([acc, acc], [0.0, 2e-6]) else {
             panic!("finite bounds grow accuracies")
         };

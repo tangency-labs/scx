@@ -113,7 +113,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
     let widest = verts
         .iter()
         .map(|v| v.2)
-        .max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()));
+        .max_by(|a, b| a.reveal_length().mm().total_cmp(&b.reveal_length().mm()));
     let Some(widest) = widest else {
         return Ok(None);
     };
@@ -309,7 +309,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             entity: Entity::Vertex(v0),
             kind: WarningKind::Coincident,
         });
-        if far > a0.length().mm().max(zone) {
+        if far > a0.reveal_length().mm().max(zone) {
             let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
             raised.push(Raise {
                 entity: Entity::Vertex(v0),
@@ -336,7 +336,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         };
         let reversed = es.ends()[0] != ea.ends()[0];
         let same = !reversed && es.shape() == ea.shape();
-        let carried = ea.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let carried = ea.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
         let faces: BTreeSet<FaceId> = ea.fins().map(|f| f.face).collect();
         for &f in &faces {
             draft
@@ -371,7 +371,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             .edge_mut(s)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let before = rec.accuracy.as_ref().map_or(Accuracy::ZERO, |r| r.acc);
-        if far > before.length().mm().max(zone) {
+        if far > before.reveal_length().mm().max(zone) {
             let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
             raised.push(Raise {
                 entity: Entity::Edge(s),

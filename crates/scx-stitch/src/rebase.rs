@@ -105,7 +105,7 @@ pub fn rebase(body: &Brep, to: Resolution, cx: &mut Cx<'_>) -> Result<Rebased, S
     let mut budget = cx.budget();
     let bound = from.zone().mm();
     let zone = to.zone().mm();
-    let eff = |r: Option<&Recorded>| r.map_or(bound, |r| r.acc.length().mm());
+    let eff = |r: Option<&Recorded>| r.map_or(bound, |r| r.acc.reveal_length().mm());
     let mut items = Vec::new();
     for v in body.vertices() {
         budget.charge(UNIT)?;

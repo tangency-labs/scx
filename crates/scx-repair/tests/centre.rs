@@ -107,7 +107,7 @@ fn a_wide_vertex_is_centred_on_its_edges_ends() {
         assert!(done.report.skipped.is_empty());
         let after = done.body.vertex(v).unwrap();
         assert_eq!(after.point(), corner, "{acc}");
-        assert_eq!(after.accuracy().unwrap().acc.length().mm(), zone);
+        assert_eq!(after.accuracy().unwrap().acc.reveal_length().mm(), zone);
         assert!(check(&done.body).is_clean(), "{acc}");
     }
 }
@@ -252,7 +252,7 @@ fn a_wide_vertex_whose_edge_stands_a_hair_off_is_centred_and_covers_it() {
             "{delta}: {:?}",
             after.point()
         );
-        let acc = after.accuracy().unwrap().acc.length().mm();
+        let acc = after.accuracy().unwrap().acc.reveal_length().mm();
         // the largest of twice the gap (delta: the ends spread delta, the centre is half of it
         // from each), the spread (delta), the edge's reach (2 delta) and the zone
         let want = zone.max(2.0 * delta);
@@ -296,7 +296,7 @@ fn a_wide_vertex_whose_edge_stands_a_hair_off_is_centred_and_covers_it() {
 // accuracy must cover is 0 (bracketed to a hundredth of the limit) or the vertex's move.
 
 fn reach_of(r: Option<&Recorded>) -> f64 {
-    r.map(|r| r.acc.length().mm()).unwrap()
+    r.map(|r| r.acc.reveal_length().mm()).unwrap()
 }
 
 fn widest(b: &Brep) -> (bool, bool) {

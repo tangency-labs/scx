@@ -272,7 +272,10 @@ fn the_built_part_squeezed_is_the_one_corner_part() {
     // its rounding of each, and never wider than the corner's 2e-4.
     let widened: Vec<_> = s
         .vertices()
-        .filter_map(|v| v.accuracy().map(|r| (v.point(), r.acc.length().mm())))
+        .filter_map(|v| {
+            v.accuracy()
+                .map(|r| (v.point(), r.acc.reveal_length().mm()))
+        })
         .collect();
     assert_eq!(widened.len(), 1, "{widened:?}");
     let (at, acc) = widened[0];

@@ -382,7 +382,7 @@ mod tests {
         let s = revolved();
         let p = across(0.5);
         let made = run(&s, &UvMap::IDENTITY, &p).unwrap();
-        let bound = made.recorded.as_ref().unwrap().acc.length().mm();
+        let bound = made.recorded.as_ref().unwrap().acc.reveal_length().mm();
         assert!(bound <= 1e-6, "{bound}");
         for i in 0..=64 {
             let t = f64::from(i) / 64.0;

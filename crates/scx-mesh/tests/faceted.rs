@@ -246,7 +246,7 @@ fn a_gentle_cylinder_does_not_become_one_plane() {
     for v in f.made.body.vertices() {
         assert!(
             v.accuracy()
-                .is_none_or(|a| a.acc.length().mm() <= ZONE * 1.001)
+                .is_none_or(|a| a.acc.reveal_length().mm() <= ZONE * 1.001)
         );
     }
     proven(&f);

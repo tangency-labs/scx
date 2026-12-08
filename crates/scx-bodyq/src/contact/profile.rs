@@ -413,7 +413,7 @@ fn face_reach(face: Face<'_>, w: Point2) -> (f64, f64) {
                 }
             }
         };
-        let slack = u.bound().map_or(0.0, |r| r.acc.length().mm());
+        let slack = u.bound().map_or(0.0, |r| r.acc.reveal_length().mm());
         if !(near.is_finite() && far.is_finite() && slack.is_finite()) {
             return (0.0, f64::INFINITY);
         }

@@ -638,7 +638,7 @@ impl<'b> Cut<'b> {
     /// one to the other across the rim, where the gap face closes along the line the rim's
     /// plane and the mitre plane share ([`lens`] puts a straight edge where pieces part).
     fn of(body: &'b Brep, c: &Corner<'_>, rim: Option<Rim>) -> Option<Self> {
-        let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+        let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.reveal_length().mm());
         let on = |p: Point3, acc: f64| (p - c.at).dot(c.normal).abs() <= c.zone + acc;
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
         let mut tol = c.zone;
@@ -1074,7 +1074,7 @@ fn lens(
         ps.reverse();
         ps = ps.into_iter().map(Copied::reversed).collect();
     }
-    let mm = |r: Option<Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let mm = |r: Option<Recorded>| r.map_or(0.0, |r| r.acc.reveal_length().mm());
     let mut asm = Assembly::sheets(&doc);
     let n = ps.len();
     // whether piece `i`'s start parts from the one before's end: apart by more than the zone

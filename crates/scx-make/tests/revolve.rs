@@ -202,7 +202,7 @@ fn assert_closed_with(b: &Brep, chi: i64, [regions, shells]: [usize; 2], tol: To
         loops += face.loops().len();
         for u in face.uses() {
             // a wall snapped to its plane or cylinder records its step, inside the tolerance
-            let bound = u.bound().map_or(0.0, |r| r.acc.length().mm());
+            let bound = u.bound().map_or(0.0, |r| r.acc.reveal_length().mm());
             assert!(
                 bound == 0.0 || (snapped && bound <= tol.space),
                 "{:?}: {bound}",

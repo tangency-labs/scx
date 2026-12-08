@@ -119,7 +119,7 @@ pub fn on_analytic(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Proof<Point2>, SurfaceError> {
-    prove(n, &kind.placed(), tol.length().mm(), budget, stop)
+    prove(n, &kind.placed(), tol.reveal_length().mm(), budget, stop)
 }
 
 /// The kind in its frame, as the certificate reads it (world units).

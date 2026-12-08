@@ -188,7 +188,7 @@ pub fn recognize_written(
         } => {
             let (big, small) = (major.mm(), minor.mm());
             let degenerate = big == 0.0 || (big > 0.0 && big.is_finite() && small >= big);
-            if degenerate && big <= accuracy.length().mm() {
+            if degenerate && big <= accuracy.reveal_length().mm() {
                 let sphere = Sphere::new(frame, minor, sense)?;
                 return Ok(Recognized {
                     surface: Surface::Sphere(sphere),
@@ -226,7 +226,7 @@ pub fn recognize(
 ) -> Result<Option<Recognized>, SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     let restricted = surface.restrict(*over)?;
-    let acc = accuracy.length().mm();
+    let acc = accuracy.reveal_length().mm();
     match &restricted {
         Surface::Cone(c) => Ok(Some(cone(c, over, acc))),
         Surface::Nurbs(n) => match level(n) {
@@ -299,7 +299,7 @@ pub fn candidates(
     }
     tick(budget, (DENSE * DENSE) as u64)?;
     let pts = dense_points(&restricted, over, norm);
-    let acc_n = accuracy.length().mm() / norm.size;
+    let acc_n = accuracy.reveal_length().mm() / norm.size;
     let mut out = Vec::new();
     // the axis of an exact surface of revolution, read from its arcs' control points (row
     // `PF1738`), chosen up front from the control net: the cylinder's and the cone's
@@ -455,7 +455,7 @@ pub fn recognize_revolution(
     let crate::Definition::Revolution(r) = p.definition() else {
         return None;
     };
-    let acc = accuracy.length().mm();
+    let acc = accuracy.reveal_length().mm();
     let g = r.generator_nurbs()?;
     let pts: Vec<Point3> = g
         .points()

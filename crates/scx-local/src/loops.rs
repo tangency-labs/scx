@@ -76,7 +76,7 @@ pub(crate) fn plane_use_pieces(
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
     pieces_with(face, arcs, |u| {
         let (a, b) = (u.start(), u.end());
-        let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
+        let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.reveal_length().mm());
         // Only the region check reads a fitted edge to its accuracy.
         let held = |v: f64| if arcs.is_some() { v } else { 0.0 };
         let edge = acc(u.edge().accuracy());
@@ -500,7 +500,12 @@ impl Lobes {
         let accuracy: BTreeMap<VertexId, f64> = face
             .uses()
             .filter(|u| shared.contains(&u.start().id()))
-            .filter_map(|u| Some((u.start().id(), u.start().accuracy()?.acc.length().mm())))
+            .filter_map(|u| {
+                Some((
+                    u.start().id(),
+                    u.start().accuracy()?.acc.reveal_length().mm(),
+                ))
+            })
             .collect();
         let fr = pl.frame();
         let mut legs: BTreeMap<VertexId, Vec<Leg>> = BTreeMap::new();

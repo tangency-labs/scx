@@ -961,7 +961,7 @@ fn continued<'a>(
                 surface: plane @ Surface::Plane(_),
                 deviation,
                 ..
-            })) if deviation <= acc.length() => return Ok(Cow::Owned(plane)),
+            })) if deviation <= acc.reveal_length() => return Ok(Cow::Owned(plane)),
             Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
             Err(SurfaceError::Stopped) => return Err(Missed::Stopped),
             Ok(_) | Err(_) => {}

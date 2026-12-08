@@ -235,7 +235,7 @@ fn edge_at(body: &Brep, p: [f64; 3]) -> Result<EdgeId, Out> {
     body.edges()
         .filter_map(|e| {
             let d = edge_distance(body, e.id(), q);
-            let acc = e.accuracy().map_or(zone, |r| r.acc.length().mm());
+            let acc = e.accuracy().map_or(zone, |r| r.acc.reveal_length().mm());
             (d <= acc).then_some((d, e.id()))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -3503,7 +3503,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
         assert_eq!(owing.len(), 2, "bulge {bulge}");
         let zone = got.resolution().zone().mm();
         for v in owing {
-            let acc = v.accuracy().unwrap().acc.length().mm();
+            let acc = v.accuracy().unwrap().acc.reveal_length().mm();
             let mut gap: f64 = 0.0;
             for e in v.edges() {
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -3528,7 +3528,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
                         let face = got.face(u.fin().face).unwrap();
                         own = own.max((face.surface().point(pc.point(s)) - v.point()).length());
                     }
-                    let bound = e.accuracy().map_or(zone, |r| r.acc.length().mm());
+                    let bound = e.accuracy().map_or(zone, |r| r.acc.reveal_length().mm());
                     assert!(
                         own <= bound,
                         "bulge {bulge} {:?} {:?}: gap {own:e} over its bound {bound:e}",

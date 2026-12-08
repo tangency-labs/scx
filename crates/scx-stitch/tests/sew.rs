@@ -1155,7 +1155,7 @@ fn a_squeezed_arc_grows_the_vertex_to_its_farthest_point() {
     assert_eq!(counts(b), [1, 1, 4, 4]);
     let raised: Vec<f64> = b
         .vertices()
-        .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
+        .filter_map(|v| v.accuracy().map(|r| r.acc.reveal_length().mm()))
         .collect();
     assert_eq!(raised.len(), 1, "{raised:?}");
     assert!(

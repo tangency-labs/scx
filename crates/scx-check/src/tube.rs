@@ -426,7 +426,8 @@ fn whole_edge(e: Edge<'_>) -> Option<Piece<'_>> {
 /// A face's reach: its accuracy, at least the zone.
 fn face_reach(f: Face<'_>, res: Resolution) -> f64 {
     let zone = res.zone().mm();
-    f.accuracy().map_or(zone, |a| a.length().mm().max(zone))
+    f.accuracy()
+        .map_or(zone, |a| a.reveal_length().mm().max(zone))
 }
 
 /// Whether a use of the face meets the vertex.

@@ -164,7 +164,7 @@ pub fn split_edge(
 
 /// A vertex's reach: its recorded accuracy, at least the zone (mm).
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
-    r.map_or(zone, |r| r.acc.length().mm().max(zone))
+    r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 /// Why an edge was not made in a face.

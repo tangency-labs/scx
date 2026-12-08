@@ -155,7 +155,7 @@ impl Measured {
 
     /// The deviation, in mm.
     fn mm(self) -> f64 {
-        self.acc.length().mm()
+        self.acc.reveal_length().mm()
     }
 }
 
@@ -2585,7 +2585,7 @@ impl Found {
                 stated: sampled.map_or_else(
                     || Stated::of(&b.certificate),
                     |m| Stated {
-                        curve: CurveBound::ToSurfaces(m.acc.length()),
+                        curve: CurveBound::ToSurfaces(m.acc.reveal_length()),
                         on_surface: [m.mm(), m.mm()],
                     },
                 ),
@@ -2874,7 +2874,7 @@ fn past_speck(arcs: &mut Vec<Arc3>, i: usize, j: usize, a_is: bool) -> Result<()
         .sqrt();
     let sampled = match sampled {
         Some(m) => Some(Measured {
-            acc: Accuracy::new(m.acc.length() + Length::from_mm(d))
+            acc: Accuracy::new(m.acc.reveal_length() + Length::from_mm(d))
                 .ok_or_else(|| uncertified(&kept.curve))?,
             ..m
         }),
@@ -3171,7 +3171,7 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
     }
     let extra = Accuracy::new(Length::from_mm(bound)).ok_or_else(unbounded)?;
     match acc {
-        Some(a) => Accuracy::new(a.sum(extra)).ok_or_else(unbounded).map(Some),
+        Some(a) => a.checked_add(extra).ok_or_else(unbounded).map(Some),
         None => Ok(Some(extra)),
     }
 }

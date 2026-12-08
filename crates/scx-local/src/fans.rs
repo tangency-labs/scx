@@ -201,7 +201,7 @@ pub fn join_vertex_fans(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let zone = body.resolution().zone().mm();
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     if a.point().distance(b.point()) > reach(a.accuracy()).max(reach(b.accuracy())) {
         return Err(FanRefusal::Apart.into());
     }

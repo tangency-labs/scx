@@ -228,7 +228,7 @@ impl Held {
             return Some(stored);
         }
         let loose = self.hull(box_corners(&stored))?;
-        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let grow = face.accuracy().map_or(0.0, |a| a.reveal_length().mm()) + zone;
         let tight = face
             .uv_box()
             .and_then(|uv| self.surface(face.surface(), uv))

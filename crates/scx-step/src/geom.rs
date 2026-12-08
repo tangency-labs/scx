@@ -393,7 +393,7 @@ fn joined_net(b: &geom::BSplineSurface, accuracy: Option<Accuracy>) -> Option<Jo
         .map(|j| j.moved(size, least_weight))
         .sum();
     let count = [&ju, &jv].into_iter().flatten().map(|j| j.count).sum();
-    let within = accuracy.is_some_and(|a| moved <= a.length().mm());
+    let within = accuracy.is_some_and(|a| moved <= a.reveal_length().mm());
     if !(exact || within) {
         return None;
     }
@@ -516,7 +516,7 @@ fn closed_within(
     accuracy: Accuracy,
 ) -> Result<(NurbsSurface<3>, Option<Length>), NotMade> {
     let bad = |e| surface_err(SurfaceError::Nurbs(e));
-    let tol = accuracy.length().mm();
+    let tol = accuracy.reveal_length().mm();
     let (points, given_weights) = (n.points().clone(), n.weights().cloned());
     let (rows, cols) = (points.nrows(), points.ncols());
     let weight = |i: usize, j: usize| {
@@ -639,7 +639,7 @@ fn poles_within(
     corners: &[Point3],
 ) -> Result<(NurbsSurface<3>, Option<Length>), NotMade> {
     let bad = |e| surface_err(SurfaceError::Nurbs(e));
-    let tol = accuracy.length().mm();
+    let tol = accuracy.reveal_length().mm();
     let (rows, cols) = (n.points().nrows(), n.points().ncols());
     if rows < 2 || cols < 2 {
         return Ok((n, None));
@@ -819,7 +819,7 @@ pub(crate) fn cornered(
             let (n, poled) = poles_within(n, rec.accuracy, corners)?;
             // A net that turns back on itself within the allowance is unfolded (the pin's
             // `unfolded_surface`), so the check reads no fold the file's wiggle made.
-            let (n, unfolded) = match unfold::surface(&n, rec.accuracy.length())? {
+            let (n, unfolded) = match unfold::surface(&n, rec.accuracy.reveal_length())? {
                 Some((u, by)) => (u, Some(by)),
                 None => (n, None),
             };
@@ -1098,7 +1098,7 @@ fn offset(
         (base, dev)
     };
     let over = base.domain().working(Clamp::Sample, Clamp::Sample);
-    let aim = rec.accuracy.length().mm();
+    let aim = rec.accuracy.reveal_length().mm();
     let revolution = base.offsets_as_revolution();
     let (moved, _) = base
         .offset(Length::from_mm(distance), over, aim, rec.budget, rec.stop)

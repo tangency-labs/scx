@@ -1527,8 +1527,11 @@ fn corner(
     at: Point3,
     surface: &Surface,
 ) -> Option<Point2> {
-    let mine = this.bound()?.acc.length().mm();
-    if prev.bound().is_some_and(|b| b.acc.length().mm() >= mine) {
+    let mine = this.bound()?.acc.reveal_length().mm();
+    if prev
+        .bound()
+        .is_some_and(|b| b.acc.reveal_length().mm() >= mine)
+    {
         return None;
     }
     let UseGeom::Pcurve { curve, interval } = prev.geom() else {

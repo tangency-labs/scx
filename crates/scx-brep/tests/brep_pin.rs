@@ -50,11 +50,17 @@ fn measured(mm: f64) -> Arc<Recorded> {
 }
 
 fn edge_acc(b: &Brep, e: EdgeId) -> Option<f64> {
-    b.edge(e).unwrap().accuracy().map(|r| r.acc.length().mm())
+    b.edge(e)
+        .unwrap()
+        .accuracy()
+        .map(|r| r.acc.reveal_length().mm())
 }
 
 fn vertex_acc(b: &Brep, v: VertexId) -> Option<f64> {
-    b.vertex(v).unwrap().accuracy().map(|r| r.acc.length().mm())
+    b.vertex(v)
+        .unwrap()
+        .accuracy()
+        .map(|r| r.acc.reveal_length().mm())
 }
 
 fn close(got: Option<f64>, want: f64) -> bool {
@@ -122,7 +128,7 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
         for f in m.faces() {
             if f.uses().any(|u| u.edge().id() == wide_edge) {
                 using += 1;
-                let acc = f.accuracy().map(|a| a.length().mm());
+                let acc = f.accuracy().map(|a| a.reveal_length().mm());
                 assert!(close(acc, k * wide), "{name}: face {} {acc:?}", f.id());
             }
         }

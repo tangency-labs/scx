@@ -356,7 +356,7 @@ fn held(
         normals.push(if n.dot(prev) < 0.0 { -n } else { n });
     }
     let any_space = sections.iter().any(|s| s.plane.is_none());
-    let reach = res.max(tolerance.length().mm());
+    let reach = res.max(tolerance.reveal_length().mm());
     let crossed: Vec<Rail> = rails
         .iter()
         .map(|r| Rail::Nurbs(Arc::new(r.clone())))

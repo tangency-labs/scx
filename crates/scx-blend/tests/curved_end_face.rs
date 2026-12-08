@@ -335,7 +335,7 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
                 ),
             "{end:?} c {c} r {r}: {rec:?}"
         );
-        let delta = rec.acc.length().mm();
+        let delta = rec.acc.reveal_length().mm();
         assert!(
             on_round <= delta && on_wall <= delta,
             "{end:?} c {c} r {r}: rib off the round {on_round:e}, the wall {on_wall:e}, bound {delta:e}"

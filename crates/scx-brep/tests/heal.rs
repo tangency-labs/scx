@@ -1196,8 +1196,8 @@ fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
     let Basis::Certified(c) = rec.basis else {
         panic!("{rec:?}")
     };
-    assert_eq!(c.bound, rec.acc.length());
-    let bound = rec.acc.length().mm();
+    assert_eq!(c.bound, rec.acc.reveal_length());
+    let bound = rec.acc.reveal_length().mm();
     assert!(
         bound > 0.0 && bound <= 1e-3 * doc().resolution().zone().mm(),
         "{bound}"
@@ -1298,7 +1298,7 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
         .clone()
         .unwrap()
         .acc
-        .length()
+        .reveal_length()
         .mm();
     assert!((1e-9..=1.0001e-9).contains(&acc), "{acc}");
     checked(&d);

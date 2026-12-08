@@ -295,7 +295,7 @@ fn squeeze(
         b.draft.remove_edge(sq.edge).ok_or_else(defect)?;
         let reach = before
             .as_ref()
-            .map_or(zone, |r| r.acc.length().mm().max(zone));
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         if far > reach {
             let after = measured(far);
             let a = after.as_ref().map(|r| r.acc).ok_or_else(defect)?;

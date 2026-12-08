@@ -456,7 +456,7 @@ fn a_whole_turn_whose_fit_leaves_its_seam_is_put_on_one_seam_line() {
     for u in &seam {
         let bound = u.bound.as_ref().unwrap();
         assert!(matches!(bound.basis, scx_num::cert::Basis::Certified(_)));
-        assert!(bound.acc.length().mm() > 0.0 && bound.acc.length().mm() <= zone);
+        assert!(bound.acc.reveal_length().mm() > 0.0 && bound.acc.reveal_length().mm() <= zone);
     }
 }
 
@@ -733,7 +733,7 @@ fn a_sphere_off_its_fit_is_rebuilt_with_its_meridians_near() {
             assert_eq!(angle_line(u).axis(), scx_curve::AngleAxis::V);
             let bound = u.bound.as_ref().unwrap();
             assert!(matches!(bound.basis, scx_num::cert::Basis::Certified(_)));
-            assert!(bound.acc.length().mm() <= zone);
+            assert!(bound.acc.reveal_length().mm() <= zone);
         }
     }
 }

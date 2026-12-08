@@ -268,8 +268,9 @@ impl Draft {
                         accuracy: g.accuracy.clone(),
                         shift: ParamShift::NONE,
                     };
-                    let reach =
-                        |r: Option<&Arc<Recorded>>| r.map_or(zone, |r| r.acc.length().max(zone));
+                    let reach = |r: Option<&Arc<Recorded>>| {
+                        r.map_or(zone, |r| r.acc.reveal_length().max(zone))
+                    };
                     let reach: Length = reach(u.bound.as_ref()).max(reach(g.accuracy.as_ref()));
                     let res = Resolution::new(reach * 2.0).unwrap_or_else(|| doc.resolution());
                     let (geom, carried) = use_image(id, u, &image, &surface, &uv, res)

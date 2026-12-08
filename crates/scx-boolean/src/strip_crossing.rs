@@ -121,7 +121,7 @@ impl<'a> Boundary<'a> {
                 };
                 let (a, b) = (interval.min(), interval.max());
                 edges.push(EdgeRead {
-                    zone: edge.accuracy().map_or(0.0, |r| r.acc.length().mm()),
+                    zone: edge.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()),
                     curve,
                     over: [a, b],
                     ends: [curve.point(a), curve.point(b)],

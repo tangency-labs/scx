@@ -120,7 +120,9 @@ fn pcurves_on_edges(body: &Brep) -> f64 {
         for l in &f.record().loops {
             for u in &l.uses {
                 let e = body.edge(u.edge).unwrap();
-                let reach = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+                let reach = e
+                    .accuracy()
+                    .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
                 match (&u.geom, e.shape()) {
                     (UseGeom::Pcurve { curve, interval }, EdgeShape::Curve { curve: c, .. }) => {
                         for k in 0..=64 {

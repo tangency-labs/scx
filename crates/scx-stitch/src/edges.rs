@@ -261,8 +261,9 @@ impl Build<'_> {
         raised: &mut Vec<Raise>,
     ) -> Result<Edges, StitchError> {
         let sheets = self.sheets;
-        let reach =
-            |a: Option<&scx_num::cert::Recorded>| a.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = |a: Option<&scx_num::cert::Recorded>| {
+            a.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
+        };
         let mut edges = Vec::new();
         for (i, s) in sheets.iter().enumerate() {
             let operand = Operand::from_raw(i as u32);
@@ -354,7 +355,7 @@ impl Build<'_> {
                     point: rec.point(),
                     reach: rec
                         .accuracy()
-                        .map_or(zone, |r| r.acc.length().mm().max(zone)),
+                        .map_or(zone, |r| r.acc.reveal_length().mm().max(zone)),
                     sheets: vec![sheet],
                 },
             );
@@ -656,7 +657,7 @@ impl Build<'_> {
             .vertex_mut(v)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let before = rec.accuracy.as_ref().map(|r| r.acc);
-        let reach = before.map_or(zone, |a| a.length().mm().max(zone));
+        let reach = before.map_or(zone, |a| a.reveal_length().mm().max(zone));
         if far <= reach {
             return Ok(());
         }
@@ -696,7 +697,7 @@ impl Build<'_> {
             .edge_mut(e)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let before = rec.accuracy.as_ref().map(|r| r.acc);
-        let reach = before.map_or(zone, |a| a.length().mm().max(zone));
+        let reach = before.map_or(zone, |a| a.reveal_length().mm().max(zone));
         if far <= reach {
             return Ok(());
         }
@@ -1040,7 +1041,7 @@ impl Build<'_> {
                     .ok_or(StitchError::Defect(StitchDefect::Draft))?;
                 for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
                     if let (true, Some(b)) = (u.edge == s, u.bound.as_ref()) {
-                        far = far.max(b.acc.length().mm());
+                        far = far.max(b.acc.reveal_length().mm());
                     }
                 }
             }

@@ -197,7 +197,7 @@ fn radius_fails(f: &Findings) -> usize {
 /// Every vertex and edge kept has its accuracy as before; one the heal made (a split's) has
 /// none above the largest before.
 fn no_accuracy_grew(before: &Brep, after: &Brep) {
-    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
+    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.reveal_length().mm());
     let most = before
         .vertices()
         .map(|v| mm(v.accuracy()))

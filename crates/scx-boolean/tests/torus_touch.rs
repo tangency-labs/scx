@@ -147,7 +147,7 @@ fn all(off: f64, map: Option<&Affine>) {
                         (c.claim, c.method),
                         (Claim::CurveToIntersection, Method::Interval)
                     );
-                    r.acc.length().mm()
+                    r.acc.reveal_length().mm()
                 }
                 _ => panic!("{what}: {r:?}"),
             })

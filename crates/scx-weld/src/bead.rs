@@ -564,7 +564,9 @@ fn flat_normal(
     else {
         return Ok(None);
     };
-    let tol = face.accuracy().map_or(tol, |a| a.length().mm().max(tol));
+    let tol = face
+        .accuracy()
+        .map_or(tol, |a| a.reveal_length().mm().max(tol));
     let flat = net.points().points().iter().all(|p| {
         let off = (Point3::new(p[0], p[1], p[2]) - start).dot(n).abs();
         off <= tol

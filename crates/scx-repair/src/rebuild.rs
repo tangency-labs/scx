@@ -524,7 +524,7 @@ enum Install {
 fn reach(recorded: Option<&Recorded>, res: Resolution) -> Length {
     let zone = res.zone();
     recorded.map_or(zone, |r| {
-        Length::from_mm(r.acc.length().mm().max(zone.mm()))
+        Length::from_mm(r.acc.reveal_length().mm().max(zone.mm()))
     })
 }
 

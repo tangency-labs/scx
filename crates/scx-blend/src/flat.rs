@@ -106,7 +106,7 @@ pub(crate) fn proved_plane(
             surface: Surface::Plane(p),
             deviation,
             ..
-        })) if deviation <= acc.length() => Ok(Some(p)),
+        })) if deviation <= acc.reveal_length() => Ok(Some(p)),
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),

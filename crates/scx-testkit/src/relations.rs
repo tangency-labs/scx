@@ -190,7 +190,7 @@ pub fn valid(body: &Brep) -> Result<(), String> {
 pub fn accuracy(body: &Brep) -> f64 {
     body.faces()
         .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
+        .map(|a| a.reveal_length().mm())
         .fold(body.resolution().zone().mm(), f64::max)
 }
 

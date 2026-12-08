@@ -396,7 +396,7 @@ pub(crate) fn put(
     off.iter()
         .all(|p| {
             let rec = draft.edge(p.edge).and_then(scx_brep::Edge::accuracy);
-            let reach = rec.map_or(0.0, |r| r.acc.length().mm());
+            let reach = rec.map_or(0.0, |r| r.acc.reveal_length().mm());
             p.gap.upper() <= reach.max(res.zone().mm())
         })
         .then_some(())
@@ -416,7 +416,7 @@ fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
         ..c
     };
     Some(Recorded {
-        acc: Accuracy::new(more(rec.acc.length()))?,
+        acc: Accuracy::new(more(rec.acc.reveal_length()))?,
         basis: match rec.basis {
             Basis::Certified(c) => Basis::Certified(moved(c)),
             Basis::Unproven(c) => Basis::Unproven(moved(c)),

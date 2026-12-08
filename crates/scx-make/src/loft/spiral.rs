@@ -135,18 +135,19 @@ fn loft_spirals_within(
     let stop = cx.stop;
     super::leave::plain_only(how.ends)?;
     let res = doc.resolution().zone().mm();
-    let half = Accuracy::new(Length::from_mm(tolerance.length().mm() / 2.0)).ok_or_else(|| {
-        LoftError::Refused(LoftRefusal::Tolerance {
-            value: tolerance.length().mm(),
-        })
-    })?;
+    let half =
+        Accuracy::new(Length::from_mm(tolerance.reveal_length().mm() / 2.0)).ok_or_else(|| {
+            LoftError::Refused(LoftRefusal::Tolerance {
+                value: tolerance.reveal_length().mm(),
+            })
+        })?;
     let mut rails: Vec<NurbsCurve<3>> = Vec::with_capacity(spirals.len());
     for (rail, spiral) in spirals.iter().enumerate() {
         if !spiral.holds(res) {
             return Err(LoftError::Refused(LoftRefusal::Spiral { rail }).into());
         }
         let aim = FitAim {
-            within: half.length().mm(),
+            within: half.reveal_length().mm(),
             degree: 3,
             start: None,
             end: None,
@@ -163,7 +164,7 @@ fn loft_spirals_within(
                 bound: f64::INFINITY,
             }),
         })?;
-        let proved = fitted.bound <= half.length().mm();
+        let proved = fitted.bound <= half.reveal_length().mm();
         if fitted.ended != Ended::Within || !proved {
             return Err(LoftError::Refused(LoftRefusal::SpiralFit {
                 rail,

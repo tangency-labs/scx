@@ -59,7 +59,7 @@ fn solids(body: &Brep) -> usize {
 
 fn widest_edge(body: &Brep) -> f64 {
     body.edges()
-        .map(|e| e.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+        .map(|e| e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()))
         .fold(0.0, f64::max)
 }
 

@@ -393,7 +393,7 @@ fn edge_reach(e: Edge<'_>, zone: f64) -> Option<Extent3d> {
     let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
         return e.bounding_box();
     };
-    let grow = round_up(e.accuracy().map_or(0.0, |r| r.acc.length().mm()) + zone);
+    let grow = round_up(e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()) + zone);
     // Each axis's least and greatest, before the growth.
     let axes: [(f64, f64); 3] = match curve {
         Curve::Line(l) => {

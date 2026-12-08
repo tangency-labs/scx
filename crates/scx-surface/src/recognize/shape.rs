@@ -151,7 +151,7 @@ pub fn surface_shape(
     if let Some(found) = recognize(&whole, &surface.domain(), accuracy, budget, stop)? {
         return Ok(SurfaceShape::Analytic(found));
     }
-    let tolerance = accuracy.length().mm();
+    let tolerance = accuracy.reveal_length().mm();
     for along in [ParamAxis::U, ParamAxis::V] {
         if let Some(found) = revolution_shape(surface, along, tolerance)? {
             return Ok(found);

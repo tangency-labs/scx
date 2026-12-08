@@ -275,7 +275,7 @@ impl<'a> Joint<'a> {
             .body
             .face(sup.face)
             .and_then(scx_brep::Face::accuracy)
-            .map_or(0.0, |a| a.length().mm());
+            .map_or(0.0, |a| a.reveal_length().mm());
         let lo = (lo - slack).max(0.0);
         Ok(if lo > zone { lo } else { 0.0 })
     }

@@ -328,7 +328,7 @@ pub(crate) fn trace_on_rim(
     let Ok(whole) = surface.to_nurbs(over) else {
         return refused(Refusal::NoForm, surface.point(over.mid()));
     };
-    let floor = accuracy.length().mm() / 64.0;
+    let floor = accuracy.reveal_length().mm() / 64.0;
     // An extrusion along the sight has no silhouette beyond its edges (module docs).
     if along_sight(&whole, *sight, floor) {
         return Ok(Ok(OnRim {
@@ -366,20 +366,21 @@ pub(crate) fn trace_on_rim(
             cells.push((uv, g));
         }
     }
-    let traced = match trace_zeros_on_rim(surface, over, cells, accuracy.length(), budget, stop) {
-        Ok(Ok(t)) => t,
-        Ok(Err(stall)) => {
-            let why = match stall.why {
-                StallWhy::EdgeOn => Refusal::EdgeOn,
-                StallWhy::AlongRim => Refusal::AlongEdge,
-                StallWhy::NoBound => Refusal::NoForm,
-                _ => Refusal::Unresolved,
-            };
-            return refused(why, surface.point(stall.at));
-        }
-        Err(Interrupted::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
-        Err(Interrupted::Stopped) => return Err(HlrError::Stopped),
-    };
+    let traced =
+        match trace_zeros_on_rim(surface, over, cells, accuracy.reveal_length(), budget, stop) {
+            Ok(Ok(t)) => t,
+            Ok(Err(stall)) => {
+                let why = match stall.why {
+                    StallWhy::EdgeOn => Refusal::EdgeOn,
+                    StallWhy::AlongRim => Refusal::AlongEdge,
+                    StallWhy::NoBound => Refusal::NoForm,
+                    _ => Refusal::Unresolved,
+                };
+                return refused(why, surface.point(stall.at));
+            }
+            Err(Interrupted::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
+            Err(Interrupted::Stopped) => return Err(HlrError::Stopped),
+        };
     Ok(Ok(OnRim {
         curves: traced
             .chains
@@ -996,7 +997,7 @@ impl Run<'_, '_> {
         };
         // A run along the rim is the face's own edge, drawn anyway, only where the rim is
         // proved to be that edge (module docs, rim runs).
-        let floor = tol.recognition().length().mm() / 64.0;
+        let floor = tol.recognition().reveal_length().mm() / 64.0;
         if !traced
             .rims
             .iter()

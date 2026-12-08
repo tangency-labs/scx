@@ -727,7 +727,7 @@ fn read(
         return Ok(None);
     };
     let found = match view.recognized(acc, budget, stop) {
-        Ok(Some(r)) if r.deviation <= acc.length() => r,
+        Ok(Some(r)) if r.deviation <= acc.reveal_length() => r,
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
         Ok(_) | Err(_) => return Ok(None),

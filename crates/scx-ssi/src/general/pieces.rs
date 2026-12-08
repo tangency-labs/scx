@@ -926,7 +926,7 @@ pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Exten
     let Surface::Nurbs(n) = s else {
         return *extent;
     };
-    let acc = acc.length().mm();
+    let acc = acc.reveal_length().mm();
     // Whether the strip of `extent` between `a` and `b` on `axis` is within `acc` of its
     // sides: its parameter width times the bound of the partial across it.
     let thin = |axis: ParamAxis, a: f64, b: f64| -> bool {

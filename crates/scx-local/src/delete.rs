@@ -2109,7 +2109,8 @@ fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     {
         return Ok(stored);
     }
-    let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + body.resolution().zone().mm();
+    let grow =
+        face.accuracy().map_or(0.0, |a| a.reveal_length().mm()) + body.resolution().zone().mm();
     let points = net.points().points().iter();
     let tight = held
         .hull(points.map(|p| Point3::new(p[0], p[1], p[2])))
@@ -3528,7 +3529,7 @@ fn ring_pieces(
             },
             other => crate::blend::one_turn(other, over),
         };
-        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let grow = face.accuracy().map_or(0.0, |a| a.reveal_length().mm()) + zone;
         let Some(pieces) = surface_pieces(work, s, over, grow, (curve, ivl))? else {
             return Ok(None);
         };
@@ -4397,8 +4398,12 @@ fn edges_box(body: &Brep, held: Held, uses: &[EdgeUse]) -> Result<Extent3d, Loca
     for u in uses {
         let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
         grow = grow
-            .max(e.accuracy().map_or(0.0, |a| a.acc.length().mm()))
-            .max(u.bound.as_deref().map_or(0.0, |a| a.acc.length().mm()));
+            .max(e.accuracy().map_or(0.0, |a| a.acc.reveal_length().mm()))
+            .max(
+                u.bound
+                    .as_deref()
+                    .map_or(0.0, |a| a.acc.reveal_length().mm()),
+            );
         let b = match e.shape() {
             EdgeShape::Curve { curve, interval } => {
                 // Both hold the edge: the curve's own box (a circle's tight whatever its
@@ -6611,7 +6616,9 @@ fn seam_iso(
     interval: Extent1d,
 ) -> Result<Option<Curve>, LocalError> {
     let f = work.body.face(face).ok_or_else(|| absent(face.into()))?;
-    let allow = work.tol.max(f.accuracy().map_or(0.0, |a| a.length().mm()));
+    let allow = work
+        .tol
+        .max(f.accuracy().map_or(0.0, |a| a.reveal_length().mm()));
     let surface = work.surface_of(face)?;
     let frame = match surface {
         Surface::Sphere(s) => *s.frame(),
@@ -6692,7 +6699,7 @@ fn run_on(
     // so near (a rolling ball's corner read from a file).
     let reach = |v: VertexId| -> Result<f64, LocalError> {
         let x = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let acc = x.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let acc = x.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
         Ok(work.tol.max(acc))
     };
     let [v0, v1] = edge.geometry().ends;

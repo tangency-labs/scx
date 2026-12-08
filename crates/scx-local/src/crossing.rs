@@ -245,7 +245,7 @@ fn self_crossings(
             continue;
         };
         let ends = [curve.point(interval.min()), curve.point(interval.max())];
-        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let acc = e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
         edges.push((e.id(), curve, *interval, ends, acc));
     }
     let sine = fmath::sin(PARALLEL_ANGLE_RAD);

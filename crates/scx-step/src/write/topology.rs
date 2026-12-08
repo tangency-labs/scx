@@ -332,7 +332,7 @@ impl<'a> Item<'a> {
         self.vertices.insert(v, id);
         self.out
             .vertices
-            .push((v, id, vx.accuracy().map(|a| a.acc.length().mm())));
+            .push((v, id, vx.accuracy().map(|a| a.acc.reveal_length().mm())));
         Ok(id)
     }
 
@@ -362,9 +362,11 @@ impl<'a> Item<'a> {
             vec![s(), r(start), r(end), r(c), boolean(true)],
         ))?;
         self.edges.insert((edge.id(), at), id);
-        self.out
-            .edges
-            .push((edge.id(), id, edge.accuracy().map(|a| a.acc.length().mm())));
+        self.out.edges.push((
+            edge.id(),
+            id,
+            edge.accuracy().map(|a| a.acc.reveal_length().mm()),
+        ));
         Ok(id)
     }
 

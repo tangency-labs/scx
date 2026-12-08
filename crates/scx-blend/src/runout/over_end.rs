@@ -333,7 +333,7 @@ pub(crate) fn fit(
             on_g_tol: body
                 .face(g)
                 .and_then(scx_brep::Face::accuracy)
-                .map_or(zone, |a| a.length().mm().max(zone)),
+                .map_or(zone, |a| a.reveal_length().mm().max(zone)),
         },
         // the pin's 1e-3 of the body's tolerance
         tol: 1e-3 * zone,

@@ -127,7 +127,8 @@ fn stated(body: &Brep) -> f64 {
             for u in l.uses() {
                 let Some(b) = u.bound() else { continue };
                 let e = u.edge();
-                let w = b.acc.length().mm() + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let w = b.acc.reveal_length().mm()
+                    + e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
                 let len =
                     scx_mass::edge_length(e, accuracy, &mut Budget::unlimited(), &Stop::new())
                         .unwrap();

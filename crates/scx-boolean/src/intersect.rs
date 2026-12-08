@@ -393,7 +393,10 @@ impl Wire<'_> {
         let need = gap + off;
         // A NaN gap is recorded (refused), never left exact (PF1570).
         if need.is_nan() || need > self.zone {
-            let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
+            let had = rec
+                .accuracy
+                .as_ref()
+                .map_or(0.0, |r| r.acc.reveal_length().mm());
             if need.is_nan() || need > had {
                 rec.accuracy = Some(measured(need).ok_or_else(unbounded)?);
             }

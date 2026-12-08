@@ -32,7 +32,7 @@
 // `Resolution::zone`, `xsect` and `approx` (an explicit tolerance is the caller's own
 // `Length`); their look-alikes `zone_tol_3d`, `xsect_tol_3d` and `approx_tol_3d` became
 // `Resolution::topology_zone` (the caller doubles or halves it); `contact_tol_3d` became
-// `Resolution::contact`; `xsect_tol_3d_from_zones` became `Accuracy::sum`; `tol3d` and
+// `Resolution::contact`; `xsect_tol_3d_from_zones` became `Accuracy::sum` (then `Accuracy + Accuracy`); `tol3d` and
 // `tol_mul` removed (`f64::abs` and `*`); `eff_zero`, `eff_zero_sq`, `eff_zero_param`,
 // `eff_zero_ang_rad`, `scaled_zero()`, `scaled_zero_sq()` and `scaled_zero_sqrt()` removed
 // for the `math` constants they returned; `scaled_zero2`/`3`/`4`, their `_sq` and `_sqrt`
@@ -63,7 +63,7 @@
 //! | [`is_zero`], [`is_zero_squared`], [`is_zero_to_tol`] | `SM_IS_ZERO`, `SM_IS_ZERO_SQUARED`, `SM_IS_ZERO_TO_TOL` (`SmMath.h`) |
 //! | [`are_same`], [`are_same_to_tol`]      | `SM_ARE_SAME`, `SM_ARE_SAME_TO_TOL` (`SmMath.h`) |
 //! | [`EFF_ZERO`], [`EFF_ZERO_SQ`], [`EFF_ZERO_PARAM`], [`EFF_ZERO_RAD`] | `SmTol::GetEffZero`, `GetEffZeroSq`, `GetEffZeroParam`, `GetEffZeroAngRad` |
-//! | [`Accuracy::sum`]                      | `SmTol::GetXSectTol3d(const SmZoneTol3d&, const SmZoneTol3d&)` |
+//! | `Accuracy + Accuracy`                  | `SmTol::GetXSectTol3d(const SmZoneTol3d&, const SmZoneTol3d&)` |
 //! | [`Resolution::contact`]                | not upstream (WR-787, #15429): when circles a hair less than tangent touch |
 //! | [`within_contact_tol`]                 | not upstream: the one reading of a contact at the tolerance, shared by every contact site |
 //! | [`crate::units::coincident`], [`coincidence_reach_3d`], [`within_coincidence_tol`] | not upstream: when two places are one, the larger of the contact tolerance and the two accuracies |
@@ -606,7 +606,10 @@ mod tests {
             acc(contact),
             1.0
         ));
-        assert_eq!(acc(1.0e-5).sum(acc(2.0e-5)).mm(), 1.0e-5 + 2.0e-5);
+        assert_eq!(
+            (acc(1.0e-5) + acc(2.0e-5)).reveal_length().mm(),
+            1.0e-5 + 2.0e-5
+        );
     }
 
     #[test]

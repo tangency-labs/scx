@@ -208,7 +208,7 @@ pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
     let mut other = None;
-    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.reveal_length() > zone);
     let mut gap = past(e.accuracy());
     for u in e.uses() {
         let face = u.face();

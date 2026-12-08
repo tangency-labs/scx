@@ -443,7 +443,7 @@ impl Run<'_> {
         match e {
             Entity::Vertex(v) => {
                 let v = self.body.vertex(v).ok_or(no)?;
-                let acc = v.accuracy().map(|r| r.acc.length().mm());
+                let acc = v.accuracy().map(|r| r.acc.reveal_length().mm());
                 let no_box = BodyqError::Defect(BodyqDefect::NoNormal { at: e });
                 let inner = Extent3d::from_point(v.point()).ok_or(no_box)?;
                 let outer = grown(Some(inner), self.margin(acc)).ok_or(no_box)?;
@@ -509,7 +509,7 @@ impl Run<'_> {
         let mut fail: Option<BodyqError> = None;
         let res: Res<()> = (|| {
             for face in self.body.faces() {
-                let margin = self.margin(face.accuracy().map(|a| a.length().mm()));
+                let margin = self.margin(face.accuracy().map(|a| a.reveal_length().mm()));
                 self.floor = so_far.floor(margin);
                 let raw = self.face_raw(face)?;
                 so_far.add(raw, self.floor, margin, face.bounding_box());
@@ -520,7 +520,7 @@ impl Run<'_> {
             }
             for edge in self.body.edges() {
                 if edge.is_wire() {
-                    let margin = self.margin(edge.accuracy().map(|r| r.acc.length().mm()));
+                    let margin = self.margin(edge.accuracy().map(|r| r.acc.reveal_length().mm()));
                     let raw = self.edge_raw(edge.id())?;
                     so_far.add(raw, UNSEEDED, margin, edge.bounding_box());
                     fail.get_or_insert_with(|| {
@@ -567,7 +567,7 @@ impl Run<'_> {
             .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
                 entity: Entity::Edge(id),
             }))?;
-        let acc = edge.accuracy().map(|r| r.acc.length().mm());
+        let acc = edge.accuracy().map(|r| r.acc.reveal_length().mm());
         let raw = self.edge_raw(id)?;
         let m = self.margin(acc);
         let out = grown(Some(raw.outer), m)
@@ -780,7 +780,7 @@ impl Run<'_> {
         // of many spans may have none); the search does not need it.
         let loose = face.bounding_box();
         let raw = self.face_raw(face)?;
-        let acc = face.accuracy().map(|a| a.length().mm());
+        let acc = face.accuracy().map(|a| a.reveal_length().mm());
         let out = grown(Some(raw.outer), self.margin(acc))
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() }))?;
         Ok(TightBox {
@@ -800,7 +800,7 @@ impl Run<'_> {
             loops.push(uses);
         }
         Ok(FaceIn {
-            margin: self.margin(face.accuracy().map(|a| a.length().mm())),
+            margin: self.margin(face.accuracy().map(|a| a.reveal_length().mm())),
             surface: face.surface().clone(),
             loops,
         })

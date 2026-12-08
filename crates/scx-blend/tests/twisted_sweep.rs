@@ -200,8 +200,9 @@ fn twisted_round_uses_within_their_edges() {
     let b = part(30.0);
     let done = round(&b, rim(&b, 30.0, 1), 2.0).unwrap();
     let zone = Document::default().resolution().zone().mm();
-    let reach =
-        |r: Option<&scx_num::cert::Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&scx_num::cert::Recorded>| {
+        r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
+    };
     for e in done.edges() {
         for u in e.uses() {
             assert!(

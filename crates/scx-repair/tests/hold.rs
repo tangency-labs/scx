@@ -147,7 +147,7 @@ fn an_edge_off_its_face_is_held_at_its_gap() {
         let after = done.body.edge(edge).unwrap();
         let rec = after.accuracy().unwrap();
         assert_eq!(rec.basis, Basis::Measured);
-        let acc = rec.acc.length().mm();
+        let acc = rec.acc.reveal_length().mm();
         assert!(
             delta <= acc && acc <= delta + 1e-3 * 0.5 * limit,
             "{delta}: {acc}"
@@ -156,7 +156,7 @@ fn an_edge_off_its_face_is_held_at_its_gap() {
             panic!("{:?}", done.report.raised);
         };
         assert_eq!(raise.entity, Entity::Edge(edge));
-        assert_eq!(raise.before.length().mm(), zone);
+        assert_eq!(raise.before.reveal_length().mm(), zone);
         assert_eq!(raise.after, rec.acc);
         let f = check(&done.body);
         assert!(f.is_clean(), "{delta}: {:?} {:?}", f.list, f.undecided);
@@ -475,8 +475,8 @@ fn a_pcurve_off_its_edge_is_held_at_the_use_s_bound() {
             panic!("{:?}", done.report.raised);
         };
         assert_eq!(raise.entity, Entity::Face(face));
-        assert_eq!(raise.before.length().mm(), zone);
-        let got = raise.after.length().mm();
+        assert_eq!(raise.before.reveal_length().mm(), zone);
+        let got = raise.after.reveal_length().mm();
         // The bound covers the gap and is no wider than a tenth past it (the certified upper
         // bound of the arches' gap).
         assert!(delta <= got && got <= 1.1 * delta, "{delta}: {got}");

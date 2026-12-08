@@ -195,7 +195,7 @@ impl<'a> SpanCertificate<'a> {
         stop: &Stop,
     ) -> Result<SpanBound, SurfaceError> {
         let (surface, rail) = (self.surface, self.rail);
-        let tol = tol.length().mm();
+        let tol = tol.reveal_length().mm();
         for n in [a, b] {
             let (tl, th) = (rail.domain().min(), rail.domain().max());
             if !(tl <= n.t && n.t <= th) {

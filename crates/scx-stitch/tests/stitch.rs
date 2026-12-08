@@ -277,7 +277,7 @@ fn a_far_merge_raises_the_kept_accuracy_measured() {
     let raise = &out.done.report.raised;
     assert_eq!(raise.len(), 1);
     assert_eq!(raise[0].entity, Entity::Vertex(corner));
-    assert!((raise[0].after.length().mm() - 0.005).abs() < 1e-12);
+    assert!((raise[0].after.reveal_length().mm() - 0.005).abs() < 1e-12);
     let v = out.done.body.vertex(corner).unwrap();
     let rec = v.accuracy().unwrap();
     assert_eq!(rec.basis, Basis::Measured);

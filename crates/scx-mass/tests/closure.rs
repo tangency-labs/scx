@@ -200,7 +200,7 @@ fn an_edge_recorded_on_itself_alone_is_closed() {
             {
                 if let Some(b) = u.bound.take() {
                     let w: &mut f64 = on_edge.entry(u.edge).or_insert(0.0);
-                    *w = w.max(b.acc.length().mm());
+                    *w = w.max(b.acc.reveal_length().mm());
                 }
             }
         }

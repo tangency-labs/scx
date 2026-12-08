@@ -356,8 +356,8 @@ fn stated_allowance(body: &Brep) -> Result<(f64, f64), Verdict> {
         for l in f.loops() {
             for u in l.uses() {
                 let e = u.edge();
-                let w = u.bound().map_or(0.0, |b| b.acc.length().mm())
-                    + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let w = u.bound().map_or(0.0, |b| b.acc.reveal_length().mm())
+                    + e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
                 if w == 0.0 {
                     continue;
                 }

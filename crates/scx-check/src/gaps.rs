@@ -74,7 +74,7 @@ pub(crate) struct Found {
 /// The reach of a recorded accuracy: finish's rule.
 pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
     let zone = res.zone().mm();
-    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
+    recorded.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 /// Every gap of `body`, the edges sharing what is left of `budget`.
@@ -143,12 +143,12 @@ pub(crate) fn run_on(
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
     let limit = crate::tube::limit(res);
     let over = |r: Option<&Recorded>| {
-        r.map(|r| r.acc.length())
+        r.map(|r| r.acc.reveal_length())
             .filter(|acc| acc.mm().partial_cmp(&limit) != Some(Ordering::Less))
     };
     let past = crate::tube::PAST_RATIO * limit;
     for v in body.vertices() {
-        if let Some(accuracy) = v.accuracy().map(|r| r.acc.length())
+        if let Some(accuracy) = v.accuracy().map(|r| r.acc.reveal_length())
             && accuracy.mm() > past
         {
             out.list.push(Finding::WideVertex {

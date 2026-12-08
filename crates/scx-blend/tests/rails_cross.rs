@@ -341,7 +341,7 @@ fn past_record(b: &Brep) -> (f64, usize) {
             for i in 0..=4096 {
                 let t = interval.min() + f64::from(i) / 4096.0 * interval.length();
                 let off = (curve.point(t) - u.face().surface().point(on.point(t))).length();
-                worst = worst.max(off - acc.length().mm());
+                worst = worst.max(off - acc.reveal_length().mm());
             }
         }
     }

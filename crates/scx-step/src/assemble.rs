@@ -1217,7 +1217,7 @@ impl<'a> Assembler<'a> {
                     basis: Basis::Sampled { owed },
                 }));
             }
-            if let Some(acc) = rec.as_ref().map(|r| r.acc.length().mm()) {
+            if let Some(acc) = rec.as_ref().map(|r| r.acc.reveal_length().mm()) {
                 recorded.push((id, acc));
             }
             if rec.is_some()
@@ -1674,7 +1674,7 @@ impl<'a> Assembler<'a> {
             let [a, z] = *ends.get(&e)?;
             let v = if s == Sense::Forward { a } else { z };
             let vx = draft.vertex(v)?;
-            let reach = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            let reach = zone + vx.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
             poles
                 .iter()
                 .any(|&p| (vx.point() - p).length() <= reach)

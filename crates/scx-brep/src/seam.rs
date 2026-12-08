@@ -934,7 +934,7 @@ fn read_body(body: &Brep, face: FaceId) -> Result<FaceRead, SeamError> {
         Ok((
             e.shape().clone(),
             e.ends(),
-            e.accuracy().map_or(0.0, |a| a.acc.length().mm()),
+            e.accuracy().map_or(0.0, |a| a.acc.reveal_length().mm()),
         ))
     })
 }
@@ -951,7 +951,7 @@ fn read_draft(draft: &Draft, face: FaceId, zone: f64) -> Result<FaceRead, SeamEr
         Ok((
             shape.clone(),
             e.ends(),
-            e.accuracy().map_or(0.0, |a| a.acc.length().mm()),
+            e.accuracy().map_or(0.0, |a| a.acc.reveal_length().mm()),
         ))
     })
 }
@@ -1370,7 +1370,8 @@ fn room_beside(
                 body.vertex(v).map(|v| {
                     (
                         v.point(),
-                        v.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone)),
+                        v.accuracy()
+                            .map_or(zone, |a| a.acc.reveal_length().mm().max(zone)),
                     )
                 })
             };
@@ -1394,7 +1395,7 @@ fn room_beside(
                     .edge(id)
                     .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
                 if let EdgeShape::Curve { curve, interval } = e.shape() {
-                    let acc = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                    let acc = e.accuracy().map_or(0.0, |a| a.acc.reveal_length().mm());
                     hull.add_curve(&frame, curve, *interval, zone.max(acc) + margin.mm());
                 }
             }
@@ -2147,7 +2148,8 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
             draft.vertex(v).map(|v| {
                 (
                     v.point(),
-                    v.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone)),
+                    v.accuracy()
+                        .map_or(zone, |a| a.acc.reveal_length().mm().max(zone)),
                 )
             })
         };

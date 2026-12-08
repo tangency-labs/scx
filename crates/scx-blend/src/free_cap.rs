@@ -903,7 +903,7 @@ fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
                 continue;
             }
         }
-        let grow = tol + f.accuracy().map_or(0.0, |x| x.length().mm());
+        let grow = tol + f.accuracy().map_or(0.0, |x| x.reveal_length().mm());
         match frame.face(f, grow) {
             Sweep::Clear => {}
             Sweep::Obstructed => return Sweep::Obstructed,
@@ -1134,7 +1134,7 @@ impl Triangle {
             return false;
         };
         let s = f.surface();
-        let grow = f.accuracy().map_or(0.0, |x| x.length().mm());
+        let grow = f.accuracy().map_or(0.0, |x| x.reveal_length().mm());
         let mut cells = vec![uv];
         let mut left = CELLS;
         while let Some(cell) = cells.pop() {

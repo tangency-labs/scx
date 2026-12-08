@@ -215,7 +215,7 @@ fn edge_on_plane(body: &Brep, e: EdgeId, on: Point3, n: Vec3, tol: f64) -> bool 
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return false;
     };
-    let tol = tol.max(edge.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+    let tol = tol.max(edge.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
     let (a, b) = (interval.min(), interval.max());
     if let Some((points, err)) = curve.hull_points(a, b) {
         return !points.is_empty() && points_on_plane(points.iter().map(|&p| (p, err)), on, n, tol);

@@ -812,7 +812,7 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
                     assert!((v - want).abs() <= 1e-6 * want, "{v} want {want}");
                     let worst = body
                         .edges()
-                        .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+                        .filter_map(|e| e.accuracy().map(|r| r.acc.reveal_length().mm()))
                         .fold(0.0, f64::max);
                     assert!(
                         worst > 0.25 * d && worst <= 2.0 * half,
@@ -1238,7 +1238,7 @@ fn a_film_as_thick_as_a_net_is_proved_is_no_solid() {
                     );
                     // What an edge records (the zone where it records less) covers the distance.
                     for e in body.edges() {
-                        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                        let acc = e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
                         assert!(acc.max(zone) >= gap, "{what} {op:?}: {acc}");
                     }
                 }

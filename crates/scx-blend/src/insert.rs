@@ -9867,7 +9867,9 @@ impl Insert<'_> {
     /// later pass, or one it is merged into (row `PF853`).
     fn pass_on(&mut self, from: VertexId, to: VertexId) {
         let rec = self.draft.vertex(from).and_then(scx_brep::Vertex::accuracy);
-        if let Some((gap, owed)) = rec.and_then(|r| Some((r.acc.length().mm(), r.basis.owed()?))) {
+        if let Some((gap, owed)) =
+            rec.and_then(|r| Some((r.acc.reveal_length().mm(), r.basis.owed()?)))
+        {
             self.owe(to, gap, owed);
         }
     }
@@ -11544,7 +11546,7 @@ impl Insert<'_> {
         // the three faces' common point (#3062, [`crate::geom`]) stands that far from its fit
         let reach = edge
             .accuracy()
-            .map_or(self.reach, |r| r.acc.length().mm().max(self.reach));
+            .map_or(self.reach, |r| r.acc.reveal_length().mm().max(self.reach));
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
@@ -13793,7 +13795,10 @@ impl Insert<'_> {
             reads: Reads::NONE,
         });
         let had = vx.accuracy().copied();
-        if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
+        if had
+            .as_ref()
+            .is_some_and(|r| r.acc.reveal_length().mm() >= upper)
+        {
             return;
         }
         let basis = had.map_or(cert, |r| r.basis.join(cert));
@@ -15481,7 +15486,7 @@ mod tests {
         let Ok(Some(got)) = super::use_bound(Some(5e-6)) else {
             panic!("refused")
         };
-        assert!((got.acc.length().mm() - 5e-6).abs() < 1e-18);
+        assert!((got.acc.reveal_length().mm() - 5e-6).abs() < 1e-18);
         assert!(matches!(super::use_bound(Some(0.0)), Ok(None)));
         assert!(super::use_bound(None).is_err());
     }

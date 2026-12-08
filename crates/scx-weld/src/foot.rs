@@ -369,7 +369,7 @@ fn flat_within_fit(sup: &Support<'_>, budget: &mut Budget, cx: &Cx<'_>) -> Resul
             surface: Surface::Plane(_),
             deviation,
             ..
-        })) => Ok(deviation <= acc.length()),
+        })) => Ok(deviation <= acc.reveal_length()),
         Err(scx_surface::SurfaceError::Exhausted(e)) => Err(BeadError::Exhausted(e)),
         Err(scx_surface::SurfaceError::Stopped) => Err(BeadError::Stopped),
         Ok(_) | Err(_) => Ok(false),

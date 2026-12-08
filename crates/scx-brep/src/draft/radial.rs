@@ -125,7 +125,9 @@ impl Draft {
         let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
             return Err(malformed());
         };
-        let rho = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let rho = e
+            .accuracy()
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let s = 0.5 * (interval.min() + interval.max());
         let tan = curve
             .tangent_dir(s, Approach::Above)

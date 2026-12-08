@@ -95,7 +95,9 @@ pub(super) fn boundary_within(
     budget: &mut Budget,
 ) -> bool {
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        let acc = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
+        let acc = u
+            .bound()
+            .map_or(acc, |r| acc.max(r.acc.reveal_length().mm()));
         let (pcurve, on) = match u.geom() {
             UseGeom::Point(at) => {
                 if strip.contains_point(*at, 0.0) && acc > room {

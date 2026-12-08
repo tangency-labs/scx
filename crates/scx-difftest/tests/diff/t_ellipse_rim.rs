@@ -111,7 +111,7 @@ fn taken_in_closed_form(l: f64, lean: f64, r: f64) -> (f64, f64) {
 fn widest_use_bound(body: &Brep) -> f64 {
     body.edges()
         .flat_map(|e| e.uses())
-        .filter_map(|u| u.bound().map(|rec| rec.acc.length().mm()))
+        .filter_map(|u| u.bound().map(|rec| rec.acc.reveal_length().mm()))
         .fold(0.0, f64::max)
 }
 

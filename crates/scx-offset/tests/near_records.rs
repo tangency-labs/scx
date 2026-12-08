@@ -125,7 +125,7 @@ fn a_sheet_recording_a_distance_inside_the_resolution_thickens_and_closes_the_vo
         let largest = made
             .faces()
             .filter_map(scx_brep::Face::accuracy)
-            .map(|a| a.length().mm())
+            .map(|a| a.reveal_length().mm())
             .fold(0.0, f64::max);
         // the records go along with the sheet's into the solid
         assert!(

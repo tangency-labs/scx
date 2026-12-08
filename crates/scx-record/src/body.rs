@@ -321,7 +321,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
         return Ok(());
     };
     w.bool(true);
-    w.f64(rec.acc.length().mm())?;
+    w.f64(rec.acc.reveal_length().mm())?;
     match rec.basis {
         Basis::Measured => w.tag(BasisKind::Measured),
         Basis::Stated => w.tag(BasisKind::Stated),

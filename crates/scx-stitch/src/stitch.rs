@@ -307,7 +307,7 @@ pub(crate) fn stitched(
 /// each reach its accuracy, at least `zone`; within `gap`, an open edge's vertex at least
 /// `gap`.
 pub(crate) fn sheet_items(s: &Brep, operand: Operand, gap: Option<f64>, zone: f64) -> Vec<Item> {
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     // The vertices of the sheet's open edges, which a gap widens.
     let open: BTreeSet<VertexId> = match gap {
         Some(_) => s
@@ -668,7 +668,7 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Accounts, StitchError> {
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let (mut warnings, mut raised, mut identified) = (Vec::new(), Vec::new(), Vec::new());
         let groups = self.groups;
         for (g, group) in groups.iter().enumerate() {

@@ -111,7 +111,7 @@ fn finer_warns_every_entity_that_was_only_within_the_old_resolution() {
     for vx in r.done.body.vertices() {
         let a = vx.accuracy().expect("recorded");
         assert_eq!(a.basis, Basis::Stated);
-        assert_eq!(a.acc.length().mm(), 1.0e-5);
+        assert_eq!(a.acc.reveal_length().mm(), 1.0e-5);
     }
     assert_eq!(r.report.past.len(), 26);
     assert_eq!(r.report.recorded.len(), 26);
@@ -149,10 +149,13 @@ fn a_recorded_accuracy_past_the_new_resolution_is_kept_and_warned() {
     let r = run(&b, 1.0e-5).unwrap();
     assert_eq!(r.report.past.len(), 1);
     assert_eq!(r.report.past[0].entity, Entity::Vertex(v));
-    assert_eq!(r.report.past[0].accuracy.length().mm(), 1.0e-4);
+    assert_eq!(r.report.past[0].accuracy.reveal_length().mm(), 1.0e-4);
     assert!(r.report.recorded.is_empty());
     let a = r.done.body.vertices().next().unwrap().accuracy().unwrap();
-    assert_eq!((a.basis, a.acc.length().mm()), (Basis::Measured, 1.0e-4));
+    assert_eq!(
+        (a.basis, a.acc.reveal_length().mm()),
+        (Basis::Measured, 1.0e-4)
+    );
 }
 
 #[test]
@@ -173,7 +176,7 @@ fn a_round_trip_coarse_to_fine_leaves_the_geometry() {
     // Each entity now says honestly that it is within 1e-3, past 1e-5.
     assert_eq!(fine.report.past.len(), 26);
     let a = out.vertices().next().unwrap().accuracy().unwrap();
-    assert_eq!(a.acc.length().mm(), 1.0e-3);
+    assert_eq!(a.acc.reveal_length().mm(), 1.0e-3);
 }
 
 #[test]

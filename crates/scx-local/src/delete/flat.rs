@@ -37,7 +37,7 @@ impl Flat {
             return None;
         };
         let uv = face.uv_box()?;
-        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let grow = face.accuracy().map_or(0.0, |a| a.reveal_length().mm()) + zone;
         let f = p.frame();
         let (lo, hi) = (uv.min(), uv.max());
         let centre = p.point(Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)));

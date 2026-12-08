@@ -1017,7 +1017,7 @@ impl Build<'_> {
             lines_apart(a, &b, *interval, shift)?
         };
         let zone = self.doc.resolution().zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         // A NaN distance is not within reach either: not carried (PF1570).
         if apart.is_nan() || apart > reach(onto.accuracy.as_deref()) + zone {
             return None;
@@ -1072,7 +1072,7 @@ impl Build<'_> {
             (side == Side::A && ps.iter().any(|q| q.edge == p.edge && !q.shared)).then_some(e)
         })?;
         let zone = self.doc.resolution().zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let ends = reach(acc[0]) + reach(acc[1]);
         let row = self.ops.a.edge(ea)?.uses().find_map(|ua| {
             let UseGeom::Pcurve { curve: row, .. } = ua.geom() else {
@@ -1160,7 +1160,9 @@ impl Build<'_> {
                 return None;
             };
             let own = u.bound().copied();
-            let reach = own.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
+            let reach = own
+                .as_ref()
+                .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
             // One carrier (a twin) or a row of another: both read from the walls up front.
             let row = match scx_surface::twin_pcurve(from, curve, onto) {
                 Some(twin) if twin.apart <= zone => twin,
@@ -1168,7 +1170,9 @@ impl Build<'_> {
             };
             (row.apart <= zone).then_some((row, own))
         })?;
-        let reach = own.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = own
+            .as_ref()
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let basis = own
             .as_ref()
             .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
@@ -1321,7 +1325,7 @@ impl Build<'_> {
     /// beyond the two reaches.
     fn reach(&mut self) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let mut made = core::mem::take(&mut self.made);
         made.sort_unstable();
         made.dedup();
@@ -2195,7 +2199,7 @@ pub(crate) fn ends_gap(draft: &Draft, edges: impl IntoIterator<Item = EdgeId>) -
         .filter_map(|e| draft.edge(e))
         .flat_map(|v| v.geometry().ends)
         .filter_map(|x| crate::geom::recorded(draft.vertex(x)?.accuracy()))
-        .map(|a| a.length().mm())
+        .map(|a| a.reveal_length().mm())
         .fold(0.0, f64::max)
 }
 
@@ -2789,7 +2793,10 @@ mod unbounded_tests {
             );
             assert!(measured(mm).is_none());
         }
-        assert_eq!(stated_record(cert(0.5)).unwrap().acc.length().mm(), 0.5);
-        assert_eq!(measured(0.5).unwrap().acc.length().mm(), 0.5);
+        assert_eq!(
+            stated_record(cert(0.5)).unwrap().acc.reveal_length().mm(),
+            0.5
+        );
+        assert_eq!(measured(0.5).unwrap().acc.reveal_length().mm(), 0.5);
     }
 }

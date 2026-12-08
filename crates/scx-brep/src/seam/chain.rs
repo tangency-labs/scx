@@ -361,7 +361,7 @@ fn runs_on_smoothly(draft: &Draft, v: VertexId, doc: Document) -> bool {
     let zone = doc.resolution().zone().mm();
     let within = at
         .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
+        .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     let sine = fmath::sin(PARALLEL_ANGLE_RAD);
     // the face normals at `v`, read through edge `a`'s uses
     let mut normals = Vec::with_capacity(2);

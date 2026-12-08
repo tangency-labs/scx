@@ -304,7 +304,10 @@ fn a_d_sliver_collapses_onto_its_chord() {
         assert!(h.edge(s.gone).is_none());
         let kept = h.edge(chord).unwrap();
         assert_eq!(kept.uses().count(), 2);
-        assert_eq!(kept.accuracy().map(|r| r.acc.length().mm()), Some(10.0 * S));
+        assert_eq!(
+            kept.accuracy().map(|r| r.acc.reveal_length().mm()),
+            Some(10.0 * S)
+        );
         let after = check(h);
         assert!(after.is_clean(), "{:?} {:?}", after.list, after.undecided);
         let v1 = volume(h);

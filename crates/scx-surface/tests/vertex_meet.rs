@@ -26,7 +26,7 @@ const O: Point3 = Point3::new(0.0, 0.0, 0.0);
 /// The joined accuracy of a meeting pair, or a panic.
 fn one(a: Point3, a_acc: f64, b: Point3, b_acc: f64) -> f64 {
     match points_meet(a, acc(a_acc), b, acc(b_acc)).unwrap() {
-        Meet::One { accuracy } => accuracy.length().mm(),
+        Meet::One { accuracy } => accuracy.reveal_length().mm(),
         other => panic!("{other:?}"),
     }
 }

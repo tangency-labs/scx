@@ -210,7 +210,7 @@ fn slanted_edges_are_the_exact_helix_and_their_pcurves_exact() {
             else {
                 panic!("collapsed");
             };
-            let acc = e1.accuracy().unwrap().acc.length().mm();
+            let acc = e1.accuracy().unwrap().acc.reveal_length().mm();
             assert!(acc <= 1e-3, "{acc}");
             // The image parameter is an increasing affine one of the source's, so the
             // source's fraction f is the image's.
@@ -228,7 +228,7 @@ fn slanted_edges_are_the_exact_helix_and_their_pcurves_exact() {
                     panic!("{:?}", u.geom());
                 };
                 assert_eq!(interval, i1);
-                let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
+                let bound = u.bound().map_or(0.0, |b| b.acc.reveal_length().mm());
                 let surface = u.face().surface();
                 match surface {
                     Surface::Cylinder(_) => {

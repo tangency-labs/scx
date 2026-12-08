@@ -1548,9 +1548,9 @@ fn ef(
     // on past the corner's point.
     let apart = acc
         .zip(face_acc)
-        .map(|(p, q)| p.sum(q))
-        .or_else(|| acc.or(face_acc).map(Accuracy::length))
-        .map_or(0.0, Length::mm);
+        .map(|(p, q)| p + q)
+        .or_else(|| acc.or(face_acc))
+        .map_or(0.0, |a| a.reveal_length().mm());
     let pieces = hits
         .iter()
         .filter(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))

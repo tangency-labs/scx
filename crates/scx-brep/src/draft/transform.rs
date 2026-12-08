@@ -406,7 +406,7 @@ impl Bounds {
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
         Ok(image.filter(|r| {
             !changed
-                || r.acc.length().mm() > self.zone.mm()
+                || r.acc.reveal_length().mm() > self.zone.mm()
                 || r.basis.owed().is_some()
                 || matches!(r.basis, Basis::Certified(_))
         }))
@@ -439,14 +439,14 @@ impl Bounds {
         let (acc, basis) = match (rec.basis, kept_at) {
             (Basis::Certified(mut c), Some(at)) => {
                 c.bound = Length::from_mm(self.rounding.kept(c.bound.mm(), at));
-                let acc = self.rounding.kept(rec.acc.length().mm(), at);
+                let acc = self.rounding.kept(rec.acc.reveal_length().mm(), at);
                 (Length::from_mm(acc), Basis::Certified(c))
             }
             (Basis::Certified(mut c) | Basis::Unproven(mut c), _) => {
                 c.bound = c.bound * self.grow;
-                (rec.acc.length() * self.grow, Basis::Unproven(c))
+                (rec.acc.reveal_length() * self.grow, Basis::Unproven(c))
             }
-            (b, _) => (rec.acc.length() * self.grow, b),
+            (b, _) => (rec.acc.reveal_length() * self.grow, b),
         };
         let acc = Accuracy::new(acc).ok_or(TransformError::Overflow { entity })?;
         Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -454,7 +454,7 @@ impl Bounds {
 
     /// The length a bound reaches: the recorded one, at least the resolution.
     fn reach(&self, rec: Option<&Arc<Recorded>>) -> Length {
-        rec.map_or(self.zone, |r| r.acc.length().max(self.zone))
+        rec.map_or(self.zone, |r| r.acc.reveal_length().max(self.zone))
     }
 }
 

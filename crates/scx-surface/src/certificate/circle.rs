@@ -55,7 +55,7 @@ pub fn on_circle(
 ) -> Result<Proof<f64>, SurfaceError> {
     let f = circle.frame();
     let r = circle.radius().mm();
-    let tol = tol.length().mm();
+    let tol = tol.reveal_length().mm();
     let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
     let d = c.degree();
     let spans = curve_spans(c, f.origin(), axes);

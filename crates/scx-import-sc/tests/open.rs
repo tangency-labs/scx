@@ -97,10 +97,10 @@ fn a_tolerance_past_the_zone_is_a_stated_accuracy_of_half_of_it() {
     let v = o.body.vertex(o.index.vertices[1]).unwrap();
     let acc = v.accuracy().unwrap();
     assert_eq!(acc.basis, Basis::Stated);
-    near(acc.acc.length().mm(), 5e-4, 0.0, "vertex accuracy");
+    near(acc.acc.reveal_length().mm(), 5e-4, 0.0, "vertex accuracy");
     let e = o.body.edge(o.index.edges[0]).unwrap();
     near(
-        e.accuracy().unwrap().acc.length().mm(),
+        e.accuracy().unwrap().acc.reveal_length().mm(),
         2e-4,
         0.0,
         "edge accuracy",
@@ -158,7 +158,12 @@ fn a_vertex_off_its_edges_is_refused_exactly_and_raised_once_by_a_heal() {
     };
     let apex = o.index.vertex_of(v).unwrap();
     assert_eq!(r.vertices[apex as usize].point[2], 1.0 + 3e-4);
-    near(raise.after.length().mm(), 3e-4, 1e-12, "raised to the gap");
+    near(
+        raise.after.reveal_length().mm(),
+        3e-4,
+        1e-12,
+        "raised to the gap",
+    );
     let rec = o.body.vertex(v).unwrap().accuracy().unwrap();
     assert_eq!(rec.basis, Basis::Measured);
     assert_eq!(
@@ -339,7 +344,7 @@ fn a_trim_past_its_edges_reach_is_refused_exactly_and_raised_once_by_a_heal() {
     };
     assert_eq!(o.index.face_of(f), Some(0));
     // The bow's middle is `by` off the line; the bound is the certified bracket's upper end.
-    let after = raise.after.length().mm();
+    let after = raise.after.reveal_length().mm();
     assert!(after >= by && after <= by * (1.0 + 1.0 / 64.0), "{after}");
     let bounds: Vec<_> = o
         .body
@@ -556,7 +561,7 @@ fn along_top_front(b: &Brep) -> (f64, usize) {
             on(s) && on(t)
         })
         .fold((0.0_f64, 0), |(m, n), e| {
-            let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            let acc = e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
             (m.max(acc), n + 1)
         })
 }

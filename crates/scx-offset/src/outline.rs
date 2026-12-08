@@ -48,7 +48,7 @@ pub fn outline_touch(
             let (mut vertices, mut edges) = (Vec::new(), Vec::new());
             for u in lp.uses() {
                 let v = u.start();
-                let acc = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let acc = v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
                 vertices.push((v.id(), v.point(), acc));
                 edges.push(u.edge().id());
             }
@@ -86,7 +86,7 @@ pub fn outline_touch(
                         let ea = body
                             .edge(e)
                             .and_then(scx_brep::Edge::accuracy)
-                            .map_or(0.0, |r| r.acc.length().mm());
+                            .map_or(0.0, |r| r.acc.reveal_length().mm());
                         let near =
                             match scx_bodyq::closest_to_point(body, &[], &[e], point, budget, stop)
                             {

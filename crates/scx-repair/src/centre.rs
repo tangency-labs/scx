@@ -56,7 +56,7 @@ struct Move {
 }
 
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
-    r.map_or(zone, |r| r.acc.length().mm().max(zone))
+    r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 fn mid(i: Ivl) -> f64 {
@@ -221,7 +221,10 @@ pub fn centre_wide_vertices(
     let limit = res.zone().mm() * MAX_ACCURACY_RATIO;
     let items: Vec<VertexId> = body
         .vertices()
-        .filter(|v| v.accuracy().is_some_and(|r| r.acc.length().mm() >= limit))
+        .filter(|v| {
+            v.accuracy()
+                .is_some_and(|r| r.acc.reveal_length().mm() >= limit)
+        })
         .map(scx_brep::Vertex::id)
         .collect();
     let mut d = body.edit();

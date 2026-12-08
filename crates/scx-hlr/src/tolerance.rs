@@ -71,7 +71,7 @@ impl Tolerances {
     /// the silhouette's surface is within the last of the face's.
     #[must_use]
     pub(crate) fn near(&self, edge_accuracy: Option<Accuracy>) -> f64 {
-        let acc = edge_accuracy.map_or(0.0, |a| a.length().mm());
+        let acc = edge_accuracy.map_or(0.0, |a| a.reveal_length().mm());
         self.zone.max(acc).max(ROUNDING * self.size) + self.deviation
     }
 }

@@ -532,7 +532,7 @@ fn groups(body: &Brep, hs: &[Half]) -> Vec<(f64, f64)> {
             .flat_map(scx_brep::Loop::uses)
             .map(|u| {
                 let e = u.edge();
-                let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let acc = e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
                 match e.shape() {
                     scx_brep::EdgeShape::Curve { curve, interval } if acc > 0.0 => {
                         edge_length(curve, *interval) * acc

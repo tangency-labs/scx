@@ -92,7 +92,7 @@ fn judge(b: &Brep) {
             // 01 §2.1: no record is an exact pcurve, a fit's record covers its distance.
             let fit = matches!(pc, Curve2::Nurbs(_));
             assert_eq!(u.bound().is_some(), fit, "face {}", f.id());
-            let allowed = u.bound().map_or(1e-13, |r| r.acc.length().mm());
+            let allowed = u.bound().map_or(1e-13, |r| r.acc.reveal_length().mm());
             assert!(allowed <= zone);
             let (lo, hi) = (interval.min(), interval.max());
             let uv: Vec<[f64; 2]> = (0..=1000)
@@ -971,14 +971,14 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
     assert_eq!(written(&d, 0.0), Ok(None));
     for off in [1e-9, 3e-6] {
         let r = written(&d, off).unwrap().unwrap();
-        let got = r.acc.length().mm();
+        let got = r.acc.reveal_length().mm();
         assert!(matches!(r.basis, Basis::Certified(_)), "{off}: {r:?}");
         assert!(got >= off * (1.0 - 1e-6) && got <= zone, "{off}: {got}");
     }
     // past the edge's own reach, inside its tube
     let off = 1.5 * zone;
     let r = written(&d, off).unwrap().unwrap();
-    let got = r.acc.length().mm();
+    let got = r.acc.reveal_length().mm();
     assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
     assert!(off * (1.0 - 1e-6) <= got && got <= 2.0 * zone, "{got}");
     let off = 3.0 * zone;
@@ -995,7 +995,7 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
         Arc::new(Recorded { acc, basis })
     });
     let r = written(&d, off).unwrap().unwrap();
-    let got = r.acc.length().mm();
+    let got = r.acc.reveal_length().mm();
     assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
     assert!(
         got >= off * (1.0 - 1e-6) && got <= off + zone / 64.0,
@@ -1040,7 +1040,7 @@ fn an_edge_of_many_spans_records_its_distance() {
         )
         .unwrap();
     let r = recs[0].uses[0].bound.clone().unwrap();
-    let got = r.acc.length().mm();
+    let got = r.acc.reveal_length().mm();
     assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
     assert!(
         got >= OFF * (1.0 - 1e-6) && got <= doc().resolution().zone().mm(),
@@ -1269,10 +1269,12 @@ fn a_stretch_moves_an_on_chart_pcurve_exactly() {
                 if shifted {
                     moved += 1;
                 }
-                let reach = u.bound().map_or(zone, |r| r.acc.length().mm().max(zone))
+                let reach = u
+                    .bound()
+                    .map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
                     + u.edge()
                         .accuracy()
-                        .map_or(zone, |r| r.acc.length().mm().max(zone));
+                        .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
                 for k in 0..=400 {
                     let t =
                         interval.min() + (interval.max() - interval.min()) * f64::from(k) / 400.0;
@@ -1432,7 +1434,7 @@ fn a_spline_off_its_surface_between_samples_is_recorded_or_refused() {
         for (s, at) in [(&plane, &ring as &dyn Fn(f64) -> Curve), (&wall, &ruling)] {
             assert_eq!(written(s, at(0.0)), Ok(None), "{s:?}");
             let r = written(s, at(3e-6)).unwrap().unwrap();
-            let got = r.acc.length().mm();
+            let got = r.acc.reveal_length().mm();
             assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
             assert!((3e-6 * (1.0 - 1e-6)..3.01e-6).contains(&got), "{got}");
             let off = written(s, at(1.0));
@@ -1530,7 +1532,7 @@ fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     let basis = Basis::Sampled {
         owed: Owed::CurveOnSurface,
     };
-    assert_eq!((r.acc.length(), r.basis), (zone, basis));
+    assert_eq!((r.acc.reveal_length(), r.basis), (zone, basis));
 }
 
 /// A NURBS face is searched between the samples as an analytic one is: a spline on its side
@@ -1724,7 +1726,12 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         d.fitted_loops(&s, &[vec![(e, FWD)]], &[given], &doc(), &mut budget, &stop)
-            .map(|(recs, _)| recs[0].uses[0].bound.as_ref().map(|r| r.acc.length().mm()))
+            .map(|(recs, _)| {
+                recs[0].uses[0]
+                    .bound
+                    .as_ref()
+                    .map(|r| r.acc.reveal_length().mm())
+            })
     };
     let reach = |d: &mut Draft, r: f64| {
         d.edge_mut(e).unwrap().accuracy = Accuracy::new(mm(r)).map(|acc| {
@@ -1838,7 +1845,7 @@ fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Op
         }
         UseGeom::Point(p) => *p,
     };
-    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
+    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.reveal_length().mm());
     (
         [end(&uses[0], true), end(&uses[1], false)],
         [bound(&uses[0]), bound(&uses[1])],

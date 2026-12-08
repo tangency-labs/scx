@@ -722,7 +722,7 @@ fn reach(
     // An edge's box is grown by its own accuracy and the zone already; the face's accuracy
     // covers its uses (a pcurve's image off its edge).
     let l1 = n.x.abs() + n.y.abs() + n.z.abs();
-    let acc = face.accuracy().map_or(0.0, |a| a.length().mm()) * l1;
+    let acc = face.accuracy().map_or(0.0, |a| a.reveal_length().mm()) * l1;
     let wide = acc + zone * l1;
     let side = |lo: f64, hi: f64, w: f64| (hi + w - d > slack, lo - w - d < -slack);
     let (mut above, mut below) = (false, false);

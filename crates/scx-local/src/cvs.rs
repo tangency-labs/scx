@@ -351,7 +351,9 @@ fn seam_edges(body: &Brep, faces: &BTreeMap<FaceId, FaceNet>) -> Result<Vec<Seam
         let (Some(sa), Some(sb)) = (na.side(e.id()), nb.side(e.id())) else {
             continue;
         };
-        let tol = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let tol = e
+            .accuracy()
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let seam = seam_twins(&na.surface, sa, &nb.surface, sb, tol)?;
         seams.push(SeamEdge {
             edge: e.id(),

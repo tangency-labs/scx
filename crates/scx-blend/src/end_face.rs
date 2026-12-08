@@ -174,7 +174,7 @@ fn not_crossing(body: &Brep, [a, b]: [EdgeId; 2], v: VertexId) -> EndFaceStep {
 fn side_reach(body: &Brep, e: EdgeId, reach: f64) -> f64 {
     body.edge(e)
         .and_then(scx_brep::Edge::accuracy)
-        .map_or(reach, |a| reach.max(a.acc.length().mm()))
+        .map_or(reach, |a| reach.max(a.acc.reveal_length().mm()))
 }
 
 /// The distance from `p` to the edge `e` within its span.

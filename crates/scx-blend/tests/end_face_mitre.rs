@@ -408,7 +408,7 @@ fn round_truth(b: &Brep, r: f64, q: f64) -> f64 {
                 )
             });
             let tol = if crease {
-                e.accuracy().map_or(1e-9, |a| a.acc.length().mm())
+                e.accuracy().map_or(1e-9, |a| a.acc.reveal_length().mm())
             } else {
                 1e-9
             };

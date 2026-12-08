@@ -64,7 +64,7 @@ pub(crate) fn slivers(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<FaceId>, StitchError> {
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     let loose: BTreeSet<ShellId> = sheet
         .shells()
         .filter(|s| {

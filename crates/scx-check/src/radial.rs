@@ -188,7 +188,7 @@ impl<'a> Edgewise<'a> {
         let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
         let rho = edge
             .accuracy()
-            .map_or(zone, |r| r.acc.length().mm().max(zone));
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let mut legs = Vec::with_capacity(edge.fins().len());
         let mut dirs = Vec::with_capacity(edge.fins().len());
         for (fin, u) in edge.fins().zip(edge.uses()) {

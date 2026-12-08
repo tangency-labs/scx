@@ -344,7 +344,7 @@ impl<'a> Writer<'a> {
         };
         let i = id("v", self.model().vertices.len());
         let p = vx.point();
-        let tolerance = vx.accuracy().map(|a| a.acc.length().mm());
+        let tolerance = vx.accuracy().map(|a| a.acc.reveal_length().mm());
         self.model().vertices.push(Vertex {
             id: i.clone(),
             point: [p.x, p.y, p.z],
@@ -370,7 +370,7 @@ impl<'a> Writer<'a> {
         })?;
         let cid = self.curve(carrier);
         let i = id("e", self.model().edges.len());
-        let tolerance = edge.accuracy().map(|a| a.acc.length().mm());
+        let tolerance = edge.accuracy().map(|a| a.acc.reveal_length().mm());
         self.model().edges.push(Edge {
             id: i.clone(),
             carrier: EdgeCarrier::Bounded {
@@ -549,7 +549,7 @@ impl<'a> Writer<'a> {
         };
         // The face's accuracy, and the net's distance from its definition where that is more than
         // the model already allows every face.
-        let own = face.accuracy().map(|a| a.length().mm());
+        let own = face.accuracy().map(|a| a.reveal_length().mm());
         let floor = self.out.model.tolerance.unwrap_or(0.0);
         let tolerance = match (own, bound > floor) {
             (own, true) => Some(own.unwrap_or(0.0).max(bound)),

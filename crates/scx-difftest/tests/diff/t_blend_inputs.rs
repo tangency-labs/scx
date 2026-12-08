@@ -83,7 +83,7 @@ fn round_band(out: &Brep) -> f64 {
         rounds += 1;
         let acc = f
             .accuracy()
-            .map_or_else(|| out.resolution().zone().mm(), |a| a.length().mm());
+            .map_or_else(|| out.resolution().zone().mm(), |a| a.reveal_length().mm());
         let area = scx_mass::face_area(
             f,
             RelAccuracy::new(1e-9).unwrap(),

@@ -403,7 +403,7 @@ pub mod x {
             (k.topology_zone(s) * 2.0).mm()
         }
         pub fn xsect_tol_3d_from_zones(a: Accuracy, b: Accuracy) -> f64 {
-            a.sum(b).mm()
+            (a.reveal_length() + b.reveal_length()).mm()
         }
         pub fn coincidence_reach_3d(k: Resolution, a: Accuracy, b: Accuracy, s: f64) -> f64 {
             scx_num::tol::coincidence_reach_3d(k, a, b, s).mm()

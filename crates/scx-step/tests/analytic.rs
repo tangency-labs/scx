@@ -734,7 +734,7 @@ fn a_vertex_off_its_edges_is_raised_to_its_gap() {
     // The certified bound encloses the gap and is within half the zone of it.
     assert!(r.after >= off && r.after <= off + 1e-5, "{r:?}");
     let v = s.body.vertices().find(|v| v.accuracy().is_some()).unwrap();
-    assert!(v.accuracy().unwrap().acc.length().mm() >= off);
+    assert!(v.accuracy().unwrap().acc.reveal_length().mm() >= off);
     // No edge moved: the lines meet the faces' planes.
     assert!(s.raised.iter().all(|r| r.gap != GapKind::EdgeToFace));
     assert!(!s.notes.iter().any(|n| matches!(n, Note::PastRatio { .. })));

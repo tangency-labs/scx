@@ -553,7 +553,7 @@ fn edge_ball(
     let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
     let band = body
         .edge(id)
-        .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+        .map(|x| x.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()))
         .filter(|b| b.is_finite())?;
     let bound = m
         .in_bound

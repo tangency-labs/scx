@@ -4370,7 +4370,7 @@ impl Ctx<'_> {
             .body
             .edge(a.x)
             .and_then(scx_brep::Edge::accuracy)
-            .map_or(reach, |r| r.acc.length().mm().max(reach));
+            .map_or(reach, |r| r.acc.reveal_length().mm().max(reach));
         let off = match a.curve.invert_within(c, Some(&a.wide), budget, self.stop) {
             Ok(i) => i.foot().distance,
             Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
@@ -4786,7 +4786,7 @@ impl Ctx<'_> {
             .map(|e| {
                 e.uses()
                     .filter_map(scx_brep::Use::bound)
-                    .map(|r| r.acc.length().mm())
+                    .map(|r| r.acc.reveal_length().mm())
                     .sum::<f64>()
             })
             .fold(0.0, f64::max)

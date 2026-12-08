@@ -1556,7 +1556,7 @@ impl Draft {
         let gap = recorded
             .iter()
             .flatten()
-            .map(|r| r.acc.length().mm())
+            .map(|r| r.acc.reveal_length().mm())
             .fold(doc.resolution().zone().mm(), f64::max);
         let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
         // one curve value running on: the pin's coincidence branch, the interval extended
@@ -1595,7 +1595,7 @@ impl Draft {
                 acc,
                 basis: Basis::Certified(Cert {
                     claim: Claim::CurveToIntersection,
-                    bound: acc.length(),
+                    bound: acc.reveal_length(),
                     method: Method::Bernstein,
                     reads: Reads::NONE,
                 }),
@@ -1604,7 +1604,7 @@ impl Draft {
             let Some(k) = kept else {
                 return Err(Skip::Left(Why::Interval));
             };
-            let acc = Accuracy::new(k.acc.length() + Length::from_mm(joined.grown))
+            let acc = Accuracy::new(k.acc.reveal_length() + Length::from_mm(joined.grown))
                 .ok_or(Skip::Left(Why::Interval))?;
             Some(Arc::new(Recorded {
                 acc,

@@ -965,7 +965,7 @@ fn curve_clearance(edge: Edge<'_>, p: Point3) -> Option<f64> {
 /// other boundary of the faces enters (the pin's `clearance`). `None` where a distance is
 /// not finite.
 pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     let vertex = |e: Edge<'_>| {
         [e.start(), e.end()]
             .into_iter()
@@ -1109,7 +1109,7 @@ pub(super) fn tie_angles(
     let free = clearance(edge, p, zone)?;
     let reach = edge
         .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
+        .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     let (sections, sigma) = read(&cuts, size, &sectors, free, reach, contact)?;
     let dirs = sections
         .iter()

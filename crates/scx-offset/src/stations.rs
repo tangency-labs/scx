@@ -668,7 +668,7 @@ mod tests {
                 owed: Owed::CreaseStations
             }
         );
-        assert!(met.record.acc.length().mm() <= res.approx().mm());
+        assert!(met.record.acc.reveal_length().mm() <= res.approx().mm());
         for i in 0..=11 {
             let t = 5.5 * f64::from(i) / 11.0;
             let p = met.curve.point(t);
@@ -800,7 +800,7 @@ mod tests {
             }
         }
         let r = sampled_record(0.25, Owed::TracedSpan).unwrap();
-        assert!((r.acc.length().mm() - 0.25).abs() < 1e-15);
+        assert!((r.acc.reveal_length().mm() - 0.25).abs() < 1e-15);
         assert!(matches!(
             r.basis,
             Basis::Sampled {

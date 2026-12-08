@@ -161,7 +161,7 @@ pub(crate) fn revolution(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Revolution)),
         other => other?,
     };
-    let acc = rec.accuracy.length();
+    let acc = rec.accuracy.reveal_length();
     revolved(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
         .map_err(|e| made(&e, Waits::Revolution))
 }
@@ -179,6 +179,6 @@ pub(crate) fn extrusion(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Extrusion)),
         other => other?,
     };
-    let acc = rec.accuracy.length();
+    let acc = rec.accuracy.reveal_length();
     extruded(&g, a, acc, reach, rec.budget, rec.stop).map_err(|e| made(&e, Waits::Extrusion))
 }

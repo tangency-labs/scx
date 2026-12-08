@@ -172,7 +172,7 @@ fn loft_guided_within(
 
 /// Refuses a `tolerance` below the document's resolution.
 pub(super) fn check_tolerance(tolerance: Accuracy, doc: Document) -> Result<(), LoftError> {
-    let tol = tolerance.length().mm();
+    let tol = tolerance.reveal_length().mm();
     if tol.is_nan() || tol < doc.resolution().zone().mm() {
         return Err(LoftError::Refused(LoftRefusal::Tolerance { value: tol }));
     }
@@ -265,7 +265,7 @@ pub(super) fn rounds(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rounds, LoftError> {
-    let tol = tolerance.length().mm();
+    let tol = tolerance.reveal_length().mm();
     let rails = guides.rails();
     let mut wires: Vec<Held> = Vec::with_capacity(start.len());
     for (k, s) in start.into_iter().enumerate() {

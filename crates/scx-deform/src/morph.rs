@@ -1531,7 +1531,7 @@ pub fn morph(
                 .record()
                 .bound
                 .as_ref()
-                .map_or(zone, |r| r.acc.length().mm().max(zone));
+                .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
             let em = miss.get(i).copied().unwrap_or(0.0);
             let curve = curves.get(i).and_then(Option::as_ref);
             let gap_refused = || {
@@ -1624,7 +1624,9 @@ pub fn morph(
             continue;
         }
         let old = e.accuracy();
-        let mm = r.max(old.map_or(0.0, |a| a.acc.length().mm())).max(zone);
+        let mm = r
+            .max(old.map_or(0.0, |a| a.acc.reveal_length().mm()))
+            .max(zone);
         let acc = if at(&sure, i) && r > 0.0 {
             certified(mm, old.map(|a| a.basis))?
         } else {
@@ -1659,7 +1661,7 @@ fn unpadded(body: &Brep, bx: Extent3d) -> Option<Extent3d> {
     let acc = body
         .faces()
         .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
+        .map(|a| a.reveal_length().mm())
         .fold(0.0, f64::max);
     let m = acc + body.resolution().zone().mm();
     let (lo, hi) = (bx.min(), bx.max());

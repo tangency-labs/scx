@@ -332,7 +332,7 @@ fn same_records(b: &Brep, c: &Brep) -> bool {
     let loops = |f: &FaceRecord| {
         let mut loops = f.loops.clone();
         for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
-            u.bound = u.bound.take().filter(|r| r.acc.length() != zone);
+            u.bound = u.bound.take().filter(|r| r.acc.reveal_length() != zone);
         }
         loops
     };
@@ -398,10 +398,16 @@ fn bounds_scale_with_the_map() {
     assert!(b.edges().all(|e| e.accuracy().is_none()));
     let (m, _) = moved(&b, &scale(8.0));
     for e in m.edges() {
-        assert_eq!(e.accuracy().map(|r| r.acc.length().mm()), Some(8.0 * zone));
+        assert_eq!(
+            e.accuracy().map(|r| r.acc.reveal_length().mm()),
+            Some(8.0 * zone)
+        );
     }
     for v in m.vertices() {
-        assert_eq!(v.accuracy().map(|r| r.acc.length().mm()), Some(8.0 * zone));
+        assert_eq!(
+            v.accuracy().map(|r| r.acc.reveal_length().mm()),
+            Some(8.0 * zone)
+        );
     }
     // Back down to the resolution: within it again.
     let (r, _) = moved(&m, &scale(8.0).inverse().unwrap());
@@ -492,7 +498,7 @@ fn a_similarity_keeps_certified_records() {
             let Basis::Certified(c) = r.basis else {
                 panic!("{name}: {:?}", r.basis);
             };
-            for got in [r.acc.length().mm(), c.bound.mm()] {
+            for got in [r.acc.reveal_length().mm(), c.bound.mm()] {
                 let added = got - bound * k;
                 assert!(added > 0.0 && added < 1.0e-12, "{name}: {got:e}");
             }
@@ -589,7 +595,7 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
     for f in r.faces() {
         for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
             let rec = u.bound().copied().expect("a use's record dropped");
-            assert_eq!(rec.acc.length().mm(), bound);
+            assert_eq!(rec.acc.reveal_length().mm(), bound);
             let is_picked = f.id() == face && u.edge().id() == picked;
             match rec.basis {
                 Basis::Unproven(c) if is_picked => {
@@ -613,7 +619,7 @@ fn repeated_round_trips_do_not_grow_the_records() {
     let largest = |b: &Brep| {
         b.faces()
             .filter_map(Face::accuracy)
-            .map(|a| a.length().mm())
+            .map(|a| a.reveal_length().mm())
             .fold(0.0, f64::max)
     };
     let zone = doc().resolution().zone().mm();

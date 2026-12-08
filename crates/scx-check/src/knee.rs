@@ -74,7 +74,7 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
     if cert.claim != Claim::CurveToIntersection {
         return None;
     }
-    let a = acc.acc.length().mm();
+    let a = acc.acc.reveal_length().mm();
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
@@ -88,7 +88,7 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
         };
         let uv = trim.point(t);
         let surface = u.face().surface();
-        let slack = a + u.bound().map_or(0.0, |b| b.acc.length().mm());
+        let slack = a + u.bound().map_or(0.0, |b| b.acc.reveal_length().mm());
         // a NaN distance is refused too
         let off = surface.point(uv).distance(p);
         if !matches!(

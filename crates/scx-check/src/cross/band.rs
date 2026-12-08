@@ -579,7 +579,7 @@ fn band_of(
     ]
     .into_iter()
     .flatten()
-    .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
+    .fold(0.0f64, |a, r| a.max(r.acc.reveal_length().mm()));
     // Whether either face has a narrow end: only then is a slanted side tubed (below).
     let narrowed = ends.iter().any(|e| !e.is_empty());
     for (((face, surface), bx), ends) in faces.into_iter().zip(surfaces).zip(boxes).zip(ends) {
@@ -592,7 +592,9 @@ fn band_of(
         let found = found?;
         // The edge lies within the pcurve's recorded bound of its image: the face's accuracy
         // on this edge (module doc), not over the whole face.
-        let acc = found.bound().map_or(own, |r| own.max(r.acc.length().mm()));
+        let acc = found
+            .bound()
+            .map_or(own, |r| own.max(r.acc.reveal_length().mm()));
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,

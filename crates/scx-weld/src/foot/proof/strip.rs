@@ -328,7 +328,10 @@ impl Joint<'_> {
         }
         let face_pad = faces
             .iter()
-            .map(|f| f.accuracy().map_or(zone, |a| a.length().mm().max(zone)))
+            .map(|f| {
+                f.accuracy()
+                    .map_or(zone, |a| a.reveal_length().mm().max(zone))
+            })
             .fold(zone, f64::max);
         let mut band = Band {
             i,
@@ -357,7 +360,7 @@ impl Joint<'_> {
             // its points are taken that far about its curve against the strip's enclosure
             let pad = edge
                 .accuracy()
-                .map_or(zone, |a| a.acc.length().mm().max(zone))
+                .map_or(zone, |a| a.acc.reveal_length().mm().max(zone))
                 + face_pad;
             for span in pieces(curve, interval.min(), interval.max()) {
                 // this edge span's pairs with the joint's pieces, only within what is left of

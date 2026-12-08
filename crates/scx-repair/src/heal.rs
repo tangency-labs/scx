@@ -243,7 +243,7 @@ pub fn heal(
 /// The reach of a recorded accuracy: finish's rule, at least the zone.
 pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
     let zone = res.zone().mm();
-    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
+    recorded.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 fn ivl3(p: Point3) -> Point3<Ivl> {

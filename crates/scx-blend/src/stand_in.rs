@@ -166,7 +166,7 @@ pub(crate) fn surface_stands_for(
 /// bound is beyond `acc`.
 fn revolved(s: &Surface, over: &Extent2d, acc: Accuracy) -> Option<Surface> {
     recognize_revolution(s, over, acc)
-        .filter(|r| r.deviation <= acc.length())
+        .filter(|r| r.deviation <= acc.reveal_length())
         .map(|r| r.surface)
         .filter(|k| matches!(k, Surface::Cylinder(_) | Surface::Cone(_)))
 }
@@ -209,7 +209,7 @@ fn recognised(
                 | Surface::Torus(_)),
             deviation,
             ..
-        })) if deviation <= acc.length() => Some(surface),
+        })) if deviation <= acc.reveal_length() => Some(surface),
         Err(SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
         Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
         Ok(_) => None,

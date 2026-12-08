@@ -408,7 +408,10 @@ fn swept_cut_rounds(check_seam: bool) {
         // only findings at a vertex wider than a millimetre are let through.
         let wide: Vec<_> = made
             .vertices()
-            .filter(|v| v.accuracy().is_some_and(|a| a.acc.length().mm() > 1.0))
+            .filter(|v| {
+                v.accuracy()
+                    .is_some_and(|a| a.acc.reveal_length().mm() > 1.0)
+            })
             .map(scx_brep::Vertex::id)
             .collect();
         let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();

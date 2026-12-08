@@ -754,7 +754,7 @@ fn turned_far(m: &Imprint, f: FaceId, s: &Surface) -> Option<f64> {
             return None;
         };
         let (hull, err) = curve.hull_points(interval.min(), interval.max())?;
-        let acc = recorded(edge.accuracy()).map_or(0.0, |a| a.length().mm());
+        let acc = recorded(edge.accuracy()).map_or(0.0, |a| a.reveal_length().mm());
         widen = widen.max(err * 3.0_f64.sqrt() + acc);
         points.extend(hull);
     }

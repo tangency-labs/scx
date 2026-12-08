@@ -143,7 +143,9 @@ fn corner_edges(body: &Brep, near: Point3, which: &[Which]) -> Vec<(EdgeId, f64)
             Which::YTorus
         };
         if which.contains(&kind) {
-            let accuracy = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            let accuracy = e
+                .accuracy()
+                .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
             out.push((e.id(), accuracy));
         }
     }

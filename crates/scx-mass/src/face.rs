@@ -321,7 +321,7 @@ pub(crate) fn closing(u: scx_brep::Use<'_>) -> Option<f64> {
     edge.uses()
         .filter_map(scx_brep::Use::bound)
         .chain(edge.accuracy())
-        .map(|r| r.acc.length().mm())
+        .map(|r| r.acc.reveal_length().mm())
         .reduce(f64::max)
 }
 

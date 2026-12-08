@@ -351,7 +351,7 @@ fn scaled(
     let changed = rec.is_some_and(|r| grow > 1.0 || matches!(r.basis, Basis::Certified(_)));
     // a Sampled record stays at any size: dropping it would read as a bound
     Ok(scaled_use(rec, grow, zone)?
-        .filter(|r| !changed || r.acc.length() > zone || r.basis.owed().is_some()))
+        .filter(|r| !changed || r.acc.reveal_length() > zone || r.basis.owed().is_some()))
 }
 
 /// [`scaled`] for a use's bound, kept inside the zone too: a use's `None` says its pcurve is
@@ -376,7 +376,7 @@ fn scaled_use(
         return Ok(Some(Arc::clone(rec)));
     }
     let k = grow.max(1.0);
-    let acc = rec.acc.length() * k;
+    let acc = rec.acc.reveal_length() * k;
     let up = |mut c: Cert| {
         c.bound = c.bound * k;
         c
@@ -403,7 +403,7 @@ fn widened(
     let scaled = scaled_use(rec, grow, zone)?;
     let base = scaled
         .as_ref()
-        .map_or_else(|| zone * grow.max(1.0), |r| r.acc.length().max(zone));
+        .map_or_else(|| zone * grow.max(1.0), |r| r.acc.reveal_length().max(zone));
     let total = base + Length::from_mm(bound);
     let acc = Accuracy::new(total).ok_or(())?;
     let basis = match scaled.map(|r| r.basis) {
@@ -561,7 +561,11 @@ impl Edges<'_> {
         // box is the fallback.
         let own = match &g.shape {
             EdgeShape::Curve { curve, interval } => {
-                let pad = g.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm()) + self.zone.mm();
+                let pad = g
+                    .accuracy
+                    .as_ref()
+                    .map_or(0.0, |r| r.acc.reveal_length().mm())
+                    + self.zone.mm();
                 self.map
                     .stretch_curve(curve, *interval, pad * (1.0 + 4.0 * f64::EPSILON))
             }
@@ -648,7 +652,7 @@ impl Edges<'_> {
         image
             .accuracy
             .as_ref()
-            .map_or(zone, |r| r.acc.length().mm().max(zone))
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
     }
 
     fn grow(&self, id: EdgeId) -> f64 {
@@ -1095,7 +1099,9 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         if !point.is_finite() {
             return Err(overflow(id.into()));
         }
-        let reach = v.accuracy().map_or(zone, |r| r.acc.length().max(zone));
+        let reach = v
+            .accuracy()
+            .map_or(zone, |r| r.acc.reveal_length().max(zone));
         let grow = Extent3d::from_point(v.point())
             .and_then(|b| b.expanded(reach.mm() + zone.mm()))
             .and_then(|b| map.stretch(&b))
@@ -1244,7 +1250,7 @@ mod tests {
             acc: Accuracy::new(Length::from_mm(2e-6)).unwrap(),
             basis: Basis::Measured,
         });
-        let mm = |r: Option<Arc<Recorded>>| r.map(|r| r.acc.length().mm());
+        let mm = |r: Option<Arc<Recorded>>| r.map(|r| r.acc.reveal_length().mm());
         for (grow, want) in [(0.5, 2e-6), (1.0, 2e-6), (2.0, 4e-6)] {
             assert_eq!(
                 mm(scaled_use(Some(&small), grow, zone).unwrap()),

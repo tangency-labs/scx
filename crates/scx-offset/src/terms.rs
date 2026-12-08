@@ -559,7 +559,7 @@ impl Samples {
             .map(|v| {
                 (
                     v.point(),
-                    tol + v.accuracy().map_or(0.0, |r| r.acc.length().mm()),
+                    tol + v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()),
                 )
             })
             .collect();
@@ -567,7 +567,7 @@ impl Samples {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return None;
             };
-            let acc = tol + e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            let acc = tol + e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
             Some((curve.point(interval.mid()), acc))
         }));
         Self(at)

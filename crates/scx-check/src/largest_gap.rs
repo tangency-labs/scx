@@ -68,7 +68,7 @@ pub struct Gap {
 
 /// The sum of the recorded accuracies, `None` where none is recorded.
 fn added(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Length> {
-    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
+    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.reveal_length().mm());
     match (mm(a), mm(b)) {
         (None, None) => None,
         (x, y) => Some(Length::from_mm(x.unwrap_or(0.0) + y.unwrap_or(0.0))),

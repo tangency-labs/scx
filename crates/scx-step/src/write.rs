@@ -368,7 +368,7 @@ fn axis_item(w: &mut Writer, f: &Frame) -> Result<u64, P21Error> {
 
 /// The coarsest accuracy of `b`'s edges and vertices and its own resolution, mm.
 fn loosest(b: &Brep) -> f64 {
-    let acc = |a: Option<&scx_num::cert::Recorded>| a.map_or(0.0, |r| r.acc.length().mm());
+    let acc = |a: Option<&scx_num::cert::Recorded>| a.map_or(0.0, |r| r.acc.reveal_length().mm());
     b.edges()
         .map(|e| acc(e.accuracy()))
         .chain(b.vertices().map(|v| acc(v.accuracy())))

@@ -688,7 +688,10 @@ impl Pair<'_> {
                     return None;
                 }
                 let zone = self.body.resolution().zone().mm();
-                let err = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone)) + rv;
+                let err = e
+                    .accuracy()
+                    .map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
+                    + rv;
                 // `w = coefficient s^2` away from `out` along the branch from the node to the
                 // edge's other end.
                 let reach = other / 2.0;

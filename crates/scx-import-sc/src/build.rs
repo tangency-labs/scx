@@ -616,7 +616,9 @@ fn poles(s: &Surface) -> Vec<Point3> {
 /// Whether `v` is within its reach (the zone, or its recorded accuracy past it) of a pole.
 fn at_pole(draft: &Draft, v: VertexId, poles: &[Point3], zone: f64) -> bool {
     draft.vertex(v).is_some_and(|x| {
-        let reach = x.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let reach = x
+            .accuracy()
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         poles.iter().any(|&p| (x.point() - p).length() <= reach)
     })
 }
@@ -756,7 +758,7 @@ fn at_collapsed_sides(
             let Some(vx) = draft.vertex(v) else { continue };
             let reach = vx
                 .accuracy()
-                .map_or(zone, |r| r.acc.length().mm().max(zone));
+                .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
             let at = vx.point();
             // The whole segment's image within the reach of the vertex, certified by the gap
             // search against the vertex as a constant curve (EC2b; nine points before). Not

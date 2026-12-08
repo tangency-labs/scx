@@ -189,7 +189,7 @@ fn apart(body: &Brep, a: Face<'_>, b: Face<'_>) -> bool {
             .iter()
             .flat_map(|p| p.to_array().map(f64::abs))
             .fold(1.0, f64::max);
-        let grown = acc(q).length().mm() + res.zone().mm() - 64.0 * f64::EPSILON * reach;
+        let grown = acc(q).reveal_length().mm() + res.zone().mm() - 64.0 * f64::EPSILON * reach;
         lo + grown >= -allowed || hi - grown <= allowed
     };
     side(a, b) || side(b, a)

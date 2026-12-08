@@ -299,7 +299,7 @@ fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
             let Curve2::Line(_) = pc else {
                 panic!("the flank's pcurve of a rod helix is no uv line: {pc:?}")
             };
-            let acc = u.bound().map_or(0.0, |r| r.acc.length().mm());
+            let acc = u.bound().map_or(0.0, |r| r.acc.reveal_length().mm());
             // The wall's bound, and the rounding the certificate adds (2e-14 here).
             assert!(
                 acc <= wall.bound() + 1e-12,
@@ -1045,7 +1045,7 @@ fn a_step_inside_the_resolution_is_recorded_and_closed() {
                     match u.bound() {
                         None => assert!(off < 1e-13, "{what}: {off} unrecorded"),
                         Some(r) => {
-                            let r = r.acc.length().mm();
+                            let r = r.acc.reveal_length().mm();
                             assert!(
                                 r >= off && r <= 1.05 * off + zone.mm() / 512.0,
                                 "{what}: {r} for a step of {off}"

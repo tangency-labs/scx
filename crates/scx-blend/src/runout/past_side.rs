@@ -227,7 +227,7 @@ fn reaching(
         on_g_tol: body
             .face(g)
             .and_then(scx_brep::Face::accuracy)
-            .map_or(zone, |a| a.length().mm().max(zone)),
+            .map_or(zone, |a| a.reveal_length().mm().max(zone)),
     };
     let far_on_g = far_v.edges().any(|x| x.fins().any(|u| u.face == g));
     let ball = if far_on_g {
@@ -400,7 +400,7 @@ pub(crate) fn overflow(
         on_g_tol: body
             .face(g)
             .and_then(scx_brep::Face::accuracy)
-            .map_or(zone, |a| a.length().mm().max(zone)),
+            .map_or(zone, |a| a.reveal_length().mm().max(zone)),
     };
     // `e_k` from the vertex on, continued across seams' vertices (the pin's
     // `side_edge_chain_to`, [`crate::chain::side_chain`])

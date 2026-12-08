@@ -308,7 +308,7 @@ fn area(b: &Brep) -> f64 {
 /// The largest recorded accuracy or use bound of `b`, at least the zone.
 fn largest_bound(b: &Brep) -> f64 {
     let zone = b.resolution().zone().mm();
-    let acc = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm());
+    let acc = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm());
     let v = b.vertices().map(|v| acc(v.accuracy())).fold(zone, f64::max);
     let e = b.edges().map(|e| acc(e.accuracy())).fold(zone, f64::max);
     let u = b
@@ -324,7 +324,7 @@ fn largest_bound(b: &Brep) -> f64 {
 /// pin's heal does last (`tighten_wide_tolerances`, #25309).
 fn no_accuracy_grew(before: &Brep, after: &Brep) {
     let zone = before.resolution().zone().mm();
-    let mm = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let mm = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     for v in after.vertices() {
         let was = before.vertex(v.id()).unwrap();
         assert!(mm(v.accuracy()) <= mm(was.accuracy()), "{}", v.id());
@@ -810,7 +810,7 @@ fn a_hair_step_heals_where_the_accuracy_covers_a_real_gap() {
         .id();
     let v = h.vertex(corner).unwrap();
     assert_eq!(v.point(), p(10.0, 0.0, gap));
-    assert_eq!(v.accuracy().map(|r| r.acc.length().mm()), Some(1e-3));
+    assert_eq!(v.accuracy().map(|r| r.acc.reveal_length().mm()), Some(1e-3));
 }
 
 /// Pin `a_hair_step_with_a_triangular_cap_heals`: the cap's corners and the riser's right
@@ -1026,7 +1026,7 @@ fn a_sliver_wider_than_its_reach_is_refused_and_one_with_a_larger_side_keeps_it(
         healed_to(&b, &done.body, (10, 15, 7), hair_step_volume(STEP));
         let kept = done.changes.edges.merged[0].survivor;
         let acc = done.body.edge(kept).unwrap().accuracy().unwrap();
-        assert_eq!(acc.acc.length().mm(), 1.8 * STEP);
+        assert_eq!(acc.acc.reveal_length().mm(), 1.8 * STEP);
     }
 }
 
@@ -1108,7 +1108,9 @@ fn a_re_ended_line_ends_on_its_exact_far_vertex() {
         let ends = [curve.point(interval.min()), curve.point(interval.max())];
         for (v, end) in e.ends().into_iter().zip(ends) {
             let v = h.vertex(v).unwrap();
-            if v.accuracy().is_some_and(|r| r.acc.length().mm() == 0.0) {
+            if v.accuracy()
+                .is_some_and(|r| r.acc.reveal_length().mm() == 0.0)
+            {
                 assert_eq!(end, v.point(), "{}", e.id());
             }
         }

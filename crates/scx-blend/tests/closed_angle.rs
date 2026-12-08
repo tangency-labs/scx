@@ -239,7 +239,7 @@ fn the_closed_mitre_is_on_both_ends_of_the_round() {
         let zone = out.resolution().zone().mm();
         let tol = mitre
             .accuracy()
-            .map_or(zone, |a| a.acc.length().mm().max(zone));
+            .map_or(zone, |a| a.acc.reveal_length().mm().max(zone));
         let EdgeShape::Curve { curve, interval } = mitre.shape() else {
             panic!("r {r}: the mitre is collapsed");
         };

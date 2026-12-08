@@ -115,7 +115,7 @@ fn an_elliptic_nurbs_tube_offset_whole_keeps_its_seam_closed_and_smooth() {
         assert_eq!(class(&done.body), Class::Solid, "{d}");
         let wall = done.body.face(faces[0]).unwrap();
         // the side lies within its recorded accuracy of the true offset, over its area
-        let acc = wall.accuracy().map_or(0.0, |x| x.length().mm());
+        let acc = wall.accuracy().map_or(0.0, |x| x.reveal_length().mm());
         let want = (PI * a * b + p * d + PI * d * d) * (10.0 + 2.0 * d);
         let bar = acc * (p + 2.0 * PI * d) * (10.0 + 2.0 * d);
         let got = vol(&done.body);

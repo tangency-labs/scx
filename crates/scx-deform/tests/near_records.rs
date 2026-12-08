@@ -60,7 +60,7 @@ fn sheet(s: NurbsSurface<3>) -> Reference {
 fn largest_record(b: &Brep) -> f64 {
     b.faces()
         .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
+        .map(|a| a.reveal_length().mm())
         .fold(0.0, f64::max)
 }
 
@@ -137,7 +137,7 @@ fn a_shear_inside_the_resolution_records_what_its_fits_stand_off_and_closes_the_
             // use keeps a bound of its own
             let zone = out.resolution().zone().mm();
             for e in out.edges() {
-                let acc = e.accuracy().map(|r| r.acc.length().mm());
+                let acc = e.accuracy().map(|r| r.acc.reveal_length().mm());
                 assert!(acc.is_some_and(|a| a >= zone), "{what}: edge {acc:?}");
             }
             assert!(

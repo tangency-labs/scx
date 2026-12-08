@@ -320,7 +320,7 @@ fn the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume() {
     for f in &rounds {
         let acc = f
             .accuracy()
-            .map_or_else(|| made.resolution().zone().mm(), |a| a.length().mm());
+            .map_or_else(|| made.resolution().zone().mm(), |a| a.reveal_length().mm());
         let area = scx_mass::face_area(
             *f,
             scx_mass::RelAccuracy::new(1e-9).unwrap(),

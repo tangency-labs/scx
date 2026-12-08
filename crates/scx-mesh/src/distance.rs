@@ -937,7 +937,7 @@ impl<'b> Faces<'b> {
                     }
                 }
             }
-            let acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+            let acc = face.accuracy().map_or(0.0, |a| a.reveal_length().mm());
             if place.len() <= id.index() {
                 place.resize(id.index() + 1, None);
             }

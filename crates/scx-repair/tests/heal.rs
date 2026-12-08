@@ -204,7 +204,7 @@ fn area(b: &Brep) -> f64 {
 /// The largest recorded accuracy or use bound of `b`.
 fn largest_bound(b: &Brep) -> f64 {
     let zone = b.resolution().zone().mm();
-    let acc = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm());
+    let acc = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm());
     let v = b.vertices().map(|v| acc(v.accuracy())).fold(zone, f64::max);
     let e = b.edges().map(|e| acc(e.accuracy())).fold(zone, f64::max);
     let u = b
@@ -217,7 +217,7 @@ fn largest_bound(b: &Brep) -> f64 {
 /// Every vertex's and edge's accuracy in `after` is at most what the entity had in
 /// `before` (the survivor keeps its own; a rebuilt edge keeps its own).
 fn no_accuracy_grew(before: &Brep, after: &Brep) {
-    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
+    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.reveal_length().mm());
     for v in after.vertices() {
         let was = before.vertex(v.id()).unwrap();
         assert_eq!(mm(v.accuracy()), mm(was.accuracy()), "{}", v.id());

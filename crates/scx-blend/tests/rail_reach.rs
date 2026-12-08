@@ -153,7 +153,7 @@ fn margin(body: &Brep, e: EdgeId) -> f64 {
     1000.0
         * edge
             .accuracy()
-            .map_or(zone, |r| r.acc.length().mm().max(zone))
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 fn blended(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<Brep, InsertError> {

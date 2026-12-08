@@ -176,7 +176,7 @@ fn plan(
     };
     let reach = edge
         .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
+        .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     let mut need: Option<f64> = None;
     for &f in &off.faces {
         let Some(face) = body.face(f) else { continue };
@@ -227,7 +227,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
     // A reach: the recorded accuracy, at least the zone (finish's rule).
     let zone = body.resolution().zone();
     let acc = |r: Option<&Recorded>| match r {
-        Some(r) if r.acc.length().mm() > zone.mm() => Some(r.acc),
+        Some(r) if r.acc.reveal_length().mm() > zone.mm() => Some(r.acc),
         _ => Accuracy::new(zone),
     };
     let mut raised = Vec::new();
@@ -249,7 +249,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
             .find(|u| u.record().edge == e && u.sense() == fin.sense)?
             .bound();
         let before = acc(before_bound)?;
-        if need <= before.length().mm() {
+        if need <= before.reveal_length().mm() {
             continue;
         }
         let rec = measured(need)?;

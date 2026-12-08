@@ -1495,10 +1495,10 @@ fn place_matched(
         let before = edge
             .accuracy()
             .map(|x| x.acc)
-            .filter(|a| a.length().mm() > zone.mm())
+            .filter(|a| a.reveal_length().mm() > zone.mm())
             .or_else(|| Accuracy::new(zone))
             .ok_or_else(defect)?;
-        if need <= before.length().mm()
+        if need <= before.reveal_length().mm()
             || raised
                 .iter()
                 .any(|x: &Raise| x.entity == Entity::Edge(r.edge))
@@ -1654,10 +1654,10 @@ fn place_on(
             .ok_or_else(defect)?
             .accuracy()
             .map(|r| r.acc)
-            .filter(|a| a.length().mm() > zone.mm())
+            .filter(|a| a.reveal_length().mm() > zone.mm())
             .or_else(|| Accuracy::new(zone))
             .ok_or_else(defect)?;
-        if need <= before.length().mm()
+        if need <= before.reveal_length().mm()
             || raised
                 .iter()
                 .any(|r: &Raise| r.entity == Entity::Edge(p.edge))

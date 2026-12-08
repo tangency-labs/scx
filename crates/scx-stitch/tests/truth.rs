@@ -507,8 +507,8 @@ fn use_bounds(b: &Brep) -> Vec<f64> {
                 continue;
             };
             assert_eq!(c.claim, scx_num::cert::Claim::PcurveOnSurface);
-            assert_eq!(c.bound, r.acc.length());
-            out.push(r.acc.length().mm());
+            assert_eq!(c.bound, r.acc.reveal_length());
+            out.push(r.acc.reveal_length().mm());
         }
     }
     out

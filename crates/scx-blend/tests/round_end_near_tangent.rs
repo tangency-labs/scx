@@ -279,8 +279,14 @@ fn a_knee_sized_reading_where_the_crossing_is_wide_still_fails() {
             else {
                 return None;
             };
-            (c.claim == Claim::CurveToIntersection)
-                .then(|| (e.id(), Arc::clone(n), interval.mid(), r.acc.length().mm()))
+            (c.claim == Claim::CurveToIntersection).then(|| {
+                (
+                    e.id(),
+                    Arc::clone(n),
+                    interval.mid(),
+                    r.acc.reveal_length().mm(),
+                )
+            })
         })
         .expect("a certified crossing edge");
     let edge = got.edge(id).unwrap();

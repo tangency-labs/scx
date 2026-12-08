@@ -371,7 +371,8 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
     if !matches!(face.surface(), Surface::Plane(_)) {
         return None;
     }
-    let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+    let acc =
+        |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
     let mut far: Vec<(f64, f64)> = Vec::new();
     let mut far_edges = Vec::new();
     let mut tolerance = 0.0_f64;
@@ -691,7 +692,8 @@ fn closes_at_level(
     stop: &Stop,
 ) -> Option<Closing> {
     let face = body.face(c)?;
-    let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+    let acc =
+        |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()));
     let mut far: Vec<(f64, f64)> = Vec::new();
     let mut tolerance = 0.0_f64;
     let mut on = false;

@@ -404,7 +404,7 @@ fn use_needs(
                 let Some(bound) = u.bound.as_deref() else {
                     continue;
                 };
-                let was = bound.acc.length().mm();
+                let was = bound.acc.reveal_length().mm();
                 if !Over::Stated(floor).asks(Some(bound), was.max(zone), zone, f64::INFINITY) {
                     continue;
                 }

@@ -110,7 +110,7 @@ fn lift(b: &Brep, edge: EdgeId, face: FaceId) -> (Curve2, f64, Option<f64>) {
         let t = interval.min() + (interval.max() - interval.min()) * (k as f64 / 200.0);
         worst = worst.max((s.point(pc.point(t)) - curve.point(t)).length());
     }
-    let bound = u.bound().map(|r| r.acc.length().mm());
+    let bound = u.bound().map(|r| r.acc.reveal_length().mm());
     (pc.clone(), worst, bound)
 }
 

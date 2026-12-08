@@ -350,7 +350,7 @@ fn a_spline_proved_on_the_cylinder_beside_it_goes_onto_it() {
         // what the edges say of their distance takes in the spline's from the cylinder
         for e in c.body.edges() {
             if let Some(r) = e.accuracy() {
-                let acc = r.acc.length().mm();
+                let acc = r.acc.reveal_length().mm();
                 assert!(acc >= 2.0 * tol + off.abs(), "{off}: {acc}");
                 assert!(acc <= 4.0 * tol, "{off}: {acc}");
             }
@@ -392,7 +392,7 @@ fn a_record_takes_in_how_far_its_face_moved() {
             ..stated(3e-6)
         };
         let got = farther(&rec, by).unwrap();
-        let acc = got.acc.length().mm();
+        let acc = got.acc.reveal_length().mm();
         assert!((4e-6..4.000_001e-6).contains(&acc), "{acc}");
         got.basis
     };

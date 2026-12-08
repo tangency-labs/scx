@@ -178,7 +178,10 @@ fn a_plate_read_at_a_files_tolerance_is_narrowed_to_what_the_letter_needs() {
     assert_eq!(got.len(), 44);
     for r in got {
         assert_eq!(r.basis, Basis::Measured);
-        assert!((r.acc.length().mm() - 0.000375).abs() <= 1e-12, "{r:?}");
+        assert!(
+            (r.acc.reveal_length().mm() - 0.000375).abs() <= 1e-12,
+            "{r:?}"
+        );
     }
     let found = run(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
@@ -230,7 +233,7 @@ fn a_stated_accuracy_over_a_real_gap_keeps_the_gap() {
     let done = run(|cx| narrowed(&moved, &tiny, cx)).unwrap();
     let acc = done.body.vertex(corner).unwrap().accuracy().unwrap();
     let zone = doc().resolution().zone().mm();
-    let got = acc.acc.length().mm();
+    let got = acc.acc.reveal_length().mm();
     // the ends' gap is held by the two reaches added: the edges' (the need) and the vertex's
     let need = 1e-3 / 8.0;
     assert!((got + need - gap).abs() <= zone, "{got}");

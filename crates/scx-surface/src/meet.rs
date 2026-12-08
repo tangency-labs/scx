@@ -98,7 +98,7 @@ pub fn points_meet(
     b_acc: Accuracy,
 ) -> Result<Meet, MeetError> {
     let distance = point_point_gap(a, b).map_err(|_| MeetError::NotFinite)?;
-    let (a_mm, b_mm) = (a_acc.length().mm(), b_acc.length().mm());
+    let (a_mm, b_mm) = (a_acc.reveal_length().mm(), b_acc.reveal_length().mm());
     if distance.upper() <= sum_down(a_mm, b_mm) {
         let joined = a_mm.max(sum_up(b_mm, distance.upper()));
         let accuracy = Accuracy::new(Length::from_mm(joined)).ok_or(MeetError::NotFinite)?;

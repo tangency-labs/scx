@@ -32,7 +32,7 @@ fn frame(o: [f64; 3]) -> Frame {
 fn largest_record(b: &Brep) -> f64 {
     b.faces()
         .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
+        .map(|a| a.reveal_length().mm())
         .fold(0.0, f64::max)
 }
 

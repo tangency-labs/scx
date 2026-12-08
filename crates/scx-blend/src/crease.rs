@@ -1711,10 +1711,10 @@ fn strip_below_resolution(
         return Ok(None);
     };
     let zone = at.resolution().zone().mm();
-    let face_acc = face.accuracy().map_or(0.0, |x| x.length().mm());
+    let face_acc = face.accuracy().map_or(0.0, |x| x.reveal_length().mm());
     for g in at.edges() {
         budget.charge(1)?;
-        let edge_acc = g.accuracy().map_or(0.0, |x| x.acc.length().mm());
+        let edge_acc = g.accuracy().map_or(0.0, |x| x.acc.reveal_length().mm());
         let reach = zone.max(face_acc).max(edge_acc);
         let mut along = true;
         for k in [0.25, 0.5, 0.75] {
@@ -1765,7 +1765,7 @@ fn strip_fit(body: &Brep, asks: &[BlendAsk], rounds: &[Round]) -> Option<f64> {
         .resolution()
         .zone()
         .mm()
-        .max(first.accuracy().map_or(0.0, |x| x.acc.length().mm()));
+        .max(first.accuracy().map_or(0.0, |x| x.acc.reveal_length().mm()));
     Some((size - MARGIN * tol).max(0.0))
 }
 

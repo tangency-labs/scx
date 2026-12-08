@@ -2223,7 +2223,7 @@ fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Rec
         (None, None) => None,
         (Some(r), None) | (None, Some(r)) => Some(Arc::new(*r)),
         (Some(p), Some(q)) => {
-            let (wide, narrow) = if p.acc.length().mm() >= q.acc.length().mm() {
+            let (wide, narrow) = if p.acc.reveal_length().mm() >= q.acc.reveal_length().mm() {
                 (p, q)
             } else {
                 (q, p)

@@ -198,7 +198,7 @@ pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
 
 /// How far to grow a box for `acc` under `resolution`, rounded up.
 fn margin(acc: Option<Accuracy>, resolution: Resolution) -> f64 {
-    round_up(acc.map_or(0.0, |a| a.length().mm()) + resolution.zone().mm())
+    round_up(acc.map_or(0.0, |a| a.reveal_length().mm()) + resolution.zone().mm())
 }
 
 /// The face's grown box (see [`Face::bounding_box`]).

@@ -146,7 +146,7 @@ pub(crate) fn analytic_of(
         return Ok(None);
     };
     match read.recognized(acc, budget, stop) {
-        Ok(Some(r)) if r.deviation <= acc.length() => Ok(Some(r.surface)),
+        Ok(Some(r)) if r.deviation <= acc.reveal_length() => Ok(Some(r.surface)),
         Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
             Err(Halt::Exhausted(Exhausted { limit }))
         }
@@ -502,8 +502,12 @@ pub(crate) fn floor_profile(
             let middle = seen(frame, curve.point(interval.evaluate(0.5)));
             let (start, end) = (u.start(), u.end());
             let allow = crate::chain::accuracy(body, edge)
-                .max(start.accuracy().map_or(zone, |r| r.acc.length().mm()))
-                .max(end.accuracy().map_or(zone, |r| r.acc.length().mm()));
+                .max(
+                    start
+                        .accuracy()
+                        .map_or(zone, |r| r.acc.reveal_length().mm()),
+                )
+                .max(end.accuracy().map_or(zone, |r| r.acc.reveal_length().mm()));
             let side = Side {
                 trace,
                 start: seen(frame, start.point()),

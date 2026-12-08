@@ -593,7 +593,7 @@ fn gordon_across_within(
         places: places(&net, &across)?,
         across,
         size: net.size()?,
-        zone: accuracy.length().mm(),
+        zone: accuracy.reveal_length().mm(),
     };
     let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), cx, budget, stop)?;
     Ok(Made {
@@ -850,7 +850,7 @@ fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
-    let zone = accuracy.length().mm();
+    let zone = accuracy.reveal_length().mm();
     let exact_surface = if holds.is_some_and(Holds::strengthened) {
         None
     } else {
@@ -2560,7 +2560,7 @@ fn bound(
         };
         let got = certificate.bound(node(*a), node(*b), accuracy, budget, stop)?;
         out = worse(out, got);
-        if !matches!(out, SpanBound::Bounded(x) if x.mm() <= accuracy.length().mm()) {
+        if !matches!(out, SpanBound::Bounded(x) if x.mm() <= accuracy.reveal_length().mm()) {
             break;
         }
     }
@@ -2578,7 +2578,7 @@ fn refit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, Vec<SpanBound>, GordonFit, Tols), PatchError> {
-    let zone = accuracy.length().mm();
+    let zone = accuracy.reveal_length().mm();
     let factors = |family: usize| holds.map_or([1.0, 1.0], |h| h.factors(family));
     let held = |family: usize| {
         holds.map_or([None, None], |h| {

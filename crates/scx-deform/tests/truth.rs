@@ -281,7 +281,7 @@ fn a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix() {
         .accuracy()
         .unwrap()
         .acc
-        .length()
+        .reveal_length()
         .mm();
     assert!(
         acc > gap && acc <= zone * grow + aim * (1.0 + 1e-9),
@@ -298,7 +298,7 @@ fn a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix() {
         };
         assert_eq!(n.degree(), scx_surface::PCURVE_DEGREE);
         assert!(
-            u.bound().unwrap().acc.length().mm() <= acc,
+            u.bound().unwrap().acc.reveal_length().mm() <= acc,
             "{:?}",
             u.bound()
         );

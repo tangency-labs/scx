@@ -1,0 +1,27 @@
+# Written for solidcorex. The ratchet on reading an Accuracy's number (`cargo xtask lint`;
+# xtask reveals.rs): per library crate, its non-test calls of `Accuracy::reveal_length`
+# and of `lowest` / `highest` (a range's ends). The counts may only go down:
+# `cargo xtask accuracy-ratchet` lowers them.
+# crate reveals ranges
+scx-blend 28 0
+scx-bodyq 9 0
+scx-boolean 18 0
+scx-brep 24 0
+scx-cadir 3 0
+scx-check 22 0
+scx-deform 9 0
+scx-hlr 6 0
+scx-import-sc 2 0
+scx-local 15 0
+scx-make 13 0
+scx-mass 1 0
+scx-mesh 1 0
+scx-offset 8 0
+scx-record 1 0
+scx-repair 12 0
+scx-ssi 1 0
+scx-step 12 0
+scx-stitch 15 0
+scx-surface 10 0
+scx-tess 2 0
+scx-weld 5 0

@@ -275,7 +275,9 @@ fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
     let made = |f: FaceId| body.face(f).is_none();
     let mut off = 0.0;
     for f in out.faces().filter(|f| made(f.id())) {
-        let within = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
+        let within = f
+            .accuracy()
+            .map_or(zone, |a| a.reveal_length().mm().max(zone));
         let area = face_area(
             f,
             RelAccuracy::new(1e-11).unwrap(),
@@ -291,7 +293,9 @@ fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
         .edges()
         .filter(|e| e.uses().any(|u| made(u.face().id())))
     {
-        let within = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let within = e
+            .accuracy()
+            .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
         let length = edge_length(
             e,
             RelAccuracy::new(1e-9).unwrap(),

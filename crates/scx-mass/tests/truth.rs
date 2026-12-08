@@ -425,7 +425,7 @@ fn a_non_similar_map_keeps_the_closed_form() {
                 let re = u
                     .edge()
                     .accuracy()
-                    .map_or(zone, |r| r.acc.length().mm().max(zone));
+                    .map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
                 let sum = re + zone;
                 sum_max = sum_max.max(sum);
                 let gap = pcurve_edge_gap(

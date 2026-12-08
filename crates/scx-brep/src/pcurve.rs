@@ -878,7 +878,7 @@ impl Draft {
                                 let bound = given_bound(&g, surface, curve, interval, zone, re)?;
                                 (g.pcurve, false, bound, None)
                             } else {
-                                let rec = view.accuracy().map(|r| r.acc.length().mm());
+                                let rec = view.accuracy().map(|r| r.acc.reveal_length().mm());
                                 let target = Target { zone, re, rec };
                                 // A curve off the surface: its projection's exact form
                                 // first (PF46).
@@ -963,7 +963,7 @@ pub fn turns_past_check(
 
 /// A recorded accuracy's reach: `zone`, or the record where it is past that.
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
-    r.map_or(zone, |r| r.acc.length().mm().max(zone))
+    r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone))
 }
 
 /// [`Draft::loop_uses`]' placing: the uses `items` of loop `lp` placed in uv, each pcurve
@@ -1431,7 +1431,7 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
         b => b,
     };
     Some(Arc::new(Recorded {
-        acc: Accuracy::new(grow(r.acc.length()))?,
+        acc: Accuracy::new(grow(r.acc.reveal_length()))?,
         basis,
     }))
 }
@@ -1902,7 +1902,7 @@ pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
 /// certified [`Claim::PcurveOnSurface`] by the same method, reading the whole body); `None` where the
 /// surface has no rule.
 fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
-    let bound = chart_gap(surface, edge.acc.length())?;
+    let bound = chart_gap(surface, edge.acc.reveal_length())?;
     let with = |c: Cert| Cert {
         claim: Claim::PcurveOnSurface,
         bound: chart_gap(surface, c.bound).unwrap_or(bound),

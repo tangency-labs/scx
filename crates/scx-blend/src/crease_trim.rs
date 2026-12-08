@@ -266,7 +266,7 @@ pub(crate) fn crease_trim(
             let keep = g
                 .accuracy
                 .as_deref()
-                .is_some_and(|r| r.acc.length().mm() > acc.length().mm());
+                .is_some_and(|r| r.acc.reveal_length().mm() > acc.reveal_length().mm());
             g.accuracy = Some(if keep {
                 let r = g.accuracy.as_deref().copied().unwrap_or(*record);
                 Arc::new(Recorded {

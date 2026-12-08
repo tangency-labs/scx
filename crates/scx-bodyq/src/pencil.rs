@@ -121,10 +121,10 @@ pub fn faces_clear_of_cylinder(
 fn coarsest(body: &Brep) -> f64 {
     let faces = body
         .faces()
-        .filter_map(|f| f.accuracy().map(|a| a.length().mm()));
+        .filter_map(|f| f.accuracy().map(|a| a.reveal_length().mm()));
     let edges = body
         .edges()
-        .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()));
+        .filter_map(|e| e.accuracy().map(|r| r.acc.reveal_length().mm()));
     faces
         .chain(edges)
         .fold(body.resolution().zone().mm(), f64::max)

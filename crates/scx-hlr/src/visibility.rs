@@ -1085,7 +1085,7 @@ impl<'a> Work<'a, '_> {
                 cuts: Vec::new(),
                 exact: Vec::new(),
                 pending: Vec::new(),
-                accuracy: e.accuracy().map_or(0.0, |r| r.acc.length().mm()),
+                accuracy: e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm()),
             };
             let drawn = image(&mut item, Drawn::Curve(curve.clone()), lens, self.chord);
             if drawn {
@@ -1168,7 +1168,7 @@ impl<'a> Work<'a, '_> {
     /// it there). Twice the finest zone, plus the curve's and the face's recorded
     /// accuracies, plus the rounding of the scene's coordinates.
     fn coincidence(&self, acc: f64, face: Face<'_>) -> f64 {
-        let face_acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+        let face_acc = face.accuracy().map_or(0.0, |a| a.reveal_length().mm());
         let zone = self.res.zone().mm();
         2.0 * zone + (acc + face_acc) + 8.0 * ROUNDING * self.reach
     }

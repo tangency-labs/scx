@@ -556,7 +556,7 @@ fn a_rim_off_its_support_within_the_allowance_raises_its_edges() {
     let raised = &p.done.report.raised;
     assert_eq!(raised.len(), 4, "{raised:?}");
     for r in raised {
-        let after = r.after.length().mm();
+        let after = r.after.reveal_length().mm();
         assert!((1e-4..1.01e-4).contains(&after), "{r:?}");
     }
     // The cap's plane is 1e-4 above the rim: 200 x 30.0001.

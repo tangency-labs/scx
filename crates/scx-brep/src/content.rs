@@ -456,7 +456,7 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
         return;
     };
     w.word(1);
-    w.f64(r.acc.length().mm());
+    w.f64(r.acc.reveal_length().mm());
     match &r.basis {
         Basis::Measured => w.word(0),
         Basis::Certified(c) => {

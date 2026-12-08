@@ -235,7 +235,7 @@ pub(super) fn plan(
     let reach_of = |id: EdgeId| {
         draft
             .edge(id)
-            .and_then(|e| e.accuracy().map(|a| a.acc.length().mm()))
+            .and_then(|e| e.accuracy().map(|a| a.acc.reveal_length().mm()))
             .map_or(zone, |a| a.max(zone))
     };
     let seam_reach = reach_of(seam);

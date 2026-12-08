@@ -580,7 +580,7 @@ fn on_their_edges(body: &Brep, face: FaceId) {
         let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
             panic!("{:?}", u.geom())
         };
-        let recorded = u.bound().map_or(0.0, |b| b.acc.length().mm());
+        let recorded = u.bound().map_or(0.0, |b| b.acc.reveal_length().mm());
         for i in 0..=64 {
             let t = interval.min() + interval.length() * f64::from(i) / 64.0;
             let gap = (face.surface().point(pc.point(t)) - curve.point(t)).length();

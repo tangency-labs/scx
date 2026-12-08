@@ -388,7 +388,7 @@ impl OldWall {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return false;
         };
-        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let acc = e.accuracy().map_or(0.0, |r| r.acc.reveal_length().mm());
         let t = self.tol - acc;
         let b = curve.enclose_tight_over(interval.min(), interval.max());
         let (lo, hi) = (self.heights[0] - self.tol, self.heights[1] + self.tol);

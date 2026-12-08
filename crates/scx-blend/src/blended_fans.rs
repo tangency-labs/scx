@@ -173,7 +173,7 @@ pub(crate) fn join(
     let mut body = done.body;
     let mut changes = split.then(done.changes, &body, |o| o);
     let zone = body.resolution().zone().mm();
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.reveal_length().mm().max(zone));
     for &at in points {
         let near: Vec<VertexId> = body
             .vertices()
