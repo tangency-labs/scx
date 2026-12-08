@@ -764,9 +764,7 @@ fn patch_along(
     let dot = |a: [Ivl; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
-    let whole = n.partials_over_piece::<1>(span, uv, About::Middle);
-    let mid = n.partials_over_piece::<0>(span, [Ivl::from(mu), Ivl::from(mv)], About::Middle);
-    match (whole, mid) {
+    match whole_and_middle(n, span, uv) {
         (Ok(j), Ok(m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
@@ -774,7 +772,7 @@ fn patch_along(
             // |x - m| over the part, each end rounded outward.
             let hu = Ivl::new(-ivl_half(u, mu), ivl_half(u, mu));
             let hv = Ivl::new(-ivl_half(v, mv), ivl_half(v, mv));
-            let mean = dot(m.point()) + dot(su) * hu + dot(sv) * hv;
+            let mean = dot(m) + dot(su) * hu + dot(sv) * hv;
             let boxed = dot(j.point());
             let (du, dv) = (dot(su), dot(sv));
             Some(Along {
@@ -918,15 +916,13 @@ fn patch_form(
 ) -> Option<()> {
     let [u, v] = uv;
     let (mu, mv) = (u.mid(), v.mid());
-    let whole = n.partials_over_piece::<1>(span, uv, About::Middle);
-    let mid = n.partials_over_piece::<0>(span, [Ivl::from(mu), Ivl::from(mv)], About::Middle);
-    match (whole, mid) {
+    match whole_and_middle(n, span, uv) {
         (Ok(j), Ok(m)) => {
             let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return None;
             };
             out.push(AlongPart {
-                mid: m.point(),
+                mid: m,
                 su,
                 sv,
                 hu: Ivl::new(-ivl_half(u, mu), ivl_half(u, mu)),
@@ -944,6 +940,52 @@ fn patch_form(
             patch_form(n, span, halves[1], depth - 1, out)
         }
         _ => None,
+    }
+}
+
+/// The partials to order 1 of the piece on `span` over `uv` and its point at the middle
+/// `(u.mid(), v.mid())`, both about that middle: `partials_over_piece::<1>` over `uv` and
+/// `partials_over_piece::<0>` at the middle, bit for bit, from one expansion at the middle
+/// (the homogeneous partials there, which both take; the middle's point is their order
+/// `(0, 0)` with no Taylor term, over the same weight and point subtracted). Both sum the
+/// net along `u` first unless `uv` is one point wide along `v` alone; there, and where the
+/// expansion is refused (a range not finite, a span not a piece), each is asked as before,
+/// so the bits and errors are theirs.
+///
+/// **Cost.** One expansion and two Taylor sums, against two expansions: the middle's
+/// basis derivatives and net sum are not taken again.
+#[allow(
+    clippy::type_complexity,
+    reason = "the two enclosures' own results, as the callers match them"
+)]
+fn whole_and_middle(
+    n: &NurbsSurface<3>,
+    span: [usize; 2],
+    uv: [Ivl; 2],
+) -> (
+    Result<SurfaceJet<[Ivl; 3], 1>, NurbsSurfaceError>,
+    Result<[Ivl; 3], NurbsSurfaceError>,
+) {
+    let [u, v] = uv;
+    let middle = [Ivl::from(u.mid()), Ivl::from(v.mid())];
+    // One point wide along `v` alone, the expansion sums `v`'s direction first and the
+    // middle's own `u`'s: their points' roundings differ.
+    let v_first = u.lo != u.hi && v.lo == v.hi;
+    let expansion = if v_first {
+        None
+    } else {
+        n.expansion::<1>(span, uv, About::Middle).ok()
+    };
+    match expansion {
+        Some(e) => (
+            e.partials_over(uv),
+            e.partials_over(middle).map(|j| j.point()),
+        ),
+        None => (
+            n.partials_over_piece::<1>(span, uv, About::Middle),
+            n.partials_over_piece::<0>(span, middle, About::Middle)
+                .map(|j| j.point()),
+        ),
     }
 }
 
@@ -2375,5 +2417,108 @@ mod tests {
             .piece_breaks(ParamAxis::U, 0.1, 0.9)
             .unwrap_or_default();
         assert_eq!(u.len(), 3, "{u:?}");
+    }
+
+    /// One expansion's partials over a part and its point at the part's middle are the two
+    /// enclosures asked one by one ([`whole_and_middle`]), bit for bit, errors as theirs: on a
+    /// polynomial and a rational net (weights far apart, so some boxes' weights are not
+    /// proved positive), over parts within a span, across the domain's ends, one point wide
+    /// along one side or both, and not finite.
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn a_part_and_its_middle_from_one_expansion_are_the_two_enclosures_bit_for_bit() {
+        use scx_num::hash::Rng;
+        use scx_nurbs_surface::Net;
+        let mut rng = Rng::new(0x5e7_000b);
+        let ku = vec![
+            0.0, 0.0, 0.0, 0.0, 0.7, 1.1, 1.1, 2.3, 2.9, 3.6, 4.0, 4.0, 4.0, 4.0,
+        ];
+        let kv = vec![-1.0, -1.0, -1.0, -0.4, 0.25, 0.25, 0.9, 1.5, 2.0, 2.0, 2.0];
+        let ku = KnotVector::new(3, ku).unwrap_or_else(|e| panic!("{e}"));
+        let kv = KnotVector::new(2, kv).unwrap_or_else(|e| panic!("{e}"));
+        let (nu, nv) = (ku.point_count(), kv.point_count());
+        let bits = |r: &Result<Vec<Ivl>, NurbsSurfaceError>| match r {
+            Ok(x) => format!(
+                "{:?}",
+                x.iter()
+                    .map(|i| [i.lo.to_bits(), i.hi.to_bits()])
+                    .collect::<Vec<_>>()
+            ),
+            Err(e) => format!("{e:?}"),
+        };
+        let (mut checked, mut refused) = (0, 0);
+        for rational in [false, true] {
+            let points = (0..nu * nv)
+                .map(|k| {
+                    let (i, j) = ((k / nv) as f64, (k % nv) as f64);
+                    [
+                        i + 0.3 * rng.next_signed_unit(),
+                        j + 0.3 * rng.next_signed_unit(),
+                        rng.next_signed_unit(),
+                    ]
+                })
+                .collect();
+            let weights = rational.then(|| {
+                let w = (0..nu * nv)
+                    .map(|k| {
+                        if k % 3 == 0 {
+                            0.02
+                        } else {
+                            0.5 + 4.0 * rng.next_f64()
+                        }
+                    })
+                    .collect();
+                Net::new(nu, nv, w).unwrap_or_else(|e| panic!("{e}"))
+            });
+            let net = Net::new(nu, nv, points).unwrap_or_else(|e| panic!("{e}"));
+            let n = NurbsSurface::new(ku.clone(), kv.clone(), net, weights)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut boxes: Vec<[Ivl; 2]> = Vec::new();
+            for _ in 0..40 {
+                let a = -0.3 + 4.6 * rng.next_f64();
+                let b = a + 1.5 * rng.next_f64();
+                let c = -1.3 + 3.6 * rng.next_f64();
+                let d = c + 1.2 * rng.next_f64();
+                boxes.push([Ivl::new(a, b), Ivl::new(c, d)]);
+                boxes.push([Ivl::from(a), Ivl::new(c, d)]);
+                boxes.push([Ivl::new(a, b), Ivl::from(d)]);
+                boxes.push([Ivl::from(b), Ivl::from(c)]);
+            }
+            boxes.push([Ivl::new(0.0, f64::INFINITY), Ivl::new(0.0, 1.0)]);
+            for uv in boxes {
+                let su = ku
+                    .span(uv[0].lo.clamp(0.0, 4.0), Approach::Above)
+                    .unwrap_or(3);
+                let sv = kv
+                    .span(uv[1].lo.clamp(-1.0, 2.0), Approach::Above)
+                    .unwrap_or(2);
+                for span in [[su, sv], [3, 2], [0, 2]] {
+                    let (whole, mid) = whole_and_middle(&n, span, uv);
+                    let middle = [Ivl::from(uv[0].mid()), Ivl::from(uv[1].mid())];
+                    let one = n.partials_over_piece::<1>(span, uv, About::Middle);
+                    let two = n.partials_over_piece::<0>(span, middle, About::Middle);
+                    let flat = |j: &SurfaceJet<[Ivl; 3], 1>| -> Vec<Ivl> {
+                        [(0, 0), (1, 0), (0, 1)]
+                            .iter()
+                            .flat_map(|&(a, b)| j.get(a, b).unwrap_or([Ivl::whole(); 3]))
+                            .collect()
+                    };
+                    assert_eq!(
+                        bits(&whole.as_ref().map(flat).map_err(Clone::clone)),
+                        bits(&one.as_ref().map(flat).map_err(Clone::clone)),
+                        "{uv:?} {span:?}"
+                    );
+                    assert_eq!(
+                        bits(&mid.map(|p| p.to_vec())),
+                        bits(&two.map(|j| j.point().to_vec())),
+                        "{uv:?} {span:?}"
+                    );
+                    checked += 1;
+                    refused += usize::from(whole.is_err());
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 3 * 161);
+        assert!(refused > 0, "some boxes refused");
     }
 }
