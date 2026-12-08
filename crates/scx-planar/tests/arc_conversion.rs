@@ -648,19 +648,21 @@ fn admission_names_the_original_piece_and_the_style_has_no_floor() {
     ];
     for (bad, cause) in cases {
         let segs = [ok, bad];
-        let e = admit_path(PlanarPath::Open(&segs), PathStyle::Exact).unwrap_err();
+        let e = admit_path(PlanarPath::Open(&segs)).unwrap_err();
         assert_eq!(refusal(e), (Some((1, 2)), cause), "{bad:?}");
     }
     let low =
         scx_planar::Bezier::new(&[p(0.0, 0.0), p(1.0, 0.0), p(2.0, 1.0), p(3.0, 0.0)]).unwrap();
-    let e = admit_path(PlanarPath::Open(&[Seg2::Bezier(low)]), PathStyle::Exact).unwrap_err();
+    let e = admit_path(PlanarPath::Open(&[Seg2::Bezier(low)])).unwrap_err();
     assert_eq!(e.cause, PathCause::BezierDegree { degree: 3 });
-    // The arc style states its fit distance as a resolution: any positive one is admitted.
+    // The arc style states its fit distance as a resolution, so admission has no style to
+    // check (the pin's only check was a `1e-9` mm floor): any positive one converts.
     for tolerance in [1e-300, 1e-12, 10.0] {
         let style = PathStyle::Arcs {
             tolerance: Resolution::new(Length::from_mm(tolerance)).unwrap(),
         };
-        assert!(admit_path(PlanarPath::Open(&[ok]), style).is_ok());
+        let shapes = path_shapes(PlanarPath::Open(&[ok]), style, scalar_encoding(Some));
+        assert!(shapes.is_ok(), "{tolerance}");
     }
     // With the arc style a free-form piece is fitted (DX3 no longer refuses it): lines and arcs
     // within the tolerance, each the original piece's index in a refusal.
