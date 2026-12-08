@@ -26,8 +26,11 @@
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
+use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 
 /// The highest total order a [`Ser`] of the default storage holds.
 pub(crate) const MAX: usize = 6;
@@ -176,6 +179,79 @@ impl<S: Trig, const W: usize> Ser<S, W> {
         }
         self.compose(&f)
     }
+}
+
+/// A surface's point read in series of any storage `W`, for [`jet`]: an evaluator written
+/// over a [`Trig`] scalar (a procedural definition's `eval`) at the series `u`, `v`.
+pub(crate) trait SeriesPoint {
+    /// The point at the series `u`, `v`.
+    fn point<const W: usize>(&self, u: Ser<f64, W>, v: Ser<f64, W>) -> Point3<Ser<f64, W>>;
+}
+
+/// The partials `S^(i,j)`, `i + j <= D`, of `f`'s point at `uv`; NaN past order [`MAX`].
+///
+/// The series are stored to the order the jet asks (orders 0 and 1 in storage 2, order 2 in
+/// storage 3, higher in the default [`MAX`]` + 1`), as a drafted wall's line is (PF1689): the
+/// work of every series operation grows with the storage, and an order-1 jet (a face's mass)
+/// in the default storage spent most of its time on the 48 coefficients past the constant
+/// that it never reads (PF2347). Bit for bit the same partials as the default storage: every
+/// operation computes a coefficient of total order `k` from its operands' coefficients of
+/// order at most `k` alone, in the same sums (a product's constant-factor shortcut, which a
+/// smaller storage may take where the default's spare coefficients are not zero, gives the
+/// full product's one-term sums, up to the sign of a product that underflows to zero), so
+/// the coefficients up to the order held do not depend on the storage past it.
+pub(crate) fn jet<const D: usize>(f: &impl SeriesPoint, uv: Point2) -> SurfaceJet<Vec3, D> {
+    match D.min(MAX) {
+        0 | 1 => jet_in::<D, 2>(f, uv),
+        2 => jet_in::<D, 3>(f, uv),
+        _ => jet_in::<D, { MAX + 1 }>(f, uv),
+    }
+}
+
+/// [`jet`] in series of storage `W` (`W - 1 >= D.min(MAX)`).
+fn jet_in<const D: usize, const W: usize>(f: &impl SeriesPoint, uv: Point2) -> SurfaceJet<Vec3, D> {
+    let order = D.min(MAX);
+    let u = Ser::<f64, W>::variable(uv.x, 1.0, 0, order);
+    let v = Ser::<f64, W>::variable(uv.y, 1.0, 1, order);
+    let p = f.point(u, v);
+    SurfaceJet::from_fn(|i, j| {
+        if i + j > MAX {
+            return Vec3::splat(f64::NAN);
+        }
+        Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
+    })
+}
+
+/// Asserts that [`jet`] of orders 0, 1 and 2 at `uv` is the default storage's, bit for bit
+/// (NaN included): the storage choice's check on each kind that reads its jet here.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_sized_like_default(f: &impl SeriesPoint, uv: Point2) {
+    fn bits<const D: usize>(j: &SurfaceJet<Vec3, D>) -> Vec<u64> {
+        let mut out = Vec::new();
+        for i in 0..=D {
+            for k in 0..=D - i {
+                let x = j.get(i, k).unwrap_or_else(|| Vec3::splat(f64::NAN));
+                out.extend([x.x.to_bits(), x.y.to_bits(), x.z.to_bits()]);
+            }
+        }
+        out
+    }
+    assert_eq!(
+        bits(&jet::<0>(f, uv)),
+        bits(&jet_in::<0, { MAX + 1 }>(f, uv)),
+        "{uv:?}"
+    );
+    assert_eq!(
+        bits(&jet::<1>(f, uv)),
+        bits(&jet_in::<1, { MAX + 1 }>(f, uv)),
+        "{uv:?}"
+    );
+    assert_eq!(
+        bits(&jet::<2>(f, uv)),
+        bits(&jet_in::<2, { MAX + 1 }>(f, uv)),
+        "{uv:?}"
+    );
 }
 
 /// Sets the coefficient `(i, j)` (inside the storage).
@@ -459,11 +535,38 @@ mod tests {
     }
 
     /// Every operation at once, over any coefficient ring.
-    fn mixed<S: Trig>(u: Ser<S>, v: Ser<S>) -> Ser<S> {
+    fn mixed<S: Trig, const W: usize>(u: Ser<S, W>, v: Ser<S, W>) -> Ser<S, W> {
         let (s, c) = (u * v).sin_cos();
         let (_, ch) = v.sinh_cosh();
         let r = (u.sqr() + v * v + Ser::lift(1.0)).sqrt();
         s * r + Ser::atan2(v, u) / ch - c / (u + Ser::lift(2.0))
+    }
+
+    /// A series sized to its order gives the default storage's coefficients bit for bit, for
+    /// every operation ([`jet`]'s storage choice).
+    #[test]
+    fn sized_storage_matches_the_default_bit_for_bit() {
+        fn coeffs<const W: usize>(order: usize, u0: f64, v0: f64) -> Vec<u64> {
+            let s = mixed(
+                Ser::<f64, W>::variable(u0, 1.0, 0, order),
+                Ser::<f64, W>::variable(v0, 1.0, 1, order),
+            );
+            let mut out = vec![s.order() as u64];
+            for i in 0..=order {
+                for j in 0..=order - i {
+                    out.push(s.at(i, j).to_bits());
+                }
+            }
+            out
+        }
+        for &(u0, v0) in &[(0.7, -0.4), (1.3, 0.25), (-0.2, 2.0)] {
+            for order in 0..=1 {
+                assert_eq!(coeffs::<2>(order, u0, v0), coeffs::<7>(order, u0, v0));
+            }
+            for order in 0..=2 {
+                assert_eq!(coeffs::<3>(order, u0, v0), coeffs::<7>(order, u0, v0));
+            }
+        }
     }
 
     /// Over intervals: at a point every coefficient holds the `f64` series' there; over a
@@ -473,16 +576,22 @@ mod tests {
     fn interval_series_hold_the_point_series() {
         let one = Ivl::from(1.0);
         let (u, v) = (Ivl::new(0.6, 0.8), Ivl::new(-0.5, -0.3));
-        let over = mixed(Ser::variable(u, one, 0, 5), Ser::variable(v, one, 1, 5));
+        let over = mixed(
+            Ser::<Ivl>::variable(u, one, 0, 5),
+            Ser::variable(v, one, 1, 5),
+        );
         for a in 0..=6_u32 {
             for b in 0..=6_u32 {
                 let (u0, v0) = (
                     0.6 + 0.2 * f64::from(a) / 6.0,
                     -0.5 + 0.2 * f64::from(b) / 6.0,
                 );
-                let p = mixed(Ser::variable(u0, 1.0, 0, 5), Ser::variable(v0, 1.0, 1, 5));
+                let p = mixed(
+                    Ser::<f64>::variable(u0, 1.0, 0, 5),
+                    Ser::variable(v0, 1.0, 1, 5),
+                );
                 let at = mixed(
-                    Ser::variable(Ivl::from(u0), one, 0, 5),
+                    Ser::<Ivl>::variable(Ivl::from(u0), one, 0, 5),
                     Ser::variable(Ivl::from(v0), one, 1, 5),
                 );
                 for i in 0..=5 {
