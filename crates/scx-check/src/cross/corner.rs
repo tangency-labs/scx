@@ -1037,10 +1037,11 @@ fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f
 /// box's image, so in the ball. Each box is proved by its own bound, so this sizes the hole
 /// by a stated bound; it re-asks nothing.
 /// `s` is the face's surface as [`local`] read it. Where a shared edge's tube dropped an end
-/// run at the vertex, `toward` holds the run's pcurve enclosure: the box, kept square about
-/// the foot, stops where its far corner on the other side leaves the ball, short of the run
-/// that leaves the vertex along one side (row `PF2307`), so each side `toward` lies beyond
-/// then grows on its own toward it while the image stays in the ball.
+/// run at the vertex, `toward` holds the run's pcurve enclosure: a box kept square about the
+/// foot stops where its far corner on the other side leaves the ball, short of the run that
+/// leaves the vertex along one side (row `PF2307`), so each side of the first box `toward`
+/// lies beyond first grows on its own toward it while the image stays in the ball, and the
+/// square doubling after keeps that growth.
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
@@ -1079,9 +1080,63 @@ pub(super) fn hole(
             (p.foot.y + hv).min(uv.y_max()),
         )
     };
-    let mut bx = about(h)?;
+    let mut run = about(h)?;
+    if let Some(toward) = toward_hull(p.foot, toward, uv) {
+        // Toward a dropped end run first (row `PF2307`): each side of the first box that `toward`
+        // (the foot and the dropped runs, [`toward_hull`]) lies beyond grows on its own, at most to
+        // `toward`'s side, doubling its step while the box's image stays in the ball and halving
+        // it [`HOLE_HALVINGS`] times once a step leaves it. Every box kept is proved in the ball
+        // by its own image enclosure; a step that leaves it is not taken, so this only sizes the
+        // hole (no answer is re-asked).
+        // perf: at most `HOLE_HALVINGS + 1` image enclosures more per side, plus one per
+        // doubling, only at a vertex where a tube dropped a run (row PF2307).
+        let goal = [
+            toward.x_min().max(uv.x_min()),
+            toward.x_max().min(uv.x_max()),
+            toward.y_min().max(uv.y_min()),
+            toward.y_max().min(uv.y_max()),
+        ];
+        let side = |b: Extent2d, k: usize| match k {
+            0 => b.x_min(),
+            1 => b.x_max(),
+            2 => b.y_min(),
+            _ => b.y_max(),
+        };
+        let with = |b: Extent2d, k: usize, x: f64| match k {
+            0 => Extent2d::from_bounds(x, b.y_min(), b.x_max(), b.y_max()),
+            1 => Extent2d::from_bounds(b.x_min(), b.y_min(), x, b.y_max()),
+            2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
+            _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
+        };
+        for (k, &g) in goal.iter().enumerate() {
+            // The way side `k` grows: down for the low sides, up for the high ones.
+            let out = if k % 2 == 0 { -1.0 } else { 1.0 };
+            if (g - side(run, k)) * out <= 0.0 {
+                continue;
+            }
+            let first = h.get(k / 2).copied().unwrap_or(0.0);
+            let mut step = first;
+            let mut halvings = 0;
+            while (g - side(run, k)) * out > 0.0 && halvings <= HOLE_HALVINGS {
+                let x = side(run, k) + out * step;
+                let x = if (x - g) * out > 0.0 { g } else { x };
+                if let Some(cand) = with(run, k, x).filter(|&cand| fits(cand)) {
+                    run = cand;
+                    if halvings == 0 {
+                        step *= 2.0;
+                    }
+                } else {
+                    step *= 0.5;
+                    halvings += 1;
+                }
+            }
+        }
+    }
+    // The square doubling then keeps the grown run (each candidate is its box joined with
+    // the run's), so a side widened about the foot cannot take the room the run needs.
     // perf: at most one image enclosure per doubling, a few per hole on the cases measured
     // (rows PF1502, PF1257).
+    let mut bx = run;
     let mut grow = [true; 2];
     while grow.contains(&true) {
         for k in 0..2 {
@@ -1093,7 +1148,7 @@ pub(super) fn hole(
                 continue;
             }
             *w *= 2.0;
-            let Some(cand) = about(wide).filter(|&cand| fits(cand)) else {
+            let Some(cand) = about(wide).map(|c| c.union(run)).filter(|&cand| fits(cand)) else {
                 *g = false;
                 continue;
             };
@@ -1104,58 +1159,6 @@ pub(super) fn hole(
                 cand.y_min() > uv.y_min() || cand.y_max() < uv.y_max()
             };
             (h, bx) = (wide, cand);
-        }
-    }
-    let Some(toward) = toward_hull(p.foot, toward, uv) else {
-        return Some(bx);
-    };
-    // Toward a dropped end run (row `PF2307`): each side of the box that `toward` (the foot
-    // and the dropped runs, [`toward_hull`]) lies beyond grows on its own, at most to
-    // `toward`'s side, doubling its step while the box's image stays in the ball and halving
-    // it [`HOLE_HALVINGS`] times once a step leaves it. Every box kept is proved in the ball
-    // by its own image enclosure; a step that leaves it is not taken, so this only sizes the
-    // hole (no answer is re-asked).
-    // perf: at most `HOLE_HALVINGS + 1` image enclosures more per side, plus one per
-    // doubling, only at a vertex where a tube dropped a run (row PF2307).
-    let goal = [
-        toward.x_min().max(uv.x_min()),
-        toward.x_max().min(uv.x_max()),
-        toward.y_min().max(uv.y_min()),
-        toward.y_max().min(uv.y_max()),
-    ];
-    let side = |b: Extent2d, k: usize| match k {
-        0 => b.x_min(),
-        1 => b.x_max(),
-        2 => b.y_min(),
-        _ => b.y_max(),
-    };
-    let with = |b: Extent2d, k: usize, x: f64| match k {
-        0 => Extent2d::from_bounds(x, b.y_min(), b.x_max(), b.y_max()),
-        1 => Extent2d::from_bounds(b.x_min(), b.y_min(), x, b.y_max()),
-        2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
-        _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
-    };
-    for (k, &g) in goal.iter().enumerate() {
-        // The way side `k` grows: down for the low sides, up for the high ones.
-        let out = if k % 2 == 0 { -1.0 } else { 1.0 };
-        if (g - side(bx, k)) * out <= 0.0 {
-            continue;
-        }
-        let first = h.get(k / 2).copied().unwrap_or(0.0);
-        let mut step = first;
-        let mut halvings = 0;
-        while (g - side(bx, k)) * out > 0.0 && halvings <= HOLE_HALVINGS {
-            let x = side(bx, k) + out * step;
-            let x = if (x - g) * out > 0.0 { g } else { x };
-            if let Some(cand) = with(bx, k, x).filter(|&cand| fits(cand)) {
-                bx = cand;
-                if halvings == 0 {
-                    step *= 2.0;
-                }
-            } else {
-                step *= 0.5;
-                halvings += 1;
-            }
         }
     }
     Some(bx)
