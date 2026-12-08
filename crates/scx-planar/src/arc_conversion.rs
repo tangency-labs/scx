@@ -477,16 +477,18 @@ const fn refuse(cause: PathCause) -> PathRefusal {
     PathRefusal { piece: None, cause }
 }
 
-/// Check only the original path's style, input budget and supported source geometry.
+/// Check only the original path's input budget and supported source geometry.
 ///
-/// On success every source piece was checked; errors keep the original input index. No
+/// The style is not an input: the pin's only style check refused an arc tolerance below a fixed
+/// `1e-9` mm or not finite, and [`PathStyle::Arcs`] carries a [`Resolution`], finite and positive
+/// by construction. On success every source piece was checked; errors keep the original input index. No
 /// recognition, fitting, output allocation or wire rounding happens. Success does not certify
 /// a final representation: callers still pass their selected result through [`path_shapes`].
 ///
 /// # Errors
 ///
 /// [`PathRefusal`]: the budget, or the first piece that is not admitted.
-pub fn admit_path(path: PlanarPath<'_>, _style: PathStyle) -> Result<()> {
+pub fn admit_path(path: PlanarPath<'_>) -> Result<()> {
     let segs = match path {
         PlanarPath::Open(segs) => segs,
         PlanarPath::Closed(lp) => lp.segs.as_slice(),
@@ -523,7 +525,7 @@ pub fn path_shapes(
     style: PathStyle,
     encoding: ScalarEncoding,
 ) -> Result<Vec<PathShape>> {
-    admit_path(path, style)?;
+    admit_path(path)?;
     let (segs, closed) = match path {
         PlanarPath::Open(segs) => (segs, None),
         PlanarPath::Closed(lp) => (lp.segs.as_slice(), Some(lp)),

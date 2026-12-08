@@ -64232,6 +64232,12 @@ sampled: none. retries: none (a reach chosen up front, no second attempt). slow-
 - Cost (instructions:u per op, 100 runs less none, best of 3, one pinned core, tube at 10): top own: base refused (`LoopRebuild`) 24.3 k, branch 5.009 M, the pin 873.3 M (0.006x). Wall own: base refused 24.4 k, branch 4.361 M, the pin 570.8 M (0.008x).
 - sampled: none. retries: none. slow-downs: none (only refused cases now build; other plans pay one shape test that declines at once). solidcore bugs: `groove-own-patch-past-seam-refused` (new). pin-shape: none.
 
+## small-rows-1 slice 1 as built (12-06, area-small-rows-1): `admit_path` takes no style (PF2321)
+
+- **What.** `scx_planar::admit_path` documented a style check and took `_style`, never read. The pin's `admit_path` does check one thing about its style: an `Arcs` tolerance must be finite and at least `1e-9` mm. In scx `PathStyle::Arcs` carries a `Resolution`, finite and positive by construction (the module table says so), so the check has nothing left to refuse and the floor stays dropped on purpose (an SMLib tolerance cap, not a reason to refuse). The parameter and the doc claim are gone: `admit_path(path)`. Callers: `path_shapes` and the DXF writer's `write_path`.
+- Mapping: `prism::arc_conversion::admit_path -> scx_planar::arc_conversion::admit_path (whole; the style argument is not needed: the tolerance is typed)`.
+- Tests: `admission_names_the_original_piece_and_the_style_has_no_floor` now proves the no-floor claim through `path_shapes` (tolerances 1e-300, 1e-12, 10 convert), where it called `admit_path` with the style. None removed.
+- sampled: none. retries: none. slow-downs: none (one fewer argument). solidcore bugs: none. pin-shape: none.
 ## sc-0b7-mesh slice 2 as built (12-06, area-sc-0b7-mesh-2): PF2316, a sheet whose faces cannot be sewn alone is the sheet the file wrote
 
 - Case: SolidCraft's `step_tiny_rounds_coarse_tolerance` (the pin's `faces_smaller_than_a_coarse_tolerance_read`, file `tiny_rounds_coarse_tolerance.step`, now in scx-step tests/data): three faces of radius 0.05 mm in a file of 0.1 mm uncertainty, an open sheet. Read with SolidCraft's options (`assuming_units`, `closing_gaps`, `healing`) it was refused "face #77: loop 0: use 0 passes a pole between two curves tangent there, and whether it turns is not decided"; with the default options it built (1 body, 3 faces), which is what the earlier reply had checked.
