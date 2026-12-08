@@ -37,8 +37,9 @@
 //!   axis is bounded from its generator: along the axis by the generator's own extreme,
 //!   across it by the generator's largest distance from the axis (PF1689, `Run::revolved`);
 //!   a face that holds a point reaching the bound within the tolerance takes the bound. An
-//!   extrusion or a drafted wall is affine along its `v` lines, so, as a plane, it has no
-//!   interior extreme the boundary does not reach (PF1689).
+//!   extrusion, a drafted wall, and a line revolved, screwed or carried along a path are
+//!   affine along their `v` lines, so, as a plane, they have no interior extreme the
+//!   boundary does not reach (PF1689).
 //!   Only a NURBS or other procedural face, a horn torus, or a region test that cannot tell
 //!   (the point near the boundary) runs the cells. The search's cells each ask the region, which is what made a sphere's
 //!   view cost milliseconds.
@@ -852,8 +853,13 @@ impl Run<'_> {
         let uv = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-        // A revolution about a world axis: its sides in closed form from its generator.
-        let revolved = self.revolved(face, uv, tol)?;
+        // A revolution about a world axis: its sides in closed form from its generator. A
+        // surface affine along `v` needs none: its boundary holds every side ([`interior`]).
+        let revolved = if affine_along_v(face.surface()) {
+            None
+        } else {
+            self.revolved(face, uv, tol)?
+        };
         let mut sides = Sides::default();
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -1700,8 +1706,9 @@ fn conic_span_max(x: [f64; 3], w: [f64; 3]) -> Option<Peak> {
 ///
 /// Over a surface the coordinate's critical points are:
 /// - a plane: none (linear, or constant when the normal is along the axis);
-/// - an extrusion or a drafted wall (procedural, affine in `v`): none the boundary does not
-///   reach, as for a plane along each `v` line;
+/// - a procedural surface affine in `v` ([`affine_along_v`]: an extrusion, a drafted wall,
+///   a line revolved, screwed with no law or carried along a path): none the boundary does
+///   not reach, as for a plane along each `v` line;
 /// - a cylinder: only where its axis is square to the coordinate, and then a whole generator
 ///   line at the coordinate's top, which a face holding any of it leaves by its boundary;
 /// - a cone: its apex, and the generator line where the coordinate is flat (same argument);
@@ -1717,19 +1724,11 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
     let uv = face.uv_box();
     match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => Interior::Boundary,
-        // Ruled along `v`: an extrusion `G(u) + v d` and a drafted wall
-        // `place(G(u) + v (k + t n(u)))` are affine in `v` at each `u`. Through a point inside
-        // the face, the `v` line runs both ways to the face's boundary (its uv region is
-        // bounded), and the coordinate is affine along it, so it is no larger inside than at
-        // one of those two boundary points.
-        Surface::Procedural(p)
-            if matches!(
-                p.definition(),
-                Definition::Extrusion(_) | Definition::DraftWall(_)
-            ) =>
-        {
-            Interior::Boundary
-        }
+        // Ruled along `v` ([`affine_along_v`]): through a point inside the face, the `v` line
+        // runs both ways to the face's boundary (its uv region is bounded), and the
+        // coordinate is affine along it, so it is no larger inside than at one of those two
+        // boundary points.
+        Surface::Procedural(_) if affine_along_v(face.surface()) => Interior::Boundary,
         Surface::Sphere(s) => {
             let o = s.frame().origin();
             let r = s.radius().mm();
@@ -1794,6 +1793,31 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
             }
         }
         _ => Interior::Search,
+    }
+}
+
+/// Whether a procedural surface is affine in `v` at each `u`, so a face on it has no
+/// interior extreme its boundary does not reach ([`interior`]): an extrusion `G(u) + v d`
+/// and a drafted wall `place(G(u) + v (k + t n(u)))` for any generator; and a line generator
+/// `G(v)` carried by a motion that places the profile by an affine map at each `u`: a
+/// revolution (a turn about the axis), a path motion (`P(a) + R(a) k(a) Rot (C(v) - P0)`)
+/// and a screw with no radial law (a turn and a lift).
+fn affine_along_v(surface: &Surface) -> bool {
+    let Surface::Procedural(p) = surface else {
+        return false;
+    };
+    match p.definition() {
+        Definition::Extrusion(_) | Definition::DraftWall(_) => true,
+        Definition::Revolution(r) => matches!(r.generator(), Generator::Line { .. }),
+        Definition::Sweep(s) => {
+            matches!(s.generator(), Generator::Line { .. })
+                && match s.motion() {
+                    Motion::Path(_) => true,
+                    Motion::Screw(m) => m.law().is_none_or(RadialLaw::is_nought),
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }
 
