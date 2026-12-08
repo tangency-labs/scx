@@ -1,0 +1,466 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 5.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                0.0,
+                -65.0,
+                0.0
+              ],
+              "start": [
+                -72.0,
+                -65.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -40.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -65.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -72.0,
+                -40.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -40.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -72.0,
+                -65.0,
+                0.0
+              ],
+              "start": [
+                -72.0,
+                -40.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 5.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                -36.0,
+                -90.0,
+                0.0
+              ],
+              "start": [
+                -72.0,
+                -90.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -36.0,
+                -65.0,
+                0.0
+              ],
+              "start": [
+                -36.0,
+                -90.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -72.0,
+                -65.0,
+                0.0
+              ],
+              "start": [
+                -36.0,
+                -65.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -72.0,
+                -90.0,
+                0.0
+              ],
+              "start": [
+                -72.0,
+                -65.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -54.0,
+                -90.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 18.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -39.278372523156406,
+                  -79.64269897931688,
+                  5.0
+                ],
+                [
+                  -72.0,
+                  -90.0,
+                  5.0
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  -36.0,
+                  -90.0,
+                  5.0
+                ],
+                [
+                  -39.278372523156406,
+                  -79.64269897931688,
+                  5.0
+                ]
+              ],
+              "index": 16
+            }
+          ],
+          "points": [
+            [
+              -59.37795529384646,
+              -72.82217717935742,
+              5.0
+            ],
+            [
+              -36.88565683258702,
+              -84.42332913397033,
+              5.0
+            ]
+          ],
+          "tolerance": 5.052732376126037
+        },
+        "kind": "round",
+        "sizes": [
+          5.0,
+          5.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -36.0,
+                  -65.0,
+                  0.0
+                ],
+                [
+                  -36.0,
+                  -65.0,
+                  5.0
+                ]
+              ],
+              "index": 11
+            }
+          ],
+          "points": [
+            [
+              -36.0,
+              -65.0,
+              2.5
+            ]
+          ],
+          "tolerance": 5.052732376126037
+        },
+        "kind": "round",
+        "sizes": [
+          10.682183936723646
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682",
+  "expected": {
+    "body_count": 1,
+    "method": "the issue's expectation is the volume of the input plus 5 r^2 (1 - pi/4) within 1e-6 (the notch is empty up to z = 5 and the round removes nothing), checked there against the input's own measure. The input (the arm with the boss and its foot round, which runs on past x = -36) has no closed volume I could derive, so this case holds the invariant: the round builds one closed valid body. The 1.4e-5 error the issue found is not visible at the rig's tolerance",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#16657"
+    ],
+    "valid_after_reimport": true,
+    "what": "a 5 mm thick arm (x -72 to 0, y -65 to -40, with a leg x -72 to -36 down to y = -90) with a boss of radius 18 and height 20 on the leg's end, about (-54, -90) (so the leg's end is the boss's lower half), the boss's foot on the arm's top z = 5 rounded 5, then the arm's inner corner edge at (-36, -65) rounded r = 25 - sqrt(205) + 5e-6 = 10.682184, which puts the rail's end 5e-6 past the far end of the top's edge on the side, inside the body's tolerance (the public model of the issue, built from boxes and a cylinder)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 26,
+      "faces": 11,
+      "vertices": 17
+    }
+  },
+  "records": "16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682.bodies.json.gz",
+  "result": [
+    {
+      "body": "Arm",
+      "made": "b21"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 9378.483265819266,
+      "body_count": 1,
+      "edges": 26,
+      "faces": 11,
+      "vertices": 17,
+      "volume_mm3": 31693.10049592363
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#16657"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 5 mm thick arm (x -72 to 0, y -65 to -40, with a leg x -72 to -36 down to y = -90) with a boss of radius 18 and height 20 on the leg's end, about (-54, -90) (so the leg's end is the boss's lower half), the boss's foot on the arm's top z = 5 rounded 5, then the arm's inner corner edge at (-36, -65) rounded r = 25 - sqrt(205) + 5e-6 = 10.682184, which puts the rail's end 5e-6 past the far end of the top's edge on the side, inside the body's tolerance (the public model of the issue, built from boxes and a cylinder)",
+  "why_not": []
+}

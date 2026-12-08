@@ -1,0 +1,702 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": -0.08726646259971647,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                50.0,
+                -35.0,
+                0.0
+              ],
+              "start": [
+                -50.0,
+                -35.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                35.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                -35.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -50.0,
+                35.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                35.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -50.0,
+                -35.0,
+                0.0
+              ],
+              "start": [
+                -50.0,
+                35.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  50.0,
+                  35.0,
+                  0.0
+                ],
+                [
+                  50.87488663525924,
+                  35.87488663525923,
+                  10.0
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  -50.00000000000001,
+                  35.0,
+                  0.0
+                ],
+                [
+                  -50.87488663525923,
+                  35.87488663525924,
+                  10.0
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  50.0,
+                  -35.0,
+                  0.0
+                ],
+                [
+                  50.87488663525923,
+                  -35.87488663525924,
+                  10.0
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  -50.0,
+                  -35.0,
+                  0.0
+                ],
+                [
+                  -50.87488663525923,
+                  -35.87488663525924,
+                  10.0
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              50.437443317629615,
+              35.437443317629615,
+              5.0
+            ],
+            [
+              -50.437443317629615,
+              35.437443317629615,
+              5.0
+            ],
+            [
+              50.437443317629615,
+              -35.437443317629615,
+              5.0
+            ],
+            [
+              -50.437443317629615,
+              -35.437443317629615,
+              5.0
+            ]
+          ],
+          "tolerance": 6.246207427494449
+        },
+        "kind": "round",
+        "sizes": [
+          10.0,
+          10.0,
+          10.0,
+          10.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -40.03805301908255,
+                  -35.0,
+                  1.7763568394002505e-15
+                ],
+                [
+                  40.03805301908255,
+                  -35.0,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  40.03805301908255,
+                  35.0,
+                  1.7763568394002505e-15
+                ],
+                [
+                  -40.03805301908255,
+                  35.0,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  50.0,
+                  -25.038053019082547,
+                  1.7763568394002505e-15
+                ],
+                [
+                  50.0,
+                  25.038053019082547,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  -50.0,
+                  25.038053019082547,
+                  1.7763568394002505e-15
+                ],
+                [
+                  -50.0,
+                  -25.038053019082547,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  40.03805301908255,
+                  -35.0,
+                  1.7763568394002505e-15
+                ],
+                [
+                  50.0,
+                  -25.038053019082547,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 9
+            },
+            {
+              "at": [
+                [
+                  -50.0,
+                  -25.038053019082547,
+                  1.7763568394002505e-15
+                ],
+                [
+                  -40.03805301908255,
+                  -35.0,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  50.0,
+                  25.038053019082547,
+                  1.7763568394002505e-15
+                ],
+                [
+                  40.03805301908255,
+                  35.0,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  -40.03805301908255,
+                  35.0,
+                  1.7763568394002505e-15
+                ],
+                [
+                  -50.0,
+                  25.038053019082547,
+                  1.7763568394002505e-15
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              -7.105427357601002e-15,
+              -35.0,
+              0.0
+            ],
+            [
+              1.4210854715202004e-14,
+              35.0,
+              0.0
+            ],
+            [
+              50.0,
+              0.0,
+              0.0
+            ],
+            [
+              -50.0,
+              0.0,
+              0.0
+            ],
+            [
+              47.08678770346908,
+              -32.08678770346909,
+              0.0
+            ],
+            [
+              -47.08678770346909,
+              -32.086787703469085,
+              0.0
+            ],
+            [
+              47.08678770346909,
+              32.086787703469085,
+              0.0
+            ],
+            [
+              -47.08678770346908,
+              32.08678770346909,
+              0.0
+            ]
+          ],
+          "tolerance": 6.24620742749445
+        },
+        "kind": "chamfer",
+        "sizes": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -40.29952024732552,
+                  -35.26146722824297,
+                  2.9885840942752355
+                ],
+                [
+                  40.299520247325525,
+                  -35.26146722824298,
+                  2.988584094275234
+                ]
+              ],
+              "index": 21
+            },
+            {
+              "at": [
+                [
+                  40.299520247325525,
+                  -35.26146722824298,
+                  2.988584094275234
+                ],
+                [
+                  50.26146722824297,
+                  -25.299520247325525,
+                  2.988584094275236
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  -50.26146722824297,
+                  -25.299520247325525,
+                  2.988584094275236
+                ],
+                [
+                  -40.29952024732552,
+                  -35.26146722824297,
+                  2.9885840942752355
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  -50.26146722824297,
+                  25.299520247325518,
+                  2.988584094275236
+                ],
+                [
+                  -50.26146722824297,
+                  -25.299520247325525,
+                  2.988584094275236
+                ]
+              ],
+              "index": 16
+            },
+            {
+              "at": [
+                [
+                  -40.29952024732553,
+                  35.26146722824297,
+                  2.9885840942752355
+                ],
+                [
+                  -50.26146722824297,
+                  25.299520247325518,
+                  2.988584094275236
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  40.29952024732552,
+                  35.26146722824297,
+                  2.9885840942752355
+                ],
+                [
+                  -40.29952024732553,
+                  35.26146722824297,
+                  2.9885840942752355
+                ]
+              ],
+              "index": 9
+            },
+            {
+              "at": [
+                [
+                  50.26146722824297,
+                  25.299520247325518,
+                  2.988584094275236
+                ],
+                [
+                  40.29952024732552,
+                  35.26146722824297,
+                  2.9885840942752355
+                ]
+              ],
+              "index": 23
+            },
+            {
+              "at": [
+                [
+                  50.26146722824297,
+                  -25.299520247325525,
+                  2.988584094275236
+                ],
+                [
+                  50.26146722824297,
+                  25.299520247325518,
+                  2.988584094275236
+                ]
+              ],
+              "index": 2
+            }
+          ],
+          "points": [
+            [
+              7.105427357601002e-15,
+              -35.26146722824297,
+              2.9885840942752355
+            ],
+            [
+              47.33804777699035,
+              -32.338047776990344,
+              2.871915781943617
+            ],
+            [
+              -47.33804777699035,
+              -32.33804777699034,
+              2.8719157819436187
+            ],
+            [
+              -50.26146722824297,
+              -3.552713678800501e-15,
+              2.988584094275236
+            ],
+            [
+              -47.33804777699034,
+              32.33804777699035,
+              2.8719157819436174
+            ],
+            [
+              -7.105427357601002e-15,
+              35.26146722824297,
+              2.9885840942752355
+            ],
+            [
+              47.33804777699035,
+              32.33804777699033,
+              2.8719157819436183
+            ],
+            [
+              50.26146722824297,
+              -3.552713678800501e-15,
+              2.988584094275236
+            ]
+          ],
+          "tolerance": 6.24620742749445
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid; the R10 rounds are constant-radius blends on the drafted corner edges, which tilt by atan(sqrt 2 tan 5) = 7.053 degrees, so a horizontal section of each is an ellipse corner and each corner loses 100 (1 - (pi - 2 atan(1 / cos 7.053)) / (2 cos 7.053)) = 21.244 mm2 per mm of height; the drafted box is the integral of 4 (50 + z tan 5)(35 + z tan 5) over z 0..10 = 71497.5, so V0 = 71497.5 - 4 * 10 * 21.244 = 70647.8; the chamfer takes a triangle of legs 3 and 3 at 95 degrees (area 4.4829) along the 322.9 mm bottom loop (260 straight + four quarter ellipses of about 15.7), less 2 pi * 1.0 of loop length at the four corners where the wedge's centroid lies inside the edge: 4.4829 * 316.6 = 1419, within 3 % for the ellipse's arc lengths and centroid offset: 1380 to 1460; the R1 round on the chamfer's upper edge (interior angle about 140 degrees, 0.015 mm2 per mm over about 330 mm) removes under 10: V lies in [70647.8 - 1460 - 10, 70647.8 - 1380] = [69177, 69268]",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#14073"
+    ],
+    "volume_mm3": [
+      69177.0,
+      69268.0
+    ],
+    "what": "a 100 x 70 rectangle extruded 10 with a 5 degree outward draft, its four corner edges rounded 10, the eight-edge bottom loop chamfered 3, then the eight edges along that chamfer rounded 1 (the eight edge points are the issue's own); the thread's reduction of the report: the same body with no draft builds"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 7 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "ran": false
+  },
+  "records": "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 7 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (CalcFilletIntSideFace: failure to calculate intersection of fillet surface with side face): the thread finds the chamfer's flat and curved faces meeting at up to 1.1 degrees where they should be tangent, so the R1 round's mitred corners cannot close at the seam; the same body with no draft builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#14073"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 100 x 70 rectangle extruded 10 with a 5 degree outward draft, its four corner edges rounded 10, the eight-edge bottom loop chamfered 3, then the eight edges along that chamfer rounded 1 (the eight edge points are the issue's own); the thread's reduction of the report: the same body with no draft builds",
+  "why_not": []
+}

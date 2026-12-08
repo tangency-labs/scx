@@ -2163,7 +2163,7 @@ pub(crate) fn met(
     } else {
         Side::B
     };
-    let face = ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
+    let face = ops.of(side).face(f).and_then(scx_brep::Face::rim_accuracy);
     ops.coincidence(acc, face) + ends
 }
 

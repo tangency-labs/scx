@@ -1,0 +1,296 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 180.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                100.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                100.0,
+                3.0,
+                0.0
+              ],
+              "start": [
+                100.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                3.0,
+                0.0
+              ],
+              "start": [
+                100.0,
+                3.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                3.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 150.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                65.0,
+                -1.0,
+                15.0
+              ],
+              "start": [
+                35.0,
+                -1.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                65.0,
+                4.0,
+                15.0
+              ],
+              "start": [
+                65.0,
+                -1.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                35.0,
+                4.0,
+                15.0
+              ],
+              "start": [
+                65.0,
+                4.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                35.0,
+                -1.0,
+                15.0
+              ],
+              "start": [
+                35.0,
+                4.0,
+                15.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  65.0,
+                  0.0,
+                  165.0
+                ],
+                [
+                  35.0,
+                  0.0,
+                  165.0
+                ]
+              ],
+              "index": 17
+            }
+          ],
+          "points": [
+            [
+              50.0,
+              0.0,
+              165.0
+            ]
+          ],
+          "tolerance": 10.297722779603227
+        },
+        "kind": "chamfer",
+        "sizes": [
+          8.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "12906-chamfer-window-top-edge-wider-than-the-wall-d8",
+  "expected": {
+    "method": "the chamfer of d on that edge needs d across the window's top face, which is 3 wide (y 0..3), so it is too large above 3: the refusal must name 3 (up to which the chamfer builds, taking (1/2) 3^2 * 30 = 135 mm3: 40365 mm3, the control)",
+    "outcome": "refused",
+    "refusal": "the largest distance that fits is",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#12906"
+    ],
+    "what": "a 100 x 3 x 180 wall (40500 mm3 after the cut) with a 30 x 150 window through it (x 35..65, z 15..165); the chamfer of 8 along the window's top edge on the front face (the edge at (50, 0, 165)), 8 being more than the 3 mm the top face of the window is wide (the thread's public minimal case from planes, the issue's size and step; the edge is the window's top edge in a 3 mm wall, the thread's reading of the report's edge)"
+  },
+  "expressible": false,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+    "ran": false
+  },
+  "records": "12906-chamfer-window-top-edge-wider-than-the-wall-d8.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "refused, but not because \"the largest distance that fits is\": step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+    "known_failing": "[fail] [Z] SMLib status 1001 (Fillet Corner Error: Corner Geometry Computation Failure): the chamfer of 8 runs off the 3 mm top face of the window and fails inside the blend instead of being refused with the size that fits (3 mm, the wall's thickness); 3 mm builds",
+    "measured": null,
+    "refused_with": "step 3 (solid.chamfer): SMLib chamfer: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Corner Geometry Computation Failure",
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#12906"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [
+    "refusal \"the largest distance that fits is\": SolidCraft's wording of the kernel's error"
+  ],
+  "what": "a 100 x 3 x 180 wall (40500 mm3 after the cut) with a 30 x 150 window through it (x 35..65, z 15..165); the chamfer of 8 along the window's top edge on the front face (the edge at (50, 0, 165)), 8 being more than the 3 mm the top face of the window is wide (the thread's public minimal case from planes, the issue's size and step; the edge is the window's top edge in a 3 mm wall, the thread's reading of the report's edge)",
+  "why_not": []
+}

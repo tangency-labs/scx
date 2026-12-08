@@ -1,0 +1,574 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                30.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -30.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                30.0,
+                50.0,
+                0.0
+              ],
+              "start": [
+                30.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                50.0,
+                0.0
+              ],
+              "start": [
+                30.0,
+                50.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -30.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -30.0,
+                50.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 9.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                10.0,
+                -1.0,
+                2.0
+              ],
+              "start": [
+                -10.0,
+                -1.0,
+                2.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                10.0,
+                25.0,
+                2.0
+              ],
+              "start": [
+                10.0,
+                -1.0,
+                2.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                25.0,
+                2.0
+              ],
+              "start": [
+                10.0,
+                25.0,
+                2.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -10.0,
+                -1.0,
+                2.0
+              ],
+              "start": [
+                -10.0,
+                25.0,
+                2.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 9.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                25.0,
+                2.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -10.0,
+                  25.0,
+                  10.0
+                ],
+                [
+                  -10.0,
+                  0.0,
+                  10.0
+                ]
+              ],
+              "index": 23
+            },
+            {
+              "at": [
+                [
+                  10.0,
+                  0.0,
+                  10.0
+                ],
+                [
+                  10.0,
+                  25.0,
+                  10.0
+                ]
+              ],
+              "index": 16
+            },
+            {
+              "at": [
+                [
+                  8.178681931579774,
+                  30.75405612260174,
+                  10.0
+                ],
+                [
+                  -10.0,
+                  25.0,
+                  10.0
+                ]
+              ],
+              "index": 25
+            },
+            {
+              "at": [
+                [
+                  10.0,
+                  25.0,
+                  10.0
+                ],
+                [
+                  8.178681931579774,
+                  30.75405612260174,
+                  10.0
+                ]
+              ],
+              "index": 24
+            }
+          ],
+          "points": [
+            [
+              -10.0,
+              12.499999999999996,
+              10.0
+            ],
+            [
+              10.0,
+              12.500000000000004,
+              10.0
+            ],
+            [
+              -3.128589686909571,
+              34.497995923928535,
+              10.000000000000002
+            ],
+            [
+              9.49799592392854,
+              28.128589686909567,
+              10.0
+            ]
+          ],
+          "tolerance": 3.9380039370059055
+        },
+        "kind": "round",
+        "sizes": [
+          6.0,
+          6.0,
+          6.0,
+          6.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b21"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -10.0,
+                  25.0,
+                  2.0
+                ],
+                [
+                  -10.0,
+                  0.0,
+                  2.0
+                ]
+              ],
+              "index": 11
+            },
+            {
+              "at": [
+                [
+                  10.0,
+                  0.0,
+                  2.0
+                ],
+                [
+                  10.0,
+                  25.0,
+                  2.0
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  8.178681931579774,
+                  30.75405612260174,
+                  2.0
+                ],
+                [
+                  -10.0,
+                  25.0,
+                  2.0
+                ]
+              ],
+              "index": 15
+            },
+            {
+              "at": [
+                [
+                  10.0,
+                  25.0,
+                  2.0
+                ],
+                [
+                  8.178681931579774,
+                  30.75405612260174,
+                  2.0
+                ]
+              ],
+              "index": 14
+            }
+          ],
+          "points": [
+            [
+              -10.0,
+              12.5,
+              2.0
+            ],
+            [
+              10.0,
+              12.500000000000002,
+              2.0
+            ],
+            [
+              -3.12858968690957,
+              34.49799592392854,
+              2.0
+            ],
+            [
+              9.497995923928539,
+              28.12858968690957,
+              2.0
+            ]
+          ],
+          "tolerance": 3.9380039370059055
+        },
+        "kind": "round",
+        "sizes": [
+          2.5,
+          2.5,
+          2.5,
+          2.5
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-slot-floor-under-a-rim-round-r2-5",
+  "expected": {
+    "body_count": 1,
+    "method": "in the slot's cross-section the floor round's ball (r 2.5, centre 2.5 above the floor and (16 - sqrt(72)) = 7.514719 from the middle) touches the floor and the rim round (centre (16, 4), r 6, 8.5 from the ball's centre) at (10.0104, 4.3529). The half cross-section from the middle to s = 16, z 2 to 10, bounded by the floor, the two arcs and the top, has area A = 86.418027 and its centroid is 5.499591 from the middle (Green's theorem, integrated numerically). The straight part (25 long) removes 2 A * 25 and the half-turn end removes pi * 5.499591 * A: V = 30000 - 4320.9013 - 1493.0852 = 24186.0135",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 24186.013498073306,
+    "what": "a 60 x 50 x 10 plate (x -30 to 30, y 0 to 50) with a slot 20 wide and 8 deep (floor at z = 2) running in from the side y = 0 and ending in a half circle R10 about (0, 25) (a box cut and a cylinder cut); the slot's top rim (two lines and the arc) rounded 6, which leaves 2 mm of straight wall (z 2 to 4); then the slot's floor edges rounded 2.5, larger than that wall (variant K of the thread; the issue quotes Fillet Corner Error: Unable to Compute Geometry, and this order builds today)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 36,
+      "faces": 15,
+      "vertices": 23
+    }
+  },
+  "records": "20516-fillet-slot-floor-under-a-rim-round-r2-5.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b21"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 8389.315188904313,
+      "body_count": 1,
+      "edges": 36,
+      "faces": 15,
+      "vertices": 23,
+      "volume_mm3": 24186.013498092732
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 60 x 50 x 10 plate (x -30 to 30, y 0 to 50) with a slot 20 wide and 8 deep (floor at z = 2) running in from the side y = 0 and ending in a half circle R10 about (0, 25) (a box cut and a cylinder cut); the slot's top rim (two lines and the arc) rounded 6, which leaves 2 mm of straight wall (z 2 to 4); then the slot's floor edges rounded 2.5, larger than that wall (variant K of the thread; the issue quotes Fillet Corner Error: Unable to Compute Geometry, and this order builds today)",
+  "why_not": []
+}

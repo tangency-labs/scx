@@ -1,0 +1,581 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "loft",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "degree": 1,
+        "sections": [
+          [
+            {
+              "line": {
+                "end": [
+                  35.0,
+                  -25.0,
+                  0.0
+                ],
+                "start": [
+                  -35.0,
+                  -25.0,
+                  0.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  35.0,
+                  25.0,
+                  0.0
+                ],
+                "start": [
+                  35.0,
+                  -25.0,
+                  0.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  -35.0,
+                  25.0,
+                  0.0
+                ],
+                "start": [
+                  35.0,
+                  25.0,
+                  0.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  -35.0,
+                  -25.0,
+                  0.0
+                ],
+                "start": [
+                  -35.0,
+                  25.0,
+                  0.0
+                ]
+              }
+            }
+          ],
+          [
+            {
+              "line": {
+                "end": [
+                  70.0,
+                  -35.0,
+                  100.0
+                ],
+                "start": [
+                  -70.0,
+                  -35.0,
+                  100.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  70.0,
+                  35.0,
+                  100.0
+                ],
+                "start": [
+                  70.0,
+                  -35.0,
+                  100.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  -70.0,
+                  35.0,
+                  100.0
+                ],
+                "start": [
+                  70.0,
+                  35.0,
+                  100.0
+                ]
+              }
+            },
+            {
+              "line": {
+                "end": [
+                  -70.0,
+                  -35.0,
+                  100.0
+                ],
+                "start": [
+                  -70.0,
+                  35.0,
+                  100.0
+                ]
+              }
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 50.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                70.0,
+                -35.0,
+                100.0
+              ],
+              "start": [
+                -70.0,
+                -35.0,
+                100.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                70.0,
+                35.0,
+                100.0
+              ],
+              "start": [
+                70.0,
+                -35.0,
+                100.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -70.0,
+                35.0,
+                100.0
+              ],
+              "start": [
+                70.0,
+                35.0,
+                100.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -70.0,
+                -35.0,
+                100.0
+              ],
+              "start": [
+                -70.0,
+                35.0,
+                100.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 127,
+        "operation": "blend::fillet_geom::p6::FilletBrep::trim_original_surfaces_with_solver"
+      },
+      "continued": true,
+      "error": "the blend failed (status 1001): stage_failed: a rail's edge of the fillet B-rep lies between two faces, neither of them this fillet's own, though every rail is an edge of its own fillet's face",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -70.0,
+                  -35.0,
+                  100.0
+                ],
+                [
+                  -70.0,
+                  -35.0,
+                  150.0
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  -70.0,
+                  35.0,
+                  100.0
+                ],
+                [
+                  -70.0,
+                  35.0,
+                  150.0
+                ]
+              ],
+              "index": 12
+            },
+            {
+              "at": [
+                [
+                  70.0,
+                  35.0,
+                  100.0
+                ],
+                [
+                  70.0,
+                  35.0,
+                  150.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  70.0,
+                  -35.0,
+                  100.0
+                ],
+                [
+                  70.0,
+                  -35.0,
+                  150.0
+                ]
+              ],
+              "index": 18
+            }
+          ],
+          "points": [
+            [
+              -70.0,
+              -35.0,
+              125.0
+            ],
+            [
+              -70.0,
+              35.0,
+              125.0
+            ],
+            [
+              70.0,
+              35.0,
+              125.0
+            ],
+            [
+              70.0,
+              -35.0,
+              125.0
+            ]
+          ],
+          "tolerance": 10.8407416943394
+        },
+        "kind": "round",
+        "sizes": [
+          35.0,
+          35.0,
+          35.0,
+          35.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b11"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b11"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b12"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 127,
+        "operation": "blend::fillet_geom::p6::FilletBrep::trim_original_surfaces_with_solver"
+      },
+      "continued": true,
+      "error": "the blend failed (status 1001): stage_failed: a rail's edge of the fillet B-rep lies between two faces, neither of them this fillet's own, though every rail is an edge of its own fillet's face",
+      "inputs": [
+        "b12"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -70.0,
+                  -35.0,
+                  100.0
+                ],
+                [
+                  -70.0,
+                  -35.0,
+                  150.0
+                ]
+              ],
+              "index": 13
+            },
+            {
+              "at": [
+                [
+                  -70.0,
+                  35.0,
+                  100.0
+                ],
+                [
+                  -70.0,
+                  35.0,
+                  150.0
+                ]
+              ],
+              "index": 12
+            }
+          ],
+          "points": [
+            [
+              -70.0,
+              -35.0,
+              125.0
+            ],
+            [
+              -70.0,
+              35.0,
+              125.0
+            ]
+          ],
+          "tolerance": 10.8407416943394
+        },
+        "kind": "round",
+        "sizes": [
+          35.0,
+          35.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b13"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b13"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 126,
+        "operation": "blend::fillet_geom::trim_original_surfaces"
+      },
+      "error": "the blend failed (status 1001): trim_leaks: the faces the rails enclose reach past the rails (the trim loop does not separate): the faces a fillet's rails enclose on the body reach past its rails (the trim leaks)",
+      "inputs": [
+        "b14"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -70.0,
+                  -35.0,
+                  100.0
+                ],
+                [
+                  -70.0,
+                  -35.0,
+                  150.0
+                ]
+              ],
+              "index": 13
+            }
+          ],
+          "points": [
+            [
+              -70.0,
+              -35.0,
+              125.0
+            ]
+          ],
+          "tolerance": 10.8407416943394
+        },
+        "kind": "round",
+        "sizes": [
+          35.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
+  "expected": {
+    "body_count": 1,
+    "method": "the loft's section is a rectangle with sides linear in z (70 + 70 t, 50 + 20 t, t in 0..1), so its volume is 100 * (3500 + (1400 + 3500) / 2 + 1400 / 3) = 641666.667. The rounded box is a stadium prism, the 140 x 70 rectangle with its corners rounded 35: 70 * 70 + pi * 35^2 = 8748.451 mm2, 50 high: 437422.550. The expected solid is the one the issue gets by rounding the box first and then joining it: V = 1079089.217",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcore#3433"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 1079089.2166990414,
+    "what": "a loft between two centred rectangles on XY (70 x 50 at z = 0 and 140 x 70 at z = 100) with a 140 x 70 x 50 box joined flush on its top (the box's bottom outline is exactly the loft's top section, so the box's vertical edges run straight on into the loft's corner edges), then the box's four vertical edges rounded 35, half its 70 mm width (a full round of each end)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): stage_failed: a rail's edge of the fillet B-rep lies between two faces, neither of them this fillet's own, though every rail is an edge of its own fillet's face (failing edge: pick #1/4 at (-70.000, -35.000, 125.000))",
+    "kernel_error": "the blend failed (status 1001): trim_leaks: the faces the rails enclose reach past the rails (the trim loop does not separate): the faces a fillet's rails enclose on the body reach past its rails (the trim leaks)",
+    "ran": false
+  },
+  "records": "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): stage_failed: a rail's edge of the fillet B-rep lies between two faces, neither of them this fillet's own, though every rail is an edge of its own fillet's face (failing edge: pick #1/4 at (-70.000, -35.000, 125.000))",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (stage_failed: a rail's edge of the fillet B-rep lies between two faces, neither of them this fillet's own, though every rail is an edge of its own fillet's face; failing edge pick 1 at (-70.000, -35.000, 125.000)): the round's feet end where the box's edges run straight on into the loft's corner edges; R3 builds (run here); R25 gives trim_leaks and the box rounded before it is joined builds (the issue, on 0.51.0-nightly, not run here)",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3433"
+  ],
+  "traced_ops": [
+    "loft",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a loft between two centred rectangles on XY (70 x 50 at z = 0 and 140 x 70 at z = 100) with a 140 x 70 x 50 box joined flush on its top (the box's bottom outline is exactly the loft's top section, so the box's vertical edges run straight on into the loft's corner edges), then the box's four vertical edges rounded 35, half its 70 mm width (a full round of each end)",
+  "why_not": []
+}

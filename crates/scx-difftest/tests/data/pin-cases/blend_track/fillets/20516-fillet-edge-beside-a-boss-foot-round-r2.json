@@ -1,0 +1,337 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                60.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                60.0,
+                60.0,
+                0.0
+              ],
+              "start": [
+                60.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                60.0,
+                0.0
+              ],
+              "start": [
+                60.0,
+                60.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                60.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                41.0,
+                30.0,
+                20.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  53.26802289736966,
+                  38.63108418390261,
+                  20.0
+                ],
+                [
+                  53.26802289736966,
+                  38.63108418390261,
+                  20.0
+                ]
+              ],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              28.73197710263034,
+              21.36891581609739,
+              20.0
+            ]
+          ],
+          "tolerance": 4.501
+        },
+        "kind": "round",
+        "sizes": [
+          3.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (60.000, 30.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 0.9899999999999929",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  60.0,
+                  0.0,
+                  20.0
+                ],
+                [
+                  60.0,
+                  60.0,
+                  20.0
+                ]
+              ],
+              "index": 16
+            }
+          ],
+          "points": [
+            [
+              60.0,
+              30.0,
+              20.0
+            ]
+          ],
+          "tolerance": 4.501
+        },
+        "kind": "round",
+        "sizes": [
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-edge-beside-a-boss-foot-round-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "V before the edge round: block 72000 + boss 2250 pi + the foot round (Pappus: 2 pi (15 + 3 (10 - 3 pi) / (12 - 3 pi)) * r^2 (1 - pi/4)) = 79258.7472. The edge round takes r^2 (1 - pi/4) * 60 = 51.5044 from the plain corner, which is always removed, so V <= 79207.2428; it may take more where it passes the foot round's thin tail (the foot round's volume at x >= 58, the integral of h(rho) * rho * 2 acos(17 / rho) over rho 17 to 18 = 0.3037 at most), so V >= 79206.9391",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "volume_mm3": [
+      79206.939,
+      79207.2428
+    ],
+    "what": "a 60 x 60 x 20 block (x, y 0 to 60) with a R15 boss, 10 high, joined on its top face at (41, 30); the boss's foot rounded 3, so the foot round's outer circle (radius 18) passes 1 mm from the block's side x = 60; then the block's top edge at x = 60 rounded 2, whose band on the top face (x 58 to 60) overlaps the foot round (variant J of the thread; the issue quotes Fillet Solver Error: Unable to Process Rollover; the same two rounds in the other order build)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (60.000, 30.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 0.99 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (60.000, 30.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 0.9899999999999929",
+    "ran": false
+  },
+  "records": "20516-fillet-edge-beside-a-boss-foot-round-r2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (60.000, 30.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 0.99 mm",
+    "known_failing": "[unsupported] [I] not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (60.000, 30.000, 20.000): a contact line leaves the face it rolls on; the largest radius that fits is 0.99 mm (the issue quotes status 1001, Unable to Process Rollover); a gap of 2.1 mm between the foot round and the edge builds, and so do the two rounds in the other order (the thread)",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 60 x 60 x 20 block (x, y 0 to 60) with a R15 boss, 10 high, joined on its top face at (41, 30); the boss's foot rounded 3, so the foot round's outer circle (radius 18) passes 1 mm from the block's side x = 60; then the block's top edge at x = 60 rounded 2, whose band on the top face (x 58 to 60) overlaps the foot round (variant J of the thread; the issue quotes Fillet Solver Error: Unable to Process Rollover; the same two rounds in the other order build)",
+  "why_not": []
+}

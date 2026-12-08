@@ -1,0 +1,593 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                100.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                100.0,
+                60.0,
+                0.0
+              ],
+              "start": [
+                100.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                60.0,
+                0.0
+              ],
+              "start": [
+                100.0,
+                60.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                60.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 11.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                80.0,
+                10.0,
+                10.0
+              ],
+              "start": [
+                20.0,
+                10.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                80.0,
+                50.0,
+                10.0
+              ],
+              "start": [
+                80.0,
+                10.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                50.0,
+                10.0
+              ],
+              "start": [
+                80.0,
+                50.0,
+                10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                10.0,
+                10.0
+              ],
+              "start": [
+                20.0,
+                50.0,
+                10.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  10.0,
+                  10.0
+                ],
+                [
+                  20.0,
+                  10.0,
+                  20.0
+                ]
+              ],
+              "index": 20
+            },
+            {
+              "at": [
+                [
+                  80.0,
+                  10.0,
+                  10.0
+                ],
+                [
+                  80.0,
+                  10.0,
+                  20.0
+                ]
+              ],
+              "index": 18
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  50.0,
+                  10.0
+                ],
+                [
+                  20.0,
+                  50.0,
+                  20.0
+                ]
+              ],
+              "index": 22
+            },
+            {
+              "at": [
+                [
+                  80.0,
+                  50.0,
+                  10.0
+                ],
+                [
+                  80.0,
+                  50.0,
+                  20.0
+                ]
+              ],
+              "index": 16
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              10.0,
+              15.0
+            ],
+            [
+              80.0,
+              10.0,
+              15.0
+            ],
+            [
+              20.0,
+              50.0,
+              15.0
+            ],
+            [
+              80.0,
+              50.0,
+              15.0
+            ]
+          ],
+          "tolerance": 5.9170797830996165
+        },
+        "kind": "round",
+        "sizes": [
+          5.0,
+          5.0,
+          5.0,
+          5.0
+        ],
+        "turn": "auto"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  25.0,
+                  10.0,
+                  10.0
+                ],
+                [
+                  75.0,
+                  10.0,
+                  10.0
+                ]
+              ],
+              "index": 24
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  50.0,
+                  10.0
+                ],
+                [
+                  25.0,
+                  50.0,
+                  10.0
+                ]
+              ],
+              "index": 30
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  45.0,
+                  10.0
+                ],
+                [
+                  20.0,
+                  15.0,
+                  10.0
+                ]
+              ],
+              "index": 27
+            },
+            {
+              "at": [
+                [
+                  80.0,
+                  15.0,
+                  10.0
+                ],
+                [
+                  80.0,
+                  45.0,
+                  10.0
+                ]
+              ],
+              "index": 21
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  15.0,
+                  10.0
+                ],
+                [
+                  25.0,
+                  10.0,
+                  10.0
+                ]
+              ],
+              "index": 32
+            },
+            {
+              "at": [
+                [
+                  75.0,
+                  10.0,
+                  10.0
+                ],
+                [
+                  80.0,
+                  15.0,
+                  10.0
+                ]
+              ],
+              "index": 33
+            },
+            {
+              "at": [
+                [
+                  80.0,
+                  45.0,
+                  10.0
+                ],
+                [
+                  75.0,
+                  50.0,
+                  10.0
+                ]
+              ],
+              "index": 34
+            },
+            {
+              "at": [
+                [
+                  25.0,
+                  50.0,
+                  10.0
+                ],
+                [
+                  20.0,
+                  45.0,
+                  10.0
+                ]
+              ],
+              "index": 35
+            }
+          ],
+          "points": [
+            [
+              50.0,
+              10.0,
+              10.0
+            ],
+            [
+              50.0,
+              50.0,
+              10.0
+            ],
+            [
+              20.0,
+              30.0,
+              10.0
+            ],
+            [
+              80.0,
+              30.0,
+              10.0
+            ],
+            [
+              21.464466094067262,
+              11.464466094067262,
+              10.0
+            ],
+            [
+              78.53553390593274,
+              11.464466094067262,
+              10.0
+            ],
+            [
+              78.53553390593274,
+              48.53553390593274,
+              10.0
+            ],
+            [
+              21.464466094067262,
+              48.53553390593274,
+              10.0
+            ]
+          ],
+          "tolerance": 5.9170797830996165
+        },
+        "kind": "round",
+        "sizes": [
+          8.0,
+          8.0,
+          8.0,
+          8.0,
+          8.0,
+          8.0,
+          8.0,
+          8.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 96214.601837 (the plate less the pocket with its rounded corners); the floor round adds the thread's lines term 2 (W + H)(1 - pi/4) R^2 - 8 R^3 (5/6 - pi/4) less its pointed-corner term (4 - pi) R [r^2 - (2/3) r^2] (W = 60, H = 40, r = 5, R = 8), which is the closed form solidcore/crates/solidcore/tests/issue_2403_chain_over_end_curve.rs::issue_15487_closed_pocket_four_tight_corners pins at 1e-9 (straight lengths W - 2R plus 4 (R/3)(R^2 - (1 - pi/4) r^2)): V = 98707.935631 mm3; the pushed-out corner the thread also describes would add 3.43 (R3) or 57.2 (R8) more and is not what the kernel builds",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#15487"
+    ],
+    "tolerance": {
+      "rel": 1e-06
+    },
+    "volume_mm3": 98707.935631,
+    "what": "a 100 x 60 x 20 plate with a 60 x 40 pocket 10 deep, the pocket's four upright corners rounded 5, then the four straight floor edges (the loop) rounded 8; the thread's plate, which is refused above 5"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 48,
+      "faces": 23,
+      "vertices": 28
+    }
+  },
+  "records": "15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate.bodies.json.gz",
+  "result": [
+    {
+      "body": "Plate",
+      "made": "b16"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 19621.430921919244,
+      "body_count": 1,
+      "edges": 48,
+      "faces": 23,
+      "vertices": 28,
+      "volume_mm3": 98707.93573263049
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#15487"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 100 x 60 x 20 plate with a 60 x 40 pocket 10 deep, the pocket's four upright corners rounded 5, then the four straight floor edges (the loop) rounded 8; the thread's plate, which is refused above 5",
+  "why_not": []
+}

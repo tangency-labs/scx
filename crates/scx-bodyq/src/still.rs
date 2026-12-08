@@ -197,7 +197,7 @@ fn lies_on(
         Entity::Face(id) => match body.face(id) {
             Some(f) => {
                 let (d, _) = face_distance(body, f, p, budget, stop)?;
-                Ok(d <= coincidence(body, f.accuracy()))
+                Ok(d <= coincidence(body, f.rim_accuracy()))
             }
             None => Ok(false),
         },

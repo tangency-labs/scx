@@ -1,0 +1,352 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 50.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                50.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                50.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                5.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                50.0,
+                0.0,
+                20.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                5.0,
+                20.0
+              ],
+              "start": [
+                50.0,
+                0.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                5.0,
+                20.0
+              ],
+              "start": [
+                50.0,
+                5.0,
+                20.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                20.0
+              ],
+              "start": [
+                20.0,
+                5.0,
+                20.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  20.0,
+                  5.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  0.0,
+                  20.0
+                ]
+              ],
+              "index": 17
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  5.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  5.0,
+                  50.0
+                ]
+              ],
+              "index": 10
+            },
+            {
+              "at": [
+                [
+                  50.0,
+                  5.0,
+                  20.0
+                ],
+                [
+                  20.0,
+                  5.0,
+                  20.0
+                ]
+              ],
+              "index": 11
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              2.5,
+              20.0
+            ],
+            [
+              20.0,
+              5.0,
+              35.0
+            ],
+            [
+              35.0,
+              5.0,
+              20.0
+            ]
+          ],
+          "tolerance": 3.5453617196894567
+        },
+        "kind": "chamfer",
+        "sizes": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1",
+  "expected": {
+    "body_count": 1,
+    "method": "the same corner as the merged three-chamfer mitre an_l_block_s_inner_corner_of_three_chamfers_is_mitred (18000 - 15 s^2/2 - 11 s^3/12) with this plate's lengths: the concave chamfer +1/2 * 5, the two convex chamfers -1/2 * 30 each, and the 11 d^3/12 term of the mitred corner: V = 8000 + 2.5 - 30 - 11/12 = 7971.583333 mm3",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcore#3456"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 7971.583333333333,
+    "what": "a 50 x 5 x 50 plate (x, y, z) with a 30 x 5 x 30 box cut from its corner at (20, 0, 20), so it is an L-shaped plate of 8000 mm3; the concave inner-corner edge along y at (20, 20), 5 long, and the convex edge x = 20 on the front face y = 5, 30 long, from z = 20 to 50, meet at the vertex (20, 5, 20), where the third edge (convex, z = 20 on the front face) is left sharp; all three edges at the vertex chamfered 1 in one call: the concave edge, the convex edge x = 20 and the convex edge z = 20 on the front face, through (35, 5, 20) (the issue's comment: this case builds; the control that pins the limit A)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 27,
+      "faces": 11,
+      "vertices": 18
+    }
+  },
+  "records": "3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Plate",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 4162.777434944845,
+      "body_count": 1,
+      "edges": 27,
+      "faces": 11,
+      "vertices": 18,
+      "volume_mm3": 7971.583333333333
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3456"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 50 x 5 x 50 plate (x, y, z) with a 30 x 5 x 30 box cut from its corner at (20, 0, 20), so it is an L-shaped plate of 8000 mm3; the concave inner-corner edge along y at (20, 20), 5 long, and the convex edge x = 20 on the front face y = 5, 30 long, from z = 20 to 50, meet at the vertex (20, 5, 20), where the third edge (convex, z = 20 on the front face) is left sharp; all three edges at the vertex chamfered 1 in one call: the concave edge, the convex edge x = 20 and the convex edge z = 20 on the front face, through (35, 5, 20) (the issue's comment: this case builds; the control that pins the limit A)",
+  "why_not": []
+}

@@ -1,0 +1,276 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b8": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 30.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                10.054781046317267,
+                -5.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b7"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b8"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b10"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b11"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b12"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  20.0
+                ],
+                [
+                  1.0452846326765481,
+                  20.0,
+                  20.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              20.522642316338274,
+              20.0,
+              20.0
+            ]
+          ],
+          "tolerance": 3.4727378186811326
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "angle: the circle's tangent at the point where it meets the line y = 20 makes an angle with that line equal to the angle between the radius to that point and the line's normal, and the radius makes cos(a) = (20 - y0)/10 with the normal, so the wall leaves the side at a = 6 deg. Volume before the fillet: V0 = 32000 + 30 pi 100 - 20 (50 pi - 50 (a - sin a cos a)) = 38283.949217 mm3 (the box, plus the cylinder, minus their overlap: 20 high over a half disc less its cap beyond y = 20, the cap of a circle of R10 with half-angle a having area 100 (a - sin a cos a), half of it at x >= 0). The fillet takes (1 - pi/4) mm2 per mm off the edge. Where the edge's end curve has not begun, from x = 40 down to the point (x = 4.4702) where the cylinder crosses y = 19, the section is the full (1 - pi/4), so at least (1 - pi/4) x (40 - 4.4702) = 7.624751 mm3 goes. At most (1 - pi/4) x 40 goes from the box corner, plus the cylinder's sliver beyond y = 20 within z 19 to 25, 6 x 50 (a - sin a cos a) = 0.229173 mm3: 8.813246 mm3. So V lies in [V0 - 8.813246, V0 - 7.624751] = [38275.1360, 38276.3245]; an interval because the end on the cylinder has no closed form. The expectation is the issue's claim that it builds one closed body",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#4047"
+    ],
+    "volume_mm3": [
+      38275.135971,
+      38276.324465
+    ],
+    "what": "a 40 x 40 x 20 box (x 0 to 40, y -20 to 20, z 0 to 20) with a vertical cylinder R10 (z -5 to 25) joined, its axis at x = 0 and y = 20 - 10 cos(6 deg) = 10.054781, so the cylinder wall leaves the box side y = 20 at 6 deg; the side's top edge, at y = 20 and z = 20, runs from the box end x = 40 to the cylinder at x = 10 sin(6 deg) = 1.0453, and a fillet of 1 mm on it (picked at (25, 20, 20)) is asked (the public small case in the thread of the issue: a straight edge ending on a cylinder wall at a shallow angle)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 24,
+      "faces": 10,
+      "vertices": 16
+    }
+  },
+  "records": "4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "B",
+      "made": "b12"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 7555.771091865057,
+      "body_count": 1,
+      "edges": 24,
+      "faces": 10,
+      "vertices": 16,
+      "volume_mm3": 38275.83950450947
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#4047"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 40 x 20 box (x 0 to 40, y -20 to 20, z 0 to 20) with a vertical cylinder R10 (z -5 to 25) joined, its axis at x = 0 and y = 20 - 10 cos(6 deg) = 10.054781, so the cylinder wall leaves the box side y = 20 at 6 deg; the side's top edge, at y = 20 and z = 20, runs from the box end x = 40 to the cylinder at x = 10 sin(6 deg) = 1.0453, and a fillet of 1 mm on it (picked at (25, 20, 20)) is asked (the public small case in the thread of the issue: a straight edge ending on a cylinder wall at a shallow angle)",
+  "why_not": []
+}

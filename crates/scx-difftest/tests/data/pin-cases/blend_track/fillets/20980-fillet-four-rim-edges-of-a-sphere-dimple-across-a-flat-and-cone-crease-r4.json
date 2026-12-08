@@ -1,0 +1,339 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 92.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "chamfer_sides",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "distance": 54.0,
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  75.24387377053391,
+                  52.93731632793598,
+                  0.0
+                ],
+                [
+                  75.24387377053391,
+                  52.93731632793598,
+                  0.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              -75.24387377053394,
+              -52.93731632793593,
+              0.0
+            ]
+          ],
+          "tolerance": 11.056894843924706
+        },
+        "first": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "second": {
+          "distance": 59.0
+        }
+      }
+    },
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "center": [
+          38.0,
+          0.0,
+          -6.0
+        ],
+        "radius": 20.0
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  46.3171629674702,
+                  0.0,
+                  12.188589834633754
+                ],
+                [
+                  28.539473684210527,
+                  16.56799450230036,
+                  2.3210347147733655e-15
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  46.3171629674702,
+                  0.0,
+                  12.188589834633754
+                ],
+                [
+                  28.539473684210538,
+                  -16.567994502300348,
+                  2.4227920003150424e-14
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  28.539473684210538,
+                  -16.567994502300348,
+                  2.4227920003150424e-14
+                ],
+                [
+                  18.92121597166109,
+                  1.1682385895964449e-15,
+                  -1.4110521866859746e-15
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  18.92121597166109,
+                  1.1682385895964449e-15,
+                  -1.4110521866859746e-15
+                ],
+                [
+                  28.539473684210527,
+                  16.56799450230036,
+                  2.3210347147733655e-15
+                ]
+              ],
+              "index": 9
+            }
+          ],
+          "points": [
+            [
+              40.40513707728095,
+              13.310458724430967,
+              8.732513504370033
+            ],
+            [
+              40.40514818779159,
+              -13.31044915539746,
+              8.732520405639473
+            ],
+            [
+              21.32190779352617,
+              -9.265054794892311,
+              0.0
+            ],
+            [
+              21.321907793526172,
+              9.265054794892313,
+              0.0
+            ]
+          ],
+          "tolerance": 11.056894843924711
+        },
+        "kind": "round",
+        "sizes": [
+          4.0,
+          4.0,
+          4.0,
+          4.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form for a round that crosses a crease between a plane and a cone (the issue gives none); the expectation is the issue's: it builds one closed body, as it does at 1 and 2 mm and, with a planar slope instead of the cone, at 4 and 8",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20980"
+    ],
+    "what": "a disc R92 x 60 (a cylinder along Z) whose bottom edge is chamfered 54 x 59 into a cone, and an R20 sphere centred at (38, 0, -6) cut from it so that it straddles the circle where the flat bottom meets the cone (the crease circle has radius 92 - 54 = 38 at z = 0, and the sphere's centre is at radius 38, 6 below that plane); the dimple's rim is four edges (two on the bottom, two on the cone) meeting at two points on the crease, all four rounded R4 (the issue's own script, case 1)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "ran": false
+  },
+  "records": "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (the blend failed: SmFilletEdge::CalcFilletIntSideFace(): failure to calculate intersection of fillet surface with side face): the round of the sphere dimple's four rim edges, where it crosses the sharp crease between the flat bottom and the cone, fails at 4 mm; 1 and 2 build",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20980"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "chamfer_sides",
+    "make_sphere",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a disc R92 x 60 (a cylinder along Z) whose bottom edge is chamfered 54 x 59 into a cone, and an R20 sphere centred at (38, 0, -6) cut from it so that it straddles the circle where the flat bottom meets the cone (the crease circle has radius 92 - 54 = 38 at z = 0, and the sphere's centre is at radius 38, 6 below that plane); the dimple's rim is four edges (two on the bottom, two on the cone) meeting at two points on the crease, all four rounded R4 (the issue's own script, case 1)",
+  "why_not": []
+}

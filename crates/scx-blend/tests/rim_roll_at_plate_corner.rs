@@ -15,6 +15,13 @@
 //! (3.805276946543 and 16.005807842179 added, 11 faces, check valid) agree with it to 1e-11.
 //! The whole boss (the boss's foot a closed circle) is `foot_past_top`'s, where scx departs from
 //! the pin's refusal (PF1865).
+//!
+//! Row PF2339: the boss's axis off the corner, at (28, 28), so its foot ends on the plate's
+//! sides, planes 2 from the axis. The pin builds the same roll ended on those planes (11 faces,
+//! check valid). Truth: the section turned about the axis, each circle of radius `rho` of it
+//! kept where `x <= 30` and `y <= 30`, an angle `3 pi / 2 - 2 acos(2 / rho)`: the volume
+//! `\int\int rho (3 pi / 2 - 2 acos(2 / rho)) drho dz`, the inner integral in closed form, the
+//! outer along the ball's arc by Simpson's rule.
 
 #![allow(
     clippy::unwrap_used,
@@ -27,12 +34,13 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, MadeBlend, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -60,12 +68,17 @@ fn vol(b: &Brep) -> f64 {
 
 /// The plate with the boss of height `h` on its corner, and the boss's foot on the plate.
 fn boss_on_the_corner(h: f64) -> (Brep, EdgeId) {
+    boss_at(30.0, h)
+}
+
+/// The plate with the boss of height `h` about `(at, at)`, and the boss's foot on the plate.
+fn boss_at(at: f64, h: f64) -> (Brep, EdgeId) {
     let doc = Document::default();
     let corner = Frame::new(Point3::new(-30.0, -30.0, -10.0), Vec3::Z, Vec3::X).unwrap();
     let plate = made::block(&corner, [mm(60.0), mm(60.0), mm(10.0)], &doc)
         .unwrap()
         .body;
-    let f = Frame::new(Point3::new(30.0, 30.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let f = Frame::new(Point3::new(at, at, 0.0), Vec3::Z, Vec3::X).unwrap();
     let boss = made::cylinder(&f, mm(BOSS), mm(h), &doc).unwrap().body;
     let body = boolean(
         &plate,
@@ -77,11 +90,7 @@ fn boss_on_the_corner(h: f64) -> (Brep, EdgeId) {
     .body;
     // the foot: the arc at the plate's top through the quarter's middle
     let a = 225.0_f64.to_radians();
-    let q = Point3::new(
-        30.0 + BOSS * fmath::cos(a),
-        30.0 + BOSS * fmath::sin(a),
-        0.0,
-    );
+    let q = Point3::new(at + BOSS * fmath::cos(a), at + BOSS * fmath::sin(a), 0.0);
     let foot: Vec<EdgeId> = body
         .edges()
         .filter(|e| {
@@ -173,5 +182,89 @@ fn a_root_round_past_a_corner_boss_s_height_rolls_on_its_rim() {
             roll.support().surface(),
             scx_surface::Surface::Plane(_)
         ));
+    }
+}
+
+/// What the round adds where the boss's axis is `d` inside each of the plate's sides at its
+/// corner (module docs, row PF2339): for `rho > d sqrt 2` the circle keeps
+/// `3 pi / 2 - 2 acos(d / rho)` of its turn, whose `rho`-weighted integral is `big(rho)`; the
+/// ball's arc `rho = rc - r sin t`, `z = r (1 - cos t)` for `t` up to `acos((r - h) / r)`.
+fn added_off_corner(h: f64, r: f64, d: f64) -> f64 {
+    let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
+    let big = |rho: f64| {
+        0.75 * PI * rho * rho - rho * rho * fmath::acos(d / rho) + d * (rho * rho - d * d).sqrt()
+    };
+    let top = fmath::acos((r - h) / r);
+    let g = |t: f64| (big(rc - r * fmath::sin(t)) - big(BOSS)) * r * fmath::sin(t);
+    let n = 4000_u32;
+    let step = top / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| {
+            let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+            w * g(step * f64::from(i))
+        })
+        .sum();
+    step / 3.0 * (g(0.0) + g(top) + inner)
+}
+
+#[test]
+fn the_pin_s_answers_off_the_corner_hold() {
+    // the pin's volumes less its part's (12-08, pin ba1011fe0d)
+    for (h, r, pin) in [
+        (1.0, 1.5, 36118.461251647554 - 36113.097335529237),
+        (2.0, 3.0, 36248.425644353934 - 36226.194671058467),
+    ] {
+        let truth = added_off_corner(h, r, 2.0);
+        assert!(
+            (truth - pin).abs() < 1e-10,
+            "h {h} r {r}: {truth} against the pin's {pin}"
+        );
+    }
+}
+
+#[test]
+fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
+    let doc = Document::default();
+    for (h, r) in [(1.0, 1.5), (2.0, 3.0)] {
+        let (body, foot) = boss_at(28.0, h);
+        let before = vol(&body);
+        let ask = BlendAsk {
+            edges: vec![foot],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let got = blend(&body, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
+        let out = &got.done.body;
+        let report = scx_check::check(out, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "h {h} r {r}: {report:?}");
+        assert!(report.list.is_empty(), "h {h} r {r}: {report:?}");
+        let (truth, diff) = (added_off_corner(h, r, 2.0), vol(out) - before);
+        assert!(
+            (diff - truth).abs() < 1e-9,
+            "h {h} r {r}: added {diff}, truth {truth}"
+        );
+        let [m] = got.made.as_slice() else {
+            panic!("h {h} r {r}: {:?}", got.made);
+        };
+        let MadeBlend::OnEdge(roll) = m.blend() else {
+            panic!("h {h} r {r}: {:?}", m.blend());
+        };
+        let ExactRound::Torus(t) = roll.round() else {
+            panic!("h {h} r {r}: {:?}", roll.round());
+        };
+        let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
+        assert!((t.major().mm() - rc).abs() < 1e-9, "{t:?}");
+        assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
+        // the pin's 11 less its wall split at the cylinder's seam
+        assert_eq!(out.faces().count(), 10, "h {h} r {r}");
+        // built by the roll's own cut, not the routed path after it (RD72)
+        let retried = WarningKind::Sampled {
+            owed: Owed::ScxRetry,
+        };
+        assert!(
+            !got.done.report.warnings.iter().any(|w| w.kind == retried),
+            "h {h} r {r}: {:?}",
+            got.done.report.warnings
+        );
     }
 }

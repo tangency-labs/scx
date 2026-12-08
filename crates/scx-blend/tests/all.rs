@@ -225,6 +225,7 @@ mod spline_peak_prism;
 mod spline_prism_rim;
 mod spline_three_face_corner;
 mod split_disc_edge;
+mod split_invariance;
 mod spring_on_face;
 mod stepped_chamfers;
 mod still_ball;

@@ -1,0 +1,344 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                5.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -5.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                5.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                5.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -5.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                5.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -5.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -5.0,
+                5.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                -0.5,
+                5.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 0.9,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "make_sphere",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "center": [
+          0.0,
+          0.0,
+          5.0
+        ],
+        "radius": 1.0
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "boolean::topology_intersector::p1::relate"
+      },
+      "error": "SMLib failed (status 1001)",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -1.8369701987210297e-16,
+                  0.0,
+                  4.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  5.0
+                ]
+              ],
+              "index": 18
+            },
+            {
+              "at": [
+                [
+                  -0.7483314773547883,
+                  0.0,
+                  5.663324958071081
+                ],
+                [
+                  -1.8369701987210297e-16,
+                  0.0,
+                  4.0
+                ]
+              ],
+              "index": 19
+            },
+            {
+              "at": [
+                [
+                  1.0,
+                  0.0,
+                  5.0
+                ],
+                [
+                  0.7483314773547883,
+                  0.0,
+                  5.663324958071096
+                ]
+              ],
+              "index": 21
+            }
+          ],
+          "points": [
+            [
+              0.7071067811865475,
+              0.0,
+              4.292893218813452
+            ],
+            [
+              -0.9187522521253778,
+              0.0,
+              4.605165478694494
+            ],
+            [
+              0.939987523461222,
+              0.0,
+              5.341208815444793
+            ]
+          ],
+          "tolerance": 0.7510000000000002
+        },
+        "kind": "round",
+        "sizes": [
+          0.2,
+          0.2,
+          0.2
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 500 minus the cut: the half sphere 2 pi / 3, plus the channel's part in the block (the circle segment of the channel's disc beyond the face y = 0, A = r^2 acos(d / r) - d sqrt(r^2 - d^2) with r = 0.9, over the 5 mm from z = 5 to the top z = 10), less the part of that prism inside the sphere (the integral of sqrt(1 - x^2 - y^2) over the segment, the sphere's height above z = 5; the segment lies inside the unit disc): V0 = 496.185807 mm3 at d = 0.5. The round only removes material: the spandrel of a quarter-round section, area (1 - pi/4) r^2 = 0.008584, its centroid x = r (10 - 3 pi) / (12 - 3 pi) = 0.2234 r from the wall, along the rim at most all the way round the unit circle (the channel takes part of the circle): at most (1 - pi/4) r^2 2 pi (1 + 0.2234 r) = 0.056345 (the flat-wall spandrel; the sphere wall curves away, so the true full ring is smaller and the bound holds). So V lies in [V0 - 0.056345, V0]. No closed form for the build itself (the round ends against the channel)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#21939"
+    ],
+    "volume_mm3": [
+      496.1294620127932,
+      496.1858068215021
+    ],
+    "what": "a 10 x 5 x 10 block (x -5 to 5, y 0 to 5, z 0 to 10) with a vertical channel of radius 0.9, its axis at x = 0 and y = -0.5 (so 0.5 mm outside the face y = 0), cut from z = 5 upwards, and a spherical socket of radius 1 centred on the face at (0, 0, 5) cut; the socket's rim (picked at (0, 0, 4)) rounded 0.2 with its tangent chain (the issue's own script, less its two measure steps)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 4 (solid.fillet): SMLib fillet: operation: SMLib failed (status 1001) (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "SMLib failed (status 1001)",
+    "ran": false
+  },
+  "records": "21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 4 (solid.fillet): SMLib fillet: operation: SMLib failed (status 1001) (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [P] SMLib status 1001 (the issue's text: not_found: the fillet edge matches none of the 12 edges of the fillet B-rep; 0.56.0 gives the bare status 1001): the channel's seam falls just past where it leaves the face, so the channel is split by a sliver (the thread's reading, not traced here); on 0.56.0 the round fails with the channel 0.495 to 0.516 mm out (run: 0.495, 0.496, 0.497, 0.499, 0.5, 0.516) and builds at 0.35, 0.45, 0.49, 0.518, 0.52 and 0.55",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#21939"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "make_sphere",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 10 x 5 x 10 block (x -5 to 5, y 0 to 5, z 0 to 10) with a vertical channel of radius 0.9, its axis at x = 0 and y = -0.5 (so 0.5 mm outside the face y = 0), cut from z = 5 upwards, and a spherical socket of radius 1 centred on the face at (0, 0, 5) cut; the socket's rim (picked at (0, 0, 4)) rounded 0.2 with its tangent chain (the issue's own script, less its two measure steps)",
+  "why_not": []
+}

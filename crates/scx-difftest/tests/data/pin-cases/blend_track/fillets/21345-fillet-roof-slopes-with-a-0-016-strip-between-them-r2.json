@@ -1,0 +1,403 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 70.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                45.0,
+                -5.0,
+                0.0
+              ],
+              "start": [
+                -45.0,
+                -5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                45.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                45.0,
+                -5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -45.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                45.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -45.0,
+                -5.0,
+                0.0
+              ],
+              "start": [
+                -45.0,
+                5.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                0.0,
+                70.01,
+                -10.0
+              ],
+              "start": [
+                -45.0,
+                13.0,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                45.0,
+                13.0,
+                -10.0
+              ],
+              "start": [
+                0.0,
+                70.01,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                13.0,
+                -10.0
+              ],
+              "start": [
+                45.0,
+                13.0,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                50.0,
+                80.0,
+                -10.0
+              ],
+              "start": [
+                50.0,
+                13.0,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -50.0,
+                80.0,
+                -10.0
+              ],
+              "start": [
+                50.0,
+                80.0,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -50.0,
+                13.0,
+                -10.0
+              ],
+              "start": [
+                -50.0,
+                80.0,
+                -10.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -45.0,
+                13.0,
+                -10.0
+              ],
+              "start": [
+                -50.0,
+                13.0,
+                -10.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (-22.504, 5.000, 41.500): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.006195773240421363",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -0.007893352043510049,
+                  5.0,
+                  70.0
+                ],
+                [
+                  -45.0,
+                  5.0,
+                  13.0
+                ]
+              ],
+              "index": 11
+            },
+            {
+              "at": [
+                [
+                  -45.0,
+                  -5.0,
+                  13.0
+                ],
+                [
+                  -0.007893352043502944,
+                  -5.0,
+                  70.0
+                ]
+              ],
+              "index": 15
+            },
+            {
+              "at": [
+                [
+                  0.007893352043510049,
+                  -5.0,
+                  70.0
+                ],
+                [
+                  45.0,
+                  -5.0,
+                  13.000000000000014
+                ]
+              ],
+              "index": 14
+            },
+            {
+              "at": [
+                [
+                  45.0,
+                  5.0,
+                  13.000000000000007
+                ],
+                [
+                  0.007893352043502944,
+                  5.0,
+                  70.0
+                ]
+              ],
+              "index": 8
+            }
+          ],
+          "points": [
+            [
+              -22.503946676021762,
+              5.0,
+              41.5
+            ],
+            [
+              -22.503946676021755,
+              -5.0,
+              41.5
+            ],
+            [
+              22.503946676021762,
+              -5.0,
+              41.5
+            ],
+            [
+              22.503946676021755,
+              5.0,
+              41.5
+            ]
+          ],
+          "tolerance": 5.723761571129799
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "closed valid solid; with the apex exactly on the top face (no strip) the same call builds; the roof is 37354.5 mm3 before the rounds (90*10*70 less the two cut wedges, 2 * 1/2 * 57 * 44.99 * 10) and each of the four right-angled slope edges, 72.6 long, loses (1 - pi/4) * 2^2 * 72.6 = 62.3 mm3 at most, so the volume lies in [37090, 37354.5]",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#21345"
+    ],
+    "volume_mm3": [
+      37090.0,
+      37354.5
+    ],
+    "what": "a 90 x 10 x 70 plate with a roof-shaped cut: two sloped cuts whose lines meet at an apex 0.01 above the plate's top face, which leaves a strip of the top face 0.016 wide between the slopes; a R2 round on the four slope edges"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 8 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-22.504, 5.000, 41.500): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.006196 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (-22.504, 5.000, 41.500): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.006195773240421363",
+    "ran": false
+  },
+  "records": "21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 8 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (-22.504, 5.000, 41.500): one blend runs inside the band another takes off a face they share; the largest radius that fits is 0.006196 mm",
+    "known_failing": "[unsupported] [I] the fillet is larger than the faces beside its edges allow; one blend runs inside the band another takes off a face they share, and the largest radius that fits is 0.006196 mm: the 0.016 mm strip of the top face between the two slopes limits the R2 rounds, while the same body without the strip builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#21345"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 90 x 10 x 70 plate with a roof-shaped cut: two sloped cuts whose lines meet at an apex 0.01 above the plate's top face, which leaves a strip of the top face 0.016 wide between the slopes; a R2 round on the four slope edges",
+  "why_not": []
+}

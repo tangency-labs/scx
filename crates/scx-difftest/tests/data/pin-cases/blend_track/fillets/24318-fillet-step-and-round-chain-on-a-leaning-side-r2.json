@@ -1,0 +1,529 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 28.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                -4.993595976083248,
+                29.0,
+                0.0
+              ],
+              "start": [
+                20.806404023916752,
+                29.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                -0.0,
+                -0.0,
+                -1.0
+              ],
+              "center": [
+                -9.899999999999626,
+                29.962912017836103,
+                0.0
+              ],
+              "end": 0.3805063771123639,
+              "radius": 4.999999999999595,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.1937931365549159
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -12.9,
+                9.0,
+                0.0
+              ],
+              "start": [
+                -5.257616545573703,
+                28.10595863606574,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                12.9,
+                9.0,
+                0.0
+              ],
+              "start": [
+                -12.9,
+                9.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.542383454426297,
+                28.10595863606574,
+                0.0
+              ],
+              "start": [
+                12.9,
+                9.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                15.899999999999483,
+                29.962912017840782,
+                0.0
+              ],
+              "end": -0.19379313655579986,
+              "radius": 5.00000000000216,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -0.3805063771131666
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b3"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                -0.0,
+                -0.0,
+                -1.0
+              ],
+              "center": [
+                -9.899999999999284,
+                29.962912017836143,
+                0.0
+              ],
+              "end": 0.1937931365549367,
+              "radius": 4.999999999999274,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -2.3453461395206432e-14
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.806404023916752,
+                29.0,
+                0.0
+              ],
+              "start": [
+                -4.993595976083248,
+                29.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                15.900000000000619,
+                29.962912017836615,
+                0.0
+              ],
+              "end": -7.105427357601002e-14,
+              "radius": 4.99999999999946,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -0.19379313655502572
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.9,
+                65.0,
+                0.0
+              ],
+              "start": [
+                20.9,
+                29.96291201783626,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -4.9,
+                65.0,
+                0.0
+              ],
+              "start": [
+                20.9,
+                65.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -4.90000000000001,
+                29.96291201783626,
+                0.0
+              ],
+              "start": [
+                -4.9,
+                65.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  10.0,
+                  -4.993595976083254,
+                  29.0
+                ],
+                [
+                  10.0,
+                  20.806404023916752,
+                  29.0
+                ]
+              ],
+              "index": 22
+            }
+          ],
+          "points": [
+            [
+              10.0,
+              7.906404023916757,
+              29.0
+            ]
+          ],
+          "tolerance": 3.558541285775894
+        },
+        "kind": "chamfer",
+        "sizes": [
+          4.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  13.03708798216374,
+                  20.9,
+                  29.96291201783626
+                ],
+                [
+                  10.0,
+                  20.9,
+                  33.0
+                ]
+              ],
+              "index": 36
+            },
+            {
+              "at": [
+                [
+                  14.0,
+                  20.806404023916752,
+                  29.0
+                ],
+                [
+                  13.03708798216374,
+                  20.9,
+                  29.96291201783626
+                ]
+              ],
+              "index": 22
+            },
+            {
+              "at": [
+                [
+                  14.0,
+                  20.542383454426297,
+                  28.10595863606574
+                ],
+                [
+                  14.0,
+                  20.806404023916752,
+                  29.0
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  14.0,
+                  12.9,
+                  9.0
+                ],
+                [
+                  14.0,
+                  20.542383454426297,
+                  28.10595863606574
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              11.518543991081877,
+              20.9,
+              31.481456008918123
+            ],
+            [
+              13.520813048919765,
+              20.876545996953343,
+              29.479186951080237
+            ],
+            [
+              14.0,
+              20.69527507727661,
+              28.54681282171558
+            ],
+            [
+              14.0,
+              16.72119172721315,
+              18.552979318032868
+            ]
+          ],
+          "tolerance": 3.558541285775894
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "24318-fillet-step-and-round-chain-on-a-leaning-side-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "the issue gives the boundary by hand, not a closed form for the build: at the fold the corner's ball (radius R) touches the end face x = 14, the step x + z = 43 and the side's support, and from R about 1.13 it touches the slanted face past the R5 round, so a round of 2 must roll over the narrow strip onto the slanted face. No volume is claimed; the expectation is that the call builds one closed body (the issue's Expected: the R2 round builds)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#24318"
+    ],
+    "what": "a block with a trapezoid section (sketch on YZ, x -14 to 14) and an upright joined above it (x -10 to 10), with a 4 mm 45 degree chamfer (the step) between them on the side that leans outward; the slanted face runs into the upright's wall through a convex R5 round split at z = 29; the four-edge chain where the x = 14 end face and the step meet that side (step/wall, step/round, end face/round, end face/slanted face; tangent chain on) rounded R2 (the issue's own public script, a synthetic rebuild; the same step fails on 0.56, and R1 builds)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 16 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure (failing edge: pick #1/4 at (11.518, 20.900, 31.482))",
+    "kernel_error": "the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure",
+    "ran": false
+  },
+  "records": "24318-fillet-step-and-round-chain-on-a-leaning-side-r2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 16 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): failed: a step of the fillet executive failed (the error info says which): Fillet Corner Error: Vertex Computation Failure (failing edge: pick #1/4 at (11.518, 20.900, 31.482))",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (Fillet Corner Error: Vertex Computation Failure, failing edge pick #1/4 at (11.518, 20.900, 31.482)): at the fold the corner's ball touches the slanted face beyond the narrow R5 round, so the corner is not built; R1 builds, R2 does not",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#24318"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a block with a trapezoid section (sketch on YZ, x -14 to 14) and an upright joined above it (x -10 to 10), with a 4 mm 45 degree chamfer (the step) between them on the side that leans outward; the slanted face runs into the upright's wall through a convex R5 round split at z = 29; the four-edge chain where the x = 14 end face and the step meet that side (step/wall, step/round, end face/round, end face/slanted face; tangent chain on) rounded R2 (the issue's own public script, a synthetic rebuild; the same step fails on 0.56, and R1 builds)",
+  "why_not": []
+}
