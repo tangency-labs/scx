@@ -108,7 +108,7 @@ use scx_surface::{
 };
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FIELD_PIECES, pin_fill};
+use super::concave_nxn::{FIELD_PIECES, FillBlend, pin_fill};
 use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
@@ -522,7 +522,13 @@ pub(crate) fn corner(
         )),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
-    let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on.clone()).map_err(fill)?;
+    let srf = pin_fill(
+        [&side_e, &side_p, &side_c, &side_l],
+        on.clone(),
+        FIELD_PIECES,
+        FillBlend::Homogeneous,
+    )
+    .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
     // WR-547 (`PF1119`)
     let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
@@ -1933,7 +1939,13 @@ pub(crate) fn after(
         Some((Arc::new(round_surface.clone()), on_c.clone())),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
-    let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on.clone()).map_err(fill)?;
+    let srf = pin_fill(
+        [&side_e, &side_p, &side_c, &side_l],
+        on.clone(),
+        FIELD_PIECES,
+        FillBlend::Homogeneous,
+    )
+    .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
     let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
     // perf: as [`corner`]'s, a curved Eu or a traced convex round reads the patch's normal

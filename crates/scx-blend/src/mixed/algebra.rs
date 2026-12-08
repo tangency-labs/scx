@@ -1254,6 +1254,101 @@ pub fn coons_mean(c: [&Crv; 4], r: [&Crv; 4]) -> Result<Srf> {
     blend(c, r, true)
 }
 
+/// The bicubically blended Coons patch of four rational sides `c` (`v = 0`, `v = 1`, `u = 0`,
+/// `u = 1`) and their Euclidean cross-derivative fields `f` (weightless, in the same order),
+/// blended in Euclidean space with the fields' mean twists, as `sm_CreateCoonsSrf` blends the
+/// non-rational sides `SmBSplineSurface::CornerBlend4` makes of them: held exactly as the
+/// rational patch over the product `Wu(u) Wv(v)` of the sides' weights (row `PF2327`). Each
+/// direction's terms are a Coons sum over its own sides' weights, `Wu = w_c0 w_c1` and
+/// `Wv = w_d0 w_d1`, so `S = A / Wu + B / Wv - C = (A Wv + B Wu - C Wu Wv) / (Wu Wv)`.
+pub fn coons_euclid(c: [&Crv; 4], f: [&Crv; 4]) -> Result<Srf> {
+    let [c0, c1, d0, d1] = c;
+    let [f0, f1, g0, g1] = f;
+    let h: [[f64; 4]; 4] = [
+        [1.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 1.0 / 3.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0 / 3.0, 0.0],
+    ];
+    let w = |x: &Crv| map(x, |q| [q[3], 0.0, 0.0, 0.0]);
+    let wu = times(&w(c0), &w(c1))?;
+    let wv = times(&w(d0), &w(d1))?;
+    // A and B in homogeneous form, their weights Wu and Wv (H0 + H1 = 1)
+    let p1 = tensor_u(
+        vec![
+            times(&w(c1), c0)?,
+            times(&w(c0), c1)?,
+            times(&wu, f0)?,
+            times(&wu, f1)?,
+        ],
+        &h,
+    )?;
+    let p2 = srf_transpose(&tensor_u(
+        vec![
+            times(&w(d1), d0)?,
+            times(&w(d0), d1)?,
+            times(&wv, g0)?,
+            times(&wv, g1)?,
+        ],
+        &h,
+    )?)?;
+    // the corners' Euclidean data: positions, S_u, S_v and the fields' mean S_uv
+    let euclid = |x: &Crv, t: f64| -> Result<(V4, V4)> {
+        let q = eval(x, t)?;
+        let d = crv_deriv_at(x, t, 1)?;
+        let p = project(q);
+        let w = q[3];
+        Ok((
+            point(p, 1.0),
+            [
+                (d[0] - p.x * d[3]) / w,
+                (d[1] - p.y * d[3]) / w,
+                (d[2] - p.z * d[3]) / w,
+                0.0,
+            ],
+        ))
+    };
+    let ac = [(c0, f0), (c1, f1)];
+    let ad = [(d0, g0), (d1, g1)];
+    let mut pts = vec![V4::default(); 16];
+    for (i, &(di, gi)) in ad.iter().enumerate() {
+        for (j, &(cj, fj)) in ac.iter().enumerate() {
+            let (sp, su) = euclid(cj, i as f64)?;
+            let (_, sv) = euclid(di, j as f64)?;
+            let suv = mul(
+                add(
+                    crv_deriv_at(fj, i as f64, 1)?,
+                    crv_deriv_at(gi, j as f64, 1)?,
+                ),
+                0.5,
+            );
+            let hv = |k: usize, a: usize| -> Result<f64> { Ok(*g(g(&h, k)?, a)?) };
+            for a in 0..4 {
+                for b in 0..4 {
+                    let slot = gm(&mut pts, a * 4 + b)?;
+                    *slot = add(*slot, mul(sp, hv(i, a)? * hv(j, b)?));
+                    *slot = add(*slot, mul(su, hv(2 + i, a)? * hv(j, b)?));
+                    *slot = add(*slot, mul(sv, hv(i, a)? * hv(2 + j, b)?));
+                    *slot = add(*slot, mul(suv, hv(2 + i, a)? * hv(2 + j, b)?));
+                }
+            }
+        }
+    }
+    let p12 = Srf {
+        du: 3,
+        dv: 3,
+        ub: vec![0.0, 1.0],
+        vb: vec![0.0, 1.0],
+        p: vec![pts],
+    };
+    let by_wu = |x: &Crv| times(&wu, x);
+    let by_wv = |x: &Crv| times(&wv, x);
+    let p1 = srf_map_v(&p1, &by_wv)?;
+    let p2 = srf_map_u(&p2, &by_wu)?;
+    let p12 = srf_map_v(&srf_map_u(&p12, &by_wu)?, &by_wv)?;
+    srf_sum(&srf_sum(&p1, &p2, 1.0)?, &p12, -1.0)
+}
+
 /// [`coons`] and [`coons_mean`]: the sides `c` and ribbons `r` in `v = 0`, `v = 1`, `u = 0`,
 /// `u = 1` order, the twists the `v` sides' ribbons' (or, `mean`, both ribbons' mean).
 fn blend(c: [&Crv; 4], r: [&Crv; 4], mean: bool) -> Result<Srf> {
