@@ -33,7 +33,9 @@ use scx_curve::{Chart, ChartKind};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, SurfaceJet};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -584,6 +586,21 @@ impl Surface {
             n => nurbs_invert::invert(n, p, near, domain, budget, stop),
             q => q.invert(p, near, domain, budget, stop)
         )
+    }
+
+    /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
+    /// within `widen` of `b` on each coordinate, rounding included, on each axis where the
+    /// kind's foot parameter is affine in the point: a plane's `u` and `v`, a cylinder's
+    /// height `v`. `None` on every other axis and kind. Where an enclosure lies past a side of
+    /// a domain, every such point inverts outside it, past that side (PF2311: the general
+    /// trace skips placing such points).
+    #[must_use]
+    pub fn foot_over(&self, b: &Extent3d, widen: f64) -> [Option<Ivl>; 2] {
+        match self {
+            Self::Plane(s) => s.foot_over(b, widen).map(Some),
+            Self::Cylinder(s) => [None, Some(s.foot_height_over(b, widen))],
+            _ => [None, None],
+        }
     }
 
     /// The parameters of `p` on this surface: its foot over the whole surface

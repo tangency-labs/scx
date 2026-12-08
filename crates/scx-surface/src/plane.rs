@@ -10,6 +10,7 @@ use crate::error::SurfaceError;
 use crate::to_nurbs::{Dir, Reach, build};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
@@ -146,6 +147,17 @@ impl Plane {
 }
 
 impl Plane {
+    /// Enclosures of the `u` and `v` [`Plane::closest`] gives for every point within `widen`
+    /// of `b` on each coordinate, its rounding included ([`invert::dot_over`]).
+    #[must_use]
+    pub fn foot_over(&self, b: &Extent3d, widen: f64) -> [Ivl; 2] {
+        let o = self.frame.origin();
+        [
+            invert::dot_over(b, widen, o, *self.frame.x()),
+            invert::dot_over(b, widen, o, *self.frame.y()),
+        ]
+    }
+
     /// The nearest point to `p`: its projection, `uv = ((p - O).x, (p - O).y)`.
     #[must_use]
     pub fn closest(&self, p: Point3) -> Closest {
