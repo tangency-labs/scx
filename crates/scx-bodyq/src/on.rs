@@ -42,8 +42,9 @@ pub(crate) fn on_entity(
             continue;
         }
         let foot = face_foot(face, p, budget, stop)?;
-        if foot.distance <= coincidence(body, face.rim_accuracy())
-            && foot.side == Some(UvSide::Inside)
+        // The face's own accuracy: a point near a boundary entity is found through that
+        // edge's or vertex's record below, which win over the face (research 98, PF2329 S3).
+        if foot.distance <= coincidence(body, face.accuracy()) && foot.side == Some(UvSide::Inside)
         {
             // Faces come in id order, so the first is the lowest.
             on_face = Some(face.id());

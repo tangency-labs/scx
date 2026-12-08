@@ -37,9 +37,12 @@
 //! cross over) is refused as [`DeleteRefusal::GapDoesNotClose`].
 //!
 //! **Not built.** A deleted face with runs of one or of more than two neighbours, a junction
-//! between two neighbours with no single spoke or with different faces across, a neighbour on
-//! a surface neither analytic nor NURBS (procedural), and a whole loop that is a hole: `None`,
-//! and the caller keeps its refusal. A NURBS neighbour meets the others by section and its
+//! between two neighbours with no single spoke or with different faces across, a neighbour on a
+//! surface neither analytic nor NURBS (a procedural one not exactly its net): `None`, and the
+//! caller keeps its refusal. A whole loop that is a hole (a face's hole loop lost to its rim's rounds) is
+//! `None` too, decided on shape: the band closure (`banded`, the rim's rounds between that
+//! loop and the hole's walls) closes it, for holes of lines, arcs and splines alike, to the
+//! pin's cavities (offset-drop-6). A NURBS neighbour meets the others by section and its
 //! crossings, as an analytic one does (PF1943: a spline prism rounded on every edge, shelled
 //! past its rounds).
 
