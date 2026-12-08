@@ -232,6 +232,9 @@ pub enum SignPending {
     Winding,
     /// A face with no box.
     NoBox,
+    /// The enclosure is proved inside ±zone × the sheet's area / 6: no solid at least the zone
+    /// thick (a sheet closed on itself, its faces the two sides of one surface).
+    NoVolume,
 }
 
 impl SignPending {
@@ -243,6 +246,7 @@ impl SignPending {
             Self::NoSeries => "no_series",
             Self::Winding => "winding",
             Self::NoBox => "no_box",
+            Self::NoVolume => "no_volume",
         }
     }
 }

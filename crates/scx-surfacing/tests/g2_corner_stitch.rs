@@ -27,7 +27,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_repair::{Continuity, Fill, patch_loop};
 use scx_stitch::{Want, open_edges, stitch};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -51,6 +51,16 @@ fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>)
     open_corner_at(size, r, setback, false)
 }
 
+/// [`open_corner`] with the rounds' `section`.
+fn open_corner_of(
+    size: [f64; 3],
+    r: f64,
+    setback: [f64; 3],
+    section: Section,
+) -> (Brep, Vec<EdgeId>) {
+    open_corner_with(size, r, setback, false, section)
+}
+
 /// [`open_corner`], each setback named at the far corner's vertex where `at_vertex` (as
 /// SolidCraft names a G2 corner's setback).
 fn open_corner_at(
@@ -58,6 +68,17 @@ fn open_corner_at(
     r: f64,
     setback: [f64; 3],
     at_vertex: bool,
+) -> (Brep, Vec<EdgeId>) {
+    open_corner_with(size, r, setback, at_vertex, Section::Circle)
+}
+
+/// [`open_corner_at`] with the rounds' `section`.
+fn open_corner_with(
+    size: [f64; 3],
+    r: f64,
+    setback: [f64; 3],
+    at_vertex: bool,
+    section: Section,
 ) -> (Brep, Vec<EdgeId>) {
     let doc = Document::default();
     let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
@@ -87,7 +108,7 @@ fn open_corner_at(
     let ask = scx_blend::BlendAsk {
         edges: es.clone(),
         size: scx_blend::Size::Radius(mm(r)),
-        section: Section::Circle,
+        section,
     };
     let opts = scx_blend::BlendOptions {
         setbacks: es
@@ -365,4 +386,44 @@ fn a_long_setback_keeps_the_g2_patch_inside_the_box_planes() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// PF2314 (SolidCraft's `curvature_rounds_meet_at_a_g2_corner`): SolidCraft's 60 x 40 x 20
+/// corner with curvature-continuous (G2, equal-area) rounds r 5, set back 7.5 and patched G2,
+/// closes a solid. Before PF2314 the closing stitch refused the volume sign: the fill's trim
+/// runs along one of its net's knot lines, and the enclosure split its cells across that
+/// line along the trim alone, never down its 39 crossed rows, until the cell cap. The
+/// equal-area section takes off what the circle takes off along each edge, so the two bodies
+/// differ only inside the corner's setback cube (7.5^3); the check finds nothing.
+#[test]
+fn curvature_rounds_patched_g2_close_a_solid() {
+    let doc = Document::default();
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let solid = |section| {
+        let (sheet, hole) = open_corner_of([60.0, 40.0, 20.0], 5.0, [7.5; 3], section);
+        let p = patch_loop(
+            &sheet,
+            &hole,
+            Continuity::G2,
+            &[],
+            0.0,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        assert_eq!(p.holes[0].fill, Fill::Matched);
+        p.done.body
+    };
+    let body = solid(g2);
+    assert!(open_edges(&body).is_empty());
+    assert!(body.regions().any(scx_brep::Region::is_solid));
+    assert_eq!(body.faces().count(), 10);
+    let full =
+        scx_check::check(&body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(full.list.is_empty(), "{full:?}");
+    let (v, round) = (vol(&body), vol(&solid(Section::Circle)));
+    assert!(v < 60.0 * 40.0 * 20.0, "{v}");
+    assert!((v - round).abs() < 7.5 * 7.5 * 7.5, "{v} {round}");
 }

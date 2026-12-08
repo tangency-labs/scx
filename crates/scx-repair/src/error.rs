@@ -196,6 +196,14 @@ pub enum PatchCause {
         /// The points the patch was to pass through.
         points: usize,
     },
+    /// The patched body encloses no volume: the closing stitch's enclosure is proved within
+    /// ±zone × its area / 6 (a patch that is the face across its hole, the two closing on
+    /// nothing). No solid at least the zone thick is made (the
+    /// `ThinnerThanResolution` family, PF2313).
+    EnclosesNoVolume {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+    },
 }
 
 impl PatchCause {
@@ -215,7 +223,8 @@ impl PatchCause {
             | Self::OffSupport { .. }
             | Self::OffFill { .. }
             | Self::Within { .. }
-            | Self::Crown { .. } => ErrorKind::Refused,
+            | Self::Crown { .. }
+            | Self::EnclosesNoVolume { .. } => ErrorKind::Refused,
         }
     }
 
@@ -236,6 +245,7 @@ impl PatchCause {
             Self::Within { .. } => "within",
             Self::Crown { .. } => "crown",
             Self::CrownAtG0 { .. } => "crown_at_g0",
+            Self::EnclosesNoVolume { .. } => "encloses_no_volume",
         }
     }
 
@@ -249,7 +259,8 @@ impl PatchCause {
             | Self::NotOneLoop { edges }
             | Self::Neighbour { edges, .. }
             | Self::OffSupport { edges, .. }
-            | Self::OffFill { edges, .. } => edges,
+            | Self::OffFill { edges, .. }
+            | Self::EnclosesNoVolume { edges } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
             Self::NoEdges
             | Self::SupportFace { .. }
@@ -1219,6 +1230,11 @@ impl fmt::Display for PatchCause {
                 f,
                 "not supported yet: a patch crowned {crown} through {points} points with no \
                  G1 or higher side"
+            ),
+            Self::EnclosesNoVolume { edges } => write!(
+                f,
+                "the patched body over {} edges encloses no volume at the zone's thickness",
+                edges.len()
             ),
         }
     }
