@@ -144,6 +144,7 @@ pub fn tight_boxes(body: &Brep, e: Entity, cx: &mut Cx<'_>) -> Result<TightBox, 
         budget: &mut budget,
         stop: cx.stop,
         floor: UNSEEDED,
+        reads: Vec::new(),
     };
     run.entity(e)
 }
@@ -194,6 +195,7 @@ pub fn tight_box_charged(
         budget,
         stop,
         floor: UNSEEDED,
+        reads: Vec::new(),
     };
     run.entity(e).map(|b| b.outer)
 }
@@ -221,6 +223,7 @@ pub fn tight_body_boxes(body: &Brep, cx: &mut Cx<'_>) -> Result<TightBox, BodyqE
         budget: &mut budget,
         stop: cx.stop,
         floor: UNSEEDED,
+        reads: Vec::new(),
     };
     run.whole()
 }
@@ -237,6 +240,34 @@ struct Run<'a> {
     /// passes over what lies at or below it ([`Run::whole`]); `-inf` (nothing) for an entity
     /// boxed on its own.
     floor: [f64; 6],
+    /// Each edge's reads ([`EdgeRead`]) by its id's index, made the first time the call
+    /// asks: a face reads each of its uses' edges and then boxes each edge, and a body's
+    /// faces share their edges.
+    reads: Vec<Option<EdgeRead>>,
+}
+
+/// What one call reads of an edge before its box: its input, the largest coordinate in
+/// reach ([`in_reach`]), the tolerance it is searched at and its scratch key's words
+/// ([`edge_words`]). Each reads points of the curve, so each is read once per call.
+#[derive(Clone)]
+struct EdgeRead {
+    input: EdgeIn,
+    reach: f64,
+    tol: f64,
+    words: EdgeWords,
+}
+
+/// An edge's scratch key words: at most nine (a curve's tag, interval and end points).
+#[derive(Clone, Copy, Default)]
+struct EdgeWords {
+    w: [u64; 9],
+    len: usize,
+}
+
+impl EdgeWords {
+    fn get(&self) -> &[u64] {
+        self.w.get(..self.len).unwrap_or(&self.w)
+    }
 }
 
 /// A floor's bits, as a memo entry keeps them: an answer searched above one floor is not
@@ -583,8 +614,12 @@ impl Run<'_> {
         })
     }
 
-    /// The edge's input as the memo keeps it, with the tolerance its box is searched at.
-    fn edge_input(&self, id: EdgeId) -> Res<(EdgeIn, f64)> {
+    /// The edge's input as the memo keeps it, with the tolerance its box is searched at,
+    /// its reach and key words: read once per call ([`Run::reads`]).
+    fn edge_read(&mut self, id: EdgeId) -> Res<EdgeRead> {
+        if let Some(Some(r)) = self.reads.get(id.index()) {
+            return Ok(r.clone());
+        }
         let edge = self
             .body
             .edge(id)
@@ -597,15 +632,29 @@ impl Run<'_> {
             #[allow(unreachable_patterns)]
             _ => return Err(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge: id })),
         };
-        let tol = self.tol(in_reach(&input));
-        Ok((input, tol))
+        let reach = in_reach(&input);
+        let read = EdgeRead {
+            tol: self.tol(reach),
+            reach,
+            words: edge_words(&input),
+            input,
+        };
+        if self.reads.len() <= id.index() {
+            self.reads.resize(id.index() + 1, None);
+        }
+        if let Some(slot) = self.reads.get_mut(id.index()) {
+            *slot = Some(read.clone());
+        }
+        Ok(read)
     }
 
     /// The edge's box with no growth, memoized: the entry's input is the edge input and the
     /// tolerance's bits.
     fn edge_raw(&mut self, id: EdgeId) -> Res<TightBox> {
-        let (input, tol) = self.edge_input(id)?;
-        let key = edge_key(&input, tol);
+        let EdgeRead {
+            input, tol, words, ..
+        } = self.edge_read(id)?;
+        let key = edge_key(&words, tol);
         let miss = match self
             .scratch
             .memo::<(EdgeIn, u64), TightBox>(key, (input, tol.to_bits()))
@@ -795,35 +844,38 @@ impl Run<'_> {
         })
     }
 
-    fn face_input(&self, face: Face<'_>) -> Res<FaceIn> {
+    /// The face's input, with the largest reach of its uses' edges and their key words in
+    /// use order.
+    fn face_input(&mut self, face: Face<'_>) -> Res<(FaceIn, f64, Vec<u64>)> {
         let mut loops = Vec::with_capacity(face.loops().len());
+        let mut scale = 0.0_f64;
+        let mut words = Vec::new();
         for lp in face.loops() {
             let mut uses = Vec::with_capacity(lp.len());
+            words.push(lp.len() as u64);
             for u in lp.uses() {
-                let (e, _) = self.edge_input(u.record().edge)?;
-                uses.push((u.sense(), u.geom().clone(), e));
+                let r = self.edge_read(u.record().edge)?;
+                scale = scale.max(r.reach);
+                words.extend_from_slice(r.words.get());
+                uses.push((u.sense(), u.geom().clone(), r.input));
             }
             loops.push(uses);
         }
-        Ok(FaceIn {
+        let input = FaceIn {
             margin: self.margin(face.accuracy().map(|a| a.length().mm())),
             surface: face.surface().clone(),
             loops,
-        })
+        };
+        Ok((input, scale, words))
     }
 
     /// The face's box with no growth, memoized: the entry's input is the face input and the
     /// tolerance's bits.
     fn face_raw(&mut self, face: Face<'_>) -> Res<TightBox> {
-        let input = self.face_input(face)?;
-        let scale = input
-            .loops
-            .iter()
-            .flatten()
-            .fold(0.0, |m: f64, (_, _, e)| m.max(in_reach(e)));
+        let (input, scale, words) = self.face_input(face)?;
         let tol = self.tol(scale);
         let floor = self.floor.map(f64::to_bits);
-        let key = face_key(&input, tol, &floor);
+        let key = face_key(&words, tol, &floor);
         let margin = input.margin;
         let miss = match self
             .scratch
@@ -2101,35 +2153,44 @@ fn grown(bx: Option<Extent3d>, d: f64) -> Option<Extent3d> {
     )
 }
 
-fn edge_key(input: &EdgeIn, tol: f64) -> u64 {
-    let mut w = vec![TAG_EDGE, tol.to_bits()];
-    edge_words(input, &mut w);
+fn edge_key(words: &EdgeWords, tol: f64) -> u64 {
+    let mut w = Vec::with_capacity(2 + words.len);
+    w.extend([TAG_EDGE, tol.to_bits()]);
+    w.extend_from_slice(words.get());
     mix(&w)
 }
 
-fn edge_words(input: &EdgeIn, w: &mut Vec<u64>) {
+/// An edge input's key words: a point's coordinates, or a curve's interval and end points.
+fn edge_words(input: &EdgeIn) -> EdgeWords {
+    let mut out = EdgeWords::default();
+    let mut put = |ws: &[u64]| {
+        for &x in ws {
+            if let Some(slot) = out.w.get_mut(out.len) {
+                *slot = x;
+                out.len += 1;
+            }
+        }
+    };
     match input {
-        EdgeIn::Point(p) => w.extend([1, p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]),
+        EdgeIn::Point(p) => put(&[1, p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]),
         EdgeIn::Curve(c, iv) => {
-            w.extend([2, iv.min().to_bits(), iv.max().to_bits()]);
+            put(&[2, iv.min().to_bits(), iv.max().to_bits()]);
             for t in [iv.min(), iv.max()] {
                 let p = c.point(t);
-                w.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+                put(&[p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
             }
         }
     }
+    out
 }
 
-/// A face's scratch key: its tolerance and each use's edge ends. The entry holds the full
-/// input, so this need only spread faces.
-fn face_key(input: &FaceIn, tol: f64, floor: &[u64; 6]) -> u64 {
-    let mut w = vec![TAG_FACE, tol.to_bits()];
+/// A face's scratch key: its tolerance, the floor and each loop's length and its uses' edge
+/// words (`words`, from [`Run::face_input`]). The entry holds the full input, so this need
+/// only spread faces.
+fn face_key(words: &[u64], tol: f64, floor: &[u64; 6]) -> u64 {
+    let mut w = Vec::with_capacity(8 + words.len());
+    w.extend([TAG_FACE, tol.to_bits()]);
     w.extend(floor);
-    for lp in &input.loops {
-        w.push(lp.len() as u64);
-        for (_, _, e) in lp {
-            edge_words(e, &mut w);
-        }
-    }
+    w.extend_from_slice(words);
     mix(&w)
 }

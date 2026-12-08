@@ -678,26 +678,31 @@ fn coons_face(
 }
 
 /// The ring saddle torus the corner face is where the four sides lie on one (row `PF2253`):
-/// `T` a plane, `K` a cylinder standing square to it, `A` and `B` cylinders of one radius
-/// `r` lying along it, and the side on `T` the circular arc. The ball of radius `r` that
-/// rolls on `T` around `K`'s cylinder sweeps the torus about `K`'s axis whose tube circles
-/// through the centres of `A`'s and `B`'s sections at `fa` and `fb` (at one height and one
-/// distance from the axis, the major radius, within `tol`): `K`'s side is its circle at
-/// `K`'s contact, `A`'s and `B`'s sections are its meridians, and the arc on `T` is its foot
-/// circle, tangent to both rails. The pin's one pass builds this torus as its rational
+/// `T` a plane, `K` a cylinder standing square to it, and `A` and `B` rounds of one radius
+/// `r` along it whose sections at `fa` and `fb` are meridians of the torus: each a cylinder
+/// lying along `T`, or a torus standing on `T` about an axis parallel to `K`'s whose meridian
+/// plane through the corner holds `K`'s axis (row `PF2308`: the round of a curved floor edge
+/// beside a D-shaped boss or pocket). The side on `T` is the circular arc. The ball of radius
+/// `r` that rolls on `T` around `K`'s cylinder sweeps the torus about `K`'s axis whose tube
+/// circles through the centres of `A`'s and `B`'s sections at `fa` and `fb` (at one height
+/// and one distance from the axis, the major radius, within `tol`): `K`'s side is its circle
+/// at `K`'s contact, `A`'s and `B`'s sections are its meridians, and the arc on `T` is its
+/// foot circle, tangent to both rails. The pin's one pass builds this torus as its rational
 /// patch (commit 88f26488b8: "below `R_fold` the single-pass `ConcaveNByN` already builds the
-/// exact saddle torus"); the Coons fill of the same sides is `4.1e-7` off its volume. The
+/// exact saddle torus"; its D-shaped boss and pocket corners lie on the torus within 1e-12,
+/// row `PF2308`'s probe); the Coons fill of the same sides is `4.1e-7` off its volume. The
 /// torus's seams are put away from the corner: `u` from the side opposite the corner about
 /// the axis, `v` from the tube's outer equator, with `z` from `T` toward the tube.
 ///
 /// Decided from the rounds' shapes and the corner's points before any fill is made: each
-/// axis square or along within `tol` over the corner's `size` (`A`'s and `B`'s also square
-/// to their radials, so their sections are meridians), the radii and the centres' heights
-/// and distances within `tol`, each of `A`'s and `B`'s sides one section and `K`'s one
-/// circle about the axis (its ends at one height, its slopes in `K`'s parameters 0), the arc
-/// on `T` of the circle's weight, and each of `fa`, `fb`, `ta` and `tb` on the torus within
-/// `tol`: each side is then a circle of the torus, not only its ends. `None` (the Coons
-/// fill) otherwise, or for a tube that would reach the axis.
+/// axis square or along within `tol` over the corner's `size` (a cylinder `A` or `B` also
+/// square to its radial, a torus one's meridian plane holding `K`'s axis, so their sections
+/// are meridians), the radii and the centres' heights and distances within `tol`, each of
+/// `A`'s and `B`'s sides one section and `K`'s one circle about the axis (its ends at one
+/// height, its slopes in `K`'s parameters 0), the arc on `T` of the circle's weight, and
+/// each of `fa`, `fb`, `ta` and `tb` on the torus within `tol`: each side is then a circle
+/// of the torus, not only its ends. `None` (the Coons fill) otherwise, or for a tube that
+/// would reach the axis.
 fn ring_torus(
     top: &scx_surface::Plane,
     [k, a, b]: &[Surface; 3],
@@ -707,7 +712,7 @@ fn ring_torus(
     tol: f64,
     size: f64,
 ) -> Option<scx_surface::Torus> {
-    let (Surface::Cylinder(k), Surface::Cylinder(a), Surface::Cylinder(b)) = (k, a, b) else {
+    let Surface::Cylinder(k) = k else {
         return None;
     };
     // the side on T is the circular arc: one conic with its middle weight below 1
@@ -720,40 +725,35 @@ fn ring_torus(
     let n = top.frame().z().as_vec();
     let lean = tol / size;
     let kz = k.frame().z().as_vec();
-    let (az, bz) = (a.frame().z().as_vec(), b.frame().z().as_vec());
-    if kz.cross(n).length() > lean || az.dot(n).abs() > lean || bz.dot(n).abs() > lean {
+    if kz.cross(n).length() > lean {
         return None;
     }
-    let r = a.radius().mm();
-    if (b.radius().mm() - r).abs() > tol {
-        return None;
-    }
-    // the centre of a round's section through `p` on its axis
-    let centre = |c: &scx_surface::Cylinder, p: Point3| {
-        let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
-        o + z * (p - o).dot(z)
-    };
     let ko = k.frame().origin();
+    // A's or B's section through `p`: its centre, its radius and the normal of its plane
+    let (ca, r, ma) = section(a, fa, kz, lean)?;
+    let (cb, r_b, mb) = section(b, fb, kz, lean)?;
+    if (r_b - r).abs() > tol {
+        return None;
+    }
     // height along `K`'s axis, and the part normal to it
     let split = |p: Point3| {
         let s = (p - ko).dot(kz);
         (s, p - (ko + kz * s))
     };
-    let (ca, cb) = (centre(a, fa), centre(b, fb));
     let ((sa, ra), (sb, rb)) = (split(ca), split(cb));
     let (major_a, major_b) = (ra.length(), rb.length());
     if (sa - sb).abs() > tol || (major_a - major_b).abs() > tol {
         return None;
     }
     // each side a circle of the torus: `A`'s and `B`'s sections in meridian planes (each
-    // axis along the tube's circle, square to its radial, and each side one section, its
-    // ends square to the axis), and `K`'s side one circle of its cylinder about the axis
-    // (its ends at one height and the side of constant height in `K`'s parameters)
-    let meridian = |z: Vec3, radial: Vec3, from: Point3, to: Point3| {
-        z.dot(radial).abs() <= lean * radial.length() && (to - from).dot(z).abs() <= tol
+    // section's plane holding `K`'s axis, square to the radial, and each side one section,
+    // its ends in that plane), and `K`'s side one circle of its cylinder about the axis (its
+    // ends at one height and the side of constant height in `K`'s parameters)
+    let meridian = |m: Vec3, radial: Vec3, from: Point3, to: Point3| {
+        m.dot(radial).abs() <= lean * radial.length() && (to - from).dot(m).abs() <= tol
     };
-    if !meridian(az, ra, fa, ta)
-        || !meridian(bz, rb, fb, tb)
+    if !meridian(ma, ra, fa, ta)
+        || !meridian(mb, rb, fb, tb)
         || (fa - fb).dot(kz).abs() > tol
         || k_slopes.iter().any(|q| q.abs() > lean)
     {
@@ -796,6 +796,32 @@ fn ring_torus(
     };
     [fa, fb, ta, tb].into_iter().all(on).then_some(torus)
 }
+
+/// The section through `p` of a round `A` or `B` of a ring corner ([`ring_torus`]): its
+/// centre, its radius and the unit normal of its plane. A cylinder lying along `T` (its axis
+/// square to `K`'s within `lean`): the plane square to its axis. A torus standing on `T`
+/// (its axis along `K`'s within `lean`): its meridian plane through `p`. `None` for any
+/// other round, or a point on a torus's axis.
+fn section(s: &Surface, p: Point3, kz: Vec3, lean: f64) -> Option<(Point3, f64, Vec3)> {
+    match s {
+        Surface::Cylinder(c) => {
+            let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+            (z.dot(kz).abs() <= lean).then(|| (o + z * (p - o).dot(z), c.radius().mm(), z))
+        }
+        Surface::Torus(t) => {
+            let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
+            if z.cross(kz).length() > lean {
+                return None;
+            }
+            let d = p - o;
+            let out = (d - z * d.dot(z)).normalized()?.as_vec();
+            let m = z.cross(out);
+            Some((o + out * t.major().mm(), t.minor().mm(), m))
+        }
+        _ => None,
+    }
+}
+
 fn x_of(xs: &[At; 3], i: usize) -> Result<At, CornerError> {
     xs.get(i).copied().ok_or(CornerError::Faces)
 }

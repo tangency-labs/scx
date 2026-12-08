@@ -246,6 +246,7 @@ pub fn procedural_sheet(s: &Surface, bx: scx_num::extent2d::Extent2d) -> Brep {
         p.net_over(&bx)
             .unwrap_or_else(|| panic!("no net over the box"))
             .0
+            .as_ref()
             .clone()
     });
     scx_brep::iso_face::iso_sheet(

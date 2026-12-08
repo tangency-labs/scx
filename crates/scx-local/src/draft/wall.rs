@@ -244,7 +244,7 @@ pub(super) fn wall_draft(
         return Err(DraftUnsupported::WallNotCertified { face }.into());
     }
     Ok((
-        Surface::Nurbs(Arc::new(surface.net().clone())),
+        Surface::Nurbs(Arc::clone(surface.shared_net())),
         Move::Wall,
         Lean::Wall {
             generator,

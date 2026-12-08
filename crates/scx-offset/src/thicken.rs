@@ -1650,7 +1650,7 @@ fn swept_net(surface: &Surface, over: &scx_num::extent2d::Extent2d, aim: f64) ->
     // perf: a placed offset reaches here, and its layers then nest an offset in an offset
     // (`Surface::offset` folds only an unmoved one): 425.7G against the pin's 14.1G on the
     // turned offset trough, nearly all in the nested fit (SD row, PF716 slice 2).
-    let net = Surface::Nurbs(Arc::new(net.clone())).to_nurbs(over).ok()?;
+    let net = Surface::Nurbs(Arc::clone(net)).to_nurbs(over).ok()?;
     Some(Swept {
         net,
         at: 0.0,
