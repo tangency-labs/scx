@@ -551,3 +551,66 @@ fn a_post_in_a_countersink_is_its_rims_gap_to_the_seat() {
     let exact = 1.0 / 1.25_f64.sqrt();
     holds_within(&sink(), &post([0.0, 0.0, 1.0], 0.5, 2.0), exact, 1_000);
 }
+
+/// Two holes side by side through one plate (radii 2 and 5, axes 25 apart, so 18 between
+/// their walls along a whole line): their walls' gap is bracketed to rounding at once, from
+/// the tubes about their axes, where boxes and ranges close only in second order as cells
+/// shrink along that line (PF2393). A width of 1e-13 of the plate's size is met, and the
+/// zone is met in a few units.
+#[test]
+fn two_holes_side_by_side_are_their_axes_gap_less_their_radii() {
+    let p = Point2::new;
+    let rect = vec![
+        Segment::line(p(0.0, 0.0), p(50.0, 0.0)),
+        Segment::line(p(50.0, 0.0), p(50.0, 30.0)),
+        Segment::line(p(50.0, 30.0), p(0.0, 30.0)),
+        Segment::line(p(0.0, 30.0), p(0.0, 0.0)),
+    ];
+    let holes = vec![
+        vec![Segment::circle(p(10.0, 15.0), 2.0, Sense::Forward)],
+        vec![Segment::circle(p(35.0, 15.0), 5.0, Sense::Forward)],
+    ];
+    let region = Region::new(rect, holes, doc().resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(3.5, -7.25, 11.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let plate = extrude(&region, &frame, Span::new(mm(0.0), mm(8.0)), &doc())
+        .unwrap()
+        .body;
+    let walls = |r: f64| -> Vec<_> {
+        plate
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), scx_surface::Surface::Cylinder(c) if c.radius().mm() == r)
+            })
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let (small, large) = (walls(2.0), walls(5.0));
+    assert!(!small.is_empty() && !large.is_empty());
+    let size = 58.9;
+    for (width, most) in [
+        (1e-13 * size, 20_000),
+        (doc().resolution().zone().mm(), 1_000),
+    ] {
+        let mut spent = Budget::new(1_000_000);
+        let near = faces_contact(
+            &plate,
+            &small,
+            &plate,
+            &large,
+            Aim::Width(width),
+            &mut spent,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            near.gap.lower() <= 18.0 && 18.0 <= near.gap.upper() && near.gap.width() <= width,
+            "{near:?}"
+        );
+        assert!(spent.used() < most, "{} units at {width}", spent.used());
+    }
+}
