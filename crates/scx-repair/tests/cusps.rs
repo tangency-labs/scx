@@ -23,6 +23,8 @@
 //!   from its trace.
 //! - **The pin's collapsed pole.** A pcurve with a hairpin on an iso-curve edge of a Bezier
 //!   patch whose row `v = -1` is one point: rebuilt without a dog-leg at the pole.
+//! - **An interior cusp.** A line with 400 fine wiggles (no refit within 128 control points)
+//!   and a kink at the middle: a G1 bridge replaces the kink, the rest is kept.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
 //!   passes (`split_sharp_ends`).
 //! - **Nothing to heal** and **cancelled**: a smooth sheet is left unchanged; a set stop is
@@ -931,4 +933,87 @@ fn a_2d_trim_spike_near_a_collapsed_pole_heals_without_dog_leg() {
     assert!(after.is_clean(), "{after:?}");
     assert_eq!(done.body.edges().len(), b.edges().len());
     no_accuracy_grew(&b, &done.body);
+}
+
+/// A straight edge from `(0, 0, 0)` to `(10, 0, 0)` on `[0, 1]` with `n` in-plane wiggles
+/// (control points alternating `±c` off the line on even knots) and, at the middle, a kink
+/// of height `amp` over a cluster of knots `1e-6` wide; accuracy `acc`.
+fn wiggle_sheet(n: usize, c: f64, amp: f64, acc: f64) -> Brep {
+    let w = 1e-6;
+    let step = 1.0 / n as f64;
+    let mut ts: Vec<f64> = (1..n)
+        .map(|i| i as f64 * step)
+        .filter(|t| (t - 0.5).abs() > 2.0 * step)
+        .collect();
+    ts.extend([0.5 - w, 0.5 - w / 5.0, 0.5, 0.5 + w / 5.0, 0.5 + w]);
+    ts.sort_by(f64::total_cmp);
+    let mut knots = vec![0.0; 4];
+    knots.extend(ts.iter().copied());
+    knots.extend([1.0; 4]);
+    let m = knots.len() - 4;
+    let mut points = Vec::with_capacity(m);
+    for i in 0..m {
+        let g = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+        let y = if i == 0 || i == m - 1 {
+            0.0
+        } else if (g - 0.5).abs() < 3.0 * w {
+            amp * (1.0 - (g - 0.5).abs() / (3.0 * w))
+        } else if i % 2 == 0 {
+            c
+        } else {
+            -c
+        };
+        points.push([10.0 * g, y, 0.0]);
+    }
+    sheet_with(
+        spline(knots, points),
+        None,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ],
+        acc,
+    )
+}
+
+/// The refit's interior bridge (the interior case of the pin's `try_bridge_3d_cusp_hooks`):
+/// 400 wiggles too fine for a refit within 128 control points, and a kink at the middle.
+/// The heal keeps the curve outside the bridged span (the same points), replaces the kink,
+/// and the check passes.
+#[test]
+fn an_interior_cusp_is_bridged() {
+    let b = wiggle_sheet(400, 6e-3, 1.5e-3, 5e-3);
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(&b, &done.body);
+    let e = b.edges().next().unwrap().id();
+    let curve_of = |body: &Brep| {
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            panic!()
+        };
+        assert_eq!(*interval, Extent1d::new(0.0, 1.0).unwrap());
+        let Curve::Nurbs(c) = curve else { panic!() };
+        (curve.clone(), c.points().len())
+    };
+    let ((old, was), (new, now)) = (curve_of(&b), curve_of(&done.body));
+    // a bridge, not a refit: past the widest bridged span the curve is kept
+    assert!(now < was && now > 128, "{was} -> {now}");
+    for k in 0..=40 {
+        let t = f64::from(k) / 40.0;
+        if (t - 0.5).abs() <= 0.1 {
+            continue;
+        }
+        let (p, q) = (new.point(t), old.point(t));
+        assert!((p - q).length() < 1e-9, "{t}: {p:?} {q:?}");
+    }
 }
