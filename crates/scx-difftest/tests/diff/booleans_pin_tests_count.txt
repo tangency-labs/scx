@@ -315,7 +315,7 @@ pin_tests/pt-3ac0547e88b518b7#0 built pin=built -
 pin_tests/pt-3ad10bea4fe3095f#0 built pin=built -
 pin_tests/pt-3b4f5d5a28b80898#0 built pin=built -
 pin_tests/pt-3b733932ae544759#0 built pin=built -
-pin_tests/pt-3b8bf0258c7598a8#0 unsupported pin=built non_manifold
+pin_tests/pt-3b8bf0258c7598a8#0 built pin=built -
 pin_tests/pt-3bd26e44237e54df#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-3bfe2a3d0a2dbe2e#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-3c337f3d5fcc4ed1#0 built pin=built owed=CoincidentRange
