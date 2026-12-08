@@ -1956,10 +1956,12 @@ fn blend_uncut(
     }
     // an End whose cut reaches past another asked edge's End, in two passes, the other
     // first (row `PF2326`, [`crate::past_ends`]): decided from the geometry before the build
-    // perf: PF2326: topology only on a blend without such a pair of Ends; where one is, the
-    // reaching edge's plan and face geometry alone, once, before the build: TG89 up+cove 0.5,
-    // which stays joint, +60% (chamfer, 796M to 1274M instructions, the pin's op 1825M) and
-    // +54% (round, 1865M to 2866M)
+    // perf: PF2326, SD248: topology only on a blend without such a pair of Ends; where one
+    // is, a reach bound from the supports' surfaces (`past_ends::out_of_reach`), and only
+    // where that does not settle it the reaching edge's plan and face geometry alone, once,
+    // before the build. TG89 up+cove 0.5, which stays joint, is settled by the bound (SD248:
+    // chamfer 1285M to 805M instructions, round 2938M to 1930M; the pin's chamfer op 1825M);
+    // up+cove 1, which passes, still pays the plan
     if let Some(turns) = crate::past_ends::passes(body, asks, opts, cx)?
         && let Some(made) = in_turns(body, asks, &turns, 0, false, opts, cx)?
     {
