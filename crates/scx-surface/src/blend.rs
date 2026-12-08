@@ -77,6 +77,7 @@ mod net;
 mod offset;
 mod rail;
 mod section;
+pub mod spine;
 mod station;
 #[cfg(test)]
 mod tests;
