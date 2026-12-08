@@ -65205,6 +65205,14 @@ Proposal:
 10. **Cost.** A runs only at a vertex with a Collapsed use, so there is no change elsewhere. B would run on every blend face at a ball, so it needs its own perf count before it replaces the chart there.
 
 
+## mass-ref port slice 2 as built (12-06, mass-ref-1, area-mass-ref-2): PF2389, screw paths recorded as exact
+
+- Case: a square twisted a quarter turn along a 40 mm line goes to scx-make's screw (PF1756). Its eight vertex-path uses, `Screw::path` net rows on procedural Sweep walls, stood 4.75e-6 mm off with no bound. A screw prism of `sweep_solid` (`sweep_screw.rs`) joins its walls along the same kind of path.
+- Fix: `PathUse` says whether its edge is a net row (`row`). `WallSides::on_sweep` records the wall's `Procedural::row_record` on those uses (both `screw.rs` paths and `screw/meeting.rs` slab paths); `sweep_screw::prism` records it on its two path uses. Axis runs and collapsed edges stay exact.
+- Costs (instructions per call, the twisted square, slice 1 tip -> this slice): mass 1e-6/1e-9 60.9M -> 114.2M (+87%); volume() 20.0M -> 55.9M (+179%). This is the closure strips over eight helical uses. The pin on the same case: volume 191.9M, mass_properties 215.7M per call, so scx stays under the pin. The pin on the PF2371 drafted round: volume 84.3M (1e-6) / 112.8M (1e-9), mass_properties 86.4M / 90.2M, against scx's mass 211.9M / 278.8M and volume() 103.0M after slice 1. The pin there reads 2875.5955925, 3.4e-5 off the closed form 2875.5955589 at a requested 1e-9.
+- Census (makers writing their own loop records on procedural surfaces; `Draft::exact_loops` routes record bounds themselves through `standing_off`/`between_bound`): fixed: taper `draft_face`, sweep `along.rs`, `screw.rs` + `screw/meeting.rs`, `sweep_screw.rs`. Exact, not sites: sheet_blend rolling fillet (a Blend is read by its net; probed gap 0), revolve.rs and sweep/walls.rs (the generator and arcs exactly), scx-offset spline_rim/thicken (the face is the net), scx-local extend (rewrites pcurves through `write_pcurves`). scx-paths writes no procedural loops.
+- Tests: scx-make sweep_laws `a_twisted_square_s_helices_carry_the_net_s_bound`, sweep_screw `a_screw_prism_s_paths_carry_the_wall_s_net_bound`. None removed.
+- sampled: none. retries: none. slow-downs: twisted square mass +87%, volume +179% (above; still under the pin). solidcore bugs: none. pin-shape: none.
 ## blend-probe-gaps-4 slice 1 as built (12-06, area-blend-probe-gaps-4-1): a round ending where its cylinder is split (PF2326, TG89)
 
 - **Diagnosis.** The pin's up+cove answers are the two edges' blends apart: its counts and volumes are the sums of the up edge alone (17/40/25) and the cove edge alone (15/36/23, probed 12-08 with the tg89 pin probe at every size). So the gap is the cove's edge alone, which scx refused `EndFaces` (`Crossing` of the slope's edge) at every size.

@@ -540,10 +540,16 @@ pub(crate) fn prism(
                     UseGeom::Pcurve { curve, interval },
                 ))
             };
-            let surface =
-                Surface::Procedural(Arc::new(Procedural::new(sweep).map_err(procedural)?));
+            let wall = Procedural::new(sweep).map_err(procedural)?;
+            // The paths are the wall's net rows, within its net bound of the wall it is read
+            // by (PF2389): their uses record it.
+            let row =
+                Some(Arc::new(wall.row_record().ok_or_else(|| {
+                    procedural(scx_surface::ProceduralError::NotFinite)
+                })?));
+            let surface = Surface::Procedural(Arc::new(wall));
             // counter-clockwise in uv: a's path, the far edge, b's path back, the edge back
-            let uses = vec![
+            let mut uses = vec![
                 pcurve(
                     pa,
                     Sense::Forward,
@@ -568,6 +574,11 @@ pub(crate) fn prism(
                 )?,
                 rim(near, Sense::Reversed, 0.0, 0.0, 1.0, *interval)?,
             ];
+            for k in [0, 2] {
+                if let Some(u) = uses.get_mut(k) {
+                    u.bound.clone_from(&row);
+                }
+            }
             let with = u.sense() == Sense::Forward;
             draft
                 .add_face(FaceRecord::new(

@@ -631,6 +631,7 @@ impl Write<'_, '_> {
             interval,
             u0: 0.0,
             du: 1.0,
+            row: true,
         }])
     }
 
