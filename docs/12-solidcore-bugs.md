@@ -2615,3 +2615,11 @@ Evidence: scx-difftest t_offset_inputs `steps_between_spline_or_torus_pieces_ref
 - scx: builds both to the closed form to the last digit, Class::Solid under the Full check. Past the tangency (gap 30) both refuse.
 
 Evidence: scx-blend tests/crown_rim_turn.rs `a_rim_round_alone_ends_square_where_the_chord_runs_on_nearly_tangent`.
+
+### `tg89-sliver-at-far-vertex`
+
+**The pin's chamfer of two edges whose Ends lie at the two vertices of one edge not asked keeps a sliver of the part round the far vertex.** scx-blend tests/stepped_chamfers.rs's part (#23831 stand-in): the cove's edge ends at the step, the edge above the slope at the slope edge's far vertex, both chamfered 1 (TG89, PF2326). The cove's chamfer, cut by the faces round its end, crosses the slope edge past that far vertex. The pin (ba1011fe0d, probe) builds 21 faces, 50 edges, 31 vertices, volume 33228.371327797: the far vertex stays, with three faces of about 0.04 mm (pieces of the slope, the upper block's front and the cove's upper face) round it that the cove's chamfer alone takes.
+- The truth: the meet (Boolean intersection) of the two chamfers built alone, each the pin's: neither chamfer lies on a face the other changes. The pin's own Boolean of its two alone gives 18 faces, 44 edges, 28 vertices, 33228.371344786 (the pin's blend is 1.7e-5 mm3 under it).
+- scx: builds the up edge's chamfer first, then the cove's on what it left (`scx_blend::past_ends`): 18/44/28, the meet's volume within 1e-7 (scx's Boolean) and the pin's Boolean meet within 1e-7. The round of 1 the pin refuses (`Status(1001)`); scx builds it the same way, to the meet of the two alone.
+
+Evidence: scx-blend tests/stepped_chamfers.rs `the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone`.

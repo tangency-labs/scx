@@ -118,6 +118,7 @@ use scx_surface::{Cylinder, Surface, Torus};
 use super::Traced;
 use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
+use crate::SsiError;
 
 use core::f64::consts::{PI, TAU};
 
@@ -236,6 +237,9 @@ impl<'s> Pair<'s> {
             }
             let u = zt.cross(zk).normalized()?.as_vec();
             let cu = o.dot(u);
+            // `cu`'s rounding: `o`'s parts, the unit `u`'s, and the dot product's
+            let cu_err =
+                up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + big + small + rk));
             // The cylinder's axis on a tangent of the centre circle, the radii equal: the
             // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
             // are the ideal pair's, and a gap would part the circle.
@@ -245,8 +249,13 @@ impl<'s> Pair<'s> {
                     g0: -o.dot(zk),
                     ku: [xk.dot(u), yk.dot(u)],
                 }
-            } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) {
-                // `X` keeps its sign along each piece, and the nodes are real (module docs)
+            } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) + cu_err {
+                // `X` keeps its sign along each piece, and the nodes are real (module docs).
+                // Within the rounding of `cu` of the equality `R - |c| = 2 r_k` the pair is
+                // that equality's, where `X` falls to zero on a piece: its curvature bound
+                // there is unbounded and the steps fall to rounding (row PF2363: 20516's
+                // cylinder with a flat, `R - |c| - 2 r_k` a rounding of `3e-15`, crawled at
+                // steps of `2e-15`)
                 return None;
             } else {
                 Form::Square {
@@ -994,10 +1003,12 @@ pub(super) fn closed(
     be: &Extent2d,
     tol: f64,
     bar: f64,
-) -> Option<Traced> {
-    let mut p = Pair::of(a, b)?;
+) -> Result<Option<Traced>, SsiError> {
+    let Some(mut p) = Pair::of(a, b) else {
+        return Ok(None);
+    };
     if p.form == Form::Parallel && p.d() <= tol {
-        return None;
+        return Ok(None);
     }
     let ext = if p.ti == 0 { [ae, be] } else { [be, ae] };
     // A touch within this gap of its level puts the curve within a quarter of the bar of the
@@ -1005,7 +1016,9 @@ pub(super) fn closed(
     let gap = tol.min(bar * bar / (32.0 * p.small));
     let (cuts, node_specs, touch_gaps) = match p.form {
         Form::Parallel => {
-            let (loops, node_gaps, touch_gaps) = walks(&p, gap).ok()?;
+            let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap) else {
+                return Ok(None);
+            };
             let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
             let specs: Vec<(f64, Way, f64)> = node_gaps
                 .iter()
@@ -1014,7 +1027,9 @@ pub(super) fn closed(
             (pieces(&loops, &node_ds), specs, touch_gaps)
         }
         Form::Square { .. } => {
-            let (cuts, specs) = square_pieces(&p, gap)?;
+            let Some((cuts, specs)) = square_pieces(&p, gap) else {
+                return Ok(None);
+            };
             (cuts, specs, Vec::new())
         }
         Form::Touching { .. } => {

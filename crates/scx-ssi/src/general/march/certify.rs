@@ -613,15 +613,18 @@ impl March<'_, '_> {
                         continue;
                     };
                     // A span across a knot line is cut there in this pass (`Verdict::Knot`).
-                    // One whose pcurve also turns is not limited in this pass: its halves are
-                    // limited (or cut at their own extremes) in the next, by the velocity the
-                    // knot vertex is solved with. Limited whole, the end Fritsch-Carlson cuts
-                    // had its velocity cut to none for good, though the turn lies on the knot
-                    // line (the knot vertex's velocity on that axis is none to rounding), so
-                    // that end's half is monotone: a tangent defect of the velocity's size in
-                    // every span that end closes (PF1843: a cylinder's pcurve turning on the
-                    // torus's knot line v = 0.5, one span left at 5.2e-6, over the bar). A
-                    // span across a knot line that does not turn is limited whole, as before.
+                    // One whose pcurve also turns is not limited in this pass, wherever the
+                    // turn lies: in the next, a half whose velocity no longer changes sign is
+                    // limited by the velocity the knot vertex is solved with, and a half that
+                    // still turns is cut at its own extreme (`Verdict::Turn`, a solved
+                    // vertex), as any turning span is. The turn need not lie on the line (it
+                    // did not in bulge48.11, velocities 6.7e-3 and 1.3e-6 across the cut).
+                    // Limited whole, the end Fritsch-Carlson cuts had its velocity cut to
+                    // none for good: a tangent defect of the velocity's size in every span
+                    // that end closes (PF1843: a cylinder's pcurve turning on the torus's knot
+                    // line v = 0.5, one span left at 5.2e-6, over the bar; bulge48.11 fell to
+                    // its sampled rib trace). A span across a knot line that does not turn is
+                    // limited whole, as before.
                     let cut = spans.get(i).is_none_or(|s| s.knots) && self.straddle(a, b).is_some();
                     let turns = sp.turns();
                     if turns && (cut || spans.get(i).is_some_and(|s| s.turns)) {
@@ -1616,5 +1619,90 @@ mod tests {
         assert_eq!(turns.len(), 1, "{:?}", br.curve.knot_vector());
         let q = turns[0];
         assert!(q[0].abs() <= res && (q[2] - 1.0).abs() <= res, "{q:?}");
+    }
+
+    #[test]
+    fn a_turn_off_the_knot_line_a_span_crosses_is_cut_at_its_own_extreme() {
+        // PF1843: a span whose pcurve turns and that crosses a knot line is cut at the line
+        // first, never limited whole, though its turn is off the line: the half that still
+        // turns is cut at its own extreme in the next pass (`Verdict::Turn`), a solved
+        // vertex. The plane z = sqrt(1.25), its u along (1, 1, 0) / sqrt 2 (a knot line
+        // 0.9 along it), meets the ball of radius 1.5 in the unit circle; the span from
+        // 15 to 50 degrees crosses the line (cos 30 deg = 0.866 < 0.9 < cos 5 deg = 0.996)
+        // and turns in u at 45 degrees (along it 1), off the line (at 19.2 degrees). The
+        // plane ends at 1.01 along u, so the span's Bezier points (to 1.014) leave its cell.
+        // Limited whole (as before PF1843), an end's velocity is cut and no vertex is put
+        // at the turn.
+        let (a, se, _, _) = ball_and_roof();
+        let z0 = 1.25_f64.sqrt();
+        let (e1, e2) = (
+            Vec3::new(1.0, 1.0, 0.0) / 2.0_f64.sqrt(),
+            Vec3::new(-1.0, 1.0, 0.0) / 2.0_f64.sqrt(),
+        );
+        let (lo, line, hi) = (-2.0, 0.9, 1.01);
+        let uk = (line - lo) / (hi - lo);
+        let u = KnotVector::new(1, vec![0.0, 0.0, uk, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for s in [lo, line, hi] {
+            for t in [-2.0, 2.0] {
+                let q = Point3::new(0.0, 0.0, z0) + e1 * s + e2 * t;
+                points.push([q.x, q.y, q.z]);
+            }
+        }
+        let plane = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
+        let re = plane.domain();
+        let b = Surface::Nurbs(Arc::new(plane));
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let res = 1e-9;
+        let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 50.0]
+            .iter()
+            .map(|deg| {
+                let th = deg.to_radians();
+                let p = Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), z0);
+                let ua = a
+                    .invert(p, None, Some(&se), &mut budget, &stop)
+                    .unwrap()
+                    .into_foot()
+                    .at;
+                let d = p - Point3::new(0.0, 0.0, z0);
+                let ub = Point2::new((d.dot(e1) - lo) / (hi - lo), (d.dot(e2) + 2.0) / 4.0);
+                ([ua, ub], p)
+            })
+            .collect();
+        let mut m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            1e-7,
+            res,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let vs = verts(&m, &pts);
+        let (start, end) = (vs[0], vs[1]);
+        // The span crosses the line and turns across it, off it.
+        assert_eq!(m.straddle(&start, &end), Some((1, 0, uk)));
+        assert!(m.leaves(&start, &end, 1, 0).is_some_and(Leaves::turns));
+        let (out, _) = m.certify(vs, false).unwrap();
+        // A vertex on the knot line, and one at the extreme (45 degrees), its velocity on
+        // the plane's u none there: neither end's velocity limited.
+        let at = |deg: f64| {
+            let th = deg.to_radians();
+            Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), z0)
+        };
+        let on_line = out.iter().any(|w| (coord(&w.uv, 1, 0) - uk).abs() <= res);
+        let extreme = out
+            .iter()
+            .find(|w| (w.p - at(45.0)).length() <= 1e-6)
+            .copied();
+        assert!(on_line, "{:?}", out.iter().map(|w| w.p).collect::<Vec<_>>());
+        let x = extreme.expect("a vertex at the turn");
+        assert!(comp(&x, 1, 0).abs() <= 1e-6, "{}", comp(&x, 1, 0));
+        for (w, v) in [(out[0], start), (out[out.len() - 1], end)] {
+            assert_eq!(comp(&w, 1, 0), comp(&v, 1, 0), "an end limited");
+        }
     }
 }
