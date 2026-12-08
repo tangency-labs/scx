@@ -75,7 +75,7 @@ pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,
     enclose_shell, enclose_volume, net_volume_certified, net_volume_sign, net_volume_signed,
-    net_volume_since, outward, volume_sign, volume_signed,
+    net_volume_since, outward, solid_sign, volume_sign, volume_signed,
 };
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;

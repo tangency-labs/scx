@@ -144,7 +144,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_stitch::{StitchError, Want, open_edges, stitch};
+use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
 use scx_surface::{Aim, GapError, Short, pcurve_edge_gap};
 use scx_surface::{Plane, Surface};
 
@@ -338,7 +338,8 @@ pub fn patch_holes(
 /// refusals of the points ([`scx_make::PatchRefusal::MatchPoints`],
 /// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
 /// [`PatchCause::Crown`] for a crown out of range, [`PatchCause::CrownAtG0`] for one at G0,
-/// and the placing's causes; otherwise as [`patch_holes`].
+/// [`PatchCause::EnclosesNoVolume`] when the patched body closes on no volume (a patch that
+/// is the face across its hole), and the placing's causes; otherwise as [`patch_holes`].
 pub fn patch_loop(
     body: &Brep,
     edges: &[EdgeId],
@@ -553,8 +554,17 @@ fn patch(
     let (result, changes, warnings, raised, work) = if open_edges(&joined).is_empty() {
         // Closed: the one sheet oriented as a solid, its ids kept.
         let used = budget.used();
-        let st = stitch(&[&joined], Want::Closed, cx)
-            .map_err(|e| at_item(stitch_error(e), last, used))?;
+        let st = stitch(&[&joined], Want::Closed, cx).map_err(|e| {
+            if no_volume(&e) {
+                // The patches close on nothing (PF2313): every hole's edges. The area the
+                // test reads is an estimate (`Owed::NoVolumeArea`).
+                let edges = placed.iter().flat_map(|p| p.1.iter().copied()).collect();
+                cx.scratch.owe(Owed::NoVolumeArea, None);
+                RepairError::Cause(RepairCause::Patch(PatchCause::EnclosesNoVolume { edges }))
+            } else {
+                at_item(stitch_error(e), last, used)
+            }
+        })?;
         let changes = changes.then(st.done.changes, &st.done.body, |o| o);
         let report = st.done.report;
         (
@@ -635,6 +645,17 @@ fn at_item(e: RepairError, item: usize, work: u64) -> RepairError {
         RepairError::Exhausted { .. } => RepairError::Exhausted { item, work },
         e => e,
     }
+}
+
+/// The closing stitch refused the sheet as enclosing no volume.
+const fn no_volume(e: &StitchError) -> bool {
+    matches!(
+        e,
+        StitchError::Unsupported(StitchUnsupported::Sign {
+            why: SignPending::NoVolume,
+            ..
+        })
+    )
 }
 
 /// The stitch's error as the repair's, as the sew maps it.

@@ -113,6 +113,12 @@ pub enum MassUnsupported {
         /// The shell.
         shell: ShellId,
     },
+    /// The volume enclosure is proved inside ±zone × the shell's area / 6: no solid at least
+    /// the zone thick, a sheet closed on itself ([`crate::solid_sign`]).
+    NoVolume {
+        /// The shell.
+        shell: ShellId,
+    },
 }
 
 /// The integrator's own failure on a valid body.
@@ -168,6 +174,7 @@ impl MassError {
             Self::Unsupported(MassUnsupported::NoSeries { .. }) => "no_series",
             Self::Unsupported(MassUnsupported::ProceduralGap { .. }) => "procedural_gap",
             Self::Unsupported(MassUnsupported::SignUndecided { .. }) => "sign_undecided",
+            Self::Unsupported(MassUnsupported::NoVolume { .. }) => "no_volume",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(MassDefect::StepControl { .. }) => "step_control",
@@ -220,6 +227,9 @@ impl fmt::Display for MassError {
             }
             Self::Unsupported(MassUnsupported::SignUndecided { shell }) => {
                 write!(f, "{shell}: the volume enclosure still holds zero")
+            }
+            Self::Unsupported(MassUnsupported::NoVolume { shell }) => {
+                write!(f, "{shell}: encloses no volume at the zone's thickness")
             }
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
