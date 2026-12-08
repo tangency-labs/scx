@@ -65538,6 +65538,27 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
   PF83 is met on the pin's own tests; suggested closed.
 - Tests: t_fillets `each_ambiguous_case_is_judged_by_no_truth` (new). Removed: the TRUTHS entries core3433 #8 and #11 and the TRUTH_CALLS entry #5, on purpose (ruling (d): the truth is of another operation).
 - Mapping: none (test harness). sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
+
+## blend-seams-1 slice 2 (12-06, area-blend-seams-1-2): PF101 measured, the per-section trim planned (docs only)
+
+- **Where it stands.** `crease_trim.rs` (PF106, BL63c) still makes the apart-chain chamfer as one Boolean `B \ W`, `W` a loft through sampled chord sections cut by a slab between the end planes. The 10 apart rows of 18823 build sampled (Owed::CreaseTrim) at the pin's volume, and the 4 overlap rows are refused early (`cuts_into`, PF831, `BandsCross`) before any loft.
+- **Cost now** (pin-cost on main 913c10341, instructions:u, one pinned core; the pin op is the recorder with the row removed less the recorder with it; the scx op is the difftest of the case less matching nothing and less the recorder load, so it also holds scx's contract check and volume and is an upper bound on the op):
+  | case | pin op | scx op (upper bound) | ratio |
+  | --- | --- | --- | --- |
+  | s1p65-top5p1-d0p4-bands-apart#3 | 0.813G | 8.822G | 10.85x |
+  | s1p65-top5p2-d0p3881-bands-apart#3 | 0.815G | 8.361G | 10.25x |
+  | s1p8-top5p05-d0p4-bands-overlap-refused#3 (refused both) | 0.565G | 2.452G | 4.34x |
+  The coordinator's hourly case-cost (35954c94 -> 68170afe) has the apart rows at 7.9-11.2G and the overlap rows at 2.44G per whole case. The "4.0x" in the row is out of date: against the re-pinned pin the apart rows are about 10x. The overlap refusal, at 2.45G, is over the pin's own refusal (0.565G), which is the bar ruled 12-02 for those rows. A perf profile of the apart case (dwarf stacks, many truncated) puts much of the visible time in interval enclosures of the lofted NURBS sheet (`scx_nurbs_surface::enclose::piece_in`, `partials_over_piece`, `Surface::box_over`), the blend net's series (`blend::net::system_series`), general SSI tracing, and the contract check's pair crossing (`scx_check::cross`, about 10%).
+- **The pin's route** (`trim_sheet_into`, 988 lines, trim_at_creases.rs 2238-3226), to port in scx idiom:
+  1. The sheet is a lamina B-rep of the round's faces, traced on the supports continued past their faces (scx: the open blend sheet `blend_open` already makes, `Land::Opened`).
+  2. Each sheet face is split along its creases: the section by every body face whose box meets it, except the supports that hold a rail (`held`); certified torus creases where a roll-over meets a cliff. Pieces outside the body are deleted (scx: `scx_ssi::general::intersect` plus face splitting by curves, PF105).
+  3. The rounds keep a length, else `CornersTakeWholeEdge`/`OverflowKeepsNothing` (scx: crease's `note_fit_of_corners_taking_the_edge` is ported).
+  4. Edges a crease runs along move onto the crease (WR-717, `move_edge_onto_crease`, ported in crease.rs); the kept boundary is imprinted on the faces it lies on (scx: `scx_boolean::imprint_curves`).
+  5. The faces between the imprint and the blended edges are taken off; extensions are made where a rail runs past its support into the material.
+  6. The sheet is merged and stitched in at the sheet's tolerance, and the body oriented (scx: `scx_make::sewn` / `scx_stitch`).
+  Steps 3 and 4's helpers are already in scx (crease.rs). Steps 1, 2, 5 and 6 are the new work: about four slices (sheet-as-lamina and crease split; keep/delete and imprint; take-off and extensions; sew and route the 18823 rows through it, with the Boolean route removed). The two-chain plan (`BL63d`: the other chains blended first) stays as it is.
+- **Cheap tries named in the row.** The stations-first sheet (`sheet4-ahead-finer.patch`, 1.51G -> 0.28G on its sheet) is not on any host any more (searched coord, reports and sc-swarm); it would have to be rebuilt from the BL63d hand-back's description. Dropping the room check after a valid trim was not tried here.
+- Code: none. Tests: none. sampled: none. retries: none (the `let Ok(..) = boolean(..) else { return Ok(None) }` arms in crease_trim are existing and not changed here). slow-downs: the apart rows are about 10x the pin and the overlap refusals 4.3x the pin's refusal, as measured above (existing, not added). solidcore bugs: none. pin-shape: the Boolean route itself (`B \ W` for the pin's per-section trim): what the port above would replace.
 ## split-gaps-5 slice 1 as built (12-06, area-split-gaps-5-1): the corner-takes fit reads the body with its own splits out (PF2400, PF2355's round)
 
 - **Pin probe** (ba1011fe0d, the split suite's recipes): `corner3_slant_top_g2` builds, Full-valid, 23713.784814284 (the unsplit G2 corner's volume and area); `corner3_slant_top_round` builds at the unsplit round's 23701.687229558. Both are gaps. The pin refuses `corner3_strip_top_round` and `corner3_strip_front_round` (TooLarge 2.0), fails the strip chamfers (BlendFailed 1001) and names 2.21 on the slanted chamfer.
