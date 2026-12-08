@@ -1544,6 +1544,11 @@ fn marched_mitre(
         Err(Miss::Stopped) => return Err(CornerError::Stopped),
         Err(Miss::Declined) => return Ok(None),
     };
+    // a march closed on the tangent end by a kinked chord is no mitre (row `PF2367`): the
+    // intersector's refusal stands
+    if m.kinked() {
+        return Ok(None);
+    }
     let (ta, _) = rail_foot(a0, c, budget, stop)?;
     let (tb, _) = rail_foot(b0, c, budget, stop)?;
     let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
