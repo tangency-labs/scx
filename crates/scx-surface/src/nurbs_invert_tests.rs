@@ -350,3 +350,52 @@ fn a_split_below_a_target_keeps_the_parts_whose_bound_is_below_it() {
     // Both arms are reached.
     assert!(kept > 1000 && dropped > 1000, "{kept} {dropped}");
 }
+
+/// Row PF2338: a start that is only a local minimum moves nothing. Two ridges run across a
+/// bicubic net, one lower than the other; a point above the middle has a foot on each, the
+/// higher ridge's the nearest. Newton alone from the lower ridge stays there; the search given that
+/// start still searches the whole net, and its foot and gap are the bits it finds with no
+/// start, and nothing of the net is nearer than that foot less the gap.
+#[test]
+fn a_start_at_a_local_minimum_changes_nothing() {
+    let m = 12;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..m).map(|i| i as f64));
+    knots.extend([m as f64; 4]);
+    let k = m + 3;
+    let ridge = |x: f64, at: f64| fmath::exp(-((x - at) / 0.12) * ((x - at) / 0.12));
+    let mut points = Vec::with_capacity(k * k);
+    for i in 0..k {
+        for j in 0..k {
+            let (x, y) = (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64);
+            points.push([x, y, 0.3 * ridge(x, 0.2) + 0.5 * ridge(x, 0.8)]);
+        }
+    }
+    let u = KnotVector::new(3, knots.clone()).unwrap();
+    let v = KnotVector::new(3, knots).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(k, k, points).unwrap(), None).unwrap();
+    let p = Point3::new(0.5, 0.5, 2.0);
+    let dist = |uv: Point2| {
+        let [x, y, z] = n.point(uv.to_array(), ABOVE).unwrap();
+        (Point3::new(x, y, z) - p).length()
+    };
+    let stop = Stop::new();
+    let mut budget = Budget::new(1 << 22);
+    let low = Point2::new(0.2 * m as f64, 0.5 * m as f64);
+    let (local, d_local) = local_foot(&n, p, low, &mut budget, &stop).unwrap().unwrap();
+    let (none, gap) = invert_gapped(&n, p, None, None, 0.0, &mut budget, &stop).unwrap();
+    let (seeded, gap_seeded) =
+        invert_gapped(&n, p, Some(local), None, 0.0, &mut budget, &stop).unwrap();
+    let (none, seeded) = (none.foot().at, seeded.foot().at);
+    // The start is a foot of the lower ridge, not the nearest.
+    assert!(local.x < 0.5 * m as f64, "{local:?}");
+    assert!(d_local > dist(none) + 0.05, "{d_local} {}", dist(none));
+    // The seeded search is the unseeded one, bit for bit, and certified.
+    assert_eq!(
+        (seeded.x.to_bits(), seeded.y.to_bits()),
+        (none.x.to_bits(), none.y.to_bits())
+    );
+    assert_eq!(gap_seeded.to_bits(), gap.to_bits());
+    assert!(none.x > 0.5 * m as f64, "{none:?}");
+    assert!(!any_nearer(&n, p, dist(none) - gap - 1e-12), "{none:?}");
+}
