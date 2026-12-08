@@ -18,7 +18,8 @@
 //! a case that brackets its truth gives), judged on the case's last step where that is its one blend
 //! or makes its one result, or on the call [`TRUTH_CALLS`] names; a case whose expected outcome is a refusal takes a
 //! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
-//! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none.
+//! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none;
+//! the calls of an [`AMBIGUOUS`] case, whose truth is of another operation, land `ambiguous`.
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
@@ -211,14 +212,9 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `sphere_on_plane_round`): 21.230274639 - 0.084201229 = 21.146073410. The turn moves only
 /// the seam and the poles, not the volume.
 ///
-/// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8` and `#11` (blend-track's
-/// stand-in, `@dudedagger42`; the case's truth is its call `#5`, all four edges, in
-/// [`TRUTH_CALLS`]): the same body with two edges and one edge rounded. Each full round of
-/// the 140 x 70 x 50 box takes `(1 - pi/4) r^2 * 50` = 13144.362491906 off, and they do not
-/// overlap, so `V = 641666.666667 + 490000 - k * 13144.362491906` for the case's own loft and
-/// box (the case's `method`): 1105377.941682854 (k 2) and 1118522.304174760 (k 1); k 4 gives
-/// the case's 1079089.216699.
-const TRUTHS: [(&str, usize, f64, f64); 19] = [
+/// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
+/// are [`AMBIGUOUS`].
+const TRUTHS: [(&str, usize, f64, f64); 17] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -281,18 +277,6 @@ const TRUTHS: [(&str, usize, f64, f64); 19] = [
     ("pt-5dd9286d12aa2c90", 0, 31638.816646247, ACCURACY),
     ("pt-86450fdcc46646df", 0, 21.146073410325, ACCURACY),
     ("pt-92f9afe6c037f4b1", 0, 21.146073410325, ACCURACY),
-    (
-        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
-        8,
-        1105377.9416828542,
-        1e-9,
-    ),
-    (
-        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
-        11,
-        1118522.3041747604,
-        1e-9,
-    ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
 /// step and its one blend (blend-track's stand-ins; each entry read from the case's `what`,
@@ -302,7 +286,7 @@ const TRUTHS: [(&str, usize, f64, f64); 19] = [
 /// - a probe: SolidCraft's run failed, and the case goes on with smaller sizes or fewer edges to
 ///   find what builds. The truth is of the call that asks what the case's name says (its size,
 ///   its edges); the calls after it are other questions and have none.
-const TRUTH_CALLS: [(&str, usize); 16] = [
+const TRUTH_CALLS: [(&str, usize); 15] = [
     (
         "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
         9,
@@ -340,12 +324,26 @@ const TRUTH_CALLS: [(&str, usize); 16] = [
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         10,
     ),
-    // the four edges rounded 35 together; the later calls take two edges and one
-    (
-        "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
-        5,
-    ),
 ];
+/// Cases whose own truth describes another operation than the one their calls make, so no
+/// truth judges their calls: a call scx builds lands `built ambiguous`, ranked as a build with
+/// no truth, never `MISSED`. Each with the ruling that parked it.
+///
+/// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` (blend-track's stand-in,
+/// `@dudedagger42`; row `PF2383`, parked by ruling (d), 12-08): a 140 x 70 x 50 box joined
+/// flush on a loft that narrows below it, its four upright edges rounded 35 (`#5`), then two
+/// (`#8`) and one (`#11`). The case's truth, `641666.666667 + 490000 - k (1 - pi/4) r^2 50`
+/// (1079089.216699, 1105377.941683 and 1118522.304175 for k = 4, 2, 1), is the box rounded
+/// first and then joined. The blend of the joined body runs each round's cylinder on down
+/// through the loft's corner until it leaves the material, 3855.719912 more per edge (the
+/// corner integral, docs/research/88 "bt-wrong-2 slice 1"); scx builds that, Full-clean, and
+/// the pin refuses all three by its own trim mechanics. Neither answer is shown wrong
+/// against this call's truth, which is of the other operation. The ledge cap the issue asks
+/// for is row `PF2384`.
+const AMBIGUOUS: [(&str, &str); 1] = [(
+    "core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35",
+    "PF2383 ruling (d): the case's truth is round-then-join, its calls blend the joined body",
+)];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -416,6 +414,8 @@ struct Call {
 enum Truth {
     Point(f64, Json),
     Interval(f64, f64),
+    /// No truth judges the call: an [`AMBIGUOUS`] case's, with the ruling's reason.
+    Ambiguous(&'static str),
 }
 
 impl Truth {
@@ -438,6 +438,7 @@ impl Truth {
         match self {
             Truth::Point(want, tol) => within(got, *want, tol),
             Truth::Interval(lo, hi) => (*lo..=*hi).contains(&got),
+            Truth::Ambiguous(_) => false,
         }
     }
 }
@@ -529,6 +530,8 @@ impl Land {
 enum Verdict {
     Missed,
     None,
+    /// A build of an [`AMBIGUOUS`] case's call: no truth judges it (`built ambiguous`).
+    Ambiguous,
     /// A Sampled build that meets its truth or the pin's mass (`built sampled`).
     Sampled,
     Met,
@@ -546,6 +549,7 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
     match l {
         Land::Built { volume, .. } => match (&c.truth, volume) {
             _ if c.refusal_expected => Verdict::Missed,
+            (Some(Truth::Ambiguous(_)), _) => Verdict::Ambiguous,
             (Some(t), Ok(v)) if t.met_by(*v) => Verdict::Met,
             (Some(_), _) => Verdict::Missed,
             (None, _) => Verdict::None,
@@ -600,6 +604,9 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     if c.refusal_expected {
         return Verdict::Missed;
     }
+    if v == Verdict::Ambiguous {
+        return v;
+    }
     let pin_volume = match pin {
         Land::Built { volume: Ok(p), .. } => Some(*p),
         _ => None,
@@ -639,7 +646,7 @@ fn holes_differ(scx: &Land, pin: &Land) -> Option<[usize; 2]> {
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
         (_, Verdict::Met) => 6,
-        ("built" | "opened", Verdict::None) => 5,
+        ("built" | "opened", Verdict::None | Verdict::Ambiguous) => 5,
         ("built" | "opened", Verdict::Sampled) => 4,
         ("setback", _) => 4,
         ("unsupported", _) => 3,
@@ -722,6 +729,7 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
             let Some(rec) = source.get(&input) else {
                 continue;
             };
+            let ambiguous = AMBIGUOUS.iter().find(|(c, _)| *c == name);
             let truth = TRUTHS
                 .iter()
                 .find(|(c, k, ..)| *c == name && *k == i)
@@ -741,6 +749,10 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                     own.then(|| Truth::read(&e["volume_mm3"], &e["tolerance"]))
                         .flatten()
                 });
+            let truth = match ambiguous {
+                Some(&(_, why)) => Some(Truth::Ambiguous(why)),
+                None => truth,
+            };
             out.push(Call {
                 case: name.clone(),
                 index: i,
@@ -1581,6 +1593,7 @@ fn verdict_name(v: Verdict) -> &'static str {
         Verdict::Met => "truth",
         Verdict::Missed => "MISSED",
         Verdict::None => "-",
+        Verdict::Ambiguous => "ambiguous",
         Verdict::Sampled => "sampled",
     }
 }
@@ -2094,6 +2107,7 @@ fn fillets_corpus_progress() {
                 "truth" => Verdict::Met,
                 "MISSED" => Verdict::Missed,
                 "sampled" => Verdict::Sampled,
+                "ambiguous" => Verdict::Ambiguous,
                 _ => Verdict::None,
             };
             rank(c, v)
@@ -2180,6 +2194,34 @@ fn each_truth_call_names_the_one_call_holding_its_case_s_truth() {
     }
 }
 
+/// Every [`AMBIGUOUS`] case is a blend-track case with blend calls, and no [`TRUTHS`] or
+/// [`TRUTH_CALLS`] entry names it; each of its calls holds the ambiguous truth.
+#[test]
+fn each_ambiguous_case_is_judged_by_no_truth() {
+    for &(name, _) in &AMBIGUOUS {
+        assert!(!TRUTHS.iter().any(|(c, ..)| *c == name), "{name}");
+        assert!(!TRUTH_CALLS.iter().any(|(c, _)| *c == name), "{name}");
+    }
+    let dir = bt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for &(name, why) in &AMBIGUOUS {
+        let cs = calls_in(&dir, |n| n == name);
+        assert!(!cs.is_empty(), "{name}");
+        for c in &cs {
+            assert_eq!(c.truth, Some(Truth::Ambiguous(why)), "{name}#{}", c.index);
+            let built = Land::Built {
+                volume: Ok(1.0),
+                contract: Ok(()),
+                work: 0,
+                owed: None,
+            };
+            assert_eq!(verdict(c, &built), Verdict::Ambiguous, "{name}#{}", c.index);
+        }
+    }
+}
+
 /// A side corpus's calls through scx beside the pin's recorded landings. A count line is
 /// `key scx-category verdict pin=<pin's category> <cause>`: the table parity work reads.
 /// It fails only when a call lands in a worse category (or verdict) than the side's count
@@ -2233,6 +2275,7 @@ fn side_progress(side: &Side) {
                     "truth" => Verdict::Met,
                     "MISSED" => Verdict::Missed,
                     "sampled" => Verdict::Sampled,
+                    "ambiguous" => Verdict::Ambiguous,
                     _ => Verdict::None,
                 };
                 rank(r.scx.category(), r.verdict) < rank(c, v)
