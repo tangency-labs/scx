@@ -166,6 +166,7 @@ pub fn loft_paired_points(
         let to = Holds {
             apex: None,
             connectors: &how.connectors,
+            corners: &[],
             rails: &rails,
             way: Way::Step,
         };

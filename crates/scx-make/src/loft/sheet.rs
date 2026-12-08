@@ -1567,6 +1567,7 @@ fn free_sheet(
             drafts.each_ref().map(Option::as_ref),
             &wires,
             v,
+            &[],
             zone,
         ),
         None => Ok(skin(&wires, v, degree, &open)?),

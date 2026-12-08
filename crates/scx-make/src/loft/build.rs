@@ -65,9 +65,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
+use scx_nurbs::{CompatibleCurves, KnotVector};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::skin::{Skin, SkinError, Skinned, skin, skin_open_on};
@@ -186,6 +186,8 @@ pub struct Loft {
     pub ends: [LoftEnd; 2],
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
+    /// The sections the walls turn a corner at ([`Loft::with_corners`]).
+    pub corners: Vec<usize>,
 }
 
 impl Loft {
@@ -195,6 +197,7 @@ impl Loft {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
             connectors: Vec::new(),
+            corners: Vec::new(),
         }
     }
 
@@ -219,6 +222,47 @@ impl Loft {
     pub fn with_connectors(self, connectors: Vec<Vec<SectionPoint>>) -> Self {
         Self { connectors, ..self }
     }
+
+    /// With the walls turning a corner at each of the sections `corners` (indices in loft
+    /// order): the skin is only continuous across such a section, a knot of full multiplicity at
+    /// its parameter, so it is the skin through the sections up to it and the skin through the
+    /// sections from it, each cubic across its own sections, and every wall is cut into faces
+    /// there. Sections whose skin has a corner (a ball's rail across a seam where the curvature
+    /// of its support jumps) are lofted so without the interpolant rounding the corner off.
+    ///
+    /// A plain loft ([`loft`]) only. Refused [`LoftRefusal::Corner`] for a corner that is not
+    /// an inner section, not after the one before, with fewer than four sections from the one
+    /// before (or the first) to it or from it to the next (or the last), with an end that is
+    /// not free, or on any other loft.
+    #[must_use]
+    pub fn with_corners(self, corners: Vec<usize>) -> Self {
+        Self { corners, ..self }
+    }
+}
+
+/// Refuses corners on a loft that is not a plain loft through sections
+/// ([`Loft::with_corners`]).
+pub(super) fn no_corners(how: &Loft) -> Result<(), LoftError> {
+    match how.corners.first() {
+        Some(&section) => Err(LoftError::Refused(LoftRefusal::Corner { section })),
+        None => Ok(()),
+    }
+}
+
+/// The fewest sections of a piece of a skin between corners: a cubic's.
+const CORNER_PIECE: usize = MAX_DEGREE + 1;
+
+/// `corners` checked against `count` sections and `ends` ([`Loft::with_corners`]).
+fn corners_checked(corners: &[usize], count: usize, ends: [LoftEnd; 2]) -> Result<(), LoftError> {
+    let mut from = 0;
+    for &k in corners {
+        let short = k < from + CORNER_PIECE - 1 || k + CORNER_PIECE > count;
+        if short || !ends.iter().all(LoftEnd::is_free) {
+            return Err(LoftError::Refused(LoftRefusal::Corner { section: k }));
+        }
+        from = k;
+    }
+    Ok(())
 }
 
 /// The faces of a loft, and its certificate.
@@ -229,7 +273,8 @@ pub struct LoftFaces {
     /// The cap on the last section; none for a [`loft_to_point`].
     pub end: Option<FaceId>,
     /// The walls, wall `j` between segment `j` of every matched section, or its run `j`
-    /// ([`Section::with_joins`]).
+    /// ([`Section::with_joins`]). With corners ([`Loft::with_corners`]) each wall is one face
+    /// per piece between them, in loft order, wall after wall.
     pub walls: Vec<FaceId>,
     /// For each section (in loft order) and each wall, the section's segments, as given,
     /// that the wall runs over, increasing: `sources[k][j]` for wall `j` on section `k`. A
@@ -323,6 +368,7 @@ fn loft_within(
         Err(e) if inside_out(&e) => {
             let to = Holds {
                 connectors: &how.connectors,
+                corners: &how.corners,
                 way: Way::Back,
                 ..Holds::default()
             };
@@ -407,7 +453,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: faces.cuts.sources(&plan.sources),
+            sources: banded(faces.cuts.sources(&plan.sources), plan.corners.len() + 1),
             certificate: LoftCertificate {
                 through: plan.plain.through,
                 wires: plan.v.len(),
@@ -415,6 +461,23 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             },
         },
     })
+}
+
+/// `sources` with each face's entry repeated for each of its `bands` (one face per band of a
+/// wall cut at corners, [`Loft::with_corners`]).
+fn banded(sources: Vec<Vec<Vec<usize>>>, bands: usize) -> Vec<Vec<Vec<usize>>> {
+    if bands <= 1 {
+        return sources;
+    }
+    sources
+        .into_iter()
+        .map(|faces| {
+            faces
+                .into_iter()
+                .flat_map(|f| core::iter::repeat_n(f, bands))
+                .collect()
+        })
+        .collect()
 }
 
 /// A loft's sections matched and written as curves, with their parameters across the skin.
@@ -441,6 +504,8 @@ pub(super) struct Plan {
     /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
     /// ([`Plan::owe`]).
     pub(super) owed: Vec<Owed>,
+    /// The sections the walls turn a corner at ([`Loft::with_corners`]).
+    corners: Vec<usize>,
     res: f64,
 }
 
@@ -501,6 +566,7 @@ impl Plan {
         let to = Holds {
             apex: None,
             connectors: &how.connectors,
+            corners: &how.corners,
             rails,
             way: Way::Step,
         };
@@ -541,6 +607,12 @@ impl Plan {
     ) -> Result<Self, LoftError> {
         squares_checked(ends)?;
         leave::leaves_of(ends)?;
+        corners_checked(to.corners, sections.len(), ends)?;
+        if to.apex.is_some()
+            && let Some(&section) = to.corners.first()
+        {
+            return Err(LoftError::Refused(LoftRefusal::Corner { section }));
+        }
         let res = doc.resolution().zone().mm();
         let apex = to.apex;
         if apex.is_some_and(|a| !a.is_finite()) {
@@ -588,6 +660,7 @@ impl Plan {
                 drafts.each_ref().map(Option::as_ref),
                 &curves,
                 v,
+                to.corners,
                 res,
             )
         })?;
@@ -604,6 +677,7 @@ impl Plan {
             crossings,
             sources,
             owed,
+            corners: to.corners.to_vec(),
             res,
         })
     }
@@ -611,6 +685,15 @@ impl Plan {
     /// How many walls there are: one for each piece of a matched section, or for each of its runs.
     pub(super) const fn walls(&self) -> usize {
         self.walls
+    }
+
+    /// The bounds in `v` of the skin's bands from `first` to `last`: cut at each corner's
+    /// parameter ([`Loft::with_corners`]).
+    fn bands(&self, first: f64, last: f64) -> Vec<f64> {
+        core::iter::once(first)
+            .chain(self.corners.iter().filter_map(|&k| self.v.get(k).copied()))
+            .chain(core::iter::once(last))
+            .collect()
     }
 
     /// The skin through `wires` at the parameters `v`, with the plan's ends.
@@ -625,6 +708,7 @@ impl Plan {
             self.drafts.each_ref().map(Option::as_ref),
             wires,
             v,
+            &[],
             self.res,
         )
     }
@@ -646,10 +730,11 @@ impl Plan {
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::new(&doc)?;
+        let vs = self.bands(dom.y_min(), dom.y_max());
         let Cells { faces: walls, rows } = Grid {
             skin,
             us: &cuts.us,
-            vs: &[dom.y_min(), dom.y_max()],
+            vs: &vs,
             round: true,
             across: false,
             shift: 0,
@@ -697,10 +782,11 @@ impl Plan {
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::one_sheet(&doc)?;
+        let vs = self.bands(dom.y_min(), dom.y_max());
         let Cells { faces: walls, .. } = Grid {
             skin,
             us: &cuts.us,
-            vs: &[dom.y_min(), dom.y_max()],
+            vs: &vs,
             round: true,
             across: false,
             shift: 0,
@@ -842,6 +928,7 @@ pub(super) fn skin_between(
     drafts: [Option<&DraftEnd>; 2],
     wires: &CompatibleCurves<3>,
     v: &[f64],
+    corners: &[usize],
     res: f64,
 ) -> Result<Skinned<3>, LoftError> {
     let count = wires.count();
@@ -862,6 +949,18 @@ pub(super) fn skin_between(
     // derivatives past the first too, on the pin's knots with each end's parameter repeated
     // once per derivative, of degree `max(3, order + 1)` (`skin_through_hermite`).
     let [o0, o1] = orders;
+    if !corners.is_empty() {
+        // Free ends only (`corners_checked`): the cubic skin of each piece between corners, on
+        // its own averaged knots, the corner's parameter a knot of full multiplicity between
+        // them ([`Loft::with_corners`]).
+        let knots = cornered_knots(v, corners).map_err(|e| {
+            SkinError::Fit(SurfaceFitError::Fit {
+                axis: ParamAxis::V,
+                cause: e,
+            })
+        })?;
+        return Ok(skin_open_on(wires, v, &knots, &start, &end)?);
+    }
     if o0.max(o1) <= 1 {
         let squares = o0 + o1;
         let degree = (count + squares).saturating_sub(1).min(MAX_DEGREE);
@@ -875,6 +974,25 @@ pub(super) fn skin_between(
         })
     })?;
     Ok(skin_open_on(wires, v, &knots, &start, &end)?)
+}
+
+/// The cubic knots through the parameters `v` with a corner at each of `corners`: each piece
+/// between corners on its own averaged knots ([`averaging_repeated`]), the corner's parameter
+/// once more than the averaged knots of its pieces end on it, so of multiplicity 3 inside.
+fn cornered_knots(v: &[f64], corners: &[usize]) -> Result<KnotVector, scx_nurbs::fit::FitError> {
+    let mut knots: Vec<f64> = Vec::with_capacity(v.len() + MAX_DEGREE + 1);
+    let mut from = 0;
+    let last = v.len().saturating_sub(1);
+    for &to in corners.iter().chain(core::iter::once(&last)) {
+        let piece = averaging_repeated(v.get(from..=to).unwrap_or_default(), MAX_DEGREE, 0, 0)?;
+        let k = piece.knots();
+        // the first piece whole but its last knot; each later one past its first degree + 1
+        let take = if from == 0 { 0 } else { MAX_DEGREE + 1 };
+        let keep = if to == last { k.len() } else { k.len() - 1 };
+        knots.extend(k.get(take..keep).unwrap_or_default());
+        from = to;
+    }
+    Ok(KnotVector::new(MAX_DEGREE, knots)?)
 }
 
 /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.

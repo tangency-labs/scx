@@ -90,6 +90,7 @@ pub fn loft_connectors(
     let to = Holds {
         apex: None,
         connectors: &how.connectors,
+        corners: &[],
         rails: &crossed(rails),
         way: Way::Step,
     };
