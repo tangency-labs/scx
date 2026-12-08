@@ -8,7 +8,7 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_curve::proximity::Overlap;
 use scx_num::budget::{Budget, Stop};
-use scx_num::consts::ZONE_DEFAULT;
+use scx_num::consts::{EPS_LEN, ZONE_DEFAULT};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -341,8 +341,15 @@ fn hulled_pieces(c: &Curve) -> Option<Vec<(Extent1d, Extent3d)>> {
 /// agree over the whole of it), so the pieces are paired span by span, those whose hull
 /// boxes come within the tolerance, and each pair's run is bounded by its spans' ends.
 /// A run not proved (its ends found within the tolerance, the curves parting between them,
-/// as two sides that only meet at both ends do) is not an overlap. A side that cannot be
-/// read as a curve (an unclamped end) is not tested, as before.
+/// as two sides that only meet at both ends do) is not an overlap. Pieces stand in for the
+/// pin's thirds of a side that turns a half turn or more; a side that turns less is not cut
+/// by the pin, so its range needs two distinct drops of the sides' own ends
+/// ([`Curve::ends_bound_a_run`]). Sides whose ends bound none (they meet at one corner)
+/// are compared piece by piece at the length resolution ([`EPS_LEN`]) instead: sides that
+/// part from the corner are within the tolerance only over a stretch that shrinks to the
+/// corner with the radius, and are not flagged, as the pin does not flag them; sides that
+/// coincide from the corner are, though the pin does not flag them either. A side that cannot be read as a curve (an unclamped end) is not tested, as
+/// before.
 pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
     // the pin's section tolerance of two boundaries of the default zone: their zones summed
     let x_tol = 2.0 * ZONE_DEFAULT;
@@ -367,14 +374,38 @@ pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
         // the search is bounded by the pieces of each pair (`proved_overlap`'s own cap);
         // the health check takes no budget from its caller
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        // row PF2121: sides that each turn less than a half turn are not cut by the pin,
+        // whose range must then be bounded by two distinct drops of the sides' own ends.
+        // Where their ends bound no run (one drop: a shared corner) the sides are compared
+        // at the length resolution instead of the section tolerance: two sides parting from
+        // the corner (a face that runs out tangent there) come within the tolerance over a
+        // stretch that shrinks to the corner as the radius does, while sides that coincide
+        // from the corner still run together (the coordinator's ruling: truth over the pin,
+        // which flags neither)
+        let whole = |c: &Curve| match c.domain() {
+            ParamDomain::Bounded(d) => c.tangent_cone(d.min(), d.max()).map(|_| d),
+            _ => None,
+        };
+        let cornered = match (whole(&first), whole(&second)) {
+            (Some(d1), Some(d2)) => matches!(
+                first.ends_bound_a_run(&d1, &second, &d2, x_tol, &mut budget, &stop),
+                Ok(false)
+            ),
+            _ => false,
+        };
+        let radius = if cornered {
+            EPS_LEN * (1.0 + size(&p1).max(size(&p2)))
+        } else {
+            x_tol
+        };
         let overlaps = p1.iter().any(|(i1, h1)| {
             p2.iter().any(|(i2, h2)| {
-                h1.expanded(x_tol)
+                h1.expanded(radius)
                     .and_then(|h| h.intersect(*h2))
                     .is_some()
                     // as the pin's, a comparison that fails fails the test
                     && matches!(
-                        first.proved_overlap(i1, &second, i2, x_tol, &mut budget, &stop),
+                        first.proved_overlap(i1, &second, i2, radius, &mut budget, &stop),
                         Ok(Overlap::Proved(_)) | Err(_)
                     )
             })
