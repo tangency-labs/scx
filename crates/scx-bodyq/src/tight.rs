@@ -36,7 +36,10 @@
 //!   that proves it outside has its largest on the boundary. A revolution about a world
 //!   axis is bounded from its generator: along the axis by the generator's own extreme,
 //!   across it by the generator's largest distance from the axis (PF1689, `Run::revolved`);
-//!   a face that holds a point reaching the bound within the tolerance takes the bound.
+//!   a face that holds a point reaching the bound within the tolerance takes the bound. An
+//!   extrusion, a drafted wall, and a line revolved, screwed or carried along a path are
+//!   affine along their `v` lines, so, as a plane, they have no interior extreme the
+//!   boundary does not reach (PF1689).
 //!   Only a NURBS or other procedural face, a horn torus, or a region test that cannot tell
 //!   (the point near the boundary) runs the cells. The search's cells each ask the region, which is what made a sphere's
 //!   view cost milliseconds.
@@ -850,8 +853,13 @@ impl Run<'_> {
         let uv = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-        // A revolution about a world axis: its sides in closed form from its generator.
-        let revolved = self.revolved(face, uv, tol)?;
+        // A revolution about a world axis: its sides in closed form from its generator. A
+        // surface affine along `v` needs none: its boundary holds every side ([`interior`]).
+        let revolved = if affine_along_v(face.surface()) {
+            None
+        } else {
+            self.revolved(face, uv, tol)?
+        };
         let mut sides = Sides::default();
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -1548,6 +1556,7 @@ fn hull_scan(
     }
     let knots = n.knots();
     let points = n.points();
+    let weights = n.weights();
     let value = |t: f64| {
         let q = curve.point_over(Ivl::from(t));
         signed(pick(q.x, q.y, q.z, axis), sign)
@@ -1569,17 +1578,31 @@ fn hull_scan(
         let (s0, s1) = (k0.max(a), k1.min(b));
         // A whole conic span: its largest in closed form, decided with no cell.
         let whole = s0 == k0 && s1 == k1;
-        let x = |j: usize| Some(sign * cps.get(j)?.get(axis).copied()?);
-        let conic =
-            (p == 2 && whole && knots.get(i - 1) == Some(&k0) && knots.get(i + 2) == Some(&k1))
-                .then(|| {
-                    let w = |j: usize| n.weights().map_or(Some(1.0), |w| w.get(i - 2 + j).copied());
-                    conic_span_max([x(0)?, x(1)?, x(2)?], [w(0)?, w(1)?, w(2)?])
-                })
-                .flatten();
+        let conic = match cps {
+            [q0, q1, q2]
+                if p == 2
+                    && whole
+                    && knots.get(i - 1) == Some(&k0)
+                    && knots.get(i + 2) == Some(&k1) =>
+            {
+                let w = match weights.map(|w| w.get(i - 2..=i)) {
+                    None => Some([1.0; 3]),
+                    Some(Some(&[w0, w1, w2])) => Some([w0, w1, w2]),
+                    Some(_) => None,
+                };
+                match ([q0, q1, q2].map(|q| q.get(axis).copied()), w) {
+                    ([Some(x0), Some(x1), Some(x2)], Some(w)) => {
+                        let x = [sign * x0, sign * x1, sign * x2];
+                        conic_span_max(x, w).map(|peak| (peak, x[2]))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         // (`None` only for control values or weights not finite, which the hull below
         // reads as before.)
-        if let Some(peak) = conic {
+        if let Some((peak, end)) = conic {
             if let Some(t) = peak.at {
                 let v = value(k0 + t * (k1 - k0));
                 if v.is_finite() {
@@ -1588,7 +1611,6 @@ fn hull_scan(
             }
             if s1 < b {
                 // The span ends at its last control point (a knot of multiplicity 2).
-                let end = x(2)?;
                 floor = floor.max(end);
                 reached = reached.max(end);
             }
@@ -1684,6 +1706,9 @@ fn conic_span_max(x: [f64; 3], w: [f64; 3]) -> Option<Peak> {
 ///
 /// Over a surface the coordinate's critical points are:
 /// - a plane: none (linear, or constant when the normal is along the axis);
+/// - a procedural surface affine in `v` ([`affine_along_v`]: an extrusion, a drafted wall,
+///   a line revolved, screwed with no law or carried along a path): none the boundary does
+///   not reach, as for a plane along each `v` line;
 /// - a cylinder: only where its axis is square to the coordinate, and then a whole generator
 ///   line at the coordinate's top, which a face holding any of it leaves by its boundary;
 /// - a cone: its apex, and the generator line where the coordinate is flat (same argument);
@@ -1699,6 +1724,11 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
     let uv = face.uv_box();
     match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => Interior::Boundary,
+        // Ruled along `v` ([`affine_along_v`]): through a point inside the face, the `v` line
+        // runs both ways to the face's boundary (its uv region is bounded), and the
+        // coordinate is affine along it, so it is no larger inside than at one of those two
+        // boundary points.
+        Surface::Procedural(_) if affine_along_v(face.surface()) => Interior::Boundary,
         Surface::Sphere(s) => {
             let o = s.frame().origin();
             let r = s.radius().mm();
@@ -1763,6 +1793,31 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
             }
         }
         _ => Interior::Search,
+    }
+}
+
+/// Whether a procedural surface is affine in `v` at each `u`, so a face on it has no
+/// interior extreme its boundary does not reach ([`interior`]): an extrusion `G(u) + v d`
+/// and a drafted wall `place(G(u) + v (k + t n(u)))` for any generator; and a line generator
+/// `G(v)` carried by a motion that places the profile by an affine map at each `u`: a
+/// revolution (a turn about the axis), a path motion (`P(a) + R(a) k(a) Rot (C(v) - P0)`)
+/// and a screw with no radial law (a turn and a lift).
+fn affine_along_v(surface: &Surface) -> bool {
+    let Surface::Procedural(p) = surface else {
+        return false;
+    };
+    match p.definition() {
+        Definition::Extrusion(_) | Definition::DraftWall(_) => true,
+        Definition::Revolution(r) => matches!(r.generator(), Generator::Line { .. }),
+        Definition::Sweep(s) => {
+            matches!(s.generator(), Generator::Line { .. })
+                && match s.motion() {
+                    Motion::Path(_) => true,
+                    Motion::Screw(m) => m.law().is_none_or(RadialLaw::is_nought),
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }
 

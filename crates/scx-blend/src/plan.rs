@@ -2367,6 +2367,7 @@ fn plan_body(
                             Some(v) => {
                                 rolled_on
                                     || face_holds(body, l.onto(), v)
+                                    || end_face_corner(body, run, l, v).is_some()
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
@@ -4410,6 +4411,44 @@ fn beyond_the_end(
         face: l0.onto(),
     };
     Ok(Some((trace, at)))
+}
+
+/// The end face leave `l` of `run` ends on, at its run's end vertex `v`, where the rail ends
+/// on that face's own corner: the rail leaves its face through a vertex `w` (row `PF1007`'s
+/// tie, read as onto the face beyond) where an edge `x` of its face joins `v` to `w`: the end
+/// face across `x` holds both, its surface `w` too, so the end face cuts the rail at the leave
+/// itself and nothing of the round reaches past it. Either the rail runs on across its face
+/// past `v` and meets `x` there (the equal chamfer after an earlier one at its far corner: pin
+/// #3184's top edge built alone), or it meets `x` before the end's station (an L prism's top
+/// edge after its inner neighbour's chamfer: that chamfer is the end face, and the rail on the
+/// wall leaves at the chamfer's lower corner). Not at the station itself: there a rail
+/// through `w` may run along the face beyond's edge, the tie row `PF1007` reads as an
+/// overflow. Topology and the leave's bracket only.
+pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) -> Option<FaceId> {
+    let (Some(w), Some(&face)) = (l.vertex(), run.faces().get(l.rail())) else {
+        return None;
+    };
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.edge()).map(scx_brep::Edge::shape)
+    else {
+        return None;
+    };
+    let [lo, hi] = l.t();
+    let station = if l.end() == 0 {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    if w == v || (lo.min(hi) <= station && station <= lo.max(hi)) {
+        return None;
+    }
+    let at = body.vertex(v)?;
+    let x = at.edges().find(|x| {
+        let ends = [x.start().id(), x.end().id()];
+        x.id() != run.edge() && ends.contains(&w) && x.fins().any(|f| f.face == face)
+    })?;
+    let mut across = x.fins().map(|f| f.face).filter(|&f| f != face);
+    let beyond = across.next()?;
+    across.next().is_none().then_some(beyond)
 }
 
 /// Whether a loop of `face` passes through `v`.

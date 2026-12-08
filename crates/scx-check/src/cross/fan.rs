@@ -807,6 +807,7 @@ fn rim_of(s: Shape, tan: &Tangent, tilt: f64) -> Option<Rim> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_brep::{Brep, Document, Face, FaceId};
 
     fn along(side: f64, k: f64) -> Rim {
         Rim::Along {
@@ -955,5 +956,152 @@ mod tests {
             assert_eq!(lo, f64::NEG_INFINITY);
             assert!((hi + 1.0 / 20.0).abs() < 1e-12, "{hi}");
         }
+    }
+
+    /// The slid torus's cut parts (rows `PF2206`, `PF2282`), as its record: a ring torus (`R
+    /// = 10`, `r = 2`) slid square to its axis by 30, which `sweep_selected` cuts into four
+    /// parts whose faces meet at the top and bottom circles' points over the slide.
+    fn slid_torus() -> Brep {
+        scx_record::decode(
+            include_bytes!("../../tests/data/slid_torus_30.scxr"),
+            &Document::default(),
+            scx_record::Limits::default(),
+        )
+        .unwrap()
+    }
+
+    const ALLOWED: f64 = 1e-5;
+
+    /// The touch pair of faces `a` and `b` as the check builds it, with its shared vertices.
+    fn touching<'a>(body: &'a Brep, a: Face<'a>, b: Face<'a>) -> Option<Pair<'a>> {
+        use super::super::{bounds, settles, span_of};
+        use crate::gaps::NEAR;
+        let (ba, bb) = (bounds(a)?, bounds(b)?);
+        Some(Pair {
+            body,
+            faces: [a, b],
+            bounds: [ba, bb],
+            caps: [a, b].map(span_of),
+            width: NEAR * ALLOWED * 0.25,
+            allowed: ALLOWED,
+            settles: settles(ALLOWED, 0.0),
+            offset: 2.0 * ALLOWED,
+            kept: super::super::kept(body, a, b, ALLOWED),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: core::cell::OnceCell::new(),
+        })
+    }
+
+    /// `fan_at` of every shared vertex of every pair of the body's faces: `(a, b, vertex,
+    /// the vertex's radius, the hold)`.
+    fn holds(body: &Brep) -> Vec<(FaceId, FaceId, Point3, f64, Option<f64>)> {
+        let fs: Vec<_> = body.faces().collect();
+        let mut out = Vec::new();
+        for (i, &a) in fs.iter().enumerate() {
+            for &b in &fs[i + 1..] {
+                let Some(pair) = touching(body, a, b) else {
+                    continue;
+                };
+                for &(q, r) in &pair.kept {
+                    let rv = r - 2.0 * ALLOWED;
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let Ok(h) = pair.fan_at(q, rv, &mut budget, &stop) else {
+                        panic!("a hold is decided at {q:?}")
+                    };
+                    out.push((a.id(), b.id(), q, rv, h));
+                }
+            }
+        }
+        out
+    }
+
+    /// Row `PF2282`, the pair level of `PF2206`: on the real cut faces the fan is held at
+    /// both orders (the torus pieces' contacts to about 0.05 mm, a plane piece over a curved
+    /// one to about 0.65 mm: module doc), and not held where the fan's own conditions fail.
+    /// The vertex a pair does not use, or one 2 `r_v` off the rims' ends, is no fan; an item
+    /// 1 mm from the vertex has no hold there; a vertex radius so large that the hold would
+    /// pass the fan's reach is refused rather than clipped.
+    #[test]
+    fn the_slid_torus_pairs_are_held_at_their_vertices_and_nowhere_else() {
+        let body = slid_torus();
+        let all = holds(&body);
+        let held: Vec<_> = all.iter().filter(|h| h.4.is_some()).collect();
+        let plane_over = |a: FaceId, b: FaceId| {
+            [a, b].iter().any(|&f| {
+                body.face(f)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            })
+        };
+        let (mut two, mut four) = (0, 0);
+        for &&(a, b, _, _, h) in &held {
+            let Some(h) = h else { continue };
+            if h > 0.3 {
+                // Order four (a plane piece over a curved one): about a millimetre at this
+                // radius, never between two curved pieces.
+                assert!(plane_over(a, b) && h < 1.2, "{a:?} {b:?}: {h}");
+                four += 1;
+            } else if h > 1e-3 {
+                // Order two: `sqrt(40 beat)` is 0.035 at `beat = 3 r_v` (0.015 to 0.050 here, by the rims' curvatures), the lift and the
+                // rims' errors on top.
+                assert!(h > 1e-2 && h < 0.06, "{a:?} {b:?}: {h}");
+                two += 1;
+            }
+        }
+        assert!(
+            two >= 8 && four >= 4,
+            "{two} order-two and {four} order-four holds"
+        );
+        // Not held where the faces are not a fan: the cut's other pairs (the cylinder and
+        // torus pieces meeting at a common edge) are refused at some vertex.
+        assert!(all.iter().any(|h| h.4.is_none()), "every vertex held");
+
+        // A pair with no shared vertex at the vertex: another pair's vertex.
+        let Some(&(a, b, q, rv, Some(_))) = held.iter().find(|h| plane_over(h.0, h.1)).copied()
+        else {
+            panic!("a held plane piece")
+        };
+        let other = held.iter().find(|h| (h.2 - q).length() > 1.0).map(|h| h.2);
+        let Some(other) = other else {
+            panic!("another vertex")
+        };
+        let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
+            panic!("the faces")
+        };
+        let Some(pair) = touching(&body, fa, fb) else {
+            panic!("the pair")
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        assert!(matches!(
+            pair.fan_at(q, rv, &mut budget, &stop),
+            Ok(Some(_))
+        ));
+        let at_other = pair.fan_at(other, rv, &mut budget, &stop);
+        assert!(matches!(at_other, Ok(None)), "{at_other:?}");
+        // The vertex moved 2 r_v off the rims' ends along the common normal's direction.
+        let off = Point3::new(q.x, q.y, q.z + 2.0 * rv * q.z.signum());
+        let moved = pair.fan_at(off, rv, &mut budget, &stop);
+        assert!(matches!(moved, Ok(None)), "{moved:?}");
+        // A vertex radius whose hold passes the fan's reach.
+        let wide = pair.fan_at(q, 1.0, &mut budget, &stop);
+        assert!(matches!(wide, Ok(None)), "{wide:?}");
+
+        // The item: through the vertex it is held; 1 mm from it, it is not.
+        let Ok(line) = scx_curve::Line::new(q, Vec3::new(1.0, 0.0, 0.0)) else {
+            panic!("a line")
+        };
+        let line = Curve::Line(line);
+        let near = Item::on(&line, -1e-6, 1e-6);
+        let held_item = pair.fan_hold(&near, &mut budget, &stop);
+        assert!(matches!(held_item, Ok([Some(_), _])), "{held_item:?}");
+        let Ok(away) = scx_curve::Line::new(q + Vec3::new(0.0, 0.0, 1.0 * -q.z.signum()), Vec3::X)
+        else {
+            panic!("a line")
+        };
+        let away = Curve::Line(away);
+        let item = Item::on(&away, -1e-6, 1e-6);
+        let not = pair.fan_hold(&item, &mut budget, &stop);
+        assert!(matches!(not, Ok([None, None])), "{not:?}");
     }
 }
