@@ -39,8 +39,8 @@ pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, N
         }
         Surface::Nurbs(n) => Form::nurbs(Arc::clone(n), 0.0, None),
         Surface::Procedural(p) => {
-            if let Some(net) = p.exact_net() {
-                return Form::nurbs(Arc::new(net.clone()), 0.0, None);
+            if let Some(net) = p.exact_shared_net() {
+                return Form::nurbs(Arc::clone(net), 0.0, None);
             }
             match p.to_nurbs(over) {
                 Ok(net) => exact(net),
@@ -58,7 +58,7 @@ pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, N
                         NetProof::Certified { .. } => None,
                         NetProof::Unproven { .. } => Some(Owed::DisplayNet),
                     };
-                    Form::nurbs(Arc::new(net.clone()), bound, owed)
+                    Form::nurbs(Arc::clone(net), bound, owed)
                 }
                 Err(_) => Err(NoForm::NoNet),
             }

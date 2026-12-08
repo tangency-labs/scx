@@ -207,3 +207,31 @@ e71a7d5d -> slice 1):
 | scx-offset `all`, `offset_ thicken_` (334 tests) | 6996.36G | 6994.10G | -0.032% |
 
 No case moved by 2% (the rig and replay lines are identical).
+
+
+
+## 6. Ruling (12-08, coordinator, for Brett's review) and the lazy fit certificate
+
+Ruled (2): AR-1 slices 3+ go back to tier L. The exception is a refusal they would stop on a
+pin-answered or SolidCraft case, which becomes a P row. Tier T speed work moves to the Full
+check's general SSI survey on fitted nets (15513: 67%; check cross: 44% of offset_replay, 23% of
+rig `shell/`), with PF2311. The C0/C1 `net_read` of §2 serves it only if a measurement shows
+the gain.
+
+**Design note, to build after PF2212 lands: a lazy per-span fit certificate.** Today
+`approximate` certifies every cell of a fitted net when the net is made (13% of rig `shell/`,
+most of PF1116 and SD27). Row 225's "decided per call" allows another order:
+- Fit the net (the interpolation at the Greville points, cheap) with its knots as now. Leave each
+  cell's certificate *pending*, holding nothing but its index.
+- A reader asking for the bound over a box (`bound_over`) certifies only the cells the box
+  meets, once (a `OnceLock` per cell, or a per-net table under one lock), and takes their max.
+- The knot search needs cell ranks to decide where to split, and those come from the
+  certificate. So laziness only pays where the search ends at its first fit that passes, or
+  where a cheap rank (the sampled gap at cell centres, used only to choose splits, never as a
+  bound) decides the knots and the certificate is then run lazily. The second changes which
+  knots are chosen, so results can move. It needs its own ruling and before/after counts.
+- Sound: a bound is reported only for certified cells; a cell that fails its aim when finally
+  read makes that read refuse (or the net `Unproven` there), decided at the read, not retried.
+- Risk: a reader that reads the whole net (thicken's swept nets, the check over a whole face)
+  certifies every cell anyway, so it gains nothing; the gain is limited to faces that read a
+  small part of a wide net (PF2212's meet-net fit is the case to measure first).

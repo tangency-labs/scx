@@ -870,7 +870,7 @@ impl Grow<'_, '_> {
                 Ok(Moved {
                     face,
                     curve: off.curve,
-                    wall: Surface::Nurbs(Arc::new(raised.net().clone())),
+                    wall: Surface::Nurbs(Arc::clone(raised.shared_net())),
                 })
             }
             _ => Err(ExtendUnsupported::Curve(e).into()),
@@ -1462,7 +1462,7 @@ fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
         Surface::Nurbs(n) => Some(Cow::Borrowed(&**n)),
         Surface::Procedural(p) => match p.definition() {
             Definition::Blend(_) => p.exact_net().map(Cow::Borrowed),
-            Definition::Offset(_) => p.net_over(&dom).map(|(n, _)| Cow::Borrowed(n)),
+            Definition::Offset(_) => p.net_over(&dom).map(|(n, _)| Cow::Borrowed(&**n)),
             Definition::Revolution(_) | Definition::Extrusion(_) => {
                 p.to_nurbs(&dom).ok().map(Cow::Owned)
             }

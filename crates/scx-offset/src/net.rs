@@ -163,7 +163,7 @@ pub fn certified_offset_net(
 
 fn net_of(o: &Offset, bound: f64) -> OffsetNet {
     OffsetNet {
-        net: Surface::Nurbs(Arc::new(o.net().clone())),
+        net: Surface::Nurbs(Arc::clone(o.shared_net())),
         bound,
         over: o.over(),
     }

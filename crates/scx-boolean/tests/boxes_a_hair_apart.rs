@@ -250,6 +250,9 @@ fn blocks_apart_by_the_resolution_itself() {
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let done = boolean(x, y, op, &mut cx)?;
+        let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{op:?}: {:?}", found.list);
+        assert!(found.undecided.is_empty(), "{op:?}: {:?}", found.undecided);
         scx_check::contract(&done.body, &mut cx, Contacts::Refused)
             .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
         Ok::<f64, BooleanError>(volume(&done.body))

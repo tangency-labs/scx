@@ -194,6 +194,6 @@ pub(super) fn generator(g: &Generator) -> Option<CurveCarrier> {
 
 /// The net of a procedural surface as a NURBS carrier.
 pub(super) fn net(p: &Procedural) -> Option<SurfaceCarrier> {
-    let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));
+    let net = Surface::Nurbs(std::sync::Arc::clone(p.shared_net()));
     surface(&net).map(|(c, _)| c)
 }
