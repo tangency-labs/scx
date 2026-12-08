@@ -1161,7 +1161,7 @@ fn section_end(
     l: &Leave,
     v: VertexId,
     size: f64,
-    bend_of: &BTreeMap<EdgeId, Bend>,
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1171,7 +1171,7 @@ fn section_end(
         return Ok(Retried::clean(false));
     }
     let others = others_at(body, v, &[e])?;
-    let found = at_smooth(body, v, e, &others, size, bend_of, budget, stop)?;
+    let found = at_smooth(body, v, e, &others, size, (bend_of, earlier), budget, stop)?;
     let retried = found.retried;
     let Some(o) = found.value else {
         return Ok(Retried {
@@ -1266,7 +1266,7 @@ fn at_smooth_end(
     e: EdgeId,
     v: VertexId,
     size: f64,
-    bend_of: &BTreeMap<EdgeId, Bend>,
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
@@ -1278,7 +1278,7 @@ fn at_smooth_end(
     if !smooth || others.iter().any(|o| bend_of.contains_key(o)) {
         return Ok(Retried::clean(false));
     }
-    let found = at_smooth(body, v, e, &others, size, bend_of, budget, stop)?;
+    let found = at_smooth(body, v, e, &others, size, (bend_of, earlier), budget, stop)?;
     Ok(Retried {
         value: found.value.is_some(),
         retried: found.retried,
@@ -1608,6 +1608,37 @@ pub fn plan(
         false,
         TracePast::No,
         None,
+        &[],
+    )
+    .0
+}
+
+/// [`plan`] for a later pass of one blend (row `PF2368`, the pin's `overflow_first` second
+/// pass, `Pass::earlier`): `earlier` are the faces the earlier pass made, whose edges no
+/// asked edge ends at smoothly into ([`at_smooth`]): the rounds meet as one blend's corner.
+///
+/// # Errors
+///
+/// As [`plan`].
+pub(crate) fn plan_after(
+    body: &Brep,
+    asks: &[BlendAsk],
+    earlier: &[FaceId],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        false,
+        TracePast::No,
+        None,
+        earlier,
     )
     .0
 }
@@ -1632,6 +1663,7 @@ pub(crate) fn plan_past(
         false,
         TracePast::Off,
         None,
+        &[],
     )
     .0
 }
@@ -1659,6 +1691,7 @@ pub(crate) fn plan_continuing(
         false,
         TracePast::Faces(faces, to),
         None,
+        &[],
     )
     .0
 }
@@ -1718,6 +1751,7 @@ pub fn plan_across_seams(
         true,
         TracePast::No,
         None,
+        &[],
     )
     .0
 }
@@ -1743,6 +1777,7 @@ pub(crate) fn plan_across_seams_after(
         true,
         TracePast::No,
         Some(before),
+        &[],
     )
     .0
 }
@@ -1771,6 +1806,7 @@ pub(crate) fn plan_run_out(
         false,
         TracePast::No,
         Some(before),
+        &[],
     )
     .0
 }
@@ -1786,10 +1822,11 @@ fn plan_ends(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
+    earlier: &[FaceId],
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, earlier, &mut tried,
     );
     (plan, tried)
 }
@@ -1807,6 +1844,7 @@ fn plan_body(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
+    earlier: &[FaceId],
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -1988,7 +2026,9 @@ fn plan_body(
                 .and_then(|&i| asks.get(i))
                 .map_or(0.0, |a| a.size.scale().mm());
             for v in ends(body, e)? {
-                if at_smooth_end(body, e, v, size, &bend_of, budget, stop)?.owing(&mut retried) {
+                if at_smooth_end(body, e, v, size, (&bend_of, earlier), budget, stop)?
+                    .owing(&mut retried)
+                {
                     to_ends.push((e, v));
                 }
             }
@@ -2339,7 +2379,15 @@ fn plan_body(
                             || match ev.get(l.end()) {
                                 Some(&v) => {
                                     section_end(
-                                        body, run, l, v, size, &bend_of, &rims, budget, stop,
+                                        body,
+                                        run,
+                                        l,
+                                        v,
+                                        size,
+                                        (&bend_of, earlier),
+                                        &rims,
+                                        budget,
+                                        stop,
                                     )?
                                     .owing(&mut retried)
                                         || ends_past_bend(
@@ -2561,6 +2609,7 @@ fn plan_body(
                         across: &across,
                         asks,
                         ask_of: &ask_of,
+                        earlier,
                     },
                     &mut spans,
                     budget,
@@ -2637,6 +2686,8 @@ struct Ctx<'a> {
     across: &'a BTreeSet<VertexId>,
     asks: &'a [BlendAsk],
     ask_of: &'a BTreeMap<EdgeId, usize>,
+    /// The faces an earlier pass of the same blend made ([`plan_after`]).
+    earlier: &'a [FaceId],
 }
 
 fn corner_at(
@@ -2977,8 +3028,17 @@ fn end_at(
     // it runs on between two other faces both supports end at `v`, and the round ends on the
     // faces there as at any other vertex (row `PF982`).
     let mut retried = None;
-    if let Some(o) =
-        at_smooth(body, v, e, others, size, ctx.bend_of, budget, stop)?.owing(&mut retried)
+    if let Some(o) = at_smooth(
+        body,
+        v,
+        e,
+        others,
+        size,
+        (ctx.bend_of, ctx.earlier),
+        budget,
+        stop,
+    )?
+    .owing(&mut retried)
     {
         return Ok(Retried {
             value: CornerKind::End(EndKind::AtSmooth { edge: o }),
@@ -3212,7 +3272,7 @@ fn at_smooth(
     e: EdgeId,
     others: &[EdgeId],
     size: f64,
-    bend_of: &BTreeMap<EdgeId, Bend>,
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<EdgeId>>, PlanError> {
@@ -3221,6 +3281,17 @@ fn at_smooth(
     };
     let mut retried = None;
     for &o in others {
+        // an edge of a round an earlier pass of this blend made (the rounds that overflow go
+        // first, row PF2368) is the other round of one blend: the two meet as the corner of
+        // both, never with an End and its cap between them (the pin's `continuing_edges`,
+        // `earlier_pass_faces`, the fork's 9822462)
+        if !earlier.is_empty()
+            && body
+                .edge(o)
+                .is_some_and(|x| x.fins().any(|f| earlier.contains(&f.face)))
+        {
+            continue;
+        }
         if shares_face(body, e, o)
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
             && !run_on_leaves(body, v, e, o, budget, stop)?

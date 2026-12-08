@@ -74,6 +74,12 @@ pub(crate) fn capped(
     Ok(made)
 }
 
+/// Whether [`capped`] caps any apex of `body` for `asks` and `join` (else it gives the offset
+/// back as it is).
+pub(crate) fn caps(body: &Brep, asks: &[(FaceId, Length)], join: Join) -> bool {
+    join == Join::Extend && !apexes(body, asks).is_empty()
+}
+
 /// The cone apexes of `body` whose face is asked: a vertex whose every edge is a seam or a
 /// collapsed edge of one cone face (a lone point of it).
 fn apexes(body: &Brep, asks: &[(FaceId, Length)]) -> Vec<Apex> {

@@ -1711,7 +1711,7 @@ fn blend_clean(
     if pass == Entry::Asked
         && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
     {
-        return blend_turned_back(off, &turned, opts, cx);
+        return blend_turned_back(off, &turned, opts, blend_placed, cx);
     }
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
@@ -1742,12 +1742,27 @@ fn blend_off(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_off_by(off, opts, work, blend_placed, cx)
+}
+
+/// One blend of a body: [`blend_placed`], or [`blend_once`] for a pass of
+/// [`overflow_first`].
+type BlendBy = fn(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>;
+
+/// [`blend_off`] blended by `by`.
+fn blend_off_by(
+    off: crate::seam_pieces::Off,
+    opts: &BlendOptions,
+    work: u64,
+    by: BlendBy,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended {
         done,
         made,
         fills,
         removed,
-    } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    } = by(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
@@ -1757,14 +1772,15 @@ fn blend_off(
 }
 
 /// [`blend_off`] of a single open round on its turned body, each turned seam put back
-/// after ([`crate::seam_pieces::seams_back`]).
+/// after ([`crate::seam_pieces::seams_back`]), blended by `by`.
 fn blend_turned_back(
     off: crate::seam_pieces::Off,
     turned: &[scx_brep::seam::Turned],
     opts: &BlendOptions,
+    by: BlendBy,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let blended = blend_off(off, opts, 0, cx)?;
+    let blended = blend_off_by(off, opts, 0, by, cx)?;
     let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
         return Ok(blended);
     };
@@ -4541,8 +4557,21 @@ fn blend_once(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_after(body, asks, opts, &[], cx)
+}
+
+/// [`blend_once`] as a later pass of one blend (row `PF2368`, the pin's `overflow_first`
+/// second pass, `Pass::earlier`): `earlier` are the faces the earlier pass made, which the
+/// plan reads as the other rounds of the same blend ([`crate::plan::plan_after`]).
+fn blend_after(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let done = blend_metered(body, asks, opts, cx, &mut budget);
+    let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     done
 }
@@ -4552,6 +4581,7 @@ fn blend_metered(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    earlier: &[FaceId],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
@@ -4559,8 +4589,8 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan =
-        crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
+    let plan = crate::plan::plan_after(body, asks, earlier, tolerance, budget, cx.stop)
+        .map_err(InsertError::Plan)?;
     let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
@@ -4656,12 +4686,13 @@ fn blend_metered(
 /// has no counterpart: nothing is blended alone to classify, so no ask is unclassified (the
 /// #10843 plate, `tests/overflow_first.rs`).
 ///
-/// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
-/// meets them it is blended as one blend with them; here the second pass is a blend of its
-/// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
-/// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
-/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too); row
-/// `PF1271`'s rest.
+/// The second pass is handed the lead's faces (row `PF2368`, `PF1271`'s rest, the pin's
+/// `Pass::earlier`): where what is left meets them it is blended as one blend with them, no
+/// asked edge ending smoothly into an edge of theirs ([`crate::plan::plan_after`]).
+///
+/// A lead of one open round takes the single open round's seam turn
+/// ([`crate::seam_pieces::off_open_round`], put back after; row `PF1972`), as the pin's
+/// one-edge `together` pass is its ordinary `pass`.
 ///
 /// A round mitred to a lead round at a face's concave corner goes first with it, through
 /// every pair ([`mitred_asks`], row `PF1438`, the pin's `coupled`); where that takes every ask,
@@ -4724,25 +4755,16 @@ fn overflow_first(
     let pick = |is: &[usize]| -> Vec<BlendAsk> {
         is.iter().filter_map(|&i| asks.get(i).cloned()).collect()
     };
-    let first = blend_once(body, &pick(&lead), opts, cx)?;
+    // a lead of one open round beside a cylinder whose seam its End may reach takes the seam
+    // turn as any single open round does (row PF1972, the pin's `together` pass is its `pass`,
+    // `chain_seams::seam_turns_for_open_round`)
+    let lead_asks = pick(&lead);
+    let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
+        Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx)?,
+        None => blend_once(body, &lead_asks, opts, cx)?,
+    };
     // what the lead left of each other asked edge (the pin reads it by the edge's tag)
     let left = |e: EdgeId| left_of(&first.done, e);
-    // an edge left that runs from a lead edge's vertex meets the lead's round there, which
-    // the pin's second pass is handed and blends with it as one blend; that pass is not built
-    // (PF1271's rest)
-    let ends_of = |e: EdgeId| {
-        body.edge(e)
-            .map(|ed| [ed.start().id(), ed.end().id()])
-            .into_iter()
-            .flatten()
-    };
-    let lead_ends: Vec<VertexId> = lead
-        .iter()
-        .filter_map(|&i| asks.get(i))
-        .flat_map(|a| a.edges.iter().copied())
-        .flat_map(ends_of)
-        .collect();
-    let meets = |e: EdgeId| ends_of(e).any(|v| lead_ends.contains(&v));
     let mut removed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
     // each edge's turn rule carried to the pieces the lead left of it (row PF1268, the pin's
@@ -4755,20 +4777,6 @@ fn overflow_first(
             let pieces = left(e);
             if pieces.is_empty() {
                 removed.push(e);
-            }
-            if !pieces.is_empty()
-                && meets(e)
-                && let Some(off) = plan
-                    .overflows()
-                    .iter()
-                    .find(|o| matches!(o, Overflow::Off { .. }))
-            {
-                return Err(InsertError::Unrolled {
-                    overflow: Box::new(*off),
-                    why: RollWhy::Interacts {
-                        chain: plan.chains().iter().position(|c| c.ask() == i).unwrap_or(i),
-                    },
-                });
             }
             turns.extend(
                 opts.edge_turns
@@ -4800,6 +4808,12 @@ fn overflow_first(
         mut fills,
         ..
     } = first;
+    // the faces the lead made, which the second pass meets as one blend's (the pin's `first`)
+    let earlier: Vec<FaceId> = made
+        .iter()
+        .map(|m| m.face)
+        .chain(fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .collect();
     let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead)).collect();
     let (body, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
@@ -4808,7 +4822,7 @@ fn overflow_first(
             edge_turns: turns,
             ..opts.clone()
         };
-        let then = blend_once(&done.body, &second, &opts, cx)?;
+        let then = blend_after(&done.body, &second, &opts, &earlier, cx)?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
         fills.extend(then.fills);
         removed.extend(then.removed);
