@@ -268,7 +268,7 @@ impl MadeBlend {
     pub fn exact(&self) -> Option<scx_surface::blend::ExactRound> {
         match self {
             Self::Rolled(b) => b.exact(),
-            Self::OnEdge(e) => Some(e.round),
+            Self::OnEdge(e) => Some(e.round.clone()),
         }
     }
 
@@ -346,8 +346,8 @@ impl EdgeRoll {
     /// The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's
     /// arc sweeps.
     #[must_use]
-    pub const fn round(&self) -> scx_surface::blend::ExactRound {
-        self.round
+    pub fn round(&self) -> scx_surface::blend::ExactRound {
+        self.round.clone()
     }
 }
 
