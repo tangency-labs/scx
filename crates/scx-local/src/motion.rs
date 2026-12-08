@@ -391,7 +391,7 @@ fn nurbs_offset(
         OffsetProof::Certified if o.bound() <= aim => {}
         _ => return Err(MoveUnsupported::OffsetUnproven { face }.into()),
     }
-    Ok(Surface::Nurbs(std::sync::Arc::new(o.net().clone())))
+    Ok(Surface::Nurbs(std::sync::Arc::clone(o.shared_net())))
 }
 
 fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {

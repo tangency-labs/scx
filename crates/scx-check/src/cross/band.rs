@@ -133,6 +133,25 @@
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
 //!
+//! **Failing ends** (row `PF2297`). Where an edge ends at a point where a face's chart is
+//! singular (a round's end ball, a sphere, whose meridian edge runs to its pole, where it
+//! touches a cone), the pieces near that end have uv boxes stretched across the whole
+//! narrowing chart, and no count of pieces proves their pairs: at every count the pairs
+//! within about a twentieth of the edge from the pole fail both bounds. So a pair that
+//! fails where one of its pieces lies wholly within a tube's end run ([`tube::END_RUN`] of
+//! the even cut at either end) drops that piece and every piece of either side nearer that
+//! end: what is kept is proved, pair by pair, and the dropped runs are left to the asks as a
+//! tube's are, a side band cut along its side to the kept pieces' stretch ([`Band::beyond`]
+//! puts the strip past it in the rest). Their reach from the vertex sizes the corner ball
+//! there, whose hole takes them out of the asks where the ball is proved (`corner` module
+//! doc, "Spheres": the ball at a pole is read on the sphere turned so the vertex is on its
+//! equator). A band proved so is taken only where no count proves one without such drops,
+//! and only where a face is a blend's procedural surface: without the band that pair is
+//! refused before anything is asked, while elsewhere the pair is asked whole as before
+//! (sphere against torus at the same balls: the whole ask decides it, the dropped runs'
+//! asks beside the joint do not). Decided at each count from the pieces before anything
+//! is asked, never after a refusal.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -396,27 +415,27 @@ impl Band {
 /// or a tube of boxes along a pcurve that runs through it (module doc, "Tubes").
 #[derive(Clone, Debug)]
 pub(super) enum Strip {
-    /// Along a side of the box.
-    Side(Band),
+    /// Along a side of the box, and how far its dropped end runs reach from the edge's
+    /// start and end, in mm (module doc, "Failing ends"; 0 where none dropped).
+    Side(Band, [f64; 2]),
     /// Along the pcurve: the tube's boxes, disjoint, and how far its dropped end runs reach
     /// from the edge's start and end, in mm (0 where none dropped; module doc, "Tubes").
     Tube(Vec<Extent2d>, [f64; 2]),
 }
 
 impl Strip {
-    /// How far the band's dropped end runs reach from the edge's start and end, in mm: a
-    /// tube's (`tube` module doc), 0 for a side band, which drops none.
+    /// How far the band's dropped end runs reach from the edge's start and end, in mm (`tube`
+    /// module doc; module doc, "Failing ends").
     pub(super) const fn dropped(&self) -> [f64; 2] {
         match self {
-            Self::Side(_) => [0.0; 2],
-            Self::Tube(_, d) => *d,
+            Self::Side(_, d) | Self::Tube(_, d) => *d,
         }
     }
 
     /// `bx` less the band.
     pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
-            Self::Side(b) => b.beyond(bx),
+            Self::Side(b, _) => b.beyond(bx),
             Self::Tube(t, _) => t.iter().fold(vec![bx], |left, &hole| {
                 left.into_iter()
                     .flat_map(|x| super::corner::less(x, hole))
@@ -428,7 +447,7 @@ impl Strip {
     /// The band's parts of `bx`, disjoint.
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
-            Self::Side(b) => b.within(bx).into_iter().collect(),
+            Self::Side(b, _) => b.within(bx).into_iter().collect(),
             Self::Tube(t, _) => t
                 .iter()
                 .filter_map(|x| x.intersect(bx))
@@ -490,6 +509,9 @@ struct Piece {
     /// The edge parameters every point of its side is the pcurve's image at, or within
     /// `slack` of one.
     t: (f64, f64),
+    /// The piece's own stretch of the edge's cut (`t` reaches a neighbour or more past it):
+    /// what drops with it at an end (module doc, "Failing ends").
+    own: (f64, f64),
     /// How far its side's points may lie from the pcurve's images over `t`, in mm.
     slack: f64,
     /// Its uv box.
@@ -729,17 +751,29 @@ fn band_of(
         [t0, t1].map(|t| super::narrow::reach(s.surface(), s.pcurve(), t, curve.point(t), s.ends))
     });
     let strip = |s: &Side<'_>, (t, dropped, _): Tubed, st: Option<(f64, f64)>| match s.kind {
-        Kind::Side { band, .. } => Strip::Side(Band {
-            along: st.or(band.along),
-            ..band
-        }),
+        Kind::Side { band, .. } => Strip::Side(
+            Band {
+                along: st.or(band.along),
+                ..band
+            },
+            dropped,
+        ),
         Kind::Tube(_) => Strip::Tube(t, dropped),
     };
     let mut first = None;
+    // The first band proved only by dropping end pieces whose pairs fail (module doc,
+    // "Failing ends"): taken where no count proves one without, and only where a face is a
+    // blend's procedural surface, whose pair without the band is refused before anything is
+    // asked (the `cross` module doc, "Blend faces"); elsewhere the pair is asked whole as
+    // before, which its dropped runs' asks may not decide.
+    let refused_unbanded = faces
+        .iter()
+        .any(|f| matches!(f.surface(), Surface::Procedural(_)));
+    let mut failing = None;
     let mut taken = None;
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
-        if let Verdict::Proved(tubes, stretches) = proved(
+        let v = proved(
             curve,
             via.as_ref(),
             (t0, t1),
@@ -748,7 +782,16 @@ fn band_of(
             Cut::even(n),
             allowed,
             budget,
-        )? {
+        )?;
+        // perf: a band proved only by dropping failing end pieces still tries every count
+        // for one proved without, and the dropped runs leave corner-ball asks; with the balls
+        // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
+        // `touching_flat` costs up to 2.4 s more at some radii (row PF2297).
+        if let Verdict::Failing(tubes, stretches) = v {
+            if refused_unbanded {
+                failing.get_or_insert((n, tubes, stretches));
+            }
+        } else if let Verdict::Proved(tubes, stretches) = v {
             let short =
                 tubes
                     .iter()
@@ -767,7 +810,7 @@ fn band_of(
         }
         n *= 2;
     }
-    let (n, tubes, stretches) = taken.or(first)?;
+    let (n, tubes, stretches) = taken.or(first).or(failing)?;
     // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
     // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
     // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
@@ -813,7 +856,7 @@ fn band_of(
         n,
         graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
     };
-    if let Verdict::Proved(finer, finer_stretches) = proved(
+    let graded_band = proved(
         curve,
         via.as_ref(),
         (t0, t1),
@@ -822,7 +865,14 @@ fn band_of(
         cut,
         allowed,
         budget,
-    )? {
+    )?;
+    // A graded cut drops for failing pairs only where the band first proved may (above).
+    let finer = match graded_band {
+        Verdict::Proved(t, st) => Some((t, st)),
+        Verdict::Failing(t, st) if refused_unbanded => Some((t, st)),
+        Verdict::Failing(..) | Verdict::Not => None,
+    };
+    if let Some((finer, finer_stretches)) = finer {
         let inside = graded
             .iter()
             .zip(reach_of(&finer))
@@ -1073,6 +1123,9 @@ enum Verdict {
     /// each side band is cut to where the pieces' reach falls short of its box's ends (`None`
     /// where it is not cut there: [`proved`], row `PF1629`).
     Proved([Tubed; 2], [Option<(f64, f64)>; 2]),
+    /// Proved as [`Verdict::Proved`] once the pieces at an end whose pairs fail have dropped
+    /// (module doc, "Failing ends").
+    Failing([Tubed; 2], [Option<(f64, f64)>; 2]),
     /// Not proved at this count.
     Not,
 }
@@ -1096,15 +1149,14 @@ fn proved(
     let cut = |k: usize| points.get(k).copied().unwrap_or(t1);
     let mut pieces: [Vec<Piece>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
     let mut far = 0.0f64;
-    let mut tubes: [Tubed; 2] = [
-        (Vec::new(), [0.0; 2], [0; 2]),
-        (Vec::new(), [0.0; 2], [0; 2]),
-    ];
+    // Each tube's pieces' boxes with the pcurve's enclosures, merged for the asks once the
+    // kept pieces are known (empty for a side band).
+    let mut laid: [Vec<(Extent2d, Extent2d)>; 2] = [Vec::new(), Vec::new()];
     let mut stretches: [Option<(f64, f64)>; 2] = [None, None];
     for (((s, out), tube_boxes), stretch) in sides
         .iter()
         .zip(pieces.iter_mut())
-        .zip(tubes.iter_mut())
+        .zip(laid.iter_mut())
         .zip(stretches.iter_mut())
     {
         let (surface, pcurve, band, uv, off) = match &s.kind {
@@ -1117,9 +1169,9 @@ fn proved(
             } => (*surface, *pcurve, *band, *uv, *off),
             Kind::Tube(t) => {
                 match t.pieces((t0, t1), cuts, &mut far, budget).ok()? {
-                    Some((p, b, dropped, count)) => {
+                    Some((p, b)) => {
                         *out = p;
-                        *tube_boxes = (b, dropped, count);
+                        *tube_boxes = b;
                     }
                     None => return Some(Verdict::Not),
                 }
@@ -1216,6 +1268,7 @@ fn proved(
                 bx,
                 across: Vec3::new(d[0], d[1], d[2]),
                 t: (tl, th),
+                own: (cut(k), cut(k + 1)),
                 slack,
                 uv,
             });
@@ -1232,9 +1285,18 @@ fn proved(
         0.0
     };
     let up = 1.0 + 16.0 * f64::EPSILON;
+    // The pieces that may drop where a pair of them fails (module doc, "Failing ends"): those
+    // within a tube's end run of either end, as far as the drops reach so far.
+    let mut ends = Ends::new(
+        cuts.run_ends((t0, t1), cuts.n().div_ceil(tube::END_RUN)),
+        (t0, t1),
+    );
     let [pa, pb] = &pieces;
     for p in pa {
         for q in pb {
+            if ends.gone(p.own) || ends.gone(q.own) {
+                continue;
+            }
             // A common point in a piece wholly in its face's narrow end lies within the
             // allowance of that face's boundary (`narrow` module doc): nothing to prove.
             if p.bx.are_disjoint(&q.bx, 0.0)
@@ -1292,18 +1354,155 @@ fn proved(
             let (ka, kb) = match (cramer, sided) {
                 (Some(c), Some(d)) => (c.0.min(d.0), c.1.min(d.1)),
                 (Some(k), None) | (None, Some(k)) => k,
-                (None, None) => return Some(Verdict::Not),
+                (None, None) => {
+                    if ends.drop(p.own, q.own) {
+                        continue;
+                    }
+                    return Some(Verdict::Not);
+                }
             };
             let da =
                 grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
             let db =
                 grow(Ivl::from(kb) * Ivl::from(nb) + Ivl::from(sides[1].acc) + Ivl::from(q.slack));
-            if da.min(db) > allowed {
+            if da.min(db) > allowed && !ends.drop(p.own, q.own) {
                 return Some(Verdict::Not);
             }
         }
     }
-    Some(Verdict::Proved(tubes, stretches))
+    // Each side's kept pieces: the tube's boxes merged for the asks, a side band cut to the
+    // kept pieces' stretch along its side where an end dropped; and how far the dropped end
+    // runs reach and how many of the cut's pieces each holds.
+    let mut tubes: [Tubed; 2] = [
+        (Vec::new(), [0.0; 2], [0; 2]),
+        (Vec::new(), [0.0; 2], [0; 2]),
+    ];
+    for ((((s, kept), laid), tubed), stretch) in sides
+        .iter()
+        .zip(&pieces)
+        .zip(&laid)
+        .zip(tubes.iter_mut())
+        .zip(stretches.iter_mut())
+    {
+        let keep = |p: &Piece| !ends.gone(p.own);
+        let (Some(first), Some(last)) = (
+            kept.iter().find(|p| keep(p)),
+            kept.iter().rev().find(|p| keep(p)),
+        ) else {
+            return Some(Verdict::Not);
+        };
+        let (from, to) = (first.own.0, last.own.1);
+        // The image's distance from the end's image where the first kept piece begins: it
+        // sizes the corner ball there, which proves what it proves at any radius, so a point
+        // reading serves (`tube` module doc).
+        let image = |t: f64| s.surface().point(s.pcurve().point(t));
+        let reach = |end: f64, kept: f64| {
+            if kept == end {
+                0.0
+            } else {
+                (image(kept) - image(end)).length()
+            }
+        };
+        let count = [
+            points.iter().take_while(|&&t| t < from).count(),
+            points.iter().rev().take_while(|&&t| t > to).count(),
+        ];
+        let boxes = match s.kind {
+            Kind::Tube(_) => {
+                let at: Vec<(Extent2d, Extent2d)> = kept
+                    .iter()
+                    .zip(laid)
+                    .filter(|(p, _)| keep(p))
+                    .map(|(_, l)| *l)
+                    .collect();
+                tube::merged(&at)
+            }
+            Kind::Side { band, .. } => {
+                if ends.dropped() {
+                    let along = |b: Extent2d| {
+                        if band.across == 0 {
+                            (b.y_min(), b.y_max())
+                        } else {
+                            (b.x_min(), b.x_max())
+                        }
+                    };
+                    let (lo, hi) = kept
+                        .iter()
+                        .filter(|p| keep(p))
+                        .map(|p| along(p.uv))
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| {
+                            (a.min(c), b.max(d))
+                        });
+                    *stretch = Some(match *stretch {
+                        Some((a, b)) => (lo.max(a), hi.min(b)),
+                        None => (lo, hi),
+                    });
+                }
+                Vec::new()
+            }
+        };
+        *tubed = (boxes, [reach(t0, from), reach(t1, to)], count);
+    }
+    Some(if ends.dropped() {
+        Verdict::Failing(tubes, stretches)
+    } else {
+        Verdict::Proved(tubes, stretches)
+    })
+}
+
+/// The pieces dropped at the edge's ends where a pair of them fails (module doc, "Failing
+/// ends"): a piece whose own stretch ends at or before `lo` (begins at or after `hi`) is
+/// gone; a failing pair drops where one of its pieces lies wholly within the end run
+/// (`run`), the one nearer its end.
+struct Ends {
+    run: (f64, f64),
+    lo: f64,
+    hi: f64,
+    span: (f64, f64),
+}
+
+impl Ends {
+    const fn new(run: (f64, f64), span: (f64, f64)) -> Self {
+        Self {
+            run,
+            lo: span.0,
+            hi: span.1,
+            span,
+        }
+    }
+
+    fn gone(&self, own: (f64, f64)) -> bool {
+        own.1 <= self.lo || own.0 >= self.hi
+    }
+
+    /// Whether either end dropped anything for a failing pair.
+    fn dropped(&self) -> bool {
+        self.lo > self.span.0 || self.hi < self.span.1
+    }
+
+    /// Drops the pieces up to the nearer end of `a` or `b` where one lies within an end run;
+    /// `false` where neither does (the pair fails).
+    fn drop(&mut self, a: (f64, f64), b: (f64, f64)) -> bool {
+        let start = [a, b]
+            .iter()
+            .filter(|o| o.1 <= self.run.0)
+            .map(|o| o.1)
+            .fold(f64::INFINITY, f64::min);
+        if start.is_finite() {
+            self.lo = self.lo.max(start);
+            return true;
+        }
+        let end = [a, b]
+            .iter()
+            .filter(|o| o.0 >= self.run.1)
+            .map(|o| o.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if end.is_finite() {
+            self.hi = self.hi.min(end);
+            return true;
+        }
+        false
+    }
 }
 
 /// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
@@ -1462,6 +1661,27 @@ mod tests {
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+    }
+
+    #[test]
+    fn pairs_failing_in_an_end_run_drop_to_their_nearer_end_and_others_fail() {
+        // Runs of an eighth at each end of [0, 1].
+        let mut ends = Ends::new((0.125, 0.875), (0.0, 1.0));
+        assert!(!ends.dropped());
+        // A piece in the start run fails with one in the middle: the start drops to it.
+        assert!(ends.drop((0.0625, 0.125), (0.5, 0.5625)));
+        assert!(ends.dropped());
+        assert!(ends.gone((0.0, 0.0625)) && ends.gone((0.0625, 0.125)));
+        assert!(!ends.gone((0.125, 0.1875)));
+        // Both in the start run: the one nearer the end, the least that settles the pair.
+        assert!(ends.drop((0.0, 0.0625), (0.0625, 0.125)));
+        assert!(ends.gone((0.0625, 0.125)) && !ends.gone((0.125, 0.25)));
+        // At the far end, from the piece's start.
+        assert!(ends.drop((0.4375, 0.5), (0.9375, 1.0)));
+        assert!(ends.gone((0.9375, 1.0)) && !ends.gone((0.875, 0.9375)));
+        // Neither piece wholly in a run: the pair fails.
+        assert!(!ends.drop((0.0625, 0.1875), (0.5, 0.5625)));
+        assert!(!ends.drop((0.8125, 0.9375), (0.25, 0.3125)));
     }
 
     #[test]

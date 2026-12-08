@@ -569,6 +569,13 @@ impl Offset {
         &self.net
     }
 
+    /// [`Self::net`] as the shared value held: the procedural surface over this definition
+    /// holds the same `Arc` (AR-6).
+    #[must_use]
+    pub const fn shared_net(&self) -> &Arc<NurbsSurface<3>> {
+        &self.net
+    }
+
     /// The bound of the net's gap from the definition at the same `uv`, over the net's box:
     /// certified, every rounding included (past the aim where [`Offset::proof`] says so).
     #[must_use]

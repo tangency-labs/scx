@@ -11,7 +11,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_planar::admit_path` | `fn admit_path(path: PlanarPath<'_>, _style: PathStyle) -> Result<()>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Check only the original path's style, input budget and supported source geometry. |
+| `scx_planar::admit_path` | `fn admit_path(path: PlanarPath<'_>) -> Result<()>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Check only the original path's input budget and supported source geometry. |
 | `scx_planar::admit_piece` | `fn admit_piece(seg: &Seg2, index: usize, total: usize) -> Result<()>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Admit one original source piece with its source index. |
 | `scx_planar::arc_fields_finite` | `fn arc_fields_finite(a0: f64, a1: f64) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether the original degree-valued arc fields can be sampled finitely. |
 | `scx_planar::axis_nonzero` | `fn axis_nonzero(axis: Vec2) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether an axis has a finite nonzero Euclidean length. |

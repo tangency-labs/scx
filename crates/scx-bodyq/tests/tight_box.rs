@@ -2205,3 +2205,122 @@ fn rational_quadratic_spans_of_any_weights_are_boxed_in_closed_form() {
         }
     }
 }
+
+/// A cubic B-spline of 15 spans, a quarter of a smooth circle of radius 10 as a tapered
+/// extrusion's section is fitted (PF1689's staper): each of its six sides reads the same
+/// ends and knot points, evaluated once for all of them. Whole and cut inside its end spans,
+/// each side is the reached largest to within the tolerance, and the whole curve, whose
+/// control hull meets its ends' values, searches no cell.
+#[test]
+fn a_cubic_b_spline_is_boxed_from_its_knot_points_with_no_cell() {
+    let mut knots = vec![0.0; 4];
+    knots.extend((2..16).map(|k| f64::from(k) / 16.0));
+    knots.extend([1.0; 4]);
+    let pts = [
+        [10.0, 0.0, 0.0],
+        [10.0, 0.69035593725, 0.0],
+        [9.89506673823438, 1.70138136665625, 0.0],
+        [9.565395395339845, 2.9802921232695314, 0.0],
+        [9.228288273646482, 3.8998870670175774, 0.0],
+        [8.806354086511718, 4.7748673379726565, 0.0],
+        [8.304619383016604, 5.600206387053711, 0.0],
+        [7.728110712242188, 6.3708776651796875, 0.0],
+        [7.081854623269532, 7.081854623269532, 0.0],
+        [6.37087766517969, 7.728110712242188, 0.0],
+        [5.600206387053711, 8.304619383016604, 0.0],
+        [4.774867337972657, 8.806354086511718, 0.0],
+        [3.8998870670175774, 9.228288273646484, 0.0],
+        [2.9802921232695327, 9.565395395339849, 0.0],
+        [2.0211090558095695, 9.812648902510743, 0.0],
+        [1.0273644137187508, 9.965022246078123, 0.0],
+        [0.34517796862499994, 10.000000000000002, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let c = nurbs_curve(3, &knots, &pts, None);
+    for (lo, hi, whole) in [(0.0, 1.0, true), (0.03, 0.96, false)] {
+        let body = wire(&c, lo, hi);
+        let got = boxes(&body, None);
+        let truth = reached_box(&c, lo, hi);
+        assert_tight("cubic", &got.outer, truth, 3.0 * zone(&body));
+        assert_inner("cubic", &got, truth, 1e-3 * zone(&body) + 1e-12);
+        if whole {
+            assert_eq!(edge_work(&body), 6, "no cell is searched");
+        }
+    }
+}
+
+/// A cubic whose largest `y` is a corner (a knot of multiplicity 3, the control point
+/// `(3, 10)`) with both spans rising to it under a hull that passes it (control `y` 11), so
+/// both are searched: the knot points are float values (PF1689), only the search's bar, and
+/// the side is still proved by the spans, the cells at the corner holding both sides'
+/// slopes. The outer side holds the corner and the inner one reaches it.
+#[test]
+fn a_corner_peak_between_two_searched_spans_is_held() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let ys = [0.0, 11.0, 9.0, 10.0, 9.0, 11.0, 0.0];
+    let pts: Vec<[f64; 3]> = ys
+        .iter()
+        .zip(0..)
+        .map(|(&y, i)| [f64::from(i), y, 0.0])
+        .collect();
+    let c = nurbs_curve(3, &knots, &pts, None);
+    let body = wire(&c, 0.0, 1.0);
+    let got = boxes(&body, None);
+    let truth = [0.0, 0.0, 0.0, 6.0, 10.0, 0.0];
+    assert_tight("corner", &got.outer, truth, 3.0 * zone(&body));
+    assert_inner("corner", &got, truth, 1e-3 * zone(&body) + 1e-12);
+    assert!(edge_work(&body) > 6, "the two spans are searched");
+}
+
+/// A body's box reads each edge once for all the faces that share it (area-mass-perf7): the
+/// whole body's outer box holds every face's reached box, and each of its sides is no
+/// further out than the farthest of the faces' own tight boxes, each face boxed alone.
+#[test]
+fn a_body_box_is_held_between_its_faces_reached_and_own_boxes() {
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere] {
+        let body = generated(kind, 0, 3);
+        let whole = corners(&boxes(&body, None).outer);
+        let mut own = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+        ];
+        for f in body.faces() {
+            let b = boxes(&body, Some(Entity::Face(f.id())));
+            let (inner, outer) = (corners(&b.inner), corners(&b.outer));
+            for k in 0..6 {
+                let (w, i, o) = (whole[k], inner[k], outer[k]);
+                if k < 3 {
+                    assert!(
+                        w <= i,
+                        "{kind:?} face {:?}: side {k} {w} past reached {i}",
+                        f.id()
+                    );
+                    own[k] = own[k].min(o);
+                } else {
+                    assert!(
+                        w >= i,
+                        "{kind:?} face {:?}: side {k} {w} short of reached {i}",
+                        f.id()
+                    );
+                    own[k] = own[k].max(o);
+                }
+            }
+        }
+        for k in 0..6 {
+            let within = if k < 3 {
+                whole[k] >= own[k]
+            } else {
+                whole[k] <= own[k]
+            };
+            assert!(
+                within,
+                "{kind:?}: side {k} {} past the faces' own {}",
+                whole[k], own[k]
+            );
+        }
+    }
+}

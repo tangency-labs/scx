@@ -320,6 +320,13 @@ impl BlendSurface {
         &self.net
     }
 
+    /// [`Self::net`] as the shared value held: the procedural surface over this blend holds
+    /// the same `Arc` (AR-6).
+    #[must_use]
+    pub const fn shared_net(&self) -> &Arc<NurbsSurface<3>> {
+        &self.net
+    }
+
     /// The bound of the net's gap from the blend's surface at the same `uv`: certified where
     /// every span is, infinite where one is unproven ([`BlendNet::undecided`]).
     #[must_use]

@@ -24,7 +24,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{DraftWall, Extrusion, Procedural, Revolution, Screw, Surface, Sweep};
+use scx_surface::frames::{Path, Piece};
+use scx_surface::{
+    DraftWall, Extrusion, PathMotion, Procedural, Revolution, Screw, Surface, Sweep,
+};
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -99,6 +102,19 @@ fn boxes_and_face_work(body: &Brep) -> (TightBox, u64) {
 /// `got.outer` holds `truth` and passes it by at most `slack` on every side; `got.inner` is
 /// within `truth` (up to rounding) and short of it by at most `inner_slack`.
 fn assert_box(what: &str, got: &TightBox, truth: [f64; 6], slack: f64, inner_slack: f64) {
+    assert_fit_box(what, got, truth, slack, inner_slack, 0.0);
+}
+
+/// As `assert_box`, where `truth` is the surface's and the box reaches points on edges
+/// fitted to it within `fit`: `got.inner` may pass `truth` by up to `fit`.
+fn assert_fit_box(
+    what: &str,
+    got: &TightBox,
+    truth: [f64; 6],
+    slack: f64,
+    inner_slack: f64,
+    fit: f64,
+) {
     let (o, i) = (corners(&got.outer), corners(&got.inner));
     for k in 0..6 {
         let (past, short) = if k < 3 {
@@ -112,7 +128,7 @@ fn assert_box(what: &str, got: &TightBox, truth: [f64; 6], slack: f64, inner_sla
             o[k],
             truth[k]
         );
-        let round = 1e-12 * (1.0 + truth[k].abs());
+        let round = 1e-12 * (1.0 + truth[k].abs()) + fit;
         assert!(
             short >= -round && short <= inner_slack,
             "{what}: inner side {k} is {} against the true {} ({short:e})",
@@ -186,9 +202,10 @@ fn a_half_turn_of_a_cubic_is_boxed_to_its_turn() {
 
 /// A skew line generator `(6, 0, 0)` to `(0, 6, 10)` about z (a hyperboloid's band): its
 /// largest `|x|` and `|y|` are at opposite ends, so the closed form's `hypot` (8.49) is not
-/// reached and the face is searched under it; the truth is the end circles' radius 6.
+/// reached; a line revolved is affine along its generator, so the boundary decides: the
+/// truth is the end circles' radius 6.
 #[test]
-fn a_skew_generator_falls_back_to_the_search() {
+fn a_skew_generator_is_boxed_to_its_end_circles() {
     let g = Curve::Line(Line::through(pt([6.0, 0.0, 0.0]), pt([0.0, 6.0, 10.0])).unwrap());
     let body = revolved_sheet(&g, (0.0, 1.0), [0.0; 3], [0.0, 0.0, 1.0], (0.0, 1.0));
     let got = boxes(&body);
@@ -231,7 +248,7 @@ fn screwed_sheet(
     let p = Procedural::new(sw).unwrap();
     let over = Extent2d::from_bounds(turn.0, v.min(), turn.1, v.max()).unwrap();
     // The screw's own net (within its bound of the definition: no exact NURBS image).
-    let net = p.net_over(&over).unwrap().0.clone();
+    let net = p.net_over(&over).unwrap().0.as_ref().clone();
     let s = Surface::Procedural(Arc::new(p));
     iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
         .unwrap()
@@ -337,17 +354,23 @@ fn s_cubic() -> Curve {
     ))
 }
 
-/// The face's true box, `[min x, min y, min z, max x, max y, max z]`, from its boundary: each
+/// The true box, `[min x, min y, min z, max x, max y, max z]`, of the face over the uv
+/// rectangle `[0, 1] x [0, 10]`, from its boundary: each
 /// side the best of 4000 samples on each of the four sides of the uv rectangle, refined by
 /// golden section. A 200 x 200 grid over the inside is checked to reach no further (the
 /// surface is affine along `v`, so the boundary holds each side).
 fn ruled_truth(s: &Surface) -> [f64; 6] {
-    let edges: [&dyn Fn(f64) -> Point2; 4] = [
-        &|t| Point2::new(t, 0.0),
-        &|t| Point2::new(t, 10.0),
-        &|t| Point2::new(0.0, 10.0 * t),
-        &|t| Point2::new(1.0, 10.0 * t),
-    ];
+    boundary_truth(s, Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap())
+}
+
+/// The true box of `s` over the uv rectangle `uv`, from its four sides, as [`ruled_truth`].
+fn boundary_truth(s: &Surface, uv: Extent2d) -> [f64; 6] {
+    let (u0, v0, u1, v1) = (uv.min().x, uv.min().y, uv.max().x, uv.max().y);
+    let at = move |a: f64, b: f64| Point2::new(u0 + a * (u1 - u0), v0 + b * (v1 - v0));
+    let edges: [&dyn Fn(f64) -> Point2; 4] =
+        [&|t| at(t, 0.0), &|t| at(t, 1.0), &|t| at(0.0, t), &|t| {
+            at(1.0, t)
+        }];
     let mut truth = [0.0; 6];
     for axis in 0..3 {
         for (k, sign) in [(axis, -1.0), (axis + 3, 1.0)] {
@@ -383,7 +406,7 @@ fn ruled_truth(s: &Surface) -> [f64; 6] {
             }
             for i in 1..200 {
                 for j in 1..200 {
-                    let q = Point2::new(f64::from(i) / 200.0, 10.0 * f64::from(j) / 200.0);
+                    let q = at(f64::from(i) / 200.0, f64::from(j) / 200.0);
                     assert!(f(q) <= best + 1e-9, "inside past the boundary at {q:?}");
                 }
             }
@@ -428,6 +451,92 @@ fn drafted_and_extruded_walls_are_boxed_by_their_boundary() {
         // The top section's edge is a fit of the offset within the resolution's
         // approximation, so the values reached on it are within the zone of the surface's.
         assert_box(what, &got, truth, zone(&body) + 1e-9, zone(&body));
+        assert_eq!(work, 0, "{what}: the face searches no cell");
+    }
+}
+
+/// One face on the sweep of the line `a` to `b` (over `[0, 1]`) by `motion`, over the turn
+/// or path parameter `u` in `us`.
+fn line_swept(
+    a: [f64; 3],
+    b: [f64; 3],
+    motion: impl Into<scx_surface::Motion>,
+    us: (f64, f64),
+) -> Brep {
+    let doc = Document::default();
+    let g = Curve::Line(Line::through(pt(a), pt(b)).unwrap());
+    let sw = Sweep::new(&g, Extent1d::new(0.0, 1.0).unwrap(), motion).unwrap();
+    let p = Procedural::new(sw).unwrap();
+    let over = Extent2d::from_bounds(us.0, 0.0, us.1, 1.0).unwrap();
+    let net = p.net_over(&over).unwrap().0.clone();
+    let s = Surface::Procedural(Arc::new(p));
+    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
+        .unwrap()
+        .0
+}
+
+/// PF1689 (twist): lines carried by a motion that places the profile affinely are ruled
+/// along `v`, so their faces are boxed by their boundary with no cell of their own: a side
+/// of a square twisted a quarter turn over 40 (a screw about z through the square, the
+/// line skew to the axis: the radius's closed form is not reached), the skew line revolved
+/// about z, and a line carried along a quarter arc with a twist. Each against the true box
+/// of its boundary, an inside grid checked to reach no further.
+#[test]
+fn lines_revolved_screwed_or_carried_are_boxed_by_their_boundary() {
+    let res = Document::default().resolution();
+    let quarter = 0.5 * PI;
+    let twist = Screw::new(
+        pt([0.0; 3]),
+        v3([0.0, 0.0, 1.0]),
+        40.0 / 0.25,
+        Extent1d::new(0.0, quarter).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let arc = Path::new(
+        &[Piece::Arc {
+            centre: pt([0.0, 30.0, 0.0]),
+            axis: scx_num::vector3d::UnitVec3::Z,
+            start: pt([0.0; 3]),
+            angle: quarter,
+        }],
+        res,
+    )
+    .unwrap();
+    let carried = PathMotion::new(arc, 0.7, 1.0, res).unwrap();
+    let length = 30.0 * quarter;
+    let skew = {
+        let g = Curve::Line(Line::through(pt([6.0, 0.0, 0.0]), pt([0.0, 6.0, 10.0])).unwrap());
+        revolved_sheet(&g, (0.0, 1.0), [0.0; 3], [0.0, 0.0, 1.0], (0.0, 1.0))
+    };
+    for (what, body) in [
+        (
+            "twisted side",
+            line_swept([5.0, -5.0, 0.0], [5.0, 5.0, 0.0], twist, (0.0, quarter)),
+        ),
+        ("skew revolved", skew),
+        (
+            "carried",
+            line_swept([0.0, 0.0, -2.0], [0.0, 0.0, 3.0], carried, (0.0, length)),
+        ),
+    ] {
+        let face = body.faces().next().unwrap();
+        let s = face.surface().clone();
+        let uv = face.uv_box().unwrap();
+        // The edges are fits of the surface's boundary within the resolution's
+        // approximation: the box is grown by the zone past them and reaches points on them.
+        let acc = res.approx().mm();
+        let truth = boundary_truth(&s, uv);
+        let (got, work) = boxes_and_face_work(&body);
+        assert_fit_box(
+            what,
+            &got,
+            truth,
+            zone(&body) + acc + 1e-9,
+            zone(&body),
+            acc,
+        );
         assert_eq!(work, 0, "{what}: the face searches no cell");
     }
 }

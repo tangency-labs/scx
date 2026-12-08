@@ -96,7 +96,7 @@ pub fn read_as<'s>(surface: &'s Surface, uv: &Extent2d, zone: f64) -> (Cow<'s, S
         if let Some((net, bound)) = read
             && bound <= zone
         {
-            return (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), bound);
+            return (Cow::Owned(Surface::Nurbs(Arc::clone(net))), bound);
         }
         // A box a whole number of periods from the net's knots (a face on a turned wall
         // whose first side sits on the seam, read one period up): the same points a period

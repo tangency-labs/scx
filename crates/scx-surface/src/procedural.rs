@@ -1518,11 +1518,12 @@ fn build(
     def: &Definition,
     uq: Option<(i64, i64)>,
     vq: Option<(i64, i64)>,
-) -> Result<(NurbsSurface<3>, f64), ProceduralError> {
+) -> Result<(Arc<NurbsSurface<3>>, f64), ProceduralError> {
+    // A fitted definition holds its net already: the surface shares it (AR-6), no copy.
     match def {
-        Definition::InVolume(v) => return Ok((v.net().clone(), v.bound())),
-        Definition::Offset(o) => return Ok((o.net().clone(), o.bound())),
-        Definition::Blend(b) => return Ok((b.net().clone(), b.bound())),
+        Definition::InVolume(v) => return Ok((Arc::clone(v.shared_net()), v.bound())),
+        Definition::Offset(o) => return Ok((Arc::clone(o.shared_net()), o.bound())),
+        Definition::Blend(b) => return Ok((Arc::clone(b.shared_net()), b.bound())),
         _ => {}
     }
     let f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
@@ -1587,7 +1588,7 @@ fn build(
         None
     };
     let net = NurbsSurface::new(ku, kv, pts, w).map_err(net_err)?;
-    Ok((net, bound))
+    Ok((Arc::new(net), bound))
 }
 
 // ---------------------------------------------------------------- the surface
@@ -1597,7 +1598,9 @@ fn build(
 #[derive(Debug, Clone, PartialEq)]
 pub struct Procedural {
     def: Definition,
-    net: NurbsSurface<3>,
+    /// Shared with the definition's own net where it holds one (an offset, in-volume or
+    /// blend fit), and with every [`crate::read_as`] read of the surface (AR-6).
+    net: Arc<NurbsSurface<3>>,
     bound: f64,
     ended: Ended,
 }
@@ -1659,7 +1662,7 @@ impl Procedural {
             let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
             return Ok(Self {
                 def,
-                net,
+                net: Arc::new(net),
                 bound,
                 ended,
             }
@@ -1669,7 +1672,7 @@ impl Procedural {
             let (net, bound, ended) = draft::fit(w)?;
             return Ok(Self {
                 def,
-                net,
+                net: Arc::new(net),
                 bound,
                 ended,
             }
@@ -1796,7 +1799,7 @@ impl Procedural {
         }
         Ok(Self {
             def: Definition::Sweep(placed),
-            net,
+            net: Arc::new(net),
             bound,
             ended: base.ended,
         })
@@ -1817,9 +1820,9 @@ impl Procedural {
         ] {
             if self.net.period(axis).is_none()
                 && own.period() == Some(len)
-                && let Ok(net) = self.net.clone().with_period(axis)
+                && let Ok(net) = NurbsSurface::clone(&self.net).with_period(axis)
             {
-                self.net = net;
+                self.net = Arc::new(net);
             }
         }
         self
@@ -1849,7 +1852,14 @@ impl Procedural {
     /// The exact net: the definition's NURBS image over the domain's base box, its control
     /// data rounded once.
     #[must_use]
-    pub const fn net(&self) -> &NurbsSurface<3> {
+    pub fn net(&self) -> &NurbsSurface<3> {
+        &self.net
+    }
+
+    /// [`Procedural::net`] as the shared value the surface holds: a reader that wants the
+    /// net as a surface of its own ([`crate::Surface::Nurbs`]) clones the `Arc`, not the net.
+    #[must_use]
+    pub const fn shared_net(&self) -> &Arc<NurbsSurface<3>> {
         &self.net
     }
 
@@ -1867,7 +1877,7 @@ impl Procedural {
     /// blend's gap to the rolling-ball surface it stands for, infinite where unproven) says
     /// nothing of where they lie (research 74 §89).
     #[must_use]
-    pub fn net_over(&self, uv: &Extent2d) -> Option<(&NurbsSurface<3>, f64)> {
+    pub fn net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
         let bound = if self.exact_net().is_some() {
             0.0
         } else {
@@ -1891,6 +1901,16 @@ impl Procedural {
             | Definition::InVolume(_)
             | Definition::Offset(_)
             | Definition::DraftWall(_) => None,
+        }
+    }
+
+    /// [`Procedural::exact_net`] as the shared value the blend holds: a reader that wants it
+    /// as a surface of its own ([`crate::Surface::Nurbs`]) clones the `Arc`, not the net (AR-6).
+    #[must_use]
+    pub fn exact_shared_net(&self) -> Option<&Arc<NurbsSurface<3>>> {
+        match &self.def {
+            Definition::Blend(b) => Some(b.shared_net()),
+            _ => None,
         }
     }
 
@@ -2626,7 +2646,7 @@ impl Procedural {
         };
         let s = Self {
             def,
-            net: self.net.reversed(axis),
+            net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
             ended: self.ended,
         };
@@ -2687,7 +2707,7 @@ impl Procedural {
                 });
                 let s = Self {
                     def,
-                    net,
+                    net: Arc::new(net),
                     bound,
                     ended: self.ended,
                 };
@@ -2718,7 +2738,7 @@ impl Procedural {
                 let (net, bound) = base::mapped_net(&self.net, self.bound, a)?;
                 let s = Self {
                     def: Definition::DraftWall(w.transformed(a)),
-                    net,
+                    net: Arc::new(net),
                     bound,
                     ended: self.ended,
                 };

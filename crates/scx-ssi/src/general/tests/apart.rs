@@ -799,6 +799,37 @@ fn coaxial_nets_a_gap_apart_are_proved_empty_without_the_sweep() {
     }
 }
 
+/// A quarter of a torus about z, major radius 100, tube radius `r`, as its exact NURBS form.
+fn bent_tube(r: f64) -> Part {
+    use scx_surface::Torus;
+    let (f, t) = fr([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let k = Torus::new(f, mm(100.0), mm(r), Sense::Forward).unwrap();
+    as_nurbs((
+        Surface::Torus(k),
+        Extent2d::from_bounds(0.0, 0.0, 0.25, 1.0).unwrap(),
+        SurfaceKind::Torus(tk::Torus {
+            frame: t,
+            major: 100.0,
+            minor: r,
+        }),
+    ))
+}
+
+/// The walls of a bent thick tube (tube radii 30 and 18 about one circle of radius 100, as
+/// `968-loft-hollow-elbow`'s loft and its bore, row PF700): the cell pairs facing each other
+/// hold a continuum of critical points (the 12 mm between the walls), so the critical solve
+/// cannot finish them, and halving proves each apart in a few parts. Halving is tried before
+/// the solve's trial, so no such pair spends the trial's boxes first: 20,236 units before the
+/// row, 6,924 after.
+#[test]
+fn a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial() {
+    let (a, b) = (bent_tube(30.0), bent_tube(18.0));
+    assert!(!truly_meet(&a, &b), "truth");
+    let (t, used) = counted(&a, &b);
+    assert!(t.unwrap().is_empty());
+    assert!(used <= 10_000, "{used} units");
+}
+
 /// Beside the coaxial pair, a net moved off the axis so that it crosses the other is still
 /// traced: two lines along z where the circles of radius 2 and 1.7, 0.5 apart, cross
 /// (closed form), each within the tolerance of both surfaces.

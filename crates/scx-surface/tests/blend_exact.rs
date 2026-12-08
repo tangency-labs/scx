@@ -15,7 +15,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{
-    Blend, ExactRound, Fullness, Rho, Section, Side, Size, SmoothOrder, StationCache, Support,
+    Blend, ExactRound, Fullness, Rho, Section, Side, Size, SmoothOrder, SpindleRound, StationCache,
+    Support,
 };
 use scx_surface::{Closest, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -235,6 +236,129 @@ fn a_plane_and_a_perpendicular_cylinder_give_a_torus() {
     assert!(t.pole().is_some(), "{t:?}");
     let b = boss(1.5, 1.0, true, Size::Constant(mm(1.0)), Section::Circle);
     assert_eq!(b.exact(), None);
+}
+
+/// Plane and a perpendicular cylinder whose hole is narrower than twice the ball (row
+/// `PF1080b`): the centres circle the axis at `R = big - r < r`, so the balls sweep a spindle
+/// torus, which [`Blend::exact`] has no kind for; [`Blend::spindle_round`] is its apple's band,
+/// about the axis at the ball's height, `R` and `r` its radii. Every station's feet lie on
+/// it (the distance from the tube circle, closed form) and the apple's own normal there,
+/// read off its revolution, agrees with the round's closed-form normal and with support 0's.
+/// The last pocket is #23020's dome turned over: a cylinder r 11.1125 rounded r 11 into its
+/// floor, its centres 0.1125 from the axis.
+#[test]
+fn a_hole_narrower_than_twice_the_ball_is_a_spindle_band() {
+    for (big, r) in [(1.5, 1.0), (1.9, 1.0), (11.1125, 11.0)] {
+        let b = boss(big, r, true, Size::Constant(mm(r)), Section::Circle);
+        assert_eq!(b.exact(), None);
+        let k = b.spindle_round().unwrap();
+        let rho = big - r;
+        assert!((k.major().mm() - rho).abs() < 1e-12 * big, "{k:?}");
+        assert!((k.minor().mm() - r).abs() < 1e-12 * big, "{k:?}");
+        assert!(k.frame().origin().distance(Point3::new(0.0, 0.0, r)) < 1e-12 * big);
+        assert!(k.frame().z().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-15);
+        // a pocket's round: the ball in front of the floor, the round's normal towards it
+        assert_eq!(k.sense(), Sense::Reversed);
+        spindle_stations_on(&b, &k, &[0.0, 1.0, 2.5, 4.0]);
+    }
+    // #23020's dome itself: the cap's rim rounded r 11 on the cylinder r 11.1125, the ball
+    // under the cap and inside the wall, so the round's normal points away from it
+    let (big, r) = (11.1125, 11.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let cap = plane(Point3::ORIGIN, z);
+    let wall = cylinder(Point3::ORIGIN, z, big, Sense::Forward);
+    let cap_rail =
+        Curve2::Circle(Circle2::new(Frame2::WORLD, mm(big - r), Sense::Forward).unwrap());
+    let spine = Curve::Circle(
+        Circle::new(
+            Frame::new(Point3::new(0.0, 0.0, -r), z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            mm(big - r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let dome = Blend::new(
+        [
+            support(cap, Side::Back, cap_rail),
+            support(
+                wall,
+                Side::Back,
+                rail(Point2::new(0.0, 0.0), Vec2::new(big, 0.0)),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap();
+    let k = dome.spindle_round().unwrap();
+    assert_eq!(k.sense(), Sense::Forward);
+    assert!(k.frame().origin().distance(Point3::new(0.0, 0.0, -r)) < 1e-12 * big);
+    assert!((k.major().mm() - (big - r)).abs() < 1e-12 * big, "{k:?}");
+    spindle_stations_on(&dome, &k, &[0.0, 1.0, 2.5, 4.0]);
+    // a ring torus, a horn torus and a hole as wide as the ball are not spindle bands
+    for (big, r, hole) in [(3.0, 1.0, false), (5.0, 1.0, true), (2.0, 1.0, true)] {
+        let b = boss(big, r, hole, Size::Constant(mm(r)), Section::Circle);
+        assert_eq!(b.spindle_round(), None, "{big} {r} {hole}");
+    }
+    let chord = boss(1.5, 1.0, true, Size::Constant(mm(1.0)), Section::Chord);
+    assert_eq!(chord.spindle_round(), None);
+}
+
+/// Every station of `b` at `ts` has its feet on the spindle band `k`, and the band's surface
+/// passes through each foot with its normal along the closed form's (away from the tube's
+/// centre for the sense forward, towards it reversed) and agreeing with support 0's there.
+fn spindle_stations_on(b: &Blend, k: &SpindleRound, ts: &[f64]) {
+    let surface = k.surface().unwrap();
+    let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+    let sign = if k.sense() == Sense::Forward {
+        1.0
+    } else {
+        -1.0
+    };
+    let mut cache = StationCache::new();
+    for &t in ts {
+        let s = b.station_in(t, &mut cache).unwrap();
+        for f in s.feet() {
+            let d = k.distance(f);
+            assert!(
+                d < 1e-9 * k.minor().mm().max(1.0),
+                "foot {f:?} is {d} off {k:?}"
+            );
+            // the tube's centre in the foot's meridian half-plane
+            let w = f - o;
+            let h = w.dot(z);
+            let out = (w - z * h).normalized().unwrap();
+            let centre = o + *out * k.major().mm();
+            let want = *(f - centre).normalized().unwrap() * sign;
+            let c = surface
+                .invert(
+                    f,
+                    None,
+                    None,
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &scx_num::budget::Stop::new(),
+                )
+                .unwrap();
+            let foot = c.foot();
+            assert!(
+                foot.point.distance(f) < 1e-9 * k.minor().mm().max(1.0),
+                "{f:?} vs {foot:?}"
+            );
+            let n = Vec3::from(surface.normal(foot.at, ABOVE).unwrap());
+            assert!(
+                n.dot(want) > 1.0 - 1e-9,
+                "normal {n:?} vs {want:?} at t = {t}"
+            );
+        }
+        let n0 = Vec3::from(b.supports()[0].surface().normal(s.uv()[0], ABOVE).unwrap());
+        let w = s.feet()[0] - o;
+        let out = (w - z * w.dot(z)).normalized().unwrap();
+        let away = (s.feet()[0] - (o + *out * k.major().mm()))
+            .normalized()
+            .unwrap();
+        assert!(away.dot(n0) * sign > 0.0, "{k:?} at t = {t}");
+    }
 }
 
 /// Plane and a perpendicular cylinder: a chord sweeps a cone, and a chord width (both

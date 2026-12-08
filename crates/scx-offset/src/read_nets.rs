@@ -113,7 +113,7 @@ pub(crate) fn read(
         let Some((net, _)) = window.and_then(|uv| p.net_over(&uv)) else {
             return Ok(None);
         };
-        nets.push((f, Surface::Nurbs(Arc::new(net.clone())), fitted(p)));
+        nets.push((f, Surface::Nurbs(Arc::clone(net)), fitted(p)));
     }
     if nets.is_empty() {
         return Ok(None);

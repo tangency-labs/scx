@@ -19,12 +19,14 @@ use scx_blend::{BlendAsk, InsertError, Size, TouchingError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
@@ -157,9 +159,8 @@ fn round(body: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<scx_blend::Blended, 
 /// and the top and the two balls at its ends), the cylinder among the faces made, and of the
 /// volume derived by hand, to 2e-3 mm^3. The pin makes seven: its Boolean splits the rim at
 /// the touching point, so its rim's round is in two pieces; scx's rim is one closed edge
-/// (row `PF2209`), and its round one face. The check is of `scope`: the full check of the
-/// rounds at radii 16 to 19 takes over a minute each (the blend itself a tenth of a second),
-/// so those take the import check, their neighbours 15 and 20 the full one.
+/// (row `PF2209`), and its round one face. The check is of `scope`; a full check decides
+/// every crossing of the cone, but at the radii of `CONE_UNDECIDED` (row `PF2307`).
 fn rounds_as_derived(r: usize, scope: Scope) {
     let body = cone_with_a_flat_touching_its_rim();
     assert!((vol(&body) - BEFORE).abs() < 1e-3, "{}", vol(&body));
@@ -169,6 +170,36 @@ fn rounds_as_derived(r: usize, scope: Scope) {
     let out = &made.done.body;
     let report = with_cx(|cx| scx_check::check(out, cx, scope)).unwrap();
     assert!(report.list.is_empty(), "r {r}: {:?}", report.list);
+    if matches!(scope, Scope::Full) && !CONE_UNDECIDED.contains(&r) {
+        let cone = (out.faces())
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .id();
+        let on_cone: Vec<_> = (report.undecided.iter())
+            .filter(|u| match u {
+                Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. } => {
+                    *a == cone || *b == cone
+                }
+                _ => false,
+            })
+            .collect();
+        assert!(on_cone.is_empty(), "r {r}: {on_cone:?}");
+    }
+    if matches!(scope, Scope::Full) && !SPHERE_UNDECIDED.contains(&r) {
+        let on_ball = |f: &scx_brep::FaceId| {
+            out.face(*f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+        };
+        let on_balls: Vec<_> = (report.undecided.iter())
+            .filter(|u| match u {
+                Undecided::SsiRefused { a, b, .. } | Undecided::FacesCross { a, b, .. } => {
+                    on_ball(a) || on_ball(b)
+                }
+                _ => false,
+            })
+            .collect();
+        assert!(on_balls.is_empty(), "r {r}: {on_balls:?}");
+    }
     assert_eq!(report.class, Class::Solid, "r {r}");
     assert_eq!(out.faces().len(), faces + 6, "r {r}");
     assert!(made.removed.is_empty(), "r {r}: {:?}", made.removed);
@@ -179,6 +210,19 @@ fn rounds_as_derived(r: usize, scope: Scope) {
     let (v, expected) = (vol(out), ROUNDED[r - 1]);
     assert!((v - expected).abs() < 2e-3, "r {r}: {v} against {expected}");
 }
+
+/// The radii at which the full check leaves the cone's crossing of a round undecided (row
+/// `PF2307`): the uv box of the cone along its rim, between a tube's dropped end and the
+/// corner's ball, goes unresolved.
+const CONE_UNDECIDED: [usize; 3] = [3, 14, 15];
+
+/// The radii at which the full check leaves a ball's crossing of the rim's round undecided
+/// (row `PF2297`). Through 9 the round's tube along the ball's edge is never taken, so the
+/// pair is asked as it is and refused (the round is procedural); at 15 to 17 the tube drops
+/// its run at the pole, but an ask beside the ball's other vertex goes unresolved. At the
+/// other radii the corner ball at the pole, on the ball turned so the pole is on its
+/// equator, proves what the tube dropped.
+const SPHERE_UNDECIDED: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17];
 
 /// Where a flat just touches a cone's top rim, the flat's outline and the rim, one tangent
 /// chain, round to the body one rolling ball leaves (the pin's
@@ -198,12 +242,13 @@ fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii() {
     }
 }
 
-/// As the small radii, radii 15 to 20 (the full check at 15 and 20 only).
+/// As the small radii, radii 15 to 20. The full check at 16 to 19 took over a minute each
+/// while the corner balls at the cone's ends were open, with the cone's crossings of the
+/// rim's round undecided; with the balls proved it takes seconds (row `PF2297`).
 #[test]
 fn a_flat_touching_a_cone_s_rim_rounds_with_it_at_large_radii() {
     for r in 15..=20 {
-        let full = r == 15 || r == 20;
-        rounds_as_derived(r, if full { Scope::Full } else { Scope::Import });
+        rounds_as_derived(r, Scope::Full);
     }
 }
 
@@ -232,7 +277,15 @@ fn a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_materi
     assert_eq!(report.class, Class::Solid);
     let edges = chain(&body);
     match round(&body, edges, 5.0) {
-        Err(InsertError::Touching { at, cause, .. }) => {
+        Err(e @ InsertError::Touching { .. }) => {
+            // The pin answers `Error::CornerUnsupported` here ("not supported yet"), so the
+            // refusal is `Unsupported`, not `Refused`: the count file's landing for the pin's
+            // case (PF2322).
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert_eq!(e.name(), "blend_touching_faces");
+            let InsertError::Touching { at, cause, .. } = e else {
+                unreachable!()
+            };
             assert_eq!(cause, TouchingError::OtherMaterial);
             assert!(
                 at.x.abs() < 1e-6 && (at.y - 50.0).abs() < 1e-6 && (at.z - 100.0).abs() < 1e-6,

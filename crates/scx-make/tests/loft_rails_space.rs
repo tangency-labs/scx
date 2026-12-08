@@ -725,3 +725,58 @@ fn caps_on_open_sections_or_without_a_plane_are_refused() {
         LoftError::Refused(LoftRefusal::NoCap { section: 1 })
     );
 }
+
+/// The arch `(-10, y, 0), (0, y, 5), (10, y, 0)` on the plane at `y`.
+fn arch(y: f64) -> CurveSection {
+    CurveSection {
+        curve: bezier(vec![[-10.0, y, 0.0], [0.0, y, 5.0], [10.0, y, 0.0]]),
+        plane: Some((Point3::new(0.0, y, 0.0), UnitVec3::Y)),
+    }
+}
+
+/// `PF2320`: a rail crossing a planar section's plane a hair off the section (past the
+/// resolution, 1e-7, within the tolerance) is held through the section's nearest point and
+/// the move reported; past the tolerance it is refused, and within the resolution nothing
+/// is reported. The arches at `y = 0` and `20` on the straight rail along their starts sweep
+/// the translational sheet; the rail lifted `d` at its start crosses the first plane `d`
+/// above the arch's start, whose nearest point of the arch is within `d` of it.
+#[test]
+fn a_rail_a_hair_off_a_planar_section_is_held_through_it_and_reported() {
+    let sections = [arch(0.0), arch(20.0)];
+    let lifted = |d: f64| bezier(vec![[-10.0, 0.0, d], [-10.0, 20.0, 0.0]]);
+    let tol = 1e-3;
+    // On the sections: nothing held.
+    let m = lofted(&sections, &[lifted(0.0)], RailFit::Scale, tol).unwrap();
+    assert!(m.faces.certificate.held.is_empty());
+    // Within the resolution: met, nothing held.
+    let m = lofted(&sections, &[lifted(5e-8)], RailFit::Scale, tol).unwrap();
+    assert!(m.faces.certificate.held.is_empty());
+    // 4.1e-5 off (the hull's keel): held through the section, reported.
+    let d = 4.1e-5;
+    let m = lofted(&sections, &[lifted(d)], RailFit::Scale, tol).unwrap();
+    assert_certified(&m, 1, tol);
+    let held = &m.faces.certificate.held;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].rail, held[0].section), (0, 0));
+    assert!(held[0].moved > 1e-7 && held[0].moved <= d, "{held:?}");
+    // The sheet runs through both sections' ends, and the rail stays within the tolerance.
+    for q in [
+        [-10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [-10.0, 20.0, 0.0],
+        [10.0, 20.0, 0.0],
+    ] {
+        let e = off(&m, Point3::from_array(q));
+        assert!(e <= 1e-7, "{q:?}: {e}");
+    }
+    let start = off(&m, Point3::new(-10.0, 0.0, d));
+    assert!(start <= tol, "{start}");
+    // Past the tolerance: refused.
+    assert_eq!(
+        lofted(&sections, &[lifted(2e-3)], RailFit::Scale, tol).unwrap_err(),
+        LoftError::Refused(LoftRefusal::OffSection {
+            rail: 0,
+            section: 0
+        })
+    );
+}

@@ -13,11 +13,17 @@
 //!
 //! # The search
 //!
-//! It starts with one cell (one span each way). Each round evaluates the source at the
+//! It starts with one cell between each two neighbouring joints of the source
+//! ([`SurfaceFn::joints`]; one span each way for a source with none), as the pin's
+//! `certified_offset` starts its net at the base's breakpoints (`offset/construction/sheets.rs`,
+//! row PF2212): no cell across a joint can close on the source's step, so every joint is a
+//! break of the last fit anyway, and placing them first saves the rounds and the knots the
+//! halving spends finding them. Each round evaluates the source at the
 //! Greville points of both knot vectors (each end exactly the domain's), interpolates the grid
 //! (`scx_nurbs_surface::fit::interpolate_on`), and bounds every cell. It stops when every cell
 //! is within the aim ([`Ended::Within`]), when even the next knots of the largest rank alone
-//! would need more than [`MAX_CONTROL_POINTS`] ([`Ended::Cap`]), when no certificate can come
+//! would pass the cap ([`Ended::Cap`]: [`MAX_CONTROL_POINTS`], or for a source with joints
+//! [`MAX_SPANS`] spans each way, whichever allows more), when no certificate can come
 //! within the aim ([`Ended::Floor`]), or when a middle has no floating-point room
 //! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
@@ -166,6 +172,13 @@ mod tests;
 /// The most control points the net may have: the search stops ([`Ended::Cap`]) rather than
 /// add knots past it. 256 x 256.
 pub const MAX_CONTROL_POINTS: usize = 65_536;
+
+/// The most spans each way a net of a source with joints may have, where that allows more
+/// than [`MAX_CONTROL_POINTS`]: the pin's `MAX_SPANS` of its certified offset
+/// (`offset/construction/sheets.rs`), whose net starts at the base's breakpoints. A dense
+/// base (a 128-span fill) has as many joints as [`MAX_CONTROL_POINTS`] allows control points
+/// each way, so its offset's net would stop at the cap before it closed (row PF2212).
+pub const MAX_SPANS: usize = 2048;
 
 /// The most boxes the branch and bound cuts one cell into before it gives the bound it has
 /// reached (still a bound; past the aim, the cell's spans are halved).
@@ -324,7 +337,8 @@ pub struct CellBound {
 pub enum Ended {
     /// Every cell within the aim.
     Within,
-    /// The next fit would need more than [`MAX_CONTROL_POINTS`].
+    /// The next fit would pass the cap ([`MAX_CONTROL_POINTS`], or [`MAX_SPANS`] each way
+    /// for a source with joints).
     Cap,
     /// No fit can be proved within the aim: the aim is under the rounding of the source's own
     /// enclosures.
@@ -880,8 +894,14 @@ fn search<const D: usize>(
         source.kinks(ParamAxis::V).to_vec(),
     );
     let seams = source.seams();
-    let mut bu = vec![ulo, uhi];
-    let mut bv = vec![vlo, vhi];
+    // One cell between each two neighbouring joints (module docs).
+    let mut bu = seeded(ulo, uhi, &ju);
+    let mut bv = seeded(vlo, vhi, &jv);
+    // A source with joints may also take up to `MAX_SPANS` spans each way (module docs).
+    let jointed = !(ju.is_empty() && jv.is_empty());
+    let within_cap = |pu: usize, pv: usize, su: usize, sv: usize| {
+        pu.saturating_mul(pv) <= limits.most || (jointed && su <= MAX_SPANS && sv <= MAX_SPANS)
+    };
     let mut fits = 0_usize;
     loop {
         stop.check()?;
@@ -1004,7 +1024,12 @@ fn search<const D: usize>(
             let points = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
                 knots_of(b, p, joints, kinks).len() - p - 1
             };
-            if points(&nbu, p, &ju, &xu) * points(&nbv, q, &jv, &xv) <= limits.most {
+            if within_cap(
+                points(&nbu, p, &ju, &xu),
+                points(&nbv, q, &jv, &xv),
+                nbu.len() - 1,
+                nbv.len() - 1,
+            ) {
                 break (nbu, nbv);
             }
             let next = 0.5 * cut + 0.5 * top;
@@ -1058,6 +1083,16 @@ fn joint_in(joints: &[f64], a: f64, b: f64) -> Option<f64> {
         .copied()
         .filter(|&t| a < t && t < b)
         .min_by(|s, t| (s - m).abs().total_cmp(&(t - m).abs()))
+}
+
+/// The breaks of the first fit over `[lo, hi]`: the ends and every joint strictly between
+/// them, in order (module docs).
+fn seeded(lo: f64, hi: f64, joints: &[f64]) -> Vec<f64> {
+    let mut b = Vec::with_capacity(joints.len() + 2);
+    b.push(lo);
+    b.extend(joints.iter().copied().filter(|&t| lo < t && t < hi));
+    b.push(hi);
+    b
 }
 
 /// The clamped knots of degree `p` on `breaks`: the ends `p + 1` times, an interior break

@@ -64,7 +64,7 @@ use super::{Cut, Piece, WIDEST, axes};
 
 /// The most pieces, as a share of the count, that may drop from the tube at each end of the
 /// edge. A choice of method: the dropped ends are asked with the rest of the box.
-const END_RUN: usize = 8;
+pub(super) const END_RUN: usize = 8;
 
 /// The margin a merged box of the asks keeps about the pcurve, as a share of the narrowest
 /// piece's box across it less its enclosure (both bands): an eighth of one side's band. A
@@ -73,9 +73,11 @@ const END_RUN: usize = 8;
 /// the unmerged tube.
 const MARGIN: f64 = 0.0625;
 
-/// A tube's pieces for the proof, its uv boxes for the asks, disjoint, and the reach of its
-/// dropped end runs and how many pieces each holds ([`Tube::pieces`]).
-pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>, [f64; 2], [usize; 2]);
+/// A tube's kept pieces for the proof, and each one's uv box with the pcurve's enclosure over
+/// it ([`Tube::pieces`]), for [`merged`] to lay the asks' boxes once the band knows which
+/// pieces it keeps (row `PF2297`: pieces whose pairs fail in an end run drop too, `band`
+/// module doc, "Failing ends").
+pub(super) type Laid = (Vec<Piece>, Vec<(Extent2d, Extent2d)>);
 
 /// The budget ran out.
 pub(super) struct Spent;
@@ -184,7 +186,7 @@ fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<Exte
 /// from the pcurve, and is asked with the rest of the face. Of the two axes the longer run is
 /// taken; a run of one piece is its own box. The pieces' proof is unchanged: the asks leave
 /// out less (only the merged boxes), never more.
-fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
+pub(super) fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
     let hull = |x: (f64, f64), y: (f64, f64)| (x.0.min(y.0), x.1.max(y.1));
     // The margin across `across`, from the piece's box and enclosure.
     let margin = |(b, e): (Extent2d, Extent2d), across: usize| {
@@ -364,26 +366,6 @@ impl Tube<'_> {
         {
             return Ok(None);
         }
-        // How far each dropped end run reaches from its end of the edge, in mm: the image's
-        // distance from the end's image where the first kept piece begins, 0 where none
-        // dropped. It sizes the corner ball there (row `PF1653`, `corner` module doc, "The
-        // ball"), which proves what it proves at any radius, so a point reading serves.
-        let run_reach = |end: f64, kept: f64| {
-            let image = |t: f64| self.surface.point(self.pcurve.point(t));
-            (image(kept) - image(end)).length()
-        };
-        let dropped = [
-            if first > 0 {
-                run_reach(span.0, cut(first))
-            } else {
-                0.0
-            },
-            if last + 1 < n {
-                run_reach(span.1, cut(last + 1))
-            } else {
-                0.0
-            },
-        ];
         let mut pieces = Vec::with_capacity(last + 1 - first);
         let mut laid = Vec::with_capacity(last + 1 - first);
         for (k, kept) in kept.into_iter().enumerate() {
@@ -392,12 +374,7 @@ impl Tube<'_> {
                 pieces.push(p);
             }
         }
-        Ok(Some((
-            pieces,
-            merged(&laid),
-            dropped,
-            [first, n - 1 - last],
-        )))
+        Ok(Some((pieces, laid)))
     }
 
     /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
@@ -521,6 +498,7 @@ impl Tube<'_> {
                 bx,
                 across: Vec3::new(across[0], across[1], across[2]),
                 t: (cut(lo), cut(hi)),
+                own: (cut(k), cut(k + 1)),
                 slack: 0.0,
                 uv: b,
             },

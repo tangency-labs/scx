@@ -73,6 +73,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use scx_brep::need::Unsettled;
 use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
@@ -1557,6 +1558,25 @@ fn blend_clean(
     pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // two faces of one cylinder or cone split at its seam, an asked edge cut by the split
+    // where it runs on: the faces joined across the split and the pieces joined first, then
+    // blended as scx's own body of the part (pin #23833, row PF2226)
+    // perf: PF2226: the test reads each asked edge end's other edges once (+<0.01% on a blend
+    // it does not apply to); where it applies, two face turns, a merge and two joins
+    if let Some(off) = crate::seam_pieces::off_seam_splits(body, asks, cx)? {
+        let Blended {
+            done,
+            made,
+            fills,
+            removed,
+        } = blend_clean(&off.body, &off.asks, opts, pass, cx)?;
+        let changes = off.changes.then(done.changes, &done.body, |o| o);
+        let report = reported(&done.body, done.report.work);
+        return Ok(Blended {
+            removed,
+            ..Blended::new(Done::new(done.body, changes, report), made, fills)
+        });
+    }
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx)? {
@@ -6367,6 +6387,9 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    // blend faces on one surface across an edge become one (row PF2302, the pin's
+    // `boolean_post_process` at the fillet's finish)
+    let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, cx)?;
     // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {
@@ -7163,18 +7186,21 @@ enum PastEndBand {
 /// ([`Basis::Stated`], an imported record's stored tolerance) past the zone. The pin measures
 /// such an edge's gap from its faces (`parameters_edge_gap`) and takes it, at least the
 /// B-rep's tolerance and never more than the stored one: so here the largest certified gap
-/// of the edge's curve from each face's surface ([`scx_surface::curve_surface_gap`], to the
-/// zone), at least the zone, at most the stated accuracy. A recorded accuracy of any other
-/// basis is the gap scx measured or proved when it made or read the edge.
+/// of the edge's curve from a face ([`scx_brep::need::face_gap`], to the zone: each face's
+/// the smaller of its whole surface's and its uses' lifts'; the one measure the tightening
+/// of stated accuracies reads too, row `PF2298`), at least the zone, at most the stated
+/// accuracy. A recorded accuracy of any other basis is the gap scx measured or proved when it
+/// made or read the edge.
 ///
-/// Where no gap is bounded on a face (a procedural surface whose net is not certified, a
-/// range that is not finite: [`GapError`](scx_surface::GapError) other than a stop or the
-/// budget), that face bounds nothing and the stated accuracy stands, as the pin's
-/// `parameters_edge_gap` takes the stored tolerance where it measures no use. This is the
-/// pin's own route for an unmeasured edge, not a second try: no gap is searched again.
+/// Where no gap is bounded on a face (neither answer reads it: a range that is not finite, a
+/// procedural surface whose net is not certified and no use's lift), the stated accuracy
+/// stands, as the pin's `parameters_edge_gap` takes the stored tolerance where it measures
+/// no use. This is the pin's own route for an unmeasured edge, not a second try: no gap is
+/// searched again.
 ///
-/// perf: one certified gap search per face of each blended edge whose stated accuracy is
-/// past the zone (only bodies read from records that state tolerances); none otherwise.
+/// perf: two certified gap searches per face of each blended edge whose stated accuracy is
+/// past the zone (the whole surface's and each use's lift's; only bodies read from records
+/// that state tolerances); none otherwise.
 fn band_accuracy(
     body: &Brep,
     edge: scx_brep::Edge<'_>,
@@ -7189,31 +7215,10 @@ fn band_accuracy(
     if !stated || recorded <= zone {
         return Ok(recorded);
     }
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(recorded);
-    };
-    let mut gap = None::<f64>;
-    for u in edge.uses() {
-        let upper = match scx_surface::curve_surface_gap(
-            curve,
-            interval,
-            u.face().surface(),
-            Aim::Width(zone),
-            budget,
-            stop,
-        ) {
-            Ok(b) => b.upper(),
-            Err(GapError::Undecided { reached, why }) => match why {
-                Short::Exhausted(x) => return Err(InsertError::Exhausted(x)),
-                Short::Stopped => return Err(InsertError::Stopped),
-                // a bracket cut as fine as floating point (or a search inside the gap that
-                // failed) still bounds the gap from above
-                _ => reached.upper(),
-            },
-            Err(_) => f64::INFINITY,
-        };
-        gap = Some(gap.map_or(upper, |g: f64| g.max(upper)));
-    }
+    let gap = scx_brep::need::face_gap(edge, zone, budget, stop).map_err(|u| match u {
+        Unsettled::Exhausted(x) => InsertError::Exhausted(x),
+        Unsettled::Stopped => InsertError::Stopped,
+    })?;
     Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
 }
 
@@ -10852,7 +10857,7 @@ impl Insert<'_> {
         let Surface::Procedural(p) = &surface else {
             return Err(bad);
         };
-        let net = Surface::Nurbs(Arc::new(p.exact_net().ok_or_else(|| bad.clone())?.clone()));
+        let net = Surface::Nurbs(Arc::clone(p.exact_shared_net().ok_or_else(|| bad.clone())?));
         let (on_lens, bound) = on_net(&net, &sec_curve, sec_over, self.res, tol, budget, self.stop)
             .ok_or_else(|| bad.clone())??;
         let ends = |me: &Self, id: EdgeId| me.draft.edge(id).map(scx_brep::Edge::ends);
@@ -11140,6 +11145,27 @@ impl Insert<'_> {
             if of != at {
                 self.pass_on(at, id);
             }
+            return Ok(id);
+        }
+        // row PF2120: a new vertex made for another old vertex within `reach` of `p` is the
+        // same point (04's merged-points rule), as where both ends of a rail touch one side
+        // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
+        // point is held once, and `at` reaches it as its own
+        let other = self
+            .verts
+            .iter()
+            .filter(|n| n.at != at && n.at != across)
+            .map(|n| ((n.point - p).length(), n.id, n.point))
+            .filter(|(d, ..)| *d <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, id, point)) = other {
+            self.pass_on(at, id);
+            self.verts.push(NewVertex {
+                at,
+                id,
+                point,
+                faces: face.into_iter().collect(),
+            });
             return Ok(id);
         }
         let Some(face) = face else {

@@ -10,6 +10,7 @@ mod heal;
 mod loop_area_crescent;
 mod loop_area_sign;
 mod loops_tp;
+mod need;
 mod pcurve;
 mod radial;
 mod sampled;

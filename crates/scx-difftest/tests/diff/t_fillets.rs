@@ -2470,3 +2470,133 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
         assert_eq!(a, b, "{}#{}", c.case, c.index);
     }
 }
+
+/// Row PF2226: the pin's `a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall`
+/// (#23833) on its own input bodies. #23833's plate, a pocket with a round boss on its end wall,
+/// its floor loop chamfered 1 on both sides. With the boss's seam at 35.13 degrees
+/// (`pt-b4a8530f0cc871e3`) the pin's body has the boss's side as two faces of one cylinder,
+/// split along the seam's ruling, and the split cuts the floor's edge 0.70 mm from the
+/// pocket's corner, shorter than the chamfer reaches. The two faces are joined across the
+/// split first (`scx_brep::seam::join_across_seam`, the pin's `seam_split` and
+/// `join_across_seam`), and the chamfer builds the body it builds with the seam in the wall
+/// (`pt-ee6e572eb89b33c4`, 180 degrees): the same volume, which is the pin's for both. Before,
+/// the corner at the short piece's end was refused (`Turn`).
+#[test]
+fn a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall() {
+    // the pin's volume for both (`fillets_pin_tests_pin.txt`, f64 bits 40de5339e022fd63)
+    const PIN: f64 = 31_052.904_305_217_216;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let mut got = Vec::new();
+    for name in ["pt-b4a8530f0cc871e3", "pt-ee6e572eb89b33c4"] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_run(c);
+        let Land::Built {
+            volume, contract, ..
+        } = &land
+        else {
+            panic!("{name}: {} {}", land.category(), land.why());
+        };
+        assert_eq!(contract, &Ok(()), "{name}");
+        let v = volume.clone().expect("the volume");
+        assert!(
+            (v - PIN).abs() <= 1e-9 * PIN,
+            "{name}: {v} against the pin's {PIN}"
+        );
+        got.push(v);
+    }
+    assert!((got[0] - got[1]).abs() <= 1e-9 * PIN, "{got:?}");
+}
+
+/// The pin's `a_rim_round_ending_on_a_notch_of_a_large_ring_keeps_its_trims_on_its_edges`
+/// (`pt-63e1ba78`, row `PF2227`): the rim of a large ring's flat face (centre circle 500,
+/// tube 0.5) and a 0.12 notch's edge rounded at 0.05, mitred. At each of the two turns the
+/// two rounds are near tangent beside the flat face, where the march stalls; they meet on the
+/// general intersector's branch, as the pin's `srf_srf_intersection` takes it after its march
+/// (RD85), sampled into the tangent end. Built, the contract held, at the pin's volume.
+#[test]
+fn a_rim_round_ending_on_a_notch_of_a_large_ring_meets_the_notch_round_as_the_pin_does() {
+    // the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 40933ed0f2e33ac8)
+    const PIN: f64 = 1_231.704_051_542_723_4;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-63e1ba784c0bce65"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let land = scx_run(c);
+    let Land::Built {
+        volume,
+        contract,
+        owed,
+        ..
+    } = &land
+    else {
+        panic!("{} {}", land.category(), land.why());
+    };
+    assert_eq!(contract, &Ok(()));
+    let v = volume.clone().expect("the volume");
+    assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
+    assert_eq!(
+        *owed,
+        Some(Owed::RibTangentEnd),
+        "sampled into the tangent end"
+    );
+}
+
+/// Row PF2222: the pin's T-4583 test (`a_chain_round_that_rolls_onto_a_round_its_end_face_misses_names_the_size_that_builds`,
+/// #26637) on its own input bodies: the slanted prism with its top front edge rounded 90, the
+/// slanted face's chain rounded 14 (`pt-11f84741e96e9833`) and at the size the pin names, 10
+/// sqrt 2 less its fit margin (`pt-3b8a208cd6c2fad9`). On the top edge the ball's foot on the
+/// 10-wide strip lies on the strip only near the edge's open back end, so the link's trace
+/// starts from that end's section and its rail rolls across the strip's smooth edge onto the
+/// 90 round. At that end the section's foot on the slanted face lies on the face's edge with
+/// the back face, and the pin's body puts it 5.2e-13 outside: it is on the boundary within
+/// the tolerance (`trace::on_boundary`). Before, the link was read off the strip from every
+/// start (`blend_unrolled NotLine`). Each builds the pin's volume, a solid with no Full-check
+/// finding; the one pair the check leaves undecided at the roll-across is row PF2331.
+#[test]
+fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    // the pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 4131bc6f52f977ed, 4131ba9dfc63a12e)
+    for (name, pin) in [
+        ("pt-11f84741e96e9833", 1_162_351.324_119_086_6),
+        ("pt-3b8a208cd6c2fad9", 1_161_885.985_895_227_2),
+    ] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let read = scx_built(c, |body, _, _, cx, _| {
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .map_err(|e| format!("check {e:?}"))?;
+            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+                return Err(format!("{}: {:?}", found.class.name(), found.list));
+            }
+            // row PF2331: the check leaves the strip against the new round undecided where
+            // the rail rolls across the strip's smooth edge onto the 90 round (y = 90), the
+            // two meeting tangentially there; nothing else is undecided
+            let pf2331 = |u: &scx_check::Undecided| {
+                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                    if a.index() == 0 && b.index() == 8)
+            };
+            if found.undecided.len() != 1 || !found.undecided.iter().all(pf2331) {
+                return Err(format!("undecided {:?}", found.undecided));
+            }
+            scx_volume(&body)
+        });
+        let v = match read {
+            Ok(Ok(v)) => v,
+            Ok(Err(why)) => panic!("{name}: {why}"),
+            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+        };
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{name}: {v} against the pin's {pin}"
+        );
+    }
+}

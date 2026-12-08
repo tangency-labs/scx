@@ -60,11 +60,12 @@ use std::collections::BTreeMap;
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_beside, turn_back, turn_seam,
-    turn_seam_through,
+    Hull, Region, SeamRoom, SeamSplit, Turned, join_across_seam, seam_frame, seam_room,
+    seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -74,6 +75,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::PlanError;
+use crate::Size;
 use crate::corner::BlendOptions;
 use crate::insert::InsertError;
 use crate::plan::BlendAsk;
@@ -690,7 +692,7 @@ pub(crate) fn off_open_round(
     let [ask] = asks else { return None };
     let [e] = ask.edges[..] else { return None };
     if ask.section != Section::Circle
-        || !matches!(ask.size, crate::Size::Radius(_))
+        || !matches!(ask.size, Size::Radius(_))
         || !opts.setbacks.is_empty()
     {
         return None;
@@ -1374,4 +1376,210 @@ fn chain_end(
         }
     }
     None
+}
+
+/// The seam splits [`off_seam_splits`] joins, each read on the body as given.
+fn seam_splits(body: &Brep, asks: &[BlendAsk]) -> Result<Vec<SeamSplit>, InsertError> {
+    let owner = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
+    let mut splits: Vec<SeamSplit> = Vec::new();
+    for (i, a) in asks.iter().enumerate() {
+        let reach = a.size.scale().mm();
+        for &e in &a.edges {
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            for v in edge.ends() {
+                let Some((n, split)) = across_seam_split(body, e, v)
+                    .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?
+                else {
+                    continue;
+                };
+                if splits.iter().any(|s| s.edge == split.edge) {
+                    continue;
+                }
+                // a piece not asked: the asked edge's curve runs on into it, split there by
+                // the seam alone, and no blend ends in the middle of a smooth edge; an asked
+                // piece: in the same ask (one size, one section), and one of the two no
+                // longer than the blend reaches
+                let join = match owner(n) {
+                    None => true,
+                    Some(j) if j == i => {
+                        no_longer_than(edge.shape(), reach)
+                            || body
+                                .edge(n)
+                                .is_some_and(|x| no_longer_than(x.shape(), reach))
+                    }
+                    Some(_) => false,
+                };
+                // joined, the pieces at each of the split's ends are one edge, which takes
+                // one ask
+                let one_ask = split.ends.iter().all(|&w| {
+                    let mut at = body
+                        .vertex(w)
+                        .into_iter()
+                        .flat_map(|x| x.edges().map(Edge::id).collect::<Vec<_>>())
+                        .filter_map(owner);
+                    at.next().is_none_or(|k| at.all(|j| j == k))
+                });
+                if join && one_ask {
+                    splits.push(split);
+                }
+            }
+        }
+    }
+    Ok(splits)
+}
+
+/// The pin's `seam_pieces::across_seam_split`: asked edge `e` continued across its end `at`
+/// where a seam split ([`seam_split`]) cuts it. `at`'s only other edges are the split's edge
+/// and N, `e` between one of the split's faces and a face P, N between the other and P, and
+/// N [`runs_on`](crate::chain::runs_on) from `e` at `at`. N and the split; `None` otherwise,
+/// and for a closed `e` or N.
+///
+/// # Errors
+///
+/// Those of the tangent test.
+fn across_seam_split(
+    body: &Brep,
+    e: EdgeId,
+    at: VertexId,
+) -> Result<Option<(EdgeId, SeamSplit)>, crate::TraceError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    if edge.ends()[0] == edge.ends()[1] {
+        return Ok(None);
+    }
+    let Some(vx) = body.vertex(at) else {
+        return Ok(None);
+    };
+    let at_edges: Vec<EdgeId> = vx.edges().map(Edge::id).collect();
+    if at_edges.len() != 3 || !at_edges.contains(&e) {
+        return Ok(None);
+    }
+    let faces_of = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let on_e = faces_of(e);
+    for &x in &at_edges {
+        if x == e {
+            continue;
+        }
+        let Some(&n) = at_edges.iter().find(|&&y| y != e && y != x) else {
+            continue;
+        };
+        let Some(split) = seam_split(body, x) else {
+            continue;
+        };
+        if body.edge(n).is_none_or(|g| g.ends()[0] == g.ends()[1]) {
+            continue;
+        }
+        let [f, g] = split.faces;
+        let on_n = faces_of(n);
+        // the face beside `face` across an edge on `on`, neither of the split's faces
+        let beside = |on: &[FaceId], face: FaceId| match *on {
+            [p, q] if q == face && p != f && p != g => Some(p),
+            [p, q] if p == face && q != f && q != g => Some(q),
+            _ => None,
+        };
+        let across =
+            |one, other| beside(&on_e, one).is_some_and(|p| beside(&on_n, other) == Some(p));
+        if !(across(f, g) || across(g, f)) {
+            continue;
+        }
+        if crate::chain::runs_on(body, e, n, at)? {
+            return Ok(Some((n, split)));
+        }
+    }
+    Ok(None)
+}
+
+/// [`Off`] for `asks` on `body` with each seam split an asked edge runs on across joined
+/// (the pin's `chain_off_short_seam_pieces` over its splits, #23833, row `PF2226`): two faces
+/// of one closed cylinder or cone that its seam splits apart, the split cutting an asked
+/// edge where it runs on into the next piece ([`across_seam_split`]), and that next piece
+/// either not asked (the asked edge is the whole edge, joined) or asked in the same ask with
+/// one of the two no longer than the blend reaches. Joined
+/// ([`scx_brep::seam::join_across_seam`]), the two faces are one face on the surface turned
+/// into the widest gap they leave, and the pieces of each edge the split cut are one edge
+/// again, as on scx's own body of the same part. The asks name the joined edges and faces.
+/// `None` where no split is joined: the blend then runs on the body as given, the rail
+/// handed across the split (`crate::handoff`, row `BL9o`).
+///
+/// A split whose join refuses is left as it is, as the pin leaves it (its join runs on a
+/// copy, `Err(_) => continue`): the result then owes [`Owed::PinRetry`].
+///
+/// # Errors
+///
+/// Those of the tangent test at the split's vertex ([`across_seam_split`]);
+/// [`InsertError::Finish`] where the joined draft does not finish.
+pub(crate) fn off_seam_splits(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Off>, InsertError> {
+    let splits = seam_splits(body, asks)?;
+    if splits.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = body.edit();
+    let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut faces: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for split in splits {
+        if draft.edge(split.edge).is_none() || split.faces.iter().any(|&f| draft.face(f).is_none())
+        {
+            continue;
+        }
+        match join_across_seam(&mut draft, &split, cx.doc) {
+            Ok(j) => {
+                faces.insert(j.absorbed, j.survivor);
+                for join in j.joins {
+                    edges.insert(join.absorbed, join.survivor);
+                }
+            }
+            // Retry, declared (RD84, PF2226; the pin's own: its join runs on a copy and a
+            // refusal leaves the split, `Err(_) => continue`); the blend runs across the
+            // split as it is
+            Err(_) => cx.scratch.owe(Owed::PinRetry, None),
+        }
+    }
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    let edge_now = |mut e: EdgeId| {
+        while let Some(&s) = edges.get(&e) {
+            e = s;
+        }
+        e
+    };
+    let face_now = |f: FaceId| faces.get(&f).copied().unwrap_or(f);
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| {
+            let mut out: Vec<EdgeId> = Vec::with_capacity(a.edges.len());
+            for &e in &a.edges {
+                let s = edge_now(e);
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+            BlendAsk {
+                edges: out,
+                size: match &a.size {
+                    Size::Chamfer(c) => Size::Chamfer((*c).with_along(face_now)),
+                    s => s.clone(),
+                },
+                section: a.section,
+            }
+        })
+        .collect();
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    Ok(Some(Off {
+        body,
+        changes,
+        asks,
+    }))
 }

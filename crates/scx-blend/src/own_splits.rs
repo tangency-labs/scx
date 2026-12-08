@@ -151,7 +151,7 @@ pub(crate) fn out(
             .flat_map(|e| e.fins().map(|f| f.face))
             .collect();
         for (face, cover) in covers.0.iter().filter(|(f, _)| beside.contains(f)) {
-            put(&mut draft, body, *face, cover, cx)?;
+            put(&mut draft, *face, cover, cx)?;
         }
         draft.merge_faces(&kept, cx.doc).ok()?;
         let held: Vec<VertexId> = at
@@ -281,22 +281,11 @@ impl Covers {
         // `a`'s surface where the two have the same side out. One point set to the rounding
         // of the records' own numbers, not within the zone: two planes a near-straight kink
         // apart are two faces, and the kink stays an edge
-        let one_set = a
-            .bounding_box()
-            .zip(b.bounding_box())
-            .map(|(x, y)| x.union(y))
-            .and_then(|over| {
-                let far = over
-                    .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
-                    .max(1.0);
-                let round_off = Resolution::new(Length::from_mm(ROUND_OFF * far))?;
-                scx_surface::same_surface(&sa, &sb, &over, round_off).then_some(round_off)
-            });
-        if let Some(round_off) = one_set
+        if let Some(round_off) = one_point_set(a, b, &sa, &sb)
             && side_alike(b, &sb, &sa, cx)
         {
             let cover = (sa.clone(), round_off.zone());
-            if put(&mut body.edit(), body, b.id(), &cover, cx).is_some() {
+            if put(&mut body.edit(), b.id(), &cover, cx).is_some() {
                 self.0.insert(b.id(), cover);
                 return true;
             }
@@ -309,7 +298,7 @@ impl Covers {
                 continue;
             };
             let cover = (to.clone(), bound);
-            if put(&mut body.edit(), body, f.id(), &cover, cx).is_some() {
+            if put(&mut body.edit(), f.id(), &cover, cx).is_some() {
                 self.0.insert(f.id(), cover);
                 return true;
             }
@@ -318,9 +307,28 @@ impl Covers {
     }
 }
 
+/// The rounding within which `sa` (face `a`'s surface, or the one it is to go on) and `sb`
+/// (`b`'s) are two analytic records of one point set over the two faces' boxes, where they
+/// are ([`scx_surface::same_surface`] at [`ROUND_OFF`] of the farthest coordinate): one point
+/// set to the records' own rounding, not within the zone, so planes a near-straight kink
+/// apart stay two faces.
+pub(crate) fn one_point_set(
+    a: Face<'_>,
+    b: Face<'_>,
+    sa: &Surface,
+    sb: &Surface,
+) -> Option<Resolution> {
+    let over = a.bounding_box()?.union(b.bounding_box()?);
+    let far = over
+        .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
+        .max(1.0);
+    let round_off = Resolution::new(Length::from_mm(ROUND_OFF * far))?;
+    scx_surface::same_surface(sa, sb, &over, round_off).then_some(round_off)
+}
+
 /// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their
 /// normals at the middle of `f`'s box and its foot on `to` point one way.
-fn side_alike(f: Face<'_>, own: &Surface, to: &Surface, cx: &Cx<'_>) -> bool {
+pub(crate) fn side_alike(f: Face<'_>, own: &Surface, to: &Surface, cx: &Cx<'_>) -> bool {
     let side = [Approach::Above; 2];
     let Some(mid) = f.uv_box().map(|r| r.evaluate(0.5, 0.5)) else {
         return false;
@@ -365,17 +373,20 @@ fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     (n.as_vec().dot(m.as_vec()) > 0.0).then_some(bound)
 }
 
-/// Puts `face` of `body` on the surface that covers it in `draft`: its edges' records first,
-/// then its pcurves written again. `None`, with the draft part changed, where an edge's curve
-/// stands off the surface by more than its reach.
+/// Puts `face` on the surface that covers it in `draft`: its edges' records first (the
+/// edges it has in `draft`), then its pcurves written again. `None`, with the draft part
+/// changed, where an edge's curve stands off the surface by more than its reach.
 pub(crate) fn put(
     draft: &mut Draft,
-    body: &Brep,
     face: FaceId,
     (surface, bound): &(Surface, Length),
     cx: &Cx<'_>,
 ) -> Option<()> {
-    let edges: BTreeSet<EdgeId> = body.face(face)?.uses().map(|u| u.edge().id()).collect();
+    let edges: BTreeSet<EdgeId> = draft
+        .face(face)?
+        .uses()
+        .filter_map(|u| u.edge().map(scx_brep::Edge::id))
+        .collect();
     for e in edges {
         let geom = draft.edge_mut(e)?;
         if let Some(rec) = &geom.accuracy {

@@ -134,6 +134,7 @@ fn loft_spirals_within(
     let doc = cx.doc;
     let stop = cx.stop;
     super::leave::plain_only(how.ends)?;
+    super::build::no_corners(how)?;
     let res = doc.resolution().zone().mm();
     let half = Accuracy::new(Length::from_mm(tolerance.length().mm() / 2.0)).ok_or_else(|| {
         LoftError::Refused(LoftRefusal::Tolerance {

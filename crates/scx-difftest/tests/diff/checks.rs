@@ -214,21 +214,6 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "fillets:14283-chamfer-tangent-bore-edges#3",
-        kinds: "SurfaceFlaw:SidesOverlap",
-        row: "PF2121",
-    },
-    Known {
-        case: "fillets:16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12",
-        kinds: "VerticesWithinCoincidence",
-        row: "PF2120",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
         case: "fillets:22151-fillet-wing-cusps-tangent-chain-r2#5",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
