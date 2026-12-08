@@ -10,7 +10,9 @@ use core::f64::consts::PI;
 
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -213,6 +215,15 @@ impl Cylinder {
         }
         let uv = Point2::new(self.arcs().of_direction(x, y), z);
         Closest::One(invert::foot(p, uv, self.point(uv)))
+    }
+
+    /// An enclosure of the height `v` [`Cylinder::closest`] gives for every point within
+    /// `widen` of `b` on each coordinate (on the axis too), its rounding included
+    /// ([`invert::dot_over`]).
+    #[must_use]
+    pub fn foot_height_over(&self, b: &Extent3d, widen: f64) -> Ivl {
+        let a = self.axes();
+        invert::dot_over(b, widen, a.o, a.z)
     }
 
     /// The nearest point to `p`, inside `domain` (`u` wrapped by the period `2 pi r`) or not

@@ -23,11 +23,14 @@
 //! it takes no budget and cannot fail. A non-finite query gives a foot with NaN parts, which
 //! is never inside.
 
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 pub use scx_num::invert::{Foot, Inversion};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 /// Every nearest point of an analytic surface to a query.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +82,26 @@ pub(crate) struct Periods {
 
 impl Periods {
     pub(crate) const NONE: Self = Self { u: None, v: None };
+}
+
+/// An enclosure of `(p - o) . a` as a kind's `closest` evaluates it (a difference, then a
+/// dot product of three terms) for every `p` within `widen` of `b` on each coordinate: the
+/// exact values over the widened box in interval arithmetic (rounded outward), widened by
+/// that evaluation's rounding, at most `gamma(4)` of the terms' magnitudes; `gamma(8)`
+/// covers the magnitudes' own rounding too. A plane's `u` and `v` and a cylinder's height
+/// are such values (PF2311).
+pub(crate) fn dot_over(b: &Extent3d, widen: f64, o: Point3, a: Vec3) -> Ivl {
+    let (lo, hi) = (b.min(), b.max());
+    let w = Ivl::new(-widen, widen);
+    let d = [
+        Ivl::new(lo.x, hi.x) + w - Ivl::from(o.x),
+        Ivl::new(lo.y, hi.y) + w - Ivl::from(o.y),
+        Ivl::new(lo.z, hi.z) + w - Ivl::from(o.z),
+    ];
+    let exact = d[0].times_point(a.x) + d[1].times_point(a.y) + d[2].times_point(a.z);
+    let size = d[0].mag() * a.x.abs() + d[1].mag() * a.y.abs() + d[2].mag() * a.z.abs();
+    let r = gamma(8) * size;
+    Ivl::checked(exact.lo - r, exact.hi + r)
 }
 
 /// The foot at `at`, whose point is `point`, for the query `p`.
