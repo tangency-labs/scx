@@ -483,6 +483,12 @@ halved these.
 
 **Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
 
+**Then (PF700, 2026-12-06).** Measured again at main fed03b568 the same way, the cases were 15.94G and 20.61G
+(10.1 and 10.7 times solidcore). Every critical trial of the loft against its bore ran out of its 256 boxes before
+halving proved the pair apart; halving now runs first. After: 9.25G and 12.35G, 5.84 and 6.41 times solidcore.
+Left: the Full check's own intersections, `Draft::fitted_loops_near`, imprint. The measurements are in research 88,
+"ledger-ssi-27 port slice 1 as built".
+
 ### A round on a tube joint with its cylinders' own splits (PF898, 2026-12-04)
 
 User instructions of one blend, one thread, release, as the difference of 21 blends and 1 in one process.
