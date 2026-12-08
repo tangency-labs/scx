@@ -310,7 +310,8 @@ pub fn in_band(
     };
     let [x, y, _] = ra.axes.local(p);
     band::holds(
-        (r[0], r[1]),
+        (&ra, r[0]),
+        (&rb, r[1]),
         c,
         &quadric::crossings_of(&points),
         tol,
@@ -355,7 +356,10 @@ pub enum Intersection {
     /// The surfaces are one surface over these pieces, and meet along these curves and at
     /// these points elsewhere (at least one piece, and one curve or point): a surface of
     /// extrusion with a stretch of its generator in a plane along the sweep, crossing it
-    /// elsewhere (row `PT64c`).
+    /// elsewhere (row `PT64c`). Two walls one surface only over a band about their crossing
+    /// ([`band`]) are this too, with no curve or point where the band fills the extents'
+    /// shared stretch (PF2238): [`Intersection::Coincident`] says the surfaces are one
+    /// wherever both extents reach, and a band's walls part beyond it.
     Mixed {
         /// The pieces of the extents' overlap where the surfaces are one, as
         /// [`Intersection::Coincident`]'s.
