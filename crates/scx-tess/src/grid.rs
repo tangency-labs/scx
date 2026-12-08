@@ -189,7 +189,9 @@ fn net_of(surface: &Surface, lo: Point2, hi: Point2) -> Option<(&NurbsSurface<3>
         Surface::Nurbs(n) => Some((n, 0.0)),
         Surface::Procedural(p) => {
             let b = Extent2d::from_corners(lo, hi)?;
-            p.net_over(&b).filter(|(_, d)| d.is_finite())
+            p.net_over(&b)
+                .filter(|(_, d)| d.is_finite())
+                .map(|(n, d)| (&**n, d))
         }
         _ => None,
     }

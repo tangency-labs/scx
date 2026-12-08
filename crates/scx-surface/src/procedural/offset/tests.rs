@@ -162,6 +162,33 @@ fn plane_offset_point_and_derivatives() {
 /// The pin's `nested_offsets_add_and_twice_nested_fails` (`offset_surface.rs:3694`): an offset
 /// of an offset adds. The pin refuses the third level; here three levels are read (truth over
 /// pin: the closed form is `z = 4`) and the fourth is refused, typed.
+/// AR-6: an offset's procedural surface holds the definition's fitted net itself, not a copy,
+/// and every read of the face as a NURBS surface (`read_as`, the net over a box) shares it;
+/// the shared net's points are the definition's net's (the plane moved 2 along its normal).
+#[test]
+fn an_offsets_net_is_shared_not_copied() {
+    let plane = Surface::Plane(Plane::new(world()));
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let p = offset(&plane, 2.0, over);
+    let Definition::Offset(o) = p.definition() else {
+        unreachable!()
+    };
+    assert!(Arc::ptr_eq(p.shared_net(), o.shared_net()));
+    let (net, bound) = p.net_over(&over).unwrap();
+    assert!(Arc::ptr_eq(net, o.shared_net()));
+    assert!(bound <= AIM);
+    let own = Arc::clone(o.shared_net());
+    let face = Surface::Procedural(Arc::new(p));
+    let (read, gap) = crate::read_as(&face, &over, AIM);
+    let Surface::Nurbs(n) = read.as_ref() else {
+        panic!("not read as its net")
+    };
+    assert!(Arc::ptr_eq(n, &own));
+    assert!(gap <= AIM);
+    let at = Point2::new(0.25, 0.75);
+    assert!(read.point(at).distance(Point3::new(0.25, 0.75, 2.0)) <= AIM);
+}
+
 #[test]
 fn nested_offsets_add_to_three_levels() {
     let over = boxed(0.0, 0.0, 1.0, 1.0);

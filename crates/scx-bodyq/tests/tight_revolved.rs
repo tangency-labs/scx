@@ -248,7 +248,7 @@ fn screwed_sheet(
     let p = Procedural::new(sw).unwrap();
     let over = Extent2d::from_bounds(turn.0, v.min(), turn.1, v.max()).unwrap();
     // The screw's own net (within its bound of the definition: no exact NURBS image).
-    let net = p.net_over(&over).unwrap().0.clone();
+    let net = p.net_over(&over).unwrap().0.as_ref().clone();
     let s = Surface::Procedural(Arc::new(p));
     iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
         .unwrap()

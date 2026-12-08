@@ -431,12 +431,11 @@ pub fn spline_pcurve(
     // as the pin fits one on its blend's B-spline skin. Any other procedural surface keeps
     // its own points and takes its uv from its net (the module docs), where the net is
     // certified within less than the aim of it: decided here, before any work.
-    // perf: one copy of the net per fit.
     let as_net;
     let (surface, net) = match surface {
-        Surface::Procedural(p) => match p.exact_net() {
+        Surface::Procedural(p) => match p.exact_shared_net() {
             Some(n) => {
-                as_net = Surface::Nurbs(Arc::new(n.clone()));
+                as_net = Surface::Nurbs(Arc::clone(n));
                 (&as_net, None)
             }
             None => match p.proof() {
