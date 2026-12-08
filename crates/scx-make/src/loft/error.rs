@@ -182,7 +182,9 @@ pub enum LoftRefusal {
         /// Why.
         fault: RailFault,
     },
-    /// A rail crosses a section's plane farther than the resolution from the section.
+    /// A rail meets a section (crosses its plane, or for a section in space passes nearest)
+    /// farther from it than both the resolution and the loft's tolerance; within the
+    /// tolerance it is held through the section's point ([`RailHeld`](super::RailHeld)).
     OffSection {
         /// Which rail.
         rail: usize,
