@@ -85,6 +85,7 @@ use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
+use crate::planar_fill::mvs::mvs_fill_g2;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
@@ -1322,9 +1323,30 @@ fn order2_fill(
                 let marks = certify::sides_on_planes(&sides, nets);
                 certify::certified_convex(nets, &marks, e, work)
             };
-            planar_fill(&sides, tolerance, &mut convex, work)?
+            let mvs = match mvs_fill_g2(&sides, tolerance, work) {
+                Ok(mf) if clear_of_faces(&sides, &mf.nets, vertex, tolerance, work)? => Some(mf),
+                _ => None,
+            };
+            match mvs {
+                Some(mf) if mf.shaped => mf,
+                Some(mf) => {
+                    // Prefer a certified planar_fill if one exists (e.g., at large setbacks),
+                    // otherwise use mvs_fill_g2 (3D variational MVS with strictly convex spring curves).
+                    if let Ok(pf) = planar_fill(&sides, tolerance, &mut convex, work)
+                        && pf.shaped
+                    {
+                        pf
+                    } else {
+                        mf
+                    }
+                }
+                None => planar_fill(&sides, tolerance, &mut convex, work)?,
+            }
         }
-        None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+        None => match mvs_fill_g2(&sides, tolerance, work) {
+            Ok(mf) if clear_of_faces(&sides, &mf.nets, vertex, tolerance, work)? => mf,
+            _ => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+        },
     };
     if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));

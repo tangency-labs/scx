@@ -51,6 +51,11 @@ const G2: Section = Section::Smooth {
     fullness: Fullness::EqualArea,
 };
 
+const G2_UNIMODAL: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::Unimodal,
+};
+
 /// The block `[0, 10]^3`.
 fn cube() -> Brep {
     let frame = Frame::new(
@@ -114,6 +119,17 @@ fn vertex_at(body: &Brep, q: Point3) -> VertexId {
 /// G2 rounds of `r[i]` on the edges through `mids`, each set back `setback` at `corner`:
 /// a sound solid of one fill.
 fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64) -> Blended {
+    run_section(body, corner, mids, r, setback, G2)
+}
+
+fn run_section(
+    body: &Brep,
+    corner: Point3,
+    mids: [Point3; 3],
+    r: [f64; 3],
+    setback: f64,
+    section: Section,
+) -> Blended {
     let v = vertex_at(body, corner);
     let edges = mids.map(|q| edge_at(body, q));
     let asks: Vec<BlendAsk> = edges
@@ -122,7 +138,7 @@ fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64
         .map(|(e, r)| BlendAsk {
             edges: vec![*e],
             size: Size::Radius(mm(r)),
-            section: G2,
+            section,
         })
         .collect();
     let opts = BlendOptions {
@@ -339,5 +355,15 @@ fn a_g2_corner_set_back_past_the_default_is_a_certified_pick() {
     )
     .unwrap();
     let off = off_symmetry(&got, &turn);
+    assert!(off < 1e-12, "{off}");
+}
+
+/// Unimodal G2 rounds (`Fullness::Unimodal`, `kappa''(1/2) = 0`) at a cube corner (`r = 2`,
+/// `setback = 3`): sound solid, G2 at all 24 seams and rails, and 3-fold symmetric to `1e-12`.
+#[test]
+fn a_unimodal_g2_cube_corner_is_g2_at_every_seam_and_turns_into_itself() {
+    let got = run_section(&cube(), CUBE_CORNER, CUBE_MIDS, [2.0; 3], 3.0, G2_UNIMODAL);
+    assert_eq!(all_seams_g2(&got), 24);
+    let off = off_symmetry(&got, &third_turn());
     assert!(off < 1e-12, "{off}");
 }

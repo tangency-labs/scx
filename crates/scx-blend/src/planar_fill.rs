@@ -57,6 +57,7 @@ pub(crate) mod affine;
 pub(crate) mod certify;
 pub(crate) mod curved;
 pub(crate) mod graph;
+pub(crate) mod mvs;
 mod saddle;
 pub(crate) mod sector;
 mod sheet;
