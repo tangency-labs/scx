@@ -866,7 +866,8 @@ fn a_law_zero_at_the_vertex_of_a_closed_rim_is_refused() {
 /// cubic law of 8 spans from 13.5 at `x = 0` down to 0 at the wedge's tip, a corner of mixed
 /// convexity. The sections are circles between the perpendicular front and top, so the
 /// volume is the Gauss sum of `r^2 (1 - π/4)`, 776.925. The pin rolls a ball by the same
-/// law, which removes about 754.28: another surface, not built for a curved law.
+/// law, which removes about 754.28: another surface, built as `RollingBall`
+/// ([`a_rolling_ball_taper_closing_to_a_point_is_the_balls_union`]).
 #[test]
 fn a_taper_closing_to_a_point_rounds_the_wedge() {
     let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
@@ -934,6 +935,86 @@ fn a_taper_closing_to_a_point_rounds_the_wedge() {
     solid(quad(10.0).unwrap().done.body);
     for steep in [10.1, 13.0] {
         assert_eq!(quad(steep).unwrap_err().name(), "blend_end_faces");
+    }
+}
+
+/// The same taper rolled as a ball (`LawRound::RollingBall`, the pin's round; row `PF2319`):
+/// the law is curved on its first three spans and linear from the fourth (its control values
+/// from the fourth on lie on `18 (1 - u)`), so the round is three nets of touch circles and
+/// five cones on one line, the last closing to its apex at the wedge's tip. Each piece is
+/// its own edge's face ([`scx_blend`]'s law split), and the pieces meet at each split vertex
+/// on their shared touch circle. The free wedge and the one against the wall both build, the
+/// tip kept as the round's apex, and remove the balls' union.
+#[test]
+fn a_rolling_ball_taper_closing_to_a_point_is_the_balls_union() {
+    let wedge = prism(&[[0.0, 0.0], [40.0, 0.0], [0.0, 20.0]], 0.0, 15.0);
+    let wall = prism(
+        &[[40.0, 0.0], [40.0, 30.0], [0.0, 30.0], [0.0, 20.0]],
+        -15.0,
+        30.0,
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let walled = boolean(&wedge, &wall, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..8).map(|i| f64::from(i) / 8.0));
+    knots.extend([1.0; 4]);
+    let mut radii: Vec<f64> = (0..11)
+        .map(|j| (knots[j + 1] + knots[j + 2] + knots[j + 3]) / 3.0)
+        .map(|u| 0.9 * 15.0_f64.min(20.0 * (1.0 - u)))
+        .collect();
+    radii[10] = 0.0;
+    let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+    // ARGUED: the section each plane across the edge takes off is the integral over the ray
+    // angle (from the edge, between the faces) of half the squared distance to the balls'
+    // union along the ray (sphere-traced, the distance to the union the step), by Gauss
+    // panels along the edge and across the angle. Along the edge it has converged (16, 32
+    // and 64 panels of 8 points agree to 1e-8); across the angle, whose distance goes as the
+    // root of the angle at each face, 32, 64 and 96 points give 754.213685, 754.268641 and
+    // 754.274301, at the rate n^-2.96, which extrapolates to 754.276738, 0.0024 above the
+    // last. The pin's union of balls is 754.2765
+    let truth = 754.276_74;
+    for body in [&wedge, &walled] {
+        let e = edge_at(body, Point3::new(20.0, 0.0, 15.0));
+        let from = vertex_at(body, Point3::new(0.0, 0.0, 15.0));
+        let law = EdgeLaw::bspline(
+            Measure::Radius,
+            LawRound::RollingBall,
+            3,
+            &knots,
+            &values,
+            from,
+        );
+        let got = run(body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+        let out = solid(got.done.body);
+        // the apex: the round closes on the tip, a vertex of the body as it was
+        let tip = vertex_at(&out, Point3::new(40.0, 0.0, 15.0));
+        let last = got
+            .made
+            .iter()
+            .filter_map(|m| out.face(m.face()))
+            .find(|f| f.uses().any(|u| u.start().id() == tip))
+            .unwrap();
+        assert!(matches!(last.surface(), Surface::Cone(_)));
+        let [a, b] = [body, &out].map(|x| {
+            volume(
+                x,
+                RelAccuracy::new(1e-9).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        });
+        assert!(
+            (a - b - truth).abs() < 1e-3,
+            "removed {} against the balls' {truth}",
+            a - b
+        );
     }
 }
 
