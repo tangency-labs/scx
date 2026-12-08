@@ -2044,6 +2044,46 @@ fn sampled(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, memo: &mut Section
 /// The spans a closing piece is cut into ([`BlendNet::closed`]).
 pub const CLOSE_SPANS: usize = 4;
 
+/// The `i`th of `n` even cuts of the closing piece `c`'s spine run.
+fn close_at(c: &TangentClose, i: usize, n: usize) -> f64 {
+    let [t0, t1] = c.t();
+    #[allow(clippy::cast_precision_loss)]
+    let s = i as f64 / n as f64;
+    t0 + s * (t1 - t0)
+}
+
+/// How many spans the closing piece `c` is cut into: [`CLOSE_SPANS`], fewer where a cut's
+/// section would be one point within the surface check's net tolerance
+/// ([`crate::health::NET_TOL`], the pin's `HasInternalPole`). Toward the vanishing end the
+/// sections narrow to the end's point, so a knot there would be an internal pole of the net
+/// (row PF2141: three cuts 2.5e-7 to 9e-7 wide on a piece 1.6e-5 long); one span has no cut.
+fn close_spans(blend: &Blend, layout: Layout, c: &TangentClose) -> Result<usize, NetError> {
+    let wide = |q: &[Hom<f64>]| {
+        let point = |h: &Hom<f64>| {
+            let [x, y, z, w] = *h;
+            Point3::new(x / w, y / w, z / w)
+        };
+        let mut pts = q.iter().map(point);
+        pts.next()
+            .is_some_and(|first| pts.any(|p| !first.closer_than(crate::health::NET_TOL, p)))
+    };
+    // perf: at most 6 more sections per closing piece (3 + 2 + 1), PF2141
+    for n in (2..=CLOSE_SPANS).rev() {
+        let mut all = true;
+        for i in 1..n {
+            let q = closing_controls(blend, layout, c, close_at(c, i, n))?;
+            if !wide(&q) {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return Ok(n);
+        }
+    }
+    Ok(1)
+}
+
 /// The section's control points on the closing piece `c` at `t`: from its straight feet,
 /// the ball about the middle of their offset points.
 fn closing_controls(
@@ -3908,7 +3948,8 @@ impl BlendNet {
 
     /// The net run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
     /// beginning where the net ends (or ending where it begins): every piece cut into
-    /// [`CLOSE_SPANS`] spans, their sections built from the piece's straight feet
+    /// [`CLOSE_SPANS`] spans (fewer where a cut's section is one point, row PF2141), their
+    /// sections built from the piece's straight feet
     /// ([`SpanProof::Closing`], research 80 `BL52d`).
     ///
     /// # Errors
@@ -3959,16 +4000,15 @@ impl BlendNet {
                 done.first().and_then(|s| s.rows.first())
             };
             from.q.clone_from(row.ok_or(NetError::Refused)?);
+            let spans = close_spans(&self.blend, self.layout, c)?;
             let mut ks = vec![from];
             let mut before = t0;
-            for i in 1..=CLOSE_SPANS {
+            for i in 1..=spans {
                 // the last is the piece's own end, which the sum can round off
-                let t = if i == CLOSE_SPANS {
+                let t = if i == spans {
                     t1
                 } else {
-                    #[allow(clippy::cast_precision_loss)]
-                    let s = i as f64 / CLOSE_SPANS as f64;
-                    t0 + s * (t1 - t0)
+                    close_at(c, i, spans)
                 };
                 if !(if at_end { t > before } else { t < before }) {
                     return Err(NetError::Refused);
