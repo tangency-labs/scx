@@ -6092,7 +6092,7 @@ const GAP_STATIONS: u32 = 64;
 /// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
 /// [`GAP_STATIONS`] stations over `over` (the pin's sampled check, research 80 `SE1j`);
 /// `None` past `reach` or where a station cannot be read, so the caller proves or refuses.
-fn sampled_gap(
+pub(crate) fn sampled_gap(
     surface: &Surface,
     pc: &Curve2,
     curve: &Curve,
