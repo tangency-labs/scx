@@ -171,6 +171,8 @@ then blessed and diffed. 12-08.
   - booleans pin tests: **8 calls failed -> built**, each `pin=built` with no `differs`
     (volumes within SAME of the pin): pt-1152cd4f, pt-53897758, pt-53cd07f8, pt-b77c32eb,
     pt-c74ec794, pt-debd1812 (builds owing ScxRetry), pt-e67fd527, pt-fa434d49.
+    (12-08, slice 1 on main a25cf2e71: all 8 are already built there by other fixes, so slice 1
+    moves none of them.)
   - offset_replay: issue460-rounded-box-r3-shell-in-2-closed stays truth, no longer owes
     RailBand (its sampled band read is no longer reached).
   - fillets pin tests: **not measured**: killed by the 16G lane's memory cap twice (also
