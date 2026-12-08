@@ -31,10 +31,10 @@ feature_executive/generated::attributes_add_by_faces_extrusion unsupported not-r
 feature_executive/generated::attributes_inner_loop_extrusion unsupported not-replayed-attributes
 feature_executive/generated::attributes_rebuild_fillets_defillet unsupported not-replayed-attributes
 feature_executive/generated::attributes_restore_defillet unsupported not-replayed-attributes
-feature_executive/generated::defeature_twice_defillet unsupported not-replayed-2_defeature_calls
+feature_executive/generated::defeature_twice_defillet match-pin pin_volume+features_match
 feature_executive/generated::empty_edges_defillet refused-on-purpose pin-every-face-empty-base_Refused:EveryFace
 feature_executive/generated::empty_faces_defillet unsupported not-replayed-the_pin_makes_no_feature_of_an_add
-feature_executive/generated::empty_loops_defillet unsupported not-replayed-a_feature_of_no_loops
+feature_executive/generated::empty_loops_defillet refused-on-purpose pin-every-face-empty-base_Refused:EveryFace
 feature_executive/generated::ext_dist_-1.0_box_with_large_fillet match-pin pin_volume+features_match
 feature_executive/generated::ext_dist_0.001_box_with_large_fillet match-truth truth_volume
 feature_executive/generated::ext_dist_0.0_box_with_large_fillet match-truth truth_volume
@@ -86,9 +86,9 @@ feature_executive/generated::rb_22_filleted_box_9 match-pin pin_volume+features_
 feature_executive/generated::rb_33_box_with_large_fillet_6 refused-by-name Refused:Delete:GapDoesNotClose:OuterBoundary
 feature_executive/generated::rb_33_defillet_8 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::rb_33_filleted_box_9 refused-by-name Refused:Delete:GapDoesNotClose:OuterBoundary
-feature_executive/generated::restore_after_failed_rebuild_defillet unsupported not-replayed-2_defeature_calls
+feature_executive/generated::restore_after_failed_rebuild_defillet match-pin pin_open_sheet+features_match
 feature_executive/generated::restore_before_defeature_defillet match-pin pin_volume+features_match
-feature_executive/generated::restore_redefeature_box_with_large_fillet unsupported not-replayed-2_defeature_calls
+feature_executive/generated::restore_redefeature_box_with_large_fillet match-pin pin_open_sheet+features_match
 feature_executive/generated::single_face_box_with_large_fillet_0 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_box_with_large_fillet_1 match-truth truth_volume
 feature_executive/generated::single_face_box_with_large_fillet_2 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
