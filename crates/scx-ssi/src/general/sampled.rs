@@ -185,9 +185,11 @@ fn ends_at(
 /// [`ONTO_STEPS`] steps, while each step is at most half the last after the first two). The
 /// point is the middle of the two surface points; the curve's derivative is along
 /// `n_A x n_B`, on the branch's side and of its speed, and each pcurve's is the uv velocity
-/// on its surface that gives it. `None` where Newton does not settle within a sixteenth of
-/// `tol` (beside a pole, where a surface's chart is singular and the uv steps do not
-/// contract): there the pin's step fails too, and the branch stays refused. On a branch proved
+/// on its surface that gives it. A side whose guide point is off the branch's point by more
+/// than `tol` starts from the foot of that point where its surface has a closed form (a
+/// guide beside a sphere's pole, PF2231). `None` where Newton does not settle within a
+/// sixteenth of `tol` (beside a NURBS surface's pole, where its chart is singular and the uv
+/// steps do not contract): the branch then stays refused. On a branch proved
 /// a tangency ([`Contact::Tangent`]) the point is first solved as the surfaces' contact
 /// ([`touching`]), marked `tangent`, and as a crossing only where that has no root. Where the
 /// surfaces touch at the point (their normals parallel, [`SAMPLED_PARALLEL`]: a tangent
@@ -207,6 +209,25 @@ fn onto(
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
     let n = Vec3::from(v3(e.space.d1).normalized()?);
     let mut uv = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
+    // PF2231: a side whose guide point lies off the branch's point by more than `tol` (a
+    // pcurve beside a sphere's pole, where the march's chart is singular and its uv runs
+    // ahead of the curve) starts from the foot of the branch's point instead, where its
+    // surface has a closed-form foot (an analytic kind: no search, no budget). From the
+    // guide's uv Newton steps across the chart and does not settle; from the foot it does.
+    for (q, s) in uv.iter_mut().zip(surfaces) {
+        if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+            && s.point(*q).distance(x0) > tol
+            && let Ok(Some(f)) = s.chart_parameters(
+                x0,
+                Some(*q),
+                f64::INFINITY,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        {
+            *q = f;
+        }
+    }
     let partials = |s: &Surface, q: Point2| {
         let j = s.jet::<1>(q, [Approach::Above; 2]);
         Some((s.point(q), j.get(1, 0)?, j.get(0, 1)?))
