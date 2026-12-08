@@ -1721,6 +1721,33 @@ impl Grid {
         self.bound_in(surface, t).ok()
     }
 
+    /// Whether the boundary side `i`-`j` of a triangle that fails its bound folds whatever
+    /// point is put inside: the triangle on the side and the surface's point a third of the way
+    /// from the side's middle to the third corner in `uv` faces against the surface there.
+    /// Then no point added mends it, and the side is cut instead (PF2318: a chamfer strip
+    /// 0.28 wide along a rim whose edge's chords sag over a millimetre at a coarse chord; each
+    /// chord lies off the strip, so every triangle on it folds). A side at a pole is left to
+    /// the rounds.
+    pub(crate) fn side_fails(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
+        let k = 3 - i - j;
+        let (Some(&a), Some(&b), Some(&w)) = (c.at.get(i), c.at.get(j), c.uv.get(k)) else {
+            return false;
+        };
+        if c.pole.contains(&true) {
+            return false;
+        }
+        let (Some(&ua), Some(&ub)) = (c.uv.get(i), c.uv.get(j)) else {
+            return false;
+        };
+        let mid = ua.midpoint(ub);
+        let toward = mid + (w - mid) / 3.0;
+        let Some(ns) = surface.normal(toward, [Approach::Above; 2]) else {
+            return false;
+        };
+        let q = surface.point(toward);
+        (b - a).cross(q - a).dot(ns.as_vec()) <= 0.0
+    }
+
     fn bound_in(&self, surface: &Surface, t: &Corners) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
