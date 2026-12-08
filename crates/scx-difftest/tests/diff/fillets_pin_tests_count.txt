@@ -261,7 +261,7 @@ pt-2ab907bd6e8297f2#0 built - pin=built -
 pt-2ac0c537f25ae094#0 built sampled pin=built owed=PinRetry
 pt-2af34bba22f79e4c#0 built sampled pin=built owed=ScxRetry
 pt-2b2a1574fc833b71#0 built - pin=built -
-pt-2b540f49d49be709#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.9123759081966508: its step has shrunk to 0.0000020787460241708133 and the leg takes too many spans)
+pt-2b540f49d49be709#0 built - pin=built -
 pt-2b5fbe06e6f8da78#0 built - pin=built -
 pt-2b72cca215cbd1ef#0 built - pin=built -
 pt-2b7ce7c31cf7462c#0 unsupported - pin=refused BL16: blend_unrolled Interacts
@@ -1348,7 +1348,7 @@ pt-c85faa39f168d07f#0 built - pin=built -
 pt-c8cc2c6dcd552538#0 built - pin=built -
 pt-c8db41ba7a233935#0 built - pin=built -
 pt-c8ed1b8440df61ef#0 built - pin=built -
-pt-c8f98506ad72dd3d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.9814051378909767: its step has shrunk to 0.0000008336790804006629 and the leg takes too many spans)
+pt-c8f98506ad72dd3d#0 built - pin=built -
 pt-c90a76fe1f0165aa#0 built - pin=built -
 pt-c93da39137535d56#0 built - pin=built -
 pt-c963274792443a41#0 built - pin=built -
