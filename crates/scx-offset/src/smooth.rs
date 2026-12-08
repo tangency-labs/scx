@@ -30,25 +30,41 @@
 //! no section either: their edge is carried the same way, as the pin's `EdgeuseOffset` mates
 //! every tangent sector and leaves the pair out of the merge's intersections.
 //!
+//! **Near-tangent spline edges on nets** (row `PF2212`, the pin's tangent sector). A spline
+//! edge between a face on a plane, cylinder or sphere and a face on a net whose normals there
+//! agree only within the pin's tangent-sector angle ([`TANGENT_SECTOR`], half a degree), not
+//! to the zone (a `patch_loop` G2 fill is tangent to its rounds to about 0.05 degrees), is
+//! carried too, as the pin's `EdgeuseOffset` extends every tangent sector rather than meeting
+//! it: the edge moved along the quadric's normal ([`moved_on_quadric`], exact on its offset).
+//! It then lies off the net's offset by about `|d|` times the angle; that gap is proved
+//! ([`scx_surface::pcurve_edge_gap`] of the net face's own pcurve, which the net shares,
+//! against the moved curve; [`scx_surface::curve_surface_gap`] on the quadric's side) and
+//! recorded as the edge's accuracy, `Certified` ([`Claim::CurveOnSurfaces`]). The carry is
+//! refused past the pin's own limit, `|d|` times the chord of the tangent-sector angle plus
+//! the edge's old accuracy. The margins read the same stations ([`near_tangent`]): such a side
+//! of the net needs no room (`crate::margin`).
+//!
 //! **Cost.** A body with an asked face missing, two distances or a face of another kind is
 //! turned down on one pass over its faces. Otherwise each face's closed-form offset (O(1)) and,
 //! per edge, `SAMPLES` points on its faces: a box's first sharp edge turns it down.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Surface, UvMap};
+use scx_surface::{Aim, Surface, UvMap, curve_surface_gap, pcurve_edge_gap};
 
 use crate::error::OffsetError;
 use crate::faces::offsets_by;
@@ -56,6 +72,37 @@ use crate::surface::offset_over;
 
 /// Points read along each edge to check it on its faces' new surfaces.
 const SAMPLES: usize = 9;
+
+/// The angle within which the pin takes an edge's two faces as a tangent sector, radians:
+/// the fork's half a degree (`OffsetGeometryCreation::default_tangency_tol_radians`,
+/// tangency-labs/smlib@2e1bb8c), row `PF2212`.
+pub(crate) const TANGENT_SECTOR: f64 = 0.5 * core::f64::consts::PI / 180.0;
+
+/// Whether two faces' moves `wa` and `wb` at one station of their edge (each its distance
+/// times its outward unit normal) are a near-tangent carry (module docs, row `PF2212`): the
+/// same distance, to `tol`, along normals within [`TANGENT_SECTOR`] of each other. Moves
+/// alike to `tol` are one too. The margins and [`moved_edges`] read the same test.
+pub(crate) fn near_tangent(wa: Vec3, wb: Vec3, tol: f64) -> bool {
+    let (la, lb) = (wa.length(), wb.length());
+    let chord = 2.0 * scx_num::fmath::sin(0.5 * TANGENT_SECTOR);
+    (wa - wb).length() <= tol || ((la - lb).abs() <= tol && (wa - wb).length() <= chord * la)
+}
+
+/// Whether the edge `curve` between faces on `a` and `b` is one a near-tangent carry may take
+/// (module docs): a spline, one face on a plane, cylinder or sphere ([`moved_on_quadric`]'s
+/// kinds) and the other on a net.
+pub(crate) fn near_tangent_kinds(curve: &Curve, a: &Surface, b: &Surface) -> bool {
+    let quadric = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+        )
+    };
+    let net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    matches!(curve, Curve::Nurbs(_))
+        && curve.as_line().is_none()
+        && ((quadric(a) && net(b)) || (net(a) && quadric(b)))
+}
 
 /// The carried body: the body with every face offset, what changed, and the work charged.
 pub(crate) struct Carried {
@@ -214,8 +261,10 @@ pub(crate) fn carry(
 }
 
 /// The new curves of `body`'s edges on a net that are their old ones moved along a face's
-/// normal, for the join to take as given. Each is a line or circle ([`moved_curve`]) that lies
-/// on both faces' new surfaces at [`SAMPLES`] points, to the zone. Two kinds are:
+/// normal, for the join to take as given, and the records of those whose gap from a face is
+/// past the zone. Each is a line or circle ([`moved_curve`]) that lies on both faces' new
+/// surfaces at [`SAMPLES`] points, to the zone, or a spline carried near-tangent (module docs,
+/// row `PF2212`, [`carried_near_tangent`]) with its proved gap recorded. Two kinds are:
 ///
 /// - **A tangent edge** (row `PF81`): both faces are moved, one of them on a surface with no
 ///   closed form (a net), and their moves `w(t) = along n(t)` agree at those points to the
@@ -234,8 +283,9 @@ pub(crate) fn moved_edges(
     new: &BTreeMap<FaceId, &Surface>,
     budget: &mut Budget,
     stop: &Stop,
-) -> BTreeMap<EdgeId, Curve> {
+) -> (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>) {
     let tol = body.resolution().zone().mm();
+    let mut records = BTreeMap::new();
     let analytic = |s: &Surface| {
         matches!(
             s,
@@ -318,6 +368,24 @@ pub(crate) fn moved_edges(
                     .and_then(|w| image(w, oa))
                     .or_else(|| wb.as_ref().and_then(|w| image(w, ob)))
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
+            } else if let (Some(wa), Some(wb)) = (&wa, &wb) {
+                // Near-tangent, on a quadric and a net (row `PF2212`): carried with its
+                // proved gap recorded.
+                let carried = carried_near_tangent(
+                    (curve, *interval, edge.accuracy()),
+                    inner,
+                    [
+                        (oa, pa, wa as &dyn Fn(f64) -> Option<Vec3>, sa),
+                        (ob, pb, wb as &dyn Fn(f64) -> Option<Vec3>, sb),
+                    ],
+                    tol,
+                    budget,
+                    stop,
+                );
+                carried.map(|(c, record)| {
+                    records.insert(edge.id(), record);
+                    c
+                })
             } else {
                 None
             }
@@ -341,7 +409,154 @@ pub(crate) fn moved_edges(
             given.insert(edge.id(), c);
         }
     }
-    given
+    (given, records)
+}
+
+/// The images of the ends of the near-tangent carried edges (row `PF2212`,
+/// [`carried_near_tangent`]) that [`vertex_images`] does not give: each end of a carried edge
+/// goes to that edge's moved end, where every carried edge there agrees on it to the zone and
+/// it lies on every face's new surface there (`new`, else the face's own) to the zone or the
+/// carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
+/// edge of the quadric's crossing the net's offset there meets it at next to no angle, and
+/// the crossing slides along that edge by the offset's fit error over the angle (0.05 mm off
+/// the moved end at a 1.25 shell under a G2 corner fill), while the moved end is exact.
+///
+/// **Cost.** Per end of a carried edge, one point of its moved curve and one foot on each
+/// face's new surface at that vertex; only carried edges are read.
+pub(crate) fn carried_end_images(
+    body: &Brep,
+    carried: (&BTreeMap<EdgeId, Curve>, &BTreeMap<EdgeId, Arc<Recorded>>),
+    new: &BTreeMap<FaceId, &Surface>,
+    images: &mut BTreeMap<VertexId, Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) {
+    let (given, records) = carried;
+    let tol = body.resolution().zone().mm();
+    let mut ends: BTreeMap<VertexId, (Point3, f64)> = BTreeMap::new();
+    let mut split: Vec<VertexId> = Vec::new();
+    for (&e, record) in records {
+        let (Some(curve), Some(edge)) = (given.get(&e), body.edge(e)) else {
+            continue;
+        };
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            continue;
+        };
+        let gap = record.acc.length().mm();
+        let [va, vb] = edge.ends();
+        for (v, t) in [(va, interval.min()), (vb, interval.max())] {
+            if images.contains_key(&v) {
+                continue;
+            }
+            let p = curve.point(t);
+            match ends.get_mut(&v) {
+                None => {
+                    ends.insert(v, (p, gap));
+                }
+                Some((q, g)) if (*q - p).length() <= tol => *g = g.max(gap),
+                Some(_) => split.push(v),
+            }
+        }
+    }
+    for (v, (p, gap)) in ends {
+        if split.contains(&v) {
+            continue;
+        }
+        let Some(vx) = body.vertex(v) else { continue };
+        let mut faces: Vec<FaceId> = Vec::new();
+        for edge in vx.edges() {
+            for u in edge.uses() {
+                if !faces.contains(&u.face().id()) {
+                    faces.push(u.face().id());
+                }
+            }
+        }
+        let on_all = faces.iter().all(|&f| {
+            let Some(face) = body.face(f) else {
+                return false;
+            };
+            let s = new.get(&f).copied().unwrap_or_else(|| face.surface());
+            s.invert(p, None, None, budget, stop)
+                .is_ok_and(|i| i.foot().distance <= tol.max(gap))
+        });
+        if on_all {
+            images.insert(v, p);
+        }
+    }
+}
+
+/// One face of an edge for [`carried_near_tangent`]: its old surface, its use's pcurve, its
+/// move at the edge's parameter and its new surface.
+type Side<'a> = (
+    &'a Surface,
+    &'a Curve2,
+    &'a dyn Fn(f64) -> Option<Vec3>,
+    &'a Surface,
+);
+
+/// The near-tangent carry of a spline edge between a face on a plane, cylinder or sphere and
+/// a face on a net (module docs, row `PF2212`): where every station of `inner` reads the two
+/// moves as [`near_tangent`], the edge moved along the quadric's normal
+/// ([`moved_on_quadric`]), with its record: the larger of its proved gaps from the quadric's
+/// new surface ([`curve_surface_gap`]) and from the net, against the net face's own pcurve,
+/// which the net shares ([`pcurve_edge_gap`]), each to the zone. `None` for any other edge, or
+/// where a gap is not proved or is past the pin's limit: `|d|` times the chord of
+/// [`TANGENT_SECTOR`] plus the edge's old accuracy (`old`, the zone where it has none).
+///
+/// **Cost.** The stations' moves (already read), one affine map of the curve, and two gap
+/// searches to the zone over the edge (a closed-form surface's and a net's).
+fn carried_near_tangent(
+    (curve, interval, old): (&Curve, Extent1d, Option<&Recorded>),
+    inner: &[f64],
+    [a, b]: [Side<'_>; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Curve, Arc<Recorded>)> {
+    if !near_tangent_kinds(curve, a.0, b.0) {
+        return None;
+    }
+    let ok = inner.iter().all(|&t| match (a.2(t), b.2(t)) {
+        (Some(x), Some(y)) => near_tangent(x, y, tol),
+        _ => false,
+    });
+    if !ok {
+        return None;
+    }
+    let ((q_old, _, w, q_new), (_, p_net, _, net)) = if matches!(a.0, Surface::Nurbs(_)) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    if !matches!(net, Surface::Nurbs(_)) {
+        return None;
+    }
+    let image = moved_on_quadric(curve, q_old, inner, w, tol)?;
+    let aim = Aim::Width(tol);
+    let on_quadric = curve_surface_gap(&image, &interval, q_new, aim, budget, stop).ok()?;
+    let on_net = pcurve_edge_gap(net, p_net, &image, &interval, aim, budget, stop).ok()?;
+    let bound = on_quadric.upper().max(on_net.upper());
+    let d = w(*inner.first()?)?.length();
+    let chord = 2.0 * scx_num::fmath::sin(0.5 * TANGENT_SECTOR);
+    let was = old.map_or(tol, |r| r.acc.length().mm().max(tol));
+    // a bound not proved (NaN) is past it
+    if bound
+        .partial_cmp(&(d * chord + was))
+        .is_none_or(core::cmp::Ordering::is_gt)
+    {
+        return None;
+    }
+    let length = Length::from_mm(bound);
+    let record = Recorded {
+        acc: Accuracy::new(length)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: length,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    };
+    Some((image, Arc::new(record)))
 }
 
 /// Whether the faces `fa` and `fb` of `body` go on one surface: `sa` and `sb` are the same point

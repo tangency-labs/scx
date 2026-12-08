@@ -588,3 +588,51 @@ fn caps_off_their_support_or_on_no_face_are_refused() {
         PatchCause::Within { .. }
     ));
 }
+
+/// Half a post's side (radius 5, 20 tall): the half cylinder alone, its rim of two arcs and
+/// two lines open.
+fn half_post_side(d: &Document) -> Brep {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::arc(p(0.0, 0.0), p(5.0, 0.0), p(-5.0, 0.0), Sense::Forward),
+        Segment::line(p(-5.0, 0.0), p(5.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![], d.resolution()).unwrap();
+    let m = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+        d,
+    )
+    .unwrap();
+    let side = m.faces.walls[0][0];
+    let leave: Vec<FaceId> = m
+        .body
+        .faces()
+        .map(|f| f.id())
+        .filter(|&f| f != side)
+        .collect();
+    without(&[(&m.body, &leave, Vec3::new(0.0, 0.0, 0.0))], d)
+}
+
+/// A G0 patch of half a post's side rim is the half cylinder itself (its Coons fill
+/// reproduces the side's own surface), so the two close on no volume: the closing stitch
+/// proves the enclosure inside ±zone × area and the patch is refused with a typed cause,
+/// long before the enclosure's cell cap (row PF2313; it ran to the cap and refused the sign
+/// as undecided before).
+#[test]
+fn a_patch_that_is_the_face_it_fills_encloses_no_volume() {
+    let d = doc();
+    let b = half_post_side(&d);
+    let open = open_edges(&b);
+    assert_eq!(open.len(), 4);
+    let cause = patch_cause(picked(&b, &open, Continuity::G0));
+    let PatchCause::EnclosesNoVolume { edges } = &cause else {
+        panic!("{cause:?}");
+    };
+    let (mut got, mut want) = (edges.clone(), open.clone());
+    got.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    assert_eq!(cause.name(), "encloses_no_volume");
+}

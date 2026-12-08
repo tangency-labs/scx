@@ -41,8 +41,11 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
+# A G2 corner's matched fill, shelled under (PF2212).
+scx-repair = { path = "../scx-repair" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
+scx-tess = { path = "../scx-tess" }
 
 [lints]
 workspace = true

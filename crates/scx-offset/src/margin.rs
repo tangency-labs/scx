@@ -27,8 +27,11 @@
 //! test that a neighbour moves alike along the edge (`|d n - e m|` within the zone, each
 //! along its outward normal): their offsets then touch along the edge's image `x + d n`,
 //! which lies over the edge itself in the face's `uv`, and the join moves the edge there
-//! (`crate::smooth::moved_edges`), so that side needs no room at all. The pin has one margin
-//! for every side.
+//! (`crate::smooth::moved_edges`), so that side needs no room at all. So does a side whose
+//! spline edges the join carries near-tangent (row `PF2212`, `crate::smooth::near_tangent`:
+//! a net beside a plane, cylinder or sphere, same distance, normals within the pin's
+//! tangent-sector angle): the carried edge lies over the edge in `uv` too, its gap from the
+//! net recorded. The pin has one margin for every side.
 //!
 //! **An inset corner.** A corner's reach above is the distance of its offset corner's foot
 //! from the vertex, whichever way it lies. Past a side, [`extension_margins`] counts it only
@@ -292,6 +295,11 @@ pub(crate) fn extension_margins(
             // A seam's other use is on the face itself (its offset runs on across), a lamina
             // edge has none: neither has a neighbour to meet.
             let other = edge.uses().find(|o| o.face().id() != face.id());
+            // Whether the join may carry it near-tangent (row `PF2212`): a spline between a
+            // net and a plane, cylinder or sphere.
+            let near = other.is_some_and(|o| {
+                crate::smooth::near_tangent_kinds(curve, face.surface(), o.face().surface())
+            });
             let forward = u.sense() == Sense::Forward;
             let (lo, hi) = (interval.min(), interval.max());
             let mut first = None;
@@ -332,7 +340,14 @@ pub(crate) fn extension_margins(
                         let (n_own, n_other) = (natural * own_sign, m * outward_sign(of));
                         // `zone` 0 (the pin's one margin) counts every neighbour as met.
                         let alike = e != 0.0 && (n_own * own - n_other * e).length() <= zone;
-                        use_met |= !alike;
+                        // A near-tangent spline carried by the join is not met either (row
+                        // `PF2212`, `crate::smooth::near_tangent`).
+                        let carried = alike
+                            || (near
+                                && e != 0.0
+                                && zone > 0.0
+                                && crate::smooth::near_tangent(n_own * own, n_other * e, zone));
+                        use_met |= !carried;
                         End {
                             reach: signed_reach(n_own, n_other, outward, own, e, tangent_sine),
                             outward,
