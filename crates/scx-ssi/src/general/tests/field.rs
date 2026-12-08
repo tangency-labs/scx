@@ -20,12 +20,13 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net as PointNet, NurbsSurface};
+use scx_nurbs_surface::{Net as PointNet, NurbsSurface, ParamAxis};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::rat::Rat;
 use scx_testkit::ssi_truth::{
@@ -38,6 +39,7 @@ use crate::SsiError;
 use crate::analytic::{self, Intersection, Overlap};
 use crate::general::implicit::Implicit;
 use crate::general::net::Net;
+use crate::general::pieces::onto_knots;
 use crate::general::{NodeKind, OnSurface, SharedRegion, Traced, intersect};
 
 /// The accuracy the traces run at: coarse, so a debug run stays quick.
@@ -1202,6 +1204,72 @@ fn a_window_a_rounding_past_the_knot_line_the_plane_holds_traces_it_as_its_rim()
             }
         }
     }
+}
+
+/// `onto_knots` as it was before PF2311's shortcut: every strip read by the certified bound
+/// of the partial across it.
+fn onto_knots_by_bound(s: &Surface, extent: &Extent2d, acc: f64) -> Extent2d {
+    let Surface::Nurbs(n) = s else {
+        return *extent;
+    };
+    let thin = |axis: ParamAxis, a: f64, b: f64| -> bool {
+        let strip = match axis {
+            ParamAxis::U => Extent2d::from_bounds(a, extent.y_min(), b, extent.y_max()),
+            ParamAxis::V => Extent2d::from_bounds(extent.x_min(), a, extent.x_max(), b),
+        };
+        let Some(jet) = strip.and_then(|e| s.jet1_over(e)) else {
+            return false;
+        };
+        let across = match axis {
+            ParamAxis::U => jet.su,
+            ParamAxis::V => jet.sv,
+        };
+        (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
+    };
+    let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
+        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+            return (lo, hi);
+        };
+        let lo2 = if thin(axis, lo, first) { first } else { lo };
+        let hi2 = if thin(axis, last, hi) { last } else { hi };
+        if lo2 < hi2 { (lo2, hi2) } else { (lo, hi) }
+    };
+    let (u0, u1) = snap(ParamAxis::U, extent.x_min(), extent.x_max());
+    let (v0, v1) = snap(ParamAxis::V, extent.y_min(), extent.y_max());
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*extent)
+}
+
+/// PF2311: `onto_knots` tells a strip whose sides lie apart from a thin one without the
+/// partial's bound, and gives the window the bound alone gives, bit for bit: on the PF1241
+/// wall, windows whose ends lie a rounding, a hair, a little and far from its knot lines
+/// (`u` at its first and last inner knots, `v` at 0 and 10), at accuracies from exact to coarse.
+#[test]
+fn a_window_moves_onto_its_knots_as_the_partials_bound_alone_moves_it() {
+    let wall = extrusion_wall();
+    let offsets = [0.0, 4.4e-16, 2.2e-13, 1e-9, 1e-6, 1e-3, 0.5, 3.0];
+    let mut moved = 0;
+    for acc in [0.0_f64, 1e-9, 1e-6, 1e-3, 1.0] {
+        let accuracy = Accuracy::new(mm(acc.max(1e-300))).unwrap();
+        let acc = accuracy.length().mm();
+        for &du in &offsets {
+            for &dv in &offsets {
+                for sign in [-1.0, 1.0] {
+                    let e = rect(
+                        7.897_082_456_191_729 - sign * du,
+                        -sign * dv,
+                        16.427_816_185_652_09 + sign * du,
+                        10.0 + sign * dv,
+                    );
+                    let got = onto_knots(&wall, &e, accuracy);
+                    let want = onto_knots_by_bound(&wall, &e, acc);
+                    assert_eq!(format!("{got:?}"), format!("{want:?}"), "{e:?} at {acc}");
+                    moved += usize::from(got != e);
+                }
+            }
+        }
+    }
+    assert!(moved > 0, "no window moved");
 }
 
 // --- a patch beside the plane's extent --------------------------------------------------
