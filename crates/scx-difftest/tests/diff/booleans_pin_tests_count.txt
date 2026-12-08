@@ -558,7 +558,7 @@ pin_tests/pt-67c5e008edf3b08a#0 built pin=built -
 pin_tests/pt-67e37e088ae79012#0 built pin=built -
 pin_tests/pt-67e8a2e50c34708e#0 built pin=built -
 pin_tests/pt-67ffed794eda9753#0 built pin=built owed=NurbsEdgeFoot
-pin_tests/pt-68152d6fb9d58bd0#0 refused pin=built chain_cut_twice
+pin_tests/pt-68152d6fb9d58bd0#0 built pin=built -
 pin_tests/pt-6835ad7956032e5f#0 built pin=built -
 pin_tests/pt-68db724353662b53#0 built pin=built -
 pin_tests/pt-68db7f1ef9a4e6e4#0 built pin=built owed=NurbsEdgeFoot
@@ -592,7 +592,7 @@ pin_tests/pt-6dddf663c7cfd052#0 unsupported pin=built ssi_pair
 pin_tests/pt-6deae97cb101c16f#0 built pin=built owed=CoincidentRange
 pin_tests/pt-6e1959d4edef6b55#0 built pin=built -
 pin_tests/pt-6e200e16cd3065b0#0 built pin=built owed=ScxRetry
-pin_tests/pt-6e42bc534ae5a112#0 refused pin=built chain_cut_twice
+pin_tests/pt-6e42bc534ae5a112#0 built pin=built -
 pin_tests/pt-6e735015da92c0e6#0 built pin=built -
 pin_tests/pt-6e993c014f5d2c21#0 built pin=built -
 pin_tests/pt-6f0d944e57b8bf59#0 built pin=built -
