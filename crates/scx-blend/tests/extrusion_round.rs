@@ -232,3 +232,170 @@ fn a_line_meets_the_round_of_an_extruded_cubic_at_the_closed_form() {
     assert!((hits[0].t - R).abs() <= zone, "{hits:?}");
     assert!((hits[0].point - want).length() <= zone, "{hits:?}");
 }
+
+/// The controls of a closed quintic Bezier blob, tangent-continuous at its seam `(10, 0)`
+/// (it leaves and arrives going up).
+const BLOB: [[f64; 2]; 6] = [
+    [10.0, 0.0],
+    [10.0, 12.0],
+    [-12.0, 10.0],
+    [-12.0, -10.0],
+    [10.0, -12.0],
+    [10.0, 0.0],
+];
+
+type V2 = [f64; 2];
+
+/// The midpoints of consecutive controls.
+fn mids(p: &[V2]) -> Vec<V2> {
+    p.windows(2)
+        .map(|w| {
+            let (a, b) = (w.first().unwrap(), w.last().unwrap());
+            [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]
+        })
+        .collect()
+}
+
+/// A Bezier's controls split at its middle.
+fn halves(c: &[V2]) -> [Vec<V2>; 2] {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut p = c.to_vec();
+    while let (Some(&a), Some(&z)) = (p.first(), p.last()) {
+        left.push(a);
+        right.push(z);
+        p = mids(&p);
+    }
+    right.reverse();
+    [left, right]
+}
+
+/// The quintic's point and derivative at `t` (de Casteljau on the point and on its hodograph).
+fn blob_at(t: f64) -> (V2, V2) {
+    fn casteljau(c: &[V2], t: f64) -> V2 {
+        let mut p = c.to_vec();
+        while p.len() > 1 {
+            p = p
+                .windows(2)
+                .map(|w| {
+                    let (a, b) = (w.first().unwrap(), w.last().unwrap());
+                    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+                })
+                .collect();
+        }
+        *p.first().unwrap()
+    }
+    let hodo: Vec<V2> = BLOB
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w.first().unwrap(), w.last().unwrap());
+            [5.0 * (b[0] - a[0]), 5.0 * (b[1] - a[1])]
+        })
+        .collect();
+    (casteljau(&BLOB, t), casteljau(&hodo, t))
+}
+
+/// PF2283 (1): the top edge of a prism extruded from a closed spline profile (a quintic blob
+/// cut into four tangent-continuous pieces, one wall each: one segment cannot turn through
+/// `2 pi`), rounded by `R = 1` inside. Each round between the plane and its extruded wall,
+/// over a polynomial spine of degree 5 and a run inside the spine's domain, takes the walled
+/// net (`Blend::walled`, up front): its net is quintic along the rim, not the Hermite net's
+/// cubic. The volume is the closed
+/// form's: the prism less the spandrel swept along the rim, `A_s (L - 2 pi d)`, `d` the
+/// spandrel's centroid inward of the edge, since the profile is convex (its rim turns
+/// through `2 pi`).
+#[test]
+fn the_round_of_an_extruded_closed_spline_takes_the_walled_net() {
+    let doc = Document::default();
+    let p = |a: [f64; 2]| Point2::new(a[0], a[1]);
+    // one quintic turns through too much for a segment: four pieces, joined tangent-continuously
+    let mut pieces_of = vec![BLOB.to_vec()];
+    for _ in 0..2 {
+        pieces_of = pieces_of.iter().flat_map(|c| halves(c)).collect();
+    }
+    let segs: Vec<Segment> = pieces_of
+        .iter()
+        .map(|c| {
+            let controls: Vec<Point2> = c.iter().map(|&a| p(a)).collect();
+            Segment::bezier(&controls).unwrap()
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(H));
+    let mut cx = scx_brep::op::PlainCx::new();
+    let part = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let r = 1.0;
+    let edges: Vec<_> = part
+        .edges()
+        .filter(|e| {
+            matches!(e.shape(), EdgeShape::Curve { curve: Curve::Nurbs(n), .. }
+                if n.points().iter().all(|q| q[2] == H))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 4);
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = blend_with(&part, &asks, &BlendOptions::default(), &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    let degrees: Vec<usize> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
+                Some(p.net().knot_vector(ParamAxis::U).degree())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        degrees, [5; 4],
+        "the Hermite net is cubic, the walled net quintic along the rim"
+    );
+    // the closed form's volume
+    let pieces = 256;
+    let gauss = |f: &dyn Fn(f64) -> f64| -> f64 {
+        (0..pieces)
+            .map(|i| {
+                GAUSS5
+                    .iter()
+                    .map(|&(t, w)| w * f((f64::from(i) + t) / f64::from(pieces)))
+                    .sum::<f64>()
+                    / f64::from(pieces)
+            })
+            .sum()
+    };
+    let area = gauss(&|t| {
+        let ([x, _], [_, vy]) = blob_at(t);
+        x * vy
+    });
+    let length = gauss(&|t| {
+        let (_, [vx, vy]) = blob_at(t);
+        scx_num::fmath::hypot(vx, vy)
+    });
+    assert!(area > 0.0, "counter-clockwise");
+    let pi = core::f64::consts::PI;
+    let a_s = r * r * (1.0 - pi / 4.0);
+    let d = r * (5.0 / 6.0 - pi / 4.0) / (1.0 - pi / 4.0);
+    let truth = area * H - a_s * (length - 2.0 * pi * d);
+    let got = volume(
+        &body,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let within = 5e-6 * length * pi * r;
+    assert!((got - truth).abs() <= within, "{got} {truth}");
+}
