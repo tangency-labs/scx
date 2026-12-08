@@ -249,16 +249,17 @@
 //! one surface: scoring a boundary against the other face's `sd` holds only on its surface.
 //! A shared piece with width need not hold the whole of either face (a face that meets the
 //! other at a shallow crease lies within the allowance of it over a strip, PF2399), so a
-//! boundary point is scored against the other face `k` as `min(sd_k, 2 allowed - d_k)`, `d_k`
-//! its distance from `k`'s surface: a point off that surface by the allowance or more scores
-//! within it, whatever its `sd`, and is never a crossing. The score stays 1-Lipschitz. Its
-//! lower bound takes `d_k` at the point's foot (a point of the surface, so at least the
-//! distance); each piece's upper bound takes the surface's certified distance floor from the
-//! piece's middle over the face's uv box ([`Surface::distance_floor`], NURBS included) less
-//! the box's reach from it. A boundary that rises off the other face's surface straight over
-//! that face's own edge scores its height there, `min(d, 2 allowed - d)`, at most the
-//! allowance and reaching it where `d` does: [`Why::AtAllowance`], not clean (row PF2399's
-//! imported pair; a score of the foot's depth in the face is the follow-up).
+//! boundary point is scored against the other face `k` only where it lies within the
+//! allowance of `k`'s surface: a point off that surface by more is no point of the shared
+//! piece, whatever its `sd`, and is never a crossing. A point is proved within where its
+//! foot's distance (a point of the surface, so at least the distance) is; elsewhere its
+//! score has no lower bound. A piece is proved off where the surface's certified distance
+//! floor from its middle over the face's uv box ([`Surface::distance_floor`], NURBS
+//! included), less the box's reach from it, is past the allowance; it then scores nothing.
+//! The depth of a crossing within the coincidence is its `sd`, as before. A boundary that
+//! rises off the other face's surface straight over that face's own edge scores its height
+//! there, up to the allowance where it leaves the strip: [`Why::AtAllowance`], not clean
+//! (row PF2399's imported pair; a score of the foot's depth in the face is the follow-up).
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -2671,12 +2672,12 @@ impl Pair<'_> {
             }
             Target::Against(k) => {
                 let (mut s, g, n) = self.sd(k, p, budget, stop)?;
-                // Off face `k`'s surface by the allowance or more, `p` is no point of it
-                // (module doc, "Coincident surfaces", PF2399): `g`, the foot's distance, is
-                // at least `p`'s from the surface.
-                if self.offset == 0.0 {
-                    let off = Ivl::from(2.0 * self.allowed).sub_ulp(Ivl::from(round_up_by(g)));
-                    s = Ivl::new(s.lo.min(off.lo), s.hi);
+                // Only a point within the allowance of face `k`'s surface is scored (module
+                // doc, "Coincident surfaces", PF2399): `g`, the foot's distance, is at least
+                // `p`'s from the surface, so within it `p` is proved scored; past it, nothing
+                // is known below.
+                if self.offset == 0.0 && round_up_by(g) > self.allowed {
+                    s = Ivl::new(f64::NEG_INFINITY, s.hi);
                 }
                 let mut near = [None; 2];
                 if let Some(x) = near.get_mut(k) {
@@ -2982,9 +2983,10 @@ impl Pair<'_> {
                 }
             }
         }
-        // A boundary piece wholly off face `k`'s surface by `d` scores at most `2 allowed - d`
-        // (module doc, "Coincident surfaces", PF2399): `d` is the surface's certified distance
-        // floor from the piece's middle (over the face's uv box), less the box's reach from it.
+        // A boundary piece wholly off face `k`'s surface by more than the allowance is not
+        // scored (module doc, "Coincident surfaces", PF2399): its distance is at least the
+        // surface's certified distance floor from the piece's middle (over the face's uv box)
+        // less the box's reach from it.
         if self.offset == 0.0
             && upper > self.allowed
             && let Target::Against(k) = it.target
@@ -2997,7 +2999,9 @@ impl Pair<'_> {
                 .distance_floor(p, face.uv_box().as_ref(), want)
             {
                 let d = floor - reach - 4.0 * f64::EPSILON * (floor.abs() + reach);
-                upper = upper.min(round_up_by(2.0 * self.allowed - d));
+                if d > self.allowed {
+                    upper = f64::NEG_INFINITY;
+                }
             }
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.

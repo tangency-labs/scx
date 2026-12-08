@@ -65417,14 +65417,15 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 ## step-accuracy-2 slice 1 as built (12-08, area-step-accuracy-2-1): a boundary off the other face's surface is no crossing (PF2399)
 
 - **Cause** (StealthChanger 26809, STEP `ProvedTo::Source`, pair 58 NURBS / 59 plane, allowance 9.986e-3). The tracer gives one shared piece with width, a tiny one beside the shared edge 158, so the pair is read as coincident and each face's unshared edges are scored against the other face's `sd`. That score holds only on the other face's surface. Face 58's rim 2.4 mm above plane 59 had its foot inside 59 and scored 2.4 mm deep, which was the false FacesCross. Face 59's far edges, about 40 mm from face 58, kept an upper bound of 45.5 (`sd` plus the `2 g` slack) and never settled once the predecessor's WIP removed the false finding. That WIP had a plane-only cut and ran past 900 s.
-- **What.** An `Against(k)` item scores `min(sd_k, 2 allowed - d_k)`, where `d_k` is the point's distance from face `k`'s surface.
-  - The lower bound takes `d_k` at the foot, which is never below the distance.
-  - Each piece's upper bound is capped at `2 allowed - (floor - reach)`. Here `floor` is `Surface::distance_floor` from the piece's middle over face `k`'s uv box: certified for analytic surfaces in closed form, and for NURBS through Bezier hulls. `reach` is the piece box's reach from the middle.
-  - A piece proved farther off than the allowance is never a crossing. No allowance is widened and no count stop is added.
-  - The cut runs only on `Against` items, which exist only on coincident pairs. It only lowers bounds, so it can remove findings and undecideds but never add one.
-- **Result on 26809 Source.** No finding. One Undecided AtAllowance, (58, 59) [0.0099828, 0.0099917] against 0.0099862, and the pair alone takes 1.9 s.
+- **What.** An `Against(k)` item scores `sd_k` only where the point lies within the allowance of face `k`'s surface. Off the surface by more, the point is no point of the shared piece and is never a crossing. No allowance is widened and no count stop is added.
+  - **Lower bound.** A point counts with its `sd` lower bound where its foot's distance `g` is within the allowance. `g` is never below the true distance. Past that, the point has no lower bound (`-inf`).
+  - **Upper bound.** A piece scores nothing (`-inf`) where `Surface::distance_floor` from its middle, less the box's reach, is past the allowance. The floor is taken over face `k`'s uv box: closed form for analytic surfaces, Bezier hulls for NURBS.
+  - **Depth.** The depth of a crossing within the coincidence is still its `sd`.
+  - **Why not the first form.** The first form, `min(sd, 2 allowed - d)`, capped every coincident depth at `2 allowed`. CI failed on it: `faces_cross_shared::sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross` reported depth 2e-5 instead of about 1e-3.
+  - **Only on coincident pairs.** The cut runs only on `Against` items, which exist only on coincident pairs.
+- **Result on 26809 Source.** No finding. One Undecided AtAllowance, (58, 59) [0.0096237, 0.0096327] against 0.0096254 on main 913c10341, whose rim accuracies differ, and the pair alone takes about 1 s.
   - Face 58's rim edge 34 rises straight above face 59's own rim edge 33 from their common corner. Its `sd` against 59 there is the distance to edge 33, which is its height `d`.
-  - So the score is `min(d, 2 allowed - d)` and reaches the allowance where `d` does. Any score that counts 3D distance to the face's boundary does the same.
+  - So the score is `d`, up to the allowance where the rim leaves the strip. Any score that counts 3D distance to the face's boundary does the same.
   - Scoring the foot's depth in the face is slice 2 (ruled 12-08): planes first, then curved surfaces with a proved Lipschitz factor for the foot map. That slice is what unblocks Source as SolidCraft's default.
 - **Cost** (instructions:u, one pinned core, best of 2; full Scope::Full check = build plus check, minus build only; main fbc78fe0b vs this):
   - 26809 Source check: 250.47G -> 265.67G, **+6.1%**. Main stops at the false Over; this branch runs the pair to AtAllowance.
