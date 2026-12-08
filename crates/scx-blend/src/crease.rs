@@ -1422,7 +1422,7 @@ fn made_faces(plan: &Plan, rounds: &[Round], changes: &Changes) -> Vec<MadeFace>
                 edge: r.edge,
                 chain: r.chain,
                 ask: r.ask,
-                blend,
+                blend: crate::MadeBlend::Rolled(blend),
             });
         }
     }

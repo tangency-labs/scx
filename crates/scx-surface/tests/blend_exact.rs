@@ -867,3 +867,43 @@ fn the_section_is_exact_where_both_faces_share_a_turn_or_a_slide() {
     assert!(exact(&flat(Vec3::new(0.0, 1.0, 0.0)), &wall));
     assert!(!exact(&cone, &flat(Vec3::new(1.0, 0.0, 0.0))));
 }
+
+/// The progress of a ball rolled round a boss or in a hole, against its closed form (row
+/// `PF2330`): the centres run on the circle of radius `rho` about the axis, `|c'| = rho` and
+/// `c'' = -rho` along the outward radius `e`, so the progress `|c'|^2 - (p - c) . c''` at a
+/// point `p` of the section is `rho^2 + rho (p - c) . e`. The section runs from the floor's
+/// foot (`(p - c) . e = 0`) to the wall's (`-r` round a boss, `+r` in a hole), so its least
+/// is `rho (rho - r)` round a boss and `rho^2` in a hole. [`Blend::progress_below`] bounds it
+/// from above, to within the station's rounding, and [`Blend::progress`] reads it over
+/// `|c'|^2`.
+#[test]
+fn the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above() {
+    for (big, r, hole) in [
+        (3.0, 1.0, false),
+        (2.0, 0.25, false),
+        (5.0, 1.0, true),
+        (1.5, 1.0, true),
+    ] {
+        let b = boss(big, r, hole, Size::Constant(mm(r)), Section::Circle);
+        let rho = if hole { big - r } else { big + r };
+        let least = if hole { rho * rho } else { rho * (rho - r) };
+        let mut cache = StationCache::new();
+        for t in [0.0, 1.0, 2.5, 4.0] {
+            let s = b.station_in(t, &mut cache).unwrap();
+            let what = format!("{big} {r} {hole} {t}");
+            let p = b.progress(&s, true).unwrap();
+            assert!((p - least / (rho * rho)).abs() < 1e-9, "{what}: {p}");
+            for arc in [false, true] {
+                let below = b.progress_below(&s, arc).unwrap();
+                assert!(
+                    below >= least * (1.0 - 1e-12),
+                    "{what} {arc}: {below} < {least}"
+                );
+                assert!(
+                    below <= least * (1.0 + 1e-9),
+                    "{what} {arc}: {below} > {least}"
+                );
+            }
+        }
+    }
+}

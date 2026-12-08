@@ -975,6 +975,59 @@ impl Blend {
     pub fn progress(&self, s: &Station, arc: bool) -> Option<f64> {
         progress_of(self, s, arc).map(|(least, cp2)| least / cp2)
     }
+
+    /// A certified upper bound on the least progress at the station `s`, the numerator of
+    /// [`Self::progress`] (`|c'|^2 > 0`, so its sign is the verdict's): below zero, the balls'
+    /// envelope is proved to fold back at `s` (row `PF2330`). The progress is enclosed over
+    /// the station's proved series at each foot, and with `arc` at the point of the touch
+    /// circle's arc where [`Self::progress`] reads its least: a point taken on the arc
+    /// between the feet in the enclosed frame (a non-negative mix of the radii to the feet,
+    /// scaled to the circle), so the true least is no more than any of them. `None` where the
+    /// series is not had or does not enclose the progress.
+    #[must_use]
+    pub fn progress_below(&self, s: &Station, arc: bool) -> Option<f64> {
+        let x = station_x(s);
+        let ov = station::over(self, Ivl::from(s.t()), Approach::Above, x)?;
+        let sol = station_solved(self, Ivl::from(s.t()), Approach::Above, x, &ov, 3)?;
+        let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
+        let feet = &sol.feet;
+        let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
+        let cpp = at(feet.c, 2) * Ivl::from(2.0);
+        let (r, rp, rpp) = (feet.r.at(0), feet.r.at(1), feet.r.at(2) * Ivl::from(2.0));
+        let a0 = cp.dot(cp) - rp * rp - r * rpp;
+        let [f0, f1] = feet.f.map(|f| at(f, 0));
+        let term = |p: Vec3<Ivl>| (a0 - (p - c).dot(cpp)).hi;
+        let mut most = term(f0).min(term(f1));
+        if arc {
+            // the arc's point at the angle of `progress_of`'s least, read at the middles
+            let mid = |v: Vec3<Ivl>| Vec3::new(v.x.mid(), v.y.mid(), v.z.mid());
+            let (cm, cpm, cppm) = (mid(c), mid(cp), mid(cpp));
+            let (f0m, f1m) = (mid(f0), mid(f1));
+            let mm = cm + cpm * ((f0m - cm).dot(cpm) / cpm.dot(cpm));
+            let (e1, q) = (f0m - mm, f1m - mm);
+            let rho = e1.length();
+            let e1 = e1 * (1.0 / rho);
+            let e2 = q - e1 * q.dot(e1);
+            let (e2, len) = (e2 * (1.0 / e2.length()), e2.length());
+            let phi = fmath::atan2(q.dot(e2), q.dot(e1));
+            let star = fmath::atan2(e2.dot(cppm), e1.dot(cppm));
+            if len > 0.0 && rho > 0.0 && star > 0.0 && star < phi {
+                // the slerp weights of `star` between the radii to the feet: both positive
+                let (wa, wb) = (fmath::sin(phi - star), fmath::sin(star));
+                let cp2 = cp.dot(cp);
+                if cp2.lo > 0.0 {
+                    let mm = c + cp * ((f0 - c).dot(cp) / cp2);
+                    let (ra, rb) = (f0 - mm, f1 - mm);
+                    let w = ra * Ivl::from(wa) + rb * Ivl::from(wb);
+                    let (rho, wl) = (ra.norm(), w.norm());
+                    if wl.lo > 0.0 {
+                        most = most.min(term(mm + w * (rho / wl)));
+                    }
+                }
+            }
+        }
+        most.is_finite().then_some(most)
+    }
 }
 
 /// [`Blend::progress`]: the least progress and `|c'|^2`.
