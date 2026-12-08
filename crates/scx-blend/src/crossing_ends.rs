@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Chamfers whose Ends meet across an edge not asked, built in two passes (pin #19065,
+//! Chamfers whose Ends meet across an edge not asked, built in passes (pin #19065, #3184,
 //! `blend_corner::crossing_ends`).
 //!
 //! Two chamfered edges `E_i` and `E_j` on a face `A` end at the two vertices `V_i`, `V_j`
@@ -11,7 +11,7 @@
 //!
 //! A chamfer between two planes keeps, near the corner, the half-space on the material's
 //! side of its plane, and the part it leaves is the part's intersection with those
-//! half-spaces. Intersections commute, so the edges chamfered in two passes, no two edges
+//! half-spaces. Intersections commute, so the edges chamfered in passes, no two edges
 //! of one pass meeting this way, build the same solid as the joint chamfer would: each End
 //! of the second pass is the single-edge End on the first pass's chamfer.
 //!
@@ -29,9 +29,11 @@
 //! Only equal chamfers of straight convex edges between two planes are planned. A meeting
 //! end is a vertex of three edges, with `A`'s corner convex there; `e` is a line not asked,
 //! its other face a plane. Asked edges that share a vertex go in one pass, so every corner
-//! the joint construction would build between them is built by it in that pass. The
-//! meeting pairs must split the asked edges into two passes (an odd ring of them does not,
-//! and is left to the joint construction). Decided from the geometry before anything is
+//! the joint construction would build between them is built by it in that pass. Where such
+//! a run links the two picks of a meeting, the later pick leaves the run and goes alone (the
+//! earlier where the later runs straight on into another pick, or keeps a facet's corner);
+//! the runs are then coloured over the meetings, two passes where they close no odd ring and
+//! a third where they do. Decided from the geometry before anything is
 //! built: topology, one tangent per edge end, and each asked edge's convexity.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
@@ -225,10 +227,12 @@ fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
     leaves(p, vi, mp, b.point(), mq, q.size) && leaves(q, vj, mq, a.point(), mp, p.size)
 }
 
-/// `asks` split into the two passes of chamfers whose Ends meet across an edge not asked
-/// (the module docs), each pass's asks keeping their sizes and order; `None` where the
-/// asks are not all equal chamfers of convex lines between planes, no two meet that way,
-/// or the meetings do not split them into two passes.
+/// `asks` split into the passes of chamfers whose Ends meet across an edge not asked (the
+/// module docs), each pass's asks keeping their sizes and order; `None` where the asks are
+/// not all equal chamfers of convex lines between planes, no two meet that way, or a run that
+/// links a meeting's two picks has no pick that may go alone. With `facet` (the corner asked
+/// as [`ChamferCorner::Facet`](crate::ChamferCorner::Facet)) a pick ending at a corner whose
+/// every edge is asked stays in its run, so the joint construction builds that facet.
 ///
 /// # Errors
 ///
@@ -237,9 +241,10 @@ fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
 pub(crate) fn passes(
     body: &Brep,
     asks: &[BlendAsk],
+    facet: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[Vec<BlendAsk>; 2]>, PlanError> {
+) -> Result<Option<Vec<Vec<BlendAsk>>>, PlanError> {
     let mut picks: Vec<Pick> = Vec::new();
     for a in asks {
         let Size::Chamfer(Chamfer::Equal(d)) = a.size else {
@@ -259,27 +264,6 @@ pub(crate) fn passes(
     if count < 2 {
         return Ok(None);
     }
-    // picks sharing a vertex go together: each pick's component, named by its first member
-    let mut component: Vec<usize> = (0..count).collect();
-    for i in 0..count {
-        for j in 0..i {
-            let (Some(p), Some(q)) = (picks.get(i), picks.get(j)) else {
-                continue;
-            };
-            if !p.ends.iter().any(|v| q.ends.contains(v)) {
-                continue;
-            }
-            let (Some(&ci), Some(&cj)) = (component.get(i), component.get(j)) else {
-                continue;
-            };
-            let (keep, merge) = (ci.min(cj), ci.max(cj));
-            for c in &mut component {
-                if *c == merge {
-                    *c = keep;
-                }
-            }
-        }
-    }
     let mut candidates = Vec::new();
     for i in 0..count {
         for j in 0..i {
@@ -297,76 +281,155 @@ pub(crate) fn passes(
         }
     }
     let roundoff = gamma(64);
-    let mut joins = Vec::new();
+    let mut meetings: Vec<[usize; 2]> = Vec::new();
     for c in &candidates {
-        if !meets(body, &picks, c, roundoff) {
-            continue;
+        if meets(body, &picks, c, roundoff) && !meetings.contains(&c.picks) {
+            meetings.push(c.picks);
         }
-        let [i, j] = c.picks;
-        let (Some(&ci), Some(&cj)) = (component.get(i), component.get(j)) else {
-            return Ok(None);
-        };
-        if ci == cj {
-            return Ok(None);
-        }
-        joins.push((ci, cj));
     }
-    if joins.is_empty() {
+    if meetings.is_empty() {
         return Ok(None);
     }
-    // two-colour the components over the meetings, breadth first from the earliest
-    let mut colour: Vec<Option<bool>> = vec![None; count];
+    // the pairs of picks that share a vertex, and the picks that run straight on there into
+    // another pick (two edges in line: a side split in two)
+    let mut adjacent: Vec<[usize; 2]> = Vec::new();
+    let mut in_line = vec![false; count];
+    for i in 0..count {
+        for j in 0..i {
+            let (Some(p), Some(q)) = (picks.get(i), picks.get(j)) else {
+                continue;
+            };
+            let mut touch = false;
+            for &v in &p.ends {
+                if !q.ends.contains(&v) {
+                    continue;
+                }
+                touch = true;
+                let across = match (leaving(body, p.edge, v), leaving(body, q.edge, v)) {
+                    (Some(a), Some(b)) => a.cross(b).length(),
+                    _ => f64::NAN,
+                };
+                // in line, or no direction to tell (NaN): kept with its run
+                if across.is_nan() || across <= roundoff {
+                    for x in [i, j] {
+                        if let Some(line) = in_line.get_mut(x) {
+                            *line = true;
+                        }
+                    }
+                }
+            }
+            if touch {
+                adjacent.push([i, j]);
+            }
+        }
+    }
+    // asked for facets, a pick ending at a corner whose every edge is asked stays in its run:
+    // built in turns, that corner would be the mitre
+    let mut keeps_corner = vec![false; count];
+    if facet {
+        for (keep, p) in keeps_corner.iter_mut().zip(&picks) {
+            *keep = p.ends.iter().any(|&v| {
+                let at = degree(body, v);
+                at >= 3 && picks.iter().filter(|q| q.ends.contains(&v)).count() == at
+            });
+        }
+    }
+    // picks sharing a vertex go together, so the joint construction builds their corner;
+    // where such a run links the two picks of a meeting (a box's four top edges after one
+    // upright edge was chamfered), the later pick of the meeting goes alone, or the earlier
+    // one where the later runs straight on into another pick (built apart, it would split
+    // its chamfer in two) or keeps a facet's corner
+    let mut detached = vec![false; count];
+    let mut component = components(count, &adjacent, &detached);
+    while let Some(&[i, j]) = meetings
+        .iter()
+        .find(|[i, j]| component.get(*i) == component.get(*j))
+    {
+        let free = |p: usize| {
+            in_line.get(p) == Some(&false)
+                && keeps_corner.get(p) == Some(&false)
+                && detached.get(p) == Some(&false)
+        };
+        let Some(alone) = [i.max(j), i.min(j)].into_iter().find(|&p| free(p)) else {
+            return Ok(None);
+        };
+        if let Some(slot) = detached.get_mut(alone) {
+            *slot = true;
+        }
+        component = components(count, &adjacent, &detached);
+    }
+    // colour the runs over the meetings, breadth first from the earliest, each the first
+    // pass none of its coloured neighbours takes: two passes where the meetings close no odd
+    // ring, a third where they do (a box's top edges after three upright edges were
+    // chamfered)
+    let mut pass_of: Vec<Option<usize>> = vec![None; count];
+    let mut seen = vec![false; count];
     let mut queue = Vec::with_capacity(count);
+    let mut taken = Vec::new();
     for start in 0..count {
-        if component.get(start) != Some(&start) || colour.get(start) != Some(&None) {
+        if component.get(start) != Some(&start) || seen.get(start) != Some(&false) {
             continue;
         }
-        if let Some(c) = colour.get_mut(start) {
-            *c = Some(false);
+        if let Some(s) = seen.get_mut(start) {
+            *s = true;
         }
         queue.clear();
         queue.push(start);
         let mut next = 0;
         while let Some(&at) = queue.get(next) {
             next += 1;
-            let Some(Some(here)) = colour.get(at).copied() else {
-                continue;
-            };
-            for &(a, z) in &joins {
-                let other = if a == at {
-                    z
-                } else if z == at {
-                    a
+            taken.clear();
+            for &[a, z] in &meetings {
+                let (Some(&ca), Some(&cz)) = (component.get(a), component.get(z)) else {
+                    return Ok(None);
+                };
+                let other = if ca == at {
+                    cz
+                } else if cz == at {
+                    ca
                 } else {
                     continue;
                 };
-                match colour.get(other).copied().flatten() {
-                    Some(there) if there == here => return Ok(None),
-                    Some(_) => {}
-                    None => {
-                        if let Some(c) = colour.get_mut(other) {
-                            *c = Some(!here);
-                        }
-                        queue.push(other);
-                    }
+                if let Some(pass) = pass_of.get(other).copied().flatten() {
+                    taken.push(pass);
+                } else if let Some(s) = seen.get_mut(other).filter(|s| !**s) {
+                    *s = true;
+                    queue.push(other);
                 }
             }
-        }
-    }
-    let mut turns: [Vec<BlendAsk>; 2] = [Vec::new(), Vec::new()];
-    let mut i = 0;
-    for a in asks {
-        let mut edges: [Vec<EdgeId>; 2] = [Vec::new(), Vec::new()];
-        for &e in &a.edges {
-            let side = component
-                .get(i)
-                .and_then(|&c| colour.get(c).copied().flatten());
-            let Some(second) = side else {
+            // at most `count` passes are taken, so one of `0..=count` is free
+            let (Some(free), Some(slot)) = (
+                (0..=count).find(|p| !taken.contains(p)),
+                pass_of.get_mut(at),
+            ) else {
                 return Ok(None);
             };
-            if let Some(to) = edges.get_mut(usize::from(second)) {
-                to.push(e);
-            }
+            *slot = Some(free);
+        }
+    }
+    let mut pass_index = Vec::with_capacity(count);
+    for i in 0..count {
+        let Some(n) = component
+            .get(i)
+            .and_then(|&c| pass_of.get(c).copied().flatten())
+        else {
+            return Ok(None);
+        };
+        pass_index.push(n);
+    }
+    let last = pass_index.iter().copied().max().unwrap_or(0);
+    if last == 0 {
+        return Ok(None);
+    }
+    let mut turns: Vec<Vec<BlendAsk>> = vec![Vec::new(); last + 1];
+    let mut i = 0;
+    for a in asks {
+        let mut edges: Vec<Vec<EdgeId>> = vec![Vec::new(); last + 1];
+        for &e in &a.edges {
+            let Some(to) = pass_index.get(i).and_then(|&n| edges.get_mut(n)) else {
+                return Ok(None);
+            };
+            to.push(e);
             i += 1;
         }
         for (turn, edges) in turns.iter_mut().zip(edges) {
@@ -383,4 +446,28 @@ pub(crate) fn passes(
         return Ok(None);
     }
     Ok(Some(turns))
+}
+
+/// Each pick's run, named by its first member: picks sharing a vertex (the pairs `adjacent`)
+/// go together, except that a detached pick stands alone.
+fn components(count: usize, adjacent: &[[usize; 2]], detached: &[bool]) -> Vec<usize> {
+    let mut component: Vec<usize> = (0..count).collect();
+    for &[i, j] in adjacent {
+        if detached.get(i) != Some(&false) || detached.get(j) != Some(&false) {
+            continue;
+        }
+        let (Some(&ci), Some(&cj)) = (component.get(i), component.get(j)) else {
+            continue;
+        };
+        if ci == cj {
+            continue;
+        }
+        let (keep, merge) = (ci.min(cj), ci.max(cj));
+        for c in &mut component {
+            if *c == merge {
+                *c = keep;
+            }
+        }
+    }
+    component
 }

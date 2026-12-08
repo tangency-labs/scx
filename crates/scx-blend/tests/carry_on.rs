@@ -285,15 +285,18 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
 
 /// A blend built by the run-out, the pin's retry after the blend's refusal (RD47), is recorded
 /// owing `Owed::PinRetry`: the made faces' edges carry it, and the report warns of it. The
-/// L's cove chamfer ending on the cylinder ([`a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it`])
-/// is refused there and carried on. (The groove's top front edges were the case here until
+/// L's cove chamfer 6 ending on the radius 5 cylinder
+/// ([`a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it`]) is refused there and
+/// carried on. (The radius 10 cylinder's was the case here until a rail leaving on the end
+/// face's own corner ended there, `plan::end_face_corner`: it now builds at once, to the same
+/// truth.) (The groove's top front edges were the case here until
 /// the groove's chamfers were measured along the cylinder, pin #25592: they now build at once,
 /// as the pin's do, `the_groove_s_top_front_edges_build_at_once_as_the_pin_s`.)
 #[test]
 fn a_run_out_records_the_pin_retry_that_built_it() {
     use scx_brep::op::WarningKind;
     use scx_num::cert::Owed;
-    let (grooved, _) = cut_l(10.0, [20.0, 38.0]);
+    let (grooved, _) = cut_l(5.0, [18.0, 30.0]);
     let ask = BlendAsk {
         edges: vec![edge_near(&grooved, p(20.0, 20.0, 10.0))],
         size: Size::Chamfer(Chamfer::Equal(mm(6.0))),
