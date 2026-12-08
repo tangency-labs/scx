@@ -419,27 +419,28 @@ pub(crate) fn corner(
     // the sides: K fb to fa (v = 0), T tb to ta (v = 1), B fb to tb (u = 0), A fa to ta (u = 1)
     // each round's patch and the sides' ends in its parameters: an analytic round's one
     // rational Bezier patch (`v` 0 at `from`, 1 at `to`), a net round's own net about the
-    // ends (row `PF1717`)
+    // ends (row `PF1717`); A's and B's sides end at their mates, on their sections
     let patch_of = |all: &mut [Vec<BlendFace>],
                     i: usize,
                     from: (FaceId, Point3),
-                    to: (FaceId, Point3)|
+                    to: NetEnd|
      -> Result<(Srf, [f64; 2], [f64; 2]), CornerError> {
         let e = edge_of(i)?;
         let f = face_at(all, x_of(&xs, i)?)?;
         if f.exact.is_some() {
-            let srf = round_patch(plan, e, from.1, to.1).map_err(CornerError::Mixed)?;
+            let to = to.point();
+            let srf = round_patch(plan, e, from.1, to).map_err(CornerError::Mixed)?;
             let u0 = u_of(plan, e, &srf, from.1).map_err(CornerError::Mixed)?;
-            let u1 = u_of(plan, e, &srf, to.1).map_err(CornerError::Mixed)?;
+            let u1 = u_of(plan, e, &srf, to).map_err(CornerError::Mixed)?;
             Ok((srf, [u0, 0.0], [u1, 1.0]))
         } else {
             net_patch(f, from, to, tol)
                 .ok_or(CornerError::Mixed(MixedError::NotClosedForm { edge: e }))
         }
     };
-    let (srf_k, k0, k1) = patch_of(all, k, (fb_face, fb), (fa_face, fa))?;
-    let (srf_a, a0, a1) = patch_of(all, a, (fa_face, fa), (top, ta))?;
-    let (srf_b, b0, b1) = patch_of(all, b, (fb_face, fb), (top, tb))?;
+    let (srf_k, k0, k1) = patch_of(all, k, (fb_face, fb), NetEnd::At(fa_face, fa))?;
+    let (srf_a, a0, a1) = patch_of(all, a, (fa_face, fa), NetEnd::Mate(top, ta))?;
+    let (srf_b, b0, b1) = patch_of(all, b, (fb_face, fb), NetEnd::Mate(top, tb))?;
     let (uk0, uk1) = (k0[0], k1[0]);
     // K's side leaves each end in the direction whose twist agrees with the neighbour's
     // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
@@ -895,9 +896,11 @@ pub(crate) const FIELD_PIECES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FillBlend {
     /// The homogeneous sides and ribbons, the mean of the ribbons' twists: the Mixed
-    /// corner's fill, whose tests hold its volumes and angles to it (its sides polynomial or
-    /// nearly so there; the pin's Euclidean blend moves the 3x2 volume toward the pin's and
-    /// the creased-arm volume away: row `PF2385`).
+    /// corner's fill. Settled by the seam angle, whose truth is 0 (row `PF2385`): the worst
+    /// angle between the patch and its sides is 0.112 degrees on the 3x2 corner and the
+    /// `pm1_8c` stair and 0.124 on the creased arm, where the pin's Euclidean blend reaches
+    /// 0.428 and 0.100; it moves the 3x2 volume toward the pin's and the creased-arm volume
+    /// away, and neither has a closed form.
     Homogeneous,
     /// The sides in Euclidean space with the fields' mean twists, as the pin
     /// ([`algebra::coons_euclid`]): exact on rational sides (row `PF2327`).
@@ -1242,15 +1245,42 @@ fn rail_param(r: &FaceRail, p: Point3, tol: f64) -> Option<f64> {
     (foot.distance <= tol).then_some(foot.at)
 }
 
+/// Where a net round's side for the corner ends ([`net_patch`]).
+#[derive(Clone, Copy)]
+pub(crate) enum NetEnd {
+    /// At this point of the rail on this face, its rail parameter found by inversion.
+    At(FaceId, Point3),
+    /// At the mate of the side's start on the rail on this face: that rail's point at the
+    /// start's own rail parameter (a section's two ends, [`net_mate`]), not inverted again,
+    /// so both ends hold the one station to the bit and the side is the net's section
+    /// there. The point is the mate's, which an analytic round reads.
+    Mate(FaceId, Point3),
+}
+
+impl NetEnd {
+    const fn point(self) -> Point3 {
+        match self {
+            Self::At(_, p) | Self::Mate(_, p) => p,
+        }
+    }
+}
+
 /// A net round's patch for the corner's sides (row `PF1717`): its net (a blend face's
 /// placed net, or a NURBS face) over the knot spans that hold the ends `from` and `to` in `u`
 /// (the spine parameter), whole in `v` (the section), with each end's `uv` (its rail's
-/// parameter, by inversion, on the rail's pcurve, the line `v = const`). `None` where an end
-/// is on no rail of `f`, or the net is not a clamped one.
+/// parameter on the rail's pcurve, the line `v = const`: `from`'s and an [`NetEnd::At`] end's
+/// by inversion, a [`NetEnd::Mate`] end's `from`'s own). `None` where an end is on no rail of
+/// `f`, or the net is not a clamped one.
+///
+/// A mate's parameter is not found by inverting its point again (PF2388): that lands within
+/// rounding of the start's, but where it is not the same to the bit the side is no longer a
+/// constant-`u` line ([`in_params`]), and its image and the corner face built from it differ
+/// (`a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill`: one
+/// corner face of four mirror images had area 4.84454438 for the others' 4.84400619).
 pub(crate) fn net_patch(
     f: &BlendFace,
     from: (FaceId, Point3),
-    to: (FaceId, Point3),
+    to: NetEnd,
     tol: f64,
 ) -> Option<(Srf, [f64; 2], [f64; 2])> {
     let net: &NurbsSurface<3> = match &f.surface {
@@ -1258,13 +1288,20 @@ pub(crate) fn net_patch(
         Surface::Nurbs(n) => n,
         _ => return None,
     };
-    let uv = |(face, p): (FaceId, Point3)| -> Option<[f64; 2]> {
+    let at = |face: FaceId, t: f64| -> Option<[f64; 2]> {
         let r = f.rails.iter().find(|r| r.face == face)?;
-        let t = rail_param(r, p, tol)?;
         let q = r.on_blend.point(t);
         Some([q.x, q.y])
     };
-    let (p0, p1) = (uv(from)?, uv(to)?);
+    let param = |(face, p): (FaceId, Point3)| -> Option<f64> {
+        rail_param(f.rails.iter().find(|r| r.face == face)?, p, tol)
+    };
+    let t0 = param(from)?;
+    let p0 = at(from.0, t0)?;
+    let p1 = match to {
+        NetEnd::At(face, p) => at(face, param((face, p))?)?,
+        NetEnd::Mate(face, _) => at(face, t0)?,
+    };
     let (lo, hi) = (p0[0].min(p1[0]), p0[0].max(p1[0]));
     let knots: Vec<f64> = net
         .knot_vector(ParamAxis::U)
@@ -2090,6 +2127,88 @@ fn in_params(p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Vec<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A net round over a bilinear net whose rails are the lines from `o0` and `o1` along a
+    /// skew direction, each by the spine parameter `t` in `[-5, 5]` (`u = t`, `v` 0 and 1).
+    fn net_round(o0: Point3, o1: Point3, d: Vec3) -> BlendFace {
+        let u = KnotVector::new(1, vec![-5.0, -5.0, 5.0, 5.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for t in [-5.0, 5.0] {
+            for o in [o0, o1] {
+                let p = o + d * t;
+                points.push([p.x, p.y, p.z]);
+            }
+        }
+        let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let rail = |face: u32, o: Point3, v: f64| FaceRail {
+            face: FaceId::from_raw(face),
+            curve: Curve::Line(scx_curve::Line::new(o, d).unwrap()),
+            over: Extent1d::new(-5.0, 5.0).unwrap(),
+            on_blend: Curve2::Line(
+                scx_curve::Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap(),
+            ),
+            on_support: Curve2::Line(
+                scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+            ),
+            closed_form: true,
+            bound: None,
+            pole: false,
+        };
+        let end = FaceEnd::Corner {
+            vertex: VertexId::from_raw(0),
+        };
+        BlendFace {
+            edge: EdgeId::from_raw(0),
+            surface,
+            exact: None,
+            proof: None,
+            sampled: None,
+            rails: [rail(0, o0, 0.0), rail(1, o1, 1.0)],
+            ends: [end.clone(), end],
+            turned: [None, None],
+            ends_owed: [[None; 2]; 2],
+        }
+    }
+
+    /// Row `PF2388`: a section side from a rail point to its mate on the other rail
+    /// ([`net_mate`]) ends at the start's own station, to the bit, so the side is the net's
+    /// `u` line ([`in_params`]) wherever the mate's point would invert a rounding away.
+    #[test]
+    fn a_net_sections_mate_holds_its_starts_station_to_the_bit() {
+        let d = Vec3::new(0.3, -0.7, 0.648_074_069_840_786);
+        let f = net_round(Point3::new(1.1, 2.3, -0.7), Point3::new(-0.4, 3.9, 1.3), d);
+        let mut inverted_apart = 0;
+        for i in 0..64 {
+            let t = -4.9 + 9.8 * f64::from(i) / 63.0;
+            let from = (FaceId::from_raw(0), f.rails[0].curve.point(t));
+            let (_, mate_dir) = net_mate(&f, from, FaceId::from_raw(1), 1e-9).unwrap();
+            let mate = f.rails[1].curve.point(t);
+            assert!(
+                (mate_dir.normalized().unwrap().as_vec() - d.normalized().unwrap().as_vec())
+                    .length()
+                    < 1e-12
+            );
+            let (_, p0, p1) =
+                net_patch(&f, from, NetEnd::Mate(FaceId::from_raw(1), mate), 1e-9).unwrap();
+            assert_eq!(p0[0].to_bits(), p1[0].to_bits(), "t {t}: {p0:?} {p1:?}");
+            assert_eq!((p0[1], p1[1]), (0.0, 1.0));
+            assert_eq!(in_params(p0, p1, [0.0, 0.0]).len(), 2, "t {t}");
+            let (_, q0, q1) =
+                net_patch(&f, from, NetEnd::At(FaceId::from_raw(1), mate), 1e-9).unwrap();
+            assert!((q1[0] - q0[0]).abs() <= 1e-12, "t {t}");
+            if q0[0].to_bits() != q1[0].to_bits() {
+                inverted_apart += 1;
+            }
+        }
+        // the mates' own inversions land a rounding off their starts' stations for some `t`
+        // (28 of the 64): the case the side must not read
+        assert!(
+            inverted_apart > 0,
+            "no mate inverted a rounding apart: the test reads nothing"
+        );
+    }
 
     fn frame_at(o: Point3) -> scx_num::frame::Frame {
         scx_num::frame::Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()

@@ -68,7 +68,7 @@ use crate::corner::{
 use crate::geom::{FaceEnd, Rib};
 use crate::law_ball::{Leg, leg};
 use crate::mixed::algebra::{self, Crv};
-use crate::mixed::concave_nxn::{FillBlend, net_patch, pin_fill};
+use crate::mixed::concave_nxn::{FillBlend, NetEnd, net_patch, pin_fill};
 use crate::mixed::round::{patch_of, to_curve};
 use crate::mixed::tangent_sides::{On, tangent_to_sides};
 use crate::plan::{Bend, Corner, CornerKind, Plan};
@@ -389,7 +389,8 @@ fn net_side(
     to: (FaceId, Point3),
     reach: f64,
 ) -> Result<Side, CornerError> {
-    let (srf, p0, p1) = net_patch(f, from, to, reach).ok_or(CornerError::Patch)?;
+    let (srf, p0, p1) =
+        net_patch(f, from, NetEnd::At(to.0, to.1), reach).ok_or(CornerError::Patch)?;
     let line = Crv {
         brk: vec![0.0, 1.0],
         seg: vec![vec![[p0[0], p0[1], 0.0, 1.0], [p1[0], p1[1], 0.0, 1.0]]],

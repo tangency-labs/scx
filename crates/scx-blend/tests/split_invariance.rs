@@ -781,21 +781,13 @@ rows! {
     bossfoot_3strips_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 11.8], Z), split(BOSS, [0.0, 0.0, 12.5], Z)], &[];
 
     // a slanted split the rail crosses partway
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_round: Box, Round, [SLANT_TOP], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_chamfer: Box, Chamfer, [SLANT_TOP], &[];
-    #[ignore = "PF2356: the slanted split across both bands: Geom Crossing; parity: the pin fails too"]
     twoedges_slant_both_round: TwoEdges, Round, [split(TOP, [0.0, 2.0, 0.0], [-0.65, 1.0, 0.0])], &[];
-    #[ignore = "PF2356: the slanted split across both bands: Geom Crossing; parity: the pin fails too"]
     twoedges_slant_both_chamfer: TwoEdges, Chamfer, [split(TOP, [0.0, 2.0, 0.0], [-0.65, 1.0, 0.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_floor_round: LBlock, Round, [split(FLOOR, [0.0, 18.0, 0.0], [0.1, 1.0, 0.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 18.0, 0.0], [0.1, 1.0, 0.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_wall_round: LBlock, Round, [split(WALL, [20.0, 0.0, 14.0], [0.1, 0.0, 1.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     lblock_slant_wall_chamfer: LBlock, Chamfer, [split(WALL, [20.0, 0.0, 14.0], [0.1, 0.0, 1.0])], &[];
     #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     cylrim_slant_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
@@ -805,9 +797,7 @@ rows! {
     bossfoot_slant_cyl_round: BossFoot, Round, [split(BOSS, [30.0, 30.0, 13.0], [0.05, 0.0, 1.0])], &[];
     #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     bossfoot_slant_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [30.0, 30.0, 13.0], [0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     halfcyl_slant_side_round: HalfCyl, Round, [split(HC_SIDE, [-7.5, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
-    #[ignore = "PF2354: the slanted split across the rail: PassesOverEndFace; parity: the pin fails too"]
     halfcyl_slant_side_chamfer: HalfCyl, Chamfer, [split(HC_SIDE, [-7.5, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
 
     // a split reaching the picked edge
@@ -854,9 +844,7 @@ rows! {
     corner3_slant_top_chamfer: Corner3, Chamfer, [SLANT_TOP], C3_TOP;
 
     // a Join
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); gap: the pin builds it"]
     boxjoin_slant_top_round: BoxJoin, Round, [SLANT_TOP], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); gap: the pin builds it"]
     boxjoin_slant_top_chamfer: BoxJoin, Chamfer, [SLANT_TOP], &[];
     boxjoin_slant_front_round: BoxJoin, Round, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
     #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
@@ -875,15 +863,14 @@ rows! {
     boxjoin_slant_top_g2: BoxJoin, G2, [SLANT_TOP], &[];
     #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
     boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
     corner3_none_g2: Corner3, G2, [], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
     corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
 
     // two distances, the first along the split face
     box_none_chamfer2: Box, Chamfer2, [], &[];
     box_1strip_chamfer2: Box, Chamfer2, [split(TOP, [0.0, 2.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_chamfer2: Box, Chamfer2, [SLANT_TOP], &[];
     box_across_chamfer2: Box, Chamfer2, [split(TOP, [15.0, 0.0, 0.0], X)], BOX_HALVES;
     lblock_1strip_floor_chamfer2: LBlock, Chamfer2, [split(FLOOR, [0.0, 18.0, 0.0], Y)], &[];
@@ -895,10 +882,8 @@ rows! {
     #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     cylrim_slant_side_chamfer2: CylRim, Chamfer2, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
     halfcyl_none_chamfer2: HalfCyl, Chamfer2, [], &[];
-    #[ignore = "PF2373: the slanted split across the rail: Geom RibNeedsGeneral; parity: the pin fails too"]
     halfcyl_slant_side_chamfer2: HalfCyl, Chamfer2, [HC_SLANT], &[];
     boxjoin_none_chamfer2: BoxJoin, Chamfer2, [], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     boxjoin_slant_top_chamfer2: BoxJoin, Chamfer2, [SLANT_TOP], &[];
     #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
     boxjoin_slant_front_chamfer2: BoxJoin, Chamfer2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
@@ -906,7 +891,6 @@ rows! {
     #[ignore = "PF2351: the slanted split in the corner band is unrolled (Unrolled Section); parity: the pin fails too"]
     corner3_slant_top_chamfer2: Corner3, Chamfer2, [SLANT_TOP], C3_TOP;
     halfcyljoin_none_chamfer2: HalfCylJoin, Chamfer2, [], &[];
-    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; gap: the pin builds it"]
     halfcyljoin_slant_side_chamfer2: HalfCylJoin, Chamfer2, [HC_SLANT], &[];
     halfcyl3_none_chamfer2: HalfCyl3, Chamfer2, [], &[];
     #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; parity: the pin fails too"]
@@ -916,14 +900,12 @@ rows! {
     #[ignore = "SD240: passes, but takes about 57 s (the pin 0.5 s); kept out of CI until it is faster"]
     halfcyljoin_none_round: HalfCylJoin, Round, [], &[];
     halfcyljoin_none_chamfer: HalfCylJoin, Chamfer, [], &[];
-    #[ignore = "PF2375: the slanted split across the rail: Unrolled Leaves Partway; gap: the pin builds it"]
+    #[ignore = "SD240: passes (PF2375), but takes about 150 s with its unsplit body (the pin 1.1 s); kept out of CI until it is faster"]
     halfcyljoin_slant_side_round: HalfCylJoin, Round, [HC_SLANT], &[];
-    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; gap: the pin builds it"]
     halfcyljoin_slant_side_chamfer: HalfCylJoin, Chamfer, [HC_SLANT], &[];
-    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
     halfcyl3_none_round: HalfCyl3, Round, [], &[];
     halfcyl3_none_chamfer: HalfCyl3, Chamfer, [], &[];
-    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
+    #[ignore = "SD244: passes, but takes about 71 s; kept out of CI until it is faster"]
     halfcyl3_slant_side_round: HalfCyl3, Round, [HC_SLANT], &[];
     #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; parity: the pin fails too"]
     halfcyl3_slant_side_chamfer: HalfCyl3, Chamfer, [HC_SLANT], &[];
@@ -935,9 +917,8 @@ rows! {
     setback3_strip_near_round: Setback3, Round, [split(TOP, [2.0, 0.0, 0.0], X)], SB_NEAR, SB_SPLIT_SIZES;
     #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
     setback3_split_far_round: Setback3, Round, [split(TOP, [80.0 / 3.0, 0.0, 0.0], X)], SB_FAR, SB_SPLIT_SIZES;
-    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); gap: the pin builds it"]
     dprism_none_round: DPrism, Round, [], &[];
-    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); parity: the pin fails too"]
+    #[ignore = "PF2378: the split body's setback fill refuses (TooLong; the unsplit one is Full-clean); parity: the pin fails too"]
     dprism_strip_round: DPrism, Round, [split([0.0, 0.0, 10.0], [4.0, 7.0, 0.0], [1.0, 2.0, 0.0])], D_STRIP, D_STRIP_SIZES;
 }
 

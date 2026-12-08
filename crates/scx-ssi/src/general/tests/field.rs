@@ -710,7 +710,7 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
                 t.a.distance([p.x, p.y, p.z])
                     .abs()
                     .max(t.b.distance([p.x, p.y, p.z]).abs());
-            assert!(off <= bound + 1e-12, "{off} > {bound}");
+            assert!(off <= bound, "{off} > {bound}");
             pts.push(p);
         }
         // The curve itself, 16 chords to a knot span: far finer than its bend.
@@ -2762,5 +2762,72 @@ fn an_arc_clipping_a_net_faces_corner_is_found() {
     {
         let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
         one_short_branch(k, &t, ends);
+    }
+}
+
+/// PF834's shape: a plane's section of a net that runs along a knot line of the net only to
+/// rounding over part of an edge. The net is `x = 1000 u`, `y = v` with a crease at the
+/// knot line `v = 0` (`z = -1` at `v = -1`, `2 + e` at `v = 1`), and on that line `z = e(u) =
+/// k (u - 1/2)^3`; for small `k` the field on the line is within its rounding over a stretch
+/// about `u = 1/2` and past it elsewhere, so the edge is not flat (`flat.rs`). The truth of
+/// `z = 0` is `v = -e / (1 + e)` where `e >= 0` and `v = -e / 2` where `e < 0`: one branch
+/// from `x = 0` to `x = 1000`, crossing the line once at `u = 1/2`. Each pairing traces it,
+/// every sampled point within the branch's certificate of the truth at its `x`.
+#[test]
+fn a_section_along_a_knot_line_to_rounding_over_part_of_an_edge_is_one_branch() {
+    for k in [1e-3, 1e-9, 1e-13] {
+        let e = |u: f64| k * fmath::powi(u - 0.5, 3);
+        let mut points = Vec::new();
+        // The Bernstein coefficients of k (u - 1/2)^3.
+        for (i, c) in [-0.125, 0.125, -0.125, 0.125].into_iter().enumerate() {
+            let x = 1000.0 * f64::from(u32::try_from(i).unwrap()) / 3.0;
+            for (y, z) in [(-1.0, -1.0), (0.0, k * c), (1.0, 2.0 + k * c)] {
+                points.push([x, y, z]);
+            }
+        }
+        let n = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap(),
+            PointNet::new(4, 3, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let net = (Surface::Nurbs(Arc::new(n)), rect(0.0, -1.0, 1.0, 1.0));
+        let plane = (
+            Surface::Plane(Plane::new(frame(
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            ))),
+            rect(-10.0, -10.0, 1010.0, 10.0),
+        );
+        for pair in [[net.clone(), plane.clone()], [plane, net]] {
+            let t =
+                trace(&pair, &mut Budget::unlimited()).unwrap_or_else(|err| panic!("{k}: {err:?}"));
+            assert!(t.touches.is_empty(), "{k}: {t:?}");
+            let [b] = t.branches.as_slice() else {
+                panic!("{k}: {} branches", t.branches.len());
+            };
+            let bound = b.certificate.curve.to_surfaces().mm();
+            assert!(bound <= ACC, "{k}: {bound}");
+            let d = b.curve.domain();
+            let ends = [d.min(), d.max()].map(|s| p3(b.curve.point(s, Approach::Above).unwrap()).x);
+            assert!(
+                ends.contains(&0.0) && ends.contains(&1000.0),
+                "{k}: {ends:?}"
+            );
+            for i in 0..=200_u32 {
+                let s = d.min() + (d.max() - d.min()) * f64::from(i) / 200.0;
+                let p = p3(b.curve.point(s, Approach::Above).unwrap());
+                let eu = e(p.x / 1000.0);
+                let y = if eu >= 0.0 {
+                    -eu / (1.0 + eu)
+                } else {
+                    -eu / 2.0
+                };
+                let off = fmath::hypot(p.y - y, p.z);
+                assert!(off <= bound, "{k}: {p:?} off {off} over {bound}");
+            }
+        }
     }
 }

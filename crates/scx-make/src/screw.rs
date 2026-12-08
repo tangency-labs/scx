@@ -96,7 +96,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -2139,6 +2139,7 @@ impl AxisRun {
                 interval: Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?,
                 u0,
                 du: u1 - u0,
+                row: false,
             }]);
         };
         Ok(run
@@ -2159,6 +2160,7 @@ impl AxisRun {
                     interval,
                     u0: u0 - h0 * du,
                     du,
+                    row: false,
                 }
             })
             .collect())
@@ -2167,7 +2169,8 @@ impl AxisRun {
 
 /// One edge of a vertex's path, used as the turn runs: its sense that way, its interval,
 /// and its parameter's `u` on the wall's surface, `u0 + du s`. A collapsed edge's interval is
-/// `[0, 1]`.
+/// `[0, 1]`. `row`: the edge is the screw's net row through the vertex ([`Screw::path`]),
+/// within the walls' net bound of their definitions (PF2389), not a line on the axis.
 #[derive(Debug, Clone, Copy)]
 struct PathUse {
     edge: EdgeId,
@@ -2175,35 +2178,41 @@ struct PathUse {
     interval: Extent1d,
     u0: f64,
     du: f64,
+    row: bool,
 }
 
 impl PathUse {
     /// The use on a wall's surface along `v` (0 the bottom, 1 the top), run with the turn
-    /// or against it.
-    fn on_wall(self, v: f64, with: bool) -> Result<EdgeUse, MakeError> {
+    /// or against it; a net row's use records `row_bound`, the wall's net bound
+    /// ([`scx_surface::Procedural::row_record`]): the wall is read by its definition.
+    fn on_wall(self, v: f64, with: bool, row_bound: &Arc<Recorded>) -> Result<EdgeUse, MakeError> {
         let curve = Line2::new(Point2::new(self.u0, v), Vec2::new(self.du, 0.0))?;
         let sense = if with {
             self.sense
         } else {
             self.sense.reversed()
         };
-        Ok(EdgeUse::new(
+        let mut u = EdgeUse::new(
             self.edge,
             sense,
             UseGeom::Pcurve {
                 curve: Curve2::Line(curve),
                 interval: self.interval,
             },
-        ))
+        );
+        if self.row {
+            u.bound = Some(Arc::clone(row_bound));
+        }
+        Ok(u)
     }
 }
 
 /// The procedural sweep of `wall`'s generator by `motion`.
-fn swept(wall: &WallPlan, motion: &scx_surface::Screw) -> Result<Surface, MakeError> {
+fn swept(wall: &WallPlan, motion: &scx_surface::Screw) -> Result<Arc<Procedural>, MakeError> {
     let s = Sweep::new(&wall.generator, wall.range, motion.clone())
         .and_then(Procedural::new)
         .map_err(procedural)?;
-    Ok(Surface::Procedural(Arc::new(s)))
+    Ok(Arc::new(s))
 }
 
 /// The edges round a wall's face over the turn `[ta, tb]`: its uv rectangle's sides.
@@ -2228,7 +2237,7 @@ impl WallSides {
     }
 
     /// The rectangle `[ta, tb] x [0, 1]` counter-clockwise in the sweep's uv.
-    fn on_sweep(&self, surface: Surface, asm: &mut Assembly<'_>) -> Result<FaceId, MakeError> {
+    fn on_sweep(&self, wall: Arc<Procedural>, asm: &mut Assembly<'_>) -> Result<FaceId, MakeError> {
         let [ta, tb] = self.turn;
         let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
         let profile = |u: f64, (edge, sense): (EdgeId, Sense), with: bool| {
@@ -2243,16 +2252,20 @@ impl WallSides {
             let sense = if with { sense } else { sense.reversed() };
             Ok::<_, MakeError>(EdgeUse::new(edge, sense, geom))
         };
+        let row_bound = Arc::new(
+            wall.row_record()
+                .ok_or_else(|| procedural(ProceduralError::NotFinite))?,
+        );
         let mut uses = Vec::with_capacity(self.bottom.len() + self.top.len() + 2);
         for p in &self.bottom {
-            uses.push(p.on_wall(0.0, true)?);
+            uses.push(p.on_wall(0.0, true, &row_bound)?);
         }
         uses.push(profile(tb, self.right, true)?);
         for p in self.top.iter().rev() {
-            uses.push(p.on_wall(1.0, false)?);
+            uses.push(p.on_wall(1.0, false, &row_bound)?);
         }
         uses.push(profile(ta, self.left, false)?);
-        asm.face_records(surface, vec![LoopRecord::new(uses)])
+        asm.face_records(Surface::Procedural(wall), vec![LoopRecord::new(uses)])
     }
 }
 
@@ -2368,6 +2381,7 @@ impl Build<'_, '_> {
                 interval,
                 u0: 0.0,
                 du: 1.0,
+                row: true,
             });
             at = next;
         }
@@ -2445,7 +2459,7 @@ impl Build<'_, '_> {
             return Ok(Vec::new());
         }
         let breaks = plan.breaks();
-        let mut sweep: Option<Surface> = None;
+        let mut sweep: Option<Arc<Procedural>> = None;
         let mut out = Vec::with_capacity(breaks.len().saturating_sub(1));
         for pair in breaks.windows(2) {
             let &[a, b] = pair else { continue };

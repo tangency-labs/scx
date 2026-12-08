@@ -499,7 +499,7 @@ pt-504dc6ed94b32b43#0 refused - pin=refused blend_too_large
 pt-5071afdfedbdfbbf#0 built - pin=built -
 pt-50744c125cca2ce4#0 built - pin=built -
 pt-50873b3ecae05d17#0 built - pin=built -
-pt-5087e6ead3150ba9#0 built sampled pin=built owed=TraceContraction
+pt-5087e6ead3150ba9#0 built - pin=built -
 pt-50a343f2c55719ca#0 built sampled pin=built owed=SideFaceTurn
 pt-50ab81cf719418e6#0 built - pin=built -
 pt-50d2e8874eabd3c3#0 built - pin=built -
@@ -973,7 +973,7 @@ pt-934c89221ac0d3a9#0 built - pin=built -
 pt-935cc54abb8b0857#0 built - pin=built -
 pt-93bc1bbe5cfcc755#0 built - pin=refused -
 pt-93c8cb20ea20bcd1#0 built - pin=built - differs=1e-3
-pt-93fc87e4bfd7c7e7#0 built sampled pin=built owed=ScxRetry
+pt-93fc87e4bfd7c7e7#0 setback - pin=built NotPlanar
 pt-940c46a7b9dee13d#0 built sampled pin=built owed=RibTangentEnd
 pt-943d237ce58ecd78#0 built - pin=built -
 pt-947b016076118752#0 built - pin=built -
@@ -1075,7 +1075,7 @@ pt-a1304a74e0e898f3#0 built - pin=built -
 pt-a152e73350ae78e6#0 built - pin=built -
 pt-a158b60a85ec6e65#0 built - pin=built -
 pt-a163c26d30345342#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
-pt-a1a43a84f1cf0deb#0 built sampled pin=built owed=TraceContraction
+pt-a1a43a84f1cf0deb#0 built - pin=built -
 pt-a1a663040842d6dc#0 built - pin=built -
 pt-a1d9222c27dfe2c9#0 built sampled pin=built owed=PinRetry
 pt-a2188aec469f024a#0 built - pin=built -

@@ -680,6 +680,7 @@ mod tests {
                 &doc,
                 SolidOrSheet::Solid,
                 Uncertainty::Stated(1e-5),
+                crate::ProvedTo::Document,
                 vec![shell],
                 None,
             );

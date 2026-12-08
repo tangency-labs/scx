@@ -38,7 +38,7 @@
 //! beyond ([`crate::own_splits`] tells its merges the same way).
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeShape, FaceId, Fin, UvSide, VertexId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Fin, UvSide, VertexId};
 use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
@@ -52,9 +52,11 @@ use crate::{Blended, InsertError, Size, TraceError};
 
 /// An edge that splits one surface into two faces, and the faces merged across it.
 pub(crate) struct Merged {
-    body: Brep,
-    changes: Changes,
-    asks: Vec<BlendAsk>,
+    pub(crate) body: Brep,
+    pub(crate) changes: Changes,
+    pub(crate) asks: Vec<BlendAsk>,
+    /// The face the two became, in `body`.
+    pub(crate) face: FaceId,
 }
 
 /// The face between a blend's edge and a split beside it: one loop of those two and an edge at
@@ -105,7 +107,8 @@ pub(crate) fn ahead(
                 if !read.value {
                     continue;
                 }
-                if let Some(on) = merged(body, asks, split.id(), &strip, asked, cx) {
+                let joins = strip.ends.map(|(v, _)| v);
+                if let Some(on) = merged(body, asks, split.id(), &joins, asked, cx) {
                     return Ok(Retried {
                         value: Some(on),
                         retried,
@@ -232,14 +235,15 @@ fn past(
     })
 }
 
-/// The copy of `body` with the faces across `split` merged and `strip`'s end edges joined to
-/// those that carry them on, and `asks` on it; `None` where an edge to join is asked for, is not
-/// carried on by one edge on its own curve, or the merge would take another edge with it.
-fn merged(
+/// The copy of `body` with the faces across `split` merged and the two edges left at each of
+/// `joins` joined (a strip's end edges joined to those that carry them on), and `asks` on it;
+/// `None` where an edge to join is asked for, is not carried on by one edge on its own curve,
+/// or the merge would take another edge with it.
+pub(crate) fn merged(
     body: &Brep,
     asks: &[BlendAsk],
     split: EdgeId,
-    strip: &Strip,
+    joins: &[VertexId],
     asked: impl Fn(EdgeId) -> bool,
     cx: &Cx<'_>,
 ) -> Option<Merged> {
@@ -250,7 +254,12 @@ fn merged(
     if made.removed != [split] {
         return None;
     }
-    strip.joined(&mut draft, asked, cx)?;
+    for &v in joins {
+        let made = draft.join_edges_at_anew(v, cx.doc).ok()?;
+        if asked(made.absorbed) || asked(made.survivor) {
+            return None;
+        }
+    }
     let (body, changes) = draft.finish(cx.doc).ok()?;
     let kept = |f: FaceId| {
         if f == made.absorbed { made.survivor } else { f }
@@ -270,6 +279,7 @@ fn merged(
         body,
         changes,
         asks,
+        face: made.survivor,
     })
 }
 
@@ -300,23 +310,9 @@ fn beside(body: &Brep, link: EdgeId, face: FaceId) -> Option<(Edge<'_>, Strip)> 
     Some((split, Strip { ends }))
 }
 
-impl Strip {
-    /// The strip's end edges joined to those that carry them on, in a draft whose split is
-    /// gone. `None` where one is asked for or is not carried on by one edge on its own curve.
-    fn joined(&self, draft: &mut Draft, asked: impl Fn(EdgeId) -> bool, cx: &Cx<'_>) -> Option<()> {
-        for &(v, _) in &self.ends {
-            let made = draft.join_edges_at_anew(v, cx.doc).ok()?;
-            if asked(made.absorbed) || asked(made.survivor) {
-                return None;
-            }
-        }
-        Some(())
-    }
-}
-
 /// The edges that end at `v` between two faces of one surface that run opposite ways along
 /// them, in order.
-fn splits_at(body: &Brep, v: VertexId) -> impl Iterator<Item = Edge<'_>> {
+pub(crate) fn splits_at(body: &Brep, v: VertexId) -> impl Iterator<Item = Edge<'_>> {
     body.vertex(v)
         .into_iter()
         .flat_map(scx_brep::Vertex::edges)

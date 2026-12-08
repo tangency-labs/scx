@@ -120,10 +120,24 @@ pub(crate) struct Marched {
     /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) where the march closed on its
     /// tangent end after a step failed (RD53), for the caller's record.
     pub(crate) owed: Option<scx_num::cert::Owed>,
+    /// How far that close's chord turned from the marched rib, in radians: `None` where the
+    /// march did not close so. Past a step's [`TURN`] it is a kink the march would not step
+    /// ([`Self::kinked`]).
+    pub(crate) close_turn: Option<f64>,
     /// The end surface's standoff `lambda0` from the tangent end the rib was solved with
     /// ([`Standoff`]), `None` for the rib of the surfaces as they are. [`Self::gap`] then
     /// holds it: the pcurve on the end surface is up to `|lambda0|` from the curve.
     pub(crate) standoff: Option<f64>,
+}
+
+impl Marched {
+    /// Whether the rib closed on its tangent end by a chord turned more than a step may
+    /// ([`TURN`]): a kink in the rib (row `PF2367`: the blend-track stand-in `20980` r4's side
+    /// turn closed at 0.0245 rad, where the pin finds no cut through both ends,
+    /// `SrfSrfNoCurveThroughEnds`; the turns' closes the corpus builds turn under 0.002).
+    pub(crate) fn kinked(&self) -> bool {
+        self.close_turn.is_some_and(|a| a > TURN)
+    }
 }
 
 /// The standoff of the end surface at a tangent end whose seam the model holds as a touch
@@ -460,8 +474,8 @@ struct Rib {
     states: Vec<State>,
     middles: Vec<[Point2; 2]>,
     gap: f64,
-    /// The march closed after a step failed (RD53).
-    retried: bool,
+    /// The march closed after a step failed (RD53): the close's turn from the rib, radians.
+    retried: Option<f64>,
 }
 
 impl Rib {
@@ -967,6 +981,7 @@ pub(crate) fn from_tangent_end(
             gap: gap + lambda0.map_or(0.0, f64::abs),
             tangent_end: true,
             owed: None,
+            close_turn: None,
             standoff: lambda0,
         });
     }
@@ -1395,6 +1410,12 @@ fn close(
     close_in(pair, cur, &end, n)
 }
 
+/// The angle between the march's tangent `t` at `cur` and the chord from `cur` to `last`.
+fn turn_of(cur: &State, last: &State, t: Vec3) -> f64 {
+    let c = last.p - cur.p;
+    fmath::acos((c.dot(t) / c.length()).clamp(-1.0, 1.0))
+}
+
 /// How many pieces [`close`] cuts its chord into.
 #[derive(Debug, Clone, Copy)]
 enum Pieces {
@@ -1493,7 +1514,7 @@ fn march(
         states: vec![cur],
         middles: Vec::new(),
         gap: 0.0,
-        retried: false,
+        retried: None,
     };
     let mut run = 0.0;
     // the last chord's direction, for [`CHORD_COS`]
@@ -1584,14 +1605,14 @@ fn march(
             let near = tangent && to_end.length() <= hmax;
             if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
                 rib.close_with(cur, run);
-                rib.retried = true;
+                rib.retried = Some(turn_of(&cur, &last, t));
                 break;
             }
             h *= 0.5;
             if h.is_nan() || h <= tol {
                 if near && let Some(run) = close(pair, &cur, &last, t, Pieces::Bound) {
                     rib.close_with(cur, run);
-                    rib.retried = true;
+                    rib.retried = Some(turn_of(&cur, &last, t));
                     break;
                 }
                 return Err(Miss::Declined);
@@ -1652,7 +1673,8 @@ fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
         on: [on(0)?, on(1)?],
         gap: rib.gap,
         tangent_end,
-        owed: rib.retried.then_some(scx_num::cert::Owed::ScxRetry),
+        owed: rib.retried.map(|_| scx_num::cert::Owed::ScxRetry),
+        close_turn: rib.retried,
         standoff: None,
     })
 }

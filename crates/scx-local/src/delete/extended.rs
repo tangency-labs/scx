@@ -1161,6 +1161,11 @@ fn ring(
     let made = boxed_face(&surface, grown, cx)?;
     // Each face's loop, copied in reverse: a hole of the grown face.
     let mut draft = made.body.edit();
+    // The box's loop on the faces' own period (PF2370): the face maker writes a box that
+    // runs past the seam on the period it chooses, so a face with a side on the seam (a
+    // cylinder's `u = 0`) has its grown box a period away from its loop, and every uv test
+    // on the ring then reads the hole as material.
+    on_period(&mut draft, &made, &surface, grown)?;
     if matches!(surface, Surface::Procedural(_)) {
         draft
             .edit_face(made.faces, |r| r.surface = surface.clone())
@@ -2448,7 +2453,7 @@ fn turn_of(surface: &Surface, closed_v: bool) -> Option<Extent1d> {
 /// The face of `surface` over box `uv`, as a sheet ([`scx_make::face`]); a procedural surface's
 /// is made on its exact NURBS image over the box (its edges that image's iso-curves, which lie
 /// on the surface), for the caller to give it the surface itself.
-fn boxed_face(
+pub(super) fn boxed_face(
     surface: &Surface,
     uv: Extent2d,
     cx: &mut Cx<'_>,
@@ -2461,6 +2466,46 @@ fn boxed_face(
         surface
     };
     scx_make::face(on, &Trim::Box(uv), cx).map_err(|e| LocalError::from(LocalCause::Boundary(e)))
+}
+
+/// The boxed face `made`'s loop in `draft` moved by whole periods so it stands over `asked`,
+/// the region it was made for, where `surface` is periodic. [`scx_make::face`] writes a box
+/// that runs past the surface's seam on one period of its own choosing, while the faces the
+/// ring holds as holes keep their pcurves where the body has them: a box asked over
+/// `[-5.8, 14.2]` on a cylinder of period `31.9` came back over `[26.1, 46.1]`, and its hole
+/// over `[0, 8.5]` then lay outside it in uv (`single_face_fillet1019_1`, PF2370). The move is
+/// exact ([`scx_brep::pcurve::moved_by_periods`]); a box already over `asked` is left.
+pub(super) fn on_period(
+    draft: &mut scx_brep::Draft,
+    made: &scx_make::Made<FaceId>,
+    surface: &Surface,
+    asked: Extent2d,
+) -> Result<(), LocalError> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    if periods == [None, None] {
+        return Ok(());
+    }
+    let face = made.body.face(made.faces).ok_or(LocalDefect::Boundary)?;
+    let at = face.record().uv_extent().ok_or(LocalDefect::Boundary)?;
+    let (want, got) = (asked.mid(), at.mid());
+    let whole = |gap: f64, p: Option<f64>| p.map_or(0.0, |p| (gap / p).round());
+    let m = [
+        whole(want.x - got.x, periods[0]),
+        whole(want.y - got.y, periods[1]),
+    ];
+    if m == [0.0, 0.0] {
+        return Ok(());
+    }
+    let mut moved = face.record().loops.clone();
+    for u in moved.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+        u.geom =
+            scx_brep::pcurve::moved_by_periods(surface, &u.geom, m).ok_or(LocalDefect::Boundary)?;
+    }
+    draft
+        .edit_face(made.faces, |r| r.loops = moved)
+        .ok_or(LocalDefect::Boundary)?;
+    Ok(())
 }
 
 /// Region `uv` of a face on `surface` (a plane, cylinder, cone, sphere or torus) grown past

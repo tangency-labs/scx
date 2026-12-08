@@ -39,6 +39,40 @@ pub struct ReadOptions {
     /// ([`build_as_surfaces`](crate::build_as_surfaces), [`Built::surfaces`](crate::Built)).
     /// Only [`import`](crate::import) and [`build_body`](crate::build_body) act on it.
     pub surfaces_of_refused: bool,
+    /// How tight the build proves each edge's gap to its faces, and each vertex's to its
+    /// edges ([`ProvedTo`], PF2387). Every build acts on it, through
+    /// [`ImportedBody::proved_to`].
+    pub proved_to: ProvedTo,
+}
+
+/// How tight the build proves the gaps of a body's edges to their faces and of its vertices
+/// to their edges (PF2387).
+///
+/// Either way every gap the build records is a proved upper bound of the true gap, and an
+/// edge whose bound is past the document's zone records that bound as its accuracy. The
+/// choice is how much search is spent tightening a bound the source's own uncertainty
+/// already covers: whether its records hold does not depend on it. A looser bound is still a
+/// recorded accuracy, so the checks that read accuracies (a Full check's wide edges and
+/// crossing faces) can find more under [`ProvedTo::Source`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProvedTo {
+    /// To the document: each gap is decided against the document's zone, and one past it is
+    /// searched until its bracket is half the zone wide, so the bound recorded is the gap to
+    /// within half the zone. The default.
+    #[default]
+    Document,
+    /// To the source: each gap is decided against the body's allowance (the file's stated
+    /// uncertainty, never below the zone, [`allowance`](crate::assemble::allowance), capped
+    /// at 1 mm), lowered to a quarter of the body's smallest feature where that feature is
+    /// under twice it (the pin's `feature_tolerance`, [`Note::ProvedFinerThanStated`](crate::Note)).
+    /// A gap the search proves within that reach records the bound it reached where that is
+    /// past the zone (never the zone, never none), so an edge may record a looser bound than
+    /// under [`ProvedTo::Document`], at most the reach, for less search. A gap past the reach
+    /// is raised past the file's claim and searched as under [`ProvedTo::Document`]. A file
+    /// that states no uncertainty (where the pin takes 1e-3 mm), or one below the zone, is
+    /// proved as under [`ProvedTo::Document`].
+    Source,
 }
 
 impl ReadOptions {
@@ -69,6 +103,13 @@ impl ReadOptions {
         self.close_gaps = true;
         self
     }
+
+    /// These options, proving each gap to `proved_to` ([`ProvedTo`], PF2387).
+    #[must_use]
+    pub const fn proving_to(mut self, proved_to: ProvedTo) -> Self {
+        self.proved_to = proved_to;
+        self
+    }
 }
 
 /// Whether a body is a solid or a sheet (01: `scx-step` reads both).
@@ -95,6 +136,8 @@ pub struct ImportedBody {
     pub context: Resolved,
     /// Its shells: a solid's outer shell first, then its voids.
     pub shells: Vec<ShellPlan>,
+    /// How tight its build proves its gaps: the read's [`ReadOptions::proved_to`].
+    pub proved_to: ProvedTo,
 }
 
 /// The result of a read.
@@ -178,6 +221,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                     representation: rep.entity,
                     context,
                     shells,
+                    proved_to: opts.proved_to,
                 }),
                 Err(e) => skipped.push(Skipped {
                     entity: item.entity,

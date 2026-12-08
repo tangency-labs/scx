@@ -312,7 +312,11 @@ struct Passage {
 /// `log2(2 s L / r)` pieces for a parameter length `L` and the run found reaches past `r` by
 /// at most its own length again. The run is the pieces from the end whose boxes come within
 /// `r`; every later piece must lie past `r`: its box, or each of its halves' boxes, halved down to
-/// the first piece's length where a box still comes within `r`.
+/// the first piece's length where a box still comes within `r`. Where the run takes every piece,
+/// the last of them starting inside `r` and its box reaching it though the edge leaves (corner3's
+/// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
+/// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
+/// a finer cut of the same edge, each piece still proved by its own box.
 fn leaving(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
@@ -340,7 +344,7 @@ fn leaving(
         len *= 2.0;
     }
     cuts.push(span);
-    let near = |k: usize| {
+    let near = |cuts: &[f64], k: usize| {
         let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
             return false;
         };
@@ -348,6 +352,18 @@ fn leaving(
         let p = curve.enclose_over(a.min(b), a.max(b));
         box_lower(v, &[p.x, p.y, p.z]) <= r
     };
+    let mut pieces = cuts.len() - 1;
+    let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
+    // perf: one curve enclosure per halving, only where every piece came within `r` (row
+    // PF2380).
+    while run == pieces
+        && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
+        && x1 - x0 > first
+    {
+        cuts.insert(pieces, 0.5 * (x0 + x1));
+        pieces += 1;
+        run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
+    }
     // A later piece is past `r` where its box is; one whose box still comes within `r` is
     // halved until each half's box lies past it, down to the first piece's length (row
     // `PF2343`): a long arc's doubled piece has a box reaching back over the vertex though
@@ -373,8 +389,6 @@ fn leaving(
         }
         true
     };
-    let pieces = cuts.len() - 1;
-    let run = (0..pieces).take_while(|&k| near(k)).count();
     if run == 0 || run == pieces || !(run..pieces).all(past) {
         return None;
     }
@@ -466,6 +480,96 @@ fn hessian(
     frame: [Vec3; 3],
 ) -> Option<[Ivl; 3]> {
     general::height_hessian_over(s, chart_box(s, own, foot, reach)?, frame)
+}
+
+/// A bound on the slope `sqrt(1 + |grad h|^2)` of `s`'s height over the plane `frame` at
+/// every point of the surface within `reach` of `s(foot)`, from a centred (mean-value) form
+/// about the foot (row `PF2343`). For `u` in the [`chart_box`] about `foot` (convex, so the
+/// uv segment from the foot `u0` lies in it), `grad h(u) - grad h(u0)` is the integral of
+/// `H A (u - u0)` along that segment, `H` the height's Hessian over the plane and `A` the
+/// plane coordinates' Jacobian, both enclosed over the box. With the parameters taken
+/// through `D`, the inverse of `A` at the foot (any invertible `D` does), `|A D d| <= s_max
+/// |d|` and the mean
+/// value theorem row by row gives `|x(u) - x(u0)| >= s_min |d|`, `s_max` and `s_min` bounds
+/// on the singular values of every matrix in the enclosure of `A D` (a 2 by 2's from its
+/// Frobenius norm and determinant, or within `|A D - I|` of 1, the tighter). The plane displacement is at most `reach` (the
+/// projection shortens), so `|grad h(u)| <= |grad h(u0)| + |H| (s_max / s_min) reach`,
+/// `|H|` a bound on the symmetric Hessian's eigenvalues. It is read only where the natural
+/// extension over the box is past what the band needs: about a tangent vertex the
+/// gradient vanishes at the foot and grows with the distance from it, where the box's
+/// natural extension holds the gradient's whole range at once. `None` where the box, its
+/// partials or the chart cannot be read.
+fn centred_slope(
+    s: &Surface,
+    own: Option<Extent2d>,
+    foot: Point2,
+    reach: f64,
+    frame: [Vec3; 3],
+) -> Option<f64> {
+    let bx = chart_box(s, own, foot, reach)?;
+    let h = general::height_hessian_over(s, bx, frame)?;
+    let j = s.jet1_over(bx)?;
+    let at = s.jet1_over(Extent2d::from_point(foot)?)?;
+    let [e1, e2, n] = frame.map(iv);
+    let n0 = at.su.cross(at.sv);
+    let along = n0.dot(n);
+    if !(along.lo > 0.0 || along.hi < 0.0) {
+        return None;
+    }
+    let (gx, gy) = (n0.dot(e1) / along, n0.dot(e2) / along);
+    let g0 = (gx.mag() * gx.mag() + gy.mag() * gy.mag()).sqrt();
+    // `D`: the inverse of the plane Jacobian's midpoint at the foot, so that `A D` is near the
+    // identity over a small box (any invertible `D` does: it only rescales the parameters).
+    let mid = |x: Ivl| 0.5 * (x.lo + x.hi);
+    let [p00, p01, p10, p11] = [
+        mid(at.su.dot(e1)),
+        mid(at.sv.dot(e1)),
+        mid(at.su.dot(e2)),
+        mid(at.sv.dot(e2)),
+    ];
+    let pd = p00 * p11 - p01 * p10;
+    if !(pd.abs() > 0.0 && pd.is_finite()) {
+        return None;
+    }
+    let [d00, d01, d10, d11] = [p11 / pd, -p01 / pd, -p10 / pd, p00 / pd].map(Ivl::from);
+    let [a00, a01, a10, a11] = [j.su.dot(e1), j.sv.dot(e1), j.su.dot(e2), j.sv.dot(e2)];
+    let a = [
+        a00 * d00 + a01 * d10,
+        a00 * d01 + a01 * d11,
+        a10 * d00 + a11 * d10,
+        a10 * d01 + a11 * d11,
+    ];
+    let f2 = a.iter().map(|x| x.mag() * x.mag()).sum::<f64>();
+    let det = (a[0] * a[3] - a[1] * a[2]).mig();
+    if det.is_nan() || det <= 0.0 {
+        return None;
+    }
+    // The 2 by 2's singular values: s^2 = (F^2 +- sqrt(F^4 - 4 det^2)) / 2; the larger grows
+    // with F^2 and falls with |det|, and the smaller is |det| over the larger.
+    let s_max = (0.5 * (f2 + (f2 * f2 - 4.0 * det * det).max(0.0).sqrt())).sqrt();
+    let s_min = det / s_max;
+    // Near the identity (`A D = I + E`), Weyl's inequality gives the singular values within
+    // `|E|` of 1, `|E|` at most `E`'s Frobenius norm: far tighter where the entries' widths
+    // are small, since the determinant's form loses them under a square root.
+    let one = Ivl::from(1.0);
+    let e = [a[0] - one, a[1], a[2], a[3] - one]
+        .iter()
+        .map(|x| x.mag() * x.mag())
+        .sum::<f64>()
+        .sqrt();
+    let (s_max, s_min) = if e < 1.0 {
+        (s_max.min(1.0 + e), s_min.max(1.0 - e))
+    } else {
+        (s_max, s_min)
+    };
+    // The symmetric Hessian's eigenvalues: its mean plus or minus the radius.
+    let half = Ivl::from(0.5);
+    let mean = ((h[0] + h[2]) * half).mag();
+    let rad = ((h[0] - h[2]) * half).mag();
+    let h_op = mean + (rad * rad + h[1].mag() * h[1].mag()).sqrt();
+    let g = g0 + h_op * (s_max / s_min) * reach;
+    let slope = (1.0 + g * g).sqrt() * (1.0 + 16.0 * f64::EPSILON);
+    slope.is_finite().then_some(slope)
 }
 
 /// How far from the vertex the two faces may stay within `beat` of each other (module doc,
@@ -590,6 +694,9 @@ struct Reach {
     gap: f64,
     /// The pair's allowance.
     allowed: f64,
+    /// The least radius the ball may take (module doc, "The ball": the rim angle's, or a
+    /// dropped end run's reach), at which the band ball is read on the centred slope.
+    least: f64,
 }
 
 /// The ball a shared edge `E` from the vertex decides (module doc, "A shared edge decides its
@@ -599,6 +706,16 @@ struct Reach {
 /// no bin of `cone` outside `E`'s own cone. `cone` holds every direction where nothing is
 /// read of the contact at the vertex, or the meeting cone where it is. `None` where no shared
 /// edge passes the vertex so or the bound is past the allowance.
+///
+/// The ball is the largest whose slope bound fits (row `PF2343`): the whole ball on the slope
+/// enclosed over it (`m.slope`), else the least ball `m.least` on `centred`, the
+/// [`centred_slope`] of both faces there. About a vertex where a crease closes to a tangency
+/// the height's gradient vanishes at the vertex and grows with the distance from it, so the
+/// box's natural extension over the whole ball holds far more than the band can carry (the
+/// crown rim turn at a 40 degree gap: 1.077 against the 1.00093 its mitre's accuracy
+/// leaves), while the centred form over the least ball proves 1.00067. Both are bounds on the
+/// same points; the larger ball is taken where it is proved, so no ball that held before is
+/// made smaller.
 fn edge_ball(
     body: &Brep,
     passages: [&Passage; 2],
@@ -607,27 +724,33 @@ fn edge_ball(
     [sec_a, sec_b]: [&Dirs; 2],
     cone: &Dirs,
     m: Reach,
+    centred: &dyn Fn() -> Option<f64>,
 ) -> Option<Local> {
     let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
     let band = body
         .edge(id)
         .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
         .filter(|b| b.is_finite())?;
-    let bound = m
-        .in_bound
-        .max((band * (1.0 + 2.0 * m.slope) + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+    let bound = |slope: f64| {
+        let b = m
+            .in_bound
+            .max((band * (1.0 + 2.0 * slope) + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+        (b <= m.allowed).then_some(b)
+    };
     let (ca, sa, sb) = (
         cone.widened(m.smear),
         sec_a.widened(m.smear),
         sec_b.widened(m.smear),
     );
-    (bound <= m.allowed && !ca.meets_outside(&sa, &sb, &own.widened(m.smear))).then_some(
-        Local::Ball {
-            at: m.v,
-            r: m.r,
-            inner: bound,
-        },
-    )
+    if ca.meets_outside(&sa, &sb, &own.widened(m.smear)) {
+        return None;
+    }
+    let (r, inner) = match bound(m.slope) {
+        Some(b) => (m.r, b),
+        None if m.least < m.r => (m.least, centred().and_then(bound)?),
+        None => return None,
+    };
+    Some(Local::Ball { at: m.v, r, inner })
 }
 
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
@@ -758,6 +881,21 @@ pub(super) fn local(
             *l = steep * (s.point(foot) - v).length();
         }
     }
+    // The least ball a shared edge's band may take, and both faces' centred slope over it
+    // (`edge_ball`), read once and only where the slope over the whole ball does not fit.
+    let least_ball = (beat / rim).max(least);
+    let read_centred = std::cell::OnceCell::new();
+    let centred = || {
+        *read_centred.get_or_init(|| {
+            [(sa, own[0], feet[0]), (sb, own[1], feet[1])]
+                .into_iter()
+                .map(|(s, o, foot)| {
+                    let off = (s.point(foot) - v).length();
+                    centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
+                })
+                .try_fold(1.0_f64, |g, x| x.map(|x| g.max(x)))
+        })
+    };
     let (Some(sec_a), Some(sec_b)) = (
         sector(&pa, ccw[0], [ie1, ie2]),
         sector(&pb, ccw[1], [ie1, ie2]),
@@ -794,6 +932,7 @@ pub(super) fn local(
             slope,
             gap,
             allowed,
+            least: least_ball,
         };
         let all = Dirs(vec![true; BINS]);
         if let Some(ball) = edge_ball(
@@ -804,6 +943,7 @@ pub(super) fn local(
             [&sec_a, &sec_b],
             &all,
             reach,
+            &centred,
         ) {
             return ball;
         }
@@ -899,6 +1039,7 @@ pub(super) fn local(
         slope,
         gap,
         allowed,
+        least: least_ball,
     };
     if let Some(ball) = edge_ball(
         body,
@@ -908,6 +1049,7 @@ pub(super) fn local(
         [&sec_a, &sec_b],
         &cone_dirs,
         reach,
+        &centred,
     ) {
         return ball;
     }
@@ -1090,12 +1232,7 @@ pub(super) fn hole(
     if !h.into_iter().all(positive) {
         return None;
     }
-    let fits = |cand: Extent2d| {
-        s.box_over(cand).is_some_and(|img| {
-            // The farthest corner of the image's box, rounded up.
-            img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r
-        })
-    };
+    let fits = |cand: Extent2d| within(s, cand, at, r);
     // Rounding of the box's sides moves its image by a few ulps of the parameters times the
     // speeds, far inside the half of `r` left over.
     let about = |[hu, hv]: [f64; 2]| {
@@ -1231,6 +1368,14 @@ pub(super) fn reach_toward(
 /// no bound and changes no answer, only how much of the run the hole takes (ruled 12-08).
 const HOLE_HALVINGS: u32 = 3;
 
+/// Whether the image of the uv box `bx` on `s` lies within `r` of `at`: the farthest corner
+/// of its certified box ([`Surface::box_over`](scx_surface::Surface::box_over)), rounded up.
+/// A point of a face read as `s` whose parameters lie in `bx` then lies in the ball.
+pub(super) fn within(s: &Surface, bx: Extent2d, at: Point3, r: f64) -> bool {
+    s.box_over(bx)
+        .is_some_and(|img| img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r)
+}
+
 /// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
 /// then below and above it between them); `bx` itself when they do not overlap.
 pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
@@ -1303,6 +1448,58 @@ mod tests {
 
     /// A box's directions are the arc between its outermost corners; a box over the origin
     /// has none.
+    /// The slope the natural extension encloses over a chart box: the band ball's first read
+    /// (`local`'s loop).
+    fn natural_slope(s: &Surface, foot: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -> f64 {
+        let j = s
+            .jet1_over(chart_box(s, None, foot, reach).unwrap())
+            .unwrap();
+        let nn = j.su.cross(j.sv);
+        let along = nn.dot(iv(n));
+        let (gx, gy) = (nn.dot(iv(e1)) / along, nn.dot(iv(e2)) / along);
+        (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt()
+    }
+
+    /// About a torus's outer equator (the crown rim's round, minor 0.5 on major 9.5), the
+    /// height over the tangent plane has no gradient at the foot and curvature 2 across (row
+    /// `PF2343`). Over the least ball the band takes (the rim angle's radius, 0.0121 at the
+    /// crown rim turn) the centred form proves the slope under 1.001, within the 1.00093 the
+    /// mitre's accuracy leaves, where the natural extension over the same box holds 1.0029;
+    /// over the corner's whole ball (0.049) the natural extension holds over 1.05. Past a few
+    /// hundredths the centred form is the looser (its box's Hessian grows with the box), so
+    /// the band reads it only on the least ball.
+    #[test]
+    fn a_centred_slope_about_a_tangent_foot_is_far_tighter_than_the_box_s() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let s = Surface::Torus(
+            scx_surface::Torus::new(
+                Frame::WORLD,
+                Length::from_mm(9.5),
+                Length::from_mm(0.5),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let foot = Point2::new(0.0, 0.0);
+        assert!((s.point(foot) - Point3::new(10.0, 0.0, 0.0)).length() < 1e-12);
+        let n = s.normal(foot, [Approach::Above; 2]).unwrap().as_vec();
+        let e1 = Vec3::new(0.0, 0.0, 1.0);
+        let frame = [e1, n.cross(e1), n];
+        let least = 0.0121;
+        let centred = centred_slope(&s, None, foot, least, frame).unwrap();
+        let natural = natural_slope(&s, foot, least, frame);
+        assert!(centred < 1.001, "centred {centred}");
+        // At least the true slope there: the tube turns by `2 reach` radians at most.
+        assert!(
+            centred >= (1.0_f64 + 0.0121 * 0.0121 * 4.0 * 0.9).sqrt(),
+            "{centred}"
+        );
+        assert!(natural > 1.002, "natural {natural}");
+        let whole = natural_slope(&s, foot, 0.049, frame);
+        assert!(whole > 1.05, "natural over the whole ball {whole}");
+    }
+
     /// An arc that ends a short turn from where it starts leaves its start along its
     /// tangent and stays past the ball (row `PF2343`: the crown rim's top circle at the turn
     /// of `crown_rim_turn`'s 40 degree gap, as the blend leaves it): its long doubled pieces'

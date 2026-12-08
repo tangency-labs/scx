@@ -6374,7 +6374,11 @@ impl<'a> Tracer<'a> {
 
     /// The march's answer to a step from `cur` refused at a knot line: the joint across it
     /// ([`Tracer::joint`], the tracer on the far piece), else the same tracer with the step
-    /// capped at half of `h` ([`JOINT_HALVINGS`] times at most, then `refused`).
+    /// capped at half of the one tried ([`JOINT_HALVINGS`] times at most, then `refused`).
+    /// The step tried is `h` cut to `t1`: a rate's step past the leg's limit or a break is
+    /// tried only to it, and halving the uncut step would try the same span again (row
+    /// `PF2228`: a first step of rate far past an edge's end, tried to the end 12 times at a
+    /// knot line its span's box met).
     #[allow(clippy::too_many_arguments)]
     fn cross_or_shorten(
         &self,
@@ -6388,6 +6392,8 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<Self, TraceError> {
         let halved = shorter.map_or(0, |(_, n)| n);
+        let tried = (t1 - cur.t()).abs();
+        let h = if tried > 0.0 { h.min(tried) } else { h };
         match self.joint(cur, leg, h_prev, open, t1, dir, refused, budget, stop)? {
             Some(far) => {
                 *shorter = None;
