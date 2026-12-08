@@ -108,7 +108,9 @@ pub use places::Place;
 pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
-pub use shape_check::{COSINE_TOL, ShapeCheck, ShapeTest, ShapeVerdict, zero_speed_stretch};
+pub use shape_check::{
+    COSINE_TOL, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, zero_speed_stretch,
+};
 pub use sharp_ends::{SHARP_END_CUTS, split_sharp_ends};
 
 /// `Result` with [`CurveError`].
