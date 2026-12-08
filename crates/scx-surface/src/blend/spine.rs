@@ -118,6 +118,16 @@ pub enum JoinError {
     Apart,
 }
 
+impl core::fmt::Display for JoinError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Order => "a joint is not past those joined on its side",
+            Self::Speed => "a speed at a joint is zero or not finite",
+            Self::Apart => "the curves stand apart at a joint by more than its gap",
+        })
+    }
+}
+
 impl Spine {
     /// The spine's own curve: the link's, on the spine's parameter.
     #[must_use]

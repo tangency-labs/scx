@@ -707,7 +707,7 @@ impl fmt::Display for BlendError {
                 f,
                 "the round's balls fold over one another where its radius is {radius}"
             ),
-            Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause:?}"),
+            Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
             Self::RollingBallLaw => write!(
                 f,
                 "a varying law's rolling-ball round (the envelope of the balls) takes a \
