@@ -179,3 +179,72 @@ fn a_rim_round_off_a_short_wall_over_a_plate_corner_builds() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The plate's top rim on its side `x = at` (the edge through `(at, 0, 0)`).
+fn plate_rim(body: &Brep, at: f64) -> EdgeId {
+    let found: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                [a, b]
+                    .iter()
+                    .all(|q| q.z.abs() <= 1e-9 && (q.x - at).abs() <= 1e-9)
+                    && a.y.min(b.y) < 0.0
+                    && a.y.max(b.y) > 0.0
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(found.len(), 1, "one plate rim edge at x = {at}");
+    found[0]
+}
+
+/// Row PF2368 (found for PF1972): the rim round goes first (it is off its face, the plate's
+/// top rim round of 1 is not) and the plate's top rim on `x = -30`, which runs from the
+/// vertex where the boss stands on the plate's side, is rounded in a second pass on the rim
+/// round's body, handed its faces (the pin's `overflow_first`, `Pass::earlier`). The pin builds
+/// it (12 faces, check valid; scx 11, the wall's seam split as above). Away from the boss the
+/// plate's round takes `(1 - pi / 4)` of its length; on `x = 30`, which meets nothing, the
+/// two rounds are each's alone, the plate's taking exactly its 60 long.
+#[test]
+fn the_plate_s_rim_round_meets_the_rim_round_that_went_first() {
+    // the pin's whole volumes (12-08, pin ba1011fe0d): the round of the rim on x = -30, and
+    // of the rim on x = 30
+    for (h, r, pin_near, pin_far) in [
+        (1.0, 1.5, 36_089.905_272_724_704, 36_088.216_182_482_865),
+        (2.0, 3.0, 36_170.044_329_973_098, 36_168.355_239_731_245),
+    ] {
+        let b = boss_over_the_corner(h);
+        let alone = vol(&b) - taken_away(h, r);
+        for (at, pin) in [(-30.0, pin_near), (30.0, pin_far)] {
+            let asks = [
+                BlendAsk {
+                    edges: vec![rim(&b)],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![plate_rim(&b, at)],
+                    size: Size::Radius(mm(1.0)),
+                    section: Section::Circle,
+                },
+            ];
+            let got = with_cx(|cx| blend(&b, &asks, cx)).unwrap().done.body;
+            let found = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().list);
+            assert!(found.is_empty(), "h {h} r {r} x {at}: {found:?}");
+            let v = vol(&got);
+            assert!(
+                (v - pin).abs() < 1e-8,
+                "h {h} r {r} x {at}: {v} vs the pin's {pin}"
+            );
+            assert_eq!(got.faces().count(), 11, "h {h} r {r} x {at}");
+            if at > 0.0 {
+                // apart: the plate's round alone takes (1 - pi / 4) of its 60
+                let want = alone - (1.0 - PI / 4.0) * 60.0;
+                assert!((v - want).abs() < 1e-8, "h {h} r {r}: {v} vs {want}");
+            }
+        }
+    }
+}

@@ -236,8 +236,14 @@ fn the_uv_of_a_helix_of_many_turns_follows_it_round_its_cylinder() {
         let screw =
             crate::Screw::new(Point3::ORIGIN, Vec3::Z, 1.5875, over, None, resolution).unwrap();
         let row = Curve::Nurbs(Arc::new(screw.path(Point3::new(8.5, 0.0, 0.0)).unwrap()));
-        let source = UvSource::new(&row, &cyl, chart, over, resolution.approx().mm())
-            .unwrap_or_else(|e| panic!("{turns} turns: {e}"));
+        let source = UvSource::new(
+            &row,
+            &cyl,
+            chart,
+            over,
+            (resolution.approx().mm(), resolution.zone().mm()),
+        )
+        .unwrap_or_else(|e| panic!("{turns} turns: {e}"));
         let period = 8.5 * TAU;
         let u0 = source.eval(0.0)[0];
         let mut last = u0;
@@ -741,7 +747,7 @@ fn a_curve_swinging_round_a_cylinder_and_back_fits_on_one_copy() {
         // throughout shows in `u` itself, which is the angle's arc but for the chart's own
         // pace inside each quarter (a few hundredths of a turn).
         let period = match wall.domain().u {
-            scx_num::domain::ParamDomain::Periodic { period, .. } => period,
+            ParamDomain::Periodic { period, .. } => period,
             d => panic!("{d:?}"),
         };
         for i in 0..=4000 {

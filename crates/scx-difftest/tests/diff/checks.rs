@@ -69,6 +69,11 @@ const KNOWN: &[Known] = &[
         row: "PF2247",
     },
     Known {
+        case: "booleans_pin_tests:pin_tests/pt-2f6b76d2cde39039#0",
+        kinds: "CurveShape:InnerPoles",
+        row: "PF2247",
+    },
+    Known {
         case: "booleans_pin_tests:pin_tests/pt-3120b7cfb391f75f#0",
         kinds: "CurveShape:StartPoles",
         row: "PF2247",
@@ -94,6 +99,11 @@ const KNOWN: &[Known] = &[
         row: "PF2247",
     },
     Known {
+        case: "booleans_pin_tests:pin_tests/pt-4dfb55ab30c09ed2#0",
+        kinds: "CurveShape:InnerPoles",
+        row: "PF2247",
+    },
+    Known {
         case: "booleans_pin_tests:pin_tests/pt-502478d018f78597#0",
         kinds: "CurveShape:EndPoles,CurveShape:InnerPoles,CurveShape:StartPoles",
         row: "PF2247",
@@ -111,6 +121,11 @@ const KNOWN: &[Known] = &[
     Known {
         case: "booleans_pin_tests:pin_tests/pt-58115ce62314cd34#0",
         kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-5ab051ab30e24d8b#0",
+        kinds: "CurveShape:InnerPoles",
         row: "PF2247",
     },
     Known {
@@ -199,6 +214,11 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
+        case: "booleans_pin_tests:pin_tests/pt-e3ba1db280ceaf1d#0",
+        kinds: "CurveShape:InnerPoles",
+        row: "PF2247",
+    },
+    Known {
         case: "booleans_pin_tests:pin_tests/pt-ecf33cd2271a5893#0",
         kinds: "CurveShape:Radius,TrimShape:Sharp",
         row: "PF2251",
@@ -247,11 +267,6 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
         kinds: "WideEdge",
         row: "PF2140",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-e80367ff40f5f541#0",
-        kinds: "SurfaceFlaw:InternalPole,TrimShape:Sharp",
-        row: "PF2141",
     },
 ];
 

@@ -560,6 +560,19 @@ pub enum InsertError {
         /// where none was tried.
         rolled: Option<Box<Self>>,
     },
+    /// A convex and a concave round meet at `vertex`, a vertex of four edges, and are not
+    /// the pin's Mixed corner ([`Self::MixedRounds`]'s): on their common face one lies in the
+    /// material and the other outside it, so they have no crossing to mitre on, at any size.
+    /// Neither round is made (the pin's `MIXED_CORNER_OF_FOUR_EDGES`, #10876).
+    MixedOfFourEdges {
+        /// The vertex.
+        vertex: VertexId,
+        /// The convex round's edge, then the concave one's.
+        edges: [EdgeId; 2],
+        /// Why the corner Roll-over tried first (row `PF901`, the ledge) built neither round;
+        /// `None` where none was tried.
+        rolled: Option<Box<Self>>,
+    },
     /// A swept turn was asked ([`TurnChoice::Swept`](crate::TurnChoice::Swept)) at the turn
     /// at `vertex`, where it is not built: row `PT8b`, or refused where the side edge leaves
     /// the ball no room ([`SweptRefusal::NoRoom`](crate::SweptRefusal::NoRoom)).
@@ -862,6 +875,7 @@ impl InsertError {
             | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
+            | Self::MixedOfFourEdges { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
@@ -946,6 +960,7 @@ impl InsertError {
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
+            Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -985,7 +1000,10 @@ impl InsertError {
 
     /// This refusal, of a corner whose Roll-over was refused before it for `why`.
     fn after_rolling(mut self, why: Option<Box<Self>>) -> Self {
-        if let Self::RailsCross { rolled, .. } | Self::MixedRounds { rolled, .. } = &mut self {
+        if let Self::RailsCross { rolled, .. }
+        | Self::MixedRounds { rolled, .. }
+        | Self::MixedOfFourEdges { rolled, .. } = &mut self
+        {
             *rolled = why;
         }
         self
@@ -1097,6 +1115,16 @@ impl fmt::Display for InsertError {
                     "the convex and concave rounds of two edges run into each other at \
                      the vertex, where their common face narrows to zero width: the corner they \
                      need there is not built, so neither round is made (row PT15f)"
+                )?;
+                after_roll(f, rolled.as_deref())
+            }
+            Self::MixedOfFourEdges { rolled, .. } => {
+                write!(
+                    f,
+                    "a convex and a concave round meeting at a vertex of four edges are not \
+                     supported unless one continues the other across a tangent seam: they lie \
+                     on opposite sides of their faces there and have no crossing to mitre on, at \
+                     any size"
                 )?;
                 after_roll(f, rolled.as_deref())
             }
@@ -1711,7 +1739,7 @@ fn blend_clean(
     if pass == Entry::Asked
         && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
     {
-        return blend_turned_back(off, &turned, opts, cx);
+        return blend_turned_back(off, &turned, opts, blend_placed, cx);
     }
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
@@ -1742,12 +1770,27 @@ fn blend_off(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_off_by(off, opts, work, blend_placed, cx)
+}
+
+/// One blend of a body: [`blend_placed`], or [`blend_once`] for a pass of
+/// [`overflow_first`].
+type BlendBy = fn(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>;
+
+/// [`blend_off`] blended by `by`.
+fn blend_off_by(
+    off: crate::seam_pieces::Off,
+    opts: &BlendOptions,
+    work: u64,
+    by: BlendBy,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended {
         done,
         made,
         fills,
         removed,
-    } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    } = by(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
@@ -1757,14 +1800,15 @@ fn blend_off(
 }
 
 /// [`blend_off`] of a single open round on its turned body, each turned seam put back
-/// after ([`crate::seam_pieces::seams_back`]).
+/// after ([`crate::seam_pieces::seams_back`]), blended by `by`.
 fn blend_turned_back(
     off: crate::seam_pieces::Off,
     turned: &[scx_brep::seam::Turned],
     opts: &BlendOptions,
+    by: BlendBy,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let blended = blend_off(off, opts, 0, cx)?;
+    let blended = blend_off_by(off, opts, 0, by, cx)?;
     let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
         return Ok(blended);
     };
@@ -4541,8 +4585,21 @@ fn blend_once(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_after(body, asks, opts, &[], cx)
+}
+
+/// [`blend_once`] as a later pass of one blend (row `PF2368`, the pin's `overflow_first`
+/// second pass, `Pass::earlier`): `earlier` are the faces the earlier pass made, which the
+/// plan reads as the other rounds of the same blend ([`crate::plan::plan_after`]).
+fn blend_after(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let done = blend_metered(body, asks, opts, cx, &mut budget);
+    let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     done
 }
@@ -4552,6 +4609,7 @@ fn blend_metered(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    earlier: &[FaceId],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
@@ -4559,8 +4617,8 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan =
-        crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
+    let plan = crate::plan::plan_after(body, asks, earlier, tolerance, budget, cx.stop)
+        .map_err(InsertError::Plan)?;
     let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
@@ -4656,12 +4714,13 @@ fn blend_metered(
 /// has no counterpart: nothing is blended alone to classify, so no ask is unclassified (the
 /// #10843 plate, `tests/overflow_first.rs`).
 ///
-/// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
-/// meets them it is blended as one blend with them; here the second pass is a blend of its
-/// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
-/// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
-/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too); row
-/// `PF1271`'s rest.
+/// The second pass is handed the lead's faces (row `PF2368`, `PF1271`'s rest, the pin's
+/// `Pass::earlier`): where what is left meets them it is blended as one blend with them, no
+/// asked edge ending smoothly into an edge of theirs ([`crate::plan::plan_after`]).
+///
+/// A lead of one open round takes the single open round's seam turn
+/// ([`crate::seam_pieces::off_open_round`], put back after; row `PF1972`), as the pin's
+/// one-edge `together` pass is its ordinary `pass`.
 ///
 /// A round mitred to a lead round at a face's concave corner goes first with it, through
 /// every pair ([`mitred_asks`], row `PF1438`, the pin's `coupled`); where that takes every ask,
@@ -4724,25 +4783,16 @@ fn overflow_first(
     let pick = |is: &[usize]| -> Vec<BlendAsk> {
         is.iter().filter_map(|&i| asks.get(i).cloned()).collect()
     };
-    let first = blend_once(body, &pick(&lead), opts, cx)?;
+    // a lead of one open round beside a cylinder whose seam its End may reach takes the seam
+    // turn as any single open round does (row PF1972, the pin's `together` pass is its `pass`,
+    // `chain_seams::seam_turns_for_open_round`)
+    let lead_asks = pick(&lead);
+    let first = match crate::seam_pieces::off_open_round(body, &lead_asks, opts, cx) {
+        Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx)?,
+        None => blend_once(body, &lead_asks, opts, cx)?,
+    };
     // what the lead left of each other asked edge (the pin reads it by the edge's tag)
     let left = |e: EdgeId| left_of(&first.done, e);
-    // an edge left that runs from a lead edge's vertex meets the lead's round there, which
-    // the pin's second pass is handed and blends with it as one blend; that pass is not built
-    // (PF1271's rest)
-    let ends_of = |e: EdgeId| {
-        body.edge(e)
-            .map(|ed| [ed.start().id(), ed.end().id()])
-            .into_iter()
-            .flatten()
-    };
-    let lead_ends: Vec<VertexId> = lead
-        .iter()
-        .filter_map(|&i| asks.get(i))
-        .flat_map(|a| a.edges.iter().copied())
-        .flat_map(ends_of)
-        .collect();
-    let meets = |e: EdgeId| ends_of(e).any(|v| lead_ends.contains(&v));
     let mut removed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
     // each edge's turn rule carried to the pieces the lead left of it (row PF1268, the pin's
@@ -4755,20 +4805,6 @@ fn overflow_first(
             let pieces = left(e);
             if pieces.is_empty() {
                 removed.push(e);
-            }
-            if !pieces.is_empty()
-                && meets(e)
-                && let Some(off) = plan
-                    .overflows()
-                    .iter()
-                    .find(|o| matches!(o, Overflow::Off { .. }))
-            {
-                return Err(InsertError::Unrolled {
-                    overflow: Box::new(*off),
-                    why: RollWhy::Interacts {
-                        chain: plan.chains().iter().position(|c| c.ask() == i).unwrap_or(i),
-                    },
-                });
             }
             turns.extend(
                 opts.edge_turns
@@ -4800,6 +4836,12 @@ fn overflow_first(
         mut fills,
         ..
     } = first;
+    // the faces the lead made, which the second pass meets as one blend's (the pin's `first`)
+    let earlier: Vec<FaceId> = made
+        .iter()
+        .map(|m| m.face)
+        .chain(fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .collect();
     let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead)).collect();
     let (body, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
@@ -4808,7 +4850,7 @@ fn overflow_first(
             edge_turns: turns,
             ..opts.clone()
         };
-        let then = blend_once(&done.body, &second, &opts, cx)?;
+        let then = blend_after(&done.body, &second, &opts, &earlier, cx)?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
         fills.extend(then.fills);
         removed.extend(then.removed);
@@ -5283,6 +5325,26 @@ fn passes(
             return Err(InsertError::MixedRounds {
                 vertex: at,
                 edges: [ring.convex, ring.concave],
+                rolled: None,
+            });
+        }
+    }
+    // a convex and a concave round at a vertex of four edges that is not the pin's Mixed
+    // corner (above) is refused, as the pin's `FilletCorner::create` refuses it
+    // (`MIXED_CORNER_OF_FOUR_EDGES`, #10876): on their common face the convex round lies in
+    // the material and the concave one outside it, so they have no crossing to mitre on, at
+    // any size. Decided from the plan's topology and convexities before either pass; the
+    // Roll-overs among them (the ledge, row PF901) were tried before this
+    for corner in plan.corners() {
+        let at = corner.vertex();
+        if routes
+            .iter()
+            .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
+            && let Some(edges) = corner::mixed_of_four_edges(plan, asks, corner)
+        {
+            return Err(InsertError::MixedOfFourEdges {
+                vertex: at,
+                edges,
                 rolled: None,
             });
         }

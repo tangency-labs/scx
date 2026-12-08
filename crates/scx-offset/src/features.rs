@@ -359,7 +359,7 @@ pub(crate) fn shell_by_features(
         .map(|f| (f, thickness))
         .collect();
     let inner = match offset_faces_opened(&a, &a_asks, opened, join, cx) {
-        Ok(o) => o,
+        Ok(o) => o.done,
         Err(e) => return kept(e),
     };
     let inner = match crate::apex::capped(&a, &a_asks, join, inner, cx) {

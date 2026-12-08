@@ -242,6 +242,81 @@ fn a_mixed_line_arc_cubic_profile_matches_its_offset_integral() {
     }
 }
 
+/// Four cubics near a circle of radius 10, tapered in at 5 degrees over 10: every wall a
+/// drafted wall, affine along `v` (SD221). At a loose and a tight accuracy the volume is
+/// the offset integral `A h - L t h²/2 + π t² h³/3` to the top's fit (`REL`), and within
+/// its reported error of the volume at `1e-12`, which the error holds; so is a volume
+/// alone (one 3-point Gauss piece across each wall's inner integral) of its own at `1e-12`.
+#[test]
+fn a_drafted_round_holds_its_offset_integral_at_each_accuracy() {
+    let k = 10.0 * 0.552_284_749_8;
+    let quarters = [
+        [p(10.0, 0.0), p(10.0, k), p(k, 10.0), p(0.0, 10.0)],
+        [p(0.0, 10.0), p(-k, 10.0), p(-10.0, k), p(-10.0, 0.0)],
+        [p(-10.0, 0.0), p(-10.0, -k), p(-k, -10.0), p(0.0, -10.0)],
+        [p(0.0, -10.0), p(k, -10.0), p(10.0, -k), p(10.0, 0.0)],
+    ];
+    let segs = quarters
+        .iter()
+        .map(|q| Segment::cubic(q[0], q[1], q[2], q[3]))
+        .collect();
+    let r = region(segs, vec![]);
+    let len: f64 = quarters.iter().map(|q| cubic_length(*q)).sum();
+    let (t, h) = (fmath::tan(5f64.to_radians()), 10.0);
+    let (body, _) = built(&r, &plain(), [0.0, h], t);
+    for f in body.faces() {
+        let s = f.surface();
+        assert!(
+            matches!(s, scx_surface::Surface::Plane(_)) || s.affine_along_v(),
+            "{:?}",
+            f.id()
+        );
+    }
+    let at = |acc: f64| {
+        let spec = MassSpec::new(RelAccuracy::new(acc).unwrap()).with_about(Point3::ORIGIN);
+        mass(
+            &body,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let alone = |acc: f64| {
+        let v = scx_mass::volume(
+            &body,
+            RelAccuracy::new(acc).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        (v.value, v.error)
+    };
+    // The mass about the origin and a volume alone about the body's reference differ by
+    // 2e-5 here, each stating about 1e-9 (PF2371: the walls meet the top's fit only to
+    // the fit, so the volume moves with the reference). Until that is fixed each request
+    // is held to its own at `1e-12`.
+    let want = offset_volume(r.area(), len, PI, t, h);
+    let fine = (at(1e-12).volume, alone(1e-12).0);
+    for acc in [1e-6, 1e-9] {
+        let (m, (v, ve)) = (at(acc), alone(acc));
+        for (what, got, err, fine) in [
+            ("mass", m.volume, m.error.volume, fine.0),
+            ("volume alone", v, ve, fine.1),
+        ] {
+            close(got, want, REL);
+            let miss = (got - fine).abs();
+            assert!(miss <= acc * want, "{acc:e} {what}: {got} against {fine}");
+            assert!(
+                miss <= err.max(1e-13 * want),
+                "{acc:e} {what}: miss {miss:e} not covered by the error {err:e}"
+            );
+        }
+    }
+}
+
 /// The ellipse 4 by 2 has least radius of curvature `b^2 / a = 1`: leaning in at slope
 /// `t` its wall folds at height `1 / t`, and is refused there by name.
 #[test]

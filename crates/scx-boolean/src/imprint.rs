@@ -2015,7 +2015,10 @@ impl Build<'_> {
         let j1 = curve.jet::<2>(s1, Approach::Below).d;
         let (k0, k1) = ([j0[0], j0[1]], [-j1[0], j1[1]]);
         let zone = self.doc.resolution().zone().mm();
-        let (l0, l1) = (slack(curve, s0, s1, zone), slack(curve, s1, s0, zone));
+        let (l0, l1) = (
+            curve.direction_slack(s0, s1, zone),
+            curve.direction_slack(s1, s0, zone),
+        );
         Some(match sense {
             Sense::Forward => Half {
                 edge: e,
@@ -2262,9 +2265,9 @@ struct Half {
     /// `C'` and `C''` at `to`, in the direction back along the half-edge.
     back_jet: [Vec3; 2],
     /// How far `out` may stand from the true direction, in radians, beyond rounding:
-    /// [`slack`].
+    /// [`Curve::direction_slack`].
     out_slack: f64,
-    /// How far `back` may stand from the true direction: [`slack`].
+    /// How far `back` may stand from the true direction: [`Curve::direction_slack`].
     back_slack: f64,
 }
 
@@ -2281,40 +2284,6 @@ fn clockwise(n: Vec3, r: Vec3, x: Vec3) -> Option<f64> {
     let ccw = atan2(xf.dot(e2), xf.dot(e1));
     let ccw = if ccw < 0.0 { ccw + TAU } else { ccw };
     Some(if ccw <= 0.0 { TAU } else { TAU - ccw })
-}
-
-/// How far, in radians, the direction of `curve` at its end `t` (the other end `toward`)
-/// may stand from the direction of the curve it approximates. An exact kind (a line, a
-/// conic) is its own truth: 0. A NURBS curve (a fit or a trace) stands within the zone
-/// of the truth, so the direction along its end's knot span, of chord length `L` and degree
-/// `p`, is good to about `p zone / L`; a trace's end found at a grazing crossing, which
-/// converges only to about the square root of the rounding, stands that far off its end
-/// point, and a short end span turns that into a large angle (81 §34c).
-pub(crate) fn slack(curve: &Curve, t: f64, toward: f64, zone: f64) -> f64 {
-    let Curve::Nurbs(n) = curve else {
-        return 0.0;
-    };
-    let knots = n.knots();
-    let above = if toward > t {
-        knots.partition_point(|&k| k <= t)
-    } else {
-        knots.partition_point(|&k| k < t)
-    };
-    let below = above.checked_sub(1).and_then(|i| knots.get(i));
-    let (lo, hi) = (
-        below.copied().unwrap_or(t),
-        knots.get(above).copied().unwrap_or(t),
-    );
-    let chord = |a: f64, b: f64| (curve.point(b) - curve.point(a)).length();
-    // The whole span, not only the part the interval keeps: an interval ending a rounding
-    // past a knot keeps a sliver, whose polynomial is as good as the span it is cut from. A
-    // span that closes on itself is measured by the part kept.
-    let span = chord(lo, hi).max(chord(t, toward.clamp(lo, hi)));
-    if span > 0.0 {
-        n.degree() as f64 * zone / span
-    } else {
-        TAU
-    }
 }
 
 /// The signed curvature about `n` of a curve leaving a point with derivatives `jet`, as it

@@ -71,6 +71,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Method;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -473,7 +474,7 @@ pub fn spline_pcurve(
     };
     let fitted = match (net, surface.chart()) {
         (_, Some(chart)) => {
-            let source = UvSource::new(curve, surface, chart, over, tol)?;
+            let source = UvSource::new(curve, surface, chart, over, (tol, res.zone().mm()))?;
             let may = !kinks.is_empty();
             fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
         }
@@ -810,7 +811,7 @@ impl UvSource {
         surface: &Surface,
         chart: Chart,
         over: Extent1d,
-        tol: f64,
+        (tol, zone): (f64, f64),
     ) -> Result<Self, PcurveFitError> {
         let axes = Axes::new(chart.frame(), chart.sense());
         let off_axis = |t: f64| {
@@ -885,6 +886,44 @@ impl UvSource {
                 }
             }
             walk.push((hi, at));
+        }
+        // WR-647 part C (the pin's `keep_seam_side`): an end on the axis whose limit lies
+        // on the seam, within what the curve's direction there is good to, takes the seam's
+        // copy on the side the curve's next dense sample is on (read off the curve, not the
+        // walk: the walk's halvings into a pole read azimuths of points a rounding from it).
+        // Both copies are the same meridian and the same point (the pole). The limit read
+        // from a traced curve's end direction can fall a hair across the seam from the curve
+        // it ends (a ball's section through its poles along its seam, 4e-5 rad off), and
+        // the loop writer then turns the pole's segment the whole way round. The fit's span
+        // certificate holds the pcurve to the edge as before.
+        if let (Some(p), ParamDomain::Periodic { base, .. }) = (periods[0], windows[0]) {
+            let n = walk.len().saturating_sub(1);
+            let ends = [
+                (on_axis[0], 0, ts[1], lo, hi, Approach::Above),
+                (on_axis[1], n, ts[DENSE - 2], hi, lo, Approach::Below),
+            ];
+            for (on, i, beside, t, toward, side) in ends {
+                let Some(&(_, at)) = walk.get(i).filter(|_| on) else {
+                    continue;
+                };
+                let seam = base + p * ((at[0] - base) / p).round();
+                let next = nearest(chart.inverse(curve.point(beside)).x, at[0], p);
+                // Strictly on either side of the seam (a NAN reads as not).
+                let crosses = (at[0] - seam) * (next - seam) < 0.0;
+                if !crosses {
+                    continue;
+                }
+                let slack = curve.direction_slack(t, toward, zone);
+                let reach = limit_reach(curve, &chart, &axes, t, side, at[0], slack, p)?;
+                if (at[0] - seam).abs() <= reach
+                    && let Some(w) = walk.get_mut(i)
+                {
+                    w.1[0] = seam;
+                    if i == 0 {
+                        start[0] = seam;
+                    }
+                }
+            }
         }
         let end = walk.last().map_or(start, |w| w.1);
         let mut pieces = Vec::new();
@@ -1072,6 +1111,9 @@ struct InverseSource<'a> {
     breaks: Vec<f64>,
     /// The dense walk, every step under [`JUMP`].
     walk: Vec<(f64, Point2)>,
+    /// The coordinates held at an end on a side that is one point within `tol` ([`Held`]),
+    /// set by the walk.
+    held: Vec<Held>,
     /// The distance within which a warm-started Newton foot is taken.
     tol: f64,
     /// The distance within which one inside the domain is taken.
@@ -1118,13 +1160,14 @@ impl<'a> InverseSource<'a> {
             over,
             breaks,
             walk: Vec::new(),
+            held: Vec::new(),
             tol,
             near,
             budget: Mutex::new(Budget::new(budget.remaining())),
             stop,
             fault: Mutex::new(None),
         };
-        source.walk = source.walk()?;
+        source.walk()?;
         Ok(source)
     }
 
@@ -1134,20 +1177,15 @@ impl<'a> InverseSource<'a> {
     }
 
     /// The uv of the curve's nearest point at `t`, from `near`, each coordinate on a seam
-    /// taken as the copy nearest `near`'s.
+    /// taken as the copy nearest `near`'s, and a coordinate [`Held`] near an end taken as
+    /// held.
     fn foot(&self, t: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
-        self.foot_by(t, near, false)
+        let uv = self.nearest_foot(t, near)?;
+        Ok(self.holding(t, uv, near))
     }
 
-    /// [`Self::foot`], by the global search alone where `global` (no Newton foot taken
-    /// within `tol`: beside a side that is a point to the resolution every `uv` across it
-    /// is within it).
-    fn foot_by(
-        &self,
-        t: f64,
-        near: Option<Point2>,
-        global: bool,
-    ) -> Result<Point2, PcurveFitError> {
+    /// [`Self::foot`] before any coordinate is held.
+    fn nearest_foot(&self, t: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
         let q = self.curve.point(t);
         if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
@@ -1156,8 +1194,8 @@ impl<'a> InverseSource<'a> {
         let budget = &mut lock(&self.budget);
         let start = near.map(|m| self.home(m));
         let local = match start {
-            Some(start) if !global => local_foot(n, q, start, budget, self.stop)?,
-            _ => None,
+            Some(start) => local_foot(n, q, start, budget, self.stop)?,
+            None => None,
         };
         let uv = match local {
             Some((uv, d))
@@ -1256,41 +1294,75 @@ impl<'a> InverseSource<'a> {
         p.distance(q) <= point_rounding(p, q)
     }
 
-    /// At an end `t` whose uv lies on a degenerate edge, the coordinate along that edge
-    /// taken from the curve [`POLE_APPROACH`] halvings toward `inner`.
-    fn end_foot(&self, t: f64, inner: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
-        let uv = self.foot(t, near)?;
+    /// The foot at an end `t`, and the coordinate `k` [`Held`] there, if any. Where the
+    /// end's iso line along `k` is one point within `tol` (a pole, exact or to the
+    /// resolution only: PF2216's fitted cap side 2e-9 long), every `k` is a foot within
+    /// `tol`, so the foot's own says nothing and the walk carries it in from the curve.
+    /// Otherwise, on a degenerate edge by the partials alone (one at most [`DEGENERATE`] of the other's
+    /// length, its side not a point), the coordinate along it is taken from the curve
+    /// [`POLE_APPROACH`] halvings toward `inner`.
+    fn end_foot(
+        &self,
+        t: f64,
+        inner: f64,
+        near: Option<Point2>,
+    ) -> Result<(Point2, Option<usize>), PcurveFitError> {
+        let uv = self.nearest_foot(t, near)?;
+        match [0, 1].map(|k| self.collapsed(uv, k)) {
+            [true, false] => return Ok((uv, Some(0))),
+            [false, true] => return Ok((uv, Some(1))),
+            // The whole face one point to the resolution: nothing to read.
+            [true, true] => return Ok((uv, None)),
+            [false, false] => {}
+        }
         let side = [Approach::Above, Approach::Above];
         let jet = self.surface.jet::<1>(uv, side);
         let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
-            return Ok(uv);
+            return Ok((uv, None));
         };
         let (lu, lv) = (su.length(), sv.length());
-        // A side that is one point to the resolution is a pole too, however its partials
-        // compare (PF2216: a fitted cap's side 2e-9 long): every point of its iso line is
-        // a foot within `tol`, so the inverse's coordinate along it says nothing.
-        let point = |axis| {
-            self.net
-                .collapsed(axis, [uv.x, uv.y], self.tol, None)
-                .unwrap_or(false)
-        };
-        let flat = [
-            lu <= DEGENERATE * lv || point(ParamAxis::U),
-            lv <= DEGENERATE * lu || point(ParamAxis::V),
-        ];
+        let flat = [lu <= DEGENERATE * lv, lv <= DEGENERATE * lu];
         if !(flat[0] || flat[1]) {
-            return Ok(uv);
+            return Ok((uv, None));
         }
         let toward = t + (inner - t) * fmath::powi(0.5, POLE_APPROACH);
-        // Where a partial still steers Newton (the ratio pole), the local foot stands; on a
-        // side that is a point only to the resolution, any `v` across it is a Newton foot
-        // within `tol`, so the global search finds the curve's own.
-        let steered = lu <= DEGENERATE * lv || lv <= DEGENERATE * lu;
-        let approach = self.foot_by(toward, Some(uv), !steered)?;
-        Ok(Point2::new(
-            if flat[0] { approach.x } else { uv.x },
-            if flat[1] { approach.y } else { uv.y },
+        let approach = self.nearest_foot(toward, Some(uv))?;
+        Ok((
+            Point2::new(
+                if flat[0] { approach.x } else { uv.x },
+                if flat[1] { approach.y } else { uv.y },
+            ),
+            None,
         ))
+    }
+
+    /// Whether the iso line through `uv` along direction `k` is one point within `tol`, so
+    /// that every coordinate `k` along it is a foot within `tol` of the same points.
+    fn collapsed(&self, uv: Point2, k: usize) -> bool {
+        self.alike(uv, k, None)
+    }
+
+    /// Whether the iso line through `uv` along `k` is one point within `tol` over its whole
+    /// range (`to` `None`), or between `uv`'s own `k` and `to`: there `uv` and the point at
+    /// `to` are the same foot to the resolution.
+    fn alike(&self, uv: Point2, k: usize, to: Option<f64>) -> bool {
+        let (axis, own) = if k == 0 {
+            (ParamAxis::U, uv.x)
+        } else {
+            (ParamAxis::V, uv.y)
+        };
+        let range = to.map(|x| [own, x]);
+        self.net
+            .collapsed(axis, [uv.x, uv.y], self.tol, range)
+            .unwrap_or(false)
+    }
+
+    /// `uv` at `t`, from the warm start `near`, with each [`Held`] coordinate that covers
+    /// it.
+    fn holding(&self, t: f64, uv: Point2, near: Option<Point2>) -> Point2 {
+        self.held
+            .iter()
+            .fold(uv, |uv, h| h.apply(self, t, uv, near))
     }
 
     /// The longest of a step's moves, as a part of the domain's width.
@@ -1299,8 +1371,12 @@ impl<'a> InverseSource<'a> {
         ((b.x - a.x).abs() / du).max((b.y - a.y).abs() / dv)
     }
 
-    /// The dense walk: [`DENSE`] samples, each step longer than [`JUMP`] halved.
-    fn walk(&self) -> Result<Vec<(f64, Point2)>, PcurveFitError> {
+    /// The dense walk: [`DENSE`] samples, each step longer than [`JUMP`] halved, and the
+    /// coordinates [`Held`] in the first and last steps where an end is on a side that is
+    /// one point within `tol`. The start takes its coordinate along that side from the
+    /// first sample past it; the walk then runs out from there, and into the far end from
+    /// its last sample, so the coordinate is carried in from where the curve determines it.
+    fn walk(&mut self) -> Result<(), PcurveFitError> {
         let (lo, hi) = (self.over.min(), self.over.max());
         let ts: [f64; DENSE] = core::array::from_fn(|i| match i {
             0 => lo,
@@ -1308,21 +1384,46 @@ impl<'a> InverseSource<'a> {
             i => lo + (hi - lo) * (i as f64 / (DENSE - 1) as f64),
         });
         let (t1, tn) = (ts[1], ts[DENSE - 2]);
+        let (first, pole) = self.end_foot(lo, t1, None)?;
+        let mut next = self.foot(t1, Some(first))?;
+        let first = match pole {
+            Some(k) => {
+                self.held.push(Held {
+                    k,
+                    from: lo,
+                    to: t1,
+                });
+                let first = self.holding(lo, first, Some(next));
+                next = self.foot(t1, Some(first))?;
+                first
+            }
+            None => first,
+        };
         // The start's seam copy is the one nearest the next sample's.
-        let first = self.end_foot(lo, t1, None)?;
-        let next = self.foot(t1, Some(first))?;
         let first = self.seam_nearest(first, next);
         let mut walk = vec![(lo, first)];
         for (i, &t) in ts.iter().enumerate().skip(1) {
             let (t0, a) = walk.last().copied().unwrap_or((lo, first));
             let b = if i == DENSE - 1 {
-                self.end_foot(hi, tn, Some(a))?
+                let (b, pole) = self.end_foot(hi, tn, Some(a))?;
+                match pole {
+                    Some(k) => {
+                        self.held.push(Held {
+                            k,
+                            from: hi,
+                            to: tn,
+                        });
+                        self.holding(hi, b, Some(a))
+                    }
+                    None => b,
+                }
             } else {
                 self.foot(t, Some(a))?
             };
             self.bridge((t0, a), (t, b), &mut walk)?;
         }
-        Ok(walk)
+        self.walk = walk;
+        Ok(())
     }
 
     /// Pushes `b` after `a` with the halvings between them that keep each step under
@@ -1463,6 +1564,52 @@ impl<'a> InverseSource<'a> {
     }
 }
 
+/// A coordinate carried into an end on a side that is one point within `tol` (a pole,
+/// exact or to the resolution only; PF2216, PF2312). Near such a side a band of coordinates
+/// `k` along it are all feet within `tol` of the curve's point, so a foot's own `k` there
+/// is wherever the search stopped, and a trim through such feet hooks round to the curve's
+/// own line (PF2312: the band reached 3e-3 in `u` from a 2e-9 side, past the old approach
+/// sample 1/256 of the way to the next sample). Over the walk's step at that end, from
+/// the end `from` to the next sample `to`, a foot whose iso line along `k` is one point
+/// within `tol` between its own `k` and its warm start's takes the warm start's (the same
+/// foot to the resolution), and the end takes the next sample's: the step runs straight
+/// along the side's other coordinate, as the pin straightens a span ending on a pole
+/// (`surface_drop_lib::p2::near_pole_polygon` / `straighten_pole`: the pole end and its
+/// inner control take the span's other end's coordinate, the singularity asked at
+/// `approx_tol_3d`). One rule at both ends of every fit, decided before the fit.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    k: usize,
+    from: f64,
+    to: f64,
+}
+
+impl Held {
+    /// `uv` at `t` with its `k` taken from `near` where this covers `t` and the two are one
+    /// foot to the resolution.
+    fn apply(
+        &self,
+        source: &InverseSource<'_>,
+        t: f64,
+        uv: Point2,
+        near: Option<Point2>,
+    ) -> Point2 {
+        let (a, b) = (self.from.min(self.to), self.from.max(self.to));
+        let Some(near) = near else {
+            return uv;
+        };
+        let x = if self.k == 0 { near.x } else { near.y };
+        if !(a <= t && t <= b && source.alike(uv, self.k, Some(x))) {
+            return uv;
+        }
+        if self.k == 0 {
+            Point2::new(x, uv.y)
+        } else {
+            Point2::new(uv.x, x)
+        }
+    }
+}
+
 /// The distance rounding alone puts between two evaluations of one point, `p` and `q`: each
 /// is a few roundings from the true one, relative to its size.
 fn point_rounding(p: Point3, q: Point3) -> f64 {
@@ -1573,6 +1720,41 @@ fn limit_u(
     } else {
         Err(PcurveFitError::NotFinite { at: t })
     }
+}
+
+/// How far in `u` the limit `u` at `t` ([`limit_u`]) may stand from the true one, where the
+/// curve's direction there is good to `slack` radians: the larger move of the limit's `u`
+/// with the direction turned `slack` either way about the axis, each the period's copy
+/// nearest `u`. A turned direction the chart cannot read is refused, as [`limit_u`] refuses.
+#[allow(clippy::too_many_arguments)]
+fn limit_reach(
+    curve: &Curve,
+    chart: &Chart,
+    axes: &Axes,
+    t: f64,
+    side: Approach,
+    u: f64,
+    slack: f64,
+    period: f64,
+) -> Result<f64, PcurveFitError> {
+    let d = curve.jet::<1>(t, side).d[0];
+    let sign = if matches!(side, Approach::Below) {
+        -1.0
+    } else {
+        1.0
+    };
+    let (x, y) = (sign * d.dot(axes.x), sign * d.dot(axes.y));
+    let mut reach: f64 = 0.0;
+    for turn in [-slack, slack] {
+        let a = fmath::atan2(y, x) + turn;
+        let (sn, cs) = fmath::sin_cos(a);
+        let q = chart.inverse(axes.o + axes.x * cs + axes.y * sn).x;
+        if !q.is_finite() {
+            return Err(PcurveFitError::NotFinite { at: t });
+        }
+        reach = reach.max((nearest(q, u, period) - u).abs());
+    }
+    Ok(reach)
 }
 
 /// The certificate: every span's 3-D gap between the surface at the fit and the edge.

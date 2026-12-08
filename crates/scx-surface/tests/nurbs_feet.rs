@@ -482,3 +482,44 @@ fn an_edge_along_a_short_side_past_the_resolution_keeps_its_own_ends() {
         assert!((got - want).length() <= 1e-9, "at {t}: {got:?}");
     }
 }
+
+/// A cubic-by-quadratic cap whose first three rows are each one point (the first, its
+/// side, about 2e-9 long and running out and back through its start), a fitted cap's
+/// corner as SolidCraft 0b7 (PF2312) has one: every iso line `u` stays within the
+/// resolution of one point to `u` about 8e-3, not only the side itself.
+fn pinched_corner(side: f64) -> NurbsSurface<3> {
+    let l = 10.0;
+    let mut pts = Vec::new();
+    for i in 0..4 {
+        for (j, back) in BACK.iter().enumerate() {
+            let s = j as f64 / 3.0;
+            pts.push(match i {
+                0 => [0.0, side * back, 0.0],
+                1 | 2 => [l * i as f64 / 3.0, 0.0, 0.0],
+                _ => [l, l * (s - 0.5), 0.3 * (s * core::f64::consts::PI).sin()],
+            });
+        }
+    }
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.48093325471811293, 1.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(4, 4, pts).unwrap(), None).unwrap()
+}
+
+/// PF2312 (SolidCraft 0b7): an edge leaving the pinched corner along its own iso line
+/// `v = c`. Within about 8e-3 of the corner every `v` is a foot within the resolution, and
+/// the fit's end and first samples took whatever `v` the search stopped at (0.37, 0.19,
+/// 0.11 on the repro), so the trim hooked round to `v = c` (TrimShape, sharp). The trim
+/// carries `v` in from where the curve determines it: truth is the line `(t, c)`; inside
+/// the corner's band `v` is the curve's own at the band's edge.
+#[test]
+fn an_edge_leaving_a_pinched_corner_runs_straight_into_it() {
+    let n = pinched_corner(2e-9);
+    for c in [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
+        for (t, got) in fit_along(&n, c) {
+            assert!(
+                (got.x - t).abs() <= 1e-6 && (got.y - c).abs() <= 1e-3,
+                "v = {c} at {t}: {got:?}"
+            );
+        }
+    }
+}

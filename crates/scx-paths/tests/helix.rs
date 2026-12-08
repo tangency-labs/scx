@@ -193,6 +193,87 @@ fn a_coil_and_a_screw_are_boxed_to_their_closed_forms() {
     }
 }
 
+/// The square `[10, 12] x [0, 2]` screwed five turns at pitch 4 (its walls are lines carried
+/// by a screw with no law, affine along `v`: SD221) holds its closed forms at a loose and a
+/// tight accuracy, each miss within the accuracy and within the reported error. Per unit of
+/// section, a screw sweeps `r dr dz dθ` (Pappus): the volume is `5 * 2π * ∫ r = 440π`, the
+/// height moment `4840π` (the section's mean height 1 plus the mean lift 10, times the
+/// volume), `xx` and `yy` each `5π * ∫ r³ = 26840π`, and over whole turns the `x` and `y`
+/// moments and `xy` are 0. A volume alone takes one 3-point Gauss piece across each wall's
+/// inner integral (exact on a surface affine along `v`) and holds the same.
+#[test]
+fn a_screwed_square_holds_its_closed_forms_at_each_accuracy() {
+    let square = Region::new(
+        vec![
+            Segment::line(Point2::new(10.0, 0.0), Point2::new(12.0, 0.0)),
+            Segment::line(Point2::new(12.0, 0.0), Point2::new(12.0, 2.0)),
+            Segment::line(Point2::new(12.0, 2.0), Point2::new(10.0, 2.0)),
+            Segment::line(Point2::new(10.0, 2.0), Point2::new(10.0, 0.0)),
+        ],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let b = sweep_helix(
+        &square,
+        &meridian(),
+        Point3::ORIGIN,
+        z(),
+        &helix(4.0, 5.0, &[]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let want = 440.0 * PI;
+    for acc in [1e-6, 1e-9] {
+        let v = scx_mass::volume(
+            &b,
+            RelAccuracy::new(acc).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let miss = (v.value - want).abs();
+        assert!(
+            miss <= acc * want,
+            "{acc:e} volume alone: {} against {want}",
+            v.value
+        );
+        assert!(
+            miss <= v.error.max(1e-13 * want),
+            "{acc:e} volume alone: miss {miss:e} not covered by the error {:e}",
+            v.error
+        );
+        let spec = MassSpec::new(RelAccuracy::new(acc).unwrap()).with_about(Point3::ORIGIN);
+        let m = mass(
+            &b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let e = &m.error;
+        for (what, got, want, err, scale) in [
+            ("volume", m.volume, want, e.volume, want),
+            ("first x", m.first.x, 0.0, e.first.x, want * 22.0),
+            ("first y", m.first.y, 0.0, e.first.y, want * 22.0),
+            ("first z", m.first.z, 4840.0 * PI, e.first.z, want * 22.0),
+            ("xx", m.second.xx, 26840.0 * PI, e.second.xx, want * 484.0),
+            ("yy", m.second.yy, 26840.0 * PI, e.second.yy, want * 484.0),
+            ("xy", m.second.xy, 0.0, e.second.xy, want * 484.0),
+        ] {
+            let miss = (got - want).abs();
+            assert!(miss <= acc * scale, "{acc:e} {what}: {got} against {want}");
+            assert!(
+                miss <= err.max(1e-13 * scale),
+                "{acc:e} {what}: miss {miss:e} not covered by the error {err:e}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_radial_law_integrates_into_the_volume() {
     // The offset grows 0 to 3 over 3 turns: R(t) = 20 + t, so the volume is A * 2 pi * (60 + 4.5).
