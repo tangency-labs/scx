@@ -116,6 +116,7 @@ mod law_hole;
 mod law_split;
 mod law_turn;
 mod leave;
+mod made_merge;
 mod meridian;
 mod mixed;
 mod narrowing;
