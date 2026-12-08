@@ -97,6 +97,8 @@
 //!
 //! A ring torus's face round the whole turn alone on its gap is refused as the pin's open
 //! piece ([`lone_torus`]).
+//! The feature's own patch over a ring torus's face round the whole turn, both its rims
+//! closed so, is the rest of the tube, one face over both cycles ([`own_band`]).
 //!
 //! Not yet: a NURBS or procedural face round its whole turn alone
 //! ([`lone_turn`]: refused as the pin's open piece, as is a whole-turn cylinder alone on its
@@ -1325,6 +1327,140 @@ pub(super) fn own_pole(
         of: b.face,
     });
     Ok(Some(run.reach))
+}
+
+/// Plans the closure of both rims of one deleted ring-torus face round its whole turn about the
+/// axis, its one loop crossing the seam (a groove about a drum's rim), each rim's cycle closed
+/// by the feature's own patch (`along`, one cycle per rim, each read along the face): the pin's
+/// per-loop `FromOtherBrep` patch is the face's torus grown along the tube by the extension
+/// distance (`analytic_extended_sides`, the turn about the axis left as it is) less the face
+/// itself, and once that growth passes round the tube the patch is the rest of the tube, from
+/// one rim round to the other, both rims on the loop: one piece, which the pin stitches in
+/// over both cycles (PF2133; pin probe: a drum of radius 8 grooved by a tube of radius 2 about
+/// its top rim, both rims own, builds the drum and the whole tube). Where the pin's growth
+/// (twice the gap's box) stops short of the other rim it keeps an open piece and refuses; the
+/// rest of the tube is the one closure all the same, and is made (beyond the pin, as
+/// [`own_pole`] runs on to a pole the pin's band stops short of). So the cap is one face of
+/// its own (a [`super::CapOn::Piece`]) on the face's surface over the tube's other part: one rim
+/// used the other way, the seam's meridian run on round the tube to the other rim, that rim the
+/// other way, and the meridian back. Its sides are the deleted face's swapped (as
+/// [`super::own_capped`]). What it adds is the band's box. `None` where the cycles are not
+/// such a pair.
+pub(super) fn own_band(
+    work: &mut Work<'_, '_>,
+    along: [&[Bound]; 2],
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Extent3d>, LocalError> {
+    let ([a], [b]) = (along[0], along[1]) else {
+        return Ok(None);
+    };
+    let body = work.body;
+    if a.face != b.face || a.lp != 0 || b.lp != 0 {
+        return Ok(None);
+    }
+    let face = body.face(a.face).ok_or_else(|| absent(a.face.into()))?;
+    let Surface::Torus(t) = face.surface() else {
+        return Ok(None);
+    };
+    if t.pole().is_some() {
+        return Ok(None);
+    }
+    let rec = face.record();
+    let Some((i, j)) = seam_uses(rec) else {
+        return Ok(None);
+    };
+    let lp = nth(&rec.loops, 0)?;
+    let n = lp.uses.len();
+    // The loop is the two rims between the seam's two uses: rim, seam, rim, seam.
+    let rims = [(i + 1) % n, (j + 1) % n];
+    if n != 4 || (i + 2) % n != j || !(rims.contains(&a.pos) && rims.contains(&b.pos)) {
+        return Ok(None);
+    }
+    // The seam in uv: its `u` (the band's seam stands there too) and its `v` at its two ends,
+    // the face's run along the tube.
+    let su = nth(&lp.uses, i)?;
+    let UseGeom::Pcurve { curve, interval } = &su.geom else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+    let (lo, hi) = (p.y.min(q.y), p.y.max(q.y));
+    let seam = body.edge(su.edge).ok_or_else(|| absent(su.edge.into()))?;
+    let at = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    // The seam's ends: the one at `hi` and the one at `lo`, read where the pcurve's ends lie.
+    let [s0, s1] = seam.geometry().ends;
+    let top = if p.y >= q.y { p } else { q };
+    let (x_hi, x_lo) = if t.point(top).distance(at(s0)?) <= t.point(top).distance(at(s1)?) {
+        (s0, s1)
+    } else {
+        (s1, s0)
+    };
+    // The rest of the tube beyond the face, from `hi` round to `lo` a turn on.
+    let band = Extent2d::from_corners(Point2::new(p.x, hi), Point2::new(p.x + 1.0, lo + 1.0))
+        .ok_or(LocalDefect::NoBox)?;
+    let made = scx_make::face(face.surface(), &Trim::Box(band), cx)
+        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+    let (ph, pl) = (at(x_hi)?, at(x_lo)?);
+    let tol = work.tol;
+    let mut meridian = None;
+    for e in made.body.edges() {
+        let eg = e.geometry();
+        let [v0, v1] = eg.ends;
+        if let (EdgeShape::Curve { curve, interval }, true) = (&eg.shape, v0 != v1) {
+            let p0 = made.body.vertex(v0).ok_or(LocalDefect::Boundary)?.point();
+            let p1 = made.body.vertex(v1).ok_or(LocalDefect::Boundary)?.point();
+            if p0.distance(ph) <= tol && p1.distance(pl) <= tol {
+                meridian = Some((curve.clone(), *interval, [x_hi, x_lo], Sense::Forward));
+            } else if p1.distance(ph) <= tol && p0.distance(pl) <= tol {
+                meridian = Some((curve.clone(), *interval, [x_lo, x_hi], Sense::Reversed));
+            }
+        }
+    }
+    let Some((curve, ivl, ends, down)) = meridian else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let idx = plan.edges.len();
+    plan.edges.push((curve, ivl, ends));
+    // Each rim the other way round; the meridian from the rim at `hi` to the one at `lo`
+    // after the first, and back after the second (the band's loop counter-clockwise in uv).
+    let rim = |pos: usize| -> Result<(EdgeId, Sense), LocalError> {
+        let u = nth(&lp.uses, pos)?;
+        Ok((u.edge, u.sense.reversed()))
+    };
+    let on_hi = |pos: usize| -> Result<bool, LocalError> {
+        let e = nth(&lp.uses, pos)?.edge;
+        Ok(body
+            .edge(e)
+            .ok_or_else(|| absent(e.into()))?
+            .geometry()
+            .ends[0]
+            == x_hi)
+    };
+    let (r_hi, r_lo) = if on_hi(rims[0])? {
+        (rim(rims[0])?, rim(rims[1])?)
+    } else {
+        (rim(rims[1])?, rim(rims[0])?)
+    };
+    let lp = vec![
+        (Ins::Old(r_hi.0), r_hi.1),
+        (Ins::New(idx), down),
+        (Ins::Old(r_lo.0), r_lo.1),
+        (Ins::New(idx), down.reversed()),
+    ];
+    plan.caps.push(super::Cap {
+        on: super::CapOn::Piece(face.surface().clone(), vec![lp]),
+        sides: [rec.sides[1], rec.sides[0]],
+        uses: vec![r_hi, r_lo],
+        of: a.face,
+    });
+    let reach = made
+        .body
+        .face(made.faces)
+        .and_then(scx_brep::Face::bounding_box)
+        .ok_or(LocalDefect::NoBox)?;
+    Ok(Some(reach))
 }
 
 /// The run on from a whole-turn face's rim to its pole or apex ([`pole`], [`own_pole`]): the
