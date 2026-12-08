@@ -64525,6 +64525,24 @@ Builder perf-shell-2, branch `area-perf-shell-2-1`, from perf-shell-1's WIP (sli
 - Mapping: no pin function ported; no ledger row moves. Tests: the four replay lines above (test-only slice). None removed.
 - Cost: the replay test 11.2 s wall on the main box (was not timed on main); the four new cases add about 4.5 s of one thread's check time, the most `fillet_each_fillet1019`'s Full check (4.4 s), run in parallel with the rest.
 - sampled: none. retries: none. slow-downs: none in the kernel (test time above). solidcore bugs: `feature-body-skipped-after-base-extension` (LShape_I_feat_rb2, existing slug). pin-shape: none.
+## repin-blend-7 slice 1 as built (12-08, area-repin-blend7-1): an open root round of a boss overhanging a plate's sides rolls on its rim, cut by the sides (PF2339)
+
+- **Case.** The boss of PF2305 (radius 6, height `h`, on a 60 x 60 x 10 plate) with its axis at (28, 28), 2 inside each of the plate's sides at the corner: its foot is an arc ending on the sides `x = 30` and `y = 30`, planes parallel to the axis but not through it. A root round `r > h` (h1 r1.5, h2 r3) was refused `Unrolled{Off, Concave}`: `open_arc` took only end planes through the axis. The pin builds the edge roll ended on those planes: 11 faces, check valid.
+- **Change.** scx-blend `on_edge::open_arc` takes at each end vertex one plane parallel to the axis. Through the axis the turn ends on it as before. Off the axis (`ArcEnd`), the plane crosses the section's circle of radius `rho` at `phi +- acos(-s / rho)` (`s` the axis's distance from it), on the branch of the end vertex. The region is turned past that end by the most those crossings move out of the arc over the section's reach `[rho0, rho1]` (`section_reach`, the arc's bulge included), plus their spread, so the plane leaves the cap wholly behind it (`ArcEnd::past`). It is then cut by the plane and the arc's own lump kept. The cut is `cut_ends`, now shared with the line edge's `cut_strip`: split, keep the lump holding the region's point, refuse a lump that still has a face on a cap (RD72's fallback, unchanged). The foot's rail is tested for `OffFace` short of each cut end by its angle past (`Touch::arc_foot`), as the line strip's is short of `past`. A turn that would reach a whole turn is not taken. Planes not parallel to the axis keep the routed path.
+- **Results.** h1 r1.5 adds 5.363916118315 and h2 r3 adds 22.230973295467 against the truth (the section turned about the axis, each circle kept where `x <= 30` and `y <= 30`, `3 pi / 2 - 2 acos(2 / rho)` of it, inner integral closed, outer by Simpson along the ball's arc) and the pin (5.363916118316, 22.230973295467), within 1e-9 (test) and 3e-12 (pin against truth). Full check clean, 10 faces against the pin's 11 (no wall split at the cylinder's seam, as PF2305), no `ScxRetry` owed. PF2305's corner cases and the whole boss are unchanged.
+- **Cost** (op-only instructions:u, one pinned core, best of 3, probe less a no-op run; scx and pin on the same kind of host):
+
+| Case | pin (ba1011fe0d) | Before | After |
+|---|---|---|---|
+| off corner (28,28) h1 r1.5 | 1.641G | refused (2.94M) | 393.1M |
+| off corner (28,28) h2 r3 | 2.203G | refused (2.96M) | 338.5M |
+| at corner (30,30) h1 r1.5 (PF2305) | 0.73G | 45.11M | 45.12M |
+| at corner (30,30) h2 r3 (PF2305) | 0.73G | 44.32M | 44.32M |
+| whole boss h1 r1.5 | refused | 31.95M | 31.95M |
+| whole boss h2 r3 | refused | 24.84M | 24.83M |
+
+- **Tests.** scx-blend `rim_roll_at_plate_corner`: `the_pin_s_answers_off_the_corner_hold` (truth against the pin), `a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides` (volume against truth, Full check, 10 faces, the torus, no ScxRetry); `on_edge` unit tests `a_section_s_reach_off_the_axis_counts_the_arc_s_bulge`, `an_end_plane_off_the_axis_is_crossed_past_the_end_by_the_section_s_spread`. Removed: none.
+- sampled: none. retries: none new (RD72's fallback unchanged; this case does not take it). slow-downs: none (existing cases equal; the cut adds two splits, the new case is 0.15-0.24x the pin). solidcore bugs: none. pin-shape: none.
 ## repin-fillet-gaps-9 slice 1 as built (12-06, area-repin-fillet-gaps9-1): the mitre seam's closed-form run takes the pin's NURBS spine (PF2221 slice 2)
 
 - **What.** The last two calls of the pin's #26424 test on its own bodies: `pt-2b540f49` (45 deg R 1.995) and `pt-c8f98506` (30 deg R 1.99) were `plan_trace trace_stalled` near the seam's vanishing top (t 0.912 / 0.981): slice 1 put the run on the centre spine (the NURBS seam scaled about `axes_meet`), but `closed::mitre` took an ellipse spine only, so the general march ran toward the tip and stalled, as scx's own bodies did before PF1862's closed form.
