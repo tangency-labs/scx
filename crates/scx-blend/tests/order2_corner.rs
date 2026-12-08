@@ -98,13 +98,24 @@ const G2: Section = Section::Smooth {
 
 /// Rounds of `r` on the edges through `mids`, in that order.
 fn run(body: &Brep, mids: [Point3; 3], r: [f64; 3]) -> Result<Blended, InsertError> {
+    run_with(body, mids, r, [G2; 3])
+}
+
+/// [`run`] with each round's section named.
+fn run_with(
+    body: &Brep,
+    mids: [Point3; 3],
+    r: [f64; 3],
+    sections: [Section; 3],
+) -> Result<Blended, InsertError> {
     let asks: Vec<BlendAsk> = mids
         .iter()
         .zip(r)
-        .map(|(q, r)| BlendAsk {
+        .zip(sections)
+        .map(|((q, r), section)| BlendAsk {
             edges: vec![edge_at(body, *q)],
             size: Size::Radius(Length::from_mm(r)),
-            section: G2,
+            section,
         })
         .collect();
     let doc = Document::with_resolution(body.resolution());
@@ -225,5 +236,52 @@ fn a_corner_whose_every_net_the_pin_turns_back_is_filled_at_the_rails_room() {
     for mids in block_corners() {
         let got = run(&body, mids, [0.5, 0.5, 2.0]).unwrap();
         the_pins(&got, 990.324_082_942);
+    }
+}
+
+/// The block's corner `(10, 10, 10)` with a circular round among G2 ones, the sections in the
+/// order of the edges' middles (x, y, z). The pin (ba1011fe0d, probed 12-08 on the kernel's
+/// fillet session, which is the only way to mix sections: no op takes two kinds) sets no
+/// Setback at a corner of unlike sections unless one is asked (`classify_setback`), so the
+/// corner is the N x N corner's n-sided patch, G1: 10 faces, 22 edges, 14 vertices, valid. Radii
+/// 1, 2, 3 (the volume reads the sections' order in its sixth place; the radii 1, 1, 1 in
+/// its seventh).
+const MIXED: [([Section; 3], [f64; 3], f64); 3] = [
+    ([G2, Section::Circle, G2], [1.0, 2.0, 3.0], 970.888_228_803),
+    ([Section::Circle, G2, G2], [1.0, 2.0, 3.0], 970.836_350_784),
+    ([G2, G2, Section::Circle], [1.0, 2.0, 3.0], 970.857_921_399),
+];
+
+/// Row `TG94`, gap `PF2327`: the pin's answers above.
+#[test]
+#[ignore = "PF2327: scx refuses a circle among G2 rounds at a block corner (ViaSetback) where the pin builds the G1 n-sided patch"]
+fn a_circle_among_g2_rounds_is_the_pins_g1_patch() {
+    let body = block();
+    for (sections, r, pin) in MIXED {
+        let got = run_with(&body, block_corners()[0], r, sections).unwrap();
+        let b = &got.done.body;
+        let d = Document::with_resolution(b.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid);
+        assert_eq!(
+            [b.faces().count(), b.edges().count(), b.vertices().count()],
+            [10, 22, 14]
+        );
+        let v = vol(b);
+        assert!((v - pin).abs() <= 1e-4, "{v} against {pin}");
+    }
+}
+
+/// Row `TG94`, `PF2327`: what scx answers today, a refusal before any work, which the pin
+/// does not give (the corner's route is a Setback by unequal radii; the pin sets none for
+/// unlike sections). Remove this test with the `ignore` above when the row lands.
+#[test]
+fn a_circle_among_g2_rounds_is_refused_via_setback_until_pf2327() {
+    let body = block();
+    for (sections, r, _) in MIXED {
+        let err = run_with(&body, block_corners()[0], r, sections).unwrap_err();
+        assert!(matches!(err, InsertError::ViaSetback { .. }), "{err:?}");
     }
 }
