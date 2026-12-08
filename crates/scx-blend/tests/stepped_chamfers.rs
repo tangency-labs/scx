@@ -1159,35 +1159,56 @@ fn the_up_and_cove_edges_are_the_pins_blend() {
     }
 }
 
-/// Row `TG89`, gap `PF2326`: the chamfer of 1 on the edge above the slope with the cove's. The
-/// cove's end then takes the slope's whole edge with the cove (its cut crosses the upper
-/// block's front and the edge above the slope), where the other blend ends. The pin builds
-/// it (21 faces, 50 edges, 31 vertices), its volume again the sum of the two alone.
-#[test]
-#[ignore = "PF2326: scx refuses (Trim of the slope's edge at the step) where the pin builds"]
-fn the_up_and_cove_edges_chamfered_by_one_are_the_pins_blend() {
-    let part = part();
-    let asks = set_ask(&part, &[UP, COVE], chamfer(1.0));
-    let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
-    sound(&out);
-    assert_eq!(counts(&out), [21, 50, 31]);
-    let v = vol(&out);
-    assert!((v - 33_228.371_327_797).abs() <= 1e-7, "{v}");
+/// The meet (Boolean intersection) of the blends of `part`'s edges at `a` and at `b`, each
+/// built alone by `size`: the truth for the two asked together where neither blend's round
+/// lies on a face the other changes.
+fn meet_of_alone(part: &Brep, a: [f64; 3], b: [f64; 3], size: &Size) -> Brep {
+    let alone = |at: [f64; 3]| {
+        let asks = set_ask(part, &[at], size.clone());
+        with_cx(|cx| blend(part, &asks, cx)).unwrap().done.body
+    };
+    let (a, b) = (alone(a), alone(b));
+    with_cx(|cx| {
+        boolean_with(
+            &a,
+            &b,
+            BooleanOp::Intersect,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+        .unwrap()
+        .body
+    })
 }
 
-/// Row `TG89`, `PF2326`: what scx answers today to the chamfer of 1 on the edge above the
-/// slope with the cove's (the pin builds it, above): `Trim` of the slope's edge at the step;
-/// and the round of 1, which the pin refuses too (`Status(1001)`). Remove the chamfer's row
-/// with the `ignore` above when it lands.
+/// Row `TG89`, `PF2326`: the chamfer and the round of 1 on the edge above the slope with the
+/// cove's. The cove's end then takes the slope's whole edge (its cut crosses the edge past
+/// its far vertex), where the up edge's blend ends: scx builds the up edge first, then the
+/// cove's on what it left (`past_ends`), whose cut runs over the up blend's end face. Truth
+/// is the meet of the two blends built alone (each the pin's, above). scx gives a sound solid
+/// of 18 faces, 44 edges and 28 vertices, its volume the meet's within 1e-7. The chamfer's is
+/// also the pin's own Boolean meet of its two alone (33228.371344786, 18/44/28, pin
+/// ba1011fe0d, 12-08) within 1e-7; the pin's blend (21/50/31, 33228.371327797) keeps a sliver
+/// of three faces round the slope edge's far vertex (docs/12 `tg89-sliver-at-far-vertex`).
+/// The pin refuses the round (`Status(1001)`), and its Boolean of the two alone fails
+/// (`LoopLeftOpen`).
 #[test]
-fn the_up_and_cove_edges_by_one_are_refused() {
+fn the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone() {
     let part = part();
     for size in [chamfer(1.0), round(1.0)] {
+        let meet = meet_of_alone(&part, UP, COVE, &size);
+        sound(&meet);
         let asks = set_ask(&part, &[UP, COVE], size.clone());
-        let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        sound(&out);
+        assert_eq!(counts(&out), [18, 44, 28], "{size:?}");
+        let (v, truth) = (vol(&out), vol(&meet));
         assert!(
-            matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::Refused),
-            "{size:?}: {err:?}"
+            (v - truth).abs() <= 1e-7,
+            "{size:?}: {v} against the meet's {truth}"
         );
+        if matches!(size, Size::Chamfer(_)) {
+            assert!((v - 33_228.371_344_786).abs() <= 1e-7, "{v}");
+        }
     }
 }
