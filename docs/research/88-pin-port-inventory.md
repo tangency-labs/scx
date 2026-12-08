@@ -64517,3 +64517,10 @@ Builder perf-shell-2, branch `area-perf-shell-2-1`, from perf-shell-1's WIP (sli
 - Mapping: no pin function ported; no ledger row moves. Tests: the four replay lines above (test-only slice). None removed.
 - Cost: the replay test 11.2 s wall on the main box (was not timed on main); the four new cases add about 4.5 s of one thread's check time, the most `fillet_each_fillet1019`'s Full check (4.4 s), run in parallel with the rest.
 - sampled: none. retries: none. slow-downs: none in the kernel (test time above). solidcore bugs: `feature-body-skipped-after-base-extension` (LShape_I_feat_rb2, existing slug). pin-shape: none.
+
+## blend-crown-1 slice 2 as built (12-06, area-blend-crown-1-2): turn reads ends by index (PF2342)
+
+- **What.** `blend-vertex-ends-1`'s parked hardening (PF2334 audit), rebased: `turn::sides`, `turn::side_face_turn`, `turn::plane_turn` and `turn::end_exact` read a run's side foot at the vertex by the edge's own end (`runout::end_at`) and the face end's index, never as the rail end nearer the vertex; one `FaceRail::end_point` replaces three `rail_end` copies (geom, end_face, law_corner). A closed edge (both ends at the vertex) keeps the nearer end. Plus one clippy fix (`turn::foot_at`, one arm for the closed-edge fallback).
+- **Moves nothing.** No case was found that the old read gets wrong (88 `blend-vertex-ends-1`). `t_rig` locally on the pre-rebase tip: pass, no line moved (233 s); the blend difftests and the rest run in CI.
+- Pin mapping: none (cleanup of scx reads; the pin reads its corner's edge uses by index throughout).
+- sampled: none. retries: none. slow-downs: none (one index lookup replaces a two-point distance compare; not measured). solidcore bugs: none. pin-shape: none. Tests: none added (no behaviour change; covered by the turn tests and t_rig).
