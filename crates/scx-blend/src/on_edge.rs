@@ -40,6 +40,13 @@
 //! end face's surface, as the pin's End on it does. A lump that still reaches a cap of the
 //! sweep (the surface does not cross the region within its reach) is not built.
 //!
+//! An open circle edge (rows `PF2305`, `PF2339`: a boss's foot on a plate it overhangs) ends
+//! at each end vertex on a plane parallel to the axis (the plate's side). Through the axis,
+//! the turn ends on it exactly. Off the axis, the plane crosses each circle of the section at
+//! its own angle (`phi +- acos(-s / rho)`, `s` the axis's distance from it), so the region is
+//! turned past the end by the most those crossings move out of the arc plus their spread,
+//! cut by the plane and the arc's own lump kept, with the same cap check ([`ArcEnd::past`]).
+//!
 //! **Built.** The section region `P F (arc) Q`, turned a whole turn about the axis (circle)
 //! or extruded along the edge (line), is added to the body by one Boolean union, which
 //! reaches only the kept face, the face rolled off, the face across and the strip's end
@@ -256,6 +263,38 @@ fn cross2(a: Point2, b: Point2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
+/// The section's reach off the axis (its least and greatest `x`): the region `P F (arc) Q`, the
+/// arc the short one about `c` of radius `r`, its extremes where it passes the circle's
+/// points level with `c`.
+fn section_reach(p: Point2, f: Point2, q: Point2, c: Point2, r: f64) -> (f64, f64) {
+    let ang = |x: Point2| fmath::atan2(x.y - c.y, x.x - c.x);
+    let a = ang(f);
+    let tau = core::f64::consts::TAU;
+    let sweep = {
+        let d = ang(q) - a;
+        d - tau * (d / tau).round()
+    };
+    // whether the arc from `a` through `sweep` passes angle `t`
+    let passes = |t: f64| {
+        let d = t - a;
+        let d = d - tau * (d / tau).floor();
+        if sweep >= 0.0 {
+            d <= sweep
+        } else {
+            d - tau >= sweep
+        }
+    };
+    let mut lo = p.x.min(f.x).min(q.x);
+    let mut hi = p.x.max(f.x).max(q.x);
+    if passes(0.0) {
+        hi = hi.max(c.x + r);
+    }
+    if passes(core::f64::consts::PI) {
+        lo = lo.min(c.x - r);
+    }
+    (lo, hi)
+}
+
 fn faces_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
     let mut out: Vec<FaceId> = body
         .edge(e)
@@ -296,6 +335,14 @@ struct Touch {
     cuts: Vec<EndCut>,
     /// How far the region is swept past each end before the cuts ([`EndCut::reach`]).
     past: f64,
+    /// An open circle edge's ends on planes off the axis (row `PF2339`), `[from, to]` of the
+    /// turn: each cut and the angle the region is turned past the end before it
+    /// ([`ArcEnd::past`]).
+    arc_cuts: [Option<(EndCut, f64)>; 2],
+    /// A circle edge's stretch of the foot's rail proved between its ends (the whole edge's
+    /// unless an end cuts the region, then short of each cut end by its angle past, inside
+    /// which the plane crosses the section); `None` where nothing is left.
+    arc_foot: Option<Extent1d>,
     p: Point2,
     f: Point2,
     c: Point2,
@@ -420,12 +467,60 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
     Line::new(o, du).ok()
 }
 
+/// An open arc's end on a plane parallel to the axis but not through it (row `PF2339`, the
+/// pin's edge support on a boss's rim where the boss stands off a plate's corner, the arc
+/// ending on the plate's sides): the turned region is swept past the end and cut by the plane
+/// (module docs: **Ends**).
+#[derive(Clone)]
+struct ArcEnd {
+    /// The end face's plane as a cut, keeping the arc's side.
+    cut: EndCut,
+    /// `-s / rho` is the cosine of a crossing's angle from the plane's normal at radius `rho`:
+    /// `s` the axis's signed distance from the plane.
+    s: f64,
+    /// The crossing's branch, `+1` or `-1` (which of the plane's two crossings of a circle
+    /// about the axis the end vertex is on).
+    branch: f64,
+    /// The end vertex's radius off the axis (the arc's).
+    rho: f64,
+    /// `+1` at the turn's `to` end, `-1` at its `from` end: the way out of the arc.
+    out: f64,
+}
+
+impl ArcEnd {
+    /// How far (radians) the end's crossing moves out of the arc from the end vertex, at
+    /// radius `rho` off the axis; `None` where the plane does not cross that circle.
+    fn moves(&self, rho: f64) -> Option<f64> {
+        let at = |x: f64| {
+            let c = -self.s / x;
+            (c.abs() < 1.0).then(|| fmath::acos(c))
+        };
+        Some(self.out * self.branch * (at(rho)? - at(self.rho)?))
+    }
+
+    /// How far (radians) past the end the region is turned before the cut, its section
+    /// reaching from `rho0` to `rho1` off the axis: past where the plane crosses its farthest
+    /// point out of the arc, by the crossings' spread over the section again, so that the
+    /// plane leaves the cap wholly behind it ([`cut_ends`]'s cap check). `None` where the
+    /// plane misses a circle of the section (it would not cross the region).
+    fn past(&self, rho0: f64, rho1: f64) -> Option<f64> {
+        let (m0, m1) = (self.moves(rho0)?, self.moves(rho1)?);
+        Some(m0.max(m1).max(0.0) + (m1 - m0).abs())
+    }
+}
+
+/// What [`open_arc`] reads at an open circle edge's ends: the faces at its end vertices, the
+/// turn, and each end's cut where its plane is not through the axis (`[from, to]`).
+type ArcEnds = (Vec<FaceId>, Turn, [Option<ArcEnd>; 2]);
+
 /// An open circle edge's ends (row `PF2305`, the pin's edge support on a boss's top rim where
 /// the boss stands at a plate's corner): at each end vertex one face other than the kept face
-/// `faces[0]` and the face rolled off `faces[1]` is a plane through the axis (the plate's side),
-/// on which the turned region ends exactly; the faces at the end vertices and the turn, right-handed about `a`
-/// from the edge's start (its radial `radial`), through the arc's sweep. `None` where an end
-/// has no such face or more than one, or the arc's ends do not read as its sweep.
+/// `faces[0]` and the face rolled off `faces[1]` is a plane parallel to the axis (the plate's
+/// side). Through the axis, the turned region ends exactly on it; off the axis (row `PF2339`)
+/// the region is turned past the end and cut by it ([`ArcEnd`]). The faces at the end vertices
+/// and the turn, right-handed about `a` from the edge's start (its radial `radial`), through
+/// the arc's sweep. `None` where an end has no such face or more than one, or the arc's ends
+/// do not read as its sweep, or an end vertex is not on its plane's crossing.
 fn open_arc(
     body: &Brep,
     ed: scx_brep::Edge<'_>,
@@ -433,7 +528,7 @@ fn open_arc(
     (o, a, radial): (Point3, Vec3, Vec3),
     faces: [FaceId; 2],
     tol: f64,
-) -> Option<(Vec<FaceId>, Turn)> {
+) -> Option<ArcEnds> {
     let side = a.cross(radial);
     let angle = |q: Point3| fmath::atan2((q - o).dot(side), (q - o).dot(radial));
     let sweep = over.length();
@@ -459,13 +554,16 @@ fn open_arc(
     let end = ed.end().point();
     let rho = ((end - o) - a * (end - o).dot(a)).length();
     let lands = if mid > 0.0 { sweep } else { -sweep };
-    let gap = angle(end) - lands;
-    let gap = gap - core::f64::consts::TAU * (gap / core::f64::consts::TAU).round();
-    if (gap * rho).abs() > tol {
+    let wrap = |x: f64| x - core::f64::consts::TAU * (x / core::f64::consts::TAU).round();
+    if (wrap(angle(end) - lands) * rho).abs() > tol {
         return None;
     }
     let mut ends = Vec::with_capacity(4);
-    for v in [ed.start(), ed.end()] {
+    let mut cuts: [Option<ArcEnd>; 2] = [None, None];
+    // the start vertex at angle 0, the end vertex at `lands`; the way out of the arc at each
+    // (`to` is the end with the larger angle)
+    let (out_start, out_end) = if mid > 0.0 { (-1.0, 1.0) } else { (1.0, -1.0) };
+    for (v, at, out) in [(ed.start(), 0.0, out_start), (ed.end(), lands, out_end)] {
         let mut beside: Vec<FaceId> = v
             .edges()
             .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
@@ -473,22 +571,55 @@ fn open_arc(
             .collect();
         beside.sort_unstable();
         beside.dedup();
-        let at: Vec<FaceId> = beside
+        let at_plane: Vec<(FaceId, Plane)> = beside
             .iter()
-            .copied()
-            .filter(|f| {
-                body.face(*f).is_some_and(|g| match g.surface() {
-                    Surface::Plane(p) => {
-                        let n: Vec3 = p.frame().z().into();
-                        n.dot(a).abs() <= 1e-9 && (o - p.frame().origin()).dot(n).abs() <= tol
-                    }
-                    _ => false,
-                })
+            .filter_map(|f| match body.face(*f)?.surface() {
+                Surface::Plane(p) => {
+                    let n: Vec3 = p.frame().z().into();
+                    (n.dot(a).abs() <= 1e-9).then_some((*f, *p))
+                }
+                _ => None,
             })
             .collect();
-        let [_] = at.as_slice() else {
+        let [(g, plane)] = at_plane.as_slice() else {
             return None;
         };
+        let n: Vec3 = plane.frame().z().into();
+        let s = (o - plane.frame().origin()).dot(n);
+        if s.abs() > tol {
+            // off the axis (row PF2339): the vertex on one of the plane's two crossings of
+            // its circle, `phi +- acos(-s / rho)` from the plane's normal
+            let rv = {
+                let d = v.point() - o;
+                (d - a * d.dot(a)).length()
+            };
+            let c = -s / rv;
+            if c.abs() >= 1.0 {
+                return None;
+            }
+            let phi = fmath::atan2(n.dot(side), n.dot(radial));
+            let alpha = fmath::acos(c);
+            let miss = |b: f64| (wrap(phi + b * alpha - at) * rv).abs();
+            let branch = if miss(1.0) <= miss(-1.0) { 1.0 } else { -1.0 };
+            if miss(branch) > tol {
+                return None;
+            }
+            // the arc's side of the plane: behind the face's outward normal, which is the
+            // plane's turned where the face's front is solid ([`end_cut`])
+            let cut = EndCut {
+                by: Surface::Plane(*plane),
+                front: body.face(*g)?.shell(FaceSide::Front).region().is_solid(),
+                reach: Reach::Plane(n),
+            };
+            let [from_end, to_end] = &mut cuts;
+            *(if out > 0.0 { to_end } else { from_end }) = Some(ArcEnd {
+                cut,
+                s,
+                branch,
+                rho: rv,
+                out,
+            });
+        }
         // the union ends the turn on that plane, and may rejoin the edges of every face at
         // the vertex (the boss's underside beside the plate's side): all are its reach
         for f in beside {
@@ -497,7 +628,7 @@ fn open_arc(
             }
         }
     }
-    Some((ends, turn))
+    Some((ends, turn, cuts))
 }
 
 /// The touch of `plan`'s chain `chain`, off its face along its edge `e`, on the far edge of
@@ -650,7 +781,7 @@ fn gates(
     };
     let off_edges = face_edges(body, off);
     let circle = matches!(spine, Curve::Circle(_));
-    let (sect, far, ends, length, cuts, turn) = match &spine {
+    let (sect, far, ends, length, cuts, turn, arc) = match &spine {
         Curve::Circle(c) => {
             let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
             if !crate::meridian::coaxial(&s_kept, o, a, tol) {
@@ -695,8 +826,8 @@ fn gates(
             let frame = Frame::new(o, radial.cross(a), radial)?;
             // an open arc (row PF2305, the pin's edge support on a boss's rim at a plate's
             // corner): each end on a planar face through the axis, where the turn ends
-            let (ends, turn) = if closed {
-                (Vec::new(), Turn::Full)
+            let (ends, turn, arc) = if closed {
+                (Vec::new(), Turn::Full, [None, None])
             } else {
                 open_arc(
                     body,
@@ -707,7 +838,15 @@ fn gates(
                     tol,
                 )?
             };
-            (Sect { frame, circle }, *far, ends, 0.0, Vec::new(), turn)
+            (
+                Sect { frame, circle },
+                *far,
+                ends,
+                0.0,
+                Vec::new(),
+                turn,
+                arc,
+            )
         }
         Curve::Line(l) => {
             if !matches!(s_kept, Surface::Plane(_)) && kept_axis.is_none() {
@@ -772,6 +911,7 @@ fn gates(
                 return None;
             }
             let turn = Turn::Full;
+            let arc = [None, None];
             // x along the kept face's normal; y follows
             let rd = read(body, e, interval.min(), budget, stop);
             let Ok(rd) = rd else {
@@ -779,7 +919,7 @@ fn gates(
             };
             let x = (rd.n[0] - du * rd.n[0].dot(du)).normalized()?;
             let frame = Frame::new(p3, du, *x)?;
-            (Sect { frame, circle }, far, ends, length, cuts, turn)
+            (Sect { frame, circle }, far, ends, length, cuts, turn, arc)
         }
         _ => return None,
     };
@@ -858,6 +998,39 @@ fn gates(
     if circle && folds(c, f, q, r, tol) {
         return None;
     }
+    // an open arc's ends off the axis (row PF2339): how far past each the region is turned
+    // before its plane cuts it, the section reaching from rho0 to rho1 off the axis
+    let (rho0, rho1) = section_reach(p, f, q, c, r);
+    let mut arc_cuts: [Option<(EndCut, f64)>; 2] = [None, None];
+    for (slot, end) in arc_cuts.iter_mut().zip(arc) {
+        if let Some(end) = end {
+            let past = end.past(rho0, rho1)?;
+            *slot = Some((end.cut, past));
+        }
+    }
+    let past_of = |i: usize| {
+        arc_cuts
+            .get(i)
+            .and_then(Option::as_ref)
+            .map_or(0.0, |(_, x)| *x)
+    };
+    let (past0, past1) = (past_of(0), past_of(1));
+    let arc_foot = match turn {
+        Turn::Partial { from, to } => {
+            if to - from + past0 + past1 >= core::f64::consts::TAU {
+                return None;
+            }
+            // the edge's start is at angle 0: the turn's `from` end where the arc turns up
+            // from it, else its `to` end
+            let (at_min, at_max) = if from == 0.0 {
+                (past0, past1)
+            } else {
+                (past1, past0)
+            };
+            Extent1d::new(over.min() + at_min, over.max() - at_max).filter(|x| x.length() > 0.0)
+        }
+        Turn::Full => Some(over),
+    };
     Some(Touch {
         edge: e,
         kept,
@@ -872,6 +1045,8 @@ fn gates(
         length,
         cuts,
         past,
+        arc_cuts,
+        arc_foot,
         p,
         f,
         c,
@@ -998,6 +1173,8 @@ pub(crate) fn roll(
         // crosses it within `past` of the edge's end ([`EndCut::reach`]): the rail inside
         // that is the foot's, wholly (none left: nothing to test)
         let over = match (&t.cuts[..], rail_k) {
+            // an open arc cut by an end off the axis (row PF2339): short of the cut ends
+            ([], Curve::Circle(_)) => t.arc_foot,
             ([], _) => Some(t.over),
             (_, Curve::Line(l)) => {
                 let k = t.past / l.direction().length();
@@ -1160,7 +1337,9 @@ fn region(
         return Ok(None);
     };
     budget.charge(1)?;
-    let w = if t.sect.circle {
+    let w = if t.sect.circle && t.arc_cuts.iter().any(Option::is_some) {
+        cut_turn(&section, t, budget, cx)?
+    } else if t.sect.circle {
         match revolve(&section, &t.sect.frame, t.turn, cx) {
             Ok(m) => Some(m.body),
             Err(_) => None,
@@ -1221,12 +1400,9 @@ fn region(
 
 /// The strip's region `section` swept along a line edge whose ends are not both planes square
 /// to it (module docs: **Ends**): swept `t.past` past each end (as far as an end's surface may
-/// cross the region, [`EndCut::reach`]), then split by each end's surface
-/// ([`scx_boolean::split`]), keeping the lump that holds the strip's own point `inside` (a
-/// point of the section near `P`, half way along the edge). `None` where the sweep, a split
-/// or the lump's part is refused, the point is on a boundary, or the lump kept still reaches
-/// a cap of the sweep (an end's surface does not cross the region within its reach), which
-/// [`roll`] leaves to the routed path (RD72).
+/// cross the region, [`EndCut::reach`]), then cut by each end ([`cut_ends`]), the strip's own
+/// point `inside` a point of the section near `P`, half way along the edge. `None` where the
+/// sweep or a cut is refused, which [`roll`] leaves to the routed path (RD72).
 ///
 /// # Errors
 ///
@@ -1247,15 +1423,97 @@ fn cut_strip(
     let Ok(swept) = extrude(section, &t.sect.frame, span, cx) else {
         return Ok(None);
     };
-    let mut swept = swept.body;
-    // inside the section: a tenth of the way from P to the middle of F and Q (the arc
-    // bulges from the chord F Q towards P but stays clear of it), half way along the edge
-    let mid = Point2::new(
+    let inside = t.sect.lift(inside_section(t)) + du * (0.5 * t.length);
+    // the sweep's caps: the planes square to the edge at either end of the sweep
+    let tol = cx.doc.resolution().approx().mm();
+    let caps: Vec<(Point3, Vec3)> = if t.past > tol {
+        [-t.past, t.length + t.past]
+            .into_iter()
+            .map(|c| (o + du * c, du))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    cut_ends(swept.body, t.cuts.iter(), inside, &caps, budget, cx)
+}
+
+/// An open arc's region `section` turned past each end on a plane off the axis (row `PF2339`,
+/// module docs: **Ends**) by that end's angle ([`ArcEnd::past`]), then cut by those planes
+/// ([`cut_ends`]), the arc's own point `inside` a point of the section near `P` at the arc's
+/// middle. `None` where the turn or a cut is refused, which [`roll`] leaves to the routed path
+/// (RD72).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn cut_turn(
+    section: &Region,
+    t: &Touch,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Turn::Partial { from, to } = t.turn else {
+        return Ok(None);
+    };
+    let past = t.arc_cuts.clone().map(|x| x.map(|(_, p)| p));
+    let [p0, p1] = past.map(|x| x.unwrap_or(0.0));
+    budget.charge(1)?;
+    let turn = Turn::Partial {
+        from: from - p0,
+        to: to + p1,
+    };
+    let Ok(swept) = revolve(section, &t.sect.frame, turn, cx) else {
+        return Ok(None);
+    };
+    let o = t.sect.frame.origin();
+    let (radial, a): (Vec3, Vec3) = (t.sect.frame.x().into(), t.sect.frame.y().into());
+    let side = a.cross(radial);
+    // the section's point at angle `th` of the turn (right-handed about the axis)
+    let at = |x: Point2, th: f64| {
+        let (sn, cs) = (fmath::sin(th), fmath::cos(th));
+        o + radial * (x.x * cs) + side * (x.x * sn) + a * x.y
+    };
+    let inside = at(inside_section(t), 0.5 * (from + to));
+    // the turn's caps at the cut ends: the half planes through the axis at their angles
+    let caps: Vec<(Point3, Vec3)> = [(past[0], from - p0), (past[1], to + p1)]
+        .into_iter()
+        .filter(|(x, _)| x.is_some())
+        .map(|(_, th)| {
+            let (sn, cs) = (fmath::sin(th), fmath::cos(th));
+            (o, a.cross(radial * cs + side * sn))
+        })
+        .collect();
+    let cuts = t.arc_cuts.iter().flatten().map(|(c, _)| c);
+    cut_ends(swept.body, cuts, inside, &caps, budget, cx)
+}
+
+/// A point inside the section: a tenth of the way from P to the middle of F and Q (the arc
+/// bulges from the chord F Q towards P but stays clear of it).
+fn inside_section(t: &Touch) -> Point2 {
+    Point2::new(
         t.p.x + 0.1 * (0.5 * (t.f.x + t.q.x) - t.p.x),
         t.p.y + 0.1 * (0.5 * (t.f.y + t.q.y) - t.p.y),
-    );
-    let inside = t.sect.lift(mid) + du * (0.5 * t.length);
-    for c in &t.cuts {
+    )
+}
+
+/// The region `swept` past its ends cut by each end's surface ([`scx_boolean::split`]),
+/// keeping the lump that holds the region's own point `inside`. `None` where a split or the
+/// lump's part is refused, the point is on a boundary, or the lump kept still has a face on a
+/// cap of the sweep, a plane `caps` names by a point and its normal (an end's surface does not
+/// cross the region within its reach).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn cut_ends<'c>(
+    mut swept: Brep,
+    cuts: impl Iterator<Item = &'c EndCut>,
+    inside: Point3,
+    caps: &[(Point3, Vec3)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    for c in cuts {
         budget.charge(1)?;
         cx.stop.check()?;
         // perf: a split builds both sides and one is parted off, where a cylinder or plane end
@@ -1265,7 +1523,7 @@ fn cut_strip(
             return Ok(None);
         };
         let body = sides.done.body;
-        // the strip's side; of several lumps there, the one holding the strip's own point
+        // the region's side; of several lumps there, the one holding the region's own point
         let side = if c.front { &sides.front } else { &sides.back };
         let lump = match side.as_slice() {
             [] => return Ok(None),
@@ -1287,19 +1545,18 @@ fn cut_strip(
         };
         swept = kept;
     }
-    // every cap of the sweep cut away: no face of the lump on the plane square to the edge
-    // at either end of the sweep
-    let caps = [-t.past, t.length + t.past];
+    // every cap of the sweep cut away: no face of the lump on a cap's plane
     let tol = cx.doc.resolution().approx().mm();
-    let capped = t.past > tol
-        && swept.faces().any(|f| match f.surface() {
-            Surface::Plane(p) => {
-                let n: Vec3 = p.frame().z().into();
-                let level = (p.frame().origin() - o).dot(du);
-                n.cross(du).length() <= 1e-9 && caps.iter().any(|c| (level - c).abs() <= tol)
-            }
-            _ => false,
-        });
+    let capped = swept.faces().any(|f| match f.surface() {
+        Surface::Plane(p) => {
+            let n: Vec3 = p.frame().z().into();
+            caps.iter().any(|(at, m)| {
+                let m = m.normalized().map_or(*m, |x| *x);
+                n.cross(m).length() <= 1e-9 && (p.frame().origin() - *at).dot(m).abs() <= tol
+            })
+        }
+        _ => false,
+    });
     if capped {
         return Ok(None);
     }
@@ -1361,6 +1618,55 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_section_s_reach_off_the_axis_counts_the_arc_s_bulge() {
+        // the arc from below the centre round past its left point: the reach is the circle's
+        let c = Point2::new(7.0, 0.0);
+        let (sn, cs) = (
+            fmath::sin(170_f64.to_radians()),
+            fmath::cos(170_f64.to_radians()),
+        );
+        let q = Point2::new(7.0 + cs, sn);
+        let (lo, hi) = section_reach(Point2::new(7.5, -1.0), Point2::new(7.0, -1.0), q, c, 1.0);
+        assert!(
+            (lo - 6.0).abs() < 1e-15 && (hi - 7.5).abs() < 1e-15,
+            "{lo} {hi}"
+        );
+        // the arc short of it: the corners'
+        let q = Point2::new(7.0 + cs, -sn);
+        let (lo, _) = section_reach(Point2::new(7.5, -1.0), Point2::new(7.0, -1.0), q, c, 1.0);
+        assert!((lo - q.x).abs() < 1e-15, "{lo}");
+    }
+
+    #[test]
+    fn an_end_plane_off_the_axis_is_crossed_past_the_end_by_the_section_s_spread() {
+        // the plane x = 2 about an axis at the origin (s = -2), the end on the arc of radius 6
+        // turning out towards the larger crossing angle: a circle of radius rho crosses it at
+        // acos(2 / rho)
+        let end = ArcEnd {
+            cut: EndCut {
+                by: Surface::Plane(Plane::new(Frame::WORLD)),
+                front: false,
+                reach: Reach::Plane(Vec3::X),
+            },
+            s: -2.0,
+            branch: 1.0,
+            rho: 6.0,
+            out: 1.0,
+        };
+        let a = |rho: f64| fmath::acos(2.0 / rho);
+        let m = end.moves(8.0).unwrap_or(f64::NAN);
+        assert!((m - (a(8.0) - a(6.0))).abs() < 1e-15);
+        // the farthest crossing out of the arc, and the spread from the nearest again
+        let past = end.past(5.0, 8.0).unwrap_or(f64::NAN);
+        assert!(
+            (past - (2.0 * a(8.0) - a(6.0) - a(5.0))).abs() < 1e-15,
+            "{past}"
+        );
+        // a circle inside the plane's distance is not crossed
+        assert!(end.past(1.5, 8.0).is_none());
     }
 
     #[test]
