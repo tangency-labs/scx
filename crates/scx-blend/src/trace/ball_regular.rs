@@ -844,7 +844,18 @@ fn dip_trial(
             trial.good = true;
             *near = s.uv();
         }
-        Check::Regressive | Check::NotEnclosed => trial.judged_not = Some(at),
+        // a fold read in `f64` stands only where the station's series prove it (row
+        // `PF2330`): near the radius past which no section is found, the section's solve
+        // folds (its two contact solutions merge, the Jacobian singular), and its
+        // derivatives along the edge are enclosed there to no sign at all; such a trial
+        // proves nothing, as no section found proves nothing
+        Check::Regressive => {
+            let arc = ball.section() == Section::Circle;
+            if ball.progress_below(&s, arc).is_some_and(|p| p < 0.0) {
+                trial.judged_not = Some(at);
+            }
+        }
+        Check::NotEnclosed => trial.judged_not = Some(at),
         Check::Unjudged => {}
     }
     Ok(trial)
@@ -863,7 +874,9 @@ fn dip_trial(
 /// branch) to the first that is not regular, then bisected [`DIP_BISECTIONS`] times. Inside the
 /// bisection a section is judged only by being regular; one whose centre moves more than a whole
 /// step's limit has jumped to another branch and proves nothing. The limit stands only where
-/// the trial just above it was judged: no section found is never proof.
+/// the trial just above it was judged: no section found is never proof, and nor is a fold read
+/// in `f64` that the station's enclosed series do not prove ([`Blend::progress_below`], row
+/// `PF2330`; the pin takes the reading's sign).
 ///
 /// # Errors
 ///
