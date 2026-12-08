@@ -19,7 +19,7 @@ pt-032bc36c6ca43750#0 built - pin=built -
 pt-034fcdcae814542d#0 built - pin=built -
 pt-03563bbd57602ba1#0 built - pin=built -
 pt-03ec2c986f311da4#0 built - pin=built -
-pt-03f7d800b1b08368#0 built sampled pin=built owed=PinRetry
+pt-03f7d800b1b08368#0 built - pin=built -
 pt-040d818b6c1bd371#0 built sampled pin=built owed=PinRetry
 pt-041988bef113cbb2#0 built - pin=built -
 pt-043cf79286e32ec6#0 refused - pin=refused blend_too_large
@@ -82,7 +82,7 @@ pt-0cb4ac5ef41555eb#0 built - pin=built -
 pt-0d6e9b2e426d55bf#0 built - pin=built -
 pt-0d81242a292ca5ea#0 built - pin=built -
 pt-0d9833f4ec508487#0 built sampled pin=built owed=NurbsEdgeFoot
-pt-0de850a5863d4d42#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-0de850a5863d4d42#0 built - pin=built -
 pt-0e03cd694865b1aa#0 built - pin=built -
 pt-0e482cf0ed648cad#0 built - pin=built -
 pt-0ee5e1dbae048f75#0 built - pin=built -
@@ -134,7 +134,7 @@ pt-168d685eae33d233#0 built - pin=built -
 pt-169c37f7797b1dd2#0 built - pin=built -
 pt-169e002462f1ddad#0 built - pin=built -
 pt-16c92d1ce8cebce8#0 built - pin=built -
-pt-1706c53358de6b42#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-1706c53358de6b42#0 built - pin=built -
 pt-170b608fb9b0e3ca#0 built - pin=built -
 pt-176d3e4eb73287d3#0 built sampled pin=built owed=SideFaceTurn
 pt-176f9287135dd55c#0 built - pin=built -
@@ -261,7 +261,7 @@ pt-2ab907bd6e8297f2#0 built - pin=built -
 pt-2ac0c537f25ae094#0 built sampled pin=built owed=PinRetry
 pt-2af34bba22f79e4c#0 built sampled pin=built owed=ScxRetry
 pt-2b2a1574fc833b71#0 built - pin=built -
-pt-2b540f49d49be709#0 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 0.5 is not proved (residual 2.825142716487473))
+pt-2b540f49d49be709#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.9123759081966508: its step has shrunk to 0.0000020787460241708133 and the leg takes too many spans)
 pt-2b5fbe06e6f8da78#0 built - pin=built -
 pt-2b72cca215cbd1ef#0 built - pin=built -
 pt-2b7ce7c31cf7462c#0 unsupported - pin=refused BL16: blend_unrolled Interacts
@@ -814,7 +814,7 @@ pt-78fb8a0683da2c69#0 built - pin=built -
 pt-7915cad4ed69a82a#0 built - pin=built -
 pt-79177717d218128a#0 built MISSED pin=refused owed=PinRetry
 pt-792b7b473cf7dd58#0 built - pin=built -
-pt-79376c5043f77c86#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-79376c5043f77c86#0 built - pin=built -
 pt-796ef67c8c9e6d3f#0 refused - pin=refused blend_too_large
 pt-7985d5007c939fb5#0 built sampled pin=built owed=ThreeTwoRib
 pt-79c0cfdfb72c3780#0 built sampled pin=built owed=MitreNet
@@ -1348,7 +1348,7 @@ pt-c85faa39f168d07f#0 built - pin=built -
 pt-c8cc2c6dcd552538#0 built - pin=built -
 pt-c8db41ba7a233935#0 built - pin=built -
 pt-c8ed1b8440df61ef#0 built - pin=built -
-pt-c8f98506ad72dd3d#0 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 0.5 is not proved (residual 3.464831100852359))
+pt-c8f98506ad72dd3d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.9814051378909767: its step has shrunk to 0.0000008336790804006629 and the leg takes too many spans)
 pt-c90a76fe1f0165aa#0 built - pin=built -
 pt-c93da39137535d56#0 built - pin=built -
 pt-c963274792443a41#0 built - pin=built -
@@ -1693,7 +1693,7 @@ pt-fae405a11be93b4d#0 built - pin=built -
 pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
 pt-fb0c08dfb7f2cbe1#0 built - pin=built -
 pt-fb315feef96198d4#0 built sampled pin=built owed=RailBand
-pt-fb69463afbda2034#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-fb69463afbda2034#0 built - pin=built -
 pt-fb729a08c124caea#0 built - pin=built -
 pt-fb7b23a2da336575#0 built - pin=built -
 pt-fb8155277699ed74#0 built - pin=built -

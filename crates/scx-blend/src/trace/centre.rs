@@ -20,14 +20,15 @@
 //! first one failed, so a chain that traces on its edges keeps its net.
 
 use scx_brep::{Brep, EdgeId, FaceId};
-use scx_curve::{Curve, Ellipse};
+use scx_curve::{Curve, Ellipse, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
 use scx_surface::blend::{Size, Support};
+use scx_surface::{Cylinder, Surface};
 
 use super::{ABOVE, Run, TraceEnd};
 use crate::TraceError;
@@ -94,6 +95,16 @@ pub(super) fn conic(
 /// offset cylinders (both drawn in, or both out, by one offset) meet in the edge's ellipse
 /// scaled by `k = 1 + o / r` about its centre, read at the edge's own parameter: the ball whose
 /// centre is at `t` touches each cylinder on the ruling through the edge's point at `t`.
+///
+/// Row `PF2221`: the seam may be stored as a NURBS curve (the pin's own bodies keep it as a
+/// rational quadratic arc of the ellipse). The scaling about the axes' meeting point maps it
+/// to the centres just the same, so its image is the spine, on the edge's own parameter (its
+/// control points scaled, its weights and knots kept); the meeting point is then the axes'
+/// own (their nearest points within `tol`), and the edge's middle must lie on both cylinders
+/// within `tol`. Without it the edge's own normal planes were the stations, and where `R` is
+/// near `r` they miss the small centre ellipse (`pt-0de850a5`, `pt-2b540f49`): a wrong root or
+/// none.
+///
 /// `None` where the supports are not two such cylinders (radii, axes through the ellipse's
 /// centre and the drawn ratio each within `tol`), where the offsets draw the cylinders out
 /// (`k >= 1`, a concave seam: the centre's ellipse is the larger, and the edge's own normal
@@ -110,19 +121,22 @@ pub(super) fn mitre(
     offsets: [f64; 2],
     tol: f64,
 ) -> Option<Curve> {
-    let (Curve::Ellipse(edge), Size::Constant(_) | Size::Offsets(_)) = (edge, size) else {
+    let (Curve::Ellipse(_) | Curve::Nurbs(_), Size::Constant(_) | Size::Offsets(_)) = (edge, size)
+    else {
         return None;
     };
     let [s0, s1] = supports;
     let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s0.surface(), s1.surface()) else {
         return None;
     };
-    let f = edge.frame();
-    let centre = f.origin();
     let r = a.radius().mm();
     if !((r - b.radius().mm()).abs() <= tol) {
         return None;
     }
+    let centre = match edge {
+        Curve::Ellipse(e) => e.frame().origin(),
+        _ => axes_meet(a, b, tol)?,
+    };
     let mut drawn = [0.0; 2];
     for ((s, c), (o, k)) in [s0, s1]
         .into_iter()
@@ -142,10 +156,46 @@ pub(super) fn mitre(
     if !(k0 * r > tol && k0 < 1.0 && ((k0 - k1) * r).abs() <= tol) {
         return None;
     }
-    let semi = [edge.semi_x(), edge.semi_y()].map(|s| Length::from_mm(s.mm() * k0));
-    Ellipse::new(*f, semi[0], semi[1], edge.sense())
-        .ok()
-        .map(Curve::Ellipse)
+    match edge {
+        Curve::Ellipse(edge) => {
+            let semi = [edge.semi_x(), edge.semi_y()].map(|s| Length::from_mm(s.mm() * k0));
+            Ellipse::new(*edge.frame(), semi[0], semi[1], edge.sense())
+                .ok()
+                .map(Curve::Ellipse)
+        }
+        Curve::Nurbs(n) => {
+            // the edge is the cylinders' meeting: its middle `r` off both axes
+            let d = n.domain();
+            let mid = edge.point(0.5 * (d.min() + d.max()));
+            for c in [a, b] {
+                let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                let w = mid - at;
+                if !(((w - axis * w.dot(axis)).length() - r).abs() <= tol) {
+                    return None;
+                }
+            }
+            let scale = Affine::uniform_scaling(centre, k0).ok()?;
+            match edge.transformed(&scale) {
+                Ok((spine, shift)) if shift == ParamShift::NONE => Some(spine),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Where the axes of the cylinders `a` and `b` meet: the middle of their nearest points, where
+/// those are within `tol` of each other. `None` for parallel axes (no one nearest pair).
+fn axes_meet(a: &Cylinder, b: &Cylinder, tol: f64) -> Option<Point3> {
+    let (p, u) = (a.frame().origin(), a.frame().z().as_vec());
+    let (q, v) = (b.frame().origin(), b.frame().z().as_vec());
+    let w = p - q;
+    let c = u.dot(v);
+    let square = 1.0 - c * c;
+    let s = (c * v.dot(w) - u.dot(w)) / square;
+    let t = (v.dot(w) - c * u.dot(w)) / square;
+    let (x, y) = (p + u * s, q + v * t);
+    ((x - y).length() <= tol && x.is_finite() && y.is_finite()).then(|| x + (y - x) * 0.5)
 }
 
 /// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where

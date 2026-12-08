@@ -2600,3 +2600,83 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
         );
     }
 }
+
+/// Row PF2221: the pin's #26424 test (`sequential_fillet_over_acute_convex_mitre_seam`) on its
+/// own input bodies: the right-kite prism's two top legs rounded `r = 2` with the mitre turn,
+/// then the upright apex edge and the mitre seam rounded `R` in one call. The pin's bodies
+/// keep the seam as a rational quadratic arc of its ellipse, not an ellipse, so the run's
+/// spine was the seam itself, whose normal planes miss the small ellipse of the ball's centres
+/// when `R` is near `r` (a wrong root, `blend_unrolled NotLine`). The seam scaled about the
+/// legs' axes' meeting point is that centre ellipse on the seam's own parameter
+/// (`trace::centre::mitre`). Each builds the pin's volume and counts, a solid with no
+/// Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// seam's net round undecided (the general intersector refuses a procedural operand), row
+/// PF2335.
+#[test]
+fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    // the pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 40c1dfea39939c45,
+    // 40b03c4a3c2fc44e, 40b974bfbb5b15e4, 40b02bd951e4afa1, 40c1dd99f715551c): 60 degrees
+    // R 1.7, 30 degrees R 1.7, 45 degrees R 1.95, 30 degrees R 1.9, and 60 degrees R 1.9,
+    // which built before only by the pin's retry (sampled, `Owed::PinRetry`)
+    for (name, pin) in [
+        ("pt-0de850a5863d4d42", 9_151.829_882_098_487),
+        ("pt-1706c53358de6b42", 4_156.289_980_874_468),
+        ("pt-79376c5043f77c86", 6_516.748_952_572_674),
+        ("pt-fb69463afbda2034", 4_139.848_905_842_665),
+        ("pt-03f7d800b1b08368", 9_147.202_852_884_824),
+    ] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_run(c);
+        let Land::Built {
+            volume,
+            contract,
+            owed,
+            ..
+        } = &land
+        else {
+            panic!("{name}: {} {}", land.category(), land.why());
+        };
+        assert_eq!(contract, &Ok(()), "{name}");
+        assert_eq!(*owed, None, "{name}");
+        let v = volume.clone().expect("the volume");
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{name}: {v} against the pin's {pin}"
+        );
+        let read = scx_built(c, |body, _, _, cx, _| {
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .map_err(|e| format!("check {e:?}"))?;
+            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+                return Err(format!("{}: {:?}", found.class.name(), found.list));
+            }
+            let counts = [
+                body.faces().count(),
+                body.edges().count(),
+                body.vertices().count(),
+            ];
+            if counts != [10, 22, 13] {
+                return Err(format!("counts {counts:?}"));
+            }
+            // row PF2335: the legs' cylinders (faces 0 and 1) against the seam's net round
+            // (face 9)
+            let net = |u: &scx_check::Undecided| {
+                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                    if a.index() < 2 && b.index() == 9)
+            };
+            if found.undecided.len() != 2 || !found.undecided.iter().all(net) {
+                return Err(format!("undecided {:?}", found.undecided));
+            }
+            Ok(())
+        });
+        match read {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => panic!("{name}: {why}"),
+            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+        }
+    }
+}
