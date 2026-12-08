@@ -2480,7 +2480,7 @@ pub(crate) fn exact_mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), CornerError> {
+) -> Result<Option<Owed>, CornerError> {
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
         return Err(CornerError::Faces);
@@ -2515,7 +2515,8 @@ pub(crate) fn exact_mitre(
             res,
             budget,
             stop,
-        );
+        )
+        .map(|()| None);
     }
     // two plane rounds of unequal radii (row `PF933`): their section in closed form, the
     // class decided before it is asked (row `PF1004`)
@@ -2533,7 +2534,8 @@ pub(crate) fn exact_mitre(
             res,
             budget,
             stop,
-        );
+        )
+        .map(|()| None);
     }
     let (m, sampled) = march_rounds([fa, fb], [x, c], reach, res, budget, stop)?;
     end_exact(
@@ -2549,6 +2551,139 @@ pub(crate) fn exact_mitre(
         budget,
         stop,
     )
+    .map(|()| None)
+}
+
+/// The box in round `f`'s `uv` about `ends` (their feet on its surface, within its
+/// [`face_box`]), widened each way by half its larger side and kept to the face's box: where
+/// the march would go from one end to the other, so the intersector is asked there, as the
+/// pin's march is, and not across the whole face, past the round's other end (the turn's
+/// other vertex, a tangent end the intersector need not resolve here). `None` where the face
+/// has no box or an end has no foot on it.
+fn near_box(
+    f: &BlendFace,
+    ends: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CornerError> {
+    let Some(d) = face_box(f) else {
+        return Ok(None);
+    };
+    let mut at = Vec::with_capacity(2);
+    for q in ends {
+        match f.surface.invert(q, None, Some(&d), budget, stop) {
+            Ok(i) => at.push(i.into_foot().at),
+            Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
+            Err(_) => return Ok(None),
+        }
+    }
+    let Some(b) = Extent2d::hull(at) else {
+        return Ok(None);
+    };
+    let (u, v) = (b.x_interval(), b.y_interval());
+    let w = 0.5 * u.length().max(v.length());
+    let near = Extent1d::new(u.min() - w, u.max() + w).zip(Extent1d::new(v.min() - w, v.max() + w));
+    Ok(near.and_then(|(u, v)| Extent2d::from_intervals(u, v).intersect(d)))
+}
+
+/// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, and its
+/// record where it is taken on the sampled check.
+type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
+
+/// The rib of rounds `f` by the general intersector (the pin's second method in
+/// `srf_srf_intersection`, [`exact_side_turn`]'s retry): the branch of their surfaces'
+/// section over the faces' boxes with both `ends` (the side point and the shared rails' crossing)
+/// within `reach`, its arc between them, certified to the resolution's approximation
+/// tolerance, or, into a tangent end where the certificate is wider, sampled within it
+/// (owing [`Owed::RibTangentEnd`]). `None` where the intersector declines, finds no such branch, or answers only
+/// through its own retry (PF1216), which would go unrecorded here.
+///
+/// # Errors
+///
+/// [`CornerError::Trace`] where the branch is neither certified nor sampled within the
+/// tolerance;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+fn traced_rounds(
+    f: [&BlendFace; 2],
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, CornerError> {
+    let [fa, fb] = f;
+    let (Some(da), Some(db)) = (
+        near_box(fa, ends, budget, stop)?,
+        near_box(fb, ends, budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
+    let within = res.approx();
+    let traced = match scx_ssi::general::intersect(
+        &fa.surface,
+        &da,
+        &fb.surface,
+        &db,
+        [Accuracy::ZERO; 2],
+        res,
+        within,
+        budget,
+        stop,
+    ) {
+        Ok(t) => t,
+        Err(SsiError::Budget(x)) => return Err(CornerError::Exhausted(x)),
+        Err(SsiError::Stopped) => return Err(CornerError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    if traced.owed.is_some() {
+        return Ok(None);
+    }
+    let [x, c] = ends;
+    for branch in traced.branches {
+        let curve = Curve::Nurbs(branch.curve.clone());
+        let (tx, dx) = curve_foot(&curve, x, budget, stop)?;
+        let (tc, dc) = curve_foot(&curve, c, budget, stop)?;
+        if !(dx <= reach && dc <= reach) {
+            continue;
+        }
+        let Some(over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0) else {
+            continue;
+        };
+        let mid = curve.point(over.mid());
+        if !f.iter().all(|g| between_rails(g, mid, reach)) {
+            continue;
+        }
+        let cert = &branch.certificate;
+        if cert.curve.to_surfaces() <= within
+            && !cert
+                .on_surface
+                .iter()
+                .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
+        {
+            return Ok(Some((curve, over, branch.pcurves, None)));
+        }
+        // a branch into a tangent end, where the rounds touch on their shared support, is
+        // not certified to the tolerance there (its enclosure widens as the surfaces turn
+        // together): it is taken on the pin's own sampled check, as the march's chord into
+        // that end is ([`Owed::RibTangentEnd`]), its pcurves within the tolerance of the
+        // curve at every station, else refused
+        let tol = within.mm();
+        let mut gap = 0.0_f64;
+        for (surface, pc) in [&fa.surface, &fb.surface].into_iter().zip(&branch.pcurves) {
+            let g = crate::geom::sampled_gap(surface, pc, &curve, over, tol)
+                .ok_or(CornerError::Trace(SsiError::Uncertified { at: c }))?;
+            gap = gap.max(g);
+        }
+        let rec = Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))).ok_or(CornerError::Shape)?,
+            basis: Basis::Sampled {
+                owed: Owed::RibTangentEnd,
+            },
+        });
+        return Ok(Some((curve, over, branch.pcurves, Some(rec))));
+    }
+    Ok(None)
 }
 
 /// Whether faces `f` are two plane rounds of unequal radii in the tangent tee (row
@@ -3351,7 +3486,9 @@ fn runs_on(
 /// rounds meet in the mitre from there to the shared rails' crossing (marched, sampled,
 /// [`march_rounds`]); the deeper round runs on past and is cut by the plane ([`side_cut`]),
 /// from that point to its own side rail's end. The shallower round ends on the mitre alone,
-/// the deeper on the mitre and the cut ([`FaceEnd::SideCut`]).
+/// the deeper on the mitre and the cut ([`FaceEnd::SideCut`]). Where the march declines, the
+/// mitre is the general intersector's ([`traced_rounds`], the pin's own second method, RD85),
+/// and the turn owes [`Owed::PinRetry`], handed up for the caller's record.
 ///
 /// **Which is deeper** (row `PF821`): the round whose side rail reaches the sharp edge
 /// further from the vertex. Each round takes the material between its section and the
@@ -3379,7 +3516,8 @@ fn runs_on(
 /// shallower one's side face is no plane or cuts the deeper one, no torus, in no closed form
 /// ([`side_cut`]), the torus's march finds no cut, a rail misses the other round or the side
 /// face, the shallower rail would end past a rail of the deeper round ([`between_rails`]), or
-/// the shared rails do not cross; [`CornerError::Trace`] where the march finds no mitre; [`CornerError::Shape`],
+/// the shared rails do not cross; [`CornerError::Trace`] where neither the march nor the
+/// general intersector finds the mitre; [`CornerError::Shape`],
 /// [`CornerError::Trim`], [`CornerError::Pcurve`], [`CornerError::Exhausted`] and
 /// [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
@@ -3393,7 +3531,8 @@ fn exact_side_turn(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), CornerError> {
+) -> Result<Option<Owed>, CornerError> {
+    let mut retried = None;
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let [xa, xb] = ends;
     let apart = CornerError::Apart {
@@ -3551,8 +3690,23 @@ fn exact_side_turn(
         let on = [on(fs)?, on(fd)?];
         (curve, over, on, None)
     } else {
-        let (m, sampled) = march_rounds([fs, fd], [fv, c], reach, res, budget, stop)?;
-        (m.curve, m.over, m.on, Some(sampled))
+        match march_rounds([fs, fd], [fv, c], reach, res, budget, stop) {
+            Ok((m, sampled)) => (m.curve, m.over, m.on, Some(sampled)),
+            // Retry, declared (RD85, PF2227; the pin's own, [`Owed::PinRetry`]): the pin's
+            // `srf_srf_intersection` (`fillet_geom/p2.rs`) marches first and takes the
+            // general intersector where the march fails; so here, where the march declines
+            // (two rounds near tangent beside their shared support, where its steps stall),
+            // the intersector's branch from the side point to the crossing
+            // ([`traced_rounds`]), with its pcurves on each round
+            Err(CornerError::Trace(cause)) => {
+                let (curve, over, on, sampled) =
+                    traced_rounds([fs, fd], [fv, c], reach, res, budget, stop)?
+                        .ok_or(CornerError::Trace(cause))?;
+                retried = Some(Owed::PinRetry);
+                (curve, over, on, sampled)
+            }
+            Err(e) => return Err(e),
+        }
     };
     // the shared rails at the crossing
     let ((t_s0, ds), (t_d0, dd)) = if past {
@@ -3641,7 +3795,7 @@ fn exact_side_turn(
             off: [None; 2],
         };
     }
-    Ok(())
+    Ok(retried)
 }
 
 /// Which of the faces at `a` and `b` a stepped turn ([`stepped_mitre`]) keeps and which it

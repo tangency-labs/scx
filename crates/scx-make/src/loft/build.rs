@@ -297,6 +297,24 @@ pub struct LoftCertificate {
     /// Each rail's proved bound on each span between neighbouring wires (a guided loft's);
     /// none for a plain one.
     pub spans: Vec<RailSpan>,
+    /// Each rail held through a section's point farther than the resolution from where it
+    /// meets the section (a guided loft's; none for a plain one): the move the loft made to
+    /// the rail's crossing, within the loft's tolerance, reported as a repair is.
+    pub held: Vec<RailHeld>,
+}
+
+/// A rail held through a section's point: where it met the section farther than the
+/// document's resolution from it, but within the loft's tolerance. The loft goes through the
+/// section's point and the rail's guided points take up the move between neighbouring wires.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailHeld {
+    /// Which rail.
+    pub rail: usize,
+    /// Which section, in loft order.
+    pub section: usize,
+    /// The distance (mm) from the rail's crossing of the section's plane (or, for a section
+    /// in space, its nearest point) to the section's nearest point, through which it is held.
+    pub moved: f64,
 }
 
 /// A rail's bound on one span of a guided loft's skin.
@@ -458,6 +476,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 through: plan.plain.through,
                 wires: plan.v.len(),
                 spans: Vec::new(),
+                held: Vec::new(),
             },
         },
     })

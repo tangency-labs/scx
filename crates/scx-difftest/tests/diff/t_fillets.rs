@@ -2510,3 +2510,39 @@ fn a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_w
     }
     assert!((got[0] - got[1]).abs() <= 1e-9 * PIN, "{got:?}");
 }
+
+/// The pin's `a_rim_round_ending_on_a_notch_of_a_large_ring_keeps_its_trims_on_its_edges`
+/// (`pt-63e1ba78`, row `PF2227`): the rim of a large ring's flat face (centre circle 500,
+/// tube 0.5) and a 0.12 notch's edge rounded at 0.05, mitred. At each of the two turns the
+/// two rounds are near tangent beside the flat face, where the march stalls; they meet on the
+/// general intersector's branch, as the pin's `srf_srf_intersection` takes it after its march
+/// (RD85), sampled into the tangent end. Built, the contract held, at the pin's volume.
+#[test]
+fn a_rim_round_ending_on_a_notch_of_a_large_ring_meets_the_notch_round_as_the_pin_does() {
+    // the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 40933ed0f2e33ac8)
+    const PIN: f64 = 1_231.704_051_542_723_4;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-63e1ba784c0bce65"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let land = scx_run(c);
+    let Land::Built {
+        volume,
+        contract,
+        owed,
+        ..
+    } = &land
+    else {
+        panic!("{} {}", land.category(), land.why());
+    };
+    assert_eq!(contract, &Ok(()));
+    let v = volume.clone().expect("the volume");
+    assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
+    assert_eq!(
+        *owed,
+        Some(Owed::RibTangentEnd),
+        "sampled into the tangent end"
+    );
+}

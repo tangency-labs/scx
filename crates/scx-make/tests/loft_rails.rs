@@ -302,3 +302,39 @@ fn malformed_rail_lofts_are_refused() {
     );
     assert_eq!(e.name(), "loft_rail_crossing");
 }
+
+// `PF2320`: the frustum's rail started `d` outside the lower square's corner, along x
+// (past the resolution, 1e-7, within the tolerance), is held through the corner and the move
+// reported; past the tolerance it is refused. The skin runs through both squares' corners.
+#[test]
+fn a_rail_a_hair_off_a_section_is_held_through_it_and_reported() {
+    let sections = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    let rail = |d: f64| bezier(vec![[-5.0 - d, -5.0, 0.0], [-10.0, -10.0, 10.0]]);
+    let tol = 1e-3;
+    let d = 4.1e-5;
+    let m = railed(&sections, &[rail(d)], tol).unwrap();
+    assert_valid(&m.body);
+    assert_certified(&m, 1, tol);
+    let held = &m.faces.certificate.held;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].rail, held[0].section), (0, 0));
+    assert!((held[0].moved - d).abs() <= 1e-12, "{held:?}");
+    let off = sampled_off(&m, &rail(d), 50);
+    assert!(off <= tol, "{off}");
+    // On the corner and within the resolution: nothing held.
+    for d in [0.0, 5e-8] {
+        let m = railed(&sections, &[rail(d)], tol).unwrap();
+        assert!(m.faces.certificate.held.is_empty(), "{d}");
+    }
+    // Past the tolerance: refused.
+    assert_eq!(
+        railed(&sections, &[rail(2e-3)], tol).unwrap_err(),
+        LoftError::Refused(LoftRefusal::OffSection {
+            rail: 0,
+            section: 0
+        })
+    );
+}

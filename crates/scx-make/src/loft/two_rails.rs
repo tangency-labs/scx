@@ -156,6 +156,7 @@ pub(super) fn sheet(done: Rounds, doc: Document) -> Result<Made<RailSheet>, Make
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
+                held: done.held,
             },
         },
     })
