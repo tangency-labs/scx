@@ -390,3 +390,105 @@ fn pocket_corners_build() {
     }
     assert!(vols[1] < vols[0], "{vols:?}");
 }
+
+/// Row `PF2308`: a D-shaped upright (the cylinder of radius 8 about `z` cut by the plane
+/// `x = 4`) on a plate as a boss (`pocket` false: the upright's top at `z = 10`), or cut
+/// into a block as a pocket open at its top (`pocket` true). The edges: the two upright
+/// edges where the flat wall meets the round one (`y > 0`, then `y < 0`), each a corner's
+/// `K`; the arc where the round wall meets the top `T` (`A`, rounded as a torus about the
+/// upright's axis); the flat wall's line on `T` (`B`).
+fn d_shape(pocket: bool) -> (Brep, [EdgeId; 4]) {
+    const RC: f64 = 8.0;
+    const D: f64 = 4.0;
+    let (z0, z1) = if pocket { (-5.0, 5.0) } else { (-1.0, 10.0) };
+    let c = with_cx(|cx| {
+        scx_make::cylinder(
+            &Frame::new(
+                p(0.0, 0.0, z0),
+                scx_num::vector3d::Vec3::Z,
+                scx_num::vector3d::Vec3::X,
+            )
+            .unwrap(),
+            mm(RC),
+            mm(z1 - z0),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let half = boxed([-30.0, -30.0, z0 - 1.0], [D, 30.0, z1 + 1.0]);
+    let d = with_cx(|cx| boolean(&c, &half, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    let b = if pocket {
+        let blk = boxed([-20.0, -20.0, -10.0], [20.0, 20.0, 0.0]);
+        with_cx(|cx| boolean(&blk, &d, BooleanOp::Subtract, cx))
+    } else {
+        let plate = boxed([-20.0, -20.0, -5.0], [20.0, 20.0, 0.0]);
+        with_cx(|cx| boolean(&plate, &d, BooleanOp::Union, cx))
+    }
+    .unwrap()
+    .body;
+    let yk = (RC * RC - D * D).sqrt();
+    let kz = if pocket { -2.5 } else { 5.0 };
+    let e = [
+        edge_at(&b, p(D, yk, kz)),
+        edge_at(&b, p(D, -yk, kz)),
+        edge_at(&b, p(-RC, 0.0, 0.0)),
+        edge_at(&b, p(D, 0.0, 0.0)),
+    ];
+    (b, e)
+}
+
+/// Row `PF2308`: the D-shaped boss (`R` 1 and 0.5) and pocket (`R` 1) of `d_shape` with both
+/// upright edges rounded `R` and the floor (or rim) arc and line rounded 2: each upright's
+/// corner is a concave N x N corner whose `A` is a torus round (about the upright's axis, major 10) and
+/// whose `B` is a cylinder. The ball rolling on `T` round `K` sweeps the ring torus about
+/// `K`'s axis (major `R + 2`, minor 2), and the corner face is that torus, as the pin's: its
+/// one-pass patch lies on it within 1e-12 (the pin's probe at ba1011fe0d). The pin's counts
+/// and volumes (15 faces, 32 edges); the boss's corner was a Coons fill before this row.
+#[test]
+fn d_shape_corners_are_exact_tori() {
+    for (pocket, big_r, pin) in [
+        (false, 1.0, 9_659.140_579_378_962),
+        (false, 0.5, 9_660.222_316_503_661),
+        (true, 1.0, 15_148.999_088_720_999),
+    ] {
+        let name = format!("d-shape pocket {pocket} R={big_r}");
+        let (b, e) = d_shape(pocket);
+        let asks = [
+            ask(e[0], big_r),
+            ask(e[1], big_r),
+            ask(e[2], R),
+            ask(e[3], R),
+        ];
+        let out = built(&b, &asks, &name);
+        assert_clean(&out, &name);
+        assert_eq!(counts(&out)[..2], [15, 32], "{name}");
+        // the floor arc's round and the two ring corners, each about its upright's axis
+        let corners: Vec<_> = out
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Torus(t) if (t.major().mm() - (big_r + R)).abs() < 1e-12 => Some(*t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(corners.len(), 2, "{name}");
+        let yk = ((8.0 - big_r) * (8.0 - big_r) - (4.0 - big_r) * (4.0 - big_r)).sqrt();
+        for t in &corners {
+            let o = t.frame().origin();
+            let want = p(4.0 - big_r, yk.copysign(o.y), if pocket { -R } else { R });
+            assert!((o - want).length() < 1e-9, "{name}: {o:?}");
+            assert!((t.minor().mm() - R).abs() < 1e-12, "{name}");
+            assert!(
+                t.frame()
+                    .z()
+                    .as_vec()
+                    .cross(scx_num::vector3d::Vec3::Z)
+                    .length()
+                    < 1e-12
+            );
+        }
+        assert!(rel(vol(&out), pin) < 1e-9, "{name}: {} vs {pin}", vol(&out));
+    }
+}
