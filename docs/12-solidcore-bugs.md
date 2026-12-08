@@ -75,6 +75,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 - [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
 - [`pinched-profile-turned-loses-its-holes`](#pinched-profile-turned-loses-its-holes): a revolve of a profile whose loops touch at a point passes its check but leaves the holes out; its translate sweep along an arc fills them.
+- [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
 
 **Wrong intersections, projections and sections**
 
@@ -907,6 +908,17 @@ Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (resear
 - scx (`scx_boolean::boolean`, `scx_make::torus`): 13751.730632 for the meeting, at the truth; the bodies with the wedge at scx's 22721.991 (core 100).
 
 Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend-67 port slice 2 as built"); scx-blend tests/short_end.rs `a_torus_as_the_end_face_at_the_short_end` (the bodies, rounds checked by an independent integral).
+
+### `pin-merges-resolvable-lens`
+
+**A round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.**
+
+- Input: the cubic strip of `rails_off_faces` (outer radius 10, wall `w`, height `h`, its corners cubic), its top inner edge rounded by `r` with the round rolling over the inner wall: `w 3 h 1 r 3`.
+- Truth: the round's top rail crosses the strip's inner top edge at a small angle on the top plane, so from their shared vertex to the crossing the two bound a lens of the top face, at each end of the strip. A certified one-sided Hausdorff distance (`scx_surface::curve_curve_gap`) puts a point of one edge more than the two edges' reaches summed (2e-5) from the other, about 4.2e-5 at the widest: the lens is a face of the exact geometry, not one edge held twice.
+- solidcore: builds the volume scx builds (to 7e-9) with 5 faces, 11 edges and 8 vertices: each lens's two edges made one, the face between them gone.
+- scx: builds 13 curve edges, the two lenses kept, Class::Solid and clean under the Full check. A lens under the coincidence (`w 1.2 h 1.2 r 1.2`, under 2e-5 wide) is no face at the document's resolution; collapsing that one is PF2204. A count or rig row differing here is this recorded difference, not a gap.
+- Evidence: pin probe of the two cases (face, edge and vertex counts; a scratch crate, not kept); `crates/scx-blend/tests/rails_off_faces.rs`, `a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`.
+- Seen: current pin.
 
 ## Wrong intersections, projections and sections
 

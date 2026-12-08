@@ -57,6 +57,64 @@ fn solid(b: &Brep) -> bool {
     with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class) == Class::Solid
 }
 
+/// The pairs of `b`'s curve edges between the same two vertices, each with whether a point of
+/// one is proved further from the other than the two edges' reaches summed (the full check's
+/// `EdgesWithinCoincidence` allowance): a lens two such edges bound is then a face the exact
+/// geometry has, not one edge held twice.
+fn lenses(b: &Brep) -> Vec<(EdgeId, EdgeId, bool)> {
+    use scx_surface::{Aim, curve_curve_gap};
+    let zone = b.resolution().zone().mm();
+    let reach =
+        |e: &scx_brep::Edge<'_>| e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+    let edges: Vec<_> = b
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+        .collect();
+    let mut out = Vec::new();
+    for (i, a) in edges.iter().enumerate() {
+        for c in edges.iter().skip(i + 1) {
+            let ([p, q], [r, s]) = (a.ends(), c.ends());
+            if !((p == r && q == s) || (p == s && q == r)) {
+                continue;
+            }
+            let (
+                EdgeShape::Curve {
+                    curve: ca,
+                    interval: ia,
+                },
+                EdgeShape::Curve {
+                    curve: cc,
+                    interval: ic,
+                },
+            ) = (a.shape(), c.shape())
+            else {
+                continue;
+            };
+            let allowed = reach(a) + reach(c);
+            let apart = |x, xi, y, yi| {
+                curve_curve_gap(
+                    x,
+                    xi,
+                    y,
+                    yi,
+                    Aim::Against(allowed),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .ok()
+                .and_then(|g| g.exceeds(allowed))
+                    == Some(true)
+            };
+            out.push((
+                a.id(),
+                c.id(),
+                apart(ca, ia, cc, ic) || apart(cc, ic, ca, ia),
+            ));
+        }
+    }
+    out
+}
+
 /// The edge whose curve passes nearest `q` at its middle, within `within`.
 fn edge_near(body: &Brep, q: Point3, within: f64) -> EdgeId {
     let mut best = (f64::INFINITY, None);
@@ -784,6 +842,20 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                         let report =
                             with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
                         assert!(report.list.is_empty(), "w {w} h {h} r {r}: {report:?}");
+                    }
+                    // PF2204: the rail crosses the inner top edge, so each bounds a lens with
+                    // it from their shared vertex to the crossing, on the top. At w 3 h 1 r 3
+                    // both lenses are proved wider than the coincidence somewhere (about
+                    // 4.2e-5 at the widest): faces of the exact geometry, kept. The pin merges
+                    // them (5 faces, 11 edges; here 7 faces, 13 curve edges): a recorded
+                    // difference, bug:pin-merges-resolvable-lens.
+                    if (w, h, r) == (3.0, 1.0, 3.0) {
+                        let found = lenses(&b.done.body);
+                        let counts = (b.done.body.faces().count(), b.done.body.edges().count());
+                        assert!(
+                            found.len() == 2 && found.iter().all(|l| l.2) && counts == (7, 13),
+                            "w {w} h {h} r {r}: {found:?} {counts:?}"
+                        );
                     }
                     // Known to fail the full check, exactly so, until PF2204 mends it: the
                     // lens between the inner top edge and the rail from their shared vertex
