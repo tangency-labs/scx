@@ -896,9 +896,11 @@ pub(crate) const FIELD_PIECES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FillBlend {
     /// The homogeneous sides and ribbons, the mean of the ribbons' twists: the Mixed
-    /// corner's fill, whose tests hold its volumes and angles to it (its sides polynomial or
-    /// nearly so there; the pin's Euclidean blend moves the 3x2 volume toward the pin's and
-    /// the creased-arm volume away: row `PF2385`).
+    /// corner's fill. Settled by the seam angle, whose truth is 0 (row `PF2385`): the worst
+    /// angle between the patch and its sides is 0.112 degrees on the 3x2 corner and the
+    /// `pm1_8c` stair and 0.124 on the creased arm, where the pin's Euclidean blend reaches
+    /// 0.428 and 0.100; it moves the 3x2 volume toward the pin's and the creased-arm volume
+    /// away, and neither has a closed form.
     Homogeneous,
     /// The sides in Euclidean space with the fields' mean twists, as the pin
     /// ([`algebra::coons_euclid`]): exact on rational sides (row `PF2327`).
