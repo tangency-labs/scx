@@ -88,7 +88,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::{Definition, Surface};
 
 use crate::consumed::shell_without_consumed;
-use crate::drop::{collapsing, hollow_dropped};
+use crate::drop::{dropped, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
@@ -404,10 +404,9 @@ pub(crate) fn hollow(
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
     if t < 0.0 && join == Join::Extend {
-        let mut dropped = collapsing(body, &asks, cx)?;
         // A plane strip whose inset closes between its rails goes too (the pin's
         // `eliminated_strip`, PF1869: the `strip` module).
-        dropped.extend(crate::strip::eliminated(body, &asks));
+        let dropped = dropped(body, &asks, cx)?;
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, &dropped, thickness, cx);
         }

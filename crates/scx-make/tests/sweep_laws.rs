@@ -806,7 +806,7 @@ fn a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind() {
 
 /// The largest distance of each use's image from its edge's curve past `1e-11`, with the
 /// bound the use records (PF2389).
-fn use_gaps(b: &scx_brep::Brep) -> Vec<(f64, Option<f64>)> {
+pub(crate) fn use_gaps(b: &scx_brep::Brep) -> Vec<(f64, Option<f64>)> {
     let mut out = Vec::new();
     for f in b.faces() {
         let s = f.surface();
@@ -868,6 +868,55 @@ fn a_law_sweep_s_vertex_paths_carry_the_net_s_bound() {
     }
     // the section's area 100 s^2, s growing linearly from 1 to 1.5: 100 * 40 * 19/12
     let want = 100.0 * 40.0 * 19.0 / 12.0;
+    for about in [p(0.0, 0.0, 0.0), p(0.0, 0.0, 40.0), p(100.0, -50.0, -200.0)] {
+        let m = scx_mass::mass(
+            &body,
+            &scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-9).unwrap()).with_about(about),
+            &mut scx_brep::op::Scratch::new(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        let miss = (m.volume - want).abs();
+        assert!(
+            miss <= m.error.volume && m.error.volume <= 1e-9 * want,
+            "about {about:?}: {} misses {want} by {miss:e}, error {:e}",
+            m.volume,
+            m.error.volume
+        );
+    }
+}
+
+/// PF2389: a square twisted a quarter turn along a line is a screw (PF1756), its vertices'
+/// paths the screw's net rows (`Screw::path`) on walls read by their definitions. Each
+/// use along them carries the wall's net bound, at least the gap there (4.7e-6 mm before,
+/// recorded exact), and the volume, 4000, is one about any reference within its error.
+#[test]
+fn a_twisted_square_s_helices_carry_the_net_s_bound() {
+    let plane = Frame::new(p(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let up = path(&[Piece::Line {
+        from: p(0.0, 0.0, 0.0),
+        to: p(0.0, 0.0, 40.0),
+    }]);
+    let shape = Shape {
+        twist: FRAC_PI_2,
+        ..Shape::PLAIN
+    };
+    let body = sweep(
+        &square(),
+        &plane,
+        &up,
+        &shaped(shape),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let gaps = use_gaps(&body);
+    assert_eq!(gaps.len(), 8, "{gaps:?}");
+    for (gap, bound) in gaps {
+        assert!(bound.is_some_and(|b| gap <= b), "{gap:e} past {bound:?}");
+    }
+    let want = 4000.0;
     for about in [p(0.0, 0.0, 0.0), p(0.0, 0.0, 40.0), p(100.0, -50.0, -200.0)] {
         let m = scx_mass::mass(
             &body,

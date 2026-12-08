@@ -19,6 +19,8 @@
 //!   pcurve's sharp turn (the 2D trim path).
 //! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
 //!   from its trace.
+//! - **The pin's collapsed pole.** A pcurve with a hairpin on an iso-curve edge of a Bezier
+//!   patch whose row `v = -1` is one point: rebuilt without a dog-leg at the pole.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
 //!   passes (`split_sharp_ends`).
 //! - **Nothing to heal** and **cancelled**: a smooth sheet is left unchanged; a set stop is
@@ -702,4 +704,140 @@ fn a_callers_full_check_findings_heal() {
     })
     .unwrap();
     assert!(done.changes.is_empty());
+}
+
+/// The pin's collapsed-pole sheet
+/// (`heal_curve_cusps_heals_2d_uv_trim_near_collapsed_pole_without_dog_leg`): one face on a
+/// bicubic Bezier patch over `[0, 1] x [-1, 0]` whose `v = -1` row is one point, the pole;
+/// three edges round it, `u = 1` up from the pole, `v = 0` back along `u` and `u = 0` down to
+/// the pole, each its exact iso-curve, the loop's pcurves jumping along the pole's row from
+/// `(0, -1)` to `(1, -1)` as the pin's record. The last edge's pcurve is its line `(0, -t)`
+/// but for a hairpin in `u` at `t = 0.5` over a cluster of knots, which fails the trim radius
+/// test (test 13). Every accuracy as the pin's: `1e-3` at the vertices, `5e-3` on the edges.
+/// Against the pin's: the pcurve's control points are at its knots' Greville abscissae (so
+/// that it runs on the edge's parameter, as scx's finish asks) and the hairpin's control
+/// point is `0.015` out, not `0.03` (the pin's stands `7.4e-3` off its edge, past the
+/// edge's `5e-3`, which scx's finish refuses).
+fn pole_sheet() -> Brep {
+    use scx_num::fmath::{cos, sin};
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let row = |u: f64| {
+        let a = 0.4 * u;
+        [
+            [0.0, 0.0, 0.0],
+            [0.3 * sin(a), 0.3 * cos(a), 0.05],
+            [sin(a), cos(a), 0.1],
+            [2.0 * sin(a), 2.0 * cos(a), 0.1],
+        ]
+    };
+    let ctrl: Vec<[[f64; 3]; 4]> = (0..4).map(|i| row(f64::from(i) / 3.0)).collect();
+    let net = Net::new(4, 4, ctrl.iter().flatten().copied().collect()).unwrap();
+    let bez = |a: f64, b: f64| KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+    let patch = NurbsSurface::new(bez(0.0, 1.0), bez(-1.0, 0.0), net, None).unwrap();
+    let surface = Surface::Nurbs(Arc::new(patch));
+    let at = |u: f64, v: f64| surface.point(Point2::new(u, v));
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let vertex = |d: &mut Draft, p: Point3| {
+        let mut r = VertexRecord::new(p);
+        r.accuracy = recorded(1e-3);
+        d.add_vertex(r).unwrap()
+    };
+    let pole = vertex(&mut d, at(0.0, -1.0));
+    let v1 = vertex(&mut d, at(1.0, 0.0));
+    let v2 = vertex(&mut d, at(0.0, 0.0));
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let line2 = |a: [f64; 2], b: [f64; 2]| {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, vec![a, b], None).unwrap()))
+    };
+    let pc2_knots = vec![
+        0.0, 0.0, 0.0, 0.0, 0.25, 0.4999, 0.49998, 0.5, 0.50002, 0.5001, 0.75, 1.0, 1.0, 1.0, 1.0,
+    ];
+    let pc2_points: Vec<[f64; 2]> = (0..11)
+        .map(|i| {
+            let t = (pc2_knots[i + 1] + pc2_knots[i + 2] + pc2_knots[i + 3]) / 3.0;
+            [if i == 5 { 0.015 } else { 0.0 }, -t]
+        })
+        .collect();
+    let pc2 = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, pc2_knots).unwrap(), pc2_points, None).unwrap(),
+    ));
+    let edges: [(Curve, [VertexId; 2], Curve2); 3] = [
+        (
+            cubic([ctrl[3][0], ctrl[3][1], ctrl[3][2], ctrl[3][3]], 1.0),
+            [pole, v1],
+            line2([1.0, -1.0], [1.0, 0.0]),
+        ),
+        (
+            cubic([ctrl[3][3], ctrl[2][3], ctrl[1][3], ctrl[0][3]], 1.0),
+            [v1, v2],
+            line2([1.0, 0.0], [0.0, 0.0]),
+        ),
+        (
+            cubic([ctrl[0][3], ctrl[0][2], ctrl[0][1], ctrl[0][0]], 1.0),
+            [v2, pole],
+            pc2,
+        ),
+    ];
+    let mut uses = Vec::new();
+    for (curve, ends, pc) in edges {
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve,
+                interval: unit,
+            },
+            ends,
+        );
+        g.accuracy = recorded(5e-3);
+        let e = d.add_edge(g).unwrap();
+        let mut u = EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: unit,
+            },
+        );
+        u.bound = recorded(5e-3);
+        uses.push(u);
+    }
+    d.add_face(FaceRecord::new(
+        surface,
+        [outer, outer],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The pin's collapsed-pole case: the full check lists the pcurve's sharp turn (test 13)
+/// and nothing else; healed (the pcurve rebuilt from its trace, the fit in the patch's box),
+/// the full check lists nothing (no dog-leg at the pole, no gap), the edge count kept and no
+/// accuracy grew.
+#[test]
+fn a_2d_trim_spike_near_a_collapsed_pole_heals_without_dog_leg() {
+    let b = pole_sheet();
+    let full = |b: &Brep| {
+        run(b, &Stop::new(), |b, cx| {
+            scx_check::check(b, cx, scx_check::Scope::Full)
+        })
+        .unwrap()
+    };
+    let before = full(&b);
+    assert_eq!(before.list.len(), 1, "{before:?}");
+    assert_eq!(sharp_trims(&before), 1, "{before:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(!done.changes.is_empty());
+    let after = full(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(&b, &done.body);
 }
