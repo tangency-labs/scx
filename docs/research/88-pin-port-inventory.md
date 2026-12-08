@@ -63932,3 +63932,22 @@ PF2288 named 9 count rows that differed between batch runs of one build. Cause: 
 - Cost (instructions:u per `tight_body_box` call, one pinned core, best of 3, less an empty run; main f96d0e02b -> branch; pin 303f928276 as measured in mass-perf4, not re-measured on ba1011fe0d): screw 122.4M -> 4.76M (pin 26.9M, 0.18x); tri 140.2M -> 4.13M (46.6M, 0.09x); axis 39.2M -> 2.99M (11.6M, 0.26x); coil 19.1M -> 2.05M (8.1M, 0.25x); coil10 53.9M -> 2.67M (3090M); twist 32.5M -> 23.6M (5.6M, 4.2x); barrel 4.94M -> 3.15M (10.7M); conic 3.20M -> 3.14M (10.7M); halfrev 21.06M -> 21.06M (21.9M); staper 152.3M -> 152.4M (0.6M, +0.02%, noise: no conic span). The added work on any other span is one degree and knot comparison.
 - Tests (scx-bodyq `tight_box`): `a_screw_path_is_boxed_by_its_conic_spans_with_no_cell` (the five-turn path of (12, 0, 0) at pitch 4 against its closed-form box, work one unit a side per 256 spans, no cell); `rational_quadratic_spans_of_any_weights_are_boxed_in_closed_form` (three spans, middle weights below, at and above 1, unequal end weights, against a refined sampled truth; whole interval no cell, a cut first span still searched and tight). Removed: none.
 - sampled: none. retries: none (the conic route is chosen up front from the span's degree and knots; a span whose control values or weights are not finite reads the control hull as on main, not after a failed step). slow-downs: none measured (staper +0.02%, noise). solidcore bugs: none. pin-shape: none.
+
+
+
+## repin-group-6 slice 2 as built (12-06, area-repin-group6-2): PF2253 the one-pass concave N x N corner as the exact ring torus
+
+- **What.** `scx_blend::mixed::concave_nxn::ring_torus`, read in `corner` once the four sides are built and before any fill. It applies where all of these hold:
+  - `T` is a plane;
+  - `K` is a cylinder standing square to `T`;
+  - `A` and `B` are cylinders of one radius `r` lying along `T`;
+  - the side on `T` is the interpolant's circular arc;
+  - the centres of `A`'s and `B`'s sections through `fa` and `fb` are at one height on `K`'s axis and one distance (the major radius) from it, within `tol`;
+  - `fa`, `fb`, `ta` and `tb` lie on that torus within `tol`;
+  - each axis is square or along within `tol / size`.
+  The corner face is then the exact `Surface::Torus` about `K`'s axis (major `R + r` for a ball outside `K`, minor `r`). `u`'s seam is placed opposite the corner, and `z` runs from `T` toward the tube. Otherwise the face is the Coons fill as before, now in `coons_face`, which was moved out of `corner` unchanged. The route is decided from the shapes up front, with no retry.
+- **Why.** The pin's one pass builds this torus as a rational biquadratic patch (pin 88f26488b8: below `R_fold` the single-pass ConcaveNByN already builds the exact saddle torus). The pin's probe gives volume rel -1.1e-16 against Pappus. scx's Coons fill of the same four sides (all of which lie on the torus) was 4.08e-7 off in its interior.
+- **Pin -> scx.** `create_corner_patch_default_with` (concave N x N part) -> `concave_nxn::coons_face` + `concave_nxn::ring_torus` (partial as before: the torus case now matches the pin exactly).
+- **Results.** The boss on a plate at 45 degrees, r 2, R 1 (below the fold 1.2398) builds `[15, 34, 22]` with one torus face, Full-check clean, rel < 1e-9 against Pappus (was 4.08e-7). The other mixed_saddle tests are unchanged.
+- **Tests.** `mixed_saddle::boss_corner_below_the_fold_meets_pappus` is un-ignored (it was ignored on PF2253) and now also asserts the pin's counts and one torus face. Removed: none.
+- sampled: none. retries: none. slow-downs: see the slice report's cost line. solidcore bugs: none. pin-shape: none.
