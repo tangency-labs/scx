@@ -86,9 +86,8 @@ fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<
     let [p0, p1] = [foot(t[0]), foot(t[1])];
     Some(match crate::runout::end_at(body, run.edge(), v) {
         Some(0) => p0,
-        Some(_) => p1,
         None if (p0 - at).length() <= (p1 - at).length() => p0,
-        None => p1,
+        Some(_) | None => p1,
     })
 }
 
