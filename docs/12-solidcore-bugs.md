@@ -2623,3 +2623,11 @@ Evidence: scx-blend tests/crown_rim_turn.rs `a_rim_round_alone_ends_square_where
 - scx: builds the up edge's chamfer first, then the cove's on what it left (`scx_blend::past_ends`): 18/44/28, the meet's volume within 1e-7 (scx's Boolean) and the pin's Boolean meet within 1e-7. The round of 1 the pin refuses (`Status(1001)`); scx builds it the same way, to the meet of the two alone.
 
 Evidence: scx-blend tests/stepped_chamfers.rs `the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone`.
+
+### `shell-hole-base-on-inset-wall-refused`
+
+**The pin refuses a shell whose grown hole lies on the inset outer wall, though the result is a valid solid with two cavities.** A block 30 x 20 x 10 with a through hole on the triangle (10, 6), (20, 6), (15, 14), its top rim rounded 1, shelled closed by 3 (offset-drop-6). The grown hole's base falls on the inset block's bottom wall (y = 3) and its apex passes the top wall (y = 17). The pin (ba1011fe0d, probe) refuses `WallsTouch`; at 1.5 and 2 it builds, to the same cavities as scx.
+- The truth: the cavity is the inset block less the grown triangle, two pieces, `((24 x 14) - (the triangle scaled about its incentre by (r + 3) / r, less its tip above y = 17)) x 4` = 667.7727924536.
+- scx: builds it to the closed form to 1e-12, Class::Solid. With the hole's corners rounded too (the grown corners tangent to that wall) both refuse `WallsTouch`.
+
+Evidence: scx-offset tests/offset_drop.rs `a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity`.
