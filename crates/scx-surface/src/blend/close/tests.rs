@@ -424,3 +424,76 @@ fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
         assert!(at.distance(*e) <= 1e-15);
     }
 }
+
+/// A closing piece so near the tangent point that its even cuts' sections would each be one
+/// point within the surface check's net tolerance (row PF2141): the net is cut into fewer
+/// spans, so it has no internal pole (`HasInternalPole`), and still reaches the end's point.
+#[test]
+fn a_closing_piece_near_the_tangent_point_leaves_no_internal_pole() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof};
+    use crate::{Flaw, nurbs_health};
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let end = tee.uv(&cyls, tee.centre(0.0));
+    // the rails' width at `t`: the section spans at least the feet's distance
+    let width = |t: f64| {
+        let [f0, f1] = tee.feet(tee.centre(t));
+        f0.distance(f1)
+    };
+    // the knot where the section is 2.5 times the net tolerance wide: a quarter cut there
+    // is narrower than the tolerance, a half cut wider
+    let tol = crate::health::NET_TOL;
+    let mut t0 = 1e-3;
+    while width(t0) > 2.5 * tol {
+        t0 *= 0.5;
+    }
+    t0 *= 2.0;
+    assert!(
+        width(t0) > 2.5 * tol && width(t0) < 5.0 * tol,
+        "{}",
+        width(t0)
+    );
+    assert!(width(0.25 * t0) < tol, "{}", width(0.25 * t0));
+    let along = Extent1d::new(t0, 0.2).unwrap();
+    let open = b
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let close = b
+        .tangent_close(&b.rail_knot(&s, Approach::Above).unwrap(), 0.0, end, 1e-6)
+        .unwrap();
+    let net = open.closed(&[close]).unwrap();
+    let closing = net
+        .spans()
+        .iter()
+        .filter(|x| matches!(x.proof(), SpanProof::Closing { .. }))
+        .count();
+    assert!(
+        (1..super::super::net::CLOSE_SPANS).contains(&closing),
+        "{closing}"
+    );
+    let health = nurbs_health(net.net());
+    assert!(
+        !health
+            .flaws
+            .iter()
+            .any(|f| matches!(f, Flaw::InternalPole { .. })),
+        "{:?}",
+        health.flaws
+    );
+    let d = net.net().domain();
+    assert_eq!(d.x_interval().min(), 0.0);
+    let [x, y, z] = net.net().point_over([0.0, d.y_interval().min()], ABOVE);
+    assert!(Point3::new(x, y, z).distance(Point3::new(0.0, 0.0, tee.big)) <= 1e-9);
+}
