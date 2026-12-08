@@ -2608,8 +2608,10 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 /// spine was the seam itself, whose normal planes miss the small ellipse of the ball's centres
 /// when `R` is near `r` (a wrong root, `blend_unrolled NotLine`). The seam scaled about the
 /// legs' axes' meeting point is that centre ellipse on the seam's own parameter
-/// (`trace::centre::mitre`). Each builds the pin's volume and counts, a solid with no
-/// Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// (`trace::centre::mitre`), and the run on it is closed form (`closed::mitre`, slice 2):
+/// each rail the spine's affine image, so `R` just below `r` (`pt-2b540f49`, `pt-c8f98506`)
+/// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
+/// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335.
 #[test]
@@ -2628,6 +2630,11 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
         ("pt-79376c5043f77c86", 6_516.748_952_572_674),
         ("pt-fb69463afbda2034", 4_139.848_905_842_665),
         ("pt-03f7d800b1b08368", 9_147.202_852_884_824),
+        // row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled
+        // near the seam's vanishing tip; now the closed-form run on the NURBS spine (rails its
+        // affine images, `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
+        ("pt-2b540f49d49be709", 6_514.680_508_661_958),
+        ("pt-c8f98506ad72dd3d", 4_131.830_880_027_002),
     ] {
         let cs = calls_in(&dir, |n| n.contains(name));
         let c = cs.first().expect("the case is in the pin tests' corpus");
