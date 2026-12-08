@@ -792,7 +792,7 @@ impl Draft {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(view.accuracy(), zone);
+        let re = reach(off_surfaces(view.accuracy()), zone);
         let start = match sense {
             Sense::Forward => view.start(),
             Sense::Reversed => view.end(),
@@ -825,7 +825,8 @@ impl Draft {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
-                            let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
+                            let bound =
+                                off_surfaces(view.accuracy()).and_then(|r| on_chart_of(surface, r));
                             // A curve proved near the surface: its exact form's gap is the
                             // chart's of that distance. A recorded edge's use has its bound.
                             let proof = bound
@@ -878,7 +879,8 @@ impl Draft {
                                 let bound = given_bound(&g, surface, curve, interval, zone, re)?;
                                 (g.pcurve, false, bound, None)
                             } else {
-                                let rec = view.accuracy().map(|r| r.acc.length().mm());
+                                let rec =
+                                    off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
                                 // A curve off the surface: its projection's exact form
                                 // first (PF46).
@@ -962,6 +964,19 @@ pub fn turns_past_check(
 }
 
 /// A recorded accuracy's reach: `zone`, or the record where it is past that.
+/// An edge's record where it bounds the curve off its faces' surfaces, the part of the
+/// edge's accuracy a pcurve is fitted within (D10's `rec`, the pin's
+/// `SmTol::GetApproxTol3d` of the edge's tolerance); `None` for a record that only says
+/// where the curve ends against a vertex ([`Claim::EndsAtVertex`]): such a curve lies on its
+/// surfaces, and its end miss is no distance from them, so it does not loosen the fit nor
+/// reach the face through the use's bound (research 98 §4 piece 2, 12-08 PF2329 ruling (i)).
+fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
+    r.filter(|r| match &r.basis {
+        Basis::Certified(c) | Basis::Unproven(c) => !matches!(c.claim, Claim::EndsAtVertex(_)),
+        Basis::Measured | Basis::Stated | Basis::Sampled { .. } => true,
+    })
+}
+
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
     r.map_or(zone, |r| r.acc.length().mm().max(zone))
 }

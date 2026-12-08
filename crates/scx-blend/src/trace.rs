@@ -1044,6 +1044,7 @@ fn trace_links(
                   joins: [Option<VertexId>; 2],
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
+        spined: [false; 2],
         body,
         rims,
         e,
@@ -1202,6 +1203,8 @@ fn trace_links(
             *to = Some(t);
         }
     }
+    // per link, the ends moved on the two spines joined (row `PF2333`, [`LinkAsk::spined`])
+    let mut spined = vec![[false; 2]; runs.len()];
     // a smooth joint where one link's rail crosses the seam onto the other's face before the
     // join (rows `PF1006`, `PF1017`): the link runs to its crossing and the other to the
     // section that holds its ball there, one section both reach (the pin's Join), and no
@@ -1223,7 +1226,11 @@ fn trace_links(
         } else {
             edge.start().id()
         };
-        if still(a) || still(b) || chain.turns_at(v) {
+        // a joint that turns past rounding is taken only where the two spines join into one
+        // (below), as the pin's one spine of the smooth sequence; one joined across a sharp
+        // side edge is not (row `PF2333`)
+        let turned = chain.turns_at(v);
+        if still(a) || still(b) || chain.across_at(v) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
@@ -1232,8 +1239,43 @@ fn trace_links(
             let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, budget, stop)? else {
                 continue;
             };
-            match closed::still::held(body, to, te, c)? {
-                Some(closed::still::Held::At(s)) => moved.extend([(jf, fe, t), (jt, te, s)]),
+            // a NURBS spine holds no section past its own end: at a turned joint the section
+            // is read on the spine run on along the crossing link, as [`run`] then traces it
+            // (a run on its edge's own curve only: a centre conic's spine is not on the
+            // edge's parameter); a joint smooth to rounding reads the link's own spine
+            let (cv, over) = curve_of(body, to.edge())?;
+            let own = own_piece(cv, over).unwrap_or_else(|| cv.clone());
+            let on = if turned && *to.blend().spine() == own {
+                spine_past(
+                    body,
+                    to.edge(),
+                    &own,
+                    over,
+                    te,
+                    from.edge(),
+                    to.blend().size().length().mm(),
+                )?
+            } else {
+                None
+            };
+            // a turned joint: the two links share one section only where their spines join
+            // into one ([`spine_past`]), else the joint stays the turned one above
+            if turned && on.is_none() {
+                break;
+            }
+            let held = match &on {
+                Some(spine) => closed::still::held_along(body, to, te, c, spine)?,
+                None => closed::still::held(body, to, te, c)?,
+            };
+            match held {
+                Some(closed::still::Held::At(s)) => {
+                    moved.extend([(jf, fe, t), (jt, te, s)]);
+                    if on.is_some()
+                        && let Some(end) = spined.get_mut(jt).and_then(|x| x.get_mut(te))
+                    {
+                        *end = true;
+                    }
+                }
                 Some(closed::still::Held::Vertex) => moved.push((jf, fe, t)),
                 None => {}
             }
@@ -1248,15 +1290,20 @@ fn trace_links(
             }
         }
     }
-    for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
+    for (((r, on), (m, first, joins, beside, _)), sp) in
+        runs.iter_mut().zip(again).zip(asked).zip(spined)
+    {
         if let Some(on) = on {
             let k = links.iter().position(|l| l.edge() == r.edge());
             let across = match k.and_then(|k| links.get(k).map(|l| (k, l))) {
                 Some((k, l)) => across_of(k, l, joins),
                 None => [false; 2],
             };
-            *r = ask_of(r.edge(), m, joins, beside, across)
-                .run_from::<Whole>(first, true, on, budget)?;
+            let ask = LinkAsk {
+                spined: sp,
+                ..ask_of(r.edge(), m, joins, beside, across)
+            };
+            *r = ask.run_from::<Whole>(first, true, on, budget)?;
             *off |= off_own(body, r);
         }
     }
@@ -1697,6 +1744,10 @@ struct LinkAsk<'a, 'b> {
     /// sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): its
     /// march runs on past the vertex as past an open end, to cross that section's plane.
     across: [bool; 2],
+    /// Per end, whether the link's spine runs on past it along the link across the join,
+    /// the two spines joined into one ([`spine_past`]): where the crossing rule moved this
+    /// end there on that joined spine (row `PF2333`).
+    spined: [bool; 2],
     stop: &'a Stop,
 }
 
@@ -1739,6 +1790,7 @@ impl LinkAsk<'_, '_> {
             self.rolled,
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
             self.across,
+            self.spined,
             budget,
             self.stop,
         )
@@ -1929,6 +1981,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 centred: false,
                 to: [None; 2],
                 across: [false; 2],
+                spined: [false; 2],
                 stop,
             },
             retried: unfolded.retried,
@@ -2397,6 +2450,137 @@ impl<'a> Own<'a> {
     }
 }
 
+/// The spine of link `e`, its NURBS curve `own` over the edge's interval `[ta, tb]`, run on
+/// past its joined end `end` (0 its start) along `next`, the link across that join (row
+/// `PF2333`): the pin's one spine of a smooth edge sequence
+/// (`FilletExecutive::create_smooth_edge_sequence`, solidcore-blend `fillet_executive/p1.rs`),
+/// whose solvers all run on one curve joined from the sequence's edges. The next edge's curve
+/// (its NURBS form over its interval, turned to run on from the joint) has its parameter
+/// scaled so its speed at the joint is the link's, as the pin rescales each interval after
+/// the first, and is joined on at the link's end ([`scx_nurbs::NurbsCurve::joined`], within
+/// the two edges' accuracies). The link's own parameters are kept, so its edge's interval
+/// reads the spine as before; past the end the spine is the next edge's curve. `None` where
+/// `own` is not a NURBS curve (a line or circle runs on as itself), or the two do not join
+/// at the vertex within those accuracies, or turn there by #16627's first-order angle for a
+/// blend of `size` (mm) or more (no smooth sequence there: the link keeps its own spine,
+/// decided before anything is traced on it).
+fn spine_past(
+    body: &Brep,
+    e: EdgeId,
+    own: &Curve,
+    [ta, tb]: [f64; 2],
+    end: usize,
+    next: EdgeId,
+    size: f64,
+) -> Result<Option<Curve>, TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let other = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
+    let v = if end == 0 {
+        edge.start().id()
+    } else {
+        edge.end().id()
+    };
+    if !other.ends().contains(&v) {
+        return Ok(None);
+    }
+    let (theirs, [na, nb]) = curve_of(body, next)?;
+    // the link's curve cut at the joint only (its far end as it is, a spine already run on
+    // past its other joint included)
+    let Curve::Nurbs(n) = own else {
+        return Ok(None);
+    };
+    let whole = n.domain();
+    let cut = if end == 0 {
+        Extent1d::new(ta, whole.max())
+    } else {
+        Extent1d::new(whole.min(), tb)
+    };
+    let (Some(over), Some(own_over)) = (Extent1d::new(na, nb), cut) else {
+        return Ok(None);
+    };
+    let (Ok(form), Ok(Curve::Nurbs(mine))) = (theirs.nurbs_form(over), own.restrict(own_over))
+    else {
+        return Ok(None);
+    };
+    // the next edge's form running on from the joint `v` (its start there), then toward it
+    // where the link's start is the joint
+    let away = if other.start().id() == v {
+        (*form.curve).clone()
+    } else {
+        form.curve.reversed()
+    };
+    let piece = if end == 0 { away.reversed() } else { away };
+    let d = piece.domain();
+    let (at, from) = if end == 0 {
+        (ta, Approach::Above)
+    } else {
+        (tb, Approach::Below)
+    };
+    let tangent = |c: &scx_nurbs::NurbsCurve<3>, t: f64, side: Approach| {
+        c.derivs::<2>(t, side)
+            .ok()
+            .map(|[_, d1]| Vec3::from_array(d1))
+    };
+    let joint_t = if end == 0 { d.max() } else { d.min() };
+    let joint_side = if end == 0 {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let (Some(d_own), Some(d_next)) = (
+        tangent(&mine, at, from),
+        tangent(&piece, joint_t, joint_side),
+    ) else {
+        return Ok(None);
+    };
+    let (s_own, s_next) = (d_own.length(), d_next.length());
+    if !(s_own > 0.0 && s_next > 0.0 && s_own.is_finite() && s_next.is_finite()) {
+        return Ok(None);
+    }
+    // one spine only where it turns at the joint within #16627's first-order angle for the
+    // blend's size (the pin's `join_within_xsect_tolerance_deg`, [`crate::join_gap::behind`]):
+    // the sections either side of its knot then hold the rails within the intersection
+    // tolerance; a joint turned further keeps each link's own spine (the turned joint's
+    // Join, row `PF979`)
+    let turn = fmath::atan2(d_own.cross(d_next).length(), d_own.dot(d_next));
+    let xsect_tol = 2.0 * body.resolution().zone().mm();
+    let most = crate::join_gap::behind(size, xsect_tol, crate::chain::TANGENCY_TOL);
+    if !(turn < most) {
+        return Ok(None);
+    }
+    // the piece's parameter `u` read as `at + (u - joint_t) s_next / s_own`: its speed at
+    // the joint is the link's, and the joint's parameter is the link's end exactly
+    let scale = s_next / s_own;
+    let knots: Vec<f64> = piece
+        .knots()
+        .iter()
+        .map(|&k| {
+            if k == joint_t {
+                at
+            } else {
+                at + (k - joint_t) * scale
+            }
+        })
+        .collect();
+    let gap = accuracy(body, edge) + accuracy(body, other);
+    let joined = scx_nurbs::KnotVector::new(piece.degree(), knots)
+        .and_then(|k| {
+            scx_nurbs::NurbsCurve::new(
+                k,
+                piece.points().to_vec(),
+                piece.weights().map(<[f64]>::to_vec),
+            )
+        })
+        .and_then(|piece| {
+            if end == 0 {
+                piece.joined(&mine, gap)
+            } else {
+                mine.joined(&piece, gap)
+            }
+        });
+    Ok(joined.ok().map(|c| Curve::Nurbs(Arc::new(c))))
+}
+
 /// The piece of NURBS curve `curve` over the edge's interval `[ta, tb]`, where an end of the
 /// interval is an interior knot of multiplicity at least the degree: a joint where the curve
 /// may turn, so the curve past it is another edge's, not this one's (row `PF1703`: a loft's
@@ -2439,6 +2623,7 @@ fn run<R: Reach>(
     rolls: [bool; 2],
     on: [Option<f64>; 2],
     across: [bool; 2],
+    spined: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -2450,6 +2635,20 @@ fn run<R: Reach>(
     // round can be the closed form ([`closed`])
     let spine = curve.as_line().map(Curve::Line);
     let curve = spine.as_ref().unwrap_or(curve);
+    // a joined end run on past its vertex to the section the next link's crossing ball holds
+    // on the two spines joined (rows `PF1006`, `PF2333`): the spine runs on along the next
+    // link's edge there, the pin's one spine of the smooth sequence ([`spine_past`])
+    let mut joined = None;
+    for (end, (((o, j), n), s)) in on.iter().zip(joins).zip(beside).zip(spined).enumerate() {
+        let past = s && o.is_some_and(|o| if end == 0 { o < ta } else { o > tb });
+        if let (true, Some(_), Some(n)) = (past, j, n) {
+            let from = joined.as_ref().unwrap_or(curve);
+            if let Some(c) = spine_past(body, e, from, [ta, tb], end, n, asked.scale().mm())? {
+                joined = Some(c);
+            }
+        }
+    }
+    let curve = joined.as_ref().unwrap_or(curve);
     // a join on a periodic face's seam (row PF1906: half of a wall's U-shaped edge, split at
     // a spindle's seam, whose ball there touches the spindle on the seam) reads its feet on
     // either side of it: they are taken on the link's own side, nearest its middle's
@@ -6198,7 +6397,17 @@ impl<'a> Tracer<'a> {
                 1.0
             };
             let off_face = leg.exits.iter().any(Option::is_some) || here.past.contains(&true);
-            if !here.inside_edge(knot.t())
+            // row PF2346: inside the edge too, where a rail has left its face toward an end
+            // whose stall the plan settles (the stall's own condition, above): such a leg can
+            // only run out there, whether it creeps to [`MAX_SPANS`] or ends at its first
+            // span whose feet each move less than the tolerance. `end_rail_rollover`'s r 1.9
+            // forward leg, its second rail off its face at t 2.6445, crept toward a limit
+            // point of the sections at t 3.10925422 inside the edge in 65,536 spans (steps
+            // down to 2.3e-13; its feet moved less than the tolerance from about span 9,000).
+            let toward = usize::from(dir > 0.0);
+            let settled = (here.settles || here.runs_out.get(toward) == Some(&true))
+                && leg.exits.iter().any(Option::is_some);
+            if (!here.inside_edge(knot.t()) || settled)
                 && off_face
                 && cur
                     .station()
