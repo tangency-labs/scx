@@ -813,6 +813,72 @@ fn a_seam_crossing_ends_on_both_surfaces_and_owes_nothing() {
     }
 }
 
+/// PF2324: a crossing that clips a corner of a patch's extent within the coincidence is that
+/// corner point, not a branch. A cylinder r 5 about the axis `(0, 1, 1) / sqrt 2` meets the
+/// plane `x = 3` (a spline, `u = y`, `v = z`) in the two lines `y - z = +-k`, `k = sqrt 32`.
+/// The patch's extent `y <= k + d`, `z >= 0` holds the line `y - z = k` only over its corner,
+/// `d sqrt 2` long. At a Boolean's resolution (1e-5) and bar, a clip of 1.4e-8 lies within the
+/// resolution and the coincidence of the corner: no branch there, and the answer owes nothing
+/// (main wrote it as the dense cubic after the march's refusal, `Owed::ScxRetry`, PF1216). A
+/// clip of 1.4e-3 is a branch the march proves. The line `y - z = -k` is a long branch either
+/// way. (A clip past the resolution but within the coincidence stays a branch: PF2280's
+/// `an_arc_clipping_a_faces_corner_stays_a_crossing`.)
+#[test]
+fn a_crossing_that_clips_a_corner_within_the_coincidence_is_the_corner_point() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let zone = res.approx();
+    let k = 32.0_f64.sqrt();
+    let s = 0.5_f64.sqrt();
+    let a = Surface::Cylinder(
+        Cylinder::new(
+            frame([0.0, 0.0, 0.0], [0.0, s, s], [1.0, 0.0, 0.0]),
+            mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let ae = rect(0.0, -30.0, TAU * 5.0, 30.0);
+    for (d, corner) in [(1e-8, false), (1e-3, true)] {
+        let top = k + d;
+        let (b, be) = nurbs(&flat_x(3.0), rect(top - 10.0, 0.0, top, 10.0));
+        let t = intersect(
+            &a,
+            &ae,
+            &b,
+            &be,
+            [Accuracy::ZERO; 2],
+            res,
+            zone,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(t.owed, None, "d {d}");
+        assert!(t.touches.is_empty(), "d {d}: {:?}", t.touches);
+        let at = p3([3.0, top, 0.0]);
+        let near = |p: Point3| dist(p, at) <= 2.0 * d + zone.mm();
+        let mut at_corner = 0;
+        let mut long = 0;
+        for br in &t.branches {
+            let kn = br.curve.knots();
+            let (lo, hi) = (kn[0], kn[kn.len() - 1]);
+            let p0 = p3(br.curve.point(lo, Approach::Above).unwrap());
+            let p1 = p3(br.curve.point(hi, Approach::Below).unwrap());
+            if near(p0) && near(p1) {
+                at_corner += 1;
+            } else {
+                // every end of the long branch is on the line y - z = -k
+                for p in [p0, p1] {
+                    assert!((p.y - p.z + k).abs() <= 1e-9, "d {d}: an end {p:?}");
+                }
+                long += 1;
+            }
+        }
+        assert_eq!(long, 1, "d {d}: {:?}", t.branches.len());
+        assert_eq!(at_corner, usize::from(corner), "d {d}");
+    }
+}
+
 /// A flat patch that crosses both nappes of a cone's implicit form is traced on the cone's
 /// own nappe, whichever way the cone opens and whichever way it runs along its frame (a
 /// mirrored cone is the reversed kind). The check that drops the other nappe (#24728) must

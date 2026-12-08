@@ -1715,7 +1715,9 @@ fn runs(
 /// vertex of it may lie inside that side by more than its own bound ([`off_side`]). A run cut
 /// at two sides clips the extent's corner; a run with a vertex provably inside crosses the
 /// side (the side function is zero at the cut and changes sign across it); either is a curve
-/// the neighbours' pieces end on, kept as a branch however short.
+/// the neighbours' pieces end on, kept as a crossing however short: a branch, or where it lies
+/// within the resolution and the coincidence of one point, that point, where the neighbours'
+/// pieces meet ([`at_corner`], PF2324), never a touch.
 ///
 /// `None` for a closed run, a run ending at a node or a seam, a run with no end on the field
 /// side's rim, a crossing, or a longer one.
@@ -1735,10 +1737,7 @@ fn rim_touch(
     {
         return None;
     }
-    let reach = run.iter().map(|v| v.err).fold(0.0_f64, f64::max);
-    let hull = Extent3d::hull(run.iter().map(|v| v.p))?;
-    let span = up(up(diagonal(&hull) + reach) + sag);
-    if span.is_nan() || span > tol {
+    if !at_one_point(run, sag, tol) {
         return None;
     }
     let mut sides = cuts
@@ -1759,6 +1758,42 @@ fn rim_touch(
             [mid.q, mid.uv]
         },
     })
+}
+
+/// Whether every point of the true piece a run `run` (vertices, chords within `sag`) stands
+/// for lies within the coincidence `tol` of one point: every vertex lies within its bound of
+/// the intersection and every chord within the sag, so the piece lies within the vertices'
+/// box's diagonal, the largest bound and the sag of any of its vertices ([`rim_touch`],
+/// [`at_corner`]).
+fn at_one_point(run: &[Placed], sag: f64, tol: f64) -> bool {
+    let reach = run.iter().map(|v| v.err).fold(0.0_f64, f64::max);
+    let Some(hull) = Extent3d::hull(run.iter().map(|v| v.p)) else {
+        return false;
+    };
+    let span = up(up(diagonal(&hull) + reach) + sag);
+    span <= tol
+}
+
+/// Whether the crossing run `run`, open and cut at its ends by the extents' rims or a seam
+/// (never at a crossing node), is one point (row PF2324): its true piece lies within both the
+/// resolution `res` and the coincidence `tol` of one point ([`at_one_point`]). Within the
+/// resolution the march gives it no length (its `branch`: points within the resolution are
+/// one point), so it cannot be written as the march writes a branch; within the coincidence
+/// the pieces of the face pairs beside it, which end at its two ends, end at one point, and
+/// the Boolean makes them one vertex, as the pin makes one proto vertex of two points within
+/// the larger of their tolerances (`find_proto_vertex_within`, docs/booleans.md "One point or
+/// two") and so no edge of the piece between them. The depth rule (04 R73 Q3): topology is
+/// claimed up to the coincidence. On the crease trim's 18823 cases a W loft's corner line passes
+/// 5.6e-9 from where the curve leaves B's face, at a resolution of 1e-5: before, the dense
+/// cubic wrote that run after the march's refusal (PF1216).
+///
+/// A crossing past the resolution, however short against the coincidence, stays a branch
+/// the march proves (PF2280, PF2290: a corner clip 2.8e-7 long at a resolution of 1e-9). A
+/// grazing run within the coincidence is [`rim_touch`]'s, asked first: a touch there.
+fn at_corner(run: &[Placed], cuts: [Cut; 2], closed: bool, sag: f64, res: f64, tol: f64) -> bool {
+    !closed
+        && !cuts.iter().any(|c| matches!(c, Cut::Node(_)))
+        && at_one_point(run, sag, res.min(tol))
 }
 
 /// The side of the field side's extent `fe` that `q` is nearest in its parameter: 0 and 1
@@ -3639,6 +3674,9 @@ pub(super) fn traced(
                 {
                     traced.touches.push(t);
                 }
+                continue;
+            }
+            if at_corner(&run, cuts, closed, chain.sag, out.floor, tol) {
                 continue;
             }
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
