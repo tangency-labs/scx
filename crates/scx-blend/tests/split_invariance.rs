@@ -24,6 +24,18 @@
 //!   exclusion of the three cuts);
 //! - two rounds meeting at a box corner whose third edge is not picked: the union of the two
 //!   cuts, which overlap in `r^3 (5/3 - PI/2)` (two chamfers: `d^3 / 3`).
+//! - a G2 round of `EqualArea` fullness takes the circle's area from every section (its
+//!   definition), so on a straight edge between square planes it takes what the round takes;
+//! - a two-distance chamfer, `d1` along one face and `d2` along the other, takes the triangle
+//!   `d1 d2 / 2` from every section: `d1 d2 L / 2` on a straight edge, and its ring by Pappus
+//!   with the centroid a third of the leg square to the cylinder's wall from it.
+//!
+//! The two-distance rows take `d1` the base's size and `d2` half of it, `d1` along the face
+//! of each edge that faces most nearly `toward` (the face the row's splits cut: a box's top,
+//! a cylinder's side). The bases with no closed form (a setback corner of unequal rounds, a
+//! cylinder's rail joining a straight edge or running into a three-edge corner, and the G2
+//! and two-distance corners) hold the split body to the unsplit one: the same volume and
+//! area to 1e-9 relative.
 //!
 //! A row scx does not pass yet is `#[ignore]`d with its PF row, the cause in one line, and
 //! whether the pin (probed with the same recipes) builds it (a gap) or fails too (parity).
@@ -40,17 +52,18 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
-use scx_bodyq::{ChainAngles, faces_at, pick_at, tangent_edge_chain};
+use scx_bodyq::{ChainAngles, edge_middle, face_normal_at, faces_at, pick_at, tangent_edge_chain};
 use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, MergeFaces, PlainCx, Scratch};
-use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
@@ -92,6 +105,16 @@ enum Base {
     BoxJoin,
     /// The half of `CylRim` on x <= 0, its top arc picked.
     HalfCyl,
+    /// `Corner3` rounded 4, 4 and 3 (the top front, the top left and the upright edge): a
+    /// setback corner.
+    Setback3,
+    /// The cylinder of radius 10 and height 10 about z less x > 4 (a D prism), its top
+    /// corner's chord, upright and arc rounded 2, 2.5 and 3: a setback beside a cylinder.
+    DPrism,
+    /// `HalfCyl` with its top arc and the top edge of its flat picked: a Join at each end.
+    HalfCylJoin,
+    /// `HalfCylJoin` and the upright edge at (0, 15): a three-edge corner at one end.
+    HalfCyl3,
 }
 
 /// What a blend asks.
@@ -99,14 +122,20 @@ enum Base {
 enum Kind {
     Round,
     Chamfer,
+    /// A G2 round of `EqualArea` fullness.
+    G2,
+    /// A two-distance chamfer: the size along the face facing most nearly `toward`, half of
+    /// it along the other.
+    Chamfer2,
 }
 
 /// The base's blend size.
 const fn size_of(base: Base) -> f64 {
     match base {
-        Base::Box | Base::LBlock | Base::Corner3 | Base::BoxJoin => 4.0,
-        Base::CylRim | Base::BossFoot | Base::HalfCyl => 3.0,
+        Base::Box | Base::LBlock | Base::Corner3 | Base::BoxJoin | Base::Setback3 => 4.0,
+        Base::CylRim | Base::BossFoot | Base::HalfCyl | Base::HalfCylJoin | Base::HalfCyl3 => 3.0,
         Base::TwoEdges => 6.0,
+        Base::DPrism => 2.0,
     }
 }
 
@@ -121,52 +150,76 @@ const fn base_picks(base: Base) -> &'static [[f64; 3]] {
         Base::TwoEdges => TWO_E,
         Base::BoxJoin => BJ_E,
         Base::HalfCyl => HC_E,
+        Base::Setback3 => SB_E,
+        Base::DPrism => D_E,
+        Base::HalfCylJoin => HC_J,
+        Base::HalfCyl3 => HC_3,
     }
 }
 
-/// What a straight edge's blend takes (convex) or adds (concave) per mm of its length.
-fn straight(kind: Kind, s: f64) -> f64 {
-    match kind {
-        Kind::Round => s * s * (1.0 - PI / 4.0),
-        Kind::Chamfer => s * s / 2.0,
-    }
-}
-
-/// The ring a circular edge of radius `big` gains (`concave`) or loses, by Pappus.
-fn ring(kind: Kind, s: f64, big: f64, concave: bool) -> f64 {
-    let c = match kind {
-        Kind::Round => s * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI)),
-        Kind::Chamfer => s / 3.0,
-    };
-    let arm = if concave { big + c } else { big - c };
-    2.0 * PI * arm * straight(kind, s)
-}
-
-/// The volume every row of `base` blended as `kind` must give: a split leaves the solid.
-fn closed(base: Base, kind: Kind) -> f64 {
-    let s = size_of(base);
-    let cut = straight(kind, s);
+/// The size of each of the base's picks where they differ; empty: the base's size on all.
+const fn base_sizes(base: Base) -> &'static [f64] {
     match base {
-        Base::Box => 24000.0 - cut * 40.0,
-        Base::TwoEdges => 24000.0 - cut * 80.0,
-        Base::LBlock => 20000.0 + cut * 40.0,
-        Base::CylRim => 4500.0 * PI - ring(kind, s, 15.0, false),
-        Base::HalfCyl => (4500.0 * PI - ring(kind, s, 15.0, false)) / 2.0,
-        Base::BossFoot => 36000.0 + 1500.0 * PI + ring(kind, s, 10.0, true),
-        Base::Corner3 => {
-            24000.0
-                - match kind {
-                    Kind::Round => cut * (90.0 - 3.0 * s) + s * s * s * (1.0 - PI / 6.0),
-                    Kind::Chamfer => cut * 90.0 - s * s * s + s * s * s / 4.0,
-                }
-        }
-        Base::BoxJoin => {
-            24000.0 - cut * 60.0
-                + match kind {
-                    Kind::Round => s * s * s * (5.0 / 3.0 - PI / 2.0),
-                    Kind::Chamfer => s * s * s / 3.0,
-                }
-        }
+        Base::Setback3 => SB_SIZES,
+        Base::DPrism => D_SIZES,
+        _ => &[],
+    }
+}
+
+/// The direction the face that takes a two-distance chamfer's first distance faces most
+/// nearly: a cylinder's side (the face least facing up), else a box's top (or its front, for
+/// an edge the top does not bound).
+const fn toward(base: Base) -> [f64; 3] {
+    match base {
+        Base::CylRim | Base::HalfCyl | Base::HalfCylJoin | Base::HalfCyl3 => [-0.1, 0.0, -1.0],
+        _ => [0.0, -0.3, 1.0],
+    }
+}
+
+/// The volume every row of `base` blended as `kind` must give (a split leaves the solid), or
+/// `None` where there is no closed form: the row is then held to its unsplit base.
+fn closed(base: Base, kind: Kind) -> Option<f64> {
+    let s = size_of(base);
+    // the section's area, and its centroid's distance from the cylinder's wall
+    let (cut, c) = match kind {
+        Kind::Round => (
+            s * s * (1.0 - PI / 4.0),
+            Some(s * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI))),
+        ),
+        Kind::G2 => (s * s * (1.0 - PI / 4.0), None),
+        Kind::Chamfer => (s * s / 2.0, Some(s / 3.0)),
+        // the rim's first distance runs down its side, so the leg across the top is s / 2;
+        // the foot's runs along the plate
+        Kind::Chamfer2 => (
+            s * s / 4.0,
+            Some(if base == Base::BossFoot {
+                s / 3.0
+            } else {
+                s / 6.0
+            }),
+        ),
+    };
+    let corner = |round: f64, chamfer: f64| match kind {
+        Kind::Round => Some(round),
+        Kind::Chamfer => Some(chamfer),
+        Kind::G2 | Kind::Chamfer2 => None,
+    };
+    match base {
+        Base::Box => Some(24000.0 - cut * 40.0),
+        Base::TwoEdges => Some(24000.0 - cut * 80.0),
+        Base::LBlock => Some(20000.0 + cut * 40.0),
+        Base::CylRim => c.map(|c| 4500.0 * PI - 2.0 * PI * (15.0 - c) * cut),
+        Base::HalfCyl => c.map(|c| (4500.0 * PI - 2.0 * PI * (15.0 - c) * cut) / 2.0),
+        Base::BossFoot => c.map(|c| 36000.0 + 1500.0 * PI + 2.0 * PI * (10.0 + c) * cut),
+        Base::Corner3 => corner(
+            24000.0 - cut * (90.0 - 3.0 * s) - s * s * s * (1.0 - PI / 6.0),
+            24000.0 - cut * 90.0 + s * s * s - s * s * s / 4.0,
+        ),
+        Base::BoxJoin => corner(
+            24000.0 - cut * 60.0 + s * s * s * (5.0 / 3.0 - PI / 2.0),
+            24000.0 - cut * 60.0 + s * s * s / 3.0,
+        ),
+        Base::Setback3 | Base::DPrism | Base::HalfCylJoin | Base::HalfCyl3 => None,
     }
 }
 
@@ -190,13 +243,18 @@ fn boolean(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
 fn base_body(base: Base) -> Brep {
     let doc = Document::default();
     match base {
-        Base::Box | Base::Corner3 | Base::TwoEdges | Base::BoxJoin => {
+        Base::Box | Base::Corner3 | Base::TwoEdges | Base::BoxJoin | Base::Setback3 => {
             block([0.0; 3], [40.0, 30.0, 20.0], doc)
         }
         Base::CylRim => cylinder([0.0; 3], 15.0, 20.0, doc),
-        Base::HalfCyl => boolean(
+        Base::HalfCyl | Base::HalfCylJoin | Base::HalfCyl3 => boolean(
             &cylinder([0.0; 3], 15.0, 20.0, doc),
             &block([0.0, -20.0, -5.0], [20.0, 40.0, 30.0], doc),
+            BooleanOp::Subtract,
+        ),
+        Base::DPrism => boolean(
+            &cylinder([0.0; 3], 10.0, 10.0, doc),
+            &block([4.0, -11.0, -1.0], [10.0, 22.0, 12.0], doc),
             BooleanOp::Subtract,
         ),
         Base::LBlock => boolean(
@@ -330,19 +388,90 @@ fn picked(body: &Brep, points: &[[f64; 3]]) -> Vec<EdgeId> {
     chain.edges
 }
 
+/// The picked edges, each with its size: `size` on every edge when `sizes` is empty, else
+/// `sizes[i]` on the chain through `points[i]` (a chain's edges all take one size).
+fn picked_sized(body: &Brep, points: &[[f64; 3]], sizes: &[f64], size: f64) -> Vec<(EdgeId, f64)> {
+    if sizes.is_empty() {
+        return picked(body, points)
+            .into_iter()
+            .map(|e| (e, size))
+            .collect();
+    }
+    assert_eq!(points.len(), sizes.len());
+    let mut out: Vec<(EdgeId, f64)> = Vec::new();
+    for (p, &s) in points.iter().zip(sizes) {
+        for e in picked(body, &[*p]) {
+            match out.iter().find(|(f, _)| *f == e) {
+                Some(&(_, t)) => assert!(t == s, "edge {e:?} picked at {t} and {s}"),
+                None => out.push((e, s)),
+            }
+        }
+    }
+    out
+}
+
+/// The face of `edge` whose outward normal at the edge's middle points most nearly along
+/// `dir`.
+fn face_toward(body: &Brep, edge: EdgeId, dir: [f64; 3]) -> FaceId {
+    let mid = edge_middle(body, edge).unwrap();
+    let dir = v3(dir);
+    body.faces()
+        .filter(|f| f.uses().any(|u| u.record().edge == edge))
+        .map(|f| {
+            let n = face_normal_at(body, f.id(), mid, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap();
+            (f.id(), n.dot(dir))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+        .0
+}
+
 // ------------------------------------------------------------------------------- running
 
-fn blended(body: &Brep, edges: Vec<EdgeId>, kind: Kind, s: f64) -> Result<Blended, InsertError> {
-    let (size, section) = match kind {
-        Kind::Round => (Size::Radius(mm(s)), Section::Circle),
-        Kind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(s))), Section::Chord),
-    };
-    let ask = BlendAsk {
-        edges,
-        size,
-        section,
-    };
-    with_cx(|cx| blend(body, &[ask], cx))
+/// One ask per size (and, for a two-distance chamfer, per face its first distance runs
+/// along), each with its edges.
+fn blended(
+    body: &Brep,
+    edges: &[(EdgeId, f64)],
+    kind: Kind,
+    toward: [f64; 3],
+) -> Result<Blended, InsertError> {
+    let mut asks: Vec<BlendAsk> = Vec::new();
+    for &(e, s) in edges {
+        let (size, section) = match kind {
+            Kind::Round => (Size::Radius(mm(s)), Section::Circle),
+            Kind::G2 => (
+                Size::Radius(mm(s)),
+                Section::Smooth {
+                    order: SmoothOrder::G2,
+                    fullness: Fullness::EqualArea,
+                },
+            ),
+            Kind::Chamfer => (Size::Chamfer(Chamfer::Equal(mm(s))), Section::Chord),
+            Kind::Chamfer2 => (
+                Size::Chamfer(Chamfer::Distances {
+                    first: mm(s),
+                    second: mm(s / 2.0),
+                    along: face_toward(body, e, toward),
+                }),
+                Section::Chord,
+            ),
+        };
+        match asks
+            .iter_mut()
+            .find(|a| a.size == size && a.section == section)
+        {
+            Some(a) => a.edges.push(e),
+            None => asks.push(BlendAsk {
+                edges: vec![e],
+                size,
+                section,
+            }),
+        }
+    }
+    with_cx(|cx| blend(body, &asks, cx))
 }
 
 /// What a blend gave.
@@ -382,39 +511,54 @@ struct Row<'a> {
     splits: &'a [Split],
     /// A point on each picked edge after the splits; empty: the base's.
     picks: &'static [[f64; 3]],
+    /// The size of each pick where they differ; empty with `picks`: the base's sizes.
+    sizes: &'static [f64],
 }
 
-/// Runs `row`: the unsplit base and the split body blended alike, each to the closed form,
-/// Full-clean, with equal areas; or both refused alike.
+/// Runs `row`: the unsplit base and the split body blended alike, each to the closed form
+/// (or, with none, to each other), Full-clean, with equal areas; or both refused alike.
 fn run(row: &Row<'_>) {
     let s = size_of(row.base);
     let want = closed(row.base, row.kind);
-    let picks = if row.picks.is_empty() {
-        base_picks(row.base)
+    let dir = toward(row.base);
+    let (picks, sizes) = if row.picks.is_empty() {
+        (base_picks(row.base), base_sizes(row.base))
     } else {
-        row.picks
+        (row.picks, row.sizes)
     };
     let body = split_body(row.base, row.splits);
-    let got = outcome(blended(&body, picked(&body, picks), row.kind, s));
-    let base = base_body(row.base);
+    let edges = picked_sized(&body, picks, sizes, s);
+    let got = outcome(blended(&body, &edges, row.kind, dir));
     let unsplit = if row.splits.is_empty() {
         None
     } else {
-        let edges = picked(&base, base_picks(row.base));
-        Some(outcome(blended(&base, edges, row.kind, s)))
+        let base = base_body(row.base);
+        let edges = picked_sized(&base, base_picks(row.base), base_sizes(row.base), s);
+        Some(outcome(blended(&base, &edges, row.kind, dir)))
+    };
+    let close = |v: f64, w: f64, what: &str| {
+        assert!((v - w).abs() <= 1e-9 * w.abs(), "{what} {v}, want {w}");
     };
     match (&got, &unsplit) {
         (Outcome::Built { volume, .. }, None) => {
-            assert!((volume - want).abs() <= 1e-9 * want, "{volume} {want}");
+            if let Some(w) = want {
+                close(*volume, w, "volume");
+            }
         }
-        (Outcome::Built { volume, area }, Some(Outcome::Built { area: a0, .. })) => {
-            assert!((volume - want).abs() <= 1e-9 * want, "{volume} {want}");
-            assert!((area - a0).abs() <= 1e-9 * a0, "area {area}, unsplit {a0}");
+        (
+            Outcome::Built { volume, area },
+            Some(Outcome::Built {
+                volume: v0,
+                area: a0,
+            }),
+        ) => {
+            close(*volume, want.unwrap_or(*v0), "volume");
+            close(*area, *a0, "area (unsplit's)");
         }
         (Outcome::TooLarge { fits }, Some(Outcome::TooLarge { fits: f0 })) => {
-            assert!((fits - f0).abs() <= 1e-9 * f0, "fits {fits}, unsplit {f0}");
+            close(*fits, *f0, "fits (unsplit's)");
         }
-        _ => panic!("split: {got:?}, unsplit: {unsplit:?}, closed form {want}"),
+        _ => panic!("split: {got:?}, unsplit: {unsplit:?}, closed form {want:?}"),
     }
 }
 
@@ -467,13 +611,54 @@ const BOX_HALVES: &[[f64; 3]] = &[[7.0, 0.0, 20.0], [30.0, 0.0, 20.0]];
 const L_HALVES: &[[f64; 3]] = &[[7.0, 20.0, 10.0], [30.0, 20.0, 10.0]];
 const BOX_SHORT: &[[f64; 3]] = &[[20.0, 0.0, 20.0], [39.85, 0.0, 20.0]];
 const BJ_E: &[[f64; 3]] = &[[20.0, 0.0, 20.0], [0.0, 0.0, 10.0]];
-const HC_E: &[[f64; 3]] = &[[-10.606_601_717_798_213, 10.606_601_717_798_213, 20.0]];
+const HC_ARC: [f64; 3] = [-10.606_601_717_798_213, 10.606_601_717_798_213, 20.0];
+const HC_E: &[[f64; 3]] = &[HC_ARC];
+const HC_J: &[[f64; 3]] = &[HC_ARC, [0.0, 0.0, 20.0]];
+const HC_3: &[[f64; 3]] = &[HC_ARC, [0.0, 0.0, 20.0], [0.0, 15.0, 10.0]];
+/// `Setback3`'s corner: the top front, top left and upright edges, rounded 4, 4 and 3.
+const SB_E: &[[f64; 3]] = &[[20.0, 0.0, 20.0], [0.0, 15.0, 20.0], [0.0, 0.0, 10.0]];
+const SB_SIZES: &[f64] = &[4.0, 4.0, 3.0];
+/// `Setback3` with the top front edge split 2 from the corner: both pieces picked.
+const SB_NEAR: &[[f64; 3]] = &[
+    [1.0, 0.0, 20.0],
+    [20.0, 0.0, 20.0],
+    [0.0, 15.0, 20.0],
+    [0.0, 0.0, 10.0],
+];
+/// `Setback3` with the top front edge split at its far third: both pieces picked.
+const SB_FAR: &[[f64; 3]] = &[
+    [10.0, 0.0, 20.0],
+    [33.0, 0.0, 20.0],
+    [0.0, 15.0, 20.0],
+    [0.0, 0.0, 10.0],
+];
+const SB_SPLIT_SIZES: &[f64] = &[4.0, 4.0, 4.0, 3.0];
+/// sqrt 84: the D prism's top corner is at (4, sqrt 84, 10).
+const D_H: f64 = 9.165_151_389_911_68;
+/// The D prism's top chord, the upright at its corner and its top arc.
+const D_E: &[[f64; 3]] = &[[4.0, 0.0, 10.0], [4.0, D_H, 5.0], [-10.0, 0.0, 10.0]];
+const D_SIZES: &[f64] = &[2.0, 2.5, 3.0];
+/// The D prism's top split by the plane x + 2 y = 18, from the chord 2.17 below the corner
+/// to the arc 5.83 round it: the corner's spring curve on the top crosses it. Each piece of
+/// the chord and of the arc is picked (the arc's by the corner at 85 degrees).
+const D_STRIP: &[[f64; 3]] = &[
+    [4.0, 0.0, 10.0],
+    [4.0, 8.0, 10.0],
+    [4.0, D_H, 5.0],
+    [-10.0, 0.0, 10.0],
+    [0.871_557_427_476_582, 9.961_946_980_917_455, 10.0],
+];
+const D_STRIP_SIZES: &[f64] = &[2.0, 2.0, 2.5, 3.0, 3.0];
 
 /// The slanted split of the box's top that crosses the rail y = 4 at x = 20.
 const SLANT_TOP: Split = split(TOP, [0.0, 2.0, 0.0], [-0.1, 1.0, 0.0]);
+/// The slanted split of the half cylinder's side across its rail.
+const HC_SLANT: Split = split(HC_SIDE, [-7.5, 0.0, 17.0], [-0.05, 0.0, 1.0]);
 
 macro_rules! rows {
-    ($( $(#[$m:meta])* $name:ident: $base:ident, $kind:ident, [$($s:expr),* $(,)?], $picks:expr; )*) => {
+    (@sizes) => { &[] };
+    (@sizes $sizes:expr) => { $sizes };
+    ($( $(#[$m:meta])* $name:ident: $base:ident, $kind:ident, [$($s:expr),* $(,)?], $picks:expr $(, $sizes:expr)?; )*) => {
         $(
             $(#[$m])*
             #[test]
@@ -483,6 +668,7 @@ macro_rules! rows {
                     kind: Kind::$kind,
                     splits: &[$($s),*],
                     picks: $picks,
+                    sizes: rows!(@sizes $($sizes)?),
                 });
             }
         )*
@@ -675,4 +861,296 @@ rows! {
     boxjoin_slant_front_round: BoxJoin, Round, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
     #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
     boxjoin_slant_front_chamfer: BoxJoin, Chamfer, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
+
+    // G2 (EqualArea) on a plane's rail: the round's closed form on a straight edge
+    box_1strip_g2: Box, G2, [split(TOP, [0.0, 2.0, 0.0], Y)], &[];
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
+    box_slant_g2: Box, G2, [SLANT_TOP], &[];
+    box_across_g2: Box, G2, [split(TOP, [15.0, 0.0, 0.0], X)], BOX_HALVES;
+    lblock_1strip_floor_g2: LBlock, G2, [split(FLOOR, [0.0, 18.0, 0.0], Y)], &[];
+    // G2 into a Join and a three-edge corner: no closed form, held to the unsplit body
+    #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
+    boxjoin_none_g2: BoxJoin, G2, [], &[];
+    #[ignore = "PF2376: a G2 Join: Mitre Unresolved (unsplit); parity: the pin fails too"]
+    boxjoin_slant_top_g2: BoxJoin, G2, [SLANT_TOP], &[];
+    #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
+    boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    corner3_none_g2: Corner3, G2, [], &[];
+    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused, about 60 s); gap: the pin builds it"]
+    corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
+
+    // two distances, the first along the split face
+    box_none_chamfer2: Box, Chamfer2, [], &[];
+    box_1strip_chamfer2: Box, Chamfer2, [split(TOP, [0.0, 2.0, 0.0], Y)], &[];
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
+    box_slant_chamfer2: Box, Chamfer2, [SLANT_TOP], &[];
+    box_across_chamfer2: Box, Chamfer2, [split(TOP, [15.0, 0.0, 0.0], X)], BOX_HALVES;
+    lblock_1strip_floor_chamfer2: LBlock, Chamfer2, [split(FLOOR, [0.0, 18.0, 0.0], Y)], &[];
+    bossfoot_none_chamfer2: BossFoot, Chamfer2, [], &[];
+    bossfoot_1strip_chamfer2: BossFoot, Chamfer2, [split(BOSS, [0.0, 0.0, 11.5], Z)], &[];
+    cylrim_none_chamfer2: CylRim, Chamfer2, [], &[];
+    #[ignore = "PF2372: the chamfer's along face, a strip of the split side, is lost by the plan (NotAlong); parity: the pin fails too"]
+    cylrim_1strip_chamfer2: CylRim, Chamfer2, [split(SIDE, [0.0, 0.0, 18.5], Z)], &[];
+    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
+    cylrim_slant_side_chamfer2: CylRim, Chamfer2, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
+    halfcyl_none_chamfer2: HalfCyl, Chamfer2, [], &[];
+    #[ignore = "PF2373: the slanted split across the rail: Geom RibNeedsGeneral; parity: the pin fails too"]
+    halfcyl_slant_side_chamfer2: HalfCyl, Chamfer2, [HC_SLANT], &[];
+    boxjoin_none_chamfer2: BoxJoin, Chamfer2, [], &[];
+    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
+    boxjoin_slant_top_chamfer2: BoxJoin, Chamfer2, [SLANT_TOP], &[];
+    #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
+    boxjoin_slant_front_chamfer2: BoxJoin, Chamfer2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
+    corner3_none_chamfer2: Corner3, Chamfer2, [], &[];
+    #[ignore = "PF2351: the slanted split in the corner band is unrolled (Unrolled Section); parity: the pin fails too"]
+    corner3_slant_top_chamfer2: Corner3, Chamfer2, [SLANT_TOP], C3_TOP;
+    halfcyljoin_none_chamfer2: HalfCylJoin, Chamfer2, [], &[];
+    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; gap: the pin builds it"]
+    halfcyljoin_slant_side_chamfer2: HalfCylJoin, Chamfer2, [HC_SLANT], &[];
+    halfcyl3_none_chamfer2: HalfCyl3, Chamfer2, [], &[];
+    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; parity: the pin fails too"]
+    halfcyl3_slant_side_chamfer2: HalfCyl3, Chamfer2, [HC_SLANT], &[];
+
+    // a cylinder's rail joining a straight edge, and running into a three-edge corner
+    #[ignore = "SD240: passes, but takes about 57 s (the pin 0.5 s); kept out of CI until it is faster"]
+    halfcyljoin_none_round: HalfCylJoin, Round, [], &[];
+    halfcyljoin_none_chamfer: HalfCylJoin, Chamfer, [], &[];
+    #[ignore = "PF2375: the slanted split across the rail: Unrolled Leaves Partway; gap: the pin builds it"]
+    halfcyljoin_slant_side_round: HalfCylJoin, Round, [HC_SLANT], &[];
+    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; gap: the pin builds it"]
+    halfcyljoin_slant_side_chamfer: HalfCylJoin, Chamfer, [HC_SLANT], &[];
+    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
+    halfcyl3_none_round: HalfCyl3, Round, [], &[];
+    halfcyl3_none_chamfer: HalfCyl3, Chamfer, [], &[];
+    #[ignore = "PF2379: the three-edge corner on the arc builds with FacesCross 5.75e-4 (about 40 s); gap: the pin builds it"]
+    halfcyl3_slant_side_round: HalfCyl3, Round, [HC_SLANT], &[];
+    #[ignore = "PF2374: a Join beside a slanted side split: Corner Turn; parity: the pin fails too"]
+    halfcyl3_slant_side_chamfer: HalfCyl3, Chamfer, [HC_SLANT], &[];
+
+    // setback corners: unequal rounds at a box corner, and beside a cylinder
+    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
+    setback3_none_round: Setback3, Round, [], &[];
+    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); parity: the pin fails too"]
+    setback3_strip_near_round: Setback3, Round, [split(TOP, [2.0, 0.0, 0.0], X)], SB_NEAR, SB_SPLIT_SIZES;
+    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
+    setback3_split_far_round: Setback3, Round, [split(TOP, [80.0 / 3.0, 0.0, 0.0], X)], SB_FAR, SB_SPLIT_SIZES;
+    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); gap: the pin builds it"]
+    dprism_none_round: DPrism, Round, [], &[];
+    #[ignore = "PF2378: the setback beside the cylinder is not Full-clean (SsiRefused); parity: the pin fails too"]
+    dprism_strip_round: DPrism, Round, [split([0.0, 0.0, 10.0], [4.0, 7.0, 0.0], [1.0, 2.0, 0.0])], D_STRIP, D_STRIP_SIZES;
+}
+
+// ------------------------------------------------------------------------------- seam rows
+
+/// The ball rolled round the rim of a sphere of radius `big` cut flat `h` from its centre,
+/// radius `r`: the volume it takes, by Pappus over its section in the meridian plane. The
+/// section is bounded by the flat (no share: `dz = 0` along it), the sphere's arc from the
+/// ball's foot on it to the rim, and the ball's arc between its feet; its moment about the
+/// axis is `\oint rho^2 / 2 dz` round it (Green).
+fn sphere_rim_round(big: f64, h: f64, r: f64) -> f64 {
+    let (rc, zc) = (((big - r) * (big - r) - (h - r) * (h - r)).sqrt(), h - r);
+    // the ball's arc, from its foot on the flat (straight up) to its foot on the sphere
+    // (along the centre's ray)
+    let ball = |p: f64| {
+        let (s, c) = fmath::sin_cos(p);
+        r / 2.0 * (rc * rc * s + rc * r * (p + s * c) + r * r * (s - s * s * s / 3.0))
+    };
+    let foot = fmath::atan2(zc, rc);
+    // the sphere's arc, from the ball's foot to the rim
+    let sphere = |t: f64| {
+        let s = fmath::sin(t);
+        big * big * big / 2.0 * (s - s * s * s / 3.0)
+    };
+    let rim = fmath::atan2(h, (big * big - h * h).sqrt());
+    let moment = (ball(foot) - ball(PI / 2.0)) + (sphere(rim) - sphere(foot));
+    2.0 * PI * moment.abs()
+}
+
+/// A sphere of diameter 30 cut flat 8 from its centre across `axis` on the side `sign`, and
+/// a point on the flat's rim off any seam (37 degrees round it).
+fn cut_sphere(axis: usize, sign: f64) -> (Brep, [f64; 3]) {
+    let doc = Document::default();
+    let sphere = made::sphere(&Frame::WORLD, mm(15.0), &doc).unwrap().body;
+    let mut origin = [-20.0; 3];
+    origin[axis] = if sign > 0.0 { 8.0 } else { -28.0 };
+    let mut size = [40.0; 3];
+    size[axis] = 20.0;
+    let b = boolean(&sphere, &block(origin, size, doc), BooleanOp::Subtract);
+    let rim = 161f64.sqrt();
+    let (s, c) = fmath::sin_cos(37f64.to_radians());
+    let mut pick = [0.0; 3];
+    pick[axis] = 8.0 * sign;
+    pick[(axis + 1) % 3] = c * rim;
+    pick[(axis + 2) % 3] = s * rim;
+    (b, pick)
+}
+
+/// The cut sphere's flat rim rounded r 2: the sphere less its cap, less the round's ring.
+fn seam_sphere(axis: usize, sign: f64) {
+    let (b, pick) = cut_sphere(axis, sign);
+    let edges = picked_sized(&b, &[pick], &[], 2.0);
+    let got = outcome(blended(&b, &edges, Kind::Round, [0.0; 3]));
+    let cap = PI * 49.0 * (45.0 - 7.0) / 3.0;
+    let want = 4.0 / 3.0 * PI * 3375.0 - cap - sphere_rim_round(15.0, 8.0, 2.0);
+    match got {
+        Outcome::Built { volume, .. } => {
+            assert!((volume - want).abs() <= 1e-9 * want, "{volume} {want}");
+        }
+        other => panic!("{other:?}, closed form {want}"),
+    }
+}
+
+/// The rim cylinder with a notch 4 wide and 3 deep at `degrees` round it from its seam, and
+/// a point on the rim opposite the notch, off its seam.
+fn notched_rim(degrees: f64) -> (Brep, [f64; 3]) {
+    let doc = Document::default();
+    let (s, c) = fmath::sin_cos(degrees.to_radians());
+    let notch = block([15.0 * c - 2.0, 15.0 * s - 2.0, 17.0], [4.0, 4.0, 4.0], doc);
+    let b = boolean(
+        &cylinder([0.0; 3], 15.0, 20.0, doc),
+        &notch,
+        BooleanOp::Subtract,
+    );
+    let (ps, pc) = fmath::sin_cos((degrees + 150.0).to_radians());
+    (b, [15.0 * pc, 15.0 * ps, 20.0])
+}
+
+#[test]
+fn seam_sphere_px() {
+    seam_sphere(0, 1.0);
+}
+
+#[test]
+fn seam_sphere_mx() {
+    seam_sphere(0, -1.0);
+}
+
+#[test]
+fn seam_sphere_py() {
+    seam_sphere(1, 1.0);
+}
+
+#[test]
+fn seam_sphere_my() {
+    seam_sphere(1, -1.0);
+}
+
+#[test]
+fn seam_sphere_pz() {
+    seam_sphere(2, 1.0);
+}
+
+#[test]
+fn seam_sphere_mz() {
+    seam_sphere(2, -1.0);
+}
+
+/// The notched rim rounded r 1 (the rim rows' r 3 is wider than the notch's walls), the
+/// notch at 0, 90, 180 and 270 degrees from the cylinder's seam: congruent bodies, so built
+/// alike, Full-clean, with equal volumes and areas.
+#[test]
+fn seam_notch_placements_agree() {
+    let got: Vec<(f64, f64)> = [0.0, 90.0, 180.0, 270.0]
+        .map(|deg| {
+            let (b, pick) = notched_rim(deg);
+            let edges = picked_sized(&b, &[pick], &[], 1.0);
+            match outcome(blended(&b, &edges, Kind::Round, [0.0; 3])) {
+                Outcome::Built { volume, area } => (volume, area),
+                other => panic!("notch at {deg}: {other:?}"),
+            }
+        })
+        .to_vec();
+    for (i, &(v, a)) in got.iter().enumerate() {
+        assert!(
+            (v - got[0].0).abs() <= 1e-9 * got[0].0,
+            "notch {i}: volume {v}, at 0 {}",
+            got[0].0
+        );
+        assert!(
+            (a - got[0].1).abs() <= 1e-9 * got[0].1,
+            "notch {i}: area {a}, at 0 {}",
+            got[0].1
+        );
+    }
+}
+
+// ------------------------------------------------------------------------------- named sizes
+
+/// A plate [0,0,0]-[60,40,10] with an R 8 round on its top edge at x = 60, joined with a boss
+/// of radius 10 and height 15 at (38, 20, 10): the boss's foot comes within 4 of the round's
+/// flat side.
+fn plate_and_boss() -> Brep {
+    let doc = Document::default();
+    let plate = block([0.0; 3], [60.0, 40.0, 10.0], doc);
+    let edges = picked_sized(&plate, &[[60.0, 20.0, 10.0]], &[], 8.0);
+    let rounded = blended(&plate, &edges, Kind::Round, [0.0; 3])
+        .unwrap()
+        .done
+        .body;
+    boolean(
+        &rounded,
+        &cylinder([38.0, 20.0, 10.0], 10.0, 15.0, doc),
+        BooleanOp::Union,
+    )
+}
+
+/// The probe sizes of the named-size rows.
+const PROBES: [f64; 4] = [3.0, 4.5, 6.0, 9.0];
+
+/// The boss's foot on [`plate_and_boss`] blended as `kind` at `size`.
+fn foot_at(body: &Brep, kind: Kind, size: f64) -> Outcome {
+    let edges = picked_sized(body, &[[38.0, 30.0, 10.0]], &[], size);
+    outcome(blended(body, &edges, kind, [0.0; 3]))
+}
+
+/// The named-size invariant on the boss's foot at `asked`: built (Full-clean), or refused
+/// naming a size `s` that builds Full-clean while `s + max(1e-3 s, 1e3 zone)` is refused, and
+/// then no probe size above `asked` builds either.
+fn named_size_holds(kind: Kind, asked: f64) {
+    let body = plate_and_boss();
+    match foot_at(&body, kind, asked) {
+        Outcome::Built { .. } => {}
+        Outcome::TooLarge { fits } => {
+            assert!(fits < asked, "names {fits}");
+            let built = |s: f64| matches!(foot_at(&body, kind, s), Outcome::Built { .. });
+            assert!(built(fits), "names {fits}, which does not build");
+            let zone = Document::default().resolution().zone().mm();
+            let next = fits + (1e-3 * fits).max(1e3 * zone);
+            assert!(!built(next), "names {fits}, but {next} builds");
+            for s in PROBES.into_iter().filter(|&s| s > asked) {
+                assert!(!built(s), "names {fits}, but {s} builds");
+            }
+        }
+        other @ Outcome::Refused(_) => panic!("{other:?}, naming no size"),
+    }
+}
+
+macro_rules! named_rows {
+    ($( $(#[$m:meta])* $name:ident: $kind:ident, $size:expr; )*) => {
+        $(
+            $(#[$m])*
+            #[test]
+            fn $name() {
+                named_size_holds(Kind::$kind, $size);
+            }
+        )*
+    };
+}
+
+named_rows! {
+    named_size_round_3: Round, 3.0;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    named_size_round_4_5: Round, 4.5;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    named_size_round_6: Round, 6.0;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; gap: the pin builds it"]
+    named_size_round_9: Round, 9.0;
+    named_size_chamfer_3: Chamfer, 3.0;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    named_size_chamfer_4_5: Chamfer, 4.5;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    named_size_chamfer_6: Chamfer, 6.0;
+    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; gap: the pin builds it"]
+    named_size_chamfer_9: Chamfer, 9.0;
 }

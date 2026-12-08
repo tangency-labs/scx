@@ -166,6 +166,7 @@ use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
@@ -1229,6 +1230,42 @@ impl Out<'_> {
         })
     }
 
+    /// The side of the field side's extent, as a [`rim_sides`] bit, that every point of the
+    /// net side over `uv` lies past as [`Out::place`] finds it: every evaluated point lies
+    /// within its rounding of the net side's certified box there ([`Surface::box_over`]),
+    /// and the feet's parameter of every point that near the box ([`Surface::foot_over`]) is
+    /// beyond that side, so each point's foot inverts outside the extent and is clamped onto
+    /// that side. Only a NURBS net side over a plane or a cylinder field side (PF2311);
+    /// `None` elsewhere, and where no side is proved.
+    ///
+    /// The rounding is the pin's `evaluation_rounding` ([`point_rounding`]) at the box's
+    /// largest coordinate, the pin's size for it: a point is a curve of the `v` degree
+    /// evaluated over points each a curve of the `u` degree, so at degree `p_u + p_v + 2`,
+    /// whose `gamma(16 (p_u + p_v + 4))` holds the two curves' factors `(1 + gamma(16 (p_u +
+    /// 2))) (1 + gamma(16 (p_v + 2)))`.
+    fn apart_over(&self, uv: Extent2d) -> Option<u8> {
+        let Surface::Nurbs(n) = self.ns else {
+            return None;
+        };
+        let b = self.ns.box_over(uv)?;
+        let size = [b.min(), b.max()]
+            .iter()
+            .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+            .fold(0.0, f64::max);
+        let degree = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
+        let [u, v] = self.fs.foot_over(&b, point_rounding(degree, size));
+        let e = self.fe;
+        let beyond = |f: Option<Ivl>, lo: f64, hi: f64, bits: [u8; 2]| match f {
+            Some(f) if f.hi < lo => Some(bits[0]),
+            Some(f) if f.lo > hi => Some(bits[1]),
+            _ => None,
+        };
+        match beyond(u, e.x_min(), e.x_max(), [1, 2]) {
+            Some(side) => Some(side),
+            None => beyond(v, e.y_min(), e.y_max(), [4, 8]),
+        }
+    }
+
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
     /// bisection; its field uv clamped to the extent.
     ///
@@ -1534,6 +1571,79 @@ fn slab_cross(
 /// A run of placed vertices, how it starts and ends, and whether it closes on itself.
 type Run = (Vec<Placed>, [Cut; 2], bool);
 
+/// How many vertices [`placed_skipping`]'s first try spans. A span proved apart doubles the
+/// next try; one not proved halves it, down to [`SKIP_LEAST`]. Work only, as [`SKIP_LEAST`]:
+/// neither decides an answer, only how many vertices are placed (PF2311).
+const SKIP_FIRST: usize = 64;
+
+/// The fewest vertices a try spans: one box of a NURBS net piece costs about as much as
+/// placing a dozen vertices (PF2311, measured on 443), so a shorter span saves nothing.
+/// Below it the tries pause for as many outside vertices as the last pause, doubled, so a
+/// chain that keeps near the extent pays a few boxes, not one per span.
+const SKIP_LEAST: usize = 16;
+
+/// Each vertex of `chain` placed ([`Out::place`]), except the inner vertices of stretches
+/// whose net side lies past a side of the field side's extent ([`Out::apart_over`], PF2311).
+///
+/// Every point of such a stretch places outside, past that side: its vertices and every
+/// point [`crossed`] or [`Out::clip`] would place between two of them, all on the net side
+/// over the stretch's uv hull. So the inner vertices take no part in any run, and their
+/// spans, each with both ends past that side, give [`crossed`] nothing to try. The
+/// stretch's two end vertices are placed as before: a run that leaves or enters the extent
+/// next to it is clipped against the same vertex, and the span between the two ends, both
+/// past that side, gives [`crossed`] nothing to try either. The runs are those of placing
+/// every vertex, bit for bit; what is skipped is the net point and the foot of each inner
+/// vertex. A try starts at an outside vertex past a side; it costs one box, charged as one
+/// unit, and decides only the work, never the answer.
+fn placed_skipping(
+    out: &Out<'_>,
+    chain: &Chain,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, SsiError> {
+    let verts = &chain.verts;
+    let mut placed = Vec::with_capacity(verts.len());
+    let (mut span, mut pause, mut wait) = (SKIP_FIRST, SKIP_LEAST, 0_usize);
+    let mut k = 0;
+    while let Some(&(uv, err)) = verts.get(k) {
+        budget.charge(1)?;
+        stop.check()?;
+        let v = out.place(uv, err, budget, stop)?;
+        placed.push(v);
+        let first = k;
+        k += 1;
+        if v.inside || v.past == 0 {
+            continue;
+        }
+        if wait > 0 {
+            wait -= 1;
+            continue;
+        }
+        let last = (first + span).min(verts.len().saturating_sub(1));
+        if last < first + 2 {
+            continue;
+        }
+        let Some(stretch) = verts.get(first..=last) else {
+            continue;
+        };
+        budget.charge(1)?;
+        let side =
+            Extent2d::hull(stretch.iter().map(|&(uv, _)| uv)).and_then(|b| out.apart_over(b));
+        if side.is_some_and(|s| v.past & s != 0) {
+            // The inner vertices are left out; `last` is placed next.
+            k = last;
+            span = span.saturating_mul(2);
+            pause = SKIP_LEAST;
+        } else if span > SKIP_LEAST {
+            span /= 2;
+        } else {
+            wait = pause;
+            pause = pause.saturating_mul(2);
+        }
+    }
+    Ok(placed)
+}
+
 /// The pieces of a chain inside the field side's extent, cut at its seams: each a run of
 /// placed vertices and how it starts and ends.
 fn runs(
@@ -1544,12 +1654,21 @@ fn runs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Run>, SsiError> {
-    let mut placed = Vec::with_capacity(chain.verts.len());
-    for &(uv, err) in &chain.verts {
-        budget.charge(1)?;
-        stop.check()?;
-        placed.push(out.place(uv, err, budget, stop)?);
-    }
+    let placed = placed_skipping(out, chain, budget, stop)?;
+    runs_from(out, chain, placed, nodes, crossings, budget, stop)
+}
+
+/// [`runs`] of `chain`'s vertices as placed: every vertex, or every one but the inner
+/// vertices of stretches proved past a side ([`placed_skipping`]), which give the same runs.
+fn runs_from(
+    out: &Out<'_>,
+    chain: &Chain,
+    placed: Vec<Placed>,
+    nodes: &mut Vec<Node>,
+    crossings: &mut BTreeMap<usize, usize>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Run>, SsiError> {
     let mut placed = crossed(out, placed, chain.sag, budget, stop)?;
     let closed = chain.ends.is_none();
     // A loop with a vertex outside is read from that vertex, as an open chain.
@@ -3771,3 +3890,6 @@ pub(super) fn traced(
         .collect();
     Ok(traced)
 }
+
+#[cfg(test)]
+mod tests;
