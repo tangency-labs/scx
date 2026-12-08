@@ -912,7 +912,10 @@ fn untrim_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
 /// faces' features; scx's result keeps its own face history, so the op is the Boolean alone.
 /// As the pin's ops Boolean, each operand's edges lying within a vertex accuracy of the other
 /// are squeezed first, the second operand against the first and then the first against it
-/// (`scx_repair::squeezed_into`, PF1853: the caller's call, not the Boolean's).
+/// (`scx_repair::squeezed_into`, PF1853: the caller's call, not the Boolean's). Before that,
+/// as the pin's `tightened_to_finer`, each operand's accuracies stated by a file past what the
+/// other's features need are narrowed to what its geometry needs (`scx_repair::narrowed`,
+/// PF2284).
 fn boolean(op: &str, p: &Json, inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let kind = match get(p, "op").as_str() {
         Some("union") => BooleanOp::Union,
@@ -923,9 +926,18 @@ fn boolean(op: &str, p: &Json, inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran,
     let [a, b] = inputs else {
         return Err(input(op, "two operands"));
     };
-    let b = squeezed(b, a, cx)?;
-    let a = squeezed(a, &b, cx)?;
+    let (a, b) = (narrowed(a, b, cx)?, narrowed(b, a, cx)?);
+    let b = squeezed(&b, &a, cx)?;
+    let a = squeezed(&a, &b, cx)?;
     booleaned(scx_boolean::boolean(&a, &b, kind, cx))
+}
+
+/// `body` with its accuracies stated by a file past what `other` needs narrowed to what its
+/// geometry needs (PF2284); unchanged when it has none.
+fn narrowed(body: &Brep, other: &Brep, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    scx_repair::narrowed(body, other, cx)
+        .map(|d| d.body)
+        .map_err(|e| landed(e.kind(), &format!("narrow {}", e.name())))
 }
 
 /// `body` with its edges inside `other`'s vertex accuracies squeezed (PF1853); unchanged when

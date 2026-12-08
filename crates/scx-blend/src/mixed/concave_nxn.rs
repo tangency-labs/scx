@@ -477,53 +477,32 @@ pub(crate) fn corner(
             .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
-    let (srf, on) = if pin {
-        // each side's support and its uv there: the rounds' straight lines, the conic in T's
-        // chart
-        let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
-            Ok(Arc::new(Surface::Nurbs(Arc::new(algebra::srf_to_bspline(
-                srf,
-            )?))))
-        };
-        let table = patch(MixedStep::Table);
-        let on = [
-            Some((
-                round(&srf_k).map_err(patch)?,
-                uv_curve(&[k0, k1]).ok_or(table)?,
-            )),
-            // T's surface in the side's chart parameters: the plane, or the patch the side
-            // was composed with (row `PF2059`)
-            Some((
-                match &top_chart {
-                    TChart::Plane(p) => Arc::new(Surface::Plane(*p)),
-                    TChart::Turn(TurnChart { srf, .. }) | TChart::Own(OwnChart { srf, .. }) => {
-                        round(srf).map_err(patch)?
-                    }
-                },
-                side_t.chart_curve().ok_or(table)?,
-            )),
-            Some((
-                round(&srf_b).map_err(patch)?,
-                uv_curve(&[b0, b1]).ok_or(table)?,
-            )),
-            Some((
-                round(&srf_a).map_err(patch)?,
-                uv_curve(&[a0, a1]).ok_or(table)?,
-            )),
-        ];
-        let srf = pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on.clone()).map_err(patch)?;
-        (srf, Some(on))
+    // (row `PF2253`) the ring saddle torus where the sides lie on one, decided from the
+    // shapes before any fill is made
+    let ring = match (&top_chart, pin) {
+        (TChart::Plane(p), false) => {
+            let shape = |all: &mut [Vec<BlendFace>], i: usize| {
+                Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.surface.clone())
+            };
+            let rounds = [shape(all, k)?, shape(all, a)?, shape(all, b)?];
+            ring_torus(p, &rounds, points, &side_t, [s0, s1], tol, size)
+        }
+        _ => None,
+    };
+    let face = if let Some(t) = ring {
+        Surface::Torus(t)
     } else {
-        let srf = exact_fill(&side_k, &side_a, &side_b, &conic, &across, size)?;
-        (srf, None)
+        coons_face(
+            pin,
+            [&side_k, &side_a, &side_b],
+            &conic,
+            &across,
+            &top_chart,
+            &side_t,
+            [(&srf_k, k0, k1), (&srf_a, a0, a1), (&srf_b, b0, b1)],
+            size,
+        )?
     };
-    // the pin's fill refined and its side rows projected into the sides' tangent planes, as
-    // the pin's WR-547 (`PF1119`)
-    let face = match &on {
-        Some(on) => tangent_to_sides(&srf, on),
-        None => algebra::srf_to_bspline(&srf),
-    };
-    let face = Surface::Nurbs(Arc::new(face.map_err(patch)?));
 
     // the rails trimmed to the corner's points
     let unit = Extent1d::new(0.0, 1.0).ok_or(refuse(ConcaveNxNStep::NoRoom))?;
@@ -635,6 +614,188 @@ pub(crate) fn corner(
     })
 }
 
+/// The corner face where it is not the ring torus: the pin's fill past the corner (`pin`,
+/// row `PT67h`) refined to the sides' tangent planes, else the exact G1 Coons fill
+/// ([`exact_fill`]).
+#[allow(clippy::too_many_arguments)]
+fn coons_face(
+    pin: bool,
+    [side_k, side_a, side_b]: [&(Crv, Crv); 3],
+    conic: &Crv,
+    across: &Crv,
+    top_chart: &TChart,
+    side_t: &TSide,
+    [(srf_k, k0, k1), (srf_a, a0, a1), (srf_b, b0, b1)]: [(&Srf, [f64; 2], [f64; 2]); 3],
+    size: f64,
+) -> Result<Surface, CornerError> {
+    let (srf, on) = if pin {
+        // each side's support and its uv there: the rounds' straight lines, the conic in T's
+        // chart
+        let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
+            Ok(Arc::new(Surface::Nurbs(Arc::new(algebra::srf_to_bspline(
+                srf,
+            )?))))
+        };
+        let table = patch(MixedStep::Table);
+        let on = [
+            Some((
+                round(srf_k).map_err(patch)?,
+                uv_curve(&[k0, k1]).ok_or(table)?,
+            )),
+            // T's surface in the side's chart parameters: the plane, or the patch the side
+            // was composed with (row `PF2059`)
+            Some((
+                match top_chart {
+                    TChart::Plane(p) => Arc::new(Surface::Plane(*p)),
+                    TChart::Turn(TurnChart { srf, .. }) | TChart::Own(OwnChart { srf, .. }) => {
+                        round(srf).map_err(patch)?
+                    }
+                },
+                side_t.chart_curve().ok_or(table)?,
+            )),
+            Some((
+                round(srf_b).map_err(patch)?,
+                uv_curve(&[b0, b1]).ok_or(table)?,
+            )),
+            Some((
+                round(srf_a).map_err(patch)?,
+                uv_curve(&[a0, a1]).ok_or(table)?,
+            )),
+        ];
+        let srf = pin_fill([&side_k.0, conic, &side_b.0, &side_a.0], on.clone()).map_err(patch)?;
+        (srf, Some(on))
+    } else {
+        let srf = exact_fill(side_k, side_a, side_b, conic, across, size)?;
+        (srf, None)
+    };
+    // the pin's fill refined and its side rows projected into the sides' tangent planes, as
+    // the pin's WR-547 (`PF1119`)
+    let face = match &on {
+        Some(on) => tangent_to_sides(&srf, on),
+        None => algebra::srf_to_bspline(&srf),
+    };
+    Ok(Surface::Nurbs(Arc::new(face.map_err(patch)?)))
+}
+
+/// The ring saddle torus the corner face is where the four sides lie on one (row `PF2253`):
+/// `T` a plane, `K` a cylinder standing square to it, `A` and `B` cylinders of one radius
+/// `r` lying along it, and the side on `T` the circular arc. The ball of radius `r` that
+/// rolls on `T` around `K`'s cylinder sweeps the torus about `K`'s axis whose tube circles
+/// through the centres of `A`'s and `B`'s sections at `fa` and `fb` (at one height and one
+/// distance from the axis, the major radius, within `tol`): `K`'s side is its circle at
+/// `K`'s contact, `A`'s and `B`'s sections are its meridians, and the arc on `T` is its foot
+/// circle, tangent to both rails. The pin's one pass builds this torus as its rational
+/// patch (commit 88f26488b8: "below `R_fold` the single-pass `ConcaveNByN` already builds the
+/// exact saddle torus"); the Coons fill of the same sides is `4.1e-7` off its volume. The
+/// torus's seams are put away from the corner: `u` from the side opposite the corner about
+/// the axis, `v` from the tube's outer equator, with `z` from `T` toward the tube.
+///
+/// Decided from the rounds' shapes and the corner's points before any fill is made: each
+/// axis square or along within `tol` over the corner's `size` (`A`'s and `B`'s also square
+/// to their radials, so their sections are meridians), the radii and the centres' heights
+/// and distances within `tol`, each of `A`'s and `B`'s sides one section and `K`'s one
+/// circle about the axis (its ends at one height, its slopes in `K`'s parameters 0), the arc
+/// on `T` of the circle's weight, and each of `fa`, `fb`, `ta` and `tb` on the torus within
+/// `tol`: each side is then a circle of the torus, not only its ends. `None` (the Coons
+/// fill) otherwise, or for a tube that would reach the axis.
+fn ring_torus(
+    top: &scx_surface::Plane,
+    [k, a, b]: &[Surface; 3],
+    [fa, fb, ta, tb]: [Point3; 4],
+    side_t: &TSide,
+    k_slopes: [f64; 2],
+    tol: f64,
+    size: f64,
+) -> Option<scx_surface::Torus> {
+    let (Surface::Cylinder(k), Surface::Cylinder(a), Surface::Cylinder(b)) = (k, a, b) else {
+        return None;
+    };
+    // the side on T is the circular arc: one conic with its middle weight below 1
+    let [(pts, w)] = side_t.pieces.as_slice() else {
+        return None;
+    };
+    if pts.len() != 3 || w.get(1).is_none_or(|&m| m >= 1.0) {
+        return None;
+    }
+    let n = top.frame().z().as_vec();
+    let lean = tol / size;
+    let kz = k.frame().z().as_vec();
+    let (az, bz) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    if kz.cross(n).length() > lean || az.dot(n).abs() > lean || bz.dot(n).abs() > lean {
+        return None;
+    }
+    let r = a.radius().mm();
+    if (b.radius().mm() - r).abs() > tol {
+        return None;
+    }
+    // the centre of a round's section through `p` on its axis
+    let centre = |c: &scx_surface::Cylinder, p: Point3| {
+        let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+        o + z * (p - o).dot(z)
+    };
+    let ko = k.frame().origin();
+    // height along `K`'s axis, and the part normal to it
+    let split = |p: Point3| {
+        let s = (p - ko).dot(kz);
+        (s, p - (ko + kz * s))
+    };
+    let (ca, cb) = (centre(a, fa), centre(b, fb));
+    let ((sa, ra), (sb, rb)) = (split(ca), split(cb));
+    let (major_a, major_b) = (ra.length(), rb.length());
+    if (sa - sb).abs() > tol || (major_a - major_b).abs() > tol {
+        return None;
+    }
+    // each side a circle of the torus: `A`'s and `B`'s sections in meridian planes (each
+    // axis along the tube's circle, square to its radial, and each side one section, its
+    // ends square to the axis), and `K`'s side one circle of its cylinder about the axis
+    // (its ends at one height and the side of constant height in `K`'s parameters)
+    let meridian = |z: Vec3, radial: Vec3, from: Point3, to: Point3| {
+        z.dot(radial).abs() <= lean * radial.length() && (to - from).dot(z).abs() <= tol
+    };
+    if !meridian(az, ra, fa, ta)
+        || !meridian(bz, rb, fb, tb)
+        || (fa - fb).dot(kz).abs() > tol
+        || k_slopes.iter().any(|q| q.abs() > lean)
+    {
+        return None;
+    }
+    // the side on `T` the foot circle's arc: its ends' tangents run along the rails, square
+    // to the radials, so it is that arc where its middle weight is the cosine of half the
+    // angle the radials turn through
+    let half = (0.5 * (1.0 + ra.dot(rb) / (major_a * major_b)))
+        .max(0.0)
+        .sqrt();
+    if w.get(1).is_none_or(|&m| (m - half).abs() > lean) {
+        return None;
+    }
+    let major = 0.5 * (major_a + major_b);
+    if major <= r + tol {
+        return None;
+    }
+    let origin = ko + kz * (0.5 * (sa + sb));
+    // z from T toward the tube; x away from the corner about the axis
+    let up = if (ca - top.frame().origin()).dot(n) >= 0.0 {
+        n
+    } else {
+        -n
+    };
+    let toward = ra / major_a + rb / major_b;
+    let frame = scx_num::frame::Frame::new(origin, up, -toward)?;
+    let torus = scx_surface::Torus::new(
+        frame,
+        Length::from_mm(major),
+        Length::from_mm(r),
+        scx_num::frame::Sense::Forward,
+    )
+    .ok()?;
+    // each corner point on the torus: its distance from the tube's circle is `r`
+    let on = |p: Point3| {
+        let s = (p - origin).dot(up);
+        let out = (p - (origin + up * s)).length();
+        (fmath::hypot(out - major, s) - r).abs() <= tol
+    };
+    [fa, fb, ta, tb].into_iter().all(on).then_some(torus)
+}
 fn x_of(xs: &[At; 3], i: usize) -> Result<At, CornerError> {
     xs.get(i).copied().ok_or(CornerError::Faces)
 }
