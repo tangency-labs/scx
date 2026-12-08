@@ -157,6 +157,8 @@
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
 
+use core::cell::OnceCell;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -469,6 +471,9 @@ enum Kind<'a> {
         /// How far the pcurve's images may lie from the side's, in mm: its enclosure's
         /// offset from the side times the speed across.
         off: f64,
+        /// [`speeds`] over `uv`, worked out at the first count of pieces that reads it and
+        /// kept for the finer ones.
+        speeds: OnceCell<Option<[f64; 2]>>,
     },
     /// Along the pcurve.
     Tube(tube::Tube<'a>),
@@ -504,8 +509,9 @@ struct Side<'a> {
 struct Piece {
     /// Its certified box.
     bx: Extent3d,
-    /// The enclosure of the partial across the band.
-    across: Vec3<Ivl>,
+    /// The enclosure of the partial across the band; `None` where no pair of pieces reads it
+    /// ([`proved`]: two side bands whose floors fail every pair).
+    across: Option<Vec3<Ivl>>,
     /// The edge parameters every point of its side is the pcurve's image at, or within
     /// `slack` of one.
     t: (f64, f64),
@@ -521,11 +527,34 @@ struct Piece {
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
 /// three axes; `None` where one is not finite.
 pub(super) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
+    speeds_of(&axis_speeds(s, uv)?)
+}
+
+/// The largest magnitudes of `d . S_u` and `d . S_v` over a box, `d` each of [`axes`] in
+/// turn: what [`speeds`] and the strips' widths (`super::inner`) read. Worked out once per
+/// face box by a pair's search and kept for every pair the face is in (a dense net's box is
+/// thousands of knot-span parts).
+pub(super) type AxisSpeeds = [[f64; 2]; 3];
+
+/// [`AxisSpeeds`] over `uv`: [`Surface::along_form`]'s parts taken once and read along the
+/// three axes, the same bits as [`Surface::along`] on each; `None` where `along` is `None`
+/// on any of them.
+pub(super) fn axis_speeds(s: &Surface, uv: Extent2d) -> Option<AxisSpeeds> {
+    let form = s.along_form(uv)?;
+    let mut out = [[0.0; 2]; 3];
+    for (o, d) in out.iter_mut().zip(axes()) {
+        let a = form.along(d)?;
+        *o = [a.du.mag(), a.dv.mag()];
+    }
+    Some(out)
+}
+
+/// [`speeds`] from the magnitudes along the axes.
+pub(super) fn speeds_of(m: &AxisSpeeds) -> Option<[f64; 2]> {
     let mut sq = [Ivl::from(0.0); 2];
-    for d in axes() {
-        let a = s.along(d, uv)?;
-        sq[0] = sq[0] + Ivl::from(a.du.mag()) * Ivl::from(a.du.mag());
-        sq[1] = sq[1] + Ivl::from(a.dv.mag()) * Ivl::from(a.dv.mag());
+    for [du, dv] in m {
+        sq[0] = sq[0] + Ivl::from(*du) * Ivl::from(*du);
+        sq[1] = sq[1] + Ivl::from(*dv) * Ivl::from(*dv);
     }
     let out = sq.map(|q| q.sqrt().hi);
     out.iter().all(|x| x.is_finite()).then_some(out)
@@ -550,6 +579,7 @@ pub(super) fn banded(
     ends: [&[Extent2d]; 2],
     bounds: [&[Bound<'_>]; 2],
     shared: &[EdgeId],
+    speeds: [Option<AxisSpeeds>; 2],
     allowed: f64,
     budget: &mut Budget,
 ) -> Vec<(EdgeId, [Strip; 2])> {
@@ -557,7 +587,7 @@ pub(super) fn banded(
         .iter()
         .filter_map(|&e| {
             band_of(
-                body, faces, surfaces, boxes, ends, bounds, e, allowed, budget,
+                body, faces, surfaces, boxes, ends, bounds, e, speeds, allowed, budget,
             )
             .map(|b| (e, b))
         })
@@ -568,7 +598,8 @@ pub(super) fn banded(
 /// face's band a side of its box or a tube along its pcurve, and the bands are proved; `None`
 /// otherwise.
 /// `surfaces` are the faces' surfaces as the pair is asked (a blend's exact net, whose points
-/// the face's are at the same parameters, so the proof is the face's; PF1579).
+/// the face's are at the same parameters, so the proof is the face's; PF1579), and `speeds`
+/// their [`axis_speeds`] over `boxes`.
 #[allow(clippy::too_many_arguments)]
 fn band_of(
     body: &Brep,
@@ -578,6 +609,7 @@ fn band_of(
     ends: [&[Extent2d]; 2],
     bounds: [&[Bound<'_>]; 2],
     e: EdgeId,
+    speeds: [Option<AxisSpeeds>; 2],
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
@@ -604,7 +636,13 @@ fn band_of(
     .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
     // Whether either face has a narrow end: only then is a slanted side tubed (below).
     let narrowed = ends.iter().any(|e| !e.is_empty());
-    for (((face, surface), bx), ends) in faces.into_iter().zip(surfaces).zip(boxes).zip(ends) {
+    for ((((face, surface), bx), ends), face_speeds) in faces
+        .into_iter()
+        .zip(surfaces)
+        .zip(boxes)
+        .zip(ends)
+        .zip(speeds)
+    {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -650,7 +688,7 @@ fn band_of(
         } else {
             (true, hi, gap(hi))
         };
-        let [su, sv] = speeds(surface, bx)?;
+        let [su, sv] = speeds_of(&face_speeds?)?;
         let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
         let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
         // The band is cut to the widest share (G-25 P2): the proof holds at any width. At a
@@ -727,6 +765,7 @@ fn band_of(
                 band,
                 uv: band.whole(bx)?,
                 off: off_mm,
+                speeds: OnceCell::new(),
             },
         });
     }
@@ -1153,20 +1192,32 @@ fn proved(
     // kept pieces are known (empty for a side band).
     let mut laid: [Vec<(Extent2d, Extent2d)>; 2] = [Vec::new(), Vec::new()];
     let mut stretches: [Option<(f64, f64)>; 2] = [None, None];
+    // Two side bands whose every piece's bound is past the allowance before the link is
+    // read: a side's bound is `k |alpha| + acc + slack`, `k |alpha| >= 0` and the slack is
+    // at least the pcurve's offset from the side (`off`, module doc, "Slanted sides"), so
+    // where `acc + off` exceeds the allowance on both sides every pair of pieces whose boxes
+    // meet fails, whatever the partials across. Then the partials are not enclosed, and a
+    // failing pair goes straight to the drop at the ends (as one with no bound does).
+    // Decided from the sides before any piece is cut.
+    let floored = sides.iter().all(|s| match &s.kind {
+        Kind::Side { off, .. } => (Ivl::from(s.acc) + Ivl::from(*off)).lo > allowed,
+        Kind::Tube(_) => false,
+    });
     for (((s, out), tube_boxes), stretch) in sides
         .iter()
         .zip(pieces.iter_mut())
         .zip(laid.iter_mut())
         .zip(stretches.iter_mut())
     {
-        let (surface, pcurve, band, uv, off) = match &s.kind {
+        let (surface, pcurve, band, uv, off, band_speeds) = match &s.kind {
             Kind::Side {
                 surface,
                 pcurve,
                 band,
                 uv,
                 off,
-            } => (*surface, *pcurve, *band, *uv, *off),
+                speeds: band_speeds,
+            } => (*surface, *pcurve, *band, *uv, *off, band_speeds),
             Kind::Tube(t) => {
                 match t.pieces((t0, t1), cuts, &mut far, budget).ok()? {
                     Some((p, b)) => {
@@ -1184,7 +1235,7 @@ fn proved(
         };
         // The speed along the side over the whole band: the segment from a point of a piece's
         // side to the nearest one it is known to reach stays in the band.
-        let [su, sv] = speeds(surface, uv)?;
+        let [su, sv] = (*band_speeds.get_or_init(|| speeds(surface, uv)))?;
         let speed = if band.across == 0 { sv } else { su };
         let (a0, a1) = if band.across == 0 {
             (uv.y_min(), uv.y_max())
@@ -1253,20 +1304,28 @@ fn proved(
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
             let bx = surface.box_over(uv)?;
-            // The partial into the band, from its side toward its far side.
-            let mut d = [Ivl::from(0.0); 3];
-            for (dk, axis) in d.iter_mut().zip(axes()) {
-                let a = surface.along(axis, uv)?;
-                let du = if band.across == 0 { a.du } else { a.dv };
-                *dk = if band.high { -du } else { du };
-            }
+            // The partial into the band, from its side toward its far side: the piece's
+            // parts taken once and read along the three axes (the same bits as
+            // `Surface::along` on each). Not where no pair reads it (`floored`).
+            let across = if floored {
+                None
+            } else {
+                let form = surface.along_form(uv)?;
+                let mut d = [Ivl::from(0.0); 3];
+                for (dk, axis) in d.iter_mut().zip(axes()) {
+                    let a = form.along(axis)?;
+                    let du = if band.across == 0 { a.du } else { a.dv };
+                    *dk = if band.high { -du } else { du };
+                }
+                Some(Vec3::new(d[0], d[1], d[2]))
+            };
             let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(off)).hi;
             for c in [bx.min(), bx.max()] {
                 far = far.max(c.x.abs()).max(c.y.abs()).max(c.z.abs());
             }
             out.push(Piece {
                 bx,
-                across: Vec3::new(d[0], d[1], d[2]),
+                across,
                 t: (tl, th),
                 own: (cut(k), cut(k + 1)),
                 slack,
@@ -1339,10 +1398,17 @@ fn proved(
                 + Ivl::from(rounding)
                 + Ivl::from(seam))
             .hi;
-            let (ta, na, nb) = (tau.norm().hi, p.across.norm().hi, q.across.norm().hi);
+            // Both bounds past the allowance whatever the partials (`floored`).
+            let (Some(alpha), Some(beta)) = (p.across, q.across) else {
+                if ends.drop(p.own, q.own) {
+                    continue;
+                }
+                return Some(Verdict::Not);
+            };
+            let (ta, na, nb) = (tau.norm().hi, alpha.norm().hi, beta.norm().hi);
             let grow = |x: Ivl| x.hi * up;
             // Cramer's rule where `[tau alpha beta]` is proved independent (module doc).
-            let det = tau.dot(p.across.cross(q.across)).mig();
+            let det = tau.dot(alpha.cross(beta)).mig();
             let cramer = (det.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)).then(|| {
                 (
                     grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(nb) / Ivl::from(det)),
@@ -1350,7 +1416,7 @@ fn proved(
                 )
             });
             // The bands' sides, where the faces meet flat (module doc, "Flat ends").
-            let sided = sided(tau, p.across, q.across, e, dt).map(|(a, b)| (a * up, b * up));
+            let sided = sided(tau, alpha, beta, e, dt).map(|(a, b)| (a * up, b * up));
             let (ka, kb) = match (cramer, sided) {
                 (Some(c), Some(d)) => (c.0.min(d.0), c.1.min(d.1)),
                 (Some(k), None) | (None, Some(k)) => k,
@@ -1586,10 +1652,47 @@ mod tests {
                     band,
                     uv: band.whole(bx).unwrap_or_else(|| unreachable!()),
                     off: 0.0,
+                    speeds: OnceCell::new(),
                 },
             }
         };
         [side(0), side(1)]
+    }
+
+    /// [`speeds`] from [`axis_speeds`] (one [`Surface::along_form`] read along the three
+    /// axes) is bit for bit [`Surface::along`] on each axis, summed as before, on a cylinder
+    /// and on its rational NURBS form over a box of several knot spans.
+    #[test]
+    fn the_axis_speeds_are_along_on_each_axis_bit_for_bit() {
+        let ([cylinder, _], _, _) = rim(0.0);
+        let uv = Extent2d::from_bounds(0.3, -1.0, 5.0, 2.5).unwrap_or_else(|| unreachable!());
+        let Surface::Cylinder(c) = &cylinder else {
+            unreachable!()
+        };
+        let net = Surface::Nurbs(c.to_nurbs(&uv).unwrap_or_else(|_| unreachable!()).into());
+        for s in [&cylinder, &net] {
+            let mut sq = [Ivl::from(0.0); 2];
+            let mut mags = [[0.0; 2]; 3];
+            for (m, d) in mags.iter_mut().zip(axes()) {
+                let a = s.along(d, uv).unwrap_or_else(|| unreachable!());
+                sq[0] = sq[0] + Ivl::from(a.du.mag()) * Ivl::from(a.du.mag());
+                sq[1] = sq[1] + Ivl::from(a.dv.mag()) * Ivl::from(a.dv.mag());
+                *m = [a.du.mag(), a.dv.mag()];
+            }
+            let before = sq.map(|q| q.sqrt().hi);
+            let got = axis_speeds(s, uv);
+            assert_eq!(
+                got.map(|m| m.map(|x| x.map(f64::to_bits))),
+                Some(mags.map(|x| x.map(f64::to_bits)))
+            );
+            assert_eq!(
+                speeds(s, uv).map(|x| x.map(f64::to_bits)),
+                Some(before.map(f64::to_bits))
+            );
+            // Both partials are at least unit long on a cylinder of radius 14 (round the axis
+            // per radian or per mm of arc, and along it).
+            assert!(before.iter().all(|&x| x >= 0.99), "{before:?}");
+        }
     }
 
     fn rim(apart: f64) -> ([Surface; 2], Curve2, Curve) {
@@ -1661,6 +1764,56 @@ mod tests {
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+    }
+
+    /// Side bands whose pcurves lie further from their box sides than the allowance less
+    /// their accuracies (`floored`: a slanted pcurve, rig PF2337's carried fill edges at
+    /// 0.5 mm) fail at every count, linked through their images or not, as every bound holds
+    /// the offset; the same bands with the pcurves on the sides are proved linked.
+    #[test]
+    fn side_bands_offset_past_the_allowance_fail_at_every_count() {
+        let (allowed, acc) = (1e-5, 1e-6);
+        let span = (0.0, 2.0 * core::f64::consts::PI);
+        let (surfaces, pcurve, edge) = rim(0.0);
+        let at = |sides: &[Side<'_>; 2], via: Option<&Images<'_>>, n: usize| {
+            proved(
+                &edge,
+                via,
+                span,
+                true,
+                sides,
+                Cut::even(n),
+                allowed,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|| unreachable!())
+        };
+        let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
+        let on_sides = rim_sides(&surfaces, &pcurve, acc);
+        let via = Images::of(
+            &on_sides[0],
+            &on_sides[1],
+            span,
+            true,
+            allowed,
+            &mut Budget::unlimited(),
+        )
+        .unwrap_or_else(|| unreachable!());
+        assert!(
+            counts
+                .iter()
+                .any(|&n| matches!(at(&on_sides, Some(&via), n), Verdict::Proved(..)))
+        );
+        let mut offset = rim_sides(&surfaces, &pcurve, acc);
+        for s in &mut offset {
+            if let Kind::Side { off, .. } = &mut s.kind {
+                *off = allowed;
+            }
+        }
+        for n in counts {
+            assert!(matches!(at(&offset, None, n), Verdict::Not), "{n}");
+            assert!(matches!(at(&offset, Some(&via), n), Verdict::Not), "{n}");
+        }
     }
 
     #[test]
@@ -1782,6 +1935,7 @@ mod tests {
             [&[], &[]],
             [&bounds[0], &bounds[1]],
             e,
+            [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
             1e-5,
             &mut budget,
         );

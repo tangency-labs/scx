@@ -27,8 +27,8 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 use scx_surface::blend::{Size, Support};
-use scx_surface::{Cylinder, Surface};
 
 use super::{ABOVE, Run, TraceEnd};
 use crate::TraceError;
@@ -135,7 +135,7 @@ pub(super) fn mitre(
     }
     let centre = match edge {
         Curve::Ellipse(e) => e.frame().origin(),
-        _ => axes_meet(a, b, tol)?,
+        _ => crate::closed::mitre::axes_meet(a, b, tol)?,
     };
     let mut drawn = [0.0; 2];
     for ((s, c), (o, k)) in [s0, s1]
@@ -182,20 +182,6 @@ pub(super) fn mitre(
         }
         _ => None,
     }
-}
-
-/// Where the axes of the cylinders `a` and `b` meet: the middle of their nearest points, where
-/// those are within `tol` of each other. `None` for parallel axes (no one nearest pair).
-fn axes_meet(a: &Cylinder, b: &Cylinder, tol: f64) -> Option<Point3> {
-    let (p, u) = (a.frame().origin(), a.frame().z().as_vec());
-    let (q, v) = (b.frame().origin(), b.frame().z().as_vec());
-    let w = p - q;
-    let c = u.dot(v);
-    let square = 1.0 - c * c;
-    let s = (c * v.dot(w) - u.dot(w)) / square;
-    let t = (v.dot(w) - c * u.dot(w)) / square;
-    let (x, y) = (p + u * s, q + v * t);
-    ((x - y).length() <= tol && x.is_finite() && y.is_finite()).then(|| x + (y - x) * 0.5)
 }
 
 /// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where
