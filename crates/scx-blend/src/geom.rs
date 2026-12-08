@@ -726,6 +726,17 @@ pub enum GeomError {
         /// The open end's vertex.
         vertex: VertexId,
     },
+    /// At an End on the plane end face `face`, a rail of the edge's round reaches that face
+    /// from its far side, the side away from the edge: the round runs past the end face
+    /// before its cut ends it, so the region its rails bound on the support reaches past the
+    /// end and the round would cut into the faces beyond (row `PF2332`; scx's cause where the
+    /// pin's trim leaks, `TrimLoopDoesNotSeparate`, #10876's ledge).
+    RailPastEndFace {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -867,6 +878,7 @@ impl GeomError {
             | Self::Grazes { .. }
             | Self::MidRun { .. }
             | Self::PastSideEdge { .. }
+            | Self::RailPastEndFace { .. }
             | Self::OverflowsSideEdge { .. }
             | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
@@ -916,6 +928,7 @@ impl GeomError {
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
+            Self::RailPastEndFace { .. } => "geom_rail_past_end_face",
             Self::OverflowsSideEdge { .. } => "geom_overflows_side_edge",
             Self::PassesOverEndFace { .. } => "geom_passes_over_end_face",
             Self::PoleEnd { .. } => "geom_pole_end",
@@ -1005,6 +1018,10 @@ impl fmt::Display for GeomError {
                 "the end face's edge comes within {gap:e} mm of the rail along the edge \
                  without reaching it, too close for the round's end cap to have any \
                  thickness: a radius below {fits:e} mm reaches it"
+            ),
+            Self::RailPastEndFace { .. } => f.write_str(
+                "a rail of the round reaches the end face from its far side: the round runs \
+                 past the end face before it ends there, into the faces beyond",
             ),
             Self::PastSideEdge { fits, .. } => write!(
                 f,
@@ -1125,7 +1142,8 @@ pub fn faces(
 /// its own fit) is named by that least too, and so is an End refused past its side edge's
 /// far end ([`GeomError::PastSideEdge`]): the pin's judgement replaces whatever failure its
 /// End's edges had (row PF1989). Anything else, a failure that already names
-/// another fit or is sized later (`MidRun`, by its fit on its faces), or one
+/// another fit or is sized later (`MidRun`, by its fit on its faces), a rail past its end
+/// face off its support (`RailPastEndFace`, where the pin's trim leaks, not this judgement), or one
 /// whose judgement fails, keeps `failed` (running out of budget or stopped stands as itself).
 pub(crate) fn passes_over(
     body: &Brep,
@@ -1142,6 +1160,7 @@ pub(crate) fn passes_over(
             | GeomError::Grazes { .. }
             | GeomError::MidRun { .. }
             | GeomError::OverflowsSideEdge { .. }
+            | GeomError::RailPastEndFace { .. }
     ) {
         return failed;
     }
@@ -1265,6 +1284,9 @@ pub(crate) fn chain_faces(
     // every run's face made ready before any is built (row `BL47d`), so a chain refused
     // there builds none of its faces
     let past = past_the_end(body, planned, runs)?;
+    for run in runs {
+        rail_past_end_face(body, plan, run, tol)?;
+    }
     let mut ready_all = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
         stop.check()?;
@@ -6517,6 +6539,95 @@ fn passes_over_stopped(
         Ok(None) => Ok(None),
         Err(m) => missed(m),
     }
+}
+
+/// Row `PF2332`, scx's cause where the pin's trim leaks (`TrimLoopDoesNotSeparate`, the
+/// #10876 ledge's convex chain after its concave round): for a convex round, at each [`EndKind::OnEndFace`] end
+/// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the run's
+/// edge lies on (read at the edge's middle). The rail's stored point at the span end nearest
+/// the edge's middle, more than the span's certified bound and `tol` on `E`'s far side, is a
+/// rail that runs past the end face before the cut ends it, where the span's uv cell on its
+/// support also lies wholly outside the support's region (the rail is off the body there, as
+/// in a roll-over or a lens past the end it is not): the region the rails bound
+/// on the support reaches past the end, and the round would cut into the faces beyond.
+/// Refused [`GeomError::RailPastEndFace`]; decided before any face is built, from the trace,
+/// not a retry. An edge within `tol` of `E` at its middle, or an end face that is not a
+/// plane, is not judged.
+///
+/// Work: per End on a plane, one edge point and two rail points, each with a plane distance.
+fn rail_past_end_face(body: &Brep, plan: &Plan, run: &Run, tol: f64) -> Result<(), GeomError> {
+    let e = run.edge();
+    let Some(edge) = body.edge(e) else {
+        return Ok(());
+    };
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(());
+    };
+    // only a convex round cuts into what lies past its end; a concave round past its end face
+    // adds material there, which the run-out and roll-over rules judge
+    if crate::corner::bend_of(plan, e) != Some(crate::Bend::Convex) {
+        return Ok(());
+    }
+    let spans = run.spans();
+    let t_m = interval.min() + 0.5 * interval.length();
+    let mid = curve.point(t_m);
+    for (end, v) in [edge.start().id(), edge.end().id()].into_iter().enumerate() {
+        // an end a roll-on to an End settles (`Run::rolls_on`) runs past its face by design
+        if run.rolls_on(end)
+            || plan.corner(v).map(crate::Corner::kind) != Some(CornerKind::End(EndKind::OnEndFace))
+        {
+            continue;
+        }
+        let Some(f) = end_face(body, plan, v, run.faces()) else {
+            continue;
+        };
+        let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+        let side = (mid - o).dot(n);
+        if side.abs() <= tol {
+            continue;
+        }
+        // the rail's stored point at the span end nearest the edge's middle: inside the edge,
+        // never on a stretch the march ran past the vertex
+        let Some((span, at_end)) =
+            spans
+                .iter()
+                .flat_map(|s| [(s, 0_usize), (s, 1)])
+                .min_by(|a, b| {
+                    let d = |(s, i): &(&scx_surface::blend::RailSpan, usize)| {
+                        (s.t().get(*i).copied().unwrap_or(f64::INFINITY) - t_m).abs()
+                    };
+                    d(a).total_cmp(&d(b))
+                })
+        else {
+            continue;
+        };
+        let inner = 3 * at_end;
+        for (k, face) in run.faces().into_iter().enumerate() {
+            let (Some(support), Some(c), Some(&bound)) = (
+                body.face(face),
+                span.controls().get(k).and_then(|c| c.get(inner)).copied(),
+                span.bound().get(k),
+            ) else {
+                continue;
+            };
+            let at = (support.surface().point(c) - o).dot(n);
+            // and the rail is off its support there: the span's cell, which holds both the
+            // exact foot and the stored rail, lies wholly outside the support's region
+            // a rail traced on past its face on purpose (`Run::past`: a roll-over, a lens past
+            // the end) is not judged
+            let off = !run.past().get(k).copied().unwrap_or(false)
+                && span.cells().get(k).is_some_and(|cell| {
+                    support.side_of_cell(*cell) == Some(scx_brep::UvSide::Outside)
+                });
+            if off && at * side.signum() < -(bound + tol) {
+                return Err(GeomError::RailPastEndFace { edge: e, face: f });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the

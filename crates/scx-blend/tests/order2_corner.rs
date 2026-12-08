@@ -252,9 +252,11 @@ const MIXED: [([Section; 3], [f64; 3], f64); 3] = [
     ([G2, G2, Section::Circle], [1.0, 2.0, 3.0], 970.857_921_399),
 ];
 
-/// Row `TG94`, gap `PF2327`: the pin's answers above.
+/// Row `TG94`, gap `PF2327`: the pin's answers above, to the pin's own field fit (the pin fits
+/// each side's tangent field adaptively to its angle tolerance; scx's fit converges `1e-4` from
+/// the pin's volume, `1e-7` relative, so held to `1e-6` relative, a fiftieth of the orders'
+/// spread).
 #[test]
-#[ignore = "PF2327: scx refuses a circle among G2 rounds at a block corner (ViaSetback) where the pin builds the G1 n-sided patch"]
 fn a_circle_among_g2_rounds_is_the_pins_g1_patch() {
     let body = block();
     for (sections, r, pin) in MIXED {
@@ -270,18 +272,6 @@ fn a_circle_among_g2_rounds_is_the_pins_g1_patch() {
             [10, 22, 14]
         );
         let v = vol(b);
-        assert!((v - pin).abs() <= 1e-4, "{v} against {pin}");
-    }
-}
-
-/// Row `TG94`, `PF2327`: what scx answers today, a refusal before any work, which the pin
-/// does not give (the corner's route is a Setback by unequal radii; the pin sets none for
-/// unlike sections). Remove this test with the `ignore` above when the row lands.
-#[test]
-fn a_circle_among_g2_rounds_is_refused_via_setback_until_pf2327() {
-    let body = block();
-    for (sections, r, _) in MIXED {
-        let err = run_with(&body, block_corners()[0], r, sections).unwrap_err();
-        assert!(matches!(err, InsertError::ViaSetback { .. }), "{err:?}");
+        assert!((v - pin).abs() <= 1e-6 * pin, "{v:.9} against {pin:.9}");
     }
 }

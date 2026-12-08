@@ -612,6 +612,14 @@ struct Inner<'n> {
     terms: Terms,
     /// Whether the integrand along `v` is a low polynomial: a plane's or a ruled quadric's.
     low: bool,
+    /// Whether every component is a polynomial of degree 5 at most along `v`, so one piece of
+    /// the 3-point Gauss rule ([`G3`]) integrates it exactly, as on a plane: a volume request
+    /// on a procedural surface affine along `v` ([`Surface::affine_along_v`]). Its point is
+    /// affine in `v`, and so are `S_u` and the normal `S_u x S_v` (`S_v` is constant along
+    /// the line), so `n_z` and `z n_z` are of degree 2 at most. The pin takes the rule on
+    /// planes only (#23863); truth over pin (12-08, SD221). The area terms `|n|` are the
+    /// root of a quadratic along the line and keep the face's rule and estimate.
+    flux_exact: bool,
     /// The widest span taken by the 3-point rule.
     short: f64,
     accuracy: f64,
@@ -1276,8 +1284,9 @@ impl Inner<'_> {
             // A trim that runs along the base or a break leaves a span of a few roundings.
             // A plane's integrand along `v` is a polynomial of degree 3 at most (its point
             // affine in `(u, v)`, its normal constant, the monomials of degree 3 at most):
-            // one piece of the 3-point Gauss rule, exact to degree 5 (pin #23863).
-            let rules: &[&Rule] = if self.plane.is_some() {
+            // one piece of the 3-point Gauss rule, exact to degree 5 (pin #23863). So is a
+            // volume's along a surface affine along `v` ([`Inner::flux_exact`]).
+            let rules: &[&Rule] = if self.plane.is_some() || self.flux_exact {
                 &[&G3]
             } else if b - a <= self.short {
                 &[&K3]
@@ -1551,6 +1560,7 @@ fn attempt(
             evaluated,
             Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
         ),
+        flux_exact: set == Set::Volume && evaluated.affine_along_v(),
         short: SHORT * (v_hi - v_lo),
         accuracy: held,
         density,

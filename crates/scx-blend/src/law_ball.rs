@@ -56,11 +56,15 @@ pub(crate) struct Leg {
     /// Whether the round is asked by a radius law; a constant radius is a law of slope `0`
     /// (its round a cylinder, the cone of that slope).
     pub(crate) law: bool,
+    /// Whether the round's section is a Gⁿ one ([`Section::Smooth`]), of a constant radius
+    /// only: its feet are the ball's, as a circle's, its section between them not an arc
+    /// (row `PF2327`).
+    pub(crate) smooth: bool,
 }
 
 /// The leg of `e` at `v` sized by a one-piece linear rolling-ball radius law of a circle
 /// section, or by a constant radius (slope `0`: a constant law is read as its radius,
-/// `Size::law`), the edge a line; `None` otherwise.
+/// `Size::law`) of a circle or a Gⁿ section, the edge a line; `None` otherwise.
 pub(crate) fn leg(
     body: &Brep,
     plan: &Plan,
@@ -69,7 +73,8 @@ pub(crate) fn leg(
     v: VertexId,
 ) -> Option<Leg> {
     let ask = crate::corner::ask_of(plan, asks, e)?;
-    if ask.section != Section::Circle || !crate::corner::plane_round(body, e) {
+    let smooth = matches!(ask.section, Section::Smooth { .. });
+    if !(ask.section == Section::Circle || smooth) || !crate::corner::plane_round(body, e) {
         return None;
     }
     let edge = body.edge(e)?;
@@ -99,11 +104,13 @@ pub(crate) fn leg(
                 at_vertex: r.mm(),
                 slope: 0.0,
                 law: false,
+                smooth,
             });
         }
         Size::ChordWidth(_) | Size::Chamfer(_) => return None,
     };
-    if law.measure() != Measure::Radius
+    if smooth
+        || law.measure() != Measure::Radius
         || law.round() != LawRound::RollingBall
         || law.pieces() != 1
         || !crate::law_turn::analytic_round(ask)
@@ -119,6 +126,7 @@ pub(crate) fn leg(
         at_vertex,
         slope: (at_far - at_vertex) / length,
         law: true,
+        smooth: false,
     })
 }
 
@@ -151,8 +159,9 @@ pub(crate) fn corner_ball(
         return None;
     };
     let legs = [la, lb, lc];
-    // three radii are the constant-radius corner's (the setback route)
-    if !legs.iter().any(|l| l.law) {
+    // three radii are the constant-radius corner's (the setback route); a Gⁿ section has
+    // no ball to end on
+    if !legs.iter().any(|l| l.law) || legs.iter().any(|l| l.smooth) {
         return None;
     }
     // the support through legs i and j, its inward normal toward the third leg

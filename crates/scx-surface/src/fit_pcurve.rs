@@ -71,6 +71,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Method;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -473,7 +474,7 @@ pub fn spline_pcurve(
     };
     let fitted = match (net, surface.chart()) {
         (_, Some(chart)) => {
-            let source = UvSource::new(curve, surface, chart, over, tol)?;
+            let source = UvSource::new(curve, surface, chart, over, (tol, res.zone().mm()))?;
             let may = !kinks.is_empty();
             fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
         }
@@ -810,7 +811,7 @@ impl UvSource {
         surface: &Surface,
         chart: Chart,
         over: Extent1d,
-        tol: f64,
+        (tol, zone): (f64, f64),
     ) -> Result<Self, PcurveFitError> {
         let axes = Axes::new(chart.frame(), chart.sense());
         let off_axis = |t: f64| {
@@ -885,6 +886,44 @@ impl UvSource {
                 }
             }
             walk.push((hi, at));
+        }
+        // WR-647 part C (the pin's `keep_seam_side`): an end on the axis whose limit lies
+        // on the seam, within what the curve's direction there is good to, takes the seam's
+        // copy on the side the curve's next dense sample is on (read off the curve, not the
+        // walk: the walk's halvings into a pole read azimuths of points a rounding from it).
+        // Both copies are the same meridian and the same point (the pole). The limit read
+        // from a traced curve's end direction can fall a hair across the seam from the curve
+        // it ends (a ball's section through its poles along its seam, 4e-5 rad off), and
+        // the loop writer then turns the pole's segment the whole way round. The fit's span
+        // certificate holds the pcurve to the edge as before.
+        if let (Some(p), ParamDomain::Periodic { base, .. }) = (periods[0], windows[0]) {
+            let n = walk.len().saturating_sub(1);
+            let ends = [
+                (on_axis[0], 0, ts[1], lo, hi, Approach::Above),
+                (on_axis[1], n, ts[DENSE - 2], hi, lo, Approach::Below),
+            ];
+            for (on, i, beside, t, toward, side) in ends {
+                let Some(&(_, at)) = walk.get(i).filter(|_| on) else {
+                    continue;
+                };
+                let seam = base + p * ((at[0] - base) / p).round();
+                let next = nearest(chart.inverse(curve.point(beside)).x, at[0], p);
+                // Strictly on either side of the seam (a NAN reads as not).
+                let crosses = (at[0] - seam) * (next - seam) < 0.0;
+                if !crosses {
+                    continue;
+                }
+                let slack = curve.direction_slack(t, toward, zone);
+                let reach = limit_reach(curve, &chart, &axes, t, side, at[0], slack, p)?;
+                if (at[0] - seam).abs() <= reach
+                    && let Some(w) = walk.get_mut(i)
+                {
+                    w.1[0] = seam;
+                    if i == 0 {
+                        start[0] = seam;
+                    }
+                }
+            }
         }
         let end = walk.last().map_or(start, |w| w.1);
         let mut pieces = Vec::new();
@@ -1681,6 +1720,41 @@ fn limit_u(
     } else {
         Err(PcurveFitError::NotFinite { at: t })
     }
+}
+
+/// How far in `u` the limit `u` at `t` ([`limit_u`]) may stand from the true one, where the
+/// curve's direction there is good to `slack` radians: the larger move of the limit's `u`
+/// with the direction turned `slack` either way about the axis, each the period's copy
+/// nearest `u`. A turned direction the chart cannot read is refused, as [`limit_u`] refuses.
+#[allow(clippy::too_many_arguments)]
+fn limit_reach(
+    curve: &Curve,
+    chart: &Chart,
+    axes: &Axes,
+    t: f64,
+    side: Approach,
+    u: f64,
+    slack: f64,
+    period: f64,
+) -> Result<f64, PcurveFitError> {
+    let d = curve.jet::<1>(t, side).d[0];
+    let sign = if matches!(side, Approach::Below) {
+        -1.0
+    } else {
+        1.0
+    };
+    let (x, y) = (sign * d.dot(axes.x), sign * d.dot(axes.y));
+    let mut reach: f64 = 0.0;
+    for turn in [-slack, slack] {
+        let a = fmath::atan2(y, x) + turn;
+        let (sn, cs) = fmath::sin_cos(a);
+        let q = chart.inverse(axes.o + axes.x * cs + axes.y * sn).x;
+        if !q.is_finite() {
+            return Err(PcurveFitError::NotFinite { at: t });
+        }
+        reach = reach.max((nearest(q, u, period) - u).abs());
+    }
+    Ok(reach)
 }
 
 /// The certificate: every span's 3-D gap between the surface at the fit and the edge.
