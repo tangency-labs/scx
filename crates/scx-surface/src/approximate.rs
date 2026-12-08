@@ -146,7 +146,8 @@
 
 use core::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::hash_map::Entry as HashEntry;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Method;
@@ -606,6 +607,8 @@ pub(crate) fn net_bound<const D: usize>(
         past: false,
     };
     for &(u, i) in &us {
+        // A column's points are its neighbour's corners: two columns kept.
+        measure.next_points();
         for &(v, j) in &vs {
             stop.check()?;
             let cell = Cell {
@@ -1160,6 +1163,11 @@ struct Certified<'a, S, const D: usize> {
     /// fit. A box not met in a round is in a cell since cut, and is dropped.
     taken: BTreeMap<[u64; 4], Taken<D>>,
     last: BTreeMap<[u64; 4], Taken<D>>,
+    /// The source at each point [`Self::at_point`] read this round, by the point's bits, and
+    /// each of the last round's not met yet in this one: neighbouring cells share their
+    /// corners, and a refit keeps most knots. The source's alone, as [`Self::taken`] is.
+    points: HashMap<[u64; 2], [Ivl; D]>,
+    points_last: HashMap<[u64; 2], [Ivl; D]>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -1180,6 +1188,8 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             source,
             taken: BTreeMap::new(),
             last: BTreeMap::new(),
+            points: HashMap::new(),
+            points_last: HashMap::new(),
             cuts: [
                 cut(ParamAxis::U, domain.x_min(), domain.x_max()),
                 cut(ParamAxis::V, domain.y_min(), domain.y_max()),
@@ -1187,17 +1197,32 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         }
     }
 
-    /// `|F - S|` enclosed at a point of the cell.
+    /// The points read so far become the last round's ([`Self::points`]).
+    fn next_points(&mut self) {
+        self.points_last = core::mem::take(&mut self.points);
+    }
+
+    /// `|F - S|` enclosed at a point of the cell. `F` there is read once ([`Self::points`]):
+    /// the same bits whichever cell or round asks.
     fn at_point(
-        &self,
+        &mut self,
         fit: &NurbsSurface<D>,
         spans: [usize; 2],
         (u, v): (f64, f64),
         budget: &mut Budget,
     ) -> Result<Ivl, ApproximateError> {
         budget.charge(1)?;
+        let key = [u.to_bits(), v.to_bits()];
         let (u, v) = (Ivl::from(u), Ivl::from(v));
-        let f = self.source.eval(u, v);
+        let source = self.source;
+        let f = match self.points.entry(key) {
+            HashEntry::Occupied(e) => *e.get(),
+            HashEntry::Vacant(e) => *e.insert(
+                self.points_last
+                    .remove(&key)
+                    .unwrap_or_else(|| source.eval(u, v)),
+            ),
+        };
         let s = fit
             .partials_over_piece::<0>(spans, [u, v], About::Origin)?
             .point();
@@ -1557,6 +1582,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
 
     fn refitted(&mut self) {
         self.last = core::mem::take(&mut self.taken);
+        self.next_points();
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {

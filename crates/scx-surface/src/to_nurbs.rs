@@ -132,11 +132,15 @@ pub(crate) fn restrict(
         return Ok(piece);
     }
     let have = n.domain();
-    let mut s = Cow::Borrowed(n);
-    for (axis, want, have) in [
+    let axes = [
         (ParamAxis::U, over.x_interval(), have.x_interval()),
         (ParamAxis::V, over.y_interval(), have.y_interval()),
-    ] {
+    ];
+    let mut s = Cow::Borrowed(n);
+    // The spans `over` meets each way first, so the splits edit only their lines, each
+    // across only the spans `over` meets the other way (bit for bit the lines a split of the
+    // whole surface gives them: a line's split reads only that line and the knots).
+    for (axis, want, have) in axes {
         let (lo, hi) = (want.min(), want.max());
         if lo == hi {
             return Err(SurfaceError::EmptyExtent { axis, at: lo });
@@ -148,13 +152,14 @@ pub(crate) fn restrict(
                 max: hi,
             });
         }
-        // The spans `over` meets first, so the splits edit only their lines (bit for bit
-        // the lines a split of the whole surface gives them).
         if (lo > have.min() || hi < have.max())
             && let Some(piece) = s.spans(axis, lo, hi).map_err(SurfaceError::Nurbs)?
         {
             s = Cow::Owned(piece);
         }
+    }
+    for (axis, want, have) in axes {
+        let (lo, hi) = (want.min(), want.max());
         if lo > have.min() {
             s = Cow::Owned(s.split(axis, lo).map_err(SurfaceError::Nurbs)?.1);
         }

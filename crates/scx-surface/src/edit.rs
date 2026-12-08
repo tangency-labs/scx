@@ -1003,4 +1003,82 @@ mod tests {
         assert!(total > 1_000, "{total}");
         assert!(checked > 1_000, "{checked}");
     }
+
+    /// A dense net, rational or not, of degrees 3 and 2 on uneven knots with a double knot
+    /// each way.
+    #[allow(clippy::cast_precision_loss)]
+    fn dense(rng: &mut Rng, rational: bool) -> NurbsSurface<3> {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let ku = vec![
+            0.0, 0.0, 0.0, 0.0, 0.7, 1.1, 1.1, 2.3, 2.9, 3.6, 4.0, 4.0, 4.0, 4.0,
+        ];
+        let kv = vec![-1.0, -1.0, -1.0, -0.4, 0.25, 0.25, 0.9, 1.5, 2.0, 2.0, 2.0];
+        let u = KnotVector::new(3, ku).unwrap();
+        let v = KnotVector::new(2, kv).unwrap();
+        let (nu, nv) = (u.point_count(), v.point_count());
+        let points = (0..nu * nv)
+            .map(|k| {
+                let (i, j) = ((k / nv) as f64, (k % nv) as f64);
+                [
+                    i + 0.3 * rng.next_signed_unit(),
+                    j + 0.3 * rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                ]
+            })
+            .collect();
+        let weights = rational.then(|| {
+            Net::new(nu, nv, (0..nu * nv).map(|_| 0.5 + rng.next_f64()).collect()).unwrap()
+        });
+        NurbsSurface::new(u, v, Net::new(nu, nv, points).unwrap(), weights).unwrap()
+    }
+
+    #[test]
+    fn restricting_a_net_is_splitting_the_whole_net_bit_for_bit() {
+        let mut rng = Rng::new(0x5e7_000a);
+        let net_bits = |n: &NurbsSurface<3>| {
+            let k = |a| -> Vec<u64> { n.knots(a).iter().map(|x| x.to_bits()).collect() };
+            let p: Vec<u64> = n
+                .points()
+                .points()
+                .iter()
+                .flatten()
+                .map(|x| x.to_bits())
+                .collect();
+            let w: Option<Vec<u64>> = n
+                .weights()
+                .map(|w| w.points().iter().map(|x| x.to_bits()).collect());
+            (k(ParamAxis::U), k(ParamAxis::V), p, w)
+        };
+        let boxes = [
+            (0.2, 0.5, -0.9, -0.5),
+            (1.1, 2.3, 0.25, 0.9),
+            (0.0, 1.4, 0.3, 2.0),
+            (2.5, 4.0, -1.0, 0.1),
+            (0.9, 3.0, -0.2, 1.7),
+            (3.7, 3.9, 1.9, 2.0),
+        ];
+        let mut checked = 0;
+        for rational in [false, true] {
+            let n = dense(&mut rng, rational);
+            for (u0, u1, v0, v1) in boxes {
+                let over = Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+                let got = crate::to_nurbs::restrict(&n, &over).unwrap();
+                // The whole net split at each end inside the domain, u then v.
+                let mut want = n.clone();
+                for (axis, lo, hi) in [(ParamAxis::U, u0, u1), (ParamAxis::V, v0, v1)] {
+                    let (a, b) = want.knot_vector(axis).ends();
+                    if lo > a {
+                        want = want.split(axis, lo).unwrap().1;
+                    }
+                    if hi < b {
+                        want = want.split(axis, hi).unwrap().0;
+                    }
+                }
+                assert_eq!(net_bits(&got), net_bits(&want), "{over:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 12);
+    }
 }
