@@ -597,7 +597,8 @@ fn fillets(rest: &str, pin_verdict: Option<&str>) -> Judged {
         },
         (_, _) if !pin_done => judged(Group::NotCompared, pin, truth, "pin not run"),
         ("built", _) => match verdict {
-            "truth" => judged(Group::ScxBetter, pin, truth, "pin refuses"),
+            // a Sampled build with the pin refusing passed on its truth alone (`sampled::passes`)
+            "truth" | "sampled" => judged(Group::ScxBetter, pin, truth, "pin refuses"),
             _ => judged(Group::Undecided, pin, truth, "pin refuses, no truth"),
         },
         ("refused", "built") if verdict == "truth" => {
@@ -993,6 +994,12 @@ mod tests {
     #[test]
     fn a_fillet_lands_by_both_sides_and_the_truth() {
         assert_eq!(fillets("built truth pin=built -", None).group, Group::Same);
+        // the pin refuses and a Sampled build meets its truth (a sampled verdict with no pin
+        // volume can only be that)
+        assert_eq!(
+            fillets("built sampled pin=refused owed=X", None).group,
+            Group::ScxBetter
+        );
         // a Sampled build with nothing to judge it by (no truth, the pin refuses) is `MISSED` too
         assert_eq!(
             fillets("built MISSED pin=refused owed=X", None).group,

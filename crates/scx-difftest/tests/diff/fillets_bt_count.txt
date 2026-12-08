@@ -10,8 +10,8 @@
 12316-chamfer-post-upright-after-top-edge-d0-8#8 built truth pin=built -
 12906-chamfer-window-top-edge-as-wide-as-the-wall-d3#5 built truth pin=built -
 12906-chamfer-window-top-edge-wider-than-the-wall-d8#5 unsupported - pin=refused BL16: blend_unrolled Cap
-13383-fillet-g2-round-of-a-boss-top-rim-r2#5 built - pin=built -
-13383-fillet-g2-round-of-a-boss-top-rim-r3#5 built - pin=built -
+13383-fillet-g2-round-of-a-boss-top-rim-r2#5 built truth pin=built -
+13383-fillet-g2-round-of-a-boss-top-rim-r3#5 built truth pin=built -
 13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#3 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#6 built truth pin=built -
@@ -33,7 +33,7 @@
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#38 unsupported - pin=built geom_crossing
-13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99#3 built MISSED pin=refused owed=TraceContraction
+13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99#3 built sampled pin=refused owed=TraceContraction
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49#3 built truth pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#3 built - pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built - pin=built -
@@ -66,10 +66,10 @@
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#5 built - pin=built -
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 unsupported - pin=built BL16: blend_unrolled Crowded
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
-17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 built - pin=refused -
+17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 built truth pin=refused -
 18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built - pin=built -
-18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 built - pin=built -
-18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built - pin=refused -
+18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 built truth pin=built -
+18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built truth pin=refused -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 failed - pin=refused blend_corner_solve
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 built - pin=built -
 19949-fillet-stem-foot-over-narrow-corner-rounds-r8#8 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8 off it at the edge: an offset below 2.000000000001385 fits)
@@ -86,7 +86,7 @@
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=refused blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#26 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#29 built - pin=built -
-20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built - pin=refused -
+20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built truth pin=refused -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#10 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#13 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#16 built - pin=built -
@@ -148,18 +148,18 @@
 20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1#5 built truth pin=built -
 20516-fillet-slot-floor-under-a-rim-round-r2-5#7 built - pin=built -
 20516-fillet-slot-floor-under-a-rim-round-r2-5#10 unsupported - pin=built BL16: blend_unrolled Concave
-20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2#5 built - pin=built -
+20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2#5 built truth pin=built -
 20980-fillet-capped-tube-foot-on-both-faces-r1#10 built sampled pin=built owed=SideFaceTurn
 20980-fillet-capped-tube-foot-on-front-face-r1#10 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#3 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#3 built - pin=built -
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 built MISSED pin=refused owed=SideFaceTurn
-21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 built - pin=built -
-21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 built - pin=built -
-21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 built - pin=built -
-21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 built - pin=refused -
-21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 built - pin=built -
+21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 built truth pin=built -
+21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 built truth pin=built -
+21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 built truth pin=built -
+21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 built truth pin=refused -
+21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 built truth pin=built -
 21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 unsupported - pin=refused BL16: blend_unrolled NotPlane
 22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1#7 unsupported - pin=refused BL16: blend_unrolled NotLine
 22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1#5 built truth pin=built -
@@ -186,17 +186,17 @@
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 1.0224673807016655 is not proved (no Newton root))
 3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step#5 built - pin=built -
 3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1#5 built truth pin=built -
-3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built - pin=refused -
+3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built truth pin=refused -
 3456-chamfer-the-concave-edge-of-an-l-plate-alone-d1#5 built truth pin=built -
 3456-chamfer-the-convex-edge-of-an-l-plate-alone-d1#5 built truth pin=built -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-10-01-deg-d1#5 built - pin=built -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-12-deg-d1#5 built - pin=built -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1#5 built - pin=built -
-4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1#5 built - pin=built -
-4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1#5 built - pin=built -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-10-01-deg-d1#5 built truth pin=built -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-12-deg-d1#5 built truth pin=built -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1#5 built truth pin=built -
+4047-chamfer-wall-edge-ending-on-a-cylinder-at-9-99-deg-d1#5 built truth pin=built -
+4047-fillet-wall-edge-ending-on-a-cylinder-at-6-deg-r1#5 built truth pin=built -
 431-fillet-sloped-roof-rounded-block-top-loop-r12#6 built - pin=built -
 9516-fillet-g2-cylinder-rim-full-top-width-r10#3 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 3.141592653589793 is not proved (no Newton root))
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#5 built - pin=refused -
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8 built - pin=refused -
-core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#11 built - pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#5 built MISSED pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#8 built MISSED pin=refused -
+core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35#11 built MISSED pin=refused -
 core3435-fillet-vertical-edge-and-seam-of-a-drafted-corner-r8-5#7 built - pin=built -
