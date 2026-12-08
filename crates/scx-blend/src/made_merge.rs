@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! Blend faces on one surface across an edge become one face (row `PF2302`): the pin's fillet
-//! finish runs `boolean_post_process` over every edge of the result (`check_all_edges`,
-//! solidcore-blend `fillet_executive/session/finish.rs` `finish_boolean_post_process`, over
-//! solidcore-kernel `boolean/merge/p1.rs` `boolean_post_process_with_notifications`), and
+//! The pass's faces on one surface across an edge become one face (rows `PF2302`, `PF2332`):
+//! the pin's fillet finish runs `boolean_post_process` over every edge of the result
+//! (`check_all_edges`, solidcore-blend `fillet_executive/session/finish.rs`
+//! `finish_boolean_post_process`, over solidcore-kernel `boolean/merge/p1.rs`
+//! `boolean_post_process_with_notifications`), and
 //! deletes each edge whose two faces lie on one surface, then each vertex the deletion leaves
 //! between two edges (`DeleteTopologicalVertex`, the two curves joined). Two in-line edges
 //! chamfered together (a straight side drawn as two faces, so its top edge is two edges) make
@@ -11,9 +12,12 @@
 //!
 //! **Which edges.** As the pin's clean-up keeps them: an edge of the input left whole (its id
 //! with the ends it had) stays, and so does an edge between two of the input's faces (or
-//! faces merged from them). Here an edge is looked at only where one of its faces is a blend
-//! face of this pass ([`MadeFace`]) or a face merged from one; the pass's caps, corner patches
-//! and fills are not (partial: the pin also takes those).
+//! faces merged from them). So an edge is looked at where one of its faces is the pass's own:
+//! not an input face or a piece of one (the pin's kept faces, which carry the target's face
+//! mark, split pieces too). That is the blend faces ([`MadeFace`]) and also the caps, corner
+//! patches and fills (row `PF2332`): a round's end cap lying on the plane of the face it runs
+//! out at is that face continued (4174, a boss's foot running out at a block's front face:
+//! the pin keeps one front face).
 //!
 //! **Planes only.** Both faces planes. The pin's test also refuses an edge along the seam of a
 //! closed surface, so two rounds on one cylinder stay apart where its records put a seam on
@@ -62,7 +66,17 @@ pub(crate) fn merged(
     made: &mut [MadeFace],
     cx: &Cx<'_>,
 ) -> Result<(Brep, Changes), InsertError> {
-    let blend: BTreeSet<FaceId> = made.iter().map(MadeFace::face).collect();
+    // the pass's own faces: every face of `out` that is not an input face or a piece of one
+    // (the pin's kept faces carry the target's face mark, split pieces too): blend faces,
+    // caps, corner patches and fills
+    let kept = |f: FaceId| {
+        input.face(f).is_some() || changes.faces.split.iter().any(|s| s.pieces.contains(&f))
+    };
+    let blend: BTreeSet<FaceId> = out
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| !kept(f))
+        .collect();
     let mut cands: BTreeSet<EdgeId> = BTreeSet::new();
     for &f in &blend {
         let Some(face) = out.face(f) else {
