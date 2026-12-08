@@ -1211,3 +1211,189 @@ fn a_solid_with_a_rounded_cavity_offset_past_its_rounds_drops_them() {
         }
     }
 }
+
+/// A prism 10 high on `outer` less `holes` (a hole's profile run through the whole height),
+/// rounded 1 on every edge (`all`) or only on its holes' top rims (edges at z 10 in the
+/// middle, `x` in (5, 25), `y` in (2, 18)).
+fn holed_prism(
+    outer: Vec<scx_planar::Segment>,
+    holes: Vec<Vec<scx_planar::Segment>>,
+    all: bool,
+) -> Brep {
+    use scx_make::Span;
+    let doc = Document::default();
+    let region = scx_planar::Region::new(outer, holes, doc.resolution()).unwrap();
+    let b =
+        with_cx(|cx| scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx))
+            .unwrap()
+            .body;
+    let edges = b
+        .edges()
+        .filter(|e| {
+            all || e.geometry().ends.iter().all(|&v| {
+                let p = b.vertex(v).unwrap().point();
+                (p.z - 10.0).abs() < 1e-9 && p.x > 5.0 && p.x < 25.0 && p.y > 2.0 && p.y < 18.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+/// The 30 x 20 block's profile, or a profile of `points` (lines).
+fn polygon(points: &[[f64; 2]]) -> Vec<scx_planar::Segment> {
+    use scx_num::vector2d::Point2;
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    (0..points.len())
+        .map(|i| scx_planar::Segment::line(p(points[i]), p(points[(i + 1) % points.len()])))
+        .collect()
+}
+
+/// The hole shapes: a D (a half disc of radius 3 on a chord at y 10), a triangle (10, 6),
+/// (20, 6), (15, 14), an obround slot (6 long, radius 3), and (`plate`) a plate whose back
+/// wall is a cubic (a NURBS face), with a 8 x 6 box hole.
+fn hole_case(name: &str) -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+    let p = Point2::new;
+    let block = polygon(&[[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]]);
+    let arc = |c: Point2, s: Point2, e: Point2| Segment::Arc {
+        centre: c,
+        start: s,
+        end: e,
+        sense: Sense::Forward,
+    };
+    match name {
+        "d" => holed_prism(
+            block,
+            vec![vec![
+                Segment::line(p(12.0, 10.0), p(18.0, 10.0)),
+                arc(p(15.0, 10.0), p(18.0, 10.0), p(12.0, 10.0)),
+            ]],
+            false,
+        ),
+        "tri" => holed_prism(
+            block,
+            vec![polygon(&[[10.0, 6.0], [20.0, 6.0], [15.0, 14.0]])],
+            false,
+        ),
+        "slot" => holed_prism(
+            block,
+            vec![vec![
+                Segment::line(p(12.0, 7.0), p(18.0, 7.0)),
+                arc(p(18.0, 10.0), p(18.0, 7.0), p(18.0, 13.0)),
+                Segment::line(p(18.0, 13.0), p(12.0, 13.0)),
+                arc(p(12.0, 10.0), p(12.0, 13.0), p(12.0, 7.0)),
+            ]],
+            false,
+        ),
+        _ => holed_prism(
+            vec![
+                Segment::line(p(0.0, 0.0), p(30.0, 0.0)),
+                Segment::line(p(30.0, 0.0), p(30.0, 15.0)),
+                Segment::Cubic {
+                    start: p(30.0, 15.0),
+                    c1: p(22.0, 22.0),
+                    c2: p(8.0, 22.0),
+                    end: p(0.0, 15.0),
+                },
+                Segment::line(p(0.0, 15.0), p(0.0, 0.0)),
+            ],
+            vec![polygon(&[
+                [11.0, 5.0],
+                [19.0, 5.0],
+                [19.0, 11.0],
+                [11.0, 5.0 + 6.0],
+            ])],
+            true,
+        ),
+    }
+}
+
+/// The area of the hole grown by `t` (sharp, its extended walls meeting): the D's circle of
+/// radius 3 + t above its chord moved down by t; the triangle scaled about its incentre by
+/// (r + t) / r; the slot's 6 x 2(3 + t) and its two half discs.
+fn grown_hole(name: &str, t: f64) -> f64 {
+    match name {
+        "d" => {
+            let r = 3.0 + t;
+            PI * r * r - (r * r * scx_num::fmath::acos(t / r) - t * (r * r - t * t).sqrt())
+        }
+        "tri" => {
+            let s = 0.5 * (10.0 + 2.0 * 89.0_f64.sqrt());
+            let r = 40.0 / s;
+            40.0 * ((r + t) / r) * ((r + t) / r)
+        }
+        _ => 12.0 * (3.0 + t) + PI * (3.0 + t) * (3.0 + t),
+    }
+}
+
+/// Holes of other shapes than a box or a circle, their top rims rounded by 1 (or, for the
+/// spline plate, every edge), shelled past their rounds: the top face's hole loop is lost
+/// whole to the rim's rounds. The rebuild (`scx_local` `delete::rebuild`, the pin's
+/// `edgeuse_across_collapsed_face`) declines a whole loop that is a hole on shape, and the
+/// band closure (`banded`) closes the rim; the plate's outer loop goes to the rebuild, its
+/// cubic wall meeting the end walls at junctions of three rounded faces. Each cavity is the
+/// sharp body's offset: the closed form for the D, triangle and slot, and the pin's
+/// (offset-drop-6 probe, pin ba1011fe0d) to 1e-8, the plate's to 1e-7 as the other spline
+/// shells here (its offset cubic is a fit; the parallel-curve truth 1659.08185151 lies
+/// 1.1e-8 from scx and 5.3e-8 from the pin).
+#[test]
+fn holes_of_other_shapes_rounded_shelled_past_their_rounds() {
+    let inset = |t: f64| (30.0 - 2.0 * t) * (20.0 - 2.0 * t);
+    for (name, t, pin) in [
+        ("d", 2.0, 2143.6621157312),
+        ("d", 1.5, 2897.6200115469),
+        ("tri", 2.0, 1784.5805660383),
+        ("slot", 2.0, 1664.7611019615),
+        ("plate", 2.0, 1659.0817626441),
+    ] {
+        let b = hole_case(name);
+        let made = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{name} {t}: {e:?}"));
+        let cavity = vol(&b) - vol(&made.body);
+        if matches!(name, "d" | "tri" | "slot") {
+            let want = (inset(t) - grown_hole(name, t)) * (10.0 - 2.0 * t);
+            assert!(
+                (cavity - want).abs() <= 1e-8 * want,
+                "{name} {t}: {cavity} vs {want}"
+            );
+        }
+        let bar = if name == "plate" { 1e-7 } else { 1e-8 };
+        assert!(
+            (cavity - pin).abs() <= bar * pin,
+            "{name} {t}: {cavity} vs the pin's {pin}"
+        );
+        assert_eq!(class(&made.body), Class::Solid, "{name} {t}");
+    }
+}
+
+/// The triangle hole's rim rounded 1, shelled 3 inward: the hole grown by 3 puts its base on
+/// the inset block's bottom wall (y = 3) and its apex past the top wall (y = 17), so the
+/// cavity is two pieces, the inset block less the grown triangle, (336 - that part of the
+/// triangle inside) x 4. The pin refuses `WallsTouch` (docs/12
+/// `shell-hole-base-on-inset-wall-refused`); scx builds the closed form.
+#[test]
+fn a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity() {
+    let t = 3.0;
+    let b = hole_case("tri");
+    let made = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)).unwrap();
+    let cavity = vol(&b) - vol(&made.body);
+    // The grown triangle: height 8 (r + t) / r over its base at y 6 - t; the part above the
+    // inset top wall y 17 is a similar triangle.
+    let s = 0.5 * (10.0 + 2.0 * 89.0_f64.sqrt());
+    let r = 40.0 / s;
+    let k = (r + t) / r;
+    let (area, height, base) = (40.0 * k * k, 8.0 * k, 6.0 - t);
+    let above = (base + height - (20.0 - t)) / height;
+    let want =
+        ((30.0 - 2.0 * t) * (20.0 - 2.0 * t) - area * (1.0 - above * above)) * (10.0 - 2.0 * t);
+    assert!((cavity - want).abs() <= 1e-8 * want, "{cavity} vs {want}");
+    assert_eq!(class(&made.body), Class::Solid);
+}
