@@ -58,8 +58,8 @@
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RailEnd
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built - pin=built -
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built - pin=built -
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built truth pin=built -
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built truth pin=built -
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built sampled pin=built owed=RailBand
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 built sampled pin=built owed=RibTrace
@@ -327,7 +327,7 @@ report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built truth pi
 report-fillet-concave-arc-bar-top-into-cylinder#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 built - pin=built -
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 built truth pin=built -
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=VanishingNet
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=VanishingNet
