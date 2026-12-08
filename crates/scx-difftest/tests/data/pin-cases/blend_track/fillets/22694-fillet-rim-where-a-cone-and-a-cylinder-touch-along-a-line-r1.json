@@ -1,0 +1,251 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "loft",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "degree": 1,
+        "sections": [
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  25.0,
+                  0.0,
+                  0.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 25.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": 2.731793149646559e-17
+              }
+            }
+          ],
+          [
+            {
+              "arc": {
+                "axis": [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                "center": [
+                  15.0,
+                  0.0,
+                  30.0
+                ],
+                "end": 6.283185307179586,
+                "radius": 15.0,
+                "reference": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "start": -1.2291549077205329e-17
+              }
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                15.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.283185307179586,
+              "radius": 15.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 5,
+        "operation": "blend::fillet_standard_solver::p1::constant_radius_from_edgeuse"
+      },
+      "error": "the blend failed (status 1001): unsupported: the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built yet",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  30.0,
+                  -1.8437323615807994e-16,
+                  30.0
+                ],
+                [
+                  30.0,
+                  -1.8437323615807994e-16,
+                  30.0
+                ]
+              ],
+              "index": 1
+            }
+          ],
+          "points": [
+            [
+              2.2579209350943167e-32,
+              2.02134343487911e-15,
+              30.0
+            ]
+          ],
+          "tolerance": 4.331127018922194
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "angle between the faces along the rim: the generators run through the apex, so at the rim point at angle u the cone's normal is proportional to (3 cos u, 3 sin u, 1 + cos u) and the cylinder's is (cos u, sin u, 0), which make tan(phi) = (1 + cos u)/3: phi = 0 at u = 180 deg (the point (0, 0, 30) where the faces touch) and atan(2/3) = 33.69 deg at most. The edge is concave (the round adds material). Volume before the round: the oblique frustum by Cavalieri, pi 30/3 (625 + 225 + 375) = 12250 pi, plus the cylinder 225 pi x 20 = 4500 pi: V0 = 16750 pi = 52621.676948 mm3. The round adds at most L x A(phi_max) with A = r^2 (tan(phi/2) - phi/2) = 0.00877 mm2 and L = 30 pi = 94.2478 mm, and the factor 2 covers the offset of the sections from the rim (at most r/15 of the rim's radius): [V0, V0 + 2 L A] = [52621.6769, 52623.3309]; there is no closed form for the round, which fades to nothing where phi = 0. The expectation is the issue's: the round builds one closed body",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#22694",
+      "tangency-labs/solidcraft#12047"
+    ],
+    "volume_mm3": [
+      52621.676948,
+      52623.330871
+    ],
+    "what": "a loft of two circles in parallel planes, R25 about (25, 0) at z = 0 and R15 about (15, 0) at z = 30, both through the origin (an oblique cone with its apex at (0, 0, 75): the upper circle is the lower scaled by 3/5 about the apex), and the cylinder R15 of the upper circle extruded 20 up from z = 30 and joined; the cone and the cylinder touch along the line x = y = 0, and the rim, the circle at z = 30, crosses that line at (0, 0, 30); the rim rounded R1 (the construction the thread of #22694 gives, which #12047 describes as circles tangent along one edge; the same step, a round of the junction edge, is the issue's)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 12 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): unsupported: the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built yet",
+    "kernel_error": "the blend failed (status 1001): unsupported: the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built yet",
+    "ran": false
+  },
+  "records": "22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 12 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): unsupported: the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built yet",
+    "known_failing": "[unsupported] [G] SMLib status 1001 (unsupported: the round fades to nothing at (0, 0, 30), where the edge's faces touch: a fading round is not built yet): where the cone and the cylinder touch along a line, the rim's dihedral angle falls to 0 at the line and the two contacts of the round merge; the same rim builds when the cylinder leans 2 degrees",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#22694",
+    "tangency-labs/solidcraft#12047"
+  ],
+  "traced_ops": [
+    "loft",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a loft of two circles in parallel planes, R25 about (25, 0) at z = 0 and R15 about (15, 0) at z = 30, both through the origin (an oblique cone with its apex at (0, 0, 75): the upper circle is the lower scaled by 3/5 about the apex), and the cylinder R15 of the upper circle extruded 20 up from z = 30 and joined; the cone and the cylinder touch along the line x = y = 0, and the rim, the circle at z = 30, crosses that line at (0, 0, 30); the rim rounded R1 (the construction the thread of #22694 gives, which #12047 describes as circles tangent along one edge; the same step, a round of the junction edge, is the issue's)",
+  "why_not": []
+}

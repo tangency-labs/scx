@@ -145,7 +145,7 @@ pub(crate) fn cast_in(
             break;
         }
         stop.check()?;
-        let c = coincidence(body, face.accuracy());
+        let c = coincidence(body, face.rim_accuracy());
         let se = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;

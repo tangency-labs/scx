@@ -2607,3 +2607,11 @@ Evidence: scx-difftest t_offset_inputs `lenses_off_a_loft_rim_shell_as_the_pin`.
 - scx: refuses `TopologyChanges` (scx_local's step builds walls only on planes, cylinders, cones, spheres and a torus's crest circle). PF2129 (tier L).
 
 Evidence: scx-difftest t_offset_inputs `steps_between_spline_or_torus_pieces_refuse_as_the_pin`.
+
+### `rim-round-smooth-end-refused`
+
+**The pin refuses a round that ends at a smooth vertex where its own end rule defines the body.** A disc of radius 10 cut by a chord, its arc `360 - gap` degrees, extruded 10, with only the arc's top edge rounded at 0.5 (PF2344). At the chord's ends the arc runs into the chord's top edge turning by `gap / 2`, within the pin's fillet tangency (10 degrees), so the pin chooses its smooth end (`end_at_smooth_vertex`: cut square to the edge and capped). The pin (ba1011fe0d, all its fixes, probe) refuses at gap 10 (`CalcFilletIntSideFace` failing) and 20 (`CornerEdgesNotComputed`).
+- The truth: the part less the round over the arc's angles, `(2 pi - gap)` times the first moment of the corner's section about the axis, `a (2 R a - a^2) / 2 - (R - a) pi a^2 / 4 - a^3 / 3`: 3137.909562183944 at 10, 3134.921674346157 at 20.
+- scx: builds both to the closed form to the last digit, Class::Solid under the Full check. Past the tangency (gap 30) both refuse.
+
+Evidence: scx-blend tests/crown_rim_turn.rs `a_rim_round_alone_ends_square_where_the_chord_runs_on_nearly_tangent`.

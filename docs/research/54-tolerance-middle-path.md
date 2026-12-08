@@ -34,6 +34,8 @@ The model under test (decisions 11-26):
    - its vertices' accuracies.
 
    That replaces the 245 face-tolerance reads with one function. solidcore's own record already works this way: it stores no face tolerance, and convert derives the face tolerance from the edges.
+
+   Amended 12-08 (PF2329, research 98): the edge and vertex terms are dropped. A face takes its uses' pcurve bounds (the gap of its boundary curves to its surface), as the pin's face tolerance never takes its edges' own; an edge's or vertex's record stays on it and a test at the boundary reads it (§3.2).
 3. **STEP and CADIR import must measure per entity.** Today they give the file's stated uncertainty to the body, to every edge and to every vertex. That is the one place where a whole body becomes coarse, and it must change to meet point 5. The reader already measures the real gaps (`cover_edge`, `raise_vertex`, `hold_deviation`). The change is to start entities at the resolution and keep only what is measured.
 4. **The fallback fit must record a *certified* bound, not the sampled gap.**
    - The kernel's 20-sample gap understates the true gap on 293 trims, by up to 28× (MEASURED, 34).

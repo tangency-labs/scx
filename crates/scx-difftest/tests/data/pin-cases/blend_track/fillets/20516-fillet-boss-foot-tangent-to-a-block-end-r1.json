@@ -1,0 +1,297 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                35.0,
+                10.0,
+                10.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 5.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  39.08934096578989,
+                  12.87702806130087,
+                  10.0
+                ],
+                [
+                  40.0,
+                  10.0,
+                  10.0
+                ]
+              ],
+              "index": 14
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  10.0,
+                  10.0
+                ],
+                [
+                  39.08934096578989,
+                  12.87702806130087,
+                  10.0
+                ]
+              ],
+              "index": 13
+            }
+          ],
+          "points": [
+            [
+              30.251002038035733,
+              8.435705156545218,
+              10.000000000000002
+            ],
+            [
+              39.748997961964264,
+              11.564294843454784,
+              10.0
+            ]
+          ],
+          "tolerance": 2.450489742783178
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-boss-foot-tangent-to-a-block-end-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 8000 + 250 pi = 8785.3982. The foot round fills, at radius rho from the axis (5 to 6) a height h(rho) = 1 - sqrt(1 - (6 - rho)^2) above the top face, and it stops at the end face x = 40, so it fills the angles theta with rho cos(theta) <= 5: its volume is the integral over rho from 5 to 6 of h(rho) * rho * (2 pi - 2 acos(5 / rho)) = 6.443867 (integrated numerically, with rho = 5 + u^2 for the end point's square root). V = 8791.842031",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 8791.84203055506,
+    "what": "a 40 x 20 x 10 block with a R5 boss (made by solid.cylinder, 10 high) joined on its top at (35, 10), the boss's side tangent to the end face x = 40, the boss's foot circle rounded 1 (variant B of the thread; the issue quotes Fillet Corner Error: Unable to Make Topology, and this order builds today)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 22,
+      "faces": 10,
+      "vertices": 14
+    }
+  },
+  "records": "20516-fillet-boss-foot-tangent-to-a-block-end-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 3102.5825153166534,
+      "body_count": 1,
+      "edges": 22,
+      "faces": 10,
+      "vertices": 14,
+      "volume_mm3": 8791.842030555059
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 20 x 10 block with a R5 boss (made by solid.cylinder, 10 high) joined on its top at (35, 10), the boss's side tangent to the end face x = 40, the boss's foot circle rounded 1 (variant B of the thread; the issue quotes Fillet Corner Error: Unable to Make Topology, and this order builds today)",
+  "why_not": []
+}

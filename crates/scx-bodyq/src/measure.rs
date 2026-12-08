@@ -83,7 +83,7 @@ fn normal_on(
 ) -> Result<Option<(Vec3, f64)>, BodyqError> {
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let foot = face_foot(f, p, budget, stop)?;
-    let band = coincidence(body, f.accuracy());
+    let band = coincidence(body, f.rim_accuracy());
     if foot.distance > band {
         return Ok(None);
     }
@@ -518,7 +518,7 @@ fn flat_over(
         return Ok(false);
     };
     // A face with no recorded accuracy is within the body's resolution.
-    let accuracy = match f.accuracy() {
+    let accuracy = match f.rim_accuracy() {
         Some(a) => a,
         None => scx_num::units::Accuracy::new(body.resolution().zone())
             .unwrap_or(scx_num::units::Accuracy::ZERO),
@@ -615,7 +615,7 @@ pub fn face_square_level(
     let on = face_foot(f, first, budget, stop)?.point;
     Ok(Some(SquareFaceLevel {
         level: (on - origin).dot(d),
-        tolerance: coincidence(body, f.accuracy()),
+        tolerance: coincidence(body, f.rim_accuracy()),
     }))
 }
 

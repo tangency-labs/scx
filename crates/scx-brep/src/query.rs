@@ -144,16 +144,29 @@ impl<S: Stage> Face<'_, S> {
 }
 
 impl Face<'_, Finished> {
-    /// The face's accuracy: the largest recorded bound of its uses, its edges and their
-    /// end vertices, which may be inside the body's resolution; `None` when none is
-    /// recorded. Derived on each read, in time linear in its uses.
+    /// The face's accuracy: the largest recorded pcurve bound of its uses (how far a
+    /// boundary curve's image on the surface lies from the edge's curve), which may be
+    /// inside the body's resolution; `None` when none is recorded. An edge's or vertex's
+    /// own record does not enter: a test at the boundary reads that entity's record
+    /// (research 98). Derived on each read, in time linear in its uses.
     #[must_use]
     pub fn accuracy(self) -> Option<Accuracy> {
-        face_accuracy(self.at.t, self.rec)
+        face_accuracy(self.rec)
     }
 
-    /// A box holding the face, grown by its accuracy and the body's resolution; `None` for
-    /// a face that reaches infinity or cannot be enclosed.
+    /// The largest record of the face's rim: its accuracy, its edges' and their end
+    /// vertices' records. The reach of a test that places a point against the face as a
+    /// whole, boundary included, without naming which boundary entity it is near (research
+    /// 98 §5); a test at a named edge or vertex reads that entity's record instead.
+    #[must_use]
+    pub fn rim_accuracy(self) -> Option<Accuracy> {
+        rim_accuracy(self.at.t, self.rec)
+    }
+
+    /// A box holding the face and its rim: grown by its accuracy, its edges' and their end
+    /// vertices' records and the body's resolution, so a broad phase that finds boundary
+    /// entities through face boxes finds each within its own record (research 98 §5 point 2);
+    /// `None` for a face that reaches infinity or cannot be enclosed.
     #[must_use]
     pub fn bounding_box(self) -> Option<Extent3d> {
         face_box(self.at.t, self.rec, Finished::look(self.at.body).resolution)
@@ -182,10 +195,29 @@ fn worse(a: Option<Accuracy>, r: Option<&Recorded>) -> Option<Accuracy> {
 }
 
 /// The face's accuracy (see [`Face::accuracy`]).
-pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
-    let mut acc = None;
+///
+/// The uses' pcurve bounds only, as the pin's face tolerance (`SmFace::GetTolerance`): a
+/// face takes the gap of its boundary curves to its surface, never its edges' or vertices'
+/// own records (an edge's miss, where its faces fail to meet or where it ends off its
+/// vertex, stays on the edge; research 98, PF2329). A reader at the boundary reads that
+/// edge's or vertex's record.
+pub(crate) fn face_accuracy(rec: &FaceRecord) -> Option<Accuracy> {
+    rec.loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .fold(None, |acc, u| worse(acc, u.bound.as_deref()))
+}
+
+/// How far to grow a box for `acc` under `resolution`, rounded up.
+fn margin(acc: Option<Accuracy>, resolution: Resolution) -> f64 {
+    round_up(acc.map_or(0.0, |a| a.length().mm()) + resolution.zone().mm())
+}
+
+/// The largest record of the face's rim: its uses' bounds (its accuracy), its edges' and
+/// their end vertices' records. Read only to grow the face's box.
+fn rim_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
+    let mut acc = face_accuracy(rec);
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
-        acc = worse(acc, u.bound.as_deref());
         if let Some(g) = t.edges.get(u.edge) {
             acc = worse(acc, g.accuracy.as_deref());
             for v in g.ends {
@@ -196,15 +228,10 @@ pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
     acc
 }
 
-/// How far to grow a box for `acc` under `resolution`, rounded up.
-fn margin(acc: Option<Accuracy>, resolution: Resolution) -> f64 {
-    round_up(acc.map_or(0.0, |a| a.length().mm()) + resolution.zone().mm())
-}
-
 /// The face's grown box (see [`Face::bounding_box`]).
 pub(crate) fn face_box(t: &Tables, rec: &FaceRecord, resolution: Resolution) -> Option<Extent3d> {
     let bx = SurfaceBox::of(rec).get();
-    grown(bx?, margin(face_accuracy(t, rec), resolution))
+    grown(bx?, margin(rim_accuracy(t, rec), resolution))
 }
 
 /// The edge's grown box (see [`Edge::bounding_box`]).

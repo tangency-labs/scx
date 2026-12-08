@@ -31,6 +31,14 @@ pub fn pin_tests() -> PathBuf {
     dir().join("pin_tests")
 }
 
+/// Stand-in cases from blend-track (`blend_track/NOTICE` names the source and the licence):
+/// `<area>/<case>.json` in the rig's case format and the `.bodies.json.gz` each names. Not
+/// copied from the pin, so `cargo xtask sync-pin-cases` leaves the directory alone; the pin's
+/// answers to them are recorded like the rig's cases' (`t_fillets`).
+pub fn blend_track() -> PathBuf {
+    dir().join("blend_track")
+}
+
 /// The STEP fixtures `t_p21` reads.
 pub fn step_fixtures() -> PathBuf {
     dir().join("step-fixtures")

@@ -34,7 +34,7 @@ use scx_num::units::Length;
 use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
-use crate::join::Offset;
+use crate::join::{Gated, Passed};
 
 /// A body with procedural faces put on their nets, and what to put back.
 pub(crate) struct Read {
@@ -146,15 +146,17 @@ pub(crate) fn read(
     }))
 }
 
-/// `done`, the offset of [`Read::body`], with the faces not asked put back on their own
+/// `made`, the offset of [`Read::body`], with the faces not asked put back on their own
 /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
-/// fitted net stays.
+/// fitted net stays. The body `made`'s gate passed is kept, as the one before this step
+/// where it was `made`'s own ([`Passed::Before`]: the ids stand, some surfaces change).
 pub(crate) fn back(
     read: Read,
     asks: &[(FaceId, Length)],
-    done: Done<Offset>,
+    made: Gated,
     cx: &mut Cx<'_>,
-) -> Result<Done<Offset>, OffsetError> {
+) -> Result<Gated, OffsetError> {
+    let Gated { done, passed } = made;
     let mark = cx.scratch.owed_mark();
     let asked = |f: FaceId| asks.iter().any(|&(a, _)| a == f);
     let faces = &done.changes.faces;
@@ -188,11 +190,15 @@ pub(crate) fn back(
         .changes
         .then(done.changes, &done.body, |o| o)
         .then(changes, &body, |o| o);
+    let passed = passed.map(|p| match p {
+        Passed::Result => Passed::Before(done.body),
+        before @ Passed::Before(_) => before,
+    });
     let mut out = Done::new(body, changes, done.report);
     if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
         out.report.warnings.extend(warnings);
         out.report.warnings.sort();
         out.report.warnings.dedup();
     }
-    Ok(out)
+    Ok(Gated { done: out, passed })
 }

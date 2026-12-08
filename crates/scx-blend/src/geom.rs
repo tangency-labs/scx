@@ -250,6 +250,19 @@ impl FaceRail {
         self.over
     }
 
+    /// The rail's point at its face's end `k` (`0` the run's start: the rails run by the
+    /// spine parameter). A face's end is read by its index, never as the rail end nearer a
+    /// vertex: where the radius falls steeply toward the far end, or the piece is short
+    /// against its radius, the far end can lie nearer (rows `PF2319`, `PF2334`).
+    #[must_use]
+    pub(crate) fn end_point(&self, k: usize) -> Point3 {
+        self.curve.point(if k == 0 {
+            self.over.min()
+        } else {
+            self.over.max()
+        })
+    }
+
     /// The pcurve on the blend face's surface, by the same parameter: the closed form on a
     /// round, the line `v = const` on a net. Either lifts onto [`FaceRail::curve`].
     #[must_use]
@@ -3133,7 +3146,7 @@ impl Ctx<'_> {
             ) else {
                 return Ok(None);
             };
-            let (l, q) = (rail_end(rail, end), rail_end(other, end));
+            let (l, q) = (rail.end_point(end), other.end_point(end));
             let Some(hits) = self.meets(rail.curve(), rail.over(), f, budget)? else {
                 continue;
             };
@@ -3207,7 +3220,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<Met, GeomError> {
         let [r0, r1] = rails;
-        let q = [rail_end(r0, end), rail_end(r1, end)];
+        let q = [r0.end_point(end), r1.end_point(end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
         let [x] = chain.edges() else {
             return Ok(Met::Off);
@@ -3717,7 +3730,7 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let [r0, r1] = rails;
-        let p = [rail_end(r0, end), rail_end(r1, end)];
+        let p = [r0.end_point(end), r1.end_point(end)];
         // a rail that ends past the end face, on its surface (a run-out's crossing past the
         // vertex, row TB16): the face is extended to cover the round, as the pin's Nx1 end
         // extends its end face (`fillet_corner/topology/nx1_end.rs`), and the rib is the
@@ -3777,7 +3790,7 @@ impl Ctx<'_> {
             face: f,
         })?;
         let [r0, r1] = rails;
-        let p = [rail_end(r0, end), rail_end(r1, end)];
+        let p = [r0.end_point(end), r1.end_point(end)];
         let on = OnFace::Extended;
         self.cut_between(surface, &re, f, p, on, None, self.march(), budget)
     }
@@ -3803,7 +3816,7 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let [r0, r1] = rails;
-        let p = [rail_end(r0, end), rail_end(r1, end)];
+        let p = [r0.end_point(end), r1.end_point(end)];
         let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
         let [a, b] = p.map(|q| ((q - o).dot(x), (q - o).dot(y)));
         // the cut between rail ends that cross the plane far apart bows out of the box the
@@ -3846,7 +3859,7 @@ impl Ctx<'_> {
         if !matches!(surface, Surface::Cone(_)) {
             return Err(general);
         }
-        let from = rail_end(&rails[0], end);
+        let from = rails[0].end_point(end);
         let curve = Curve::Nurbs(Arc::new(conic.curve(from).ok_or(general)?));
         let over = Extent1d::new(0.0, 1.0).ok_or(general)?;
         let on_blend = self.pcurve(&curve, surface, over)?;
@@ -3954,7 +3967,7 @@ impl Ctx<'_> {
         let section = self.rib_between(surface, [d, tp], c, r)?;
         let re =
             round_box(surface, rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
-        let a = rail_end(other, end);
+        let a = other.end_point(end);
         let p = if k == 0 { [d, a] } else { [a, d] };
         let cut = self.cut_between(
             surface,
@@ -4038,7 +4051,7 @@ impl Ctx<'_> {
             return Err(refused);
         };
         let [r0, r1] = rails;
-        let q = [rail_end(r0, end), rail_end(r1, end)];
+        let q = [r0.end_point(end), r1.end_point(end)];
         let span = (q[0] - q[1]).length() + interval.length();
         let wide = Extent1d::new(interval.min() - span, interval.max() + span).ok_or(refused)?;
         let hits =
@@ -4161,7 +4174,7 @@ impl Ctx<'_> {
         };
         let re = *re.ok_or(general)?;
         let [r0, r1] = rails;
-        let q = [rail_end(r0, end), rail_end(r1, end)];
+        let q = [r0.end_point(end), r1.end_point(end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
         let along = chain
             .edges()
@@ -4466,7 +4479,7 @@ impl Ctx<'_> {
     ) -> Result<bool, GeomError> {
         let reach = self.rib_reach();
         for rail in rails {
-            let l = rail_end(rail, end);
+            let l = rail.end_point(end);
             for (f, rib) in cuts {
                 let Some(hits) = self.meets(rail.curve(), rail.over(), *f, budget)? else {
                     return Ok(false);
@@ -5460,7 +5473,7 @@ impl Ctx<'_> {
             (b, a)
         };
         let (net, re) = exact_net(surface).ok_or(general)?;
-        let (p0, p1) = (rail_end(r0, end), rail_end(r1, end));
+        let (p0, p1) = (r0.end_point(end), r1.end_point(end));
         let march = self.march();
         let cut0 = self.cut_between(&net, &re, f, [p0, q0], OnFace::Within, None, march, budget)?;
         let cut1 = self.cut_between(&net, &re, f, [q1, p1], OnFace::Within, None, march, budget)?;
@@ -6790,12 +6803,6 @@ pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let net = p.exact_net()?;
     let d = net.domain();
     Some((Surface::Nurbs(Arc::new(net.clone())), d))
-}
-
-/// Rail `r`'s point at the run's end `end`.
-fn rail_end(r: &FaceRail, end: usize) -> Point3 {
-    let o = r.over();
-    r.curve().point(if end == 0 { o.min() } else { o.max() })
 }
 
 /// What a crest's cap is measured against ([`crest_at`]).

@@ -68,6 +68,7 @@
 //! `offset_faces` refuses.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
@@ -91,7 +92,7 @@ use crate::drop::{collapsing, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
-use crate::join::{Join, Offset, gate_new, offset_body_by};
+use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -421,7 +422,7 @@ pub(crate) fn hollow(
     };
     let source = lensed.as_ref().unwrap_or(body);
     let other = match crate::join::offset_faces_opened(source, &asks, &opened, join, cx) {
-        Ok(other) => other,
+        Ok(gated) => gated,
         // The walls just meet: the cavity is flat, a set of no volume, and the body less it
         // is the body (research 74 §93). With no face open there is no wall left but the
         // cavity's, so the body would come back unchanged: the wall is refused as the pin's
@@ -513,6 +514,17 @@ pub(crate) fn hollow(
     };
     // A cone's apex the wall moves away from its axis is capped by the ball about it (the
     // pin's extended offset's vertex caps, WR-531, `crate::apex`).
+    // The body the offset's gate passed whole (row `PF2337`), where capping leaves the
+    // offset as it is: a cap's faces are new and its cut splits the cone's.
+    let crate::join::Gated {
+        done: other,
+        passed,
+    } = other;
+    let passed = if crate::apex::caps(body, &asks, join) {
+        None
+    } else {
+        passed
+    };
     let other =
         crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness))?;
     let work = other.report.work;
@@ -524,11 +536,11 @@ pub(crate) fn hollow(
         return by_boolean(body, &other, &opened, t, work, cx);
     };
     let mut draft = body.edit();
-    if t < 0.0 {
-        inward(&mut draft, body, &other.body, &rims, pair)?;
+    let copies = if t < 0.0 {
+        inward(&mut draft, body, &other.body, &rims, pair)?
     } else {
-        outward(&mut draft, body, &other.body, &rims, pair)?;
-    }
+        outward(&mut draft, body, &other.body, &rims, pair)?
+    };
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
@@ -539,7 +551,12 @@ pub(crate) fn hollow(
         .map(scx_brep::Face::id)
         .filter(|f| !rims.contains_key(f))
         .collect();
-    match gate_new(&made, &kept, cx) {
+    let gated = || {
+        passed.map_or_else(BTreeSet::new, |p| {
+            unchanged(&made, &other.body, &p, &copies)
+        })
+    };
+    match gate_new(&made, &kept, gated, cx) {
         Ok(()) => Ok(Done::new(made, changes, Report::empty(work))),
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
@@ -1063,14 +1080,14 @@ fn lining(draft: &mut Draft, pair: Pair, closed: bool) -> Result<(ShellId, Shell
 }
 
 /// The inward shell: `cavity` copied in, turned to face the material, and each open face
-/// given the cavity's loop on it as a hole, or cut to its band.
+/// given the cavity's loop on it as a hole, or cut to its band. Returns the copies' ids.
 fn inward(
     draft: &mut Draft,
     body: &Brep,
     cavity: &Brep,
     rims: &Rims,
     pair: Pair,
-) -> Result<(), OffsetError> {
+) -> Result<Copied, OffsetError> {
     let (material, hollow) = lining(draft, pair, rims.is_empty())?;
     // The cavity's old void side faces the wall's material now; its solid side the hollow.
     let turn = Turn {
@@ -1082,7 +1099,7 @@ fn inward(
         .map(scx_brep::Face::id)
         .filter(|f| !rims.contains_key(f))
         .collect();
-    let edges = copy_in(draft, body, cavity, &faces, &[], turn)?;
+    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], turn)?;
     for (&o, rim) in rims {
         let (Some(rim_face), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
@@ -1110,7 +1127,7 @@ fn inward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops.push(hole);
     }
-    Ok(())
+    Ok(Copied { edges, faces })
 }
 
 /// An edge map into the draft: the body's own edges map to themselves, a copied body's to
@@ -1230,14 +1247,14 @@ fn write_band(
 
 /// The outward shell: `grown` copied in as the outside, the body's faces turned round to
 /// line the cavity, and each open face given the grown face's loop as its outer loop and its
-/// own loop, reversed, as the hole, or cut to its band.
+/// own loop, reversed, as the hole, or cut to its band. Returns the copies' ids.
 fn outward(
     draft: &mut Draft,
     body: &Brep,
     grown: &Brep,
     rims: &Rims,
     pair: Pair,
-) -> Result<(), OffsetError> {
+) -> Result<Copied, OffsetError> {
     let (material, hollow) = lining(draft, pair, rims.is_empty())?;
     for face in body.faces() {
         if rims.contains_key(&face.id()) {
@@ -1264,7 +1281,7 @@ fn outward(
         .filter(|(_, r)| matches!(r, Rim::Hole))
         .map(|(&o, _)| o)
         .collect();
-    let edges = copy_in(draft, body, grown, &faces, &holes, turn)?;
+    let Copied { edges, faces } = copy_in(draft, body, grown, &faces, &holes, turn)?;
     for (&o, rim) in rims {
         let (Some(own), Some(top)) = (body.face(o), grown.face(o)) else {
             continue;
@@ -1312,12 +1329,12 @@ fn outward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops = vec![outer, hole];
     }
-    Ok(())
+    Ok(Copied { edges, faces })
 }
 
 /// Copies `faces` of `from` (an offset of `body`, its topology kept) into `draft` with their
 /// edges and vertices, and the edges of `rims`' loops, each side sent by `turn`, each record
-/// declared an offset of `body`'s entity of the same id. Returns the copied edges.
+/// declared an offset of `body`'s entity of the same id. Returns the copies' ids.
 fn copy_in(
     draft: &mut Draft,
     body: &Brep,
@@ -1325,7 +1342,7 @@ fn copy_in(
     faces: &[FaceId],
     rims: &[FaceId],
     turn: Turn,
-) -> Result<BTreeMap<EdgeId, EdgeId>, OffsetError> {
+) -> Result<Copied, OffsetError> {
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let mut wanted: BTreeSet<EdgeId> = BTreeSet::new();
@@ -1369,6 +1386,7 @@ fn copy_in(
         edges.insert(e, n);
     }
     let solid = |s: ShellId| from.shell(s).is_some_and(|s| s.region().is_solid());
+    let mut copies: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for &f in faces {
         let Some(face) = from.face(f) else { continue };
         let rec = face.record();
@@ -1383,8 +1401,106 @@ fn copy_in(
                 .derive(n, Origin::Offset(Entity::Face(f)))
                 .map_err(lineage)?;
         }
+        copies.insert(f, n);
     }
-    Ok(edges)
+    Ok(Copied {
+        edges,
+        faces: copies,
+    })
+}
+
+/// What [`copy_in`] copied: each edge and face of the copied body, by its id there, with its
+/// copy's id in the draft.
+struct Copied {
+    edges: BTreeMap<EdgeId, EdgeId>,
+    faces: BTreeMap<FaceId, FaceId>,
+}
+
+/// The faces of `made` copied from `from` ([`Copied`]) that are faces of the body the
+/// offset's gate passed whole (`passed`, of `from`'s ids) by identity, so that no two of them
+/// pass through each other (row `PF2337`, ruled 12-08): the same surface object (an analytic
+/// surface the same value, a net the same allocation), the same loops (each use's edge the
+/// copy of the gated face's edge, its sense, pcurve and interval the same) and the same trim
+/// edges (curve, accuracy and end vertices the same). The gate asked every pair of the gated
+/// body's faces within the coincidence reach at its size, or decided it by construction; a
+/// pair of such copies is the same two point sets with the same shared edges and corners, in a
+/// body at least as large (checked: a shell holds its cavity), whose reach is no smaller, so
+/// it holds no crossing the shell's gate could find. Nothing here reads a distance or a
+/// tolerance: any face a step after the gate touched (`read_nets::back`, a rim, a cap) is
+/// left out and stays asked.
+fn unchanged(made: &Brep, from: &Brep, passed: &Passed, copies: &Copied) -> BTreeSet<FaceId> {
+    let gated = match passed {
+        Passed::Result => from,
+        Passed::Before(b) => b,
+    };
+    let size = |b: &Brep| {
+        b.bounding_box().map(|e| {
+            [e.min(), e.max()]
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .fold(0.0, |m: f64, x| m.max(x.abs()))
+        })
+    };
+    // The coincidence reach grows with the body's largest coordinate (`scx_check`'s `pair`).
+    match (size(gated), size(made)) {
+        (Some(g), Some(m)) if g <= m => {}
+        _ => return BTreeSet::new(),
+    }
+    let same_vertex = |g: VertexId, m: VertexId| match (gated.vertex(g), made.vertex(m)) {
+        (Some(g), Some(m)) => g.record() == m.record(),
+        _ => false,
+    };
+    let same_edge = |g: EdgeId, m: EdgeId| {
+        if copies.edges.get(&g) != Some(&m) {
+            return false;
+        }
+        let (Some(ge), Some(me)) = (gated.edge(g), made.edge(m)) else {
+            return false;
+        };
+        let (gg, mg) = (ge.geometry(), me.geometry());
+        gg.shape == mg.shape
+            && gg.accuracy == mg.accuracy
+            && gg
+                .ends
+                .iter()
+                .zip(&mg.ends)
+                .all(|(&a, &b)| same_vertex(a, b))
+    };
+    let same_loop = |g: &LoopRecord, m: &LoopRecord| {
+        g.uses.len() == m.uses.len()
+            && g.uses.iter().zip(&m.uses).all(|(a, b)| {
+                a.sense == b.sense
+                    && a.geom == b.geom
+                    && a.bound == b.bound
+                    && same_edge(a.edge, b.edge)
+            })
+    };
+    copies
+        .faces
+        .iter()
+        .filter(|&(&g, &m)| {
+            let (Some(gf), Some(mf)) = (gated.face(g), made.face(m)) else {
+                return false;
+            };
+            let (gr, mr) = (gf.record(), mf.record());
+            same_surface(&gr.surface, &mr.surface)
+                && gr.loops.len() == mr.loops.len()
+                && gr.loops.iter().zip(&mr.loops).all(|(a, b)| same_loop(a, b))
+        })
+        .map(|(_, &m)| m)
+        .collect()
+}
+
+/// Whether `a` and `b` are the same surface object: an analytic surface the same value, a
+/// net or definition the same allocation.
+fn same_surface(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(x), Surface::Nurbs(y)) => Arc::ptr_eq(x, y),
+        (Surface::Procedural(x), Surface::Procedural(y)) => Arc::ptr_eq(x, y),
+        (Surface::Nurbs(_) | Surface::Procedural(_), _)
+        | (_, Surface::Nurbs(_) | Surface::Procedural(_)) => false,
+        _ => a == b,
+    }
 }
 
 /// `l` with its edges sent by `edges` (an edge not in it kept).
@@ -1497,5 +1613,85 @@ pub fn offset_sheet(
             Ok(Done::new(made, changes, Report::empty(0)))
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+
+    #[test]
+    fn a_surface_is_the_same_object_by_value_or_by_allocation_never_by_equal_nets() {
+        let plane = scx_surface::Plane::new(Frame::WORLD);
+        let moved = plane.offset(Length::from_mm(1e-9)).unwrap().0;
+        assert!(same_surface(&Surface::Plane(plane), &Surface::Plane(plane)));
+        assert!(!same_surface(
+            &Surface::Plane(plane),
+            &Surface::Plane(moved)
+        ));
+        let over = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
+        let net = Arc::new(Surface::Plane(plane).to_nurbs(&over).unwrap());
+        let a = Surface::Nurbs(Arc::clone(&net));
+        // The same net, a second allocation: equal, but not the same object.
+        let b = Surface::Nurbs(Arc::new((*net).clone()));
+        assert!(same_surface(&a, &a.clone()));
+        assert_eq!(a, b);
+        assert!(!same_surface(&a, &b));
+        assert!(!same_surface(&a, &Surface::Plane(plane)));
+    }
+
+    #[test]
+    fn a_cavity_s_copies_of_the_gated_offset_are_its_faces_but_one_whose_surface_moved() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = scx_make::block(&Frame::WORLD, [20.0, 16.0, 10.0].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let top = body
+            .faces()
+            .find(|f| f.bounding_box().unwrap().min().z > 9.0)
+            .unwrap()
+            .id();
+        let opened = BTreeSet::from([top]);
+        let asks: Vec<(FaceId, Length)> = body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .map(|f| (f, Length::from_mm(-2.0)))
+            .collect();
+        let gated =
+            crate::join::offset_faces_opened(&body, &asks, &opened, Join::Extend, cx).unwrap();
+        // A block's cavity is gated as it stands.
+        assert!(matches!(gated.passed, Some(Passed::Result)));
+        let other = gated.done;
+        let rims = direct(&body, &other, &opened, true).unwrap();
+        let mut draft = body.edit();
+        let copies = inward(&mut draft, &body, &other.body, &rims, pair(&body).unwrap()).unwrap();
+        let (made, _) = draft.finish(cx.doc).unwrap();
+        let all: BTreeSet<FaceId> = copies.faces.values().copied().collect();
+        assert_eq!(all.len(), 5);
+        assert_eq!(unchanged(&made, &other.body, &Passed::Result, &copies), all);
+        // Had the gate passed a body with one face a nanometre off (a step after it moved
+        // that face), that face's copy is asked again; no distance lets it through.
+        let (&f, &copy) = copies.faces.iter().next().unwrap();
+        let mut edit = other.body.edit();
+        edit.edit_face(f, |r| {
+            if let Surface::Plane(p) = &r.surface {
+                r.surface = Surface::Plane(p.offset(Length::from_mm(1e-9)).unwrap().0);
+            }
+        })
+        .unwrap();
+        let (before, _) = edit.finish(cx.doc).unwrap();
+        let mut rest = all.clone();
+        rest.remove(&copy);
+        assert_eq!(
+            unchanged(&made, &other.body, &Passed::Before(before), &copies),
+            rest
+        );
     }
 }

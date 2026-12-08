@@ -628,7 +628,7 @@ fn place(
     // A net ends at its rim, where a plane or cylinder it was read as ([`crate::reading`])
     // runs on: a point past it has its foot on the rim, and no uv there is its own.
     if matches!(of.face.surface(), Surface::Nurbs(_))
-        && foot.distance > ops.coincidence(of.face.accuracy(), acc)
+        && foot.distance > ops.coincidence(of.face.rim_accuracy(), acc)
     {
         return Ok(Place::Outside);
     }

@@ -1,0 +1,310 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 1.5,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                7.0,
+                -7.0,
+                0.0
+              ],
+              "start": [
+                -7.0,
+                -7.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                7.0,
+                7.0,
+                0.0
+              ],
+              "start": [
+                7.0,
+                -7.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -7.0,
+                7.0,
+                0.0
+              ],
+              "start": [
+                7.0,
+                7.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -7.0,
+                -7.0,
+                0.0
+              ],
+              "start": [
+                -7.0,
+                7.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 6.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                7.0,
+                1.5,
+                0.0
+              ],
+              "start": [
+                -7.0,
+                1.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                5.0,
+                7.5,
+                0.0
+              ],
+              "start": [
+                7.0,
+                1.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -5.0,
+                7.5,
+                0.0
+              ],
+              "start": [
+                5.0,
+                7.5,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -7.0,
+                1.5,
+                0.0
+              ],
+              "start": [
+                -5.0,
+                7.5,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -3.0,
+                  -5.0,
+                  7.5
+                ],
+                [
+                  -3.000000000000001,
+                  -7.0,
+                  1.5
+                ]
+              ],
+              "index": 19
+            }
+          ],
+          "points": [
+            [
+              -3.0,
+              -6.0,
+              4.499999999999999
+            ]
+          ],
+          "tolerance": 1.0595957679870065
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "the plate is 14 * 14 * 1.5 = 294 and the block 6 * (14 + 10) / 2 * 6 = 432, so V0 = 726. The side face x = -3 and the end face are at 90 degrees, so the round takes r^2 (1 - pi/4) = 0.214602 mm2 of section along the edge's length sqrt(2^2 + 6^2) = 6.324555 (the planes z = 1.5 and z = 7.5 cut the prism obliquely, which keeps the volume): 1.357261. V = 724.642739",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-09
+    },
+    "volume_mm3": 724.6427388125613,
+    "what": "a 14 x 14 x 1.5 plate (x, y -7 to 7) with a 6 wide block (x -3 to 3) joined on it whose side is the trapezoid 14 long at the foot (y -7 to 7, z 1.5) and 10 long at the top (z 7.5), so its end faces lean back and the foot of the end face at y = -7 is flush with the plate's edge; the slanted edge between the side face x = -3 and the end face at y = -7 rounded 1 (variant A of the thread; the issue quotes Fillet Corner Error: Unable to Make Topology, and this order builds today)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 29,
+      "faces": 13,
+      "vertices": 18
+    }
+  },
+  "records": "20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 669.1801414691638,
+      "body_count": 1,
+      "edges": 29,
+      "faces": 13,
+      "vertices": 18,
+      "volume_mm3": 724.6427388125613
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 14 x 14 x 1.5 plate (x, y -7 to 7) with a 6 wide block (x -3 to 3) joined on it whose side is the trapezoid 14 long at the foot (y -7 to 7, z 1.5) and 10 long at the top (z 7.5), so its end faces lean back and the foot of the end face at y = -7 is flush with the plate's edge; the slanted edge between the side face x = -3 and the end face at y = -7 rounded 1 (variant A of the thread; the issue quotes Fillet Corner Error: Unable to Make Topology, and this order builds today)",
+  "why_not": []
+}
