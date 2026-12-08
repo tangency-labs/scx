@@ -1812,6 +1812,17 @@ impl<'a> Engine<'a, '_> {
             self.charge(face, 1)?;
             let memo = &mut self.memo;
             let Some(near) = patches(surface, u, vr) else {
+                // Too many patches to read one by one. Where most of them are `v`'s lines
+                // and the cell's `v` span comes more from `s` than from `t`, only splitting
+                // `s` takes it under the cap: a trim running along a `u` line straddles it
+                // by a rounding however far `t` is split, so splitting `t` alone never ends
+                // (PF2314: a G2 fill's 128-span net, its trim along a knot line).
+                if from_s > from_t && u.is_finite() && vr.is_finite() {
+                    let lines = |dir, x: Ivl| rough(surface, dir, x.lo, x.hi).len();
+                    if lines(Dir::V, vr) > lines(Dir::U, u) {
+                        cell.split_t = false;
+                    }
+                }
                 cell.value = Ivl::whole();
                 return Ok(());
             };
