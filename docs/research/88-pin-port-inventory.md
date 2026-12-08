@@ -65617,3 +65617,14 @@ Two application calls that never returned. Neither is a port; both are hangs in 
   far copies now build.
 - sampled: none. retries: none. slow-downs: none (two linear evaluations per
   along-the-axis cylinder/plane section). solidcore bugs: none. pin-shape: none.
+
+## check-undecided-7: SD249 profiled (12-09, not built): where the elbow rounds' Full check spends
+
+- **Measured** (elbow_halves, seams together, the 1 mm round, the Full check alone on one core, instructions:u; "off" is main with the vanishing end's `VANISH_LEVELS` forced to 0, which is CU5-1's sizing undone): inner 169.2e9 -> 221.8e9 (13.3 -> 17.6 s; undecided 2 -> 0), outer 65.9e9 -> 187.0e9 (4.8 -> 14.6 s; 2 -> 0), both 238.9e9 -> 419.8e9 (18.3 -> 33.2 s; 5 -> 1).
+- **Where.** Nearly all of the added work is the general intersector's asks of the tubes' rests, not the band proofs or `corner::widest` (under 0.6 s together). Each rest box of the tube's face less the tube is a thin strip beside the tube's pieces asked against the round's whole box, and each ask costs about 8 ms whatever its size: the survey's knot cells of the round's net over its whole box (`Candidates::new` -> `cells`, about 56% of the ask) and the field trace of the contact the strip meets at the tube's side (about 43%).
+  - Outer: "off" refused the pair (cylinder 0, round 14) at its first ask, `Unresolved`, so it never paid its 265 asks; with the run graded the asks all run and decide it (530 asks over the two tube faces, 5.1 s).
+  - Inner: 197 -> 364 asks a pair. The extra 167 come from the graded run: about 20 more tube pieces an end, which `Strip::beyond` (box less each hole in turn, `corner::less`) cuts into about 110 slivers at one end and 45 at the other.
+- So the slow-down is the price of the decisions (the outer and both asks ran to an answer where before they stopped at a refusal), plus the slivers the graded pieces add.
+- **Tried, not kept.** Cutting each ask's box on a NURBS face to the hull of its knot cells within the reach of the other box's image (the "Asks apart" rule cell by cell, the cells enclosed once a pair) took a sliver's ask from about 8 ms to 1.1 ms but lost decisions: the inner and outer each left two `FacesCross { why: Precision }` with depth brackets up to 27.6 on the cut asks, so a branch traced to the cut rim is scored differently. Not kept; the patch is not in the tree.
+- **Next.** (1) Find why a branch on a cut box scores `Precision` (the scorer may read the ask's extents), then retry the cut: it would take the asks' fixed cost out everywhere, not only here. (2) Fewer slivers from a tube's holes: a decomposition of the box less the tube that merges columns (about 2 boxes a hole, not 3 to 5). (3) Or let the survey reuse one side's cells across a pair's asks (an scx-ssi API).
+- sampled: none. retries: none. slow-downs: none added (profile only). solidcore bugs: none. pin-shape: none.
