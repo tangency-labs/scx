@@ -64,6 +64,9 @@
 //!   the pin function it follows, every site that gives it and every `built sampled` count row,
 //!   generated between markers in `docs/05-status.md` (`ledger.rs`). `lint` checks that the code
 //!   says all of it for every kind, not that the block is current (`--check`, outside the gate).
+//! - `owed-ratchet`: lowers `xtask/owed-ratchet.txt`, the per-crate census of sampled sites
+//!   written outside the typed forms (`Owing`) and of `Option<Owed>` types, which `lint` holds
+//!   from rising (`ledger.rs`).
 //! - `warm-target prepare|seal --target DIR`: let CI reuse the `target/` directory a disk carries from main,
 //!   marking only the files that differ from the tree it was built from (`warm_target.rs`).
 //! - `test-list [crate ...]`: rewrite `tests/all.rs`, the one test program of a big crate, from its
@@ -127,12 +130,13 @@ fn main() -> ExitCode {
         Some("corpus") => corpus::run(&root, args.get(1..).unwrap_or(&[])),
         Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
+        Some("owed-ratchet") => ledger::run_ratchet(&root),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | owed-ratchet | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {

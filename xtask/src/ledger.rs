@@ -30,6 +30,23 @@
 //! [`check`] is the part of `cargo xtask lint`: every kind has a proof, an exact pin method,
 //! and a site or a reason to have none, and no case owes a kind without a site. `--check`
 //! compares the written block instead; no gate runs it (docs may lag, 04's docs-drift rule).
+//!
+//! **The typed boundary** (scx-num `cert::Owing`; the sampled-boundary spec). A site written
+//! through the typed forms gives its kind as the first argument of `Owing::sampled(..)` or
+//! `sampled(..)`, inside the closure of `Owing::of(..)`, or as a debt paid with `owe_at(..)`
+//! (`Debts`). Any other site but a retry's tag is an old one, and the census counts it per
+//! crate, with every `Option<Owed>` written as a field's type or a function's return type;
+//! [`RATCHET`] holds the counts, which may only go down (`cargo xtask owed-ratchet` lowers
+//! them). The lints:
+//!
+//! - L1: no answer of a function returning `Owing` is dropped by `let _ =` or `drop(..)`
+//!   (`Owing::abandon` names the choice); the compiler's `let_underscore_must_use` covers the
+//!   rest.
+//! - L2/L3: the ratchet.
+//! - P2: a function marked `#[proof_owed(Owed::X)]` (scx-marks) builds no proof and no exact
+//!   answer (`Proved`, `Owing::exact`, `Owing::of`) and gives `X` through `Owing::sampled` or
+//!   `sampled(..)`. Its sites of `X` are listed **always** sampled; a site inside `Owing::of`
+//!   is listed **conditional**.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -50,7 +67,16 @@ const END: &str = "<!-- sampled-ledger:end -->";
 const TABLE: &str = "crates/scx-num/src/cert/owed.rs";
 const DOCS: &str = "crates/scx-num/src/cert/owed";
 /// Files that name every kind without giving one: the definition and the wire mappings.
-const NOT_SITES: &[&str] = &["scx-num/src/cert.rs", "scx-record/src/body.rs"];
+const NOT_SITES: &[&str] = &[
+    "scx-num/src/cert.rs",
+    "scx-num/src/cert/owing.rs",
+    "scx-record/src/body.rs",
+];
+/// The retry tags, which the census leaves out: a retry is noted in the scratch by its own
+/// rule (`Scratch::owe`, each retry declared at its site), not paid as a sampled answer.
+const RETRIES: &[&str] = &["PinRetry", "ScxRetry"];
+/// The census of old-form sites and `Option<Owed>` types per crate, which may only go down.
+const RATCHET: &str = "xtask/owed-ratchet.txt";
 const PIN_FNS: &str = "docs/research/88-data/pin_fn_ledger.tsv";
 /// The pin method of a kind the pin has no twin for (`ScxRetry`: a retry scx added itself);
 /// its sites name what they fall back to instead.
@@ -157,8 +183,45 @@ struct Scan {
     dir: PathBuf,
     /// The functions and constants around the node, outermost first.
     within: Vec<String>,
+    /// The `#[proof_owed]` mark of each function around the node, as `within`.
+    marks: Vec<Mark>,
+    /// The typed forms around the node, outermost first.
+    forms: Vec<Form>,
     sites: BTreeMap<String, Vec<String>>,
     errors: Vec<String>,
+    /// Old-form sites ([`Form`] none) and `Option<Owed>` types in this crate.
+    census: Census,
+    /// The functions returning an `Owing`, by name.
+    owing_fns: BTreeSet<String>,
+    /// Each answer dropped by `let _ =` or `drop(..)`: where, and the function that gave it.
+    drops: Vec<(String, String)>,
+}
+
+/// A typed form a kind is given through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// The first argument of `Owing::sampled(..)` or `sampled(..)`.
+    Sampled,
+    /// Inside `Owing::of(..)`.
+    Of,
+    /// A debt paid: `owe_at(..)`.
+    Pay,
+}
+
+/// A function's `#[proof_owed]` mark.
+#[derive(Debug, Clone, Default)]
+struct Mark {
+    /// The kind it names; `None` for an unmarked function or a constant.
+    kind: Option<String>,
+    /// Whether it gave that kind through `Owing::sampled` or `sampled(..)`.
+    gave: bool,
+}
+
+/// One crate's old-form sites and `Option<Owed>` types.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Census {
+    old_sites: usize,
+    option_owed: usize,
 }
 
 impl Scan {
@@ -195,9 +258,102 @@ impl Scan {
             ));
         } else if name.starts_with(char::is_uppercase) {
             let within = self.within.last().map_or("", String::as_str);
+            let mark = self.marks.last_mut();
+            let always = mark.is_some_and(|m| {
+                let named = m.kind.as_deref() == Some(name);
+                m.gave |= named && self.forms.last() == Some(&Form::Sampled);
+                named
+            });
+            let tag = if always {
+                ", always"
+            } else if self.forms.contains(&Form::Of) {
+                ", conditional"
+            } else {
+                ""
+            };
+            // a retry's tag has its own rule (an RD row, `Owed::PinRetry`/`ScxRetry` noted in
+            // the scratch), not the boundary's
+            if self.forms.is_empty() && !RETRIES.contains(&name) {
+                self.census.old_sites += 1;
+            }
             // No line: the block changes only when a site does, not when code above it moves.
-            let site = format!("{} ({within})", self.rel());
+            let site = format!("{} ({within}{tag})", self.rel());
             self.sites.entry(name.to_string()).or_default().push(site);
+        }
+    }
+
+    /// Visits `args` inside `form` where there is one.
+    fn args<'a>(&mut self, form: Option<Form>, args: impl IntoIterator<Item = &'a syn::Expr>) {
+        if let Some(f) = form {
+            self.forms.push(f);
+        }
+        for a in args {
+            self.visit_expr(a);
+        }
+        if form.is_some() {
+            self.forms.pop();
+        }
+    }
+
+    /// An answer dropped by `let _ =` or `drop(..)`: an error where it is built right there,
+    /// else noted with the function that gave it, which is an error if that one returns an
+    /// `Owing` ([`sites`] decides once every crate is read).
+    fn dropped(&mut self, e: &syn::Expr, line: usize) {
+        let at = format!("{}:{line}", self.rel());
+        match e {
+            syn::Expr::Try(t) => self.dropped(&t.expr, line),
+            syn::Expr::Paren(p) => self.dropped(&p.expr, line),
+            syn::Expr::Call(c) => {
+                if let syn::Expr::Path(p) = &*c.func {
+                    let segs: Vec<String> = p
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    if segs.iter().any(|s| s == "Owing") || typed_sampled(&segs, &c.args) {
+                        self.errors.push(format!(
+                            "{at}: L1: a sampled answer is dropped; pay it, carry it, or \
+                             `abandon()` a candidate not chosen"
+                        ));
+                    } else if let Some(name) = segs.last() {
+                        self.drops.push((at, name.clone()));
+                    }
+                }
+            }
+            syn::Expr::MethodCall(m) => self.drops.push((at, m.method.to_string())),
+            _ => {}
+        }
+    }
+
+    /// Enters a function: its name and its `#[proof_owed]` mark, then P2 on the way out.
+    fn function(
+        &mut self,
+        sig: &syn::Signature,
+        attrs: &[syn::Attribute],
+        f: impl FnOnce(&mut Self),
+    ) {
+        let name = sig.ident.to_string();
+        if let syn::ReturnType::Type(_, ty) = &sig.output
+            && names(ty, "Owing")
+        {
+            self.owing_fns.insert(name.clone());
+        }
+        let kind = attrs.iter().find_map(proof_owed);
+        self.marks.push(Mark {
+            kind: kind.clone(),
+            gave: false,
+        });
+        self.inside(name.clone(), f);
+        let mark = self.marks.pop().unwrap_or_default();
+        if let Some(k) = kind
+            && !mark.gave
+        {
+            let at = format!("{}:{}", self.rel(), sig.ident.span().start().line);
+            self.errors.push(format!(
+                "{at}: P2: {name} is #[proof_owed(Owed::{k})] and gives no \
+                 `Owing::sampled(Owed::{k}, ..)`"
+            ));
         }
     }
 
@@ -250,6 +406,70 @@ impl Scan {
         f(self);
         self.within.pop();
     }
+
+    fn constant(&mut self, name: String, f: impl FnOnce(&mut Self)) {
+        self.marks.push(Mark::default());
+        self.inside(name, f);
+        self.marks.pop();
+    }
+}
+
+/// The kind a `#[proof_owed(Owed::X)]` attribute names.
+fn proof_owed(a: &syn::Attribute) -> Option<String> {
+    if a.path().segments.last()?.ident != "proof_owed" {
+        return None;
+    }
+    let syn::Meta::List(l) = &a.meta else {
+        return None;
+    };
+    let t = l.tokens.to_string().replace(' ', "");
+    t.strip_prefix("Owed::").map(str::to_string)
+}
+
+/// Whether `ty` names `ident` anywhere (`Result<Option<Owing<T>>, E>` names `Owing`).
+fn names(ty: &syn::Type, ident: &str) -> bool {
+    struct Find<'s>(&'s str, bool);
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_path_segment(&mut self, s: &'a syn::PathSegment) {
+            self.1 |= s.ident == self.0;
+            visit::visit_path_segment(self, s);
+        }
+    }
+    let mut f = Find(ident, false);
+    f.visit_type(ty);
+    f.1
+}
+
+/// How many `Option<Owed>` `ty` holds.
+fn option_owed(ty: &syn::Type) -> usize {
+    struct Count(usize);
+    impl<'a> Visit<'a> for Count {
+        fn visit_path_segment(&mut self, s: &'a syn::PathSegment) {
+            if s.ident == "Option"
+                && let syn::PathArguments::AngleBracketed(a) = &s.arguments
+                && a.args.iter().any(|g| {
+                    matches!(g, syn::GenericArgument::Type(syn::Type::Path(p))
+                        if p.path.segments.last().is_some_and(|l| l.ident == "Owed"))
+                })
+            {
+                self.0 += 1;
+            }
+            visit::visit_path_segment(self, s);
+        }
+    }
+    let mut c = Count(0);
+    c.visit_type(ty);
+    c.0
+}
+
+/// Whether a call of `segs` with `args` is `Owing::sampled(Owed::X, ..)` or
+/// `sampled(Owed::X, ..)`: the typed form, its first argument a kind.
+fn typed_sampled<'a>(segs: &[String], args: impl IntoIterator<Item = &'a syn::Expr>) -> bool {
+    segs.last().is_some_and(|l| l == "sampled")
+        && args.into_iter().next().is_some_and(|a| {
+            matches!(a, syn::Expr::Path(p)
+                if p.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "Owed"))
+        })
 }
 
 fn item_attrs(i: &syn::Item) -> &[syn::Attribute] {
@@ -301,33 +521,76 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
-        self.inside(f.sig.ident.to_string(), |s| visit::visit_item_fn(s, f));
+        self.function(&f.sig, &f.attrs, |s| visit::visit_item_fn(s, f));
     }
 
     fn visit_item_const(&mut self, c: &'a syn::ItemConst) {
-        self.inside(c.ident.to_string(), |s| visit::visit_item_const(s, c));
+        self.constant(c.ident.to_string(), |s| visit::visit_item_const(s, c));
     }
 
     fn visit_item_static(&mut self, c: &'a syn::ItemStatic) {
-        self.inside(c.ident.to_string(), |s| visit::visit_item_static(s, c));
+        self.constant(c.ident.to_string(), |s| visit::visit_item_static(s, c));
     }
 
     fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
         if !is_test(&f.attrs) {
-            self.inside(f.sig.ident.to_string(), |s| {
+            self.function(&f.sig, &f.attrs, |s| {
                 visit::visit_impl_item_fn(s, f);
             });
         }
     }
 
     fn visit_impl_item_const(&mut self, c: &'a syn::ImplItemConst) {
-        self.inside(c.ident.to_string(), |s| visit::visit_impl_item_const(s, c));
+        self.constant(c.ident.to_string(), |s| visit::visit_impl_item_const(s, c));
     }
 
     fn visit_trait_item_fn(&mut self, f: &'a syn::TraitItemFn) {
-        self.inside(f.sig.ident.to_string(), |s| {
+        self.function(&f.sig, &f.attrs, |s| {
             visit::visit_trait_item_fn(s, f);
         });
+    }
+
+    fn visit_field(&mut self, f: &'a syn::Field) {
+        self.census.option_owed += option_owed(&f.ty);
+        visit::visit_field(self, f);
+    }
+
+    fn visit_signature(&mut self, s: &'a syn::Signature) {
+        if let syn::ReturnType::Type(_, ty) = &s.output {
+            self.census.option_owed += option_owed(ty);
+        }
+        visit::visit_signature(self, s);
+    }
+
+    fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+        let segs: Vec<String> = match &*c.func {
+            syn::Expr::Path(p) => p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if segs == ["drop"]
+            && let Some(a) = c.args.first()
+        {
+            self.dropped(a, c.func.span().start().line);
+        }
+        let form = match segs.as_slice() {
+            [.., o, f] if o == "Owing" && f == "of" => Some(Form::Of),
+            [.., f] if f == "owe_at" => Some(Form::Pay),
+            _ if typed_sampled(&segs, &c.args) => Some(Form::Sampled),
+            _ => None,
+        };
+        self.visit_expr(&c.func);
+        self.args(form, &c.args);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
+        self.visit_expr(&m.receiver);
+        let form = (m.method == "owe_at").then_some(Form::Pay);
+        self.args(form, &m.args);
     }
 
     fn visit_item_use(&mut self, u: &'a syn::ItemUse) {
@@ -340,6 +603,9 @@ impl<'a> Visit<'a> for Scan {
     /// record, so no result carries it: an error, not a site. A tag reaches a result through
     /// `cx.scratch.owe(..)`, a `Basis::Sampled`, or a flag returned to a caller that notes it.
     fn visit_local(&mut self, l: &'a syn::Local) {
+        if let (syn::Pat::Wild(w), Some(init)) = (&l.pat, &l.init) {
+            self.dropped(&init.expr, w.span().start().line);
+        }
         if let Some(init) = &l.init
             && let syn::Expr::Path(e) = &*init.expr
             && let Some(of) = e.path.segments.iter().rev().nth(1)
@@ -367,6 +633,25 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
+        if self.marks.last().is_some_and(|m| m.kind.is_some()) {
+            let segs: Vec<String> = e
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            let builds = segs.iter().any(|s| s == "Proved")
+                || matches!(segs.as_slice(), [.., o, f] if o == "Owing" && (f == "exact" || f == "of"));
+            if builds {
+                let within = self.within.last().map_or("", String::as_str);
+                let at = format!("{}:{}", self.rel(), e.span().start().line);
+                self.errors.push(format!(
+                    "{at}: P2: {within} is #[proof_owed] and builds a proof or an exact answer \
+                     (`{}`)",
+                    segs.join("::")
+                ));
+            }
+        }
         let mut last = e.path.segments.iter().rev();
         if let (Some(kind), Some(of)) = (last.next(), last.next())
             && of.ident == "Owed"
@@ -387,22 +672,36 @@ impl<'a> Visit<'a> for Scan {
 /// Every site in the crate whose sources are `crates/<krate>/src`, by kind, and every use
 /// that hides one.
 fn scan(crates: &Path, krate: &str) -> Result<Scan, String> {
-    let mut s = Scan {
-        crates: crates.to_path_buf(),
-        file: PathBuf::new(),
-        dir: PathBuf::new(),
-        within: Vec::new(),
-        sites: BTreeMap::new(),
-        errors: Vec::new(),
-    };
+    let mut s = Scan::new(crates.to_path_buf(), PathBuf::new());
     s.module(crates.join(krate).join("src/lib.rs"))?;
     Ok(s)
 }
 
+impl Scan {
+    fn new(crates: PathBuf, file: PathBuf) -> Self {
+        Self {
+            crates,
+            file,
+            dir: PathBuf::new(),
+            within: Vec::new(),
+            marks: Vec::new(),
+            forms: Vec::new(),
+            sites: BTreeMap::new(),
+            errors: Vec::new(),
+            census: Census::default(),
+            owing_fns: BTreeSet::new(),
+            drops: Vec::new(),
+        }
+    }
+}
+
 /// Every site of every library crate, by kind: `crate/src/path.rs (function)`, one entry
-/// an expression (a function giving a kind twice is listed twice).
-fn sites(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// an expression (a function giving a kind twice is listed twice), and each crate's census.
+fn sites(root: &Path) -> Result<Found, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut census = BTreeMap::new();
+    let mut owing_fns = BTreeSet::new();
+    let mut drops = Vec::new();
     let mut errors = Vec::new();
     let mut libs: Vec<String> = layer_roles(root)?
         .roles
@@ -417,12 +716,119 @@ fn sites(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
             out.entry(k).or_default().extend(v);
         }
         errors.extend(s.errors);
+        census.insert(krate, s.census);
+        owing_fns.extend(s.owing_fns);
+        drops.extend(s.drops);
+    }
+    for (at, name) in drops {
+        if owing_fns.contains(&name) {
+            errors.push(format!(
+                "{at}: L1: the sampled answer of {name} (an `Owing`) is dropped; pay it, carry \
+                 it, or `abandon()` a candidate not chosen"
+            ));
+        }
     }
     if errors.is_empty() {
-        Ok(out)
+        Ok(Found { sites: out, census })
     } else {
         Err(format!("sampled-ledger:\n  {}", errors.join("\n  ")))
     }
+}
+
+/// What the scan of every library found.
+struct Found {
+    sites: BTreeMap<String, Vec<String>>,
+    census: BTreeMap<String, Census>,
+}
+
+/// The ratchet file's counts, by crate (a crate it does not list holds 0 and 0).
+fn ratchet(text: &str) -> Result<BTreeMap<String, Census>, String> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let [krate, old, opt] = w.as_slice() else {
+            return Err(format!(
+                "{RATCHET}: not `crate old-sites option-owed`: {line}"
+            ));
+        };
+        let n = |v: &str| {
+            v.parse::<usize>()
+                .map_err(|e| format!("{RATCHET}: {line}: {e}"))
+        };
+        out.insert(
+            (*krate).to_string(),
+            Census {
+                old_sites: n(old)?,
+                option_owed: n(opt)?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The ratchet file for `census`.
+fn ratchet_text(census: &BTreeMap<String, Census>) -> String {
+    let mut out = String::from(
+        "# Written for solidcorex. The sampled boundary's ratchet (`cargo xtask lint`; xtask ledger.rs):\n\
+         # per library crate, its sites that name an `Owed` kind outside the typed forms\n\
+         # (`Owing::sampled`, `sampled(..)`, `Owing::of`, `owe_at`) and its `Option<Owed>` fields\n\
+         # and return types. The counts may only go down: `cargo xtask owed-ratchet` lowers them.\n\
+         # crate old-sites option-owed\n",
+    );
+    for (k, c) in census.iter().filter(|(_, c)| **c != Census::default()) {
+        let _ = writeln!(out, "{k} {} {}", c.old_sites, c.option_owed);
+    }
+    out
+}
+
+/// The crates whose census is above the ratchet `held`, and whether any is below it.
+fn over(census: &BTreeMap<String, Census>, held: &BTreeMap<String, Census>) -> (Vec<String>, bool) {
+    let mut out = Vec::new();
+    let mut below = false;
+    for (k, c) in census {
+        let h = held.get(k).copied().unwrap_or_default();
+        if c.old_sites > h.old_sites {
+            out.push(format!(
+                "{k}: L2: {} sites name an Owed kind outside the typed forms (ratchet {}): give a \
+                 new one through `Owing::sampled`, `sampled(..)`, `Owing::of` or `owe_at`",
+                c.old_sites, h.old_sites
+            ));
+        }
+        if c.option_owed > h.option_owed {
+            out.push(format!(
+                "{k}: L3: {} `Option<Owed>` fields or return types (ratchet {}): carry the answer \
+                 as an `Owing<T>`",
+                c.option_owed, h.option_owed
+            ));
+        }
+        below |= c.old_sites < h.old_sites || c.option_owed < h.option_owed;
+    }
+    (out, below)
+}
+
+/// `cargo xtask owed-ratchet`: lowers the ratchet to the census where it is lower; refuses
+/// where it is higher (the same check as the lint).
+pub(crate) fn run_ratchet(root: &Path) -> Result<String, String> {
+    let found = sites(root)?;
+    let path = root.join(RATCHET);
+    let held = ratchet(&read(&path)?)?;
+    let (over, _) = over(&found.census, &held);
+    if !over.is_empty() {
+        return Err(format!("owed-ratchet:\n  {}", over.join("\n  ")));
+    }
+    fs::write(&path, ratchet_text(&found.census)).map_err(|e| format!("{RATCHET}: {e}"))?;
+    Ok(format!("owed-ratchet: {}", census_line(&found.census)))
+}
+
+fn census_line(census: &BTreeMap<String, Census>) -> String {
+    let (o, p) = census
+        .values()
+        .fold((0, 0), |(o, p), c| (o + c.old_sites, p + c.option_owed));
+    format!("{o} old-form sites, {p} Option<Owed> types")
 }
 
 /// Every case, by kind: `count file: key`.
@@ -467,17 +873,20 @@ fn cases(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
 struct Ledger {
     kinds: Vec<Kind>,
     sites: BTreeMap<String, Vec<String>>,
+    census: BTreeMap<String, Census>,
     cases: BTreeMap<String, Vec<String>>,
     pin_fns: BTreeMap<String, String>,
 }
 
 impl Ledger {
     fn of(root: &Path) -> Result<Self, String> {
+        let found = sites(root)?;
         Ok(Self {
             kinds: kinds(&read(&root.join(TABLE))?, |name| {
                 read(&root.join(DOCS).join(format!("{name}.md")))
             })?,
-            sites: sites(root)?,
+            sites: found.sites,
+            census: found.census,
             cases: cases(root)?,
             pin_fns: pin_fns(root)?,
         })
@@ -529,11 +938,20 @@ impl Ledger {
 
     fn counts(&self) -> String {
         let total = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
+        let tagged = |tag: &str| {
+            self.sites
+                .values()
+                .flatten()
+                .filter(|s| s.ends_with(&format!(", {tag})")))
+                .count()
+        };
         format!(
-            "{} kinds ({} unused), {} sites, {} cases",
+            "{} kinds ({} unused), {} sites ({} always, {} conditional), {} cases",
             self.kinds.len(),
             self.kinds.iter().filter(|k| !k.unused.is_empty()).count(),
             total(&self.sites),
+            tagged("always"),
+            tagged("conditional"),
             total(&self.cases)
         )
     }
@@ -586,7 +1004,21 @@ fn splice(text: &str, block: &str) -> Option<String> {
 /// read `docs/05-status.md`.
 pub(crate) fn check(root: &Path) -> Result<String, String> {
     let l = Ledger::of(root)?.sound()?;
-    Ok(format!("sampled-ledger: {}", l.counts()))
+    let held = ratchet(&read(&root.join(RATCHET))?)?;
+    let (over, below) = over(&l.census, &held);
+    if !over.is_empty() {
+        return Err(format!("owed-ratchet:\n  {}", over.join("\n  ")));
+    }
+    let lower = if below {
+        "; below the ratchet: run `cargo xtask owed-ratchet` to lower it"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "sampled-ledger: {}; {}{lower}",
+        l.counts(),
+        census_line(&l.census)
+    ))
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<String, String> {
@@ -629,14 +1061,7 @@ mod tests {
     }
 
     fn scanned(text: &str) -> Scan {
-        let mut s = Scan {
-            crates: PathBuf::new(),
-            file: PathBuf::from("x/src/lib.rs"),
-            dir: PathBuf::new(),
-            within: Vec::new(),
-            sites: BTreeMap::new(),
-            errors: Vec::new(),
-        };
+        let mut s = Scan::new(PathBuf::new(), PathBuf::from("x/src/lib.rs"));
         s.visit_file(&syn::parse_file(text).expect("parses"));
         s
     }
@@ -680,6 +1105,126 @@ mod tests {
     }
 
     #[test]
+    fn the_census_counts_old_forms_and_tags_marked_sites() {
+        let s = scanned(
+            r"
+            struct Run { owed: Option<Owed>, at: Vec<(Option<Owed>, u8)> }
+            fn old() -> Option<Owed> { Some(Owed::A) }
+            fn retry(cx: &mut Cx) { cx.scratch.owe(Owed::PinRetry, None); }
+            #[proof_owed(Owed::B)]
+            fn marked() -> Owing<u8> { Owing::sampled(Owed::B, 1) }
+            fn either(p: bool) -> Owing<u8> { Owing::of(|| (1, (!p).then_some(Owed::C))) }
+            fn paid(cx: &mut Cx, e: Entity) { cx.scratch.owe_at(Owed::D, Located::Entity(e)); }
+            fn block() -> Owing<u8> { sampled(Owed::E, || 2) }
+            ",
+        );
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        let at = |k: &str| s.sites.get(k).cloned().unwrap_or_default();
+        assert_eq!(at("A"), ["x/src/lib.rs (old)"]);
+        assert_eq!(at("B"), ["x/src/lib.rs (marked, always)"]);
+        assert_eq!(at("C"), ["x/src/lib.rs (either, conditional)"]);
+        assert_eq!(at("D"), ["x/src/lib.rs (paid)"]);
+        assert_eq!(at("E"), ["x/src/lib.rs (block)"]);
+        // A and nothing else: the retry has its own rule
+        assert_eq!(
+            s.census,
+            Census {
+                old_sites: 1,
+                option_owed: 3
+            }
+        );
+        assert_eq!(
+            s.owing_fns,
+            ["block", "either", "marked"]
+                .map(str::to_string)
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn a_proof_owed_function_builds_no_proof_and_gives_its_kind() {
+        for (text, n) in [
+            (
+                "#[proof_owed(Owed::B)] fn f() -> Owing<u8> { Owing::sampled(Owed::B, 1) }",
+                0,
+            ),
+            (
+                "#[proof_owed(Owed::B)] fn f() -> Owing<u8> { sampled(Owed::B, || 1) }",
+                0,
+            ),
+            (
+                "#[proof_owed(Owed::B)] fn f() -> Owing<u8> { Owing::exact(1) }",
+                2,
+            ),
+            (
+                "#[proof_owed(Owed::B)] fn f() -> Owing<u8> { Owing::sampled(Owed::C, 1) }",
+                1,
+            ),
+            (
+                "#[proof_owed(Owed::B)] fn f(p: bool) -> Owing<u8> { \
+                 if p { return Proved::by(m).into_owing(); } Owing::sampled(Owed::B, 1) }",
+                1,
+            ),
+            (
+                "impl S { #[proof_owed(Owed::B)] fn f(&self) -> u8 { give(Owed::B) } }",
+                1,
+            ),
+        ] {
+            let s = scanned(text);
+            assert_eq!(s.errors.len(), n, "{text}: {:?}", s.errors);
+            assert!(s.errors.iter().all(|e| e.contains("P2")), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_sampled_answer_is_an_error() {
+        for text in [
+            "fn f() { let _ = Owing::sampled(Owed::A, 1); }",
+            "fn f() { drop(sampled(Owed::A, || 1)); }",
+            "fn f() { let _ = Owing::exact(1); }",
+        ] {
+            let s = scanned(text);
+            assert_eq!(s.errors.len(), 1, "{text}");
+            assert!(s.errors.iter().all(|e| e.contains("L1")), "{text}");
+        }
+        // a call's answer is judged once every crate's Owing functions are known
+        let s = scanned("fn f() { let _ = meet(1)?; drop(x.stations()); let _ = other(); }");
+        assert!(s.errors.is_empty());
+        assert_eq!(
+            s.drops.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
+            ["meet", "stations", "other"]
+        );
+    }
+
+    #[test]
+    fn the_ratchet_only_goes_down() {
+        let held = ratchet("# c\nscx-a 3 1\n\nscx-b 0 2 # note\n").expect("parses");
+        let c = |old_sites, option_owed| Census {
+            old_sites,
+            option_owed,
+        };
+        assert_eq!(held.get("scx-a"), Some(&c(3, 1)));
+        assert!(ratchet("scx-a 3\n").is_err());
+        let now: BTreeMap<String, Census> = [
+            ("scx-a".to_string(), c(3, 1)),
+            ("scx-b".to_string(), c(0, 2)),
+        ]
+        .into();
+        assert_eq!(over(&now, &held), (Vec::new(), false));
+        let lower: BTreeMap<String, Census> = [("scx-a".to_string(), c(2, 1))].into();
+        assert_eq!(over(&lower, &held), (Vec::new(), true));
+        let new: BTreeMap<String, Census> = [
+            ("scx-a".to_string(), c(4, 1)),
+            ("scx-c".to_string(), c(0, 1)),
+        ]
+        .into();
+        let (errors, _) = over(&new, &held);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(ratchet(&ratchet_text(&held)).expect("parses"), held);
+    }
+
+    #[test]
     fn a_use_that_hides_a_site_is_an_error() {
         for text in [
             "use scx_num::cert::Owed::A;",
@@ -709,6 +1254,7 @@ mod tests {
         let mut l = Ledger {
             kinds: declared,
             sites: [at("A")].into(),
+            census: BTreeMap::new(),
             cases: BTreeMap::new(),
             pin_fns: [("k::f".to_string(), "k/src/f.rs:9".to_string())].into(),
         };
@@ -737,6 +1283,7 @@ mod tests {
         let l = Ledger {
             kinds: kinds(text, doc).expect("parses"),
             sites: BTreeMap::new(),
+            census: BTreeMap::new(),
             cases: BTreeMap::new(),
             pin_fns: BTreeMap::new(),
         };
