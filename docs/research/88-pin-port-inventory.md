@@ -64618,3 +64618,28 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - Tests: + scx-surface `gap::tests::a_many_knot_curve_over_a_nurbs_patch_is_bracketed_in_few_cuts` (a 400-span cubic 1e-3 over a tilted NURBS plane, Width(1e-7): the bracket holds the height and the search uses under 800,000 units; 360,600 now, 1,609,660 with the basis form alone). No test removed.
 - Mapping: none (scx's own search). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none (one more curve jet per piece, net -11% to -13% on the search-heavy cases, 0.0% on 854). solidcore bugs: none. pin-shape: none.
+
+## mass / bodyq speed slice 1 as built (12-06, mass-perf8, area-mass-perf8-1): SD221, a volume's inner integral exact on surfaces affine along v
+
+- Case: SD221 (PF1689's ten cases). A volume request on a procedural face whose point is affine along `v` (an extrusion, a drafted wall, a line turned, swept on a path or screwed with no law) ran the inner integral `G(u, v)` through K15 or [K5, K15] like any face. Its two components `n_z` and `z n_z` are polynomials of degree 2 at most along the line: the point is affine in `v`, and so are `S_u` and the normal `S_u x S_v` (`S_v` is constant along it).
+- Change (truth over pin, 12-08 SD221 ruling):
+  - `face.rs` `Inner::flux_exact` is set when the set is `Volume` and `Surface::affine_along_v` holds. It moved into `scx-surface` from `scx-bodyq`, which now reads it there.
+  - Such a face takes one piece of the 3-point Gauss rule (`G3`, exact to degree 5) across each inner window, as a plane does (pin #23863, planes only).
+  - Area and full requests keep the face's rule, since `|n|` is the root of a quadratic along the line.
+- Tried and dropped:
+  - (a) Full requests running G3 on the moments and K15 on the area terms. This adds 3 evaluations per window, and the moments already pass K15 at no cost (staper m6 194.5M -> 219.3M).
+  - (b) `kronrod::integrate` holding each piece to the call's whole floor (the pin's per-piece `scale`) instead of its width's share. It saved up to 26% on halfrev m9, but a fixed-amplitude noise then passes once the piece is narrow enough, after about 2^17 pieces. `knot_spans::a_net_ending_in_a_short_span_holds_its_accuracy` ran for over 22 minutes against 0.03 s, and `kronrod::tests::noise_within_the_reported_rounding_passes` failed. The width share is what refuses noise.
+  - (c) Holding the outer windows to the whole face's scale. This broke `error <= acc * value` on tri at 1e-6, so PF38's share stands.
+- Result:
+  - Mass (m6, m9): every volume, area and stated error is bit-identical on all ten cases.
+  - Volume alone (v6, v9): the last bits moved, each within its error. screw 1382.3007675795157 -> ...154 (error 2.6e-4) and ...507 -> ...5075 (4.0e-8); tri 130.69025438933636 -> ...363 (5.1e-8); axis 169.64600329384837 -> ...484 (3.3e-9).
+  - Errors moved down where the walls' K15 estimates were: staper 2.6377e-9 -> 2.6374e-9; twist 7.2e-11 -> 6.2e-11.
+- Cost: instructions:u per call, one pinned core, best of 3, less an empty run. Main 8407da669 -> this slice.
+  - Volume v6 (v9): staper 93.1M -> 61.7M (93.3M -> 61.9M); screw 200.9M -> 164.9M (285.6M -> 199.3M); tri 270.4M -> 171.0M (270.4M -> 171.0M); axis 107.7M -> 77.4M (107.7M -> 77.4M); twist 41.6M -> 24.4M (41.6M -> 24.4M). On coil, coil10, barrel, conic and halfrev no face is affine along `v` with a volume request; they move within +-0.2% (layout), the same as their evaluations.
+  - Mass m6/m9: unchanged within +-0.1% on every case (the same path; one bool per face attempt).
+- Tests:
+  - scx-paths `helix`: + `a_screwed_square_holds_its_closed_forms_at_each_accuracy`. The screw's volume, height moment, `xx`, `yy`, and the zero `x`, `y`, `xy` against Pappus closed forms at 1e-6 and 1e-9, each miss within the accuracy and the stated error, for mass and a volume alone.
+  - scx-taper `general`: + `a_drafted_round_holds_its_offset_integral_at_each_accuracy`. Four cubics drafted at 5 degrees against the offset integral, mass and volume alone, each held to its own value at 1e-12.
+  - The mass about the origin and a volume alone about the body's reference differ there by 2e-5, each stating about 1e-9. This is on main too, and is filed as PF2371.
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

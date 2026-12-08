@@ -413,6 +413,37 @@ impl Surface {
         dispatch!(self, k => k.to_nurbs(over), n => restrict(n, over), p => p.to_nurbs(over))
     }
 
+    /// Whether a procedural surface is affine in `v` at each `u`: an extrusion `G(u) + v d`
+    /// and a drafted wall `place(G(u) + v (k + t n(u)))` for any generator; and a line
+    /// generator `G(v)` carried by a motion that places the profile by an affine map at each
+    /// `u`: a revolution (a turn about the axis), a path motion
+    /// (`P(a) + R(a) k(a) Rot (C(v) - P0)`) and a screw with no radial law (a turn and a
+    /// lift). Along a `v` line such a surface is a straight segment, so a coordinate is
+    /// affine along it (the tight box reads its sides off the boundary) and the mass
+    /// integrand is a low polynomial in `v` (a volume's inner integral is one Gauss piece). The
+    /// analytic kinds and NURBS surfaces answer `false` whatever their shape: their callers
+    /// treat a plane, cylinder and cone by kind.
+    #[must_use]
+    pub fn affine_along_v(&self) -> bool {
+        let Self::Procedural(p) = self else {
+            return false;
+        };
+        match p.definition() {
+            crate::Definition::Extrusion(_) | crate::Definition::DraftWall(_) => true,
+            crate::Definition::Revolution(r) => {
+                matches!(r.generator(), crate::Generator::Line { .. })
+            }
+            crate::Definition::Sweep(s) => {
+                matches!(s.generator(), crate::Generator::Line { .. })
+                    && match s.motion() {
+                        crate::Motion::Path(_) => true,
+                        crate::Motion::Screw(m) => m.law().is_none_or(crate::RadialLaw::is_nought),
+                    }
+            }
+            _ => false,
+        }
+    }
+
     /// `S(u, v)` (on the pieces above `uv` for a NURBS surface, which is continuous).
     #[inline]
     #[must_use]
