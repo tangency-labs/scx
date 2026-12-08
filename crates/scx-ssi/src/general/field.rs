@@ -155,7 +155,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_algo::bernstein::Bounded;
-use scx_curve::Curve2;
+use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
@@ -2848,6 +2848,34 @@ fn prepared(
                 } else if next > len {
                     len = next;
                     vs.push(v);
+                }
+            }
+        }
+    }
+    // A cut (a rim, a seam, a node) falls wherever the chain crosses it between two
+    // vertices; one within test 15's zone of the next vertex would write a span the body
+    // check reads as an inner pole ([`INNER_POLE_ZONE`], PF2247: a sphere's seam cut 2.4e-7
+    // short of the vertex after it, beside the pole). That vertex is dropped and the cut
+    // stays. The chord from the cut to the vertex after lies, at each parameter, within the
+    // dropped gap of the chord from the dropped vertex to the same one (the two differ by
+    // `(1 - s) (cut - dropped)`), so the cut's bound takes the larger of the two ends' bounds
+    // plus the gap.
+    if !closed {
+        for at_start in [true, false] {
+            let n = vs.len();
+            if n < 3 {
+                break;
+            }
+            let (end, next) = if at_start { (0, 1) } else { (n - 1, n - 2) };
+            let (Some(e), Some(d)) = (vs.get(end).copied(), vs.get(next).copied()) else {
+                break;
+            };
+            let gap = (d.p - e.p).length();
+            if gap <= INNER_POLE_ZONE {
+                vs.remove(next);
+                let end = if at_start { 0 } else { n - 2 };
+                if let Some(slot) = vs.get_mut(end) {
+                    slot.err = up(e.err.max(d.err) + up(gap));
                 }
             }
         }

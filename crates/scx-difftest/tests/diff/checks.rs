@@ -59,94 +59,14 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-1168360e2b48bbde#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-2532d34ab2df9fd3#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-2f6b76d2cde39039#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-3120b7cfb391f75f#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-3a0081acf089aa75#0",
         kinds: "FacesCross",
         row: "PF2248",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-3f4d5097ba5b681d#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-43244034a2a4937a#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-4d62d2a7227958ad#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-4dfb55ab30c09ed2#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-502478d018f78597#0",
-        kinds: "CurveShape:EndPoles,CurveShape:InnerPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-511d9b21a96d1f12#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-53d3b336e0faab60#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-58115ce62314cd34#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-5ab051ab30e24d8b#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-613001cb1c36a840#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-6259e9f4a382cb6d#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
         kinds: "LoopsCross",
         row: "PF2250",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-64f6470e8a8569c0#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-6ca2424b22cd8ad5#0",
@@ -159,29 +79,9 @@ const KNOWN: &[Known] = &[
         row: "PF2249",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-8a6683ab1d1e8c46#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-8f99631baf9fdf77#0",
         kinds: "FacesCross",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-9c19f36768014df7#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-a36e4810be3a74c2#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-a71c18a1c5ecb756#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-b3ba3cc356aa4326#0",
@@ -189,19 +89,9 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-c5192122ad6d3167#0",
-        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-c883c8017492030a#0",
         kinds: "EdgesWithinCoincidence",
         row: "PF2119",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-cb7c30eaf8ab9745#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
@@ -212,11 +102,6 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
         kinds: "FacesCross",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-e3ba1db280ceaf1d#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-ecf33cd2271a5893#0",
