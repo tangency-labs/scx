@@ -21,9 +21,10 @@
 //!
 //! **When.** An asked edge's end `c`; an edge `E` at `c`, not asked, between faces on two
 //! surfaces; `E`'s other end `v` of three edges: `E`, an edge not asked, and a split `S` (two
-//! faces of one surface, [`splits_at`]) not asked; `v` within the reach of the largest ask
-//! at `c` (its scale and the zone). `S`'s other end is joined too where it is a vertex of the
-//! same kind (three edges, the other two not asked).
+//! faces of one surface, [`splits_at`], not along that surface's own seam, [`on_seam`]) not
+//! asked; `v` within the reach of the largest ask at `c` (its scale and the zone). `S`'s
+//! other end is joined too where it is a vertex of the same kind (three edges, the other two
+//! not asked).
 //!
 //! **Nothing to put back.** Where the split's curve cuts nothing of that face (the imprint's
 //! certified [`CutRefusal::Misses`]: the whole split lay in what the blend took, or along its
@@ -35,7 +36,8 @@
 
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, imprint_curves};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::seam::seam_frame;
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -89,7 +91,7 @@ fn edges_at(body: &Brep, v: VertexId) -> Vec<EdgeId> {
     body.vertex(v)
         .into_iter()
         .flat_map(scx_brep::Vertex::edges)
-        .map(scx_brep::Edge::id)
+        .map(Edge::id)
         .collect()
 }
 
@@ -104,11 +106,49 @@ fn sharp(body: &Brep, e: EdgeId) -> bool {
     matches!(faces.as_slice(), &[a, b] if a != b && surface(a) != surface(b))
 }
 
+/// Whether split `s` runs along the seam of its closed surface (the `u = 0` half-plane of
+/// [`seam_frame`], the axis included: a sphere's meridian to its pole): its two ends and its
+/// curve's middle, each within its accuracy and the zone. Such a split is the seam's own
+/// route's ([`crate::seam_pieces::off_seam_splits`], row `PF2226`, or the rail handed across
+/// it, row `BL9o`); merged out here, its curve lies on the merged face's seam and is not
+/// imprinted back (the cut dangles: the pin tests' lone round over the lobes' seam and the
+/// capped tube's foot beside its cap's seam, and blend-track 20980). Reads only.
+fn on_seam(body: &Brep, s: Edge<'_>) -> bool {
+    let Some(fin) = s.fins().next() else {
+        return false;
+    };
+    let Some(face) = body.face(fin.face) else {
+        return false;
+    };
+    let Ok(frame) = seam_frame(face.surface(), fin.face) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = s.shape() else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    let within =
+        |acc: Option<&scx_num::cert::Recorded>| acc.map_or(zone, |a| a.acc.length().mm().max(zone));
+    let (ruling, across) = (frame.x().as_vec(), frame.y().as_vec());
+    let on = |p: scx_num::vector3d::Point3, w: f64| {
+        let d = p - frame.origin();
+        d.dot(ruling) >= -w && d.dot(across).abs() <= w
+    };
+    s.ends().iter().all(|&v| {
+        body.vertex(v)
+            .is_some_and(|x| on(x.point(), within(x.accuracy())))
+    }) && on(curve.point(interval.mid()), within(s.accuracy()))
+}
+
 /// Whether `v` holds three edges: one split of one surface not asked, and two edges not
-/// asked that are not splits. The split, if so.
+/// asked that are not splits. The split, if so. A split along its closed surface's own seam
+/// ([`on_seam`]) is not one.
 fn split_vertex(body: &Brep, v: VertexId, asked: &impl Fn(EdgeId) -> bool) -> Option<EdgeId> {
     let edges = edges_at(body, v);
-    let splits: Vec<EdgeId> = splits_at(body, v).map(scx_brep::Edge::id).collect();
+    let splits: Vec<EdgeId> = splits_at(body, v)
+        .filter(|&s| !on_seam(body, s))
+        .map(Edge::id)
+        .collect();
     (edges.len() == 3 && splits.len() == 1 && !edges.iter().any(|&e| asked(e)))
         .then(|| splits.first().copied())
         .flatten()
