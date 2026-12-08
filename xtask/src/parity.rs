@@ -597,7 +597,9 @@ fn fillets(rest: &str, pin_verdict: Option<&str>) -> Judged {
         },
         (_, _) if !pin_done => judged(Group::NotCompared, pin, truth, "pin not run"),
         ("built", _) => match verdict {
-            // a Sampled build with the pin refusing passed on its truth alone (`sampled::passes`)
+            // a Sampled build with the pin refusing passed on a met truth alone: `sampled::passes`
+            // with no pin volume is true only for `Some(true)`; one with no truth or a missed one
+            // lands `MISSED`, not here
             "truth" | "sampled" => judged(Group::ScxBetter, pin, truth, "pin refuses"),
             _ => judged(Group::Undecided, pin, truth, "pin refuses, no truth"),
         },
