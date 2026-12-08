@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::Curve;
+use scx_marks::proof_owed;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Owed, Owing, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -49,6 +50,33 @@ pub(crate) enum Far {
 pub(crate) struct Stations {
     pub(crate) curve: Curve,
     pub(crate) record: Arc<Recorded>,
+}
+
+impl Stations {
+    /// `curve` with the record of its largest deviation `dev_mm`, its debt paid into the
+    /// record: [`Basis::Sampled`] owing it (a curve owing nothing would be recorded
+    /// [`Basis::Measured`], its deviation measured at the stations, not proved).
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetDefect::NotFinite`] where `dev_mm` is not finite: the sampling failed, which
+    /// says nothing of whether the faces meet (PF1549).
+    fn recorded(curve: Owing<Curve>, dev_mm: f64) -> Result<Self, OffsetError> {
+        let Some(acc) = Accuracy::new(Length::from_mm(dev_mm)) else {
+            let cause =
+                curve
+                    .owed()
+                    .map_or(OffsetDefect::Geometry, |owed| OffsetDefect::NotFinite {
+                        owed,
+                    });
+            return Err(OffsetError::Defect(cause));
+        };
+        let (curve, record) = curve.into_record(acc, Basis::Measured);
+        Ok(Self {
+            curve,
+            record: Arc::new(record),
+        })
+    }
 }
 
 /// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
@@ -122,6 +150,7 @@ fn station(
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
 /// [`OffsetDefect::NotFinite`] where the cubic deviates by no finite distance (PF1549).
 #[allow(clippy::too_many_arguments)]
+#[proof_owed(Owed::CreaseStations)]
 pub(crate) fn station_meet(
     [sa, sb]: [&Surface; 2],
     bound: f64,
@@ -277,8 +306,8 @@ pub(crate) fn station_meet(
             .map(|(t, p)| (c.point(*t) - *p).length())
             .fold(0.0_f64, f64::max);
         if dev <= within {
-            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
-            return Ok(Some(Stations { curve: c, record }));
+            let met = Owing::sampled(Owed::CreaseStations, c);
+            return Stations::recorded(met, dev + bound).map(Some);
         }
         // a cubic's error falls with the spans; where doubling them no longer brings it down
         // the stations are at their rounding, and the meet is refused
@@ -502,6 +531,7 @@ enum Smooth {
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
 /// [`OffsetDefect::NotFinite`] where the cubic deviates by no finite distance (PF1549).
+#[proof_owed(Owed::CreaseStations)]
 fn smooth_image(
     (curve, interval): (&Curve, Extent1d),
     moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
@@ -566,8 +596,8 @@ fn smooth_image(
             if !points.iter().all(|&(_, p)| on(p, budget)) {
                 return Ok(Smooth::Refused);
             }
-            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
-            return Ok(Smooth::Image(Stations { curve: c, record }));
+            let moved = Owing::sampled(Owed::CreaseStations, c);
+            return Stations::recorded(moved, dev + bound).map(Smooth::Image);
         }
         if dev >= last {
             return Ok(Smooth::Refused);

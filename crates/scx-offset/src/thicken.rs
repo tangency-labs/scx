@@ -50,14 +50,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, Located, Report, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, Given,
     LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Debts, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -750,11 +750,12 @@ impl Read {
         for (&e, &[f, g]) in ended {
             out.insert((new(f)?, new(g)?));
             let image = built.edges.get(&e).copied().ok_or_else(defect)?;
-            cx.scratch
-                .owe(Owed::CreaseStations, Some(Entity::Edge(image)));
+            let at = Located::Entity(Entity::Edge(image));
+            cx.scratch.owe_at(Owed::CreaseStations, at);
             if kept_moved {
                 out.insert((f, g));
-                cx.scratch.owe(Owed::CreaseStations, Some(Entity::Edge(e)));
+                let at = Located::Entity(Entity::Edge(e));
+                cx.scratch.owe_at(Owed::CreaseStations, at);
             }
         }
         Ok(out)

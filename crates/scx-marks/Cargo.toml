@@ -1,0 +1,18 @@
+# Written for solidcorex.
+[package]
+name = "scx-marks"
+description = "Markers the sampled-tier ledger reads from the source: attributes that compile to the item unchanged"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+# No dependencies: the markers are read by `cargo xtask sampled-ledger`, not by the compiler.
+[dependencies]
+
+[lints]
+workspace = true

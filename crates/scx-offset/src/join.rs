@@ -51,7 +51,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, Located, Report, record_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -59,7 +59,7 @@ use scx_local::{
     LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
     touching_loops_hold,
 };
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Debts, Owed};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -616,8 +616,8 @@ fn replaced_on_nets(
         // the creases met at stations keep their ids, written with their records
         for e in owed {
             if done.body.edge(e).is_some() {
-                cx.scratch
-                    .owe(Owed::CreaseStations, Some(scx_brep::Entity::Edge(e)));
+                let at = Located::Entity(scx_brep::Entity::Edge(e));
+                cx.scratch.owe_at(Owed::CreaseStations, at);
             }
         }
     }

@@ -26,6 +26,8 @@ scx-curve = { path = "../scx-curve" }
 scx-local = { path = "../scx-local" }
 # The shell's plane reading: the cavity revolved or extruded from its section (CO13).
 scx-make = { path = "../scx-make" }
+# The sampled-tier marks the ledger reads (`#[proof_owed]`).
+scx-marks = { path = "../scx-marks" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 # A result plane face's loops read as a region (no crossing; OF3a).

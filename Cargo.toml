@@ -2,6 +2,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/scx-marks",
     "crates/scx-num",
     "crates/scx-profile",
     "crates/scx-nurbs",
@@ -67,6 +68,7 @@ members = [
 exclude = ["crates/scx-pin-record", "crates/scx-bench", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
+    "crates/scx-marks",
     "crates/scx-num",
     "crates/scx-profile",
     "crates/scx-nurbs",

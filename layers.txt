@@ -1,5 +1,6 @@
 # Written for solidcorex. The libraries, bottom to top: a crate may depend (normal, build or
 # dev) only on crates listed above it. Checked by `cargo xtask layers`.
+scx-marks
 scx-num
 scx-cadir-model
 scx-profile

@@ -36,6 +36,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-interchange",
     "scx-local",
     "scx-make",
+    "scx-marks",
     "scx-mass",
     "scx-mesh",
     "scx-num",

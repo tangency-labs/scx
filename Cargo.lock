@@ -588,6 +588,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-marks"
+version = "0.1.0"
+
+[[package]]
 name = "scx-mass"
 version = "0.1.0"
 dependencies = [
@@ -659,6 +663,7 @@ dependencies = [
  "scx-curve",
  "scx-local",
  "scx-make",
+ "scx-marks",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
