@@ -17,13 +17,23 @@
 //!
 //! The stations are solved by the blend's own station system; the sheet between them is
 //! the loft's interpolant, so the sections are sampled, not certified.
+//!
+//! **Seam sections** ([`chords_and_seams`]). Where a foot crosses a seam between two
+//! stations, its rail has a corner there (a ball rolled over a seam where the support's
+//! curvature jumps turns its rail by a jump of its tangent), which the loft's interpolant
+//! would round off. The section where the foot is on the seam is solved on the support the
+//! foot leaves, by false position on the foot's signed distance from the seam's curve across
+//! the face, so the sheet can turn its corner there: the pin's sheet is one piece per pair of
+//! supports, split where its rail rolls over a seam (`Recovery::split_rail`).
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, FaceId, UvSide};
+use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{side_across, smooth_neighbours};
@@ -44,7 +54,15 @@ struct Rolling<'a> {
     run: &'a Run,
     faces: [FaceId; 2],
     blend: Blend,
+    /// The seam of the last swap ([`Rolling::swap`]).
+    seam: Option<EdgeId>,
 }
+
+/// A section solved where a foot lies on a seam: its parameter and section (the module docs).
+pub(crate) type SeamSection = (f64, Chord);
+
+/// The most false-position steps of a seam section's solve.
+const SEAM_STEPS: usize = 40;
 
 /// The parameters a run's stations may take: from the least to the greatest end of its
 /// rails (so past the chain's ends where a rail runs on).
@@ -73,6 +91,43 @@ pub(crate) fn chords_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Chord>, TraceError> {
+    marched(body, run, ts, proved, tol, None, budget, stop)
+}
+
+/// [`chords_at`] proved, with the seam sections between them: for each pair of neighbouring
+/// sections (the middle of the rails' common span among them) whose foot has moved onto
+/// another face across a seam, the section where it crosses ([`seam_section`]), in increasing
+/// parameter. A crossing whose section does not solve or bracket is left out.
+///
+/// # Errors
+///
+/// As [`chords_at`].
+pub(crate) fn chords_and_seams(
+    body: &Brep,
+    run: &Run,
+    ts: &[f64],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Chord>, Vec<SeamSection>), TraceError> {
+    let mut seams = Vec::new();
+    let chords = marched(body, run, ts, true, tol, Some(&mut seams), budget, stop)?;
+    seams.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok((chords, seams))
+}
+
+/// [`chords_at`], collecting the seam sections into `seams` where given.
+#[allow(clippy::too_many_arguments)]
+fn marched(
+    body: &Brep,
+    run: &Run,
+    ts: &[f64],
+    proved: bool,
+    tol: f64,
+    mut seams: Option<&mut Vec<SeamSection>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Chord>, TraceError> {
     let rails = run.rails();
     // the first station where both rails stand, then outward both ways
     let a = rails[0][0].max(rails[1][0]);
@@ -98,8 +153,10 @@ pub(crate) fn chords_at(
             run,
             faces: run.faces(),
             blend: run.blend().clone(),
+            seam: None,
         };
         let mut seed = first.uv();
+        let mut last = start;
         let order: Vec<f64> = if into_out {
             part.to_vec()
         } else {
@@ -121,13 +178,37 @@ pub(crate) fn chords_at(
                 }
             } else {
                 let s = r.blend.station_from(t, seed).map_err(station_err)?;
+                let (faces, blend) = (r.faces, seams.is_some().then(|| r.blend.clone()));
                 let s = r.on_faces(t, s, tol, budget, stop)?;
+                if let (Some(out), Some(blend), Some(seam)) =
+                    (seams.as_deref_mut(), blend, r.seam.take())
+                    && let Some(first) = [true, false]
+                        .into_iter()
+                        .find(|&f| pick(faces, f) != pick(r.faces, f))
+                    && let Some(found) = seam_section(
+                        body,
+                        &blend,
+                        Crossing {
+                            first,
+                            seam,
+                            face: pick(faces, first),
+                            between: [last, t],
+                            seed,
+                        },
+                        tol,
+                        budget,
+                        stop,
+                    )?
+                {
+                    out.push(found);
+                }
                 seed = s.uv();
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
                 }
             };
+            last = t;
             if into_out {
                 out.push(c);
             } else {
@@ -274,12 +355,117 @@ impl Rolling<'_> {
                 continue;
             }
             self.blend = blend;
+            self.seam = Some(seam);
             let [f0, f1] = &mut self.faces;
             *(if first { f0 } else { f1 }) = onto;
             return Ok(Some(next));
         }
         Ok(None)
     }
+}
+
+/// A foot's crossing of a seam between two neighbouring sections.
+#[derive(Clone, Copy)]
+struct Crossing {
+    /// Which foot: the first support's, or the second's.
+    first: bool,
+    /// The seam.
+    seam: EdgeId,
+    /// The face the foot leaves, whose support the blend holds.
+    face: FaceId,
+    /// The parameters of the sections on either side.
+    between: [f64; 2],
+    /// The roots of the section before.
+    seed: [Point2; 2],
+}
+
+/// The section of `blend` (on the support the foot leaves) whose foot lies on the seam of
+/// `x` within [`SETTLED`] of `tol`: false position (Illinois) on the foot's signed distance
+/// from the seam's curve across the face, `(foot - q) . (n x T)` with `q` the foot's nearest
+/// point of the seam, `T` the seam's tangent and `n` the face's normal there, which changes
+/// sign across the seam. `None` where a section does not solve, the seam's curve has no foot
+/// or the face no normal there, the two ends do not bracket a crossing, or the steps run out.
+fn seam_section(
+    body: &Brep,
+    blend: &Blend,
+    x: Crossing,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SeamSection>, TraceError> {
+    let (curve, [c0, c1]) = curve_of(body, x.seam)?;
+    let Some(over) = Extent1d::new(c0, c1) else {
+        return Ok(None);
+    };
+    let Some(face) = body.face(x.face) else {
+        return Ok(None);
+    };
+    let surface = face.surface();
+    let across = |t: f64,
+                  seed: [Point2; 2],
+                  budget: &mut Budget|
+     -> Result<Option<(f64, Station)>, TraceError> {
+        stop.check()?;
+        budget.charge(1)?;
+        let Ok(s) = blend.station_from(t, seed) else {
+            return Ok(None);
+        };
+        let foot = pick(s.feet(), x.first);
+        let Ok(inv) = curve.invert_within(foot, Some(&over), budget, stop) else {
+            return Ok(None);
+        };
+        let q = inv.foot();
+        let tangent = curve.jet::<1>(q.at, Approach::Above).d[0];
+        let Ok(on) = surface.invert(q.point, None, None, budget, stop) else {
+            return Ok(None);
+        };
+        let Some(n) = surface.normal(on.foot().at, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        let w = n.as_vec().cross(tangent);
+        let len = w.length();
+        if len.is_nan() || len <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(((foot - q.point).dot(w) / len, s)))
+    };
+    let [ta, tb] = x.between;
+    let (Some((ga, sa)), Some((gb, _))) =
+        (across(ta, x.seed, budget)?, across(tb, x.seed, budget)?)
+    else {
+        return Ok(None);
+    };
+    if ga * gb > 0.0 {
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = ((ta, ga), (tb, gb));
+    let mut seed = sa.uv();
+    for _ in 0..SEAM_STEPS {
+        let t = lo.0 + (hi.0 - lo.0) * lo.1 / (lo.1 - hi.1);
+        if !t.is_finite() {
+            return Ok(None);
+        }
+        let Some((g, s)) = across(t, seed, budget)? else {
+            return Ok(None);
+        };
+        if g.abs() <= SETTLED * tol {
+            let chord = Chord {
+                centre: s.centre(),
+                feet: s.feet(),
+            };
+            return Ok(Some((t, chord)));
+        }
+        seed = s.uv();
+        // the end kept twice is halved (Illinois), or one end could stay for good
+        if g * lo.1 > 0.0 {
+            lo = (t, g);
+            hi.1 *= 0.5;
+        } else {
+            hi = (t, g);
+            lo.1 *= 0.5;
+        }
+    }
+    Ok(None)
 }
 
 /// The first of `pair`, or the second where `first` is false.

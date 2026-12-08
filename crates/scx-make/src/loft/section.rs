@@ -733,6 +733,8 @@ pub(super) struct Holds<'a> {
     pub(super) apex: Option<Point3>,
     /// The connectors, each a point on every section.
     pub(super) connectors: &'a [Vec<SectionPoint>],
+    /// The sections the walls turn a corner at (`Loft::with_corners`).
+    pub(super) corners: &'a [usize],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
     /// Which way the first normal points.

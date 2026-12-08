@@ -34,6 +34,7 @@ pub mod finish;
 pub mod id;
 mod inner;
 pub mod iso_face;
+pub mod need;
 pub mod op;
 mod part;
 pub mod pcurve;

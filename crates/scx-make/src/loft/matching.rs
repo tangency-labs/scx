@@ -63,6 +63,7 @@ pub fn matched_sections(
     let to = Holds {
         apex: None,
         connectors: &how.connectors,
+        corners: &[],
         rails: &crossed(rails),
         way: Way::Step,
     };
