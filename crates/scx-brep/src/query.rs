@@ -154,11 +154,13 @@ impl Face<'_, Finished> {
         face_accuracy(self.rec)
     }
 
-    /// A box holding the face, grown by its accuracy and the body's resolution; `None` for
-    /// a face that reaches infinity or cannot be enclosed.
+    /// A box holding the face and its rim: grown by its accuracy, its edges' and their end
+    /// vertices' records and the body's resolution, so a broad phase that finds boundary
+    /// entities through face boxes finds each within its own record (research 98 §5 point 2);
+    /// `None` for a face that reaches infinity or cannot be enclosed.
     #[must_use]
     pub fn bounding_box(self) -> Option<Extent3d> {
-        face_box(self.rec, Finished::look(self.at.body).resolution)
+        face_box(self.at.t, self.rec, Finished::look(self.at.body).resolution)
     }
 }
 
@@ -202,10 +204,25 @@ fn margin(acc: Option<Accuracy>, resolution: Resolution) -> f64 {
     round_up(acc.map_or(0.0, |a| a.length().mm()) + resolution.zone().mm())
 }
 
+/// The largest record of the face's rim: its uses' bounds (its accuracy), its edges' and
+/// their end vertices' records. Read only to grow the face's box.
+fn rim_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
+    let mut acc = face_accuracy(rec);
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        if let Some(g) = t.edges.get(u.edge) {
+            acc = worse(acc, g.accuracy.as_deref());
+            for v in g.ends {
+                acc = worse(acc, t.vertices.get(v).and_then(|v| v.accuracy.as_deref()));
+            }
+        }
+    }
+    acc
+}
+
 /// The face's grown box (see [`Face::bounding_box`]).
-pub(crate) fn face_box(rec: &FaceRecord, resolution: Resolution) -> Option<Extent3d> {
+pub(crate) fn face_box(t: &Tables, rec: &FaceRecord, resolution: Resolution) -> Option<Extent3d> {
     let bx = SurfaceBox::of(rec).get();
-    grown(bx?, margin(face_accuracy(rec), resolution))
+    grown(bx?, margin(rim_accuracy(t, rec), resolution))
 }
 
 /// The edge's grown box (see [`Edge::bounding_box`]).
