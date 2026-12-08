@@ -286,18 +286,18 @@ fn intersect_here(
     // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
     // its four tangent nodes refuse the general method.
     if ring_pair::tangent(a, b)
-        && let Some(t) = ring_pair::closed(a, ae, b, be, bar)
+        && let Some(t) = ring_pair::closed(a, ae, b, be, bar)?
     {
         return Ok(t);
     }
     let closed = || tube::closed(a, ae, b, be, res.approx().mm(), bar);
     match tube::tangent(a, b, res.approx().mm(), bar) {
-        Some(true) => match closed() {
+        Some(true) => match closed()? {
             Some(t) => Ok(t),
             None => traced_here(a, ae, b, be, acc, res, within, budget, stop),
         },
         Some(false) => match traced_here(a, ae, b, be, acc, res, within, budget, stop) {
-            Err(e) if !matches!(e, SsiError::Stopped) => closed().ok_or(e),
+            Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
             other => other,
         },
         None => traced_here(a, ae, b, be, acc, res, within, budget, stop),

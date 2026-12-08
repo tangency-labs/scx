@@ -65375,6 +65375,45 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Tests.** `a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` now runs each depth with the seam off the line and on it (the pin's frame, along -z). `SUNK_REFUSED` is now empty: d = 1e-5 builds in both, two solids, Full-proved, volume within the closed form. `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching` gains a `rod` seam variant (0.6131 rad), which builds at every eps. Removed: the `"d 0.00001 Union: non_manifold"` expectation, on purpose (it now builds).
 - **Cost.** Only contacts the exact writer refuses reach the fit (before, they were refused): no added work on cases that built before.
 - Mapping: none (the pin fits any loop's edge; this is the scx loops writer's rule applied at the slit). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-roll-strip-1 slice 1 as built (12-08, area-blend-roll-strip-1): a torus-cylinder pair at the square form's excluded equality goes to the general method; the closed walk has a hard memory bound (PF2363 traced, not closed)
+
+**Design.** Tracing 20516 slot floor r2.5 #10 against the pin showed that the pin builds no
+multi-link rolled strip there: it keeps the floor's split on the wall cylinder's seam
+(`IsTopological` cheap test 4, via `splits_out_at`), and each link rolls onto its own face
+beyond. A port of that seam test (keep a split whose pcurve is iso at a closed direction's
+period base) built #10 at truth, but it was taken out again before merge: CI showed it reads
+the surface's parameterisation, not the solid. A two-face cylinder made by extruding two arcs
+(`rim_near_axis`) and the pin's own `blend_seam_band` twin cases (`pt-b479957726d3ec96#0`,
+`pt-d66b5135e8493222#0`, both pieces picked at 3.5 and 4.91) lost their merge and went from
+built to refused or sampled. The pin's own test file says a seam is the parameterisation and
+the twin blends must be one result, so the seam rule is a pin artifact (truth over pin). 20516
+#10 stays refused here; what it needs is the rolled strip over a link whose beyond is two
+faces of one surface (PF2041) or the per-link rolls with the split kept decided from geometry,
+not from where the seam lies.
+
+While tracing, keeping the split sent 20516 cylinder-flat #5 through scx-ssi's square
+torus-cylinder closed form (`general::tube`) with `R - |c| - 2 r_k` a rounding (`3e-15`)
+above zero: the form's excluded equality, where `X` falls to zero on a piece. The form took
+it, its curvature bound was `5e23`, and the walk crawled at steps of `2e-15` over a half turn
+without end (past 16G). That is a bug of the form whatever the blend asks, so it stays.
+
+**Adversarial review.**
+- *Could the widened exclusion send pairs the form answered before to the general method?*
+  Only pairs within 8 ulps-scaled rounding of `R - |c| = 2 max(r_k, small)`, where the form's
+  `X` vanishes and its curvature bound is unbounded: no such pair could be walked anyway.
+- *Is the walk bound a retry?* No: past 2^20 vertices (about 100 MB) a piece is refused as
+  `SsiError::Stalled` and nothing else is tried. The pin's own trace cap (5000 points) is too
+  low for this form: legitimate walks over a check's bar pass it (cyl_torus tests).
+- *Fillets suites.* No count moves (the bt and pin_tests counts are main's).
+
+**Rejected.** A vertex cap that sent an overrun to the general method (a count-based retry);
+the pin's seam test in `own_splits` (reads the parameterisation; see above).
+
+**As built.** `crates/scx-ssi/src/general/tube.rs` `Pair::of` (the square form's exclusion
+takes `cu`'s rounding); `closed_walk.rs` (`MAX_WALK_VERTICES`, `Unwalked`, `traced` returns
+the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Test
+`cyl_torus::a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s`.
 ## offset-drop-4 port slice 2 as built (12-06, area-offset-drop-5): a solid with cavities drops per shell (PF1090)
 
 - **Before.** Slice 1's drop ran only for a body without cavities. A solid with cavities is offset shell by shell (PF1901, `by_shell`): the outer solid by `d`, each cavity's turned material by `-d`, each face by face. A 40 cube less the cube 10..30 with the cavity's edges rounded 2, grown by 3, and the same with the outside's edges rounded 2, shrunk by 3, were refused `Unsupported(Blend { Chain })`. The pin builds both (pin ba1011fe0d probe): 94592 (46^3 - 14^3) and 21728 (34^3 - 26^3).
@@ -65451,3 +65490,18 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
   line at 19.2 degrees and turns at 45. Certify puts a vertex on the line and one at the turn (u velocity none), and
   keeps both ends' velocities. With the pre-PF1843 limit (cut spans limited whole) it fails: no vertex at the turn.
 - sampled: none. retries: none. slow-downs: none (no behaviour change). solidcore bugs: none. pin-shape: none.
+## sc-hangs-1 slice 1 as built (12-08, area-hangs-1-1): continuity into a cone's apex and faces_contact between side-by-side holes end (PF2390, PF2393)
+
+Two application calls that never returned. Neither is a port; both are hangs in scx's own certified searches, fixed at the cause.
+
+- **PF2390, `continuity` on an edge that runs into a cone's apex.** The cone's normal field (`Field::foot`) has no direction where the point's distance from the axis is within its rounding, so near the apex every piece's enclosure is open while every middle holds. `prove` split such a piece while its middle lay strictly inside it, so the last 1e-13 of the edge was cut into one piece per float: the work grew like the number of floats there (an unbounded budget never ended; 8.8 million units in 60 s). Two changes:
+  - `prove` takes `resolved` (`Edge::resolves`): a piece over which the curve moves no farther (length times the greatest speed over it) than the width of its middle point's bracket is too short to split, as a one-float piece was before. Its halves' points are the same to the arithmetic, so splitting reads nothing new. The answer is the one the old loop would have reached (open there), in bounded work.
+  - The gap claim near a cone's apex: where a field has no foot, `gap2` bounds `|gap|^2` by `[0, 2 (reach_a^2 + reach_b^2)]`, the reach being `|delta|` or a cone's distance to its apex (`Field::apex_reach2`): a foot is never farther from the point than that. So G0 is proved to the apex. Exact, no tolerance.
+  - The repro edge now gives G0 proved, G1 refuted at 90 degrees, in 114 units (4 ms); before, it never returned.
+- **PF2393, `faces_contact` between two holes side by side at Width(7.3e-12).** The nearest points of two parallel cylinders form a whole line, and the lower bounds that applied (boxes, ranges along the line between box middles, `round_gap`) close only in second order as cells shrink. So the pairs needed grew like (length / sqrt(width)) along that line: 12 million units in 60 s with the bracket 4.4e-6 wide, and 28 s even at Width(1e-5). The aim is reachable: it is ten times the search's own rounding floor (`4 ROUND (reach + upper)`, about 7e-13 here), which already ends a search with `Short::Precision` at once (`boxes_apart_by_a_nanometre_...`). No up-front refusal was added: an aim below the floor already ends fast and named.
+  - `profile::tube_gap`: every point of an axial profile (a cylinder or cone cell, a circle's piece) lies within its largest `rho` of the segment of its axis between its heights, and a ball's within its radius of its centre. So two such parts are at least the segments' distance less both radii apart. The segments' distance is bounded below by projecting both along one segment (a 1-Lipschitz map taking it to a point), the larger of the two ways. This is exact to rounding for two parallel holes whose nearest points lie across both axes.
+  - The repro now answers [22.9999999999978, 23.0000000000016] in 3,700 units (30 ms); Width(1e-5) in 11 units (2 ms).
+- Tests: `along::tests::an_edge_into_a_cones_apex_proves_its_gap_and_ends` (its own cone and meridian plane; fails without the apex reach, and the gap proof hangs without the floor), `along::tests::a_proof_that_never_decides_stops_at_the_points_rounding`, `profile::tests::tubes_about_parallel_and_skew_axes`, `contact::two_holes_side_by_side_are_their_axes_gap_less_their_radii` (own plate; 1e-13 of its size, and the zone). None removed.
+- sampled: none. retries: none. solidcore bugs: none (scx-only searches).
+- slow-downs: added work, not measured in instructions apart from the repros: one interval jet of the edge curve per piece split in `prove`, and one tube bound per pair of round parts in `contact::lower`.
+- pin-shape: none.
