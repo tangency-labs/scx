@@ -2045,3 +2045,314 @@ fn a_groove_s_rims_both_closed_by_its_own_patch_are_the_whole_tube() {
         full_clean(&done.body);
     }
 }
+
+/// One piece of a meridian section's boundary in (radius, height): a line, or an arc of the
+/// circle about `c` of radius `r` from angle `t0` to `t1` (radians, signed sweep).
+enum Mer {
+    L(Point2, Point2),
+    A(Point2, f64, f64, f64),
+}
+
+/// The volume of the solid of revolution about the height axis whose meridian section is
+/// bounded by `path` (closed): Pappus by Green, `2 pi` times the closed integral of `r^2 / 2 dz`,
+/// each piece integrated in closed form.
+fn turned_volume(path: &[Mer]) -> f64 {
+    let s = scx_num::fmath::sin;
+    let mut m = 0.0;
+    for p in path {
+        m += match *p {
+            Mer::L(a, b) => (b.y - a.y) / 6.0 * (a.x * a.x + a.x * b.x + b.x * b.x),
+            Mer::A(c, r, t0, t1) => {
+                let f = |t: f64| {
+                    c.x * c.x * s(t)
+                        + 2.0 * c.x * r * (t / 2.0 + s(2.0 * t) / 4.0)
+                        + r * r * (s(t) - s(t) * s(t) * s(t) / 3.0)
+                };
+                r / 2.0 * (f(t1) - f(t0))
+            }
+        };
+    }
+    2.0 * PI * m.abs()
+}
+
+fn ang(c: Point2, p: Point2) -> f64 {
+    scx_num::fmath::atan2(p.y - c.y, p.x - c.x)
+}
+
+/// The solid of revolution about z of the meridian section `segs` (x the radius, y the height).
+fn revolved(segs: Vec<Segment>) -> Brep {
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// A frustum of a cone, radius `rb` at height 0 and `rt` at 10, grooved by a tube of radius 2
+/// about the circle of the cone's radius at height `zt` (the tube's centre on the wall's line):
+/// the section, the tube's centre, the wall's unit direction up, and the groove's top rim.
+fn grooved_cone(rb: f64, rt: f64, zt: f64) -> (Brep, Point2, Point2, Point2) {
+    let p = Point2::new;
+    let rc = rb + (rt - rb) * zt / 10.0;
+    let c = p(rc, zt);
+    let len = scx_num::fmath::hypot(rt - rb, 10.0);
+    let d = p((rt - rb) / len, 10.0 / len);
+    let foot = p(rc - 2.0 * d.x, zt - 2.0 * d.y);
+    let top = p(rc - (4.0 - (10.0 - zt) * (10.0 - zt)).sqrt(), 10.0);
+    let b = revolved(vec![
+        Segment::line(p(0.0, 0.0), p(rb, 0.0)),
+        Segment::line(p(rb, 0.0), foot),
+        Segment::arc(c, foot, top, Sense::Reversed),
+        Segment::line(top, p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ]);
+    (b, c, d, top)
+}
+
+/// PF2133: a groove about a cone frustum's top rim deleted, its top rim closed by its own patch
+/// and the cone run on: the band round the tube from the top rim to where it first meets the
+/// cone's line, and the cone run on up to it (`extended::own_band_run`, a cone's meridian a
+/// line through two of its points). Pin probe (ba1011fe0d, a cone less a torus, the top loop
+/// `FromOtherBrep` and the wall's `ExtendSurface`): narrowing 9 to 7 at heights 10 and 9.5 builds
+/// 2125.472128168419 and 2090.3188445357287, widening 7 to 9 builds 2204.6392779760167 and
+/// 2151.834084527971 (5 faces). Truth by Pappus: the section of the frustum with the wall's line
+/// run on to the tube, and the tube's arc from there back to the top rim.
+#[test]
+fn a_groove_s_top_rim_closed_by_its_own_patch_meets_a_cone_run_on() {
+    let p = Point2::new;
+    for (rb, rt, zt, pin) in [
+        (9.0, 7.0, 10.0, 2125.472128168419),
+        (9.0, 7.0, 9.5, 2090.3188445357287),
+        (7.0, 9.0, 10.0, 2204.6392779760167),
+        (7.0, 9.0, 9.5, 2151.834084527971),
+    ] {
+        let (b, c, d, top) = grooved_cone(rb, rt, zt);
+        let q = p(c.x + 2.0 * d.x, c.y + 2.0 * d.y);
+        let truth = turned_volume(&[
+            Mer::L(p(0.0, 10.0), p(0.0, 0.0)),
+            Mer::L(p(0.0, 0.0), p(rb, 0.0)),
+            Mer::L(p(rb, 0.0), q),
+            Mer::A(c, 2.0, ang(c, q), ang(c, top)),
+            Mer::L(top, p(0.0, 10.0)),
+        ]);
+        assert!((truth - pin).abs() < 1e-6, "{rb} {zt}: {truth} {pin}");
+        let (groove, top_rim, wall_rim) = cone_groove_rims(&b);
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(top_rim, Rebuild::FromFeature)
+                .loop_closed_by(wall_rim, Rebuild::Extend)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
+
+/// PF2133: the groove of [`grooved_cone`] deleted, its wall rim closed by its own patch and the
+/// top run on (a plane neighbour, as LL12-2): the band from the wall rim outward round the tube
+/// to the top's plane. Pin probe (ba1011fe0d): at height 10 narrowing 9 to 7 builds
+/// 2158.331702003115 and widening 7 to 9 2237.498851810713 (5 faces); at 9.5 the band passes the
+/// torus's outer equator (its `v` seam) before the plane and the pin refuses `NotEnclosed`
+/// (extended by 20.65 and 27.85; `groove-own-patch-past-seam-refused`): scx builds the closure.
+/// Truth by Pappus.
+#[test]
+fn a_cone_groove_s_wall_rim_closed_by_its_own_patch_meets_the_top_run_on() {
+    let p = Point2::new;
+    for (rb, rt, zt, pin) in [
+        (9.0, 7.0, 10.0, Some(2158.331702003115)),
+        (9.0, 7.0, 9.5, None),
+        (7.0, 9.0, 10.0, Some(2237.498851810713)),
+        (7.0, 9.0, 9.5, None),
+    ] {
+        let (b, c, d, _) = grooved_cone(rb, rt, zt);
+        let foot = p(c.x - 2.0 * d.x, c.y - 2.0 * d.y);
+        let out = p(c.x + (4.0 - (10.0 - zt) * (10.0 - zt)).sqrt(), 10.0);
+        let truth = turned_volume(&[
+            Mer::L(p(0.0, 0.0), p(rb, 0.0)),
+            Mer::L(p(rb, 0.0), foot),
+            Mer::A(c, 2.0, ang(c, foot), ang(c, out)),
+            Mer::L(out, p(0.0, 10.0)),
+            Mer::L(p(0.0, 10.0), p(0.0, 0.0)),
+        ]);
+        if let Some(pin) = pin {
+            assert!((truth - pin).abs() < 1e-6, "{rb} {zt}: {truth} {pin}");
+        }
+        let (groove, top_rim, wall_rim) = cone_groove_rims(&b);
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(top_rim, Rebuild::Extend)
+                .loop_closed_by(wall_rim, Rebuild::FromFeature)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
+
+/// [`grooved_cone`]'s groove face and its rims on the top and on the cone.
+fn cone_groove_rims(b: &Brep) -> (FaceId, EdgeId, EdgeId) {
+    let lid = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 9.99)
+        .unwrap()
+        .id();
+    let groove = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+        .unwrap()
+        .id();
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cone(_)))
+        .unwrap()
+        .id();
+    (
+        groove,
+        loop_edge(b, groove, lid),
+        loop_edge(b, groove, wall),
+    )
+}
+
+/// Where the circles about `a` of radius `ra` and about `b` of radius `rb` meet: the point
+/// nearer the axis and the one further out.
+fn circles_meet(a: Point2, ra: f64, b: Point2, rb: f64) -> [Point2; 2] {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let d = scx_num::fmath::hypot(dx, dy);
+    let (ux, uy) = (dx / d, dy / d);
+    let m = (ra * ra - rb * rb + d * d) / (2.0 * d);
+    let h = (ra * ra - m * m).sqrt();
+    let (mx, my) = (a.x + ux * m, a.y + uy * m);
+    let (p, q) = (
+        Point2::new(mx - uy * h, my + ux * h),
+        Point2::new(mx + uy * h, my - ux * h),
+    );
+    if p.x <= q.x { [p, q] } else { [q, p] }
+}
+
+/// A drum of radius 8 under a dome (the sphere of radius 10 about `(0, 4)`, its rim at height
+/// 10), grooved by a tube of radius 2 about the circle of radius 8 at height `zt`: the body, and
+/// the groove's rim on the dome.
+fn grooved_dome(zt: f64) -> (Brep, Point2) {
+    let p = Point2::new;
+    let c = p(8.0, zt);
+    let [rim, _] = circles_meet(c, 2.0, p(0.0, 4.0), 10.0);
+    let b = revolved(vec![
+        Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(8.0, zt - 2.0)),
+        Segment::arc(c, p(8.0, zt - 2.0), rim, Sense::Reversed),
+        Segment::arc(p(0.0, 4.0), rim, p(0.0, 14.0), Sense::Forward),
+        Segment::line(p(0.0, 14.0), p(0.0, 0.0)),
+    ]);
+    (b, rim)
+}
+
+/// PF2133: the groove of [`grooved_dome`] deleted, one rim closed by its own patch and the
+/// other run on. Wall rim own: the band from the wall rim outward round the tube to where it
+/// first meets the sphere, and the dome run on down to it (`extended::own_band_run`, a
+/// sphere's meridian the circle about its centre). Dome rim own: the band from the dome's rim
+/// round the tube to the wall's line, and the wall run on up to it (a cylinder neighbour, as
+/// LL12-2, the own rim on a sphere). Pin probe (ba1011fe0d, a cylinder cut by a sphere less a
+/// torus): wall own at heights 10 and 9.5 builds 2506.87381335286 and 2537.056042908734, dome
+/// own 2513.508756145481 and 2485.430228427575 (5 faces). Truth by Pappus.
+#[test]
+fn a_dome_groove_s_rim_closed_by_its_own_patch_meets_the_other_run_on() {
+    let p = Point2::new;
+    let half = PI / 2.0;
+    let o = p(0.0, 4.0);
+    for (zt, wall_own, pin) in [
+        (10.0, true, 2506.87381335286),
+        (9.5, true, 2537.056042908734),
+        (10.0, false, 2513.508756145481),
+        (9.5, false, 2485.430228427575),
+    ] {
+        let (b, rim) = grooved_dome(zt);
+        let c = p(8.0, zt);
+        let truth = if wall_own {
+            let [_, s] = circles_meet(c, 2.0, o, 10.0);
+            turned_volume(&[
+                Mer::L(p(0.0, 0.0), p(8.0, 0.0)),
+                Mer::L(p(8.0, 0.0), p(8.0, zt - 2.0)),
+                Mer::A(c, 2.0, -half, ang(c, s)),
+                Mer::A(o, 10.0, ang(o, s), half),
+                Mer::L(p(0.0, 14.0), p(0.0, 0.0)),
+            ])
+        } else {
+            turned_volume(&[
+                Mer::L(p(0.0, 0.0), p(8.0, 0.0)),
+                Mer::L(p(8.0, 0.0), p(8.0, zt + 2.0)),
+                Mer::A(c, 2.0, half, ang(c, rim)),
+                Mer::A(o, 10.0, ang(o, rim), half),
+                Mer::L(p(0.0, 14.0), p(0.0, 0.0)),
+            ])
+        };
+        assert!((truth - pin).abs() < 1e-6, "{zt} {wall_own}: {truth} {pin}");
+        let face = |pick: &dyn Fn(&scx_surface::Surface) -> bool| {
+            b.faces().find(|f| pick(f.surface())).unwrap().id()
+        };
+        let groove = face(&|s| matches!(s, scx_surface::Surface::Torus(_)));
+        let dome = face(&|s| matches!(s, scx_surface::Surface::Sphere(_)));
+        let wall = face(&|s| matches!(s, scx_surface::Surface::Cylinder(_)));
+        let (on_dome, on_wall) = (loop_edge(&b, groove, dome), loop_edge(&b, groove, wall));
+        let (d, w) = if wall_own {
+            (Rebuild::Extend, Rebuild::FromFeature)
+        } else {
+            (Rebuild::FromFeature, Rebuild::Extend)
+        };
+        let done = run(
+            &b,
+            &[Feature::extended(vec![groove])
+                .loop_closed_by(on_dome, d)
+                .loop_closed_by(on_wall, w)],
+        )
+        .unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
+
+/// PF2133: the groove of [`grooved_drum`] deleted, one rim closed by its own patch and the other
+/// capped by its plane. Neither closes: the top rim's disc spans only the drum's top inside the
+/// groove, where the band from the wall rim round the tube never comes back (it meets the top's
+/// plane outside the drum), and the wall rim's disc lies across the drum's inside, where the
+/// band from the top rim round the tube is the rest of the tube. The pin (ba1011fe0d, a
+/// cylinder less a torus, heights 10, 9 and 10.5) refuses every one: top capped and wall own
+/// `TangentNeighbours` (within 0.5 degrees), top own and wall capped `NotEnclosed` (extended by
+/// 24, 25.07 and 24.25). scx refuses them unsupported (`LoopRebuild`), the body unchanged.
+#[test]
+fn a_groove_s_rim_closed_by_its_own_patch_with_the_other_capped_is_refused() {
+    for zt in [10.0, 9.0, 10.5] {
+        for (t, w) in [
+            (Rebuild::PlanarCap, Rebuild::FromFeature),
+            (Rebuild::FromFeature, Rebuild::PlanarCap),
+        ] {
+            let (b, lid) = grooved_drum(zt, 2.0);
+            let (groove, top, wall) = groove_rims(&b, lid);
+            let e = run(
+                &b,
+                &[Feature::extended(vec![groove])
+                    .loop_closed_by(top, t)
+                    .loop_closed_by(wall, w)],
+            )
+            .unwrap_err();
+            assert!(
+                matches!(e, LocalError::Unsupported(_)) && format!("{e:?}").contains("LoopRebuild"),
+                "{zt} {t:?} {w:?}: {e:?}"
+            );
+        }
+    }
+}
