@@ -18,6 +18,7 @@ mod cross_bore;
 mod crossed_cylinders;
 mod crown_touch;
 mod cusp_fold;
+mod cylinder_ball_meshes;
 mod dipped_ball;
 mod drum;
 mod far_balls_mass;
