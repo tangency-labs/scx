@@ -64526,6 +64526,12 @@ Builder perf-shell-2, branch `area-perf-shell-2-1`, from perf-shell-1's WIP (sli
 - Cost: the replay test 11.2 s wall on the main box (was not timed on main); the four new cases add about 4.5 s of one thread's check time, the most `fillet_each_fillet1019`'s Full check (4.4 s), run in parallel with the rest.
 - sampled: none. retries: none. slow-downs: none in the kernel (test time above). solidcore bugs: `feature-body-skipped-after-base-extension` (LShape_I_feat_rb2, existing slug). pin-shape: none.
 
+## blend-crown-1 slice 2 as built (12-06, area-blend-crown-1-2): turn reads ends by index (PF2342)
+
+- **What.** `blend-vertex-ends-1`'s parked hardening (PF2334 audit), rebased: `turn::sides`, `turn::side_face_turn`, `turn::plane_turn` and `turn::end_exact` read a run's side foot at the vertex by the edge's own end (`runout::end_at`) and the face end's index, never as the rail end nearer the vertex; one `FaceRail::end_point` replaces three `rail_end` copies (geom, end_face, law_corner). A closed edge (both ends at the vertex) keeps the nearer end. Plus one clippy fix (`turn::foot_at`, one arm for the closed-edge fallback).
+- **Moves nothing.** No case was found that the old read gets wrong (88 `blend-vertex-ends-1`). `t_rig` locally on the pre-rebase tip: pass, no line moved (233 s); the blend difftests and the rest run in CI.
+- Pin mapping: none (cleanup of scx reads; the pin reads its corner's edge uses by index throughout).
+- sampled: none. retries: none. slow-downs: none (one index lookup replaces a two-point distance compare; not measured). solidcore bugs: none. pin-shape: none. Tests: none added (no behaviour change; covered by the turn tests and t_rig).
 ## bt-cases-1 slice 1 as built (12-06, area-bt-cases-1-1): blend-track's issue stand-ins in the parity table (PF2349)
 
 - **Source.** blend-track (https://github.com/dudedagger42/solidcraft-blend-track, by @dudedagger42 and its contributors, Apache-2.0 / MIT), branch blend-track at daf972716680: the stand-in cases its BT-21 to BT-29 and BT-35 pull requests added under `solidcore/crates/solidcore/tests/kernel_cases/fillets`. 116 cases (each `.json` with its `.bodies.json.gz`), all traced; none repeats an existing case (compared by exact `calls`), none repeats another. Copied unchanged into `crates/scx-difftest/tests/data/pin-cases/blend_track/fillets` with a `NOTICE` (attribution, licence; their `rig`/`outcome` blocks are their own run, not the pin's answer and not truth). `sync-pin-cases` leaves the directory alone, as `pin_tests/`.

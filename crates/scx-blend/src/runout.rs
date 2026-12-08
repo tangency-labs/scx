@@ -1315,7 +1315,7 @@ fn support_edge(body: &Brep, v: VertexId, e: EdgeId, support: FaceId) -> Option<
 }
 
 /// Which end of `e` is `v` (`0` its start); `None` for a closed edge.
-fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
+pub(crate) fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
     let edge = body.edge(e)?;
     match (edge.start().id() == v, edge.end().id() == v) {
         (true, false) => Some(0),
