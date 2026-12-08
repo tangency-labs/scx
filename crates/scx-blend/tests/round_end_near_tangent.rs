@@ -14,7 +14,8 @@
 //! in a knee of radius `0.6 sin(theta)` there (`scx_surface::meet_curvature`). At `theta = 1e-4`
 //! that is 6e-5 mm, below the pin's shape tolerance (tests 13 and 14), and the check passes it
 //! over as the definition's own knee (`scx_check::Knee`); at `3e-3` the knee is wide enough to
-//! pass by itself. The pin refuses `1e-4` (its 10-degree tangency tolerance takes the end as a
+//! pass by itself. The crossing scx builds is a C1 cubic through the closed form's points
+//! (PF2292). The pin refuses `1e-4` (its 10-degree tangency tolerance takes the end as a
 //! tangent end); the truth is the body built here, by the closed form in the case file.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -25,8 +26,8 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Finding, Findings, Scope, TrimFault};
-use scx_curve::{Curve, ShapeTest};
+use scx_check::{Finding, Findings, Scope};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim};
@@ -67,47 +68,35 @@ fn full(b: &Brep) -> Findings {
     with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap())
 }
 
-/// The findings of the tests a knee touches: test 13's sharp trims and test 14's radii.
-fn radius_findings(f: &Findings) -> Vec<&Finding> {
-    f.list
+/// The crossing `edge` is a cubic whose tangent runs on unbroken through each inner knot
+/// (PF2292): the two sides' first derivatives there agree to their rounding.
+fn assert_c1_cubic(b: &Brep, edge: EdgeId) {
+    let EdgeShape::Curve {
+        curve: Curve::Nurbs(n),
+        ..
+    } = b.edge(edge).unwrap().shape()
+    else {
+        panic!("a NURBS crossing");
+    };
+    assert_eq!(n.degree(), 3);
+    let knots = n.knots();
+    let (lo, hi) = (*knots.first().unwrap(), *knots.last().unwrap());
+    let mut inner: Vec<f64> = knots
         .iter()
-        .filter(|x| {
-            matches!(
-                x,
-                Finding::CurveShape {
-                    test: ShapeTest::Radius,
-                    ..
-                } | Finding::TrimShape {
-                    fault: TrimFault::Sharp,
-                    ..
-                }
-            )
-        })
-        .collect()
-}
-
-/// Every finding but those is the crossing's polyline's corners (`ShapeTest::Kink`): the
-/// crossing built here is a degree-1 fit whose corners pass 1 degree near the end, a separate
-/// defect from the knee (reported with PF2147; the recorded case's crossing is a cubic and
-/// clean).
-fn only_polyline_kinks(b: &Brep, f: &Findings) {
-    for x in &f.list {
-        let Finding::CurveShape {
-            edge,
-            test: ShapeTest::Kink,
-            ..
-        } = x
-        else {
-            panic!("{x:?}");
-        };
-        let EdgeShape::Curve {
-            curve: Curve::Nurbs(n),
-            ..
-        } = b.edge(*edge).unwrap().shape()
-        else {
-            panic!("{x:?}");
-        };
-        assert_eq!(n.degree(), 1, "{x:?}");
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .collect();
+    inner.dedup();
+    assert!(!inner.is_empty());
+    for k in inner {
+        let [_, a] = n.derivs::<2>(k, scx_nurbs::Approach::Below).unwrap();
+        let [_, c] = n.derivs::<2>(k, scx_nurbs::Approach::Above).unwrap();
+        let d = a
+            .iter()
+            .zip(&c)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max);
+        assert!(d < 1e-9, "{k}: {a:?} {c:?}");
     }
 }
 
@@ -229,26 +218,30 @@ fn a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved() {
         "the volume {v}, not {AT_1E_4}"
     );
     let f = full(&got);
-    assert!(radius_findings(&f).is_empty(), "{:?}", f.list);
-    only_polyline_kinks(&got, &f);
-    // the crossing built here is a polyline, so its readings never come near the knee; the
-    // knee itself is proved at the crossing's end on `T` (the recorded case's cubic crossing
-    // reads it, and the rig passes it over there): a reading of the knee's own radius agrees
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    // the crossing is a smooth cubic (PF2292: it was a polyline whose corners near `T`
+    // turned past a degree), so its readings come near the knee, and each passed over is
+    // the true crossing's own: no tighter than the knee at `T`, the reading within a
+    // hundredth of it
+    assert!(!f.knees.is_empty());
+    for k in &f.knees {
+        assert!(k.radius > 0.6e-4 * (1.0 - 1e-3), "{k:?}");
+        assert!((k.reading - k.radius).abs() < 1e-2 * k.radius, "{k:?}");
+    }
+    // the knee at the crossing's end on `T`: a reading of its own radius agrees
     let (edge, end, _) = crossing(&got);
     let r = scx_check::true_knee(got.edge(edge).unwrap(), end, 0.6e-4).expect("a true knee");
     assert!((r - 0.6e-4).abs() < 1e-3 * 0.6e-4, "{r}");
-    for k in &f.knees {
-        assert!((k.radius - 0.6e-4).abs() < 0.6e-4 * 0.25, "{k:?}");
-    }
+    assert_c1_cubic(&got, edge);
 }
 
 #[test]
 fn a_round_missing_tangency_by_3e_3_rad_has_no_knee_to_pass_over() {
     let got = round(3e-3);
     let f = full(&got);
-    assert!(radius_findings(&f).is_empty(), "{:?}", f.list);
-    only_polyline_kinks(&got, &f);
+    assert!(f.list.is_empty(), "{:?}", f.list);
     assert!(f.knees.is_empty(), "{:?}", f.knees);
+    assert_c1_cubic(&got, crossing(&got).0);
 }
 
 #[test]

@@ -94,9 +94,10 @@
 //!
 //! # The branches
 //!
-//! Each branch is a polyline through points of the closed form, with pcurves through their
-//! uv on both surfaces, on one chord-length parameter. Its certificate is proved span by
-//! span: each pcurve's chord on its surface leaves the 3D chord by at most an eighth of the
+//! Each branch is a C1 cubic through points of the closed form (`closed_walk::branch`, each
+//! span within its bulge of the chord), with pcurves through their uv on both surfaces, on
+//! one chord-length parameter. Its certificate is proved span by span, each bound below
+//! grown by the bulge: each pcurve's chord on its surface leaves the 3D chord by at most an eighth of the
 //! surface's second-partial bound along the uv step, plus the vertices' own residuals (the
 //! exact distances to each surface, from the closed forms); the distance to the
 //! intersection is that over the sine of the normals' angle, bounded below over the span by
@@ -683,18 +684,24 @@ impl<'s> Pair<'s> {
         }
     }
 
-    /// The unit normals' sine at `p` (sign free).
-    fn sine(&self, p: &Pt) -> f64 {
+    /// The torus's normal and the cylinder's at `p` (each its length from the axis's circle or
+    /// line, sign free); the torus's is zero on its axis.
+    fn normals(&self, p: &Pt) -> [Vec3; 2] {
         let l = p.p - self.ot;
         let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
         let rp = fmath::hypot(x, y);
-        if rp == 0.0 {
-            return 0.0;
-        }
-        let radial = (self.xt * x + self.yt * y) / rp;
-        let nt = radial * (rp - self.big) + self.zt * h;
         let m = p.p - self.ok;
         let nk = m - self.zk * m.dot(self.zk);
+        if rp == 0.0 {
+            return [Vec3::new(0.0, 0.0, 0.0), nk];
+        }
+        let radial = (self.xt * x + self.yt * y) / rp;
+        [radial * (rp - self.big) + self.zt * h, nk]
+    }
+
+    /// The unit normals' sine at `p` (sign free).
+    fn sine(&self, p: &Pt) -> f64 {
+        let [nt, nk] = self.normals(p);
         let (lt, lk) = (nt.length(), nk.length());
         if lt == 0.0 || lk == 0.0 {
             return 0.0;
@@ -857,6 +864,10 @@ impl Walk for Ctx<'_> {
 
     fn bar(&self) -> f64 {
         self.bar
+    }
+
+    fn normals(&self, a: &Pt) -> Option<[Vec3; 2]> {
+        Some(self.p.normals(a))
     }
 
     fn base(&self) -> f64 {
