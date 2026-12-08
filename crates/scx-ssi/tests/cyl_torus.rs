@@ -597,3 +597,52 @@ fn a_touching_pairs_loop_is_a_parabola_seen_from_its_nodes() {
         None
     );
 }
+
+/// Row PF2363 (20516's cylinder with a flat, its rim's round against the flat's): a torus of
+/// radius `8` about `z` and a cylinder of radius `2` along `x` through `y = 4`, square axes
+/// with `R - |c| = 2 r_k`, where `X` falls to zero on a piece of the closed form. The case's
+/// numbers put `R - |c| - 2 r_k` a rounding (`3e-15`) above zero: the square form took the
+/// pair and its walk crawled at steps of `2e-15`, without end. Within `cu`'s rounding the
+/// pair is the equality's, not the closed form's: the general method answers it, here over
+/// the whole surfaces refusing at the tangency `(0, 6, 0)`, at once.
+#[test]
+fn a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s() {
+    let t = Torus::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(8.000000000000002),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let o = Point3::new(
+        -10.000000000000002,
+        3.999999999999999,
+        -7.105427357601002e-15,
+    );
+    let k = Cylinder::new(
+        Frame::new(o, Vec3::X, Vec3::Y).unwrap(),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (a, b) = (Surface::Torus(t), Surface::Cylinder(k));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let within = Length::from_mm(1e-5);
+    assert!(!scx_ssi::general::in_closed_form(&a, &b, res, within));
+    let acc = Accuracy::new(Length::from_mm(0.0)).unwrap();
+    let got = intersect(
+        &a,
+        &ex(0.0, 0.0, 1.0, 1.0),
+        &b,
+        &ex(0.0, 0.0, 12.566370614359172, 20.0),
+        [acc, acc],
+        res,
+        within,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(got, Err(scx_ssi::SsiError::Unresolved { at, .. }) if (at - Point3::new(0.0, 6.0, 0.0)).length() < 1e-9),
+        "{got:?}"
+    );
+}

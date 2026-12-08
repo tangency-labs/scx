@@ -65341,3 +65341,42 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Tests.** `a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` now runs each depth with the seam off the line and on it (the pin's frame, along -z). `SUNK_REFUSED` is now empty: d = 1e-5 builds in both, two solids, Full-proved, volume within the closed form. `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching` gains a `rod` seam variant (0.6131 rad), which builds at every eps. Removed: the `"d 0.00001 Union: non_manifold"` expectation, on purpose (it now builds).
 - **Cost.** Only contacts the exact writer refuses reach the fit (before, they were refused): no added work on cases that built before.
 - Mapping: none (the pin fits any loop's edge; this is the scx loops writer's rule applied at the slit). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-roll-strip-1 slice 1 as built (12-08, area-blend-roll-strip-1): a torus-cylinder pair at the square form's excluded equality goes to the general method; the closed walk has a hard memory bound (PF2363 traced, not closed)
+
+**Design.** Tracing 20516 slot floor r2.5 #10 against the pin showed that the pin builds no
+multi-link rolled strip there: it keeps the floor's split on the wall cylinder's seam
+(`IsTopological` cheap test 4, via `splits_out_at`), and each link rolls onto its own face
+beyond. A port of that seam test (keep a split whose pcurve is iso at a closed direction's
+period base) built #10 at truth, but it was taken out again before merge: CI showed it reads
+the surface's parameterisation, not the solid. A two-face cylinder made by extruding two arcs
+(`rim_near_axis`) and the pin's own `blend_seam_band` twin cases (`pt-b479957726d3ec96#0`,
+`pt-d66b5135e8493222#0`, both pieces picked at 3.5 and 4.91) lost their merge and went from
+built to refused or sampled. The pin's own test file says a seam is the parameterisation and
+the twin blends must be one result, so the seam rule is a pin artifact (truth over pin). 20516
+#10 stays refused here; what it needs is the rolled strip over a link whose beyond is two
+faces of one surface (PF2041) or the per-link rolls with the split kept decided from geometry,
+not from where the seam lies.
+
+While tracing, keeping the split sent 20516 cylinder-flat #5 through scx-ssi's square
+torus-cylinder closed form (`general::tube`) with `R - |c| - 2 r_k` a rounding (`3e-15`)
+above zero: the form's excluded equality, where `X` falls to zero on a piece. The form took
+it, its curvature bound was `5e23`, and the walk crawled at steps of `2e-15` over a half turn
+without end (past 16G). That is a bug of the form whatever the blend asks, so it stays.
+
+**Adversarial review.**
+- *Could the widened exclusion send pairs the form answered before to the general method?*
+  Only pairs within 8 ulps-scaled rounding of `R - |c| = 2 max(r_k, small)`, where the form's
+  `X` vanishes and its curvature bound is unbounded: no such pair could be walked anyway.
+- *Is the walk bound a retry?* No: past 2^20 vertices (about 100 MB) a piece is refused as
+  `SsiError::Stalled` and nothing else is tried. The pin's own trace cap (5000 points) is too
+  low for this form: legitimate walks over a check's bar pass it (cyl_torus tests).
+- *Fillets suites.* No count moves (the bt and pin_tests counts are main's).
+
+**Rejected.** A vertex cap that sent an overrun to the general method (a count-based retry);
+the pin's seam test in `own_splits` (reads the parameterisation; see above).
+
+**As built.** `crates/scx-ssi/src/general/tube.rs` `Pair::of` (the square form's exclusion
+takes `cu`'s rounding); `closed_walk.rs` (`MAX_WALK_VERTICES`, `Unwalked`, `traced` returns
+the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Test
+`cyl_torus::a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s`.
