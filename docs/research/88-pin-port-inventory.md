@@ -65354,3 +65354,30 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
   `offset_unsupported_topology_change` with pin=built.
 - sampled: saddle_end reach `Owed::SaddleReach` (now on the vertex). retries: none.
   slow-downs: none (26766 newly built, 24 s). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-3 slice 1 as built (12-08, PF2329 S2 pair reach)
+
+- Ruling 12-08 PF2329 S2 pair reach, then option (c): `scx_check::cross::pair` reads each face's
+  accuracy joined with `records_near`: the records of rim edges and vertices of either face
+  that may lie where the two meet. An edge counts where its box (grown by its own record)
+  meets the overlap of the faces' boxes. A vertex counts where its grown box meets that
+  overlap and, unless both faces reach it, where `within_surface` cannot prove it farther
+  than its record plus the resolution from the other face's surface (a branch and bound on
+  certified enclosures `Surface::box_over` over the face's uv box; the nearest cell first).
+  `scx_brep::Vertex::bounding_box` added (as `Edge::bounding_box`).
+- Why (c): with the box-overlap rule alone shell/26766 #2 exhausted again (`offset_exhausted`,
+  584 s): its saddle-end vertex v2 (8.654e-3, Owed::SaddleReach) lies inside the axis box of
+  the big slanted face f2, which never comes near it, so f1-f2, f2-f3 and f2-f5 widened from
+  ~1e-8 to 8.65e-3. The whole rim (S1) exhausts too; the shared boundary alone fails
+  rig_1207's work bound.
+- Results: shell/26766 built truth; rig_1207 work 194,853 (bound 208,268, unchanged; the shared-boundary WIP spent 259,483);
+  defeature_replay_count pass; scx-boolean pf48_49 pass. Bound count: 119 `within_surface`
+  calls over 26766 + rig_1207 + defeature_replay, 5 to 45 enclosures each.
+- Tests: scx-check `cross::tests::a_pair_takes_the_records_near_its_overlap_only` (negative:
+  a far edge and vertex the whole rim reads do not reach the pair; an unshared edge beside
+  the overlap and the shared boundary do), `a_point_in_a_slanted_faces_box_is_not_near_it`
+  (a point in a 45-degree face's axis box, 0.5 off its plane, apart at 0.9 d, near at 1.1 d).
+  None removed.
+- sampled: none new (v2's record is the existing Owed::SaddleReach). retries: none.
+  slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
+  (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.
