@@ -1082,11 +1082,19 @@ fn plan(
         }
         let mut gap: Option<Extent3d> = None;
         let mut boxes = Vec::with_capacity(faces.len());
-        for &g in &faces {
-            let b = gap_box(body, held, g)?;
-            hull = hull.union(b);
-            gap = Some(gap.map_or(b, |x| x.union(b)));
-            boxes.push(b);
+        // A piece with a loop left open (PF2132) is filled by nothing: what its closed cycles
+        // add is all the heal puts there, so the gate reads that alone, not the deleted faces'
+        // boxes (the pin's per-loop `validate_patch` checks each loop's own patch, PF2136).
+        if faces.iter().any(|f| plan.opened.contains(f)) {
+            boxes.clone_from(&added.parts);
+            gap = Some(hull);
+        } else {
+            for &g in &faces {
+                let b = gap_box(body, held, g)?;
+                hull = hull.union(b);
+                gap = Some(gap.map_or(b, |x| x.union(b)));
+                boxes.push(b);
+            }
         }
         let gap = gap.ok_or(LocalDefect::NoBox)?;
         // A band's reach is its pieces, each deleted face's box with each piece it meets (a

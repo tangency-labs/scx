@@ -1162,13 +1162,10 @@ fn a_hole_left_open_at_its_top_loop_closes_at_the_bottom_alone() {
     }
 }
 
-/// PF2113's other side: a cap that truly crosses another face is still refused. A plate
-/// 20 x 20 x 10 with a through bore of radius 3, and a pin of radius 0.5 standing in the bore,
-/// clear of it (a second lump, z 8 to 12). Capping the bore's top loop puts a disc at z 10
-/// through the pin's side; no certificate keeps them apart, so the deletion is refused naming
-/// the pin's side.
-#[test]
-fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
+/// A plate 20 x 20 x 10 with a through bore of radius 3, and a pin of radius 0.5 standing in
+/// the bore, clear of it (a second lump, z 8 to 12): the body, the bore, the pin's side, and the
+/// bore's edges on the top and the bottom.
+fn pinned_bore() -> (Brep, FaceId, FaceId, [EdgeId; 2]) {
     let p = Point2::new;
     let plate = extrude(
         square(20.0),
@@ -1220,7 +1217,18 @@ fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
             .unwrap()
             .id()
     };
-    let down = loop_edge(&b, bore, at(0.0));
+    let rims = [loop_edge(&b, bore, at(10.0)), loop_edge(&b, bore, at(0.0))];
+    (b, bore, side, rims)
+}
+
+/// PF2113's other side: a cap that truly crosses another face is still refused. A plate
+/// 20 x 20 x 10 with a through bore of radius 3, and a pin of radius 0.5 standing in the bore,
+/// clear of it (a second lump, z 8 to 12). Capping the bore's top loop puts a disc at z 10
+/// through the pin's side; no certificate keeps them apart, so the deletion is refused naming
+/// the pin's side.
+#[test]
+fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
+    let (b, bore, side, [_, down]) = pinned_bore();
     let err = run(
         &b,
         &[Feature::capped(vec![bore]).loop_closed_by(down, Rebuild::Extend)],
@@ -1237,6 +1245,42 @@ fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
     )
     .unwrap_err();
     assert_eq!(err, crossed);
+}
+
+/// PF2136: the bore of [`pinned_bore`] deleted with its top loop left open (the pin's per-loop
+/// `None`) and its bottom loop run on: the bottom grows over the bore's foot at z 0, far from
+/// the pin (z 8 to 12), and the top keeps its hole, open round the rim. The pin's per-loop
+/// `validate_patch` checks each loop's own patch and builds it; the gate tests what the closed
+/// cycle adds, not the deleted face's whole box (which holds the pin's foot). The body is the
+/// plate less the bore with the bottom's hole filled, a sheet open round the top rim, and the
+/// pin's lump as it stood.
+#[test]
+fn a_bore_open_at_its_top_and_run_on_at_its_foot_passes_a_pin_standing_in_it() {
+    let (b, bore, side, [up, down]) = pinned_bore();
+    for f in [
+        Feature::extended(vec![bore]).loop_closed_by(up, Rebuild::None),
+        Feature {
+            rebuild: Rebuild::None,
+            ..Feature::extended(vec![bore])
+        }
+        .loop_closed_by(down, Rebuild::Extend),
+    ] {
+        let done = run(&b, std::slice::from_ref(&f)).unwrap();
+        let d = &done.body;
+        assert!(done.report.skipped.is_empty());
+        assert_eq!(d.faces().len(), b.faces().len() - 1);
+        assert!(d.face(bore).is_none());
+        assert_eq!(
+            d.face(side).unwrap().surface(),
+            b.face(side).unwrap().surface()
+        );
+        // The top rim is the one edge on a face alone.
+        let lone: Vec<_> = d.edges().filter(|e| e.fins().count() == 1).collect();
+        assert_eq!(lone.len(), 1);
+        assert_eq!(lone[0].id(), up);
+        let c = with_cx(|cx| scx_check::check(d, cx, scx_check::Scope::Full)).unwrap();
+        assert!(c.is_clean(), "{:?} {:?}", c.list, c.undecided);
+    }
 }
 
 /// A cylinder of `r` and height `h` on `frame` (its axis the frame's z, from its origin).
