@@ -81,6 +81,7 @@ mod end_rail_rollover;
 mod end_section;
 mod end_short_of_face;
 mod extrusion_round;
+mod far_box;
 mod far_crown;
 mod fin_top_round;
 mod foot_past_top;

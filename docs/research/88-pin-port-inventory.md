@@ -65670,3 +65670,21 @@ Two application calls that never returned. Neither is a port; both are hangs in 
   far copies now build.
 - sampled: none. retries: none. slow-downs: none (two linear evaluations per
   along-the-axis cylinder/plane section). solidcore bugs: none. pin-shape: none.
+
+### blend-far-1 port slice 2 as built (12-09, #23575 far-origin tests)
+
+- Pin PR #23575's far-origin part (#22467) centres the rational curve and surface enclosures of
+  `curve_surface_gap` far from the origin (`is_far_from_origin`, `curve_derivs_for_gap`,
+  `NetSurface::partials_with`, `trim_image_gap_bound_within_any`), with two tests in
+  solidcore-ops `tests/blend.rs`. scx already encloses about the piece middle (those rows
+  were replaced before this slice), so only the tests are ported. No code changes.
+- Tests: scx-blend `far_box::a_box_rounded_on_every_edge_far_from_the_origin_is_as_in_place`
+  (the pin's `far_origin_fillet_auto_box_matches_origin_geometry`: the 60 x 40 x 20 box r = 4
+  on all 12 edges at x = 0 and 2000, sound, the same counts, the Steiner volume to 1e-4 and
+  each other to 1e-5, far edge accuracy at most twice in place) and
+  `a_box_rounded_with_turns_far_from_the_origin_is_as_in_place` (the pin's
+  `far_origin_fillet_session_auto_matches_origin_geometry`: 11 edges, six balls and two
+  turns, and two adjacent edges, default automatic turns). The pin's release timing test
+  (`#[ignore]`) is not ported; it is a benchmark. None removed.
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none.
+  pin-shape: none.
