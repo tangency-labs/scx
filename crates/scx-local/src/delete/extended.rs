@@ -1466,18 +1466,20 @@ pub(super) fn own_band(
 /// Plans the closure of a deleted ring-torus face round its whole turn about the axis (its one
 /// loop rim, seam, rim, seam: a groove about a drum's rim) where one rim's cycle is closed by the
 /// feature's own patch (`own`, read along the face) and the other's runs on (`run`, on one
-/// neighbour, a cylinder about the torus's axis round its whole turn, its loop crossing the
-/// seam): the pin's own patch (the torus grown round the tube less the face) and the
-/// neighbour's (the cylinder grown along its axis less the face) are joined and cut by each other
-/// and kept by the loops (`join_patches`, `trim_patches`), so the band beyond the own rim runs
-/// round the tube to where it first meets the cylinder, and the cylinder runs on from its rim to
-/// that circle (PF2133; pin probe: a drum of radius 8 grooved by a tube of radius 2 about its
-/// top rim, the top rim own and the wall run on, builds the drum and the tube's quarter up to
-/// the wall's line). So the cap is a face of its own (a [`super::CapOn::Piece`]) on the torus
-/// from the own rim to that circle, its sides the deleted face's swapped, and the neighbour's
-/// rim gives way to its seam run on to the circle, the circle, and back. `None` where the
-/// cycles are not such a pair, the band meets the cylinder nowhere short of the other rim, or
-/// the two seams do not meet the circle at one point.
+/// neighbour: a plane square to the torus's axis, or a cylinder or cone about it or a sphere
+/// centred on it, round its whole turn, its loop crossing the seam): the pin's own patch (the
+/// torus grown round the tube less the face) and the neighbour's (its surface grown less the
+/// face) are joined and cut by each other and kept by the loops (`join_patches`,
+/// `trim_patches`), so the band beyond the own rim runs round the tube to where it first meets
+/// the neighbour, and the neighbour runs on from its rim to that circle (PF2133; pin probes: a
+/// drum of radius 8 grooved by a tube of radius 2 about its top rim, the top rim own and the
+/// wall run on, builds the drum and the tube's quarter up to the wall's line; a cone frustum's
+/// and a dome's likewise). So the cap is a face of its own (a [`super::CapOn::Piece`]) on the
+/// torus from the own rim to that circle, its sides the deleted face's swapped, and the
+/// neighbour's rim gives way to its seam run on to the circle, the circle, and back (a plane's
+/// to the circle alone). `None` where the cycles are not such a pair, the band meets the
+/// neighbour nowhere short of the other rim, or the two seams do not meet the circle at one
+/// point.
 pub(super) fn own_band_run(
     work: &mut Work<'_, '_>,
     own: &[Bound],
@@ -1497,6 +1499,8 @@ pub(super) fn own_band_run(
     let nb = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
     let nframe = match nb.surface() {
         Surface::Cylinder(k) => k.frame(),
+        Surface::Cone(k) => k.frame(),
+        Surface::Sphere(k) => k.frame(),
         Surface::Plane(pl) => pl.frame(),
         _ => return Ok(None),
     };
@@ -1513,11 +1517,13 @@ pub(super) fn own_band_run(
     if n != 4 || (i + 2) % n != j || !rims.contains(&a.pos) {
         return Ok(None);
     }
-    // A cylinder's axis must be the torus's (a plane across it is square to it already).
+    // A cylinder's or cone's axis must be the torus's, a sphere's centre on it (a plane across
+    // it is square to it already).
     let z = t.frame().z().as_vec();
     let o = t.frame().origin();
     let off = nframe.origin() - o;
-    if matches!(nb.surface(), Surface::Cylinder(_)) && (off - z * off.dot(z)).length() > tol {
+    let plane = matches!(nb.surface(), Surface::Plane(_));
+    if !plane && (off - z * off.dot(z)).length() > tol {
         return Ok(None);
     }
     // The seam in uv: its `u`, and its `v` at its two ends (the face's run along the tube).
@@ -1539,31 +1545,57 @@ pub(super) fn own_band_run(
     let near = |w: f64, v: f64| (w - v).rem_euclid(1.0).min((v - w).rem_euclid(1.0));
     let at_hi = near(up, hi) <= near(up, lo);
     let rest = 1.0 - (hi - lo);
-    // The tube's meetings with the neighbour in the seam's half-plane (its radius from the axis
-    // and height along it): on a cylinder of radius `rho` at the heights `+-h`, on a plane at
-    // height `hz` at the radii `big +- h`. The band first meets it on its way round from the
+    // The tube's meetings with the neighbour's meridian in the seam's half-plane, as (radius
+    // from the axis, height along it) about the torus's centre: the tube's section is the
+    // circle about `(big, 0)` of radius `small`. A cylinder's meridian is the line at its
+    // radius, a plane's the line at its height, a cone's the line through two of its points, a
+    // sphere's the circle about its centre. The band first meets it on its way round from the
     // own rim.
     let (big, small) = (t.major().mm(), t.minor().mm());
-    let (across, hz) = if let Surface::Cylinder(k) = nb.surface() {
-        (k.radius().mm() - big, None)
-    } else {
-        let hz = off.dot(z);
-        (hz, Some(hz))
-    };
-    if across.abs() >= small {
-        return Ok(None);
-    }
-    let h = (small * small - across * across).sqrt();
     let w = p_own - o;
     let Some(e) = (w - z * w.dot(z)).normalized() else {
         return Ok(None);
     };
+    let half = |x: Point3| -> Point2 {
+        let d = x - o;
+        Point2::new(d.dot(e.as_vec()), d.dot(z))
+    };
+    let meets = match nb.surface() {
+        Surface::Cylinder(k) => tube_meets_line(
+            big,
+            small,
+            Point2::new(k.radius().mm(), 0.0),
+            Vec2::new(0.0, 1.0),
+        ),
+        Surface::Plane(_) => tube_meets_line(
+            big,
+            small,
+            Point2::new(0.0, off.dot(z)),
+            Vec2::new(1.0, 0.0),
+        ),
+        Surface::Cone(k) => {
+            // The meridian in the seam's half-plane: the cone's `u` there, two heights on it.
+            let u = k.invert(o + e * big + off, None).foot().at.x;
+            let (m0, m1) = (
+                half(k.point(Point2::new(u, 0.0))),
+                half(k.point(Point2::new(u, 1.0))),
+            );
+            tube_meets_line(big, small, m0, m1 - m0)
+                .into_iter()
+                .filter(|m| m.x > tol)
+                .collect()
+        }
+        Surface::Sphere(k) => {
+            tube_meets_circle(big, small, Point2::new(0.0, off.dot(z)), k.radius().mm())
+        }
+        _ => return Ok(None),
+    };
+    if meets.is_empty() {
+        return Ok(None);
+    }
     let mut first: Option<(f64, Point3)> = None;
-    for sh in [h, -h] {
-        let c = match hz {
-            None => o + e * (big + across) + z * sh,
-            Some(hz) => o + e * (big + sh) + z * hz,
-        };
+    for m in meets {
+        let c = o + e * m.x + z * m.y;
         let foot = t.invert(c, None);
         if foot.foot().distance > tol {
             return Ok(None);
@@ -1612,17 +1644,18 @@ pub(super) fn own_band_run(
     let Some(mer) = line(&made.body, p_own, pc)? else {
         return Ok(None);
     };
-    // A cylinder's seam run on from its rim to the circle (a plane has none).
-    let ext = if let Surface::Cylinder(k) = nb.surface() {
-        let Some((x_b, p_b, grown)) = seam_run(work, nb, k, b, pc, cx)? else {
+    // A cylinder's, cone's or sphere's seam run on from its rim to the circle (a plane has
+    // none).
+    let ext = if plane {
+        None
+    } else {
+        let Some((x_b, p_b, grown)) = seam_run(work, nb, b, pc, cx)? else {
             return Ok(None);
         };
         let Some(l) = line(&grown.body, p_b, pc)? else {
             return Ok(None);
         };
         Some((x_b, l, grown))
-    } else {
-        None
     };
     // The circle: the band's closed side off the own rim.
     let mf = made.body.face(made.faces).ok_or(LocalDefect::Boundary)?;
@@ -1734,14 +1767,14 @@ pub(super) fn own_band_run(
     Ok(Some(reach))
 }
 
-/// The seam of cylinder neighbour `nb` (round its whole turn, its loop crossing the seam, the
-/// gap use `b` alone between the seam's two uses) run on from the gap rim to the circle through
+/// The seam of neighbour `nb` (a cylinder, cone or sphere round its whole turn about the
+/// torus's axis, its loop crossing the seam, the gap use `b` alone between the seam's two uses)
+/// run on from the gap rim to the circle through
 /// `pc`: the rim's vertex, its point, and the cylinder's face over the run (whose one open edge is
 /// the seam's run on). `None` where the face is not such a one.
 fn seam_run(
     work: &Work<'_, '_>,
     nb: scx_brep::Face<'_>,
-    k: &scx_surface::Cylinder,
     b: &Bound,
     pc: Point3,
     cx: &mut Cx<'_>,
@@ -1768,12 +1801,20 @@ fn seam_run(
         .geometry()
         .end(nsu.sense);
     let p_b = body.vertex(x_b).ok_or_else(|| absent(x_b.into()))?.point();
-    // The cylinder's seam run on from its rim to the circle.
-    let ParamDomain::Periodic { period, .. } = k.domain().u else {
+    // The seam run on from its rim to the circle.
+    let ParamDomain::Periodic { period, .. } = nb.surface().domain().u else {
         return Ok(None);
     };
-    let (fb, fc) = (k.invert(p_b, None), k.invert(pc, None));
-    let (ub, vb, vc) = (fb.foot().at.x, fb.foot().at.y, fc.foot().at.y);
+    let foot = |p: Point3| match nb.surface() {
+        Surface::Cylinder(k) => Some(k.invert(p, None).foot().at),
+        Surface::Cone(k) => Some(k.invert(p, None).foot().at),
+        Surface::Sphere(k) => Some(k.invert(p, None).foot().at),
+        _ => None,
+    };
+    let (Some(fb), Some(fc)) = (foot(p_b), foot(pc)) else {
+        return Ok(None);
+    };
+    let (ub, vb, vc) = (fb.x, fb.y, fc.y);
     let wall = Extent2d::from_corners(
         Point2::new(ub, vb.min(vc)),
         Point2::new(ub + period, vb.max(vc)),
@@ -1782,6 +1823,44 @@ fn seam_run(
     let grown = scx_make::face(nb.surface(), &Trim::Box(wall), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     Ok(Some((x_b, p_b, grown)))
+}
+
+/// Where the tube's section, the circle about `(big, 0)` of radius `small`, meets the line
+/// through `m` along `d` (in a half-plane through the axis: radius, height): none, or both
+/// (one where the line touches).
+fn tube_meets_line(big: f64, small: f64, m: Point2, d: Vec2) -> Vec<Point2> {
+    let Some(d) = d.normalized().map(scx_num::vector2d::UnitVec2::as_vec) else {
+        return Vec::new();
+    };
+    let c = Point2::new(big, 0.0);
+    // The foot of the centre on the line, and the half-chord either side of it.
+    let foot = m + d * (c - m).dot(d);
+    let across = (c - foot).length();
+    if across >= small {
+        return Vec::new();
+    }
+    let h = (small * small - across * across).sqrt();
+    vec![foot + d * h, foot - d * h]
+}
+
+/// Where the tube's section, the circle about `(big, 0)` of radius `small`, meets the circle
+/// about `c` of radius `r` (a sphere's meridian): none, or both.
+fn tube_meets_circle(big: f64, small: f64, c: Point2, r: f64) -> Vec<Point2> {
+    let t = Point2::new(big, 0.0);
+    let dv = c - t;
+    let dist = dv.length();
+    if dist >= small + r || dist <= (small - r).abs() {
+        return Vec::new();
+    }
+    let Some(u) = dv.normalized().map(scx_num::vector2d::UnitVec2::as_vec) else {
+        return Vec::new();
+    };
+    // Along the line of centres from the tube's, and the half-chord square to it.
+    let a = (small * small - r * r + dist * dist) / (2.0 * dist);
+    let h = (small * small - a * a).max(0.0).sqrt();
+    let mid = t + u * a;
+    let n = Vec2::new(-u.y, u.x);
+    vec![mid + n * h, mid - n * h]
 }
 
 /// The run on from a whole-turn face's rim to its pole or apex ([`pole`], [`own_pole`]): the
