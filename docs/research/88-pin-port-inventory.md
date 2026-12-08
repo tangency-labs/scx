@@ -65500,6 +65500,27 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
   slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
   (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.
 
+## step-accuracy-2 slice 1 as built (12-08, area-step-accuracy-2-1): a boundary off the other face's surface is no crossing (PF2399)
+
+- **Cause** (StealthChanger 26809, STEP `ProvedTo::Source`, pair 58 NURBS / 59 plane, allowance 9.986e-3). The tracer gives one shared piece with width, a tiny one beside the shared edge 158, so the pair is read as coincident and each face's unshared edges are scored against the other face's `sd`. That score holds only on the other face's surface. Face 58's rim 2.4 mm above plane 59 had its foot inside 59 and scored 2.4 mm deep, which was the false FacesCross. Face 59's far edges, about 40 mm from face 58, kept an upper bound of 45.5 (`sd` plus the `2 g` slack) and never settled once the predecessor's WIP removed the false finding. That WIP had a plane-only cut and ran past 900 s.
+- **What.** An `Against(k)` item scores `sd_k` only where the point lies within the allowance of face `k`'s surface. Off the surface by more, the point is no point of the shared piece and is never a crossing. No allowance is widened and no count stop is added.
+  - **Lower bound.** A point counts with its `sd` lower bound where its foot's distance `g` is within the allowance. `g` is never below the true distance. Past that, the point has no lower bound (`-inf`).
+  - **Upper bound.** A piece scores nothing (`-inf`) where `Surface::distance_floor` from its middle, less the box's reach, is past the allowance. The floor is taken over face `k`'s uv box: closed form for analytic surfaces, Bezier hulls for NURBS.
+  - **Depth.** The depth of a crossing within the coincidence is still its `sd`.
+  - **Why not the first form.** The first form, `min(sd, 2 allowed - d)`, capped every coincident depth at `2 allowed`. CI failed on it: `faces_cross_shared::sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross` reported depth 2e-5 instead of about 1e-3.
+  - **Only on coincident pairs.** The cut runs only on `Against` items, which exist only on coincident pairs.
+- **Result on 26809 Source.** No finding. One Undecided AtAllowance, (58, 59) [0.0096237, 0.0096327] against 0.0096254 on main 913c10341, whose rim accuracies differ, and the pair alone takes about 1 s.
+  - Face 58's rim edge 34 rises straight above face 59's own rim edge 33 from their common corner. Its `sd` against 59 there is the distance to edge 33, which is its height `d`.
+  - So the score is `d`, up to the allowance where the rim leaves the strip. Any score that counts 3D distance to the face's boundary does the same.
+  - Scoring the foot's depth in the face is slice 2 (ruled 12-08): planes first, then curved surfaces with a proved Lipschitz factor for the foot map. That slice is what unblocks Source as SolidCraft's default.
+- **Cost** (instructions:u, one pinned core, best of 2; full Scope::Full check = build plus check, minus build only; main fbc78fe0b vs the first form, `min(sd, 2 allowed - d)`; not yet re-measured for the final form on main 913c10341):
+  - 26809 Source check: 250.47G -> 265.67G, **+6.1%**. Main stops at the false Over; this branch runs the pair to AtAllowance.
+  - 26809 Document check: 413.74G -> 414.00G, +0.06%. The output is the same.
+  - The final form's pair (58, 59) alone takes about 1 s, against 1.9 s for the first form.
+  - CI (run 48184773485, PASS): tests job 566 s, difftest 405 s. The first form's failed run took 556 s and 406 s. These figures are noise-level.
+- Tests: `cross::tests::a_boundary_off_the_other_face_s_surface_is_no_crossing`. A capped cylinder's bottom cap is taken as its NURBS image. A line across the inside at half height scores clean against the cap and against the wall; on main it is Over at depth 1.41, the false crossing. The same line on the cap still crosses. Removed: none. The WIP's integration test `falling` was not kept: it never reached the coincident path.
+- Mapping: none (scx's own). No ledger row moves.
+- sampled: none. retries: none. slow-downs: 26809 Source check +6.1% (a pair now searched to the allowance instead of a false early finding); Document +0.06%. One `distance_floor` per unsettled Against piece. solidcore bugs: none. pin-shape: none.
 ## blend-probe-gaps-6 slice 1 as built (12-06, area-blend-probe-gaps-6-1): a reach bound before the two-pass test (SD248)
 
 - What: `scx_blend::past_ends::out_of_reach`, asked in `past_ends::passes` before
@@ -65668,3 +65689,40 @@ Two application calls that never returned. Neither is a port; both are hangs in 
   removed.
 - sampled: none. retries: none. slow-downs: none (one accuracy read in place of another, the
   narrower one; no work added). solidcore bugs: none. pin-shape: none.
+## sc-hangs-2 slice 1 as built (12-06, area-sc-hangs-2-1): arcs of one circle in a planar Boolean (PF2394)
+
+A SolidCraft sheet cut asked `scx_planar::boolean_with_sources(Subtract)` of a plate with a round hole and slots whose ends are arcs of the hole's circle, given by the exact centre and two points on it. As conics (start, apex, end, weight) the slot's arc and the hole's quarter arcs are one circle only to rounding (about 1e-14 apart here). `crossings` then halves the shared stretch: where the rounding hides `F`'s sign but a derivative is certified, the pieces are neither shared stretches nor one-signed, so they are halved to leaves of the resolution and gathered as one cluster. The work is the stretch's length over the resolution (about 4e7 units for 0.04 mm at 1e-9; the call never returned in 300 s and ran past a 2^32 budget), and the answers differ with the rounding: of 60 plate/slot sizes scanned at 1e-9, 12 were undecided and 9 ran out of a 2e5 budget; one pair (quarter arc, slot arc) came back as part overlap, part miss.
+
+Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on one circle at the resolution (`one_circle`: centres' distance plus radii's difference within the zone, so every point of either is within the zone of the other's circle). The arrangement already treats such arcs as one curve when it groups pieces (`same_curve`, a looser test), so the only cuts it needs are where an end of one lies on the other, which `ends_on` puts, as for a decided touch. One unit charged per such pair. The repro: never returned (> 300 s, past 2^32) -> 224 units, 0.4 ms; all 60 scanned sizes build with 222 units.
+
+- Not a pin port: the pin cuts sheets through its tolerant 3D `boolean_2d`, which takes coincident circles as one. No ledger row moves.
+- Ellipse arcs of one ellipse go through `crossings` still (`same_ellipse` is a sampled test, not a proof that every point is within the zone); `crossings` itself is still linear in length over resolution on two conics apart by more than rounding and less than the resolution (other callers: the HLR crossings). Rows asked of the coordinator.
+- Tests: `scx-planar/tests/arc_on_hole.rs`, five plate/hole/slot sizes (one that exhausted, two undecided, two that built), Subtract at 1e-9 and 1e-7 and a keyhole Union, areas against closed forms, within a 2000-unit budget. Both fail on main.
+- CI follow-up (PF2394 ruling, 12-09): the sketch replay `circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469` was refused as Pinched only because two hexagon corners sat on the circle's quarter joints, where `crossings` reported a false 6e-5 overlap between the adjacent quarter arcs; the same drawing rotated by 10, 20 or 45 degrees gave 7 regions on main. Now 7 at every rotation: the six corner slivers the pin finds are about 1.2e-5 wide, below the case's 1e-4 zone. The case wants 7 at that radius; the count line is match-truth 7 (no other line moved).
+### blend-far-1 port slice 2 as built (12-09, #23575 far-origin tests)
+
+- Pin PR #23575's far-origin part (#22467) centres the rational curve and surface enclosures of
+  `curve_surface_gap` far from the origin (`is_far_from_origin`, `curve_derivs_for_gap`,
+  `NetSurface::partials_with`, `trim_image_gap_bound_within_any`), with two tests in
+  solidcore-ops `tests/blend.rs`. scx already encloses about the piece middle (those rows
+  were replaced before this slice), so only the tests are ported. No code changes.
+- Tests: scx-blend `far_box::a_box_rounded_on_every_edge_far_from_the_origin_is_as_in_place`
+  (the pin's `far_origin_fillet_auto_box_matches_origin_geometry`: the 60 x 40 x 20 box r = 4
+  on all 12 edges at x = 0 and 2000, sound, the same counts, the Steiner volume to 1e-4 and
+  each other to 1e-5, far edge accuracy at most twice in place) and
+  `a_box_rounded_with_turns_far_from_the_origin_is_as_in_place` (the pin's
+  `far_origin_fillet_session_auto_matches_origin_geometry`: 11 edges, six balls and two
+  turns, and two adjacent edges, default automatic turns). The pin's release timing test
+  (`#[ignore]`) is not ported; it is a benchmark. None removed.
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none.
+  pin-shape: none.
+
+## offset-drop-6 port slice 1 as built (12-09, area-offset-drop-6): PF1090's last items, a hole's whole loop and NURBS junctions
+
+- pin -> scx: `OffsetExecutive::edgeuse_across_collapsed_face` (p1) and `OffsetGeometryCreation::edgeuse_across_collapsed_face` -> `scx_offset::drop::{hollow_dropped, offset_dropped}` with `scx_local` delete::{rebuild, banded} (whole; both keys partial -> ported). Test-only slice: no kernel code changed, the rebuild's module docs corrected.
+- A whole loop that is a hole. `delete::rebuild::shape` declines it on shape (its loop alone bounds no region), before any geometry, and the piece goes on to the band closure (`banded`: the rim's rounds between the face's hole loop and the hole's walls), which closes it. Traced with a side-channel print on D, triangle, slot, cubic-walled and box holes in a block, two box holes, and a box hole in a spline-walled plate: every hole rim piece reaches the rebuild's `None` once per op and is closed by `banded`; none refuses. The pin mates across every edge of the collapsed face whatever the loop; the results agree, so this is already covered (no second route in the rebuild; one implementation per behaviour).
+- A NURBS junction of three rounded faces. Built since ledger-offset-21 slice 2 (the spline prism rounded all round); the note carried forward on the rows was stale. The spline plate here (its cubic wall meeting the end walls at junctions of three rounded faces) builds too.
+- Probe (pin ba1011fe0d, shell closed -1.5/-2/-3 and offset_solid -2): D rim, D all, triangle rim, triangle all, slot rim, cubic rim, spline plate all: scx equals the pin's cavity in every case both build (to 1e-10, the plate to 4.3e-8; its truth, by the parallel curve, is 1.1e-8 from scx and 5.3e-8 from the pin). Differences: triangle rim at -3 scx builds the closed form, the pin refuses WallsTouch (docs/12 `shell-hole-base-on-inset-wall-refused`); the cubic-walled hole is off the pin and truth by 1.7e-5 even with no rounds (an Extend join of a NURBS wall at a concave edge, not this area: PF2409); cubic and slot holes with every edge rounded refuse in scx-blend (PF2410; the pin builds the cubic one, its slot blend ran past 900 s).
+- tests (scx-offset tests/offset_drop.rs): `holes_of_other_shapes_rounded_shelled_past_their_rounds` (D at -2 and -1.5, triangle, slot: closed form and pin to 1e-8; plate: pin to 1e-7), `a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity` (closed form 667.7727924536, to 1e-8). Removed: none.
+- cost: no kernel change, so none added. The new tests run in about 7 s together (debug-opt test profile, one core).
+- sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: `shell-hole-base-on-inset-wall-refused` (new). pin-shape: none.
