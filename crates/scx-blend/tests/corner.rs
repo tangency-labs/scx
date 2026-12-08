@@ -481,6 +481,40 @@ fn vertex_at(b: &Brep, q: Point3) -> bool {
     b.vertices().any(|v| (v.point() - q).length() <= tol)
 }
 
+/// The worst angle in degrees between the normals of `b`'s NURBS faces and each neighbour's,
+/// 63 stations along each edge they share: 0 where the patches are tangent to their sides.
+fn worst_seam_degrees(b: &Brep) -> f64 {
+    use scx_nurbs::Approach;
+    let normal = |f: scx_brep::FaceId, q: Point3| -> Option<Vec3> {
+        let s = b.face(f)?.surface();
+        let at = s
+            .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
+            .ok()?
+            .foot()
+            .at;
+        Some(s.normal(at, [Approach::Above; 2])?.as_vec())
+    };
+    let mut worst = 0.0_f64;
+    for f in b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    {
+        for e in b.edges().filter(|e| e.fins().any(|u| u.face == f.id())) {
+            let others: Vec<_> = e.fins().map(|u| u.face).filter(|g| *g != f.id()).collect();
+            let ([g], EdgeShape::Curve { curve, interval }) = (&others[..], e.shape()) else {
+                continue;
+            };
+            for i in 1..64 {
+                let q = curve.point(interval.min() + interval.length() * f64::from(i) / 64.0);
+                let (a, c) = (normal(f.id(), q).unwrap(), normal(*g, q).unwrap());
+                let d = scx_num::fmath::atan2(a.cross(c).length(), a.dot(c)).to_degrees();
+                worst = worst.max(d.min(180.0 - d));
+            }
+        }
+    }
+    worst
+}
+
 /// Blends `asks` twice: both runs pass, are solids, and give the same record bytes.
 fn twice(body: &Brep, asks: &[BlendAsk]) -> Blended {
     let a = run(body, asks).unwrap();
@@ -553,6 +587,12 @@ fn a_three_two_mixed_corner_is_the_pin_s_three_sided_patch() {
             .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
             .collect();
         assert_eq!(patches.len(), 1, "r {r}");
+        // the patch's sides are tangent to the round, the fillet and the walls, so the true
+        // seam angle is 0. The homogeneous fill reaches 0.1118 degrees at every radius; the
+        // pin's Euclidean blend of the sides 0.4277 (row PF2385, the reason the Mixed corner
+        // keeps the homogeneous fill)
+        let seam = worst_seam_degrees(b);
+        assert!(seam < 0.112, "r {r}: seam {seam} degrees");
         // one face per asked edge, named by the asked plan's chain and ask
         assert_eq!(got.made.len(), 2);
         assert!(got.made.iter().all(|m| m.ask() == 0));

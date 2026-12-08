@@ -794,3 +794,138 @@ fn a_jointed_source_takes_the_span_cap_past_the_point_cap() {
     assert!(points > 100, "{points}");
     check_against_truth(&f, &a);
 }
+
+/// The fit's partials over a box and at its centre from one expansion ([`fit_jets`]) are
+/// [`NurbsSurface::partials_over_piece`]'s to orders 3, 2 (the box, the centre) and 4, 3
+/// (the deep form's), bit for bit: on a polynomial and a rational net, over boxes within a
+/// span and past the domain; a box whose weights are not proved positive is refused with
+/// the enclosures' own error, and a centre that is not the box's own middle, or a box one
+/// point wide on a side, is left to the caller.
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn a_fit_s_partials_over_a_box_and_at_its_centre_from_one_expansion_are_bit_for_bit() {
+    use scx_num::hash::Rng;
+    fn all<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> Vec<[Ivl; 3]> {
+        (0..=N)
+            .flat_map(|a| (0..=N - a).map(move |b| (a, b)))
+            .map(|(a, b)| j.get(a, b).unwrap_or([Ivl::whole(); 3]))
+            .collect()
+    }
+    let mut rng = Rng::new(0x5e7_000c);
+    let ku = KnotVector::new(
+        3,
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.7, 1.1, 1.1, 2.3, 2.9, 3.6, 4.0, 4.0, 4.0, 4.0,
+        ],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let kv = KnotVector::new(
+        2,
+        vec![-1.0, -1.0, -1.0, -0.4, 0.25, 0.25, 0.9, 1.5, 2.0, 2.0, 2.0],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let (nu, nv) = (ku.point_count(), kv.point_count());
+    let bits = |j: &[[Ivl; 3]]| -> Vec<[u64; 2]> {
+        j.iter()
+            .flatten()
+            .map(|i| [i.lo.to_bits(), i.hi.to_bits()])
+            .collect()
+    };
+    let (mut same, mut left, mut refused) = (0, 0, 0);
+    for rational in [false, true] {
+        let points = (0..nu * nv)
+            .map(|k| {
+                let (i, j) = ((k / nv) as f64, (k % nv) as f64);
+                [
+                    i + 0.3 * rng.next_signed_unit(),
+                    j + 0.3 * rng.next_signed_unit(),
+                    rng.next_signed_unit(),
+                ]
+            })
+            .collect();
+        let weights = rational.then(|| {
+            Net::new(nu, nv, (0..nu * nv).map(|_| 0.5 + rng.next_f64()).collect())
+                .unwrap_or_else(|e| panic!("{e}"))
+        });
+        let net = Net::new(nu, nv, points).unwrap_or_else(|e| panic!("{e}"));
+        let fit = NurbsSurface::new(ku.clone(), kv.clone(), net, weights)
+            .unwrap_or_else(|e| panic!("{e}"));
+        for k in 0..200 {
+            let a = -0.2 + 4.4 * rng.next_f64();
+            let b = a + 0.6 * rng.next_f64();
+            let c = -1.2 + 3.4 * rng.next_f64();
+            let d = if k % 10 == 0 {
+                c
+            } else {
+                c + 0.5 * rng.next_f64()
+            };
+            let (u, v) = (Ivl::new(a, b), Ivl::new(c, d));
+            let spans = [
+                ku.span(a.clamp(0.0, 4.0), Approach::Above).unwrap_or(3),
+                kv.span(c.clamp(-1.0, 2.0), Approach::Above).unwrap_or(2),
+            ];
+            // over_box's centre, and once in a while one off the middle.
+            let mut m = [
+                (0.5 * a + 0.5 * b).clamp(a, b),
+                (0.5 * c + 0.5 * d).clamp(c, d),
+            ];
+            if k % 7 == 0 {
+                m[0] = m[0].next_up().min(b);
+            }
+            let centre = [Ivl::from(m[0]), Ivl::from(m[1])];
+            let (over, at) = match fit_jets(&fit, spans, [u, v], m) {
+                Ok(Some(j)) => j,
+                Ok(None) => {
+                    left += 1;
+                    continue;
+                }
+                // The error the two enclosures asked in turn give.
+                Err(e) => {
+                    let asked = fit
+                        .partials_over_piece::<3>(spans, [u, v], About::Origin)
+                        .and_then(|_| fit.partials_over_piece::<2>(spans, centre, About::Origin));
+                    assert_eq!(
+                        asked.err().map(|x| format!("{x:?}")),
+                        Some(format!("{e:?}"))
+                    );
+                    refused += 1;
+                    continue;
+                }
+            };
+            let ask3 = fit
+                .partials_over_piece::<3>(spans, [u, v], About::Origin)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let ask2 = fit
+                .partials_over_piece::<2>(spans, centre, About::Origin)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let at3 = fit
+                .partials_over_piece::<3>(spans, centre, About::Origin)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let over4 = fit
+                .partials_over_piece::<4>(spans, [u, v], About::Origin)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let ctx = format!("{u:?} {v:?} {spans:?} {rational}");
+            assert_eq!(
+                bits(&all(&lower::<3, 4, 3>(&over))),
+                bits(&all(&ask3)),
+                "{ctx}"
+            );
+            assert_eq!(
+                bits(&all(&lower::<3, 4, 2>(&at))),
+                bits(&all(&ask2)),
+                "{ctx}"
+            );
+            assert_eq!(
+                bits(&all(&lower::<3, 4, 3>(&at))),
+                bits(&all(&at3)),
+                "{ctx}"
+            );
+            assert_eq!(bits(&all(&over)), bits(&all(&over4)), "{ctx}");
+            same += 1;
+        }
+    }
+    assert!(
+        same > 250 && left > 40 && refused > 0,
+        "{same} {left} {refused}"
+    );
+}

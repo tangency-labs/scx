@@ -218,7 +218,8 @@ const fn vanishes(e: &OffsetError) -> bool {
 /// `body` offset as [`offset_faces_by`] does, shell by shell where it is a solid with
 /// cavities and every face is asked at one distance (module docs). A body without cavities
 /// so asked inward with [`Join::Extend`] that is proved the intersection of its faces' sides
-/// is the intersection of the moved sides (`crate::terms::inset`, PF1947).
+/// is the intersection of the moved sides (`crate::terms::inset`, PF1947); one whose faces
+/// collapse there drops them first (`crate::drop`, PF1090).
 pub(crate) fn offset_faces_by_shell(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -230,6 +231,16 @@ pub(crate) fn offset_faces_by_shell(
     };
     let found = cavities(body);
     if found.is_empty() {
+        // Inward past a round's radius (or a strip's width), the faces whose offsets collapse
+        // drop and the offset is that of the body without them, as the shell's cavity is (the
+        // pin's executive collapsed-face drop, WR-346/WR-464/WR-567, PF1090: `crate::drop`),
+        // decided up front from the faces' closed forms.
+        if join == Join::Extend && d.mm() < 0.0 {
+            let dropped = crate::drop::dropped(body, asks, cx)?;
+            if !dropped.is_empty() {
+                return crate::drop::offset_dropped(body, &dropped, d, cx);
+            }
+        }
         // A body proved to be the intersection of its faces' sides, moved inward with the
         // faces extended, is the intersection of the moved sides (PF1947, `crate::terms`).
         // perf: the reading's certificate and the moved term are Booleans: a body the join

@@ -1285,6 +1285,63 @@ fn at_smooth_end(
     })
 }
 
+/// Whether `chain` is one closed link (row `PF2381`): its edge ends at the vertex it
+/// starts at, so a roll-on round it comes back to that vertex from both ends.
+fn one_closed(chain: &Chain) -> bool {
+    chain.is_closed() && chain.links().len() == 1
+}
+
+/// Row `PF2381`: where the roll-ons `seams` round a closed chain of one link (`t`'s one
+/// run, the pieces traced into `rolled`) reach the edge's vertex from the run's two ends on
+/// different faces, the refusal of the last piece that does: the two halves would not meet
+/// there. `None` where they meet, or no piece rolls round the chain.
+fn round_unmet(t: &Trace, seams: &[Seam], rolled: &[Run]) -> Option<TraceError> {
+    let run = t.runs().first()?;
+    // per end, the last piece toward the vertex and the faces it is on
+    let last = |end: usize| {
+        seams
+            .iter()
+            .filter(|s| s.next.is_some() && s.at.end == end)
+            .max_by_key(|s| s.piece)
+    };
+    let faces = |s: Option<&Seam>| match s.and_then(|s| s.traced) {
+        Some(i) => rolled.get(i).map(Run::faces),
+        None => Some(run.faces()),
+    };
+    let (a, b) = (last(0), last(1));
+    if a.is_none() && b.is_none() {
+        return None;
+    }
+    if faces(a)? == faces(b)? {
+        return None;
+    }
+    let s = a.or(b)?;
+    Some(TraceError::RollOn {
+        edge: run.edge(),
+        boundary: s.boundary,
+        face: s.at.onto,
+    })
+}
+
+/// Row `PF2381`: the leaves of the run of a closed chain of one link ([`one_closed`]) with
+/// the crossings of smooth seams read too ([`crate::leave::leaves_in`]), where a rail had
+/// no crossing without them: each such crossing rolls on round the chain to the edge's
+/// vertex ([`roll_on`]). `None` where they do not settle or none is smooth.
+fn round_closed_leaves(
+    body: &Brep,
+    run: &Run,
+    bridged: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Leave>>, PlanError> {
+    match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
+        Ok(ls) => Ok(ls.iter().any(Leave::smooth).then_some(ls)),
+        Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The leaves of run `k` of `t` with the crossings of smooth seams onto analytic faces read
 /// too ([`crate::leave`]'s fences, as [`plan_across_seams`]), where the ball rolls on past
 /// each such crossing onto a face of the chain's next link ([`roll_on_next`]); `None` where
@@ -2263,6 +2320,19 @@ fn plan_body(
                     } else {
                         None
                     };
+                    // row PF2381: round a closed chain of one link, a rail that crosses a
+                    // smooth seam part way round rolls on over it round the chain to the
+                    // edge's vertex, as over a slight crease (row PF2075; the pin's rollover,
+                    // `re_calc_fillet_geom_through`)
+                    let rolled = match rolled {
+                        None if !neighbours
+                            && one_closed(&chain)
+                            && matches!(unsettled, Some(TraceError::NoCrossing { .. })) =>
+                        {
+                            round_closed_leaves(body, run, bridged, budget, stop)?
+                        }
+                        r => r,
+                    };
                     // row PF1002: a run whose open ends are the chain's, each rail rolling on
                     // over a smooth seam before it, settles there with those crossings
                     let to_ends = match (&rolled, &unsettled) {
@@ -2455,6 +2525,16 @@ fn plan_body(
                             rolls.push((k, *l));
                             continue;
                         }
+                        // row PF2381: round a closed chain of one link, a smooth seam's
+                        // crossing rolls on round the chain (taken above), no overflow
+                        if !ends_there
+                            && one_closed(&chain)
+                            && !neighbours
+                            && l.smooth()
+                            && rolls.iter().any(|(j, m)| *j == k && m == l)
+                        {
+                            continue;
+                        }
                         if !ends_there {
                             overflows.push(Overflow::Leaves {
                                 chain: index,
@@ -2501,7 +2581,8 @@ fn plan_body(
                         scale,
                         tolerance.mm(),
                         neighbours,
-                        chain.is_closed() && l.slight && !l.smooth(),
+                        (chain.is_closed() && l.slight && !l.smooth())
+                            || (one_closed(&chain) && l.smooth() && !neighbours),
                         to_end,
                         tried,
                         &mut rolled,
@@ -2518,6 +2599,13 @@ fn plan_body(
                         }
                     }
                     seams.extend(made);
+                }
+                // row PF2381: round a closed chain of one link the pieces from its run's two
+                // ends meet past the edge's vertex, on the same faces there
+                if one_closed(&chain)
+                    && let Some(cause) = round_unmet(&t, &seams, &rolled)
+                {
+                    return Err(PlanError::trace(ask, cause));
                 }
                 (Some(t), left)
             }
