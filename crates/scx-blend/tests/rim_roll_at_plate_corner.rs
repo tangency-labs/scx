@@ -32,7 +32,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, MadeBlend, Size, blend};
+use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -73,12 +73,18 @@ fn boss_on_the_corner(h: f64) -> (Brep, EdgeId) {
 
 /// The plate with the boss of height `h` about `(at, at)`, and the boss's foot on the plate.
 fn boss_at(at: f64, h: f64) -> (Brep, EdgeId) {
+    boss_seam_at(at, h, 0.0)
+}
+
+/// [`boss_at`] with the boss's seam at `seam` degrees about its axis from `+x`.
+fn boss_seam_at(at: f64, h: f64, seam: f64) -> (Brep, EdgeId) {
     let doc = Document::default();
     let corner = Frame::new(Point3::new(-30.0, -30.0, -10.0), Vec3::Z, Vec3::X).unwrap();
     let plate = made::block(&corner, [mm(60.0), mm(60.0), mm(10.0)], &doc)
         .unwrap()
         .body;
-    let f = Frame::new(Point3::new(at, at, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let (sin, cos) = fmath::sincosd(seam);
+    let f = Frame::new(Point3::new(at, at, 0.0), Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
     let boss = made::cylinder(&f, mm(BOSS), mm(h), &doc).unwrap().body;
     let body = boolean(
         &plate,
@@ -97,10 +103,16 @@ fn boss_at(at: f64, h: f64) -> (Brep, EdgeId) {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return false;
             };
-            matches!(curve, Curve::Circle(_))
+            // the arc on the boss's circle at the plate's top that passes by `q`: its samples
+            // lie within half a step of it (the step under 0.5 for any arc of the circle)
+            matches!(curve, Curve::Circle(c) if (c.radius().mm() - BOSS).abs() < 1e-9)
+                && (0..=64).all(|i| {
+                    let t = interval.min() + interval.length() * f64::from(i) / 64.0;
+                    curve.point(t).z.abs() < 1e-9
+                })
                 && (0..=64).any(|i| {
                     let t = interval.min() + interval.length() * f64::from(i) / 64.0;
-                    (curve.point(t) - q).length() < 1e-9
+                    (curve.point(t) - q).length() < 0.5
                 })
         })
         .map(scx_brep::Edge::id)
@@ -266,5 +278,124 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
             "h {h} r {r}: {:?}",
             got.done.report.warnings
         );
+    }
+}
+
+/// The plate's top rim on its side `x = -30`.
+fn plate_rim(body: &Brep) -> EdgeId {
+    let found: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                [a, b]
+                    .iter()
+                    .all(|q| q.z.abs() <= 1e-9 && (q.x + 30.0).abs() <= 1e-9)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(found.len(), 1, "one plate rim edge on x = -30");
+    found[0]
+}
+
+/// Row PF1972: the boss's root round asked with the plate's far top rim (on `x = -30`, round
+/// of 1) in one call. The root round is off its face, so it goes first alone (the pin's
+/// `overflow_first`), taking a single open round's seam turn (`off_open_round`, the pin's
+/// `seam_turns_for_open_round`, as its one-edge `together` pass does); the rim then goes on
+/// its body, apart. The pin's whole volumes (12-08, pin ba1011fe0d, the boss's seam at `+x`)
+/// for the boss at (28, 28) and at the corner (30, 30); the boss's seam turned elsewhere off
+/// the foot gives the same solid. The two rounds are apart: the plate's round takes
+/// `(1 - pi / 4)` of its 60 long besides what the root round adds.
+#[test]
+fn a_root_round_that_goes_first_beside_a_far_rim_round_is_the_pin_s() {
+    let doc = Document::default();
+    for (at, h, r, pin) in [
+        (28.0, 1.0, 1.5, 36_105.585_141_451_396),
+        (28.0, 2.0, 3.0, 36_235.549_534_157_777),
+        (30.0, 1.0, 1.5, 36_104.026_502_279_6),
+        (30.0, 2.0, 3.0, 36_229.324_368_704_5),
+    ] {
+        let seams: &[f64] = if at < 30.0 {
+            &[0.0, 45.0, 100.0, 300.0]
+        } else {
+            &[0.0]
+        };
+        for &seam in seams {
+            let (body, foot) = boss_seam_at(at, h, seam);
+            let asks = [
+                BlendAsk {
+                    edges: vec![foot],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![plate_rim(&body)],
+                    size: Size::Radius(mm(1.0)),
+                    section: Section::Circle,
+                },
+            ];
+            let got = blend(&body, &asks, &mut PlainCx::new().cx(&doc)).unwrap();
+            let out = &got.done.body;
+            let report = scx_check::check(out, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty(),
+                "at {at} h {h} seam {seam}: {report:?}"
+            );
+            let v = vol(out);
+            assert!(
+                (v - pin).abs() < 1e-8,
+                "at {at} h {h} seam {seam}: {v} vs the pin's {pin}"
+            );
+            let truth = vol(&body)
+                + if at < 30.0 {
+                    added_off_corner(h, r, 2.0)
+                } else {
+                    added(h, r)
+                }
+                - (1.0 - PI / 4.0) * 60.0;
+            assert!(
+                (v - truth).abs() < 1e-8,
+                "at {at} h {h} seam {seam}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
+/// Row PF1972: with the boss's seam on the foot the root round is asked on (the seam at 200
+/// degrees, the foot in two edges), only one of the foot's two arcs is asked: scx refuses its
+/// end, the next arc of the same foot running on from it (`RollWhy::Chain`), as the pin
+/// refuses it (a vertex computation failure at h 1, the corner too large at
+/// h 2, pin ba1011fe0d).
+#[test]
+fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
+    let doc = Document::default();
+    for (h, r) in [(1.0, 1.5), (2.0, 3.0)] {
+        let (body, foot) = boss_seam_at(28.0, h, 200.0);
+        let asks = [
+            BlendAsk {
+                edges: vec![foot],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            },
+            BlendAsk {
+                edges: vec![plate_rim(&body)],
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            },
+        ];
+        let err = blend(&body, &asks, &mut PlainCx::new().cx(&doc)).unwrap_err();
+        let InsertError::EndFaces { cause, .. } = &err else {
+            panic!("h {h}: {err:?}");
+        };
+        let chain = matches!(
+            **cause,
+            InsertError::Unrolled {
+                why: RollWhy::Chain,
+                ..
+            }
+        );
+        assert!(chain, "h {h}: {err:?}");
     }
 }
