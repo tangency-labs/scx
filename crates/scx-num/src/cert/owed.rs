@@ -99,4 +99,5 @@ owed_kinds! {
     CarriedRoundSampled = 171, "carried_round", "solidcore::blend::weld_bead::round_toe";
     WallsFold = 169, "walls_fold", "solidcore::sweep::loft_sections::folds::walls_fold";
     NoVolumeArea = 173, "no_volume_area", "none";
+    SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent";
 }

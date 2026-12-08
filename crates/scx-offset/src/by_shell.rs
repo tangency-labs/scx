@@ -215,11 +215,50 @@ const fn vanishes(e: &OffsetError) -> bool {
     matches!(e, OffsetError::Collapses { .. } | OffsetError::NoSolid)
 }
 
+/// Inward past a round's radius (or a strip's width), the faces whose offsets collapse drop
+/// and the offset is that of the body without them, as the shell's cavity is (the pin's
+/// executive collapsed-face drop, WR-346/WR-464/WR-567, PF1090: `crate::drop`), decided up
+/// front from the faces' closed forms: `None` where nothing drops, every face of `body` being
+/// asked at `d`.
+fn dropping(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    d: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    if join != Join::Extend || d.mm() >= 0.0 {
+        return Ok(None);
+    }
+    let dropped = crate::drop::dropped(body, asks, cx)?;
+    if dropped.is_empty() {
+        return Ok(None);
+    }
+    crate::drop::offset_dropped(body, &dropped, d, cx).map(Some)
+}
+
+/// One shell's solid (the outer solid, or a cavity's turned material) offset whole by `d`:
+/// [`dropping`] first, as the pin's executive drops within each shell's offset, else face by
+/// face.
+fn shell_offset(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    d: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    match dropping(body, asks, d, join, cx)? {
+        Some(done) => Ok(done),
+        None => offset_faces_by(body, asks, join, cx),
+    }
+}
+
 /// `body` offset as [`offset_faces_by`] does, shell by shell where it is a solid with
 /// cavities and every face is asked at one distance (module docs). A body without cavities
 /// so asked inward with [`Join::Extend`] that is proved the intersection of its faces' sides
 /// is the intersection of the moved sides (`crate::terms::inset`, PF1947); one whose faces
-/// collapse there drops them first (`crate::drop`, PF1090).
+/// collapse there drops them first (`crate::drop`, PF1090), as does each shell's solid of a
+/// body with cavities.
 pub(crate) fn offset_faces_by_shell(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -231,15 +270,8 @@ pub(crate) fn offset_faces_by_shell(
     };
     let found = cavities(body);
     if found.is_empty() {
-        // Inward past a round's radius (or a strip's width), the faces whose offsets collapse
-        // drop and the offset is that of the body without them, as the shell's cavity is (the
-        // pin's executive collapsed-face drop, WR-346/WR-464/WR-567, PF1090: `crate::drop`),
-        // decided up front from the faces' closed forms.
-        if join == Join::Extend && d.mm() < 0.0 {
-            let dropped = crate::drop::dropped(body, asks, cx)?;
-            if !dropped.is_empty() {
-                return crate::drop::offset_dropped(body, &dropped, d, cx);
-            }
+        if let Some(done) = dropping(body, asks, d, join, cx)? {
+            return Ok(done);
         }
         // A body proved to be the intersection of its faces' sides, moved inward with the
         // faces extended, is the intersection of the moved sides (PF1947, `crate::terms`).
@@ -257,14 +289,14 @@ pub(crate) fn offset_faces_by_shell(
     let (solid, cut) = outer(body, &found, cx)?;
     let every =
         |b: &Brep, d: Length| -> Vec<(FaceId, Length)> { b.faces().map(|f| (f.id(), d)).collect() };
-    let grown = offset_faces_by(&solid, &every(&solid, d), join, cx)?;
+    let grown = shell_offset(&solid, &every(&solid, d), d, join, cx)?;
     let mut work = grown.report.work;
     let mut changes = cut.then(grown.changes, &grown.body, |o| o);
     let mut made = grown.body;
     let minus = Length::from_mm(-d.mm());
     for c in &found {
         let room = cavity_solid(body, c, cx)?;
-        let shrunk = match offset_faces_by(&room, &every(&room, minus), join, cx) {
+        let shrunk = match shell_offset(&room, &every(&room, minus), minus, join, cx) {
             Err(e) if vanishes(&e) => continue,
             other => other?,
         };

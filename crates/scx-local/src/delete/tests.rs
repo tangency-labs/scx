@@ -71,6 +71,7 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         no_wide: false,
         feet: crate::feet::Feet::default(),
         sampled: None,
+        fits: BTreeMap::new(),
         noded: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),

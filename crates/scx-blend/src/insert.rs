@@ -1945,6 +1945,17 @@ fn blend_uncut(
     if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
         return Ok(made);
     }
+    // an End whose cut reaches past another asked edge's End, in two passes, the other
+    // first (row `PF2326`, [`crate::past_ends`]): decided from the geometry before the build
+    // perf: PF2326: topology only on a blend without such a pair of Ends; where one is, the
+    // reaching edge's plan and face geometry alone, once, before the build: TG89 up+cove 0.5,
+    // which stays joint, +60% (chamfer, 796M to 1274M instructions, the pin's op 1825M) and
+    // +54% (round, 1865M to 2866M)
+    if let Some(turns) = crate::past_ends::passes(body, asks, opts, cx)?
+        && let Some(made) = in_turns(body, asks, &turns, 0, false, opts, cx)?
+    {
+        return Ok(made);
+    }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {

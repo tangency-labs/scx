@@ -665,7 +665,7 @@ impl<'a, S: Stage> Edge<'a, S> {
 /// A vertex.
 #[derive(Clone, Copy)]
 pub struct Vertex<'a, S: Stage = Finished> {
-    at: At<'a, S>,
+    pub(crate) at: At<'a, S>,
     id: VertexId,
     rec: &'a VertexRecord,
 }

@@ -526,6 +526,7 @@ pub(crate) fn delete_facing(
         no_wide: false,
         feet: crate::feet::Feet::default(),
         sampled: None,
+        fits: BTreeMap::new(),
         noded: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),
