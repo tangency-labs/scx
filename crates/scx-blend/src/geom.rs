@@ -1729,6 +1729,9 @@ struct Ready {
     /// ([`crate::runout::crossing`], RD18): the end's vertex records it, as
     /// [`BlendFace::ends_owed`].
     owed: [[Option<Owed>; 2]; 2],
+    /// The vertices where the plan has a corner of its own, which an end's cut does not walk
+    /// round in place of an edge ending there ([`Ctx::round_far`], row `PF2326`).
+    busy: Vec<VertexId>,
 }
 
 impl Ready {
@@ -1801,6 +1804,7 @@ pub(crate) fn square_ended(
         exact: None,
         ahead: [true, true],
         owed: [[None; 2]; 2],
+        busy: Vec::new(),
     };
     build(
         body,
@@ -2608,6 +2612,11 @@ fn ready(
         exact,
         ahead,
         owed,
+        busy: plan
+            .corners()
+            .iter()
+            .map(crate::plan::Corner::vertex)
+            .collect(),
     })
 }
 
@@ -2669,11 +2678,13 @@ fn build_face(
         overs,
         exact,
         ahead,
+        busy,
         ..
     } = r;
     let ctx = Ctx {
         body,
         run,
+        busy: &busy,
         crossed,
         blend: run.blend(),
         tol,
@@ -2852,6 +2863,8 @@ fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d 
 struct Ctx<'a> {
     body: &'a Brep,
     run: &'a Run,
+    /// [`Ready::busy`].
+    busy: &'a [VertexId],
     /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
     crossed: [bool; 2],
     blend: &'a Blend,
@@ -4433,8 +4446,12 @@ impl Ctx<'_> {
     /// `chain` with its `i`th edge, which ends at `w`, replaced by the faces round `w` between
     /// the edge's two faces and the edges between them in turn (row `PF1003`,
     /// [`crate::corner::faces_round`]); `None` where `w` has no such walk or a face would be
-    /// met twice.
+    /// met twice, or where `w` is a corner of the plan's own (row `PF2326`: another asked
+    /// edge's blend ends there, so the faces round it are not the body's).
     fn round_far(&self, chain: &Chain, i: usize, w: VertexId) -> Option<Chain> {
+        if self.busy.contains(&w) {
+            return None;
+        }
         let x = *chain.edges().get(i)?;
         let (f, g) = (*chain.faces().get(i)?, *chain.faces().get(i + 1)?);
         let mut others: Vec<EdgeId> = self
@@ -4500,9 +4517,21 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<bool, GeomError> {
         let reach = self.rib_reach();
+        let surface = |f: FaceId| self.body.face(f).map(scx_brep::Face::surface);
         for rail in rails {
             let l = rail.end_point(end);
             for (f, rib) in cuts {
+                // a cut on another face of the rail's own surface (its support split at the
+                // vertex, row `PF2326`) is the round's contact with that surface, the rail's
+                // own curve run on: every point of it meets the surface, so it is clear
+                // where it runs on along the rail's curve off the kept run instead
+                if *f != rail.face() && surface(*f).is_some() && surface(*f) == surface(rail.face())
+                {
+                    if !self.runs_on_rail(rail, rib, l, budget)? {
+                        return Ok(false);
+                    }
+                    continue;
+                }
                 let Some(hits) = self.meets(rail.curve(), rail.over(), *f, budget)? else {
                     return Ok(false);
                 };
@@ -4526,6 +4555,48 @@ impl Ctx<'_> {
                         Err(_) => return Ok(false),
                     }
                 }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the cut `rib`, on the surface of `rail`'s support, is the rail's own curve run
+    /// on past its end `l` (row `PF2326`): its ends and middle lie on the rail's curve within
+    /// the rib's reach, and none but a point at `l` on the rail's kept run. A foot that is
+    /// not settled is not.
+    fn runs_on_rail(
+        &self,
+        rail: &FaceRail,
+        rib: &Rib,
+        l: Point3,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let reach = self.rib_reach();
+        let over = rib.over();
+        for t in [over.min(), over.mid(), over.max()] {
+            let p = rib.curve().point(t);
+            let on = |r: Result<scx_curve::Inversion, CurveError>| match r {
+                Ok(i) => Ok(Some(i)),
+                Err(CurveError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+                Err(CurveError::Stopped) => Err(GeomError::Stopped),
+                Err(_) => Ok(None),
+            };
+            let Some(whole) = on(rail.curve().invert_within(p, None, budget, self.stop))? else {
+                return Ok(false);
+            };
+            if whole.foot().distance > reach {
+                return Ok(false);
+            }
+            if (p - l).length() <= reach {
+                continue;
+            }
+            match on(rail
+                .curve()
+                .invert_within(p, Some(&rail.over()), budget, self.stop))?
+            {
+                Some(scx_curve::Inversion::Inside(x)) if x.distance <= reach => return Ok(false),
+                Some(_) => {}
+                None => return Ok(false),
             }
         }
         Ok(true)

@@ -1390,6 +1390,27 @@ fn runs_out_through_the_wall(degrees: f64, mirrored: bool) {
     );
 }
 
+/// PF1843: the boolean's rim x round crossing of the round run out through the wall where
+/// the rim turns towards it is proved whichever way the part is drawn. On the rim cylinder
+/// the crossing's pcurve turns on the torus's knot line `v = 0.5`; drawn unmirrored, the
+/// span the certificate cut at that line was first limited whole, which cut one end's
+/// velocity on the cylinder to none for good and left a span at `5.2e-6`, over the bar, so
+/// the field path wrote its dense cubic and the body owed `ScxRetry` (a 2.5 MB edge, about
+/// ten times the mirrored body's cost to check). Nothing is owed either way now.
+#[test]
+fn the_rim_crossing_of_a_round_run_out_through_the_wall_is_proved_either_way() {
+    use slight::*;
+    for mirrored in [false, true] {
+        let part = Part {
+            bend: f64::to_radians(-6.0),
+            mirrored,
+        };
+        let out = blend_all(&part.body(), &part.asked(), Section::Circle, ROUND).unwrap();
+        let owed = sampled_warnings(&out.done.body);
+        assert!(owed.is_empty(), "mirrored {mirrored}: {owed:?}");
+    }
+}
+
 /// One test for each bend and side, so that they run side by side: a case takes tens of
 /// seconds.
 macro_rules! bends {

@@ -434,6 +434,14 @@ pub enum InsertError {
         /// Why.
         cause: KeepError,
     },
+    /// A split of one surface taken out for the blend (rows `PF2374`, `PF2375`,
+    /// [`crate::split_back`]) was not put back after it.
+    SplitBack {
+        /// The merged face, in the body the blend was built on.
+        face: FaceId,
+        /// Why.
+        cause: crate::split_back::BackError,
+    },
     /// Putting the NURBS faces proved planes at a corner (row `BL60`) or at an edge's end (row
     /// `PF835`) on their planes was stopped or failed. A replacement the local operation
     /// refuses or does not support is not this: the blend's own refusal stands.
@@ -929,6 +937,7 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
+            Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
@@ -958,6 +967,7 @@ impl InsertError {
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
+            Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
             Self::ClosedTurn { .. } => "blend_closed_turn",
@@ -1183,6 +1193,12 @@ impl fmt::Display for InsertError {
                 write!(
                     f,
                     "a feature in a round's band is not kept: {cause} (row PT202)"
+                )
+            }
+            Self::SplitBack { cause, .. } => {
+                write!(
+                    f,
+                    "a split taken out for the blend is not put back: {cause}"
                 )
             }
             Self::Fans { cause, .. } => write!(
@@ -1760,6 +1776,13 @@ fn blend_clean(
     }
     if let Some(on) = merged.value {
         return crate::split_support::blend_merged(on, opts, &mut budget, cx);
+    }
+    // a split of one surface ending on a corner's sharp edge within reach: blended with the
+    // split out, then put back (rows PF2374, PF2375, ruled 12-08)
+    // perf: the test reads each asked edge end's other edges once; where it applies, a merge,
+    // up to two joins and one imprint
+    if let Some(back) = crate::split_back::ahead(body, asks, opts, cx) {
+        return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
     }
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
     // with it in place: turned clear first, decided from the body (row `PF915`)

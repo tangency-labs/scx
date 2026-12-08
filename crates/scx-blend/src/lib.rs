@@ -140,6 +140,7 @@ mod seam_pieces;
 mod setback;
 mod short_seam;
 mod size;
+mod split_back;
 mod split_support;
 mod stand_in;
 mod still_line;
@@ -203,6 +204,7 @@ pub use setback::{
     scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
+pub use split_back::BackError;
 pub use tangent_roll::ROLL_BASIS;
 pub use touching_faces::TouchingError;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
