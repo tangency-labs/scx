@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! A cylinder's top rim rounded at nearly the cylinder's radius (row `PF1077`): the round is
-//! a spindle torus, so it is traced, and its rail on the top face circles the axis at
-//! `R - r`. The certified march's step shrinks with that distance, and from the first knot
-//! the step times the march's span cap falls short of the leg: such a run is the pin's
-//! sampled trace from the start ([`Owed::TraceContraction`]), not a march that stalls.
+//! a spindle torus, its rail on the top face circling the axis at `R - r`. Since row
+//! `PF1080b` it is the pin's exact circle class (`ExactRound::Spindle`): its run is the
+//! closed-form ring run, so nothing is traced or sampled at any radius (before, the
+//! certified march's step shrank with `R - r` and at 4.999 the run was the sampled trace,
+//! [`Owed::TraceContraction`]).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -76,15 +77,15 @@ fn off(r: f64) -> f64 {
 }
 
 /// Just short of the cylinder's radius the rim builds a solid, what it takes off the
-/// revolved corner's, the rail on the top face at 1e-3 from the axis read by the sampled
-/// trace (to 2e-7 of the part's volume); at 4.9 and 4.99 the certified march still reaches
-/// the ends and nothing is sampled (to rounding).
+/// revolved corner's to rounding, the rail on the top face as near as 1e-3 to the axis: the
+/// spindle band's run is closed form (row `PF1080b`), so nothing is sampled at 4.9, 4.99 or
+/// 4.999.
 #[test]
 fn a_rim_round_just_short_of_the_cylinder_s_radius_builds() {
     let body = cylinder();
     let rim = top_rim(&body);
     assert_eq!(rim.len(), 2);
-    for (r, sampled) in [(4.9, false), (4.99, false), (4.999, true)] {
+    for (r, sampled) in [(4.9, false), (4.99, false), (4.999, false)] {
         let ask = BlendAsk {
             edges: rim.clone(),
             size: Size::Radius(Length::from_mm(r)),
