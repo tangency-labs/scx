@@ -9,6 +9,7 @@
 //! | [`Curve::proved_together`] | both ways |
 //! | [`Curve::proved_along`] | both within a radius along a path pairing their points |
 //! | [`Curve::proved_overlap`] | where two curves run together, and whether the run is proved both ways |
+//! | [`Curve::ends_bound_a_run`] | whether the curves' ends within a radius of each other could bound a run |
 //! | [`Curve::proved_disjoint`] | the two curves share no point (their boxes separate) |
 //! | [`Curve::proved_apart`] | the two curves are at least a gap apart (their boxes are) |
 //! | [`Curve::tangent_cone`] | a cone that holds every tangent over a piece |
@@ -860,27 +861,7 @@ impl Curve {
         if radius <= 0.0 {
             return Err(CurveError::Degenerate(Degenerate::Radius { radius }));
         }
-        // each end within the radius of the other curve: (this curve's parameter, the
-        // other's, the point)
-        let mut ends: Vec<(f64, f64, Point3)> = Vec::new();
-        for t in [interval.min(), interval.max()] {
-            let p = self.point(t);
-            if t.is_finite()
-                && let Some((s, d)) = foot_on(other, other_interval, p, budget, stop)?
-                && d <= radius
-            {
-                ends.push((t, s, p));
-            }
-        }
-        for s in [other_interval.min(), other_interval.max()] {
-            let q = other.point(s);
-            if s.is_finite()
-                && let Some((t, d)) = foot_on(self, interval, q, budget, stop)?
-                && d <= radius
-            {
-                ends.push((t, s, q));
-            }
-        }
+        let ends = self.end_drops(interval, other, other_interval, radius, budget, stop)?;
         let first = ends.iter().min_by(|a, b| a.0.total_cmp(&b.0));
         let last = ends.iter().max_by(|a, b| a.0.total_cmp(&b.0));
         let (Some(&(t0, s0, p0)), Some(&(t1, s1, p1))) = (first, last) else {
@@ -935,6 +916,76 @@ impl Curve {
                 Overlap::Unproved(run)
             },
         )
+    }
+
+    /// Each end of this curve over `interval` and of `other` over `other_interval` that lies
+    /// within `radius` of the other curve: (this curve's parameter, the other's, the end).
+    /// An infinite end has no point and is left out.
+    fn end_drops(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(f64, f64, Point3)>, CurveError> {
+        let mut ends: Vec<(f64, f64, Point3)> = Vec::new();
+        for t in [interval.min(), interval.max()] {
+            let p = self.point(t);
+            if t.is_finite()
+                && let Some((s, d)) = foot_on(other, other_interval, p, budget, stop)?
+                && d <= radius
+            {
+                ends.push((t, s, p));
+            }
+        }
+        for s in [other_interval.min(), other_interval.max()] {
+            let q = other.point(s);
+            if s.is_finite()
+                && let Some((t, d)) = foot_on(self, interval, q, budget, stop)?
+                && d <= radius
+            {
+                ends.push((t, s, q));
+            }
+        }
+        Ok(ends)
+    }
+
+    /// Whether the ends of this curve over `interval` and of `other` over `other_interval`
+    /// that lie within `radius` of the other curve ([`Curve::proved_overlap`]'s drops)
+    /// include two more than `radius` apart, so they could bound a run between them. The
+    /// pin's coincidence checker finds a range only so (`global_coincidence_checker` needs
+    /// two distinct drops of the curves' end points): two curves whose only drops are one
+    /// point, such as two that leave a shared end and part slowly, have no range there
+    /// however long they stay within the radius.
+    ///
+    /// # Errors
+    ///
+    /// [`Degenerate::Radius`] for a radius not above zero, and [`CurveError::NotFinite`]
+    /// for one not finite. Also a drop's [`CurveError::Exhausted`] or
+    /// [`CurveError::Stopped`].
+    pub fn ends_bound_a_run(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        if !radius.is_finite() {
+            return Err(CurveError::NotFinite(Part::Radius));
+        }
+        if radius <= 0.0 {
+            return Err(CurveError::Degenerate(Degenerate::Radius { radius }));
+        }
+        let ends = self.end_drops(interval, other, other_interval, radius, budget, stop)?;
+        Ok(ends.iter().enumerate().any(|(i, a)| {
+            ends.iter()
+                .skip(i + 1)
+                .any(|b| (b.2 - a.2).length() > radius)
+        }))
     }
 
     /// Whether this curve over `mine`, whose ends both lie at `at` to `radius`, is a loop

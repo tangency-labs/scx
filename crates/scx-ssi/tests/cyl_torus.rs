@@ -296,7 +296,13 @@ fn a_cylinder_and_a_torus_on_parallel_axes_meet_in_closed_form_in_either_order()
 fn vertex_counts(t: &Traced) -> Vec<usize> {
     t.branches
         .iter()
-        .map(|b| b.curve.knots().len().saturating_sub(2))
+        .map(|b| {
+            // a vertex is a distinct knot, whatever its multiplicity (a polyline's are
+            // single, a cubic's double or triple)
+            let mut k = b.curve.knots().to_vec();
+            k.dedup();
+            k.len()
+        })
         .collect()
 }
 
@@ -304,8 +310,15 @@ fn vertex_counts(t: &Traced) -> Vec<usize> {
 /// bounds (a turn's arcs' second rate times the radii), not by their NURBS forms' hulls,
 /// which gave the whole-turn cylinder 6412 where about `1.11 / r_k` holds, so the branches
 /// carried 1.4k to 10k vertices at the union's bar (5k for square axes) and 14.5k at the
-/// check's. Now at most 836 (parallel) and 951 (square), and 2359 and 2683 at the check's
-/// bar: polylines, where the general method's cubic answers carry 120 to 260.
+/// check's. Then at most 836 (parallel) and 951 (square), and 2359 and 2683 at the check's
+/// bar, as polylines, where the general method's cubic answers carry 120 to 260.
+///
+/// PF2292: the branches are cubics through the same kind of vertices, and a span's bound is
+/// its chord's plus the cubic's bulge off the chord, `|t h - d| / 4`, about `k h^2 / 8` on a
+/// curve of curvature `k`: the chord's own sag. With the bound up to twice the chord's, a
+/// span meeting the bar is at least `1 / sqrt 2` of the chord's length, so the vertices are
+/// at most `sqrt 2` times the polylines' (1182, 1345, 3336, 3794); 995, 1091, 2813 and 3080
+/// now. The ceilings are those.
 #[test]
 fn the_closed_forms_branches_carry_few_vertices() {
     let cases = [
@@ -334,7 +347,12 @@ fn the_closed_forms_branches_carry_few_vertices() {
         cases.iter().map(|(n, t)| (*n, vertex_counts(t))).collect();
     eprintln!("{counts:?}");
     for (name, c) in &counts {
-        let most = if name.ends_with("bar") { 3000 } else { 1000 };
+        let most = match (name.starts_with("square"), name.ends_with("bar")) {
+            (false, false) => 1182,
+            (true, false) => 1345,
+            (false, true) => 3336,
+            (true, true) => 3794,
+        };
         assert!(c.iter().all(|n| *n <= most), "{name}: {c:?}");
     }
 }

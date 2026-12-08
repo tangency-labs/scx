@@ -2470,3 +2470,43 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
         assert_eq!(a, b, "{}#{}", c.case, c.index);
     }
 }
+
+/// Row PF2226: the pin's `a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall`
+/// (#23833) on its own input bodies. #23833's plate, a pocket with a round boss on its end wall,
+/// its floor loop chamfered 1 on both sides. With the boss's seam at 35.13 degrees
+/// (`pt-b4a8530f0cc871e3`) the pin's body has the boss's side as two faces of one cylinder,
+/// split along the seam's ruling, and the split cuts the floor's edge 0.70 mm from the
+/// pocket's corner, shorter than the chamfer reaches. The two faces are joined across the
+/// split first (`scx_brep::seam::join_across_seam`, the pin's `seam_split` and
+/// `join_across_seam`), and the chamfer builds the body it builds with the seam in the wall
+/// (`pt-ee6e572eb89b33c4`, 180 degrees): the same volume, which is the pin's for both. Before,
+/// the corner at the short piece's end was refused (`Turn`).
+#[test]
+fn a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall() {
+    // the pin's volume for both (`fillets_pin_tests_pin.txt`, f64 bits 40de5339e022fd63)
+    const PIN: f64 = 31_052.904_305_217_216;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let mut got = Vec::new();
+    for name in ["pt-b4a8530f0cc871e3", "pt-ee6e572eb89b33c4"] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_run(c);
+        let Land::Built {
+            volume, contract, ..
+        } = &land
+        else {
+            panic!("{name}: {} {}", land.category(), land.why());
+        };
+        assert_eq!(contract, &Ok(()), "{name}");
+        let v = volume.clone().expect("the volume");
+        assert!(
+            (v - PIN).abs() <= 1e-9 * PIN,
+            "{name}: {v} against the pin's {PIN}"
+        );
+        got.push(v);
+    }
+    assert!((got[0] - got[1]).abs() <= 1e-9 * PIN, "{got:?}");
+}

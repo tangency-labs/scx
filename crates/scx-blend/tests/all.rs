@@ -113,6 +113,7 @@ mod law_ends;
 mod law_turn;
 mod leave;
 mod ledge;
+mod lobe_edge_roll;
 mod loft_cut_rim;
 mod loft_square_rim;
 mod mitre_at_scale;

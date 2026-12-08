@@ -314,6 +314,14 @@ impl Walk for Ring<'_> {
         self.bar
     }
 
+    // Two tori's branches stay polylines (row PF2246): their spans' cubics (PF2292) put the
+    // sub-span middles the boolean reads on the true curve beside the tangent nodes, where it
+    // then decides spans it cannot yet join, and builds a union whose shells touch there.
+    // The cubic waits for the boolean's fix at tangent nodes.
+    fn normals(&self, _: &Pt) -> Option<[Vec3; 2]> {
+        None
+    }
+
     fn base(&self) -> f64 {
         0.0
     }

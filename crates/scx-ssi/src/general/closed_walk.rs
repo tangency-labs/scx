@@ -3,7 +3,13 @@
 //! closed form gives each of its curves as a point of one angle `t` on one `Way` ([`Walk::at`]),
 //! with the point's uv on both surfaces; the curves are cut at their tangent nodes into pieces,
 //! each walked span by span until the span's bounds ([`Walk::span`]) meet the bar, then clipped
-//! to both extents ([`clip`]) and made a certified polyline branch ([`branch`]). Each form's
+//! to both extents ([`clip`]) and made a certified branch ([`branch`]): a cubic through the
+//! vertices, its tangent there the normals' cross product (C1 wherever the normals give one;
+//! along its chord at a node or on a contact curve; a polyline for a form that gives no
+//! normals, [`Walk::normals`]), each span within [`bulge`] of its
+//! chord (PF2292: a polyline's every vertex is a corner, and near a knee of the curve tighter
+//! than the bar's spans they turned past Full's one degree), and pcurves through the
+//! vertices' uv, the chords' on each surface. Each form's
 //! module docs give its form and its bounds (`tube`: a ring torus and a cylinder).
 
 use std::sync::Arc;
@@ -13,11 +19,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
 use super::Traced;
+use super::net::up;
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
 };
@@ -103,6 +110,10 @@ pub(super) trait Walk {
     fn periods(&self) -> [[f64; 2]; 2];
     /// The bounds of the span from `a` to `b`.
     fn span(&self, a: &Pt, b: &Pt) -> Bounds;
+    /// The two surfaces' normals at `a` (any length, sign free), the walk's first surface
+    /// first: their cross product is the curve's tangent off a node. `None` for a form whose
+    /// branches stay polylines (chords, no bulge).
+    fn normals(&self, a: &Pt) -> Option<[Vec3; 2]>;
     /// The bar every span meets.
     fn bar(&self) -> f64;
     /// The angle a stretch's `delta`s are measured from.
@@ -138,7 +149,16 @@ pub(super) trait Walk {
                 nx = s.d1;
             }
             let q = self.at(self.base() + s.side * nx, s.way);
+            let d = q.p - last.p;
             let b = self.span(&last, &q);
+            let b = match (self.normals(&last), self.normals(&q)) {
+                (Some(_), Some(_)) => b.lifted(bulge(
+                    [tangent(self, &last, d), tangent(self, &q, d)],
+                    &last,
+                    &q,
+                )),
+                _ => b,
+            };
             if self.ok(&b) {
                 out.push(q);
                 last = q;
@@ -153,6 +173,62 @@ pub(super) trait Walk {
         }
         Some(())
     }
+}
+
+impl Bounds {
+    /// The bounds of a span's cubic standing `lift` off its chord ([`bulge`]): each grows by
+    /// it.
+    pub(super) fn lifted(self, lift: f64) -> Self {
+        Self {
+            on: self.on.map(|x| up(x + lift)),
+            to: up(self.to + lift),
+        }
+    }
+}
+
+/// The curve's unit tangent at `a`, signed along `along`: the normals' cross product
+/// ([`Walk::normals`]), or `along` itself where that has no direction beyond the normals'
+/// rounding (a node, where the normals are parallel). Any direction makes a valid span ([`bulge`] bounds what it costs);
+/// this one makes it close to the curve.
+pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
+    let Some([na, nb]) = cx.normals(a) else {
+        return if along.length() > 0.0 {
+            along / along.length()
+        } else {
+            along
+        };
+    };
+    let t = na.cross(nb);
+    let (lt, la) = (t.length(), along.length());
+    // the normals' rounding, each within a few units of the point's size: a cross product
+    // no longer than its share of that has no direction
+    let size = a.p.x.abs().max(a.p.y.abs()).max(a.p.z.abs()).max(1.0);
+    let noise = 32.0 * f64::EPSILON * size * (na.length() + nb.length());
+    if lt > noise && lt.is_finite() {
+        let t = t / lt;
+        if t.dot(along) < 0.0 { -t } else { t }
+    } else if la > 0.0 {
+        along / la
+    } else {
+        along
+    }
+}
+
+/// How far a span's cubic stands from its chord (PF2292): the span from `a` to `b`, `h`
+/// long, is the Bezier cubic `a, a + t0 h / 3, b - t1 h / 3, b` on its chord-length
+/// parameter, and the chord is the cubic `a, a + d / 3, b - d / 3, b` (`d = b - a`), so their
+/// difference is the cubic `0, (t0 h - d) / 3, (d - t1 h) / 3, 0`: at most `3 s (1 - s) <= 3/4`
+/// (its two inner Bernstein weights) times the larger of those, plus the rounding of the
+/// control points.
+pub(super) fn bulge(t: [Vec3; 2], a: &Pt, b: &Pt) -> f64 {
+    let d = b.p - a.p;
+    let h = d.length();
+    let [t0, t1] = t;
+    let inner = (t0 * h - d).length().max((t1 * h - d).length());
+    let reach = [a.p.x, a.p.y, a.p.z, b.p.x, b.p.y, b.p.z]
+        .iter()
+        .fold(h, |m, x| m.max(x.abs()));
+    up(0.25 * inner + 16.0 * f64::EPSILON * reach)
 }
 
 /// `x` moved by whole periods into `(-period / 2, period / 2]`.
@@ -513,31 +589,81 @@ pub(super) fn branch(
         vs.reverse();
         ends.reverse();
     }
+    // each span's end tangents, signed along its chord, as the walk bounded them
+    // ([`Walk::stretch`]): where the normals give a direction both spans at a vertex share
+    // it (C1 there); where they do not (a node, a contact curve) each span runs along its
+    // own chord
+    let tans: Vec<[Vec3; 2]> = vs
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => {
+                let d = b.pt.p - a.pt.p;
+                Some([tangent(cx, &a.pt, d), tangent(cx, &b.pt, d)])
+            }
+            _ => None,
+        })
+        .collect();
+    // a form with no normals keeps its polyline ([`Walk::normals`])
+    let cubic = vs.iter().all(|v| cx.normals(&v.pt).is_some());
     let mut on = [0.0_f64; 2];
     let mut to = 0.0_f64;
-    for w in vs.windows(2) {
+    for (w, [t0, t1]) in vs.windows(2).zip(&tans) {
         let [a, b] = w else { continue };
         let bd = cx.span(&a.pt, &b.pt);
+        let bd = if cubic {
+            bd.lifted(bulge([*t0, *t1], &a.pt, &b.pt))
+        } else {
+            bd
+        };
         on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
         to = to.max(bd.to);
     }
+    // the curve: a cubic, each span the Bezier cubic of [`bulge`]; the pcurves: the chords'
+    // (within [`Walk::span`]'s `on` of the chord, so within the lifted bound of the cubic)
     let mut knots = vec![0.0, 0.0];
+    let mut cknots = vec![0.0; 4];
+    // poles: the start, each span's two inner Bezier points, the end. Where the spans at a
+    // vertex share its tangent the knot is double and the vertex is its two neighbours'
+    // knot-weighted mean (C1); where they do not it is triple and the vertex a pole (C0)
+    let mut p3: Vec<[f64; 3]> = Vec::with_capacity(2 * vs.len());
     let mut t = 0.0;
-    for w in vs.windows(2) {
-        let [a, b] = w else { continue };
+    let mut spans = vs.windows(2).zip(&tans).peekable();
+    while let Some((w, [t0, t1])) = spans.next() {
+        let [a, b] = w else {
+            continue;
+        };
         let l = (b.pt.p - a.pt.p).length();
         if t + l <= t || l.is_nan() {
             return Ok(None);
         }
         t += l;
         knots.push(t);
+        if p3.is_empty() {
+            p3.push(a.pt.p.to_array());
+        }
+        p3.push((a.pt.p + *t0 * (l / 3.0)).to_array());
+        p3.push((b.pt.p - *t1 * (l / 3.0)).to_array());
+        match spans.peek() {
+            Some((_, [n0, _])) if n0 == t1 => cknots.extend([t, t]),
+            _ => {
+                cknots.extend([t, t, t]);
+                p3.push(b.pt.p.to_array());
+            }
+        }
     }
     knots.push(t);
+    cknots.push(t);
     let kv = KnotVector::new(1, knots).map_err(|_| Unmet)?;
-    let p3: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
+    let ckv = KnotVector::new(3, cknots).map_err(|_| Unmet)?;
     let pt: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[0].to_array()).collect();
     let pk: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[1].to_array()).collect();
-    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(|_| Unmet)?;
+    let curve = if cubic {
+        NurbsCurve::new(ckv, p3, None)
+    } else {
+        let p1: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
+        NurbsCurve::new(kv.clone(), p1, None)
+    }
+    .map_err(|_| Unmet)?;
     let ct = NurbsCurve::new(kv.clone(), pt, None).map_err(|_| Unmet)?;
     let ck = NurbsCurve::new(kv, pk, None).map_err(|_| Unmet)?;
     let (pa, pb, oa, ob) = if swap {
