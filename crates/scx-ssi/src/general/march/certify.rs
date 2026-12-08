@@ -612,14 +612,19 @@ impl March<'_, '_> {
                     let Some(sp) = self.leaves(a, b, k, axis) else {
                         continue;
                     };
-                    // A span across a knot line is cut there in this pass (`Verdict::Knot`),
-                    // and its halves are limited (or cut at their own extremes) in the next:
-                    // limited whole, an end whose pcurve turns at the knot line had its
-                    // velocity cut to none for good, a tangent defect of the velocity's size
-                    // in every span that end closes (PF1843: a cylinder's pcurve turning on
-                    // the torus's knot line v = 0.5, one span left at 5.2e-6, over the bar).
+                    // A span across a knot line is cut there in this pass (`Verdict::Knot`).
+                    // One whose pcurve also turns is not limited in this pass: its halves are
+                    // limited (or cut at their own extremes) in the next, by the velocity the
+                    // knot vertex is solved with. Limited whole, the end Fritsch-Carlson cuts
+                    // had its velocity cut to none for good, though the turn lies on the knot
+                    // line (the knot vertex's velocity on that axis is none to rounding), so
+                    // that end's half is monotone: a tangent defect of the velocity's size in
+                    // every span that end closes (PF1843: a cylinder's pcurve turning on the
+                    // torus's knot line v = 0.5, one span left at 5.2e-6, over the bar). A
+                    // span across a knot line that does not turn is limited whole, as before.
                     let cut = spans.get(i).is_none_or(|s| s.knots) && self.straddle(a, b).is_some();
-                    if cut || (sp.turns() && spans.get(i).is_some_and(|s| s.turns)) {
+                    let turns = sp.turns();
+                    if turns && (cut || spans.get(i).is_some_and(|s| s.turns)) {
                         continue;
                     }
                     let Leaves { m0, m1, dx } = sp;
