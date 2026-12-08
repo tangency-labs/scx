@@ -28,12 +28,28 @@ use super::net::up;
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
 };
+use crate::SsiError;
 
 use core::f64::consts::TAU;
 
 /// A span is halved at most this often below its first try before the pair is left to the
 /// general method.
 pub(super) const MAX_HALVINGS: u32 = 60;
+
+/// The most vertices one piece of a closed form's walk takes (row PF2363): a hard bound on
+/// the walk's memory, about a hundred megabytes a piece. A walk past it is refused,
+/// [`SsiError::Stalled`] where it got to, and not answered another way: a pair the form takes
+/// is walked well within it, and one that is not the form's is decided before the walk
+/// (`tube::Pair::of`).
+pub(super) const MAX_WALK_VERTICES: usize = 1 << 20;
+
+/// Why a stretch was not walked ([`Walk::stretch`]).
+pub(super) enum Unwalked {
+    /// Halving does not reach the bar: the pair is the general method's.
+    Unreached,
+    /// The piece passed [`MAX_WALK_VERTICES`]: refused.
+    Overrun(SsiError),
+}
 
 /// Bisection steps for a crossing of an extent's side or seam.
 pub(super) const CUT_STEPS: u32 = 60;
@@ -136,8 +152,9 @@ pub(super) trait Walk {
     }
 
     /// The vertices of a stretch from its start (excluded) to its end, each span meeting
-    /// the bar; `None` where halving does not reach it.
-    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Option<()> {
+    /// the bar: [`Unwalked::Unreached`] where halving does not reach it, and
+    /// [`Unwalked::Overrun`] where the piece's vertices in `out` reach [`MAX_WALK_VERTICES`].
+    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Result<(), Unwalked> {
         let total = s.d1 - s.d0;
         let mut step = total / 8.0;
         let min = total.abs() * fmath::exp2(-f64::from(MAX_HALVINGS)) + f64::EPSILON;
@@ -160,6 +177,12 @@ pub(super) trait Walk {
                 _ => b,
             };
             if self.ok(&b) {
+                if out.len() >= MAX_WALK_VERTICES {
+                    return Err(Unwalked::Overrun(SsiError::Stalled {
+                        at: last.p,
+                        step: Length::from_mm(d.length()),
+                    }));
+                }
                 out.push(q);
                 last = q;
                 x = nx;
@@ -167,11 +190,11 @@ pub(super) trait Walk {
             } else {
                 step *= 0.5;
                 if step.abs() < min {
-                    return None;
+                    return Err(Unwalked::Unreached);
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 }
 
@@ -700,7 +723,8 @@ pub(super) fn branch(
 /// The branches, nodes and touches of a closed form within the extents `ext` (the walk's order):
 /// each piece of `cuts` walked from its start ([`Walk::stretch`]), its ends put on its nodes
 /// exactly, then clipped ([`clip`]) and made a branch ([`branch`]); the nodes and `touches`
-/// inside both extents kept. `None` where a span cannot meet the bar.
+/// inside both extents kept. `Ok(None)` where a span cannot meet the bar (the pair is the
+/// general method's); [`SsiError::Stalled`] where a piece passes [`MAX_WALK_VERTICES`].
 pub(super) fn traced(
     cx: &impl Walk,
     cuts: Vec<(Vec<Seg>, Option<[usize; 2]>)>,
@@ -708,15 +732,22 @@ pub(super) fn traced(
     touches: &[Pt],
     ext: [&Extent2d; 2],
     surfaces: [&Surface; 2],
-) -> Option<Traced> {
-    let mut out = Traced::default();
+) -> Result<Option<Traced>, SsiError> {
     let mut walk_pieces = Vec::new();
     for (segs, ends) in cuts {
-        let first = segs.first()?;
+        let Some(first) = segs.first() else {
+            return Ok(None);
+        };
         let mut verts = vec![cx.at(cx.base() + first.side * first.d0, first.way)];
         for s in &segs {
-            let from = *verts.last()?;
-            cx.stretch(s, &from, &mut verts)?;
+            let Some(&from) = verts.last() else {
+                return Ok(None);
+            };
+            match cx.stretch(s, &from, &mut verts) {
+                Ok(()) => {}
+                Err(Unwalked::Unreached) => return Ok(None),
+                Err(Unwalked::Overrun(e)) => return Err(e),
+            }
         }
         if let Some(e) = ends {
             // the ends are the nodes, exactly
@@ -736,6 +767,19 @@ pub(super) fn traced(
             nodes: ends.map_or([None, None], |e| e.map(Some)),
         });
     }
+    Ok(clipped(cx, walk_pieces, node_pts, touches, ext, surfaces))
+}
+
+/// [`traced`]'s pieces, walked, clipped to the extents and made branches.
+fn clipped(
+    cx: &impl Walk,
+    walk_pieces: Vec<Piece>,
+    node_pts: &[Pt],
+    touches: &[Pt],
+    ext: [&Extent2d; 2],
+    surfaces: [&Surface; 2],
+) -> Option<Traced> {
+    let mut out = Traced::default();
     let swap = cx.swapped();
     let order = |[t, k]: [Point2; 2]| if swap { [k, t] } else { [t, k] };
     // nodes inside both extents

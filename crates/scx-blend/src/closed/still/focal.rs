@@ -43,6 +43,9 @@ const STATIONS: u32 = 16;
 /// The pin's steps along the ball's contact arc (`ball_on_face_along_arc`'s `STEPS`).
 const STEPS: u32 = 16;
 
+/// The most steps along the focal curve to the still ball's centre (row `PF2398`, [`still`]).
+const FOCAL_STEPS: u32 = 16;
+
 /// A face's bending toward the ball at a point (the pin's `Bending`).
 #[derive(Debug, Clone, Copy)]
 struct Bending {
@@ -231,42 +234,87 @@ pub(super) fn still(
     } else {
         Sense::Reversed
     };
-    let Some(frame) = Frame::new(centre, along, any_square(along)) else {
-        return Ok(None);
-    };
-    let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
-        return Ok(None);
-    };
-    let cylinder = Surface::Cylinder(cylinder);
     let Some(&seed) = ask.seeds.get(k) else {
         return Ok(None);
     };
-    let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)? else {
+    // the still ball on the cylinder of radius `r` about the line through `centre` along
+    // `along`: the ball touching the other face whose centre is on that line
+    let on_line = |centre: Point3, along: Vec3, budget: &mut Budget| {
+        let Some(frame) = Frame::new(centre, along, any_square(along)) else {
+            return Ok(None);
+        };
+        let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
+            return Ok(None);
+        };
+        let cylinder = Surface::Cylinder(cylinder);
+        let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)?
+        else {
+            return Ok(None);
+        };
+        let Some(rail) = constant2(uv) else {
+            return Ok(None);
+        };
+        let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
+        let pair = if k == 0 {
+            [as_read, s1.clone()]
+        } else {
+            [s0.clone(), as_read]
+        };
+        let Ok(blend) = Blend::new(
+            pair,
+            ask.blend.spine().clone(),
+            ask.blend.size(),
+            ask.blend.section(),
+        ) else {
+            return Ok(None);
+        };
+        Ok::<_, TraceError>(
+            blend
+                .still(Length::from_mm(SHARE * ask.tol))
+                .filter(|s| s.collapsed() == k),
+        )
+    };
+    let Some(mut still) = on_line(centre, along, budget)? else {
         return Ok(None);
     };
-    let Some(rail) = constant2(uv) else {
+    // row PF2398: the focal curve need not be a line (an earlier round along a curved edge,
+    // as the first R2 round on 3374's bore-bore curve: its core is that edge's centre curve).
+    // The ball on the line through the edge's middle centre is then off the face; the still
+    // ball is where the focal curve itself meets the other face's offset. Each step reads the
+    // focal curve again at the foot of the last ball's centre (any foot: the whole circle of
+    // contact drops onto the one focal point) and takes the ball on its tangent line there,
+    // Newton's step along the curve, until the centre moves less than the share of the
+    // tolerance, or stops shrinking within the tolerance: a NURBS face read by its curvature
+    // holds its focal curve only to its own fit (3374's first round: 2.2e-8 at the third
+    // step and no closer). What the run's bound counts is the ball's great circle's distance
+    // from the face, measured below at the pin's steps, not this. A straight focal curve (a
+    // cylinder read by its curvature) stops at once.
+    let mut near = Some(seed);
+    let mut settled = false;
+    let mut last = f64::INFINITY;
+    for _ in 0..FOCAL_STEPS {
+        let c = still.centre();
+        let Some((uv, _)) = foot_on(own.surface(), c, near, budget, stop)? else {
+            return Ok(None);
+        };
+        near = Some(uv);
+        let Some((at, Some(dir))) = focal_at(own.surface(), uv, toward, r, ask.tol) else {
+            return Ok(None);
+        };
+        let moved = (at - c).length();
+        if moved <= SHARE * ask.tol || (moved <= ask.tol && moved > 0.5 * last) {
+            settled = true;
+            break;
+        }
+        last = moved;
+        let Some(next) = on_line(at, dir, budget)? else {
+            return Ok(None);
+        };
+        still = next;
+    }
+    if !settled {
         return Ok(None);
-    };
-    let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
-    let pair = if k == 0 {
-        [as_read, s1.clone()]
-    } else {
-        [s0.clone(), as_read]
-    };
-    let Ok(blend) = Blend::new(
-        pair,
-        ask.blend.spine().clone(),
-        ask.blend.size(),
-        ask.blend.section(),
-    ) else {
-        return Ok(None);
-    };
-    let Some(still) = blend
-        .still(Length::from_mm(SHARE * ask.tol))
-        .filter(|s| s.collapsed() == k)
-    else {
-        return Ok(None);
-    };
+    }
     // the great circle between the edge's ends, on the face at every step
     let Some(edge) = ask.body.edge(ask.edge) else {
         return Ok(None);
