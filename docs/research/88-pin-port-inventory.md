@@ -65427,10 +65427,11 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
   - Face 58's rim edge 34 rises straight above face 59's own rim edge 33 from their common corner. Its `sd` against 59 there is the distance to edge 33, which is its height `d`.
   - So the score is `d`, up to the allowance where the rim leaves the strip. Any score that counts 3D distance to the face's boundary does the same.
   - Scoring the foot's depth in the face is slice 2 (ruled 12-08): planes first, then curved surfaces with a proved Lipschitz factor for the foot map. That slice is what unblocks Source as SolidCraft's default.
-- **Cost** (instructions:u, one pinned core, best of 2; full Scope::Full check = build plus check, minus build only; main fbc78fe0b vs this):
+- **Cost** (instructions:u, one pinned core, best of 2; full Scope::Full check = build plus check, minus build only; main fbc78fe0b vs the first form, `min(sd, 2 allowed - d)`; not yet re-measured for the final form on main 913c10341):
   - 26809 Source check: 250.47G -> 265.67G, **+6.1%**. Main stops at the false Over; this branch runs the pair to AtAllowance.
   - 26809 Document check: 413.74G -> 414.00G, +0.06%. The output is the same.
-  - The scx-check suite was not timed locally (CI times are in the slice report).
+  - The final form's pair (58, 59) alone takes about 1 s, against 1.9 s for the first form.
+  - CI (run 48184773485, PASS): tests job 566 s, difftest 405 s. The first form's failed run took 556 s and 406 s. These figures are noise-level.
 - Tests: `cross::tests::a_boundary_off_the_other_face_s_surface_is_no_crossing`. A capped cylinder's bottom cap is taken as its NURBS image. A line across the inside at half height scores clean against the cap and against the wall; on main it is Over at depth 1.41, the false crossing. The same line on the cap still crosses. Removed: none. The WIP's integration test `falling` was not kept: it never reached the coincident path.
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: 26809 Source check +6.1% (a pair now searched to the allowance instead of a false early finding); Document +0.06%. One `distance_floor` per unsettled Against piece. solidcore bugs: none. pin-shape: none.
