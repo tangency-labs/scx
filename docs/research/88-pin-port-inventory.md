@@ -65324,6 +65324,17 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Tests.** `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` now also holds the worst seam angle under 0.112 deg (new helper `worst_seam_degrees`). Removed: none. Mapping: none moved; a PF2385 note on `create_corner_patch_3x2_with`.
 - sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none. pin-shape: none.
 
+## ball-dip-3 slice 2 as built (12-06, area-ball-dip-4-1): PF2346, a creeping leg ends inside the edge when settled
+
+- PF2346: the march's creep reading ended a leg only outside the edge. Inside it, a leg with a rail off its face
+  toward an end the plan settles anyway (`settles` or `runs_out` that way, a rail exited) now ends at its first span
+  whose feet each move less than the tolerance. r 1.9's forward leg crept from the rail exit (t 2.6445) toward a
+  limit point of the sections at t 3.10925422 in 65,536 spans (steps to 2.3e-13; feet under the tolerance from
+  about span 9,000). r1_9 test 61.5 s -> 32.2 s on one host, result unchanged.
+- PF1843's knot-cut condition, first built with this slice, is split off (ruling 12-08) and reworked on its own branch.
+- Tests: PF2346 regression is r1_9 (its time); no new test. None removed.
+- sampled: none. retries: none. slow-downs: none (less work: the leg stops at its first creeping span). solidcore
+  bugs: none. pin-shape: none.
 ## repin-bool-gaps-4: PF2234 design, not built (12-06, ruled (b): `TouchSpread` stays)
 
 - **The case.** `a_box_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids` (6 pin calls; the scx-boolean graze test is the same input). The box's x-max face cuts a cap off the 0.68e-3 sphere: a circle arc of radius 1.41e-4 on that face, rising 2.13e-5 (about twice the coincidence) above the box's bottom edge, its top on the sphere's seam. The pin builds it; its seam vertex "stands for three points up to 2.17e-5 apart".
