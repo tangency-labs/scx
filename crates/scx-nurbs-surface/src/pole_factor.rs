@@ -48,6 +48,7 @@ use scx_algo::bernstein::Bernstein2;
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
@@ -71,6 +72,17 @@ pub struct PoleFactor {
     factor: NurbsSurface<3>,
     /// A bound on what the zeroed side coefficients move the factor's numerators.
     residual: f64,
+}
+
+/// The surface over its pole's tangent plane over a box of the band
+/// ([`PoleFactor::plane_reading_over`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaneReading {
+    /// `P = (P_x, P_y)` in the frame's `e1, e2`: each point's offset from the pole in the
+    /// plane is `λ P`, so its direction there is `P`'s.
+    pub along: [Ivl; 2],
+    /// `h / ρ² = Z / |P|²`: the height over the plane over the squared distance in it.
+    pub ratio: Ivl,
 }
 
 /// `c / (1 - v)` along a row across (degree `q` in `v`), the side at `v = 1` where `high` and
@@ -467,6 +479,49 @@ impl PoleFactor {
             }
         }
         true
+    }
+
+    /// The surface over the pole's tangent plane, read over a box `uv` of the band (row
+    /// `PF2382`, Reader A): `S - A = λ (e1 P_x + e2 P_y) + n λ² Z` (module docs), so a point's
+    /// offset in the plane is `λ P`, `P = (P_x, P_y)`, its height over the plane is
+    /// `h = λ² Z` and, with `ρ = λ |P|` its distance from `A` in the plane,
+    /// `h / ρ² = Z / |P|²` exactly wherever `λ ≠ 0`; on the side the same quotient is the
+    /// limit along each iso-line across. The enclosure of `(P_x, P_y, Z)` is the factor's over
+    /// the box, widened by [`PoleFactor::residual`] over the least control weight (what the
+    /// zeroed side coefficients move a numerator moves the point at most that). `None` where
+    /// the box is not the band's ([`PoleFactor::holds`]), the factor is not enclosed there, or
+    /// `|P|` is not kept from zero (the quotient is not read).
+    #[must_use]
+    pub fn plane_reading_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<PlaneReading> {
+        if !self.holds(uv, side) {
+            return None;
+        }
+        // the least control weight, every weight positive
+        let w_least = match self.factor.weights() {
+            None => 1.0,
+            Some(w) => w
+                .points()
+                .iter()
+                .copied()
+                .try_fold(f64::INFINITY, |m, x| (x > 0.0).then(|| m.min(x)))?,
+        };
+        let slack = self.residual / w_least * (1.0 + gamma(4));
+        if !slack.is_finite() {
+            return None;
+        }
+        let widen = |x: Ivl| Ivl::checked(x.lo - slack, x.hi + slack);
+        let [px, py, z] = self.factor.point_over(uv, side).map(widen);
+        if ![px, py, z].iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        let p2 = px * px + py * py;
+        if p2.lo.is_nan() || p2.lo <= 0.0 {
+            return None;
+        }
+        Some(PlaneReading {
+            along: [px, py],
+            ratio: z / p2,
+        })
     }
 
     /// `x e1 + y e2 + z n`.

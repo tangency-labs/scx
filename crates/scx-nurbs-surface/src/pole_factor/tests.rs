@@ -152,3 +152,114 @@ fn a_pole_at_the_high_end_of_u_is_factored() {
     let n = cross(j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
     assert!(dot(unit(m), unit(n)) > 1.0 - 1e-9);
 }
+
+/// The unit sphere's octant over its north pole: rows along the longitude's quarter turn,
+/// columns from the pole (`v = 0`) down to the equator, exact.
+fn sphere_octant() -> NurbsSurface<3> {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    rational(
+        2,
+        2,
+        &[
+            &[
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            &[
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            &[
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ],
+    )
+}
+
+/// Row `PF2382` (Reader A): over the sphere's pole the height over the tangent plane over the
+/// squared distance in it is `1 / (1 + sqrt(1 - ρ²))`, exactly `1/2` at the pole. Every
+/// sampled point of each box has its quotient and its direction in the plane in the box's
+/// reading, the box at the pole reads `1/2` within its width, and a box off the band reads
+/// nothing.
+#[test]
+fn the_plane_reading_over_a_pole_holds_the_height_over_the_squared_distance() {
+    use scx_num::interval::Ivl;
+    let s = sphere_octant();
+    let poles = s.pole_factors();
+    assert_eq!(poles.len(), 1);
+    let p = &poles[0];
+    let [e1, e2, n] = p.frame();
+    assert!(dot(n, [0.0, 0.0, 1.0]).abs() > 1.0 - 1e-12);
+    let side = [Approach::Above; 2];
+    let apex = [0.0, 0.0, 1.0];
+    let steps = 8;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| k as f64 / steps as f64;
+    for i in 0..steps {
+        for j in 0..steps / 2 {
+            let (u, v) = ([at(i), at(i + 1)], [at(j) * 0.5, at(j + 1) * 0.5]);
+            let read = p
+                .plane_reading_over([Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])], side)
+                .unwrap();
+            for a in 0..=4 {
+                for b in 0..=4 {
+                    let uu = u[0] + (u[1] - u[0]) * f64::from(a) / 4.0;
+                    let vv = v[0] + (v[1] - v[0]) * f64::from(b) / 4.0;
+                    if vv == 0.0 {
+                        continue;
+                    }
+                    let d = sub(s.point([uu, vv], side).unwrap(), apex);
+                    let (x, y, h) = (dot(d, e1), dot(d, e2), dot(d, n));
+                    let rho2 = x * x + y * y;
+                    let q = h / rho2;
+                    let truth = 1.0 / (1.0 + (1.0 - rho2).sqrt());
+                    assert!((q.abs() - truth).abs() < 1e-12, "{uu} {vv}: {q} {truth}");
+                    let tol = 1e-12;
+                    assert!(
+                        read.ratio.lo - tol <= q && q <= read.ratio.hi + tol,
+                        "{uu} {vv}: {q} {:?}",
+                        read.ratio
+                    );
+                    // the direction: (x, y) is a positive multiple of a point of `along`
+                    let l = rho2.sqrt();
+                    let [ax, ay] = read.along;
+                    let lam = p.lambda(vv);
+                    assert!(
+                        ax.lo - tol <= x / lam
+                            && x / lam <= ax.hi + tol
+                            && ay.lo - tol <= y / lam
+                            && y / lam <= ay.hi + tol,
+                        "{uu} {vv}: {l}"
+                    );
+                }
+            }
+        }
+    }
+    // at the pole the quotient is the curvature's half, 1/2, and the reading tightens with the
+    // box along the side (the natural extension of a rational: its width falls with the box's)
+    let mut last = f64::INFINITY;
+    for (k, w) in [
+        (4, 0.0625),
+        (6, 0.015_625),
+        (8, 0.003_906_25),
+        (10, 0.000_976_562_5),
+    ] {
+        let read = p
+            .plane_reading_over([Ivl::new(0.5, 0.5 + w), Ivl::new(0.0, 0.0)], side)
+            .unwrap();
+        let r = read.ratio;
+        assert!(r.lo <= 0.5 + 1e-12 && 0.5 - 1e-12 <= r.hi, "{k}: {r:?}");
+        let width = r.hi - r.lo;
+        assert!(width < last, "{k}: {r:?}");
+        last = width;
+    }
+    assert!(last < 0.05, "{last}");
+    assert!(
+        p.plane_reading_over([Ivl::new(0.0, 1.0), Ivl::new(0.5, 2.0)], side)
+            .is_none()
+    );
+}
