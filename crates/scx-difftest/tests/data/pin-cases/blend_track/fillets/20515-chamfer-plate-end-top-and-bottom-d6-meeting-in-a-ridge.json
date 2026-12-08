@@ -1,0 +1,401 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                40.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                40.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                40.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "continued": true,
+      "error": "the blend is larger than its faces allow at the edge at (20.000, 20.000, 10.000), limited by the face containing (22.000, 20.000, 0.476): one blend runs inside the band another takes off a face they share; the largest distance that fits is 5",
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  10.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  0.0
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              20.0,
+              10.0
+            ],
+            [
+              20.0,
+              20.0,
+              0.0
+            ]
+          ],
+          "tolerance": 2.29228784747792
+        },
+        "kind": "chamfer",
+        "sizes": [
+          6.0,
+          6.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b6"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b6"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b7"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b8"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  10.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  0.0
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              20.0,
+              10.0
+            ],
+            [
+              20.0,
+              20.0,
+              0.0
+            ]
+          ],
+          "tolerance": 2.29228784747792
+        },
+        "kind": "chamfer",
+        "sizes": [
+          5.0,
+          5.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b10"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (20.000, 20.000, 10.000), limited by the face containing (22.000, 20.000, 0.476): one blend runs inside the band another takes off a face they share; the largest distance that fits is 5",
+      "inputs": [
+        "b11"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  10.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  10.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  40.0,
+                  20.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  20.0,
+                  0.0
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              20.0,
+              20.0,
+              10.0
+            ],
+            [
+              20.0,
+              20.0,
+              0.0
+            ]
+          ],
+          "tolerance": 2.29228784747792
+        },
+        "kind": "chamfer",
+        "sizes": [
+          5.001,
+          5.001
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge",
+  "expected": {
+    "body_count": 1,
+    "method": "each chamfer removes 6*6/2*40 = 720 mm3; with s = 20 - y they overlap where 4 + s < z < 6 - s, an area of integral from 0 to 1 of (2 - 2s) ds = 1 mm2 over 40 mm = 40 mm3: V = 8000 - 1440 + 40 = 6600 mm3; the ridge lies at y = 19, z = 5",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20515"
+    ],
+    "volume_mm3": 6600.0,
+    "what": "a 40 x 20 x 10 plate whose end face y = 20 is chamfered 6 on its top and bottom edges in one call; 6 + 6 > 10, so the two chamfers meet in a ridge"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 2 (solid.chamfer): not supported yet: the chamfer is larger than the faces beside its edges allow, at the edge at (20.000, 20.000, 10.000), limited by the face containing (22.000, 20.000, 0.476): one blend runs inside the band another takes off a face they share; the largest distance that fits is 5 mm",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (20.000, 20.000, 10.000), limited by the face containing (22.000, 20.000, 0.476): one blend runs inside the band another takes off a face they share; the largest distance that fits is 5",
+    "ran": false
+  },
+  "records": "20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 2 (solid.chamfer): not supported yet: the chamfer is larger than the faces beside its edges allow, at the edge at (20.000, 20.000, 10.000), limited by the face containing (22.000, 20.000, 0.476): one blend runs inside the band another takes off a face they share; the largest distance that fits is 5 mm",
+    "known_failing": "[unsupported] [I] the chamfer is larger than the faces beside its edges allow; one blend runs inside the band another takes off a face they share, and the largest distance that fits is 5 mm: two chamfers of 6 on a 10 mm end meet in a ridge, refused in one call and built as two",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20515"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 20 x 10 plate whose end face y = 20 is chamfered 6 on its top and bottom edges in one call; 6 + 6 > 10, so the two chamfers meet in a ridge",
+  "why_not": []
+}

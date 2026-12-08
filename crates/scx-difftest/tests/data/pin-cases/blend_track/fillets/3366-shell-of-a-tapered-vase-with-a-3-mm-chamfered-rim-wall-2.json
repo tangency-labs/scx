@@ -1,0 +1,481 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.05235987755982989,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                11.999999999999998,
+                -20.0,
+                0.0
+              ],
+              "start": [
+                -11.999999999999998,
+                -20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                12.000000000000002,
+                -12.000000000000002,
+                0.0
+              ],
+              "end": 4.440892098500626e-16,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -1.570796326794897
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                11.999999999999998,
+                0.0
+              ],
+              "start": [
+                20.0,
+                -11.999999999999998,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                12.000000000000002,
+                12.000000000000002,
+                0.0
+              ],
+              "end": 1.570796326794897,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": -4.440892098500627e-16
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -11.999999999999998,
+                20.0,
+                0.0
+              ],
+              "start": [
+                11.999999999999998,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -12.000000000000002,
+                12.000000000000002,
+                0.0
+              ],
+              "end": 3.1415926535897936,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 1.5707963267948961
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -20.0,
+                -11.999999999999998,
+                0.0
+              ],
+              "start": [
+                -20.0,
+                11.999999999999998,
+                0.0
+              ]
+            }
+          },
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                -12.000000000000002,
+                -12.000000000000002,
+                0.0
+              ],
+              "end": 4.71238898038469,
+              "radius": 7.999999999999998,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 3.1415926535897927
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b4"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b4"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b5"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b5"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -11.999999999999998,
+                  -16.85553324301753,
+                  60.0
+                ],
+                [
+                  11.999999999999998,
+                  -16.85553324301753,
+                  60.0
+                ]
+              ],
+              "index": 1
+            },
+            {
+              "at": [
+                [
+                  -16.85553324301753,
+                  -12.0,
+                  60.0
+                ],
+                [
+                  -11.999999999999998,
+                  -16.85553324301753,
+                  60.0
+                ]
+              ],
+              "index": 0
+            },
+            {
+              "at": [
+                [
+                  11.999999999999998,
+                  -16.85553324301753,
+                  60.0
+                ],
+                [
+                  16.85553324301753,
+                  -11.999999999999998,
+                  60.0
+                ]
+              ],
+              "index": 2
+            },
+            {
+              "at": [
+                [
+                  -16.85553324301753,
+                  11.999999999999998,
+                  60.0
+                ],
+                [
+                  -16.85553324301753,
+                  -12.0,
+                  60.0
+                ]
+              ],
+              "index": 7
+            },
+            {
+              "at": [
+                [
+                  16.85553324301753,
+                  -11.999999999999998,
+                  60.0
+                ],
+                [
+                  16.85553324301753,
+                  11.999999999999998,
+                  60.0
+                ]
+              ],
+              "index": 3
+            },
+            {
+              "at": [
+                [
+                  -11.999999999999998,
+                  16.85553324301753,
+                  60.0
+                ],
+                [
+                  -16.85553324301753,
+                  11.999999999999998,
+                  60.0
+                ]
+              ],
+              "index": 6
+            },
+            {
+              "at": [
+                [
+                  16.85553324301753,
+                  11.999999999999998,
+                  60.0
+                ],
+                [
+                  11.999999999999998,
+                  16.85553324301753,
+                  60.0
+                ]
+              ],
+              "index": 4
+            },
+            {
+              "at": [
+                [
+                  11.999999999999998,
+                  16.85553324301753,
+                  60.0
+                ],
+                [
+                  -11.999999999999998,
+                  16.85553324301753,
+                  60.0
+                ]
+              ],
+              "index": 5
+            }
+          ],
+          "points": [
+            [
+              0.0,
+              -16.85553324301753,
+              60.0
+            ],
+            [
+              -15.433380482413844,
+              -15.433380482413844,
+              60.0
+            ],
+            [
+              15.433380482413844,
+              -15.433380482413844,
+              60.0
+            ],
+            [
+              -16.85553324301753,
+              0.0,
+              60.0
+            ],
+            [
+              16.85553324301753,
+              0.0,
+              60.0
+            ],
+            [
+              -15.433380482413844,
+              15.433380482413844,
+              60.0
+            ],
+            [
+              15.433380482413844,
+              15.433380482413844,
+              60.0
+            ],
+            [
+              0.0,
+              16.85553324301753,
+              60.0
+            ]
+          ],
+          "tolerance": 4.124105625617661
+        },
+        "kind": "chamfer",
+        "sizes": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "SmApiShellBrepFull",
+        "kind": 5,
+        "operation": "offset::offset_executive::p2::shell_brep"
+      },
+      "error": "the offset is refused: the body built is not a manifold solid, as its input was",
+      "inputs": [
+        "b10"
+      ],
+      "op": "shell",
+      "params": {
+        "open_faces": {
+          "kind": "face",
+          "picked": [
+            {
+              "at": [],
+              "index": 0
+            }
+          ]
+        },
+        "thickness": -2.0
+      }
+    }
+  ],
+  "case": "3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2",
+  "expected": {
+    "body_count": 1,
+    "method": "no closed form (a tapered rounded square with a chamfered rim, shelled). The expectation is the issue's: the shell builds one closed valid body, as it does without the taper, with a +3 degree taper or with a 3 mm round instead of the chamfer; the chamfer is wider than the wall, so it does not vanish in the cavity",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcore#3366"
+    ],
+    "valid_after_reimport": true,
+    "what": "a 40 x 40 square with its corners rounded 8 (the sketch's four corner fillets), extruded 60 up with a taper of -3 degrees (narrower at the top), the top rim edge (picked at (0, -16.8555, 60)) chamfered 3, then shelled 2 inward with the top (z = 60) open (the issue's script)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 7 (solid.shell): invalid input: shell: a wall of 2 mm does not fit: the walls offset from this body do not close into a solid; a wall of 1 mm builds",
+    "kernel_error": "the offset is refused: the body built is not a manifold solid, as its input was",
+    "ran": false
+  },
+  "records": "3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 7 (solid.shell): invalid input: shell: a wall of 2 mm does not fit: the walls offset from this body do not close into a solid; a wall of 1 mm builds",
+    "known_failing": "[unsupported] [T] SMLib shell: operation: the offset is refused: the body built is not a manifold solid, as its input was (the issue's text; the released 0.56.0 wraps it as 'a wall of 2 mm does not fit: the walls offset from this body do not close into a solid'): a 3 mm chamfer wider than the 2 mm wall on the rim of a -3 deg tapered rounded square; with the taper 0 or +3 deg, or a 3 mm round, it builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcore#3366"
+  ],
+  "traced_ops": [
+    "extrude",
+    "copy",
+    "tagged",
+    "blend_dropping",
+    "copy",
+    "tagged",
+    "shell"
+  ],
+  "ungraded": [],
+  "what": "a 40 x 40 square with its corners rounded 8 (the sketch's four corner fillets), extruded 60 up with a taper of -3 degrees (narrower at the top), the top rim edge (picked at (0, -16.8555, 60)) chamfered 3, then shelled 2 inward with the top (z = 60) open (the issue's script)",
+  "why_not": []
+}

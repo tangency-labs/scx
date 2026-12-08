@@ -1,0 +1,445 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 31.1225,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                31.1225,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -31.1225,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                31.1225,
+                31.1225,
+                0.0
+              ],
+              "start": [
+                31.1225,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -31.1225,
+                31.1225,
+                0.0
+              ],
+              "start": [
+                31.1225,
+                31.1225,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -31.1225,
+                0.0,
+                0.0
+              ],
+              "start": [
+                -31.1225,
+                31.1225,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 22.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                36.1225,
+                -36.1225,
+                3.0
+              ],
+              "start": [
+                -36.1225,
+                -36.1225,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                36.1225,
+                0.0,
+                3.0
+              ],
+              "start": [
+                36.1225,
+                -36.1225,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -36.1225,
+                0.0,
+                3.0
+              ],
+              "start": [
+                36.1225,
+                0.0,
+                3.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -36.1225,
+                -36.1225,
+                3.0
+              ],
+              "start": [
+                -36.1225,
+                0.0,
+                3.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "distance": 80.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "center": [
+                -40.0,
+                0.0,
+                14.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.95,
+              "reference": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b12",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "the blend is larger than its faces allow at the edge at (31.122, 5.045, 23.718); the largest radius that fits is 0.0500000000001819",
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  31.122500000000002,
+                  8.95565671507985,
+                  20.300691454248902
+                ],
+                [
+                  31.12249999999999,
+                  0.0,
+                  24.949999999999996
+                ]
+              ],
+              "index": 26
+            },
+            {
+              "at": [
+                [
+                  31.12249999999999,
+                  0.0,
+                  3.049999999999997
+                ],
+                [
+                  31.122500000000002,
+                  8.95565671507985,
+                  20.300691454248902
+                ]
+              ],
+              "index": 24
+            }
+          ],
+          "points": [
+            [
+              31.1225,
+              5.045291298625605,
+              23.71841220117837
+            ],
+            [
+              31.122500000000002,
+              9.718412201178372,
+              8.954708701374386
+            ]
+          ],
+          "tolerance": 5.32755612239278
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "10971-fillet-arc-ending-at-0-05-sliver-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "the edge is a half circle R10.95 at 90 degrees between the plane x = 31.1225 and the round cut; the R1 ball rolls on both inside their faces along it, and at each end the round meets the opening's back wall, which is only 0.05 high there before the opening's top (or bottom) face: the round's end runs across those two faces. Nothing in the faces the ball rolls on limits it to 0.05: one closed valid solid",
+    "outcome": "solid",
+    "source": "invariants",
+    "sources": [
+      "tangency-labs/solidcraft#10971"
+    ],
+    "what": "a D-shaped block (R31.1225 cylinder joined to a box behind it) with a 22 high opening cut from the front and a R10.95 round cut along X that stops 0.05 short of the opening's top and bottom faces: the arc where the round cut meets the flat right side rounded R1"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 5 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (31.122, 5.045, 23.718); the largest radius that fits is 0.05 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "the blend is larger than its faces allow at the edge at (31.122, 5.045, 23.718); the largest radius that fits is 0.0500000000001819",
+    "ran": false
+  },
+  "records": "10971-fillet-arc-ending-at-0-05-sliver-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 5 (solid.fillet): not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at (31.122, 5.045, 23.718); the largest radius that fits is 0.05 mm (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [S] the fillet is larger than the faces beside its edges allow; the largest radius that fits is 0.05 mm: the round's end runs across the 0.05 sliver of the back wall onto the opening's face, and the sliver's width is taken as the round's limit",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#10971"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a D-shaped block (R31.1225 cylinder joined to a box behind it) with a 22 high opening cut from the front and a R10.95 round cut along X that stops 0.05 short of the opening's top and bottom faces: the arc where the round cut meets the flat right side rounded R1",
+  "why_not": []
+}

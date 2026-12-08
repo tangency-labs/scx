@@ -1,0 +1,277 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 12.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                80.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                80.0,
+                50.0,
+                0.0
+              ],
+              "start": [
+                80.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                50.0,
+                0.0
+              ],
+              "start": [
+                80.0,
+                50.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                50.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 10.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                40.0,
+                25.0,
+                12.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 12.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  49.81441831789573,
+                  31.904867347122085,
+                  22.0
+                ],
+                [
+                  49.81441831789573,
+                  31.904867347122085,
+                  22.0
+                ]
+              ],
+              "index": 14
+            }
+          ],
+          "points": [
+            [
+              30.185581682104264,
+              18.09513265287792,
+              21.999999999999996
+            ]
+          ],
+          "tolerance": 4.844552415324935
+        },
+        "kind": "curvature",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "13383-fillet-g2-round-of-a-boss-top-rim-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = 80 x 50 x 12 + pi 12^2 x 10 = 52523.8934 mm3. The G2 default section takes off the area the ball's circle does (the equal-area thumbweight of the G^n section), A = r^2 (1 - pi/4) = 0.858407 mm2, and lies in the square [R - r, R] beside the rim, so by Pappus it removes between 2 pi (R - r) A and 2 pi R A: V in [52459.171032, 52469.958097]. The issue's complaint is the time (31.8 s on main in the thread, against 0.08 s for a constant round); the rig cannot grade time, so this case guards that the round builds, closed and valid",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#13383"
+    ],
+    "valid_after_reimport": true,
+    "volume_mm3": [
+      52459.171032,
+      52469.958097
+    ],
+    "what": "a reduced stand-in with the rim of the built-in sample's boss (R12 about (40, 25), top at z = 22): a plate 80 x 50 x 12 (z 0 to 12) with a cylinder R12, 10 high, joined on it; the rim picked at (52, 25, 22) rounded 2 with type curvature (G2)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "ran": true,
+    "raw_counts": {
+      "edges": 17,
+      "faces": 9,
+      "vertices": 11
+    }
+  },
+  "records": "13383-fillet-g2-round-of-a-boss-top-rim-r2.bodies.json.gz",
+  "result": [
+    {
+      "body": "Body1",
+      "made": "b11"
+    }
+  ],
+  "rig": {
+    "error": null,
+    "known_failing": null,
+    "measured": {
+      "area_mm2": 11807.69248622728,
+      "body_count": 1,
+      "edges": 17,
+      "faces": 9,
+      "vertices": 11,
+      "volume_mm3": 52461.556429131466
+    },
+    "refused_with": null,
+    "status": "pass"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#13383"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a reduced stand-in with the rim of the built-in sample's boss (R12 about (40, 25), top at z = 22): a plate 80 x 50 x 12 (z 0 to 12) with a cylinder R12, 10 high, joined on it; the rim picked at (52, 25, 22) rounded 2 with type curvature (G2)",
+  "why_not": []
+}

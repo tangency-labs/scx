@@ -1,0 +1,251 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 15.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 25.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 25.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                7.5,
+                0.0,
+                15.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 17.5,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "union"
+      }
+    },
+    {
+      "inputs": [
+        "b7"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b9"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b9"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b10"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "a face beside the blend's edge narrows to a point at (25.000, 0.000, 15.000), where the edge touches another edge of that face tangentially, so no blend of any size fits there",
+      "inputs": [
+        "b10"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  21.812693380264605,
+                  10.06959821455304,
+                  15.0
+                ],
+                [
+                  24.999999999999993,
+                  3.0985863046869137e-15,
+                  15.0
+                ]
+              ],
+              "index": 5
+            },
+            {
+              "at": [
+                [
+                  24.999999999999993,
+                  3.0985863046869137e-15,
+                  15.0
+                ],
+                [
+                  21.812693380264605,
+                  10.06959821455304,
+                  15.0
+                ]
+              ],
+              "index": 4
+            }
+          ],
+          "points": [
+            [
+              -9.12149286687494,
+              -5.475031952091744,
+              15.0
+            ],
+            [
+              24.121492866874938,
+              5.475031952091744,
+              15.0
+            ]
+          ],
+          "tolerance": 3.932468211133528
+        },
+        "kind": "round",
+        "sizes": [
+          2.0,
+          2.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "16404-fillet-foot-circle-of-an-off-centre-boss-touching-the-base-rim-r2",
+  "expected": {
+    "body_count": 1,
+    "method": "V0 = pi 25^2 15 + pi 17.5^2 25 = 53505.249881 (the boss is wholly on the base: 7.5 + 17.5 = 25). A concave round only adds material, and at most the full ring of the concentric case (the same foot circle of radius 17.5 with the base wide all round): V0 <= V <= V0 + (1 - pi/4) r^2 2 pi (17.5 + 0.22337 r) = 53602.046183. The thread says a round that tapers to zero width at the touching point is a separate feature, so what the build should be there is not settled; the interval is the bound the round cannot leave",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#16404"
+    ],
+    "volume_mm3": [
+      53505.249881451164,
+      53602.04618335911
+    ],
+    "what": "a cylinder of diameter 50 and height 15 with a cylinder of diameter 35 and height 25 joined on its top face, its axis 7.5 mm off the base's (at (7.5, 0)), so the boss's foot circle touches the base's rim at (25, 0, 15) and the base's top face narrows to a point there; the foot circle (picked at (7.5, 17.5, 15)) rounded 2 (the thread's explanation of the sample that fails; the shell and the opening cut play no part, the thread says)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 3 (solid.fillet): invalid input: the fillet cannot be built: a face beside its edge narrows to a point at (25.000, 0.000, 15.000), where the edge touches another edge of that face tangentially, so no fillet of any size fits there (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "kernel_error": "a face beside the blend's edge narrows to a point at (25.000, 0.000, 15.000), where the edge touches another edge of that face tangentially, so no blend of any size fits there",
+    "ran": false
+  },
+  "records": "16404-fillet-foot-circle-of-an-off-centre-boss-touching-the-base-rim-r2.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 3 (solid.fillet): invalid input: the fillet cannot be built: a face beside its edge narrows to a point at (25.000, 0.000, 15.000), where the edge touches another edge of that face tangentially, so no fillet of any size fits there (tangent propagation blended the picked edges' tangent chain with them; with it off, tangent_chain: false, only the picked edges are blended)",
+    "known_failing": "[unsupported] [S] a face beside the edge narrows to a point where the foot circle touches the base's rim, so no round of any size fits along that circle at that point (the thread's account); the message on 0.56.0 is \"a face beside the blend's edge narrows to a point at (25.000, 0.000, 15.000), where the edge touches another edge of that face tangentially, so no blend of any size fits there\"; the issue stays open for a round that tapers to zero width there",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#16404"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a cylinder of diameter 50 and height 15 with a cylinder of diameter 35 and height 25 joined on its top face, its axis 7.5 mm off the base's (at (7.5, 0)), so the boss's foot circle touches the base's rim at (25, 0, 15) and the base's top face narrows to a point there; the foot circle (picked at (7.5, 17.5, 15)) rounded 2 (the thread's explanation of the sample that fails; the shell and the opening cut play no part, the thread says)",
+  "why_not": []
+}

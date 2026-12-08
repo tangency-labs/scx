@@ -1,0 +1,315 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 26.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 10.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 26.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "arc": {
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "center": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "end": 6.896285307179586,
+              "radius": 7.0,
+              "reference": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "start": 0.6131
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 60.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                0.0,
+                -5.0,
+                -30.0
+              ],
+              "start": [
+                6.712797049,
+                -13.0,
+                -30.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                -6.712797049,
+                -13.0,
+                -30.0
+              ],
+              "start": [
+                0.0,
+                -5.0,
+                -30.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                6.712797049,
+                -13.0,
+                -30.0
+              ],
+              "start": [
+                -6.712797049,
+                -13.0,
+                -30.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b12"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b14"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b14"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b15"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 2,
+        "operation": "blend::fillet_executive::session::trim_at_creases"
+      },
+      "error": "the blend failed (status 1001): not_found: a blend past its faces reaches every face of the body (its creases and rails enclose no part of it): a blend past its faces reaches every face of the body (its creases and rails enclose no part of it)",
+      "inputs": [
+        "b15"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  -1.5351998142748604,
+                  -6.829579894126021,
+                  -2.631733408313964e-15
+                ],
+                [
+                  -1.5351998142748662,
+                  -6.82957989412603,
+                  25.999999999999993
+                ]
+              ],
+              "index": 7
+            }
+          ],
+          "points": [
+            [
+              -1.5351998142748662,
+              -6.8295798941260255,
+              12.999999999999995
+            ]
+          ],
+          "tolerance": 1.889714161792535
+        },
+        "kind": "round",
+        "sizes": [
+          2.5
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "20516-fillet-lip-of-a-slit-ring-r2-5",
+  "expected": {
+    "body_count": 1,
+    "method": "the cross-section is the annulus 7 < rho < 10 less the slit's wedge: area pi 51 - 15.810452 = 144.4108, V0 = 26 * that = 3754.6801. The round's ball has its centre 2.5 from the slit plane and 9.5 from the axis, so the plane's tangent point lies 0.0037 mm beyond the plane's outer edge and the round ends on the outer cylinder. The removed area is the part of the cross-section outside the ball, between its tangent directions, taken polar about the ball's centre out to where the ray leaves the wall: 2.0835507 mm2 (integrated numerically), so V = 3754.6801 - 26 * 2.0835507 = 3700.5078",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#20516"
+    ],
+    "tolerance": {
+      "rel": 1e-08
+    },
+    "volume_mm3": 3700.507785197098,
+    "what": "a ring (outer R10, bore R7, 26 long, z 0 to 26) with a V slit cut through its wall (the triangle (0, -5), (6.712797, -13), (-6.712797, -13) cut through, each side of the slit a plane 40 degrees from the y axis); the left lip edge, where the bore meets the slit's left plane (x = -1.5352, y = -6.8296), rounded 2.5 (variant I of the thread; the issue quotes the trim at the creases is refused; the mirror lip builds)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): not_found: a blend past its faces reaches every face of the body (its creases and rails enclose no part of it): a blend past its faces reaches every face of the body (its creases and rails enclose no part of it)",
+    "kernel_error": "the blend failed (status 1001): not_found: a blend past its faces reaches every face of the body (its creases and rails enclose no part of it): a blend past its faces reaches every face of the body (its creases and rails enclose no part of it)",
+    "ran": false
+  },
+  "records": "20516-fillet-lip-of-a-slit-ring-r2-5.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 9 (solid.fillet): SMLib fillet: operation: the blend failed (status 1001): not_found: a blend past its faces reaches every face of the body (its creases and rails enclose no part of it): a blend past its faces reaches every face of the body (its creases and rails enclose no part of it)",
+    "known_failing": "[unsupported] [S] SMLib status 1001 (the trim at the creases is refused: a blend past its faces reaches every face of the body, its creases and rails enclose no part of it): the round's tangent point on the slit plane lies 0.0037 mm past the crease with the outer cylinder, and R2.497 and R2.52 build; the mirror lip (x = +1.535) builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "fail"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#20516"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a ring (outer R10, bore R7, 26 long, z 0 to 26) with a V slit cut through its wall (the triangle (0, -5), (6.712797, -13), (-6.712797, -13) cut through, each side of the slit a plane 40 degrees from the y axis); the left lip edge, where the bore meets the slit's left plane (x = -1.5352, y = -6.8296), rounded 2.5 (variant I of the thread; the issue quotes the trim at the creases is refused; the mirror lip builds)",
+  "why_not": []
+}

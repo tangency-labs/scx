@@ -1,0 +1,517 @@
+{
+  "area": "fillets",
+  "bodies": {
+    "b10": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b12": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b15": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b17": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b5": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b7": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 20.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                20.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                20.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                0.0,
+                20.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b4"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 5.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                15.0,
+                0.0,
+                15.0
+              ],
+              "start": [
+                0.0,
+                0.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                15.0,
+                5.0,
+                15.0
+              ],
+              "start": [
+                15.0,
+                0.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                5.0,
+                15.0
+              ],
+              "start": [
+                15.0,
+                5.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                0.0,
+                0.0,
+                15.0
+              ],
+              "start": [
+                0.0,
+                5.0,
+                15.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b2",
+        "b5"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b6"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b9"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 15.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                15.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                15.0,
+                5.0,
+                0.0
+              ],
+              "start": [
+                20.0,
+                5.0,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                15.0,
+                0.0,
+                0.0
+              ],
+              "start": [
+                15.0,
+                5.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b7",
+        "b10"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b11"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [],
+      "op": "extrude",
+      "outputs": [
+        "b14"
+      ],
+      "params": {
+        "cap": true,
+        "corner": "curvature",
+        "direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "distance": 5.0,
+        "draft": 0.0,
+        "profile": [
+          {
+            "line": {
+              "end": [
+                20.0,
+                0.0,
+                15.0
+              ],
+              "start": [
+                15.0,
+                0.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                20.0,
+                20.0,
+                15.0
+              ],
+              "start": [
+                20.0,
+                0.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                15.0,
+                20.0,
+                15.0
+              ],
+              "start": [
+                20.0,
+                20.0,
+                15.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "end": [
+                15.0,
+                0.0,
+                15.0
+              ],
+              "start": [
+                15.0,
+                20.0,
+                15.0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "inputs": [
+        "b12",
+        "b15"
+      ],
+      "op": "boolean_tagged",
+      "outputs": [
+        "b16"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    },
+    {
+      "inputs": [
+        "b17"
+      ],
+      "op": "copy",
+      "outputs": [
+        "b19"
+      ],
+      "params": {}
+    },
+    {
+      "inputs": [
+        "b19"
+      ],
+      "op": "tagged",
+      "outputs": [
+        "b20"
+      ],
+      "params": {
+        "operand": 0
+      }
+    },
+    {
+      "code": {
+        "call": "blend",
+        "kind": 6,
+        "operation": "blend::fillet_executive::session::finish"
+      },
+      "error": "not supported yet: a corner of this kind is not supported yet by SMLib's blends",
+      "inputs": [
+        "b20"
+      ],
+      "op": "blend_dropping",
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "at": [
+                [
+                  15.0,
+                  5.0,
+                  15.0
+                ],
+                [
+                  0.0,
+                  5.0,
+                  15.0
+                ]
+              ],
+              "index": 8
+            },
+            {
+              "at": [
+                [
+                  20.0,
+                  5.0,
+                  15.0
+                ],
+                [
+                  15.0,
+                  5.0,
+                  15.0
+                ]
+              ],
+              "index": 18
+            }
+          ],
+          "points": [
+            [
+              7.5,
+              5.0,
+              15.0
+            ],
+            [
+              17.5,
+              5.0,
+              15.0
+            ]
+          ],
+          "tolerance": 1.7330508075688775
+        },
+        "kind": "round",
+        "sizes": [
+          1.0,
+          1.0
+        ],
+        "turn": "auto"
+      }
+    }
+  ],
+  "case": "12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1",
+  "expected": {
+    "body_count": 1,
+    "method": "each of the two rounds alone builds and the two share no face at the corner, so the result is the two single rounds: the concave edge is 15 long (x 0..15) and the round adds (1 - pi/4) r^2 per unit length, the convex edge is 5 long (x 15..20) and the round takes the same per unit length, each ending square on the plane x = 15: V = 6750 + (15 - 5)(1 - pi/4) = 6752.146018 mm3 (the thread's values: both edges R1 give this; the concave edge R1 and the convex R2 give 6750 + 15 (1 - pi/4) - 20 (1 - pi/4) = 6748.926991)",
+    "outcome": "solid",
+    "source": "analytic",
+    "sources": [
+      "tangency-labs/solidcraft#12254"
+    ],
+    "tolerance": {
+      "abs_mm": 0.001
+    },
+    "volume_mm3": 6752.146018366026,
+    "what": "a 20 mm cube less three boxes (15 x 5 x 5 at (0, 0, 15), 5 x 5 x 15 at (15, 0, 0) and 5 x 20 x 5 at (15, 0, 15)), 6750 mm3: the concave edge at (7.5, 5, 15) and the convex edge at (17.5, 5, 15) lie on one line and meet at the point (15, 5, 15), where six edges meet and only these two are rounded; both rounded R1 in one call (the thread's public case from boxes; the issue's own message, which the GUI gives for the two edges its dialog picks at that corner)"
+  },
+  "expressible": true,
+  "operation_expressible": true,
+  "outcome": {
+    "engine_error": "step 5 (solid.fillet): invalid input: not supported yet: the fillet meets a corner of this kind, which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds)",
+    "kernel_error": "not supported yet: a corner of this kind is not supported yet by SMLib's blends",
+    "ran": false
+  },
+  "records": "12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1.bodies.json.gz",
+  "result": [],
+  "rig": {
+    "error": "step 5 (solid.fillet): invalid input: not supported yet: the fillet meets a corner of this kind, which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds)",
+    "known_failing": "[unsupported] [I] not supported yet: the fillet meets a corner of this kind, which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds): the six edges of the corner at (15, 5, 15) are not rounded in a fan the corner classes cover, two of them opposite each other with no face in common; each round alone builds",
+    "measured": null,
+    "refused_with": null,
+    "status": "unsupported"
+  },
+  "sources": [
+    "tangency-labs/solidcraft#12254"
+  ],
+  "traced_ops": [
+    "extrude",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "extrude",
+    "boolean_tagged",
+    "copy",
+    "tagged",
+    "blend_dropping"
+  ],
+  "ungraded": [],
+  "what": "a 20 mm cube less three boxes (15 x 5 x 5 at (0, 0, 15), 5 x 5 x 15 at (15, 0, 0) and 5 x 20 x 5 at (15, 0, 15)), 6750 mm3: the concave edge at (7.5, 5, 15) and the convex edge at (17.5, 5, 15) lie on one line and meet at the point (15, 5, 15), where six edges meet and only these two are rounded; both rounded R1 in one call (the thread's public case from boxes; the issue's own message, which the GUI gives for the two edges its dialog picks at that corner)",
+  "why_not": []
+}
