@@ -302,7 +302,7 @@ tests.rs::cancel_stops_a_solve_part_way skipped-D pin internals (seeded() or see
 tests.rs::cancelled_solve_stops_and_restores match-pin dof 2
 tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region match-truth 13 profiles, areas [0.005475, 0.005475, 0.005475, 0.005475, 0.005475, 0.005475, 0.061679, 0.061679, 0.061679, 0.061679, 0.061679, 0.061679, 3.431253]
 tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.1545 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120539, 0.120539, 0.120539, 0.120539, 0.120539, 0.120539, 3.464101]
-tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469 unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
+tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469 match-truth 7 profiles, areas [0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 3.464102]
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions match-truth 7 profiles, areas [0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 3.464102]
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0002 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120540, 0.120540, 0.120540, 0.120540, 0.120540, 0.120540, 3.464101]
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0005 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120177, 0.120177, 0.120177, 0.120177, 0.120177, 0.120177, 3.464099]
@@ -465,4 +465,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 467, match-pin 73, match-truth 206, refused-by-name 12, skipped-D 72, unsupported 104
+# totals 467, match-pin 73, match-truth 207, refused-by-name 12, skipped-D 72, unsupported 103
