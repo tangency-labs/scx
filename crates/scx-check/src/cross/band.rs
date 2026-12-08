@@ -736,8 +736,10 @@ fn band_of(
         // procedural, whose pair unbanded is refused before anything is asked (row `PF2404`).
         // Elsewhere such a pair is asked whole as before: rig 16806's shelled loft walls
         // decide so, where tubes leave asks that run out the offset's budget.
-        // perf: a pair refused at once is asked as nets in the tube's boxes (PF2404: the
-        // boss foot round at 4.5 against the boss, docs/research/88 check-undecided-6).
+        // perf: a pair refused at once is asked as nets in the tube's boxes (PF2404): whole
+        // rig +0.17% instructions, rig 12034's round +41% for 8 pairs decided, round-slot
+        // r0-9 +18%, stepped_chamfers' past-its-cylinder test +17% (docs/research/88
+        // "check-undecided-6 slice 1").
         let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
         let slanted = (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed;
         if off > width || ((narrowed || refused_unbanded) && slanted) {
