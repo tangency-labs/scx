@@ -44,7 +44,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::Curve2;
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -83,6 +83,7 @@ mod station;
 mod tests;
 
 pub use section::{SectionCurve, SectionMemo};
+pub use spine::{JoinError, Piece, Spine};
 
 /// Which side of a support's surface the ball lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -342,7 +343,7 @@ impl fmt::Display for Section {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blend {
     supports: [Support; 2],
-    spine: Curve,
+    spine: Spine,
     /// The spine's ends with no speed (row `PF1246`), read once from its structure.
     leads: [Option<Lead>; 2],
     size: Size,
@@ -360,10 +361,11 @@ impl Blend {
     /// chord or a conic, or [`Size::Setbacks`] with a section other than a chord.
     pub fn new(
         supports: [Support; 2],
-        spine: Curve,
+        spine: impl Into<Spine>,
         size: Size,
         section: Section,
     ) -> Result<Self, BlendError> {
+        let spine = spine.into();
         // a chord's offsets may be signed (row `PF1864`, the pin's #25564): the point whose
         // feet are the rails stands outside the wedge, or on a support, while its feet stay
         // apart on their supports; its larger offset is positive. Every other size, and a
@@ -398,7 +400,9 @@ impl Blend {
         if let Size::Law(law) = size
             && law.round() == LawRound::RollingBall
             && law.varies()
-            && exact::law_cone(&supports, &spine, &law, section).is_none()
+            && spine
+                .single()
+                .is_none_or(|c| exact::law_cone(&supports, c, &law, section).is_none())
             && !matches!(section, Section::Circle | Section::Chord)
         {
             return Err(BlendError::RollingBallLaw);
@@ -418,9 +422,10 @@ impl Blend {
         &self.supports
     }
 
-    /// The spine.
+    /// The spine: the link's own curve, run on past a joint along the next link's where the
+    /// chain's spines are joined ([`Spine`], row `PF2406`).
     #[must_use]
-    pub const fn spine(&self) -> &Curve {
+    pub const fn spine(&self) -> &Spine {
         &self.spine
     }
 
@@ -648,6 +653,12 @@ pub enum BlendError {
         /// The ball's radius where they start to fold.
         radius: f64,
     },
+    /// A spine's pieces as read do not make a spine ([`Spine::from_pieces`], row `PF2406`):
+    /// joints out of order, or a scale zero or not finite.
+    Spine {
+        /// Why.
+        cause: JoinError,
+    },
 }
 
 impl BlendError {
@@ -657,7 +668,8 @@ impl BlendError {
         match self {
             Self::SizeNotPositive { .. }
             | Self::OffsetsNeedChord { .. }
-            | Self::BallsFold { .. } => ErrorKind::Refused,
+            | Self::BallsFold { .. }
+            | Self::Spine { .. } => ErrorKind::Refused,
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
     }
@@ -670,6 +682,7 @@ impl BlendError {
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
             Self::BallsFold { .. } => "blend_balls_fold",
+            Self::Spine { .. } => "blend_spine",
         }
     }
 }
@@ -694,6 +707,7 @@ impl fmt::Display for BlendError {
                 f,
                 "the round's balls fold over one another where its radius is {radius}"
             ),
+            Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause:?}"),
             Self::RollingBallLaw => write!(
                 f,
                 "a varying law's rolling-ball round (the envelope of the balls) takes a \

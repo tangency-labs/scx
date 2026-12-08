@@ -50,7 +50,11 @@ use crate::tag::{SlotKind, Tag};
 ///   (its certified net), then the reserve it was coarsened with, then its `t` range past the
 ///   feet if any; the coarse net is made again from the two. Earlier versions wrote none (no
 ///   net was coarsened), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 13;
+/// - 14: adds the joined spine's blend face (`blend_spined`, row PF2406): the spine's pieces
+///   past its own curve, then one of the four blend faces above, whose blend's spine is the
+///   own curve. Earlier versions wrote none (a joined spine was one NURBS curve), so their
+///   layout is the same, and their blends read back with that curve as their spine.
+pub const FORMAT_VERSION: u16 = 14;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

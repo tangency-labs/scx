@@ -12,13 +12,16 @@
 //! joint. Where the pieces meet, the spine's points may stand apart by the edges' accuracy;
 //! that gap is recorded per joint ([`Spine::gaps`], ruling condition 2), never assumed zero.
 //!
-//! WIP (blend-merge-6, 12-08): the type and its evaluation only. Not yet held by
-//! [`crate::blend::Blend`]; the readers, the interval enclosures and the record follow (see
-//! coord notes area-blend-merge-6-handoff).
+//! A [`crate::blend::Blend`] holds one; every reader of its spine reads through it. A spine
+//! of one curve ([`Spine::single`]) reads as that curve, bit for bit. Across a joint, an
+//! enclosure over a range is the hull of each piece's over its part of the range, the
+//! derivatives times the powers of the scale, and the point widened by the joint's gap.
 
 use scx_curve::Curve;
+use scx_num::domain::ParamDomain;
+use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
 /// A piece past a joint: its curve read at `u = at + scale (t - joint)`.
@@ -36,6 +39,50 @@ pub struct Piece {
     /// How far the piece's point at the joint may stand from the spine's before it: the two
     /// edges' accuracy (ruling condition 2).
     pub gap: f64,
+}
+
+impl Piece {
+    /// The piece's own parameter at spine parameter `t`.
+    #[must_use]
+    pub fn u(&self, t: f64) -> f64 {
+        self.at + self.scale * (t - self.joint)
+    }
+
+    /// The spine parameter at the piece's own parameter `u`.
+    #[must_use]
+    pub fn t(&self, u: f64) -> f64 {
+        self.joint + (u - self.at) / self.scale
+    }
+}
+
+/// The side of a piece read at `side` of the spine: the other where the piece runs backwards.
+const fn flip(side: Approach, scale: f64) -> Approach {
+    if scale < 0.0 {
+        match side {
+            Approach::Above => Approach::Below,
+            Approach::Below => Approach::Above,
+        }
+    } else {
+        side
+    }
+}
+
+/// The interior knots of `n` strictly between `lo` and `hi`, increasing, each once.
+fn interior_knots(
+    n: &scx_nurbs::NurbsCurve<3>,
+    lo: f64,
+    hi: f64,
+) -> impl Iterator<Item = f64> + '_ {
+    let kv = n.knot_vector();
+    let (d, knots) = (kv.domain(), kv.knots());
+    let from = knots.partition_point(|&k| k <= lo.max(d.min()));
+    let to = knots.partition_point(|&k| k < hi.min(d.max())).max(from);
+    let inside = knots.get(from..to).unwrap_or(&[]);
+    inside
+        .iter()
+        .enumerate()
+        .filter(move |&(i, k)| i == 0 || inside.get(i - 1) != Some(k))
+        .map(|(_, &k)| k)
 }
 
 /// A spine: one curve, or a curve run on past its ends along the pieces joined there.
@@ -80,6 +127,275 @@ impl Spine {
     #[must_use]
     pub fn is_single(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// The own curve where the spine is it alone: for the readers of a curve's own form (a
+    /// line's, a circle's, a NURBS curve's points), which a joined spine has not.
+    #[must_use]
+    pub fn single(&self) -> Option<&Curve> {
+        self.is_single().then_some(&self.own)
+    }
+
+    /// The pieces before the own curve, nearest first.
+    #[must_use]
+    pub fn before(&self) -> &[Piece] {
+        &self.before
+    }
+
+    /// The pieces after the own curve, nearest first.
+    #[must_use]
+    pub fn after(&self) -> &[Piece] {
+        &self.after
+    }
+
+    /// The spine of the own curve with the pieces `before` and `after` (each nearest first),
+    /// as read back from a record: the joints in order, the scales finite and not zero.
+    ///
+    /// # Errors
+    ///
+    /// [`JoinError::Order`] for joints out of order, [`JoinError::Speed`] for a scale zero
+    /// or not finite.
+    pub fn from_pieces(
+        own: Curve,
+        before: Vec<Piece>,
+        after: Vec<Piece>,
+    ) -> Result<Self, JoinError> {
+        let ordered = |ps: &[Piece], up: bool| {
+            ps.windows(2).all(|w| match w {
+                [a, b] => (a.joint < b.joint) == up && a.joint != b.joint,
+                _ => true,
+            })
+        };
+        if !ordered(&before, false) || !ordered(&after, true) {
+            return Err(JoinError::Order);
+        }
+        if let (Some(b), Some(a)) = (before.first(), after.first())
+            && !(b.joint <= a.joint)
+        {
+            return Err(JoinError::Order);
+        }
+        let fine = |p: &Piece| p.scale.is_finite() && p.scale != 0.0 && p.gap >= 0.0;
+        if !before.iter().chain(&after).all(fine) {
+            return Err(JoinError::Speed);
+        }
+        Ok(Self { own, before, after })
+    }
+
+    /// Each part of the spine with the range of `t` it holds, in increasing `t`: `None` the
+    /// own curve. The farthest pieces hold the line on past them.
+    fn spans(&self) -> Vec<(f64, f64, Option<&Piece>)> {
+        let mut out = Vec::with_capacity(self.before.len() + self.after.len() + 1);
+        // the pieces before, farthest first; the own curve; the pieces after
+        let mut lo = f64::NEG_INFINITY;
+        for p in self.before.iter().rev() {
+            out.push((lo, p.joint, Some(p)));
+            lo = p.joint;
+        }
+        let own_hi = self.after.first().map_or(f64::INFINITY, |p| p.joint);
+        out.push((lo, own_hi, None));
+        for (i, p) in self.after.iter().enumerate() {
+            let hi = self.after.get(i + 1).map_or(f64::INFINITY, |n| n.joint);
+            out.push((p.joint, hi, Some(p)));
+        }
+        out
+    }
+
+    /// The breaks of the spine strictly between `lo` and `hi`, increasing, each once: the
+    /// own curve's interior knots where it holds the spine, each joint, and each NURBS
+    /// piece's interior knots on the spine's parameter. For a single spine, its NURBS
+    /// curve's interior knots (none for an analytic curve).
+    #[must_use]
+    pub fn breaks(&self, lo: f64, hi: f64) -> Vec<f64> {
+        let mut out: Vec<f64> = self
+            .joints()
+            .into_iter()
+            .filter(|&j| j > lo && j < hi)
+            .collect();
+        for (a, b, p) in self.spans() {
+            let (from, to) = (lo.max(a), hi.min(b));
+            if !(from < to) {
+                continue;
+            }
+            match p {
+                None => {
+                    if let Curve::Nurbs(n) = &self.own {
+                        out.extend(interior_knots(n, from, to));
+                    }
+                }
+                Some(p) => {
+                    if let Curve::Nurbs(n) = &p.curve {
+                        let (u0, u1) = (p.u(from), p.u(to));
+                        out.extend(
+                            interior_knots(n, u0.min(u1), u0.max(u1))
+                                .map(|u| p.t(u))
+                                .filter(|&t| t > from && t < to),
+                        );
+                    }
+                }
+            }
+        }
+        out.sort_by(f64::total_cmp);
+        out.dedup();
+        out
+    }
+
+    /// The spine parameter at each end where the spine's curve there ends (a NURBS curve's
+    /// domain end), or `None` (an analytic curve runs on as itself).
+    #[must_use]
+    pub fn ends(&self) -> [Option<f64>; 2] {
+        let end = |p: Option<&Piece>, up: bool| -> Option<f64> {
+            match p {
+                None => {
+                    let Curve::Nurbs(n) = &self.own else {
+                        return None;
+                    };
+                    let d = n.domain();
+                    Some(if up { d.max() } else { d.min() })
+                }
+                Some(p) => {
+                    let Curve::Nurbs(n) = &p.curve else {
+                        return None;
+                    };
+                    let d = n.domain();
+                    let (a, b) = (p.t(d.min()), p.t(d.max()));
+                    Some(if up { a.max(b) } else { a.min(b) })
+                }
+            }
+        };
+        [end(self.before.last(), false), end(self.after.last(), true)]
+    }
+
+    /// Whether the spine's second derivative is one value at `t`: false at a joint; at a
+    /// NURBS piece's interior knot of multiplicity `m` and degree `p`, `m + 2 <= p`.
+    #[must_use]
+    pub fn smooth_at(&self, t: f64) -> bool {
+        if self.joints().contains(&t) {
+            return false;
+        }
+        let (c, u, _) = self.piece_at(t, Approach::Above);
+        match c {
+            Curve::Nurbs(n) => {
+                let kv = n.knot_vector();
+                let d = kv.domain();
+                let interior = u > d.min() && u < d.max() && kv.multiplicity(u) > 0;
+                !interior || kv.multiplicity(u) + 2 <= kv.degree()
+            }
+            _ => true,
+        }
+    }
+
+    /// An enclosure of the point and the first `K` derivatives over `t`
+    /// ([`Curve::enclose_derivs_over`] for a single spine, bit for bit): across a joint the
+    /// hull of each piece's over its part of `t`, the point widened by the joint's gap.
+    #[must_use]
+    pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        if self.is_single() {
+            return self.own.enclose_derivs_over::<K>(t);
+        }
+        self.enclose_parts(t, |c, u| c.enclose_derivs_over::<K>(u))
+    }
+
+    /// [`Spine::enclose_derivs_over`] with [`Curve::enclose_derivs_continued`].
+    #[must_use]
+    pub fn enclose_derivs_continued<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        if self.is_single() {
+            return self.own.enclose_derivs_continued::<K>(t);
+        }
+        self.enclose_parts(t, |c, u| c.enclose_derivs_continued::<K>(u))
+    }
+
+    /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`
+    /// ([`Curve::enclose_jet_over`] for a single spine, bit for bit), as
+    /// [`Spine::enclose_derivs_over`] across a joint.
+    #[must_use]
+    pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet<1, Ivl> {
+        if self.is_single() {
+            return self.own.enclose_jet_over(a, b);
+        }
+        self.enclose_parts(Ivl::new(a, b), |c, u| {
+            if u.lo < u.hi {
+                c.enclose_jet_over(u.lo, u.hi)
+            } else {
+                c.jet_over::<Ivl, 1>(u, Approach::Above)
+            }
+        })
+    }
+
+    /// [`Curve::jet_over`] over `t` from `side`: at a point, the piece's read from `side`
+    /// (as [`Spine::jet`]); over a range across a joint, as [`Spine::enclose_derivs_over`].
+    #[must_use]
+    pub fn jet_over<const K: usize>(&self, t: Ivl, side: Approach) -> CurveJet<K, Ivl> {
+        if self.is_single() {
+            return self.own.jet_over::<Ivl, K>(t, side);
+        }
+        if t.lo == t.hi {
+            let (curve, u, scale) = self.piece_at(t.lo, side);
+            if scale == 1.0 && core::ptr::eq(curve, &self.own) {
+                return curve.jet_over::<Ivl, K>(t, side);
+            }
+            let s = Ivl::from(scale);
+            let u = Ivl::from(u);
+            let mut j = curve.jet_over::<Ivl, K>(u, flip(side, scale));
+            let mut f = Ivl::from(1.0);
+            for d in &mut j.d {
+                f = f * s;
+                *d = Vec3::new(d.x * f, d.y * f, d.z * f);
+            }
+            return j;
+        }
+        self.enclose_parts(t, |c, u| c.jet_over::<Ivl, K>(u, side))
+    }
+
+    fn enclose_parts<const K: usize>(
+        &self,
+        t: Ivl,
+        each: impl Fn(&Curve, Ivl) -> CurveJet<K, Ivl>,
+    ) -> CurveJet<K, Ivl> {
+        let mut out: Option<CurveJet<K, Ivl>> = None;
+        for (a, b, p) in self.spans() {
+            let (lo, hi) = (t.lo.max(a), t.hi.min(b));
+            if !(lo <= hi) {
+                continue;
+            }
+            let part = Ivl::new(lo, hi);
+            let mut j = match p {
+                None => each(&self.own, part),
+                Some(p) => {
+                    let s = Ivl::from(p.scale);
+                    let u = Ivl::from(p.at) + s * (part - Ivl::from(p.joint));
+                    let mut j = each(&p.curve, u);
+                    let mut f = Ivl::from(1.0);
+                    for d in &mut j.d {
+                        f = f * s;
+                        *d = Vec3::new(d.x * f, d.y * f, d.z * f);
+                    }
+                    j
+                }
+            };
+            // a joint in the range: the pieces' points there stand apart by its gap
+            if let Some(p) = p
+                && t.lo <= p.joint
+                && p.joint <= t.hi
+            {
+                let g = Ivl::new(-p.gap, p.gap);
+                j.point = Point3::new(j.point.x + g, j.point.y + g, j.point.z + g);
+            }
+            out = Some(match out {
+                None => j,
+                Some(mut o) => {
+                    o.point = Point3::new(
+                        o.point.x.hull(j.point.x),
+                        o.point.y.hull(j.point.y),
+                        o.point.z.hull(j.point.z),
+                    );
+                    for (d, e) in o.d.iter_mut().zip(j.d) {
+                        *d = Vec3::new(d.x.hull(e.x), d.y.hull(e.y), d.z.hull(e.z));
+                    }
+                    o
+                }
+            });
+        }
+        out.unwrap_or_else(|| self.own.jet_over::<Ivl, K>(t, Approach::Above))
     }
 
     /// The joints, in increasing `t`.
@@ -194,6 +510,30 @@ impl Spine {
         }
     }
 
+    /// The unit direction of travel at `t` from `side` ([`Curve::tangent_dir`]): the piece's,
+    /// turned where the piece runs backwards.
+    #[must_use]
+    pub fn tangent_dir(&self, t: f64, side: Approach) -> Option<UnitVec3> {
+        let (curve, u, scale) = self.piece_at(t, side);
+        let d = curve.tangent_dir(u, flip(side, scale))?;
+        Some(if scale < 0.0 { -d } else { d })
+    }
+
+    /// Whether `t` lies within the spine's run: its own curve's bounded domain for a single
+    /// spine ([`Curve::domain`]); between the ends of a joined one ([`Spine::ends`]), each
+    /// end without one open.
+    #[must_use]
+    pub fn within(&self, t: f64) -> bool {
+        if self.is_single() {
+            return match self.own.domain() {
+                ParamDomain::Bounded(e) => e.min() <= t && t <= e.max(),
+                _ => true,
+            };
+        }
+        let [lo, hi] = self.ends();
+        lo.is_none_or(|a| a <= t) && hi.is_none_or(|b| t <= b)
+    }
+
     /// The point at `t` (from above at a joint).
     #[must_use]
     pub fn point(&self, t: f64) -> Point3 {
@@ -205,15 +545,7 @@ impl Spine {
     #[must_use]
     pub fn jet<const D: usize>(&self, t: f64, side: Approach) -> CurveJet<D> {
         let (curve, u, scale) = self.piece_at(t, side);
-        let side = if scale < 0.0 {
-            match side {
-                Approach::Above => Approach::Below,
-                Approach::Below => Approach::Above,
-            }
-        } else {
-            side
-        };
-        let mut j = curve.jet::<D>(u, side);
+        let mut j = curve.jet::<D>(u, flip(side, scale));
         let mut f = 1.0;
         for d in &mut j.d {
             f *= scale;

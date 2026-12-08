@@ -502,7 +502,7 @@ fn station_is_rigid_and_scale_invariant() {
     let edge_origin = Point2::new(0.0, 0.0);
     let edge_dir = Vec2::new(1.0, 0.0);
     for (a, scale) in maps {
-        let (spine, shift) = base.spine().transformed(&a).unwrap();
+        let (spine, shift) = base.spine().own().transformed(&a).unwrap();
         let supports = base.supports().clone().map(|s| {
             let (moved, map) = s.surface().transformed(&a).unwrap();
             let rail = moved_rail(edge_origin, edge_dir, &map, shift.by(), shift.stretch());

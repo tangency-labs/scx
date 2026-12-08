@@ -136,7 +136,9 @@ pub(crate) fn cone_wall(
     let [run] = trace.runs() else {
         return Ok(None);
     };
-    let spine = run.blend().spine().clone();
+    let Some(spine) = run.blend().spine().single().cloned() else {
+        return Ok(None);
+    };
     // the band must run past both ends of the edge: where the ball's centres fold back short
     // of an end the trace ends there, and the round is not built
     let rails = run.rails();
