@@ -19,7 +19,7 @@ Each entry gives:
 
 ## Entries
 
-### The slanted block's chain round rolling from the strip onto the 90 round (PF2222, fillets pin tests, 2026-12-06)
+### The slanted block's chain round rolling from the strip onto the 90 round (SD236, PF2222, fillets pin tests, 2026-12-06)
 
 scx `area-repin-fillet-gaps6-1` against solidcore ba1011fe0d: user-mode instructions on one pinned core, best of 3. The pin's op is a probe that loads the record and runs `blend_ordered`, less the same run with the op skipped; scx's is `scx_blend::blend_with` alone, less the run that skips it (no volume, no check).
 
@@ -482,6 +482,12 @@ halved these.
 **Ideas left.** None has been tried: they start from a new profile.
 
 **Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
+**Then (PF700, 2026-12-06).** Measured again at main fed03b568 the same way, the cases were 15.94G and 20.61G
+(10.1 and 10.7 times solidcore). Every critical trial of the loft against its bore ran out of its 256 boxes before
+halving proved the pair apart; halving now runs first. After: 9.25G and 12.35G, 5.84 and 6.41 times solidcore.
+Left: the Full check's own intersections, `Draft::fitted_loops_near`, imprint. The measurements are in research 88,
+"ledger-ssi-27 port slice 1 as built".
 
 ### A round on a tube joint with its cylinders' own splits (PF898, 2026-12-04)
 

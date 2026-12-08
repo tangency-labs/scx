@@ -17,8 +17,9 @@
 //!    both faces, two in one sense on opposite sides. A contradiction is
 //!    [`SolidFault::NotOrientable`], naming the edge.
 //! 3. **Outward.** A trial body gives each unit its own solid region on the side parity
-//!    chose from the least face's back, and MA4's certified [`volume_sign`] of the region's
-//!    shell decides: negative means the material is on the other side.
+//!    chose from the least face's back, and MA4's certified sign of the region's shell
+//!    ([`solid_sign`]) decides: negative means the material is on the other side. A shell
+//!    proved within ±zone × its area / 6 of no volume is refused (PF2313).
 //! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
 //!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
@@ -40,7 +41,7 @@ use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId, ShellId,
     ShellRecord, VertexId,
 };
-use scx_mass::{MassError, MassUnsupported, Sign, volume_sign};
+use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Axis;
@@ -236,9 +237,11 @@ impl Build<'_> {
         stop: &Stop,
     ) -> Result<Plan, StitchError> {
         let mut plan = Plan::trivial(units.len());
+        // A closed sheet thinner than the zone throughout is no solid (PF2313).
+        let zone = doc.resolution().zone().mm();
         for ((u, &(_, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
             stop.check()?;
-            *flipped = match volume_sign(body, shell, &mut Scratch::new(), budget, stop) {
+            *flipped = match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
                 Ok(Sign::Positive) => false,
                 Ok(Sign::Negative) => true,
                 // Every face of a closed unit has its new shell on one side only.
@@ -406,6 +409,9 @@ impl Build<'_> {
             MassError::Cancelled => return StitchError::Cancelled,
             MassError::Unsupported(MassUnsupported::SignUndecided { .. }) => {
                 (first, SignPending::Undecided)
+            }
+            MassError::Unsupported(MassUnsupported::NoVolume { .. }) => {
+                (first, SignPending::NoVolume)
             }
             MassError::Unsupported(MassUnsupported::NoSeries { face }) => {
                 (Some(face), SignPending::NoSeries)

@@ -63,8 +63,9 @@ use scx_surface::{NetProof, Surface};
 use crate::breaks::{Dir, Extent, base_v, bracket, crossings, curve_joins, surface_breaks};
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
-use crate::face::fail;
+use crate::face::{self as face_mass, fail};
 use crate::flux::Flux;
+use crate::integrand::Set as Integral;
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
 use crate::rechart;
@@ -1812,6 +1813,17 @@ impl<'a> Engine<'a, '_> {
             self.charge(face, 1)?;
             let memo = &mut self.memo;
             let Some(near) = patches(surface, u, vr) else {
+                // Too many patches to read one by one. Where most of them are `v`'s lines
+                // and the cell's `v` span comes more from `s` than from `t`, only splitting
+                // `s` takes it under the cap: a trim running along a `u` line straddles it
+                // by a rounding however far `t` is split, so splitting `t` alone never ends
+                // (PF2314: a G2 fill's 128-span net, its trim along a knot line).
+                if from_s > from_t && u.is_finite() && vr.is_finite() {
+                    let lines = |dir, x: Ivl| rough(surface, dir, x.lo, x.hi).len();
+                    if lines(Dir::V, vr) > lines(Dir::U, u) {
+                        cell.split_t = false;
+                    }
+                }
                 cell.value = Ivl::whole();
                 return Ok(());
             };
@@ -3427,6 +3439,137 @@ pub fn volume_sign(
     stop: &Stop,
 ) -> Result<Sign, MassError> {
     kept_sign(body, shell, scratch, budget, stop, Nets::Refused).map(|s| s.sign)
+}
+
+/// As [`volume_sign`] for a shell that must bound a solid at least `zone` across: refused
+/// with [`MassUnsupported::NoVolume`] as soon as the enclosure is proved inside
+/// ±`zone` × the shell's area / [`THIN_RATIO`], less than a ball `zone` across bounds for
+/// its area, the least of any solid every part of which is that thick (a slab has half its
+/// thickness per area, a rod a quarter): a sheet closed on itself, a patch that is the
+/// face it fills. The refusal comes before the cell cap; a sign decided first is
+/// [`volume_sign`]'s, kept in `scratch` as it keeps it.
+///
+/// # Errors
+///
+/// [`MassUnsupported::NoVolume`] as above; otherwise as [`volume_sign`].
+pub fn solid_sign(
+    body: &Brep,
+    shell: ShellId,
+    zone: f64,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sign, MassError> {
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(Sign::Zero);
+    }
+    sign_memo::sign(
+        &faces,
+        shell,
+        Nets::Refused,
+        false,
+        scratch,
+        budget,
+        stop,
+        |budget| thick_sign_of(&faces, shell, zone, budget, stop),
+    )
+    .map(|s| s.sign)
+}
+
+/// The relative accuracy of [`thick_sign_of`]'s area: only its scale is read.
+const THIN_AREA_ACCURACY: f64 = 1e-3;
+
+/// Area times thickness over volume for a ball: the volume a ball `d` across bounds is
+/// `d / 6` of its area, the least for a solid at least `d` thick everywhere.
+const THIN_RATIO: f64 = 6.0;
+
+/// [`sign_of`] (cells refused at nets) with [`solid_sign`]'s thin test. The test reads the
+/// shell's area only once the enclosure is inside ±`zone` × the faces' box surfaces /
+/// [`THIN_RATIO`], a
+/// cheap figure above twice the area of a face that does not fold over itself: a shell
+/// whose enclosure never comes that near zero charges no area (PF2313).
+fn thick_sign_of(
+    faces: &[(Face<'_>, f64)],
+    shell: ShellId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SignedVolume, MassError> {
+    let pad = net_pad(faces)?;
+    let decided = |x: Ivl| {
+        let x = padded(x, pad);
+        x.lo > 0.0 || x.hi < 0.0
+    };
+    let inside = |x: Ivl, t: f64| {
+        let x = padded(x, pad);
+        x.lo >= -t && x.hi <= t
+    };
+    let mut gate = 0.0_f64;
+    for &(f, _) in faces {
+        let b = f
+            .bounding_box()
+            .ok_or_else(|| no_box(Entity::from(f.id())))?;
+        let (x, y, z) = (
+            b.x_max() - b.x_min(),
+            b.y_max() - b.y_min(),
+            b.z_max() - b.z_min(),
+        );
+        gate = round_up(gate + 2.0 * (x * y + y * z + z * x));
+    }
+    let gate = round_up(round_up(zone * gate) / THIN_RATIO);
+    let no_volume = || MassError::Unsupported(MassUnsupported::NoVolume { shell });
+    let (v, thin, recharted) = {
+        let mut e = engine(
+            faces,
+            Meter::new(budget, stop),
+            Nets::Refused,
+            true,
+            Start::Columns,
+        )?;
+        let mut thin: Option<f64> = None;
+        let v = loop {
+            let t = thin.unwrap_or(gate);
+            let (v, _) = e.run(|x| decided(x) || inside(x, t))?;
+            if decided(v) || !inside(v, t) {
+                break v;
+            }
+            if thin.is_some() {
+                return Err(no_volume());
+            }
+            // Near zero: the shell's area, less its error, sets the test. The error is an
+            // estimate, not a bound: the refusal owes `Owed::NoVolumeArea` (its caller records it).
+            let mut area = 0.0_f64;
+            for &(f, w) in faces {
+                let r = face_mass::integrate(f, Integral::Area, THIN_AREA_ACCURACY, &mut e.meter)?;
+                area += w.abs() * (r.value[0] - r.error[0]).max(0.0);
+            }
+            thin = Some(round_down(round_down(zone * area) / THIN_RATIO).max(0.0));
+        };
+        (v, thin, e.set.recharted)
+    };
+    let v = if decided(v) || !recharted {
+        v
+    } else {
+        // As `settle_nets`: the cells alone, intersected.
+        let mut e = engine(
+            faces,
+            Meter::new(budget, stop),
+            Nets::Refused,
+            false,
+            Start::Columns,
+        )?;
+        let t = thin.unwrap_or(0.0);
+        let (w, _) = e.run(|x| decided(x) || (thin.is_some() && inside(x, t)))?;
+        Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi))
+    };
+    if !decided(v) && thin.is_some_and(|t| inside(v, t)) {
+        return Err(no_volume());
+    }
+    let v = padded(v, pad);
+    SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
+        shell,
+    }))
 }
 
 /// As [`volume_sign`], with the enclosure that decided it (a procedural face's net pad

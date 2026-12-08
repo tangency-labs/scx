@@ -1041,7 +1041,12 @@ fn cut_rounds(
             }
             // a run-on past the end face: every edge at the vertex convex, so the body
             // lies behind the end face there
-            if cut.past.is_some() && (beyond || !convex_edges_at(body, v, r, budget, cx)?) {
+            // (a turned round's short end, row PF2306: [`turned_short_run_on`])
+            if let Some(g) = cut.past
+                && (beyond
+                    || !(convex_edges_at(body, v, r, budget, cx)?
+                        || turned_short_run_on(body, r, v, g, budget, cx)?))
+            {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
             if let Some(slot) = cuts.get_mut(k) {
@@ -2753,9 +2758,9 @@ fn end_cut(
     es.sort_unstable();
     es.dedup();
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
-    // PF1436, [`short_face`]); any other vertex of more than three edges is crowded
+    // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]); any other
+    // vertex of more than three edges is crowded
     let short = es.len() == 4
-        && r.turned.is_none()
         && r.taper.is_none()
         && plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace));
     if es.len() != 3 && !short {
@@ -2820,6 +2825,13 @@ fn end_cut(
                 // the round is capped on the plane of the face it ends on alone, through the
                 // body under the other face: its rail on the support away from that face
                 // meets the plane inside its own face
+                // a turned round's end: the one face whose plane runs along the axis (row
+                // PF2306)
+                [f0, f1] if short && let Some(t) = r.turned => {
+                    let (g, n) = turned_short_face(body, r, &t, v, [*f0, *f1], tol)
+                        .ok_or(RollWhy::Crowded { vertex: v })?;
+                    return turned_cap(plan, r, &t, &es, body, (v, g), at, n, tol);
+                }
                 [f0, f1] if short => {
                     return short_face(body, r, v, at, [*f0, *f1], tangents, tol)
                         .and_then(|(g, n, flat)| {
@@ -2957,6 +2969,46 @@ fn short_face(
         [false, true] => Some((faces[1], n1, flat1)),
         _ => None,
     }
+}
+
+/// Of the two planar end faces `faces` at the turned round `r`'s end vertex `v` (a vertex of
+/// four edges), the one that caps the turn (row PF2306: a boss's rim round off its
+/// short wall, ending where the boss stands on a plate, at the plate's side and its top).
+/// Turning about the axis carries a plane square to the axis onto itself, so such a plane
+/// never ends the turned region; it is passed over where the whole section lies on one side
+/// of it at `v` (the support plane continued, as the plate's top continues the boss's
+/// underside). The other face's plane must run along the axis, the planes [`turned_cap`]
+/// takes. Its plane and unit normal; `None` for a curved face, two planes of the same kind,
+/// or a square plane the section crosses.
+fn turned_short_face(
+    body: &Brep,
+    r: &Round,
+    t: &Turned,
+    v: VertexId,
+    faces: [FaceId; 2],
+    tol: f64,
+) -> Option<(FaceId, Vec3)> {
+    let normals = faces.map(|f| match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+        _ => None,
+    });
+    let [Some(n0), Some(n1)] = normals else {
+        return None;
+    };
+    let square = |n: Vec3| n.cross(t.axis).length() <= 1e-9;
+    let along = |n: Vec3| n.dot(t.axis).abs() <= 1e-9;
+    let (g, n, across) = match (square(n0), square(n1)) {
+        (true, false) if along(n1) => (faces[1], n1, n0),
+        (false, true) if along(n0) => (faces[0], n0, n1),
+        _ => return None,
+    };
+    // the section (the edge's point, the feet and the arc between them, which lies in the
+    // triangle the feet's tangents make with the edge's point) on one side of the square plane
+    let (_, feet, _) = at_end(r, v);
+    let heights = [0.0, across.dot(feet[0]), across.dot(feet[1])];
+    let below = heights.iter().all(|h| *h <= tol);
+    let above = heights.iter().all(|h| *h >= -tol);
+    (below || above).then_some((g, n))
 }
 
 /// The unit normals at the end vertex `v` of the round `r` of each curved face there that is
@@ -3529,12 +3581,12 @@ fn turned_cap(
     let n = if side > 0.0 { n } else { -n };
     let mut past = None;
     if !through {
-        let corners = [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]];
-        for c in corners {
-            let p = |a: f64| t.centre + t.turn(w + c, a);
-            if n.dot(p(other) - at) < -tol {
-                return Err(RollWhy::Cap { vertex: v });
-            }
+        // the section at the other end on the kept side; else (row PF2306) somewhere along
+        // the sweep, the cut then kept to its own part of the turn ([`turned_region`])
+        if !section_kept(r, t, other, at, n, tol)
+            && (t.whole || kept_turns(r, t, at, n, tol, vec![(0.0, t.sweep)]).is_empty())
+        {
+            return Err(RollWhy::Cap { vertex: v });
         }
         let run = run_past(r, t, angle, at, n, tol).ok_or(RollWhy::Cap { vertex: v })?;
         if run > 0.0 {
@@ -3570,6 +3622,69 @@ fn turned_cap(
         beside: None,
         end_wall: None,
     })
+}
+
+/// Whether the turned round `r`'s section turned to `angle` (from the edge's start) lies on
+/// the kept side of the plane through `at` with unit normal `n` (towards the side kept), to
+/// `tol`: its corners (the edge's point and the feet; the arc lies in the triangle the
+/// feet's tangents make with the edge's point).
+fn section_kept(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) -> bool {
+    let w = r.start - t.centre;
+    [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]]
+        .into_iter()
+        .all(|c| n.dot(t.centre + t.turn(w + c, angle) - at) >= -tol)
+}
+
+/// The parts of `spans` (turns from the edge's start, within the sweep) where the turned round
+/// `r`'s whole section lies on the kept side of the plane through `at` with unit normal `n`
+/// (towards the side kept, along the axis), to `tol`. Closed form, as [`run_past`]: turned by
+/// `s`, a point `x` out from the axis is `x (p cos s + q sin s) + k` from the plane, so each of
+/// the section's least and greatest reach ([`section_reach`]) is kept over one arc of turns
+/// about `atan2(q, p)`, and the section is kept where both are.
+fn kept_turns(
+    r: &Round,
+    t: &Turned,
+    at: Point3,
+    n: Vec3,
+    tol: f64,
+    spans: Vec<(f64, f64)>,
+) -> Vec<(f64, f64)> {
+    let w = r.start - t.centre;
+    let Some(x0) = unit(w - t.axis * w.dot(t.axis)) else {
+        return Vec::new();
+    };
+    let y0 = t.axis.cross(x0);
+    let tau = core::f64::consts::TAU;
+    let (p, q, k) = (x0.dot(n), y0.dot(n), (t.centre - at).dot(n));
+    let mut spans = spans;
+    for x in section_reach(r, w, x0) {
+        let amp = fmath::hypot(x * p, x * q);
+        // kept where amp cos(s - phi) >= -k - tol
+        let c = if amp > 0.0 {
+            (-k - tol) / amp
+        } else if k >= -tol {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+        if c <= -1.0 {
+            continue;
+        }
+        if c >= 1.0 || c.is_nan() {
+            return Vec::new();
+        }
+        let (phi, delta) = (fmath::atan2(x * q, x * p), fmath::acos(c));
+        let arcs = [-tau, 0.0, tau].map(|o| (phi + o - delta, phi + o + delta));
+        spans = spans
+            .iter()
+            .flat_map(|&(a, b)| {
+                arcs.iter()
+                    .map(move |&(c, d)| (a.max(c), b.min(d)))
+                    .filter(|(a, b)| a < b)
+            })
+            .collect();
+    }
+    spans
 }
 
 /// How far (radians) the turned round `r`'s region runs on past its end at `angle` (0 or
@@ -3835,6 +3950,79 @@ fn convex_edges_at(
         }
     }
     Ok(true)
+}
+
+/// Whether the turned round `r`'s run-on past its end face `g` at `v` (a vertex of four edges,
+/// [`turned_short_face`]) keeps clear of the body beyond, though not every edge at `v` is
+/// convex (row PF2306): the faces at `v` are the round's two, `g` and one more, `s`, a plane
+/// continuing one of the round's planar supports (the plate's top past the boss's underside)
+/// across a convex edge with `g`. The section lies on its support's side of that plane, so
+/// the run-on, kept on the round's side of `g`, meets the body only where the round's own
+/// faces bound it; the faces the Boolean changes are checked after it ([`ran_past`]).
+fn turned_short_run_on(
+    body: &Brep,
+    r: &Round,
+    v: VertexId,
+    g: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if r.turned.is_none() {
+        return Ok(false);
+    }
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let ours = faces_of(r.edge);
+    let Some(x) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
+    es.sort_unstable();
+    es.dedup();
+    if es.len() != 4 {
+        return Ok(false);
+    }
+    let mut rest: Vec<FaceId> = es
+        .iter()
+        .flat_map(|e| faces_of(*e))
+        .filter(|f| *f != g && !ours.contains(f))
+        .collect();
+    rest.sort_unstable();
+    rest.dedup();
+    let [s] = rest.as_slice() else {
+        return Ok(false);
+    };
+    let normal = |f: FaceId| match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+        _ => None,
+    };
+    let Some(ns) = normal(*s) else {
+        return Ok(false);
+    };
+    if !ours
+        .iter()
+        .filter_map(|f| normal(*f))
+        .any(|n| n.cross(ns).length() <= 1e-9)
+    {
+        return Ok(false);
+    }
+    let size = r.feet[0].length().max(r.feet[1].length());
+    for e in es {
+        let fs = faces_of(e);
+        if !(fs.contains(s) && fs.contains(&g)) {
+            continue;
+        }
+        budget.charge(1)?;
+        return match crate::plan::character(body, e, size, budget, cx.stop) {
+            Ok(crate::plan::Character::Sharp(Bend::Convex)) => Ok(true),
+            Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => Err(InsertError::Stopped),
+            Ok(_) | Err(_) => Ok(false),
+        };
+    }
+    Ok(false)
 }
 
 /// Whether, at the middle of the smooth edge `e`, neither face bends out of the material
@@ -5200,35 +5388,83 @@ fn turned_region(
             }
         }
     }
-    let turn = if t.whole {
-        Turn::Full
-    } else {
-        Turn::Partial {
-            from: -ran[0],
-            to: t.sweep + ran[1],
-        }
+    // a cut along the axis whose plane would clip the region at the edge's other end too
+    // (row PF2306: a boss's rim arc the long way round a plate's corner, ending on two of the
+    // plate's sides) is kept to its own part: the region is turned in two parts split where
+    // both cuts keep the whole section, each cut by its own end's plane, and the parts joined
+    let along = |k: usize, c: &Cut| {
+        let end = if k == 0 { 0.0 } else { t.sweep };
+        c.normal.cross(t.turn(r.dir, end)).length() > 1e-9
     };
-    let mut w_body = revolve(&reg, &frame, turn, cx)
-        .map_err(CreaseError::Make)?
-        .body;
+    let split = !t.whole
+        && cuts.iter().enumerate().any(|(k, c)| {
+            c.as_ref().is_some_and(|c| {
+                let other = if k == 0 { t.sweep } else { 0.0 };
+                along(k, c) && !section_kept(r, t, other, c.at, c.normal, tol)
+            })
+        });
+    let (from, to) = (-ran[0], t.sweep + ran[1]);
+    // the split: the middle of the longest stretch of the sweep where both cuts keep the whole
+    // section ([`kept_turns`]; [`turned_cap`] proved each keeps it somewhere)
+    let middle = if split {
+        let mut spans = vec![(0.0, t.sweep)];
+        for c in cuts.iter().flatten() {
+            spans = kept_turns(r, t, c.at, c.normal, tol, spans);
+        }
+        let Some((a, b)) = spans
+            .into_iter()
+            .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
+        else {
+            return Ok(Err(RollWhy::Short { edge: r.edge }));
+        };
+        0.5 * (a + b)
+    } else {
+        0.5 * t.sweep
+    };
+    let halves: &[(Turn, &[usize])] = if t.whole {
+        &[(Turn::Full, &[0, 1])]
+    } else if split {
+        &[
+            (Turn::Partial { from, to: middle }, &[0]),
+            (Turn::Partial { from: middle, to }, &[1]),
+        ]
+    } else {
+        &[(Turn::Partial { from, to }, &[0, 1])]
+    };
     // each cut along the axis: a box on its kept side, about the region
     let size = fa.length().max(fb.length());
     let big = 2.0 * (t.radius + 2.0 * size) + 1.0;
-    for (k, cut) in cuts.iter().enumerate() {
-        let Some(c) = cut else {
-            continue;
-        };
-        let end = if k == 0 { 0.0 } else { t.sweep };
-        if c.normal.cross(t.turn(r.dir, end)).length() <= 1e-9 {
-            continue;
+    let mut joined: Option<Brep> = None;
+    for (turn, ks) in halves {
+        let mut half = revolve(&reg, &frame, *turn, cx)
+            .map_err(CreaseError::Make)?
+            .body;
+        for &k in *ks {
+            let Some(c) = cuts.get(k).and_then(Option::as_ref) else {
+                continue;
+            };
+            if !along(k, c) {
+                continue;
+            }
+            let n = c.normal;
+            let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
+                return Ok(Err(RollWhy::Short { edge: r.edge }));
+            };
+            let foot = t.centre - n * (t.centre - c.at).dot(n);
+            half = keep_side(&half, foot, n, e1, big, cx)?;
         }
-        let n = c.normal;
-        let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
-            return Ok(Err(RollWhy::Short { edge: r.edge }));
-        };
-        let foot = t.centre - n * (t.centre - c.at).dot(n);
-        w_body = keep_side(&w_body, foot, n, e1, big, cx)?;
+        joined = Some(match joined {
+            None => half,
+            Some(w0) => {
+                boolean(&w0, &half, BooleanOp::Union, cx)
+                    .map_err(CreaseError::Boolean)?
+                    .body
+            }
+        });
     }
+    let Some(mut w_body) = joined else {
+        return Err(CreaseError::NoRound);
+    };
     // each wall a concave round is kept behind ([`fill_walls`]): a box on its inner side
     for wall in walls {
         let n = -wall.normal;

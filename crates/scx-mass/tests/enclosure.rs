@@ -25,7 +25,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceSide, ShellId};
 use scx_mass::{
     MassError, MassRefusal, MassSpec, RelAccuracy, Settle, Sign, enclose_shell, enclose_volume,
-    mass, outward, volume, volume_sign,
+    mass, outward, solid_sign, volume, volume_sign,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::Affine;
@@ -96,7 +96,12 @@ fn assert_outward(b: &Brep, what: &str) {
     for r in b.regions() {
         let mut positive: Vec<ShellId> = Vec::new();
         for s in r.shells() {
-            match volume_sign(b, s.id(), &mut Scratch::new(), &mut budget, &stop).unwrap() {
+            let sign = volume_sign(b, s.id(), &mut Scratch::new(), &mut budget, &stop).unwrap();
+            // A solid at least its zone thick is never refused as enclosing no volume.
+            let zone = b.resolution().zone().mm();
+            let solid = solid_sign(b, s.id(), zone, &mut Scratch::new(), &mut budget, &stop);
+            assert_eq!(solid, Ok(sign), "{what}: {}", s.id());
+            match sign {
                 Sign::Positive => positive.push(s.id()),
                 Sign::Negative => {}
                 Sign::Zero => panic!("{what}: {} is zero", s.id()),

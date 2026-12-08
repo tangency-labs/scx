@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeId, Origin, RegionId, ShellRecord, VertexId};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -168,6 +168,31 @@ fn polygon_area(p: &[[f64; 2]]) -> f64 {
         / 2.0
 }
 
+/// Each rim edge of `open` traced in `done` to the edge it lies on (PF2315): kept, or split
+/// into pieces each made from it; and nothing new on the result made from no rim edge but the
+/// patch's own inner edges and middles.
+fn rim_traced<C>(name: &str, open: &Brep, done: &scx_brep::op::Done<C>) {
+    let body = &done.body;
+    let edges = &done.changes.edges;
+    for e in open_edges(open) {
+        if body.edge(e).is_some() {
+            continue;
+        }
+        let split = edges
+            .split_of(e)
+            .unwrap_or_else(|| panic!("{name}: rim edge {e:?} gone with no split"));
+        assert!(split.pieces.len() >= 2, "{name}: {e:?} {split:?}");
+        for &p in &split.pieces {
+            let o = edges
+                .origins(p)
+                .unwrap_or_else(|| panic!("{name}: {p:?} not new"));
+            assert!(o.contains(Origin::Edge(e)), "{name}: {p:?} from {o:?}");
+            let fins: Vec<_> = body.edge(p).unwrap().fins().map(|f| f.face).collect();
+            assert_eq!(fins.len(), 2, "{name}: {p:?} closes the rim");
+        }
+    }
+}
+
 fn check_fill(name: &str, corners: &[[f64; 2]]) {
     let d = doc();
     let (solid, open) = cup(corners, &d);
@@ -197,6 +222,7 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
     assert_eq!((h.edges.len(), h.faces.len()), (n, faces), "{name}");
     assert_eq!(h.fill, fill, "{name}: the rim is not flat");
     assert!(open_edges(s).is_empty(), "{name}");
+    rim_traced(name, &open, &patched.done);
     assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 1, "{name}");
     let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
     assert!(findings.is_clean(), "{name}: {:?}", findings.list);

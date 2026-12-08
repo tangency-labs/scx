@@ -68,8 +68,18 @@ fn upper(r: Result<Bracket, GapError>) -> Result<Option<f64>, Unsettled> {
 
 /// The largest certified distance of `edge`'s curve from a face it bounds, each face's the
 /// smaller of its whole surface's gap and its uses' lifts' (see the [module](self)), each
-/// searched to `width`; `None` for a collapsed edge, an edge with no use, or one face that
-/// neither bounds.
+/// searched to `width`, never less than `floor`; `None` for a collapsed edge, an edge with no
+/// use, or one face that neither bounds.
+///
+/// `floor` is what the caller takes for any smaller gap (the zone, or an accuracy the
+/// caller already holds): a search whose answer can only lower a face's gap at or under the
+/// floor, or under the largest face gap already found, cannot move the answer and is not
+/// run (row `PF2325`). So a use's lift is not searched once its face's gap is at or under
+/// either, nor a face's whole surface. The answer is the one every search would give, at
+/// least `floor`.
+///
+/// perf: per face, one search of each use's lift and one of the whole surface, each skipped
+/// where it cannot move the answer as above.
 ///
 /// # Errors
 ///
@@ -77,6 +87,7 @@ fn upper(r: Result<Bracket, GapError>) -> Result<Option<f64>, Unsettled> {
 pub fn face_gap(
     edge: Edge<'_>,
     width: f64,
+    floor: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Unsettled> {
@@ -84,45 +95,58 @@ pub fn face_gap(
         return Ok(None);
     };
     let aim = Aim::Width(width);
-    let mut faces: BTreeMap<FaceId, (crate::Face<'_>, f64)> = BTreeMap::new();
+    let mut faces: BTreeMap<FaceId, (crate::Face<'_>, Vec<crate::Use<'_>>)> = BTreeMap::new();
     for u in edge.uses() {
-        let through_use = match u.geom() {
-            UseGeom::Pcurve { curve: pc, .. } => upper(pcurve_edge_gap(
-                u.face().surface(),
-                pc,
+        faces
+            .entry(u.face().id())
+            .or_insert_with(|| (u.face(), Vec::new()))
+            .1
+            .push(u);
+    }
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    let mut gap = floor;
+    for (face, uses) in faces.into_values() {
+        // a face's gap is the smallest of its searches: one at or under `gap` leaves the
+        // answer as it is, so the rest are not run
+        let mut best = f64::INFINITY;
+        for u in uses {
+            if best <= gap {
+                break;
+            }
+            if let UseGeom::Pcurve { curve: pc, .. } = u.geom()
+                && let Some(g) = upper(pcurve_edge_gap(
+                    face.surface(),
+                    pc,
+                    curve,
+                    interval,
+                    aim,
+                    budget,
+                    stop,
+                ))?
+            {
+                best = best.min(g);
+            }
+        }
+        if best > gap
+            && let Some(w) = upper(curve_surface_gap(
                 curve,
                 interval,
+                face.surface(),
                 aim,
                 budget,
                 stop,
-            ))?,
-            UseGeom::Point(_) => None,
-        };
-        let best = &mut faces
-            .entry(u.face().id())
-            .or_insert_with(|| (u.face(), f64::INFINITY))
-            .1;
-        if let Some(g) = through_use {
-            *best = best.min(g);
+            ))?
+        {
+            best = best.min(w);
         }
-    }
-    let mut gap = None::<f64>;
-    for (face, through_use) in faces.into_values() {
-        let whole = upper(curve_surface_gap(
-            curve,
-            interval,
-            face.surface(),
-            aim,
-            budget,
-            stop,
-        ))?;
-        let g = whole.map_or(through_use, |w| w.min(through_use));
-        if !g.is_finite() {
+        if !best.is_finite() {
             return Ok(None);
         }
-        gap = Some(gap.map_or(g, |a| a.max(g)));
+        gap = gap.max(best);
     }
-    Ok(gap)
+    Ok(Some(gap))
 }
 
 /// The accuracy `edge` needs on its stored geometry, its ends held by their vertices'
@@ -145,7 +169,7 @@ pub fn edge_need(
     };
     let mut need = res.zone().mm();
     if edge.uses().next().is_some() {
-        let Some(faces) = face_gap(edge, width, budget, stop)? else {
+        let Some(faces) = face_gap(edge, width, need, budget, stop)? else {
             return Ok(None);
         };
         need = need.max(faces);
