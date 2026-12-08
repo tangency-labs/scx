@@ -65366,6 +65366,14 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Tests.** `a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` now runs each depth with the seam off the line and on it (the pin's frame, along -z). `SUNK_REFUSED` is now empty: d = 1e-5 builds in both, two solids, Full-proved, volume within the closed form. `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching` gains a `rod` seam variant (0.6131 rad), which builds at every eps. Removed: the `"d 0.00001 Union: non_manifold"` expectation, on purpose (it now builds).
 - **Cost.** Only contacts the exact writer refuses reach the fit (before, they were refused): no added work on cases that built before.
 - Mapping: none (the pin fits any loop's edge; this is the scx loops writer's rule applied at the slit). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## offset-drop-4 port slice 2 as built (12-06, area-offset-drop-5): a solid with cavities drops per shell (PF1090)
+
+- **Before.** Slice 1's drop ran only for a body without cavities. A solid with cavities is offset shell by shell (PF1901, `by_shell`): the outer solid by `d`, each cavity's turned material by `-d`, each face by face. A 40 cube less the cube 10..30 with the cavity's edges rounded 2, grown by 3, and the same with the outside's edges rounded 2, shrunk by 3, were refused `Unsupported(Blend { Chain })`. The pin builds both (pin ba1011fe0d probe): 94592 (46^3 - 14^3) and 21728 (34^3 - 26^3).
+- **Built.** `by_shell::dropping` (the slice 1 decision, moved out of the no-cavity branch) and `shell_offset`, which every shell's solid offset now goes through: the outer solid and each cavity solid drop their collapsing faces first, as the pin's executive does inside each shell's offset.
+- **Mapping.** The four slice 1 rows keep their targets; the edgeuse rows' "a solid with cavities" item is done (left: a whole loop that is a hole, a NURBS junction of three rounded faces).
+- **Tests.** scx-offset `offset_drop::a_solid_with_a_rounded_cavity_offset_past_its_rounds_drops_them`: both against the closed form to 1e-8, 12 faces, Solid; short of the rounds (+1 and -1) nothing drops and the pin's 68301.014762423 and 44127.48079679251 hold. Removed: none.
+- **Cost** (op only, instructions:u, one pinned core, best of 3; slice 1 tip refused -> built | pin op): cavity rounded, +3: 19.3M -> 17.1M | 2587M; outside rounded, -3: 13.1M -> 17.2M | 2870M.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
 ## ssi-field-2 slice 2 as built (12-06, area-ssi-field-2-2, WIP): PF2256, a section ended on a saddle junction it misses
 
