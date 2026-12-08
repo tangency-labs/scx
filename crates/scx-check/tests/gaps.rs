@@ -338,6 +338,40 @@ fn a_moved_vertex_is_clean_within_its_ball_and_refused_by_finish_past_it() {
     }
 }
 
+/// A loop's closure follows the vertex accuracy it has now, not one it had when last judged
+/// (the pin's `cached_face_props_refresh_after_vertex_tolerance_growth`, #23726: the healer's
+/// cached Stage 3 closure verdict went stale after a vertex tolerance grew). scx keeps no
+/// closure verdict: finish and the check judge the body as it stands. A block's corner moved
+/// `3 acc` off its edges' ends, allowed `acc`, is refused; the draft handed back with the
+/// refusal, its corner allowed `3.5 acc`, finishes and is clean under every scope; that body's
+/// corner allowed `acc` again is refused again.
+#[test]
+fn a_moved_vertex_is_judged_at_the_accuracy_it_has_now() {
+    let doc = Document::default();
+    let b = kind(Kind::Block, 1, 1);
+    let v = b.vertices().next().unwrap().id();
+    let p = b.vertex(v).unwrap().point();
+    let mut d = generate(Kind::Block, 1, 1).unwrap().draft;
+    let rec = d.vertex_mut(v).unwrap();
+    rec.point = p + Vec3::new(1.0, 2.0, 2.0) * ACC;
+    rec.accuracy = recorded(ACC);
+    let mut back = d.finish(&doc).map(|_| ()).unwrap_err().draft;
+    back.vertex_mut(v).unwrap().accuracy = recorded(3.5 * ACC);
+    let (held, _) = back.finish(&doc).map_err(|u| u.cause).unwrap();
+    for scope in [Scope::Import, Scope::Stitched, Scope::Full] {
+        let f = found(&held, scope);
+        assert!(
+            f.is_clean(),
+            "{scope:?}: {:?} {:?}",
+            f.list,
+            f.undecided
+        );
+    }
+    let mut again = held.edit();
+    again.vertex_mut(v).unwrap().accuracy = recorded(ACC);
+    assert!(again.finish(&doc).is_err());
+}
+
 /// Every generator and its loose variant (pcurves moved into their faces by up to
 /// `1e-6`, each with the bound it measured) is clean under every scope: the gaps add no
 /// finding to a valid body, and decide every question on it. (A stack's two blocks are not
