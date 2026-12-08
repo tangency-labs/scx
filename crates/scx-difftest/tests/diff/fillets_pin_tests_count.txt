@@ -64,7 +64,7 @@ pt-0a4b738d70c42f4a#0 built - pin=built -
 pt-0a64402ebff9f704#0 built sampled pin=built owed=PinRetry
 pt-0a698aacf9a1ad2e#0 refused - pin=refused blend_too_large
 pt-0a6afe12178e3479#0 built - pin=built -
-pt-0abc0b9862b90221#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-0abc0b9862b90221#0 built - pin=built -
 pt-0ace57bfa9e3ad77#0 built sampled pin=built owed=RailBand
 pt-0aeb74f74dfba8f9#0 built - pin=built -
 pt-0aebccaf1e695c95#0 refused - pin=input blend_too_large
@@ -334,7 +334,7 @@ pt-3632034755c83a4d#0 built - pin=built -
 pt-365ff61b7489c770#0 built - pin=built -
 pt-3666512deb1755ed#0 built sampled pin=built owed=SideFaceTurn
 pt-36733fcc1a656eb6#0 built - pin=built -
-pt-369cab2532ba7d3e#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-369cab2532ba7d3e#0 built - pin=built -
 pt-36dc85a639596c10#0 built - pin=built -
 pt-36f298ffdafac751#0 built - pin=built -
 pt-37089c2d98321cf1#0 built - pin=built -
@@ -556,7 +556,7 @@ pt-57855bbee1603f0e#0 refused - pin=refused plan_trace trace_ball_folds (the rol
 pt-57dded4cb4c24d7f#0 built - pin=built -
 pt-58063fb06ab1a8d4#0 built - pin=built -
 pt-580e872f8f129860#0 built - pin=built - differs=1e-3
-pt-581207ce409dcd87#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-581207ce409dcd87#0 built - pin=built -
 pt-581e3f39dc4df34f#0 built sampled pin=built owed=RibTrace
 pt-585253e84413ca47#0 refused - pin=refused blend_too_large
 pt-58a8d5cb61c4f848#0 built - pin=built -
@@ -591,7 +591,7 @@ pt-5b68dde1de8dab01#0 built - pin=built -
 pt-5b7e3d6f2676e41d#0 built - pin=built -
 pt-5b8cc60bb7220394#0 built - pin=built -
 pt-5b9b183d8d7394cc#0 built sampled pin=built owed=VanishingNet
-pt-5ba26bb27add99ca#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-5ba26bb27add99ca#0 built - pin=built -
 pt-5ba3e9d103f3c406#0 built - pin=refused -
 pt-5bbcc790c6add5fb#0 built - pin=built -
 pt-5bbe7bd622e6d005#0 built - pin=built -
@@ -717,7 +717,7 @@ pt-6c2faaae7cefacf8#0 built - pin=refused -
 pt-6c4d2a25c66ee95b#0 built MISSED pin=refused owed=PinRetry
 pt-6c560c83b33050e3#0 built sampled pin=built owed=RibTrace
 pt-6c59e27128ef5c82#0 built - pin=built -
-pt-6c649488bc94c76e#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-6c649488bc94c76e#0 built - pin=built -
 pt-6c84c8dc9aeaf586#0 refused - pin=refused BL16: blend_unrolled OffFace
 pt-6d18d88aae43f1b6#0 built - pin=built -
 pt-6d530d9364573fab#0 built - pin=refused -
@@ -775,7 +775,7 @@ pt-733b6ac776a73157#0 refused - pin=refused plan_trace trace_offset_collapses (t
 pt-738080f8247eccaf#0 built sampled pin=built owed=RibTrace
 pt-73cb381eb5fc6490#0 built sampled pin=built owed=RailBand
 pt-7407d83beabd8334#0 built - pin=built -
-pt-7438911b37def134#0 unsupported - pin=built blend_unbounded
+pt-7438911b37def134#0 built - pin=built -
 pt-744e341c91cd7350#0 refused - pin=refused blend_too_large
 pt-74603f5d28a16da3#0 built - pin=refused -
 pt-747b9a6030ae77ca#0 built - pin=built -
@@ -1121,7 +1121,7 @@ pt-a77edbe57408fb6e#0 built - pin=built -
 pt-a7e0d0b26bbe9e04#0 built - pin=built -
 pt-a7fdbd608fdfce27#0 built - pin=built -
 pt-a8149a29ed226a70#0 built - pin=built -
-pt-a82aa24bebaaca8a#0 unsupported - pin=built blend_unbounded
+pt-a82aa24bebaaca8a#0 built - pin=built -
 pt-a8574ebb2c45238e#0 built - pin=built -
 pt-a87b8ccd831fc813#0 built - pin=built -
 pt-a8921c73b81b8ce2#0 refused - pin=refused plan_swept_not_round
@@ -1182,7 +1182,7 @@ pt-b0acbb6e6950b5e4#0 built sampled pin=built owed=TraceContraction
 pt-b0fcc9518e4c6386#0 built - pin=built -
 pt-b113f91d05362b47#0 built sampled pin=built owed=PinRetry
 pt-b124ecc43d32997e#0 built - pin=built -
-pt-b14974969a1f395b#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-b14974969a1f395b#0 built - pin=built -
 pt-b1679c8c7c052429#0 built - pin=built -
 pt-b19a61f7ccbba92c#0 built - pin=built -
 pt-b1c790c4c59ca778#0 built - pin=built -
@@ -1209,7 +1209,7 @@ pt-b407e343ca9b8224#0 built sampled pin=built owed=RailEnd
 pt-b44e3fefbcc9e805#0 built - pin=built -
 pt-b479957726d3ec96#0 built - pin=built -
 pt-b47bc12bfe5b5f7e#0 built - pin=built -
-pt-b4a8530f0cc871e3#0 unsupported - pin=built BL9: blend_corner Turn
+pt-b4a8530f0cc871e3#0 built - pin=built -
 pt-b4ad25238911013a#0 built - pin=built -
 pt-b4b16a1efbd0bfc3#0 built - pin=built -
 pt-b4f409cf76cdbb08#0 built - pin=built -
