@@ -57,12 +57,14 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use std::sync::Arc;
 
 use scx_curve::Curve;
 
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::invert::Closest;
-use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use crate::{Cone, Cylinder, Plane, Sphere, SpindlePart, Surface, SurfaceError, Torus, TorusPart};
 use scx_num::invert::Foot;
 
 /// How close to zero, relative to the problem's scale (lengths) or to one (directions), a
@@ -127,6 +129,30 @@ impl Blend {
             (Class::Fixed(c), Section::Circle) => sphere(c, a.radius, a.sides[0]),
             (Class::Fixed(_), _) => None,
         }
+    }
+
+    /// The spindle-torus round this blend is, or `None` (row `PF1080b`, [`SpindleRound`]): a
+    /// circular section about an axis (the circle class) whose ball's centre circles the axis
+    /// nearer than the ball's radius, so the balls sweep a spindle torus, which no
+    /// [`ExactRound`] kind holds ([`Torus::new`] refuses it). The pin classes it as its exact
+    /// circle class all the same (`fillet_exact::class::class_surface`, an implicit torus
+    /// with its major radius under its minor). `None` for any other blend, and where the
+    /// round's arc between its feet reaches the axis (the band would pass through itself).
+    #[must_use]
+    pub fn spindle_round(&self) -> Option<SpindleRound> {
+        if self.section != Section::Circle {
+            return None;
+        }
+        if let Size::Law(law) = self.size
+            && law.varies()
+        {
+            return None;
+        }
+        let a = analyse(self)?;
+        let Class::Circle(m) = a.class else {
+            return None;
+        };
+        spindle_round(&m, &a)
     }
 
     /// The still ball of a circular section of constant radius where one support is a
@@ -1131,10 +1157,124 @@ fn circle_round(m: &Meridian, a: &Analysis) -> Option<ExactRound> {
     } else if rho > r {
         Torus::new(f, Length::from_mm(rho), Length::from_mm(r), sense)
     } else {
-        // A spindle torus: no kind here.
+        // A spindle torus: no kind here ([`Blend::spindle_round`]).
         return None;
     };
     torus.ok().map(ExactRound::Torus)
+}
+
+/// A circular round about an axis whose ball's centre circles the axis nearer than the
+/// ball's radius (row `PF1080b`, [`Blend::spindle_round`]): its balls sweep the spindle torus
+/// `O + (R + r cos v) (cos u X + sin u Y) + r sin v Z` with `R < r`, and the round is a band
+/// of its apple ([`TorusPart::Apple`]), the part on the centre circle's side of the axis. The
+/// pin's circle class with its major radius under its minor (`class_surface`).
+///
+/// Its surface ([`SpindleRound::surface`]) is the apple as a [`Revolution`](crate::Revolution)
+/// of its tube's arc ([`SpindlePart`]), exact; its sense is a [`Torus`]'s: forward, the
+/// normal points away from the tube's centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpindleRound {
+    frame: Frame,
+    major: f64,
+    minor: f64,
+    sense: Sense,
+}
+
+impl SpindleRound {
+    /// The frame: its origin the centre circle's centre, its z the axis.
+    #[must_use]
+    pub const fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// The centre circle's radius `R`, under [`SpindleRound::minor`] and above zero.
+    #[must_use]
+    pub fn major(&self) -> Length {
+        Length::from_mm(self.major)
+    }
+
+    /// The ball's radius `r`.
+    #[must_use]
+    pub fn minor(&self) -> Length {
+        Length::from_mm(self.minor)
+    }
+
+    /// The sense, as a [`Torus`]'s.
+    #[must_use]
+    pub const fn sense(&self) -> Sense {
+        self.sense
+    }
+
+    /// The apple the round is a band of, its normal the torus formula's (away from the tube's
+    /// centre), whatever the round's sense.
+    ///
+    /// # Errors
+    ///
+    /// [`SpindlePart::new`]'s; none for radii this round was made with.
+    pub fn part(&self) -> Result<SpindlePart, SurfaceError> {
+        SpindlePart::new(&self.frame, self.major(), self.minor(), TorusPart::Apple)
+    }
+
+    /// The round as a surface: the apple's revolution, turned the other way about the axis
+    /// where the round's sense is reversed (so its normal points into the tube).
+    ///
+    /// # Errors
+    ///
+    /// [`SpindleRound::part`]'s.
+    pub fn surface(&self) -> Result<Surface, SurfaceError> {
+        let part = self.part()?;
+        let s = match self.sense {
+            Sense::Forward => part.surface().clone(),
+            Sense::Reversed => part.surface().reversed(ParamAxis::U).0,
+        };
+        Ok(Surface::Procedural(Arc::new(s)))
+    }
+
+    /// The distance from `p` to the tube circle in `p`'s meridian half-plane (the one
+    /// centred `R` out towards `p`): `p`'s distance from the apple wherever its nearest
+    /// point there is on the apple, as for every point of a band whose arc stays off the axis.
+    #[must_use]
+    pub fn distance(&self, p: Point3) -> f64 {
+        let m = Meridian {
+            o: self.frame.origin(),
+            a: self.frame.z().as_vec(),
+        };
+        let q = m.to2(p);
+        (fmath::hypot(q.x - self.major, q.y) - self.minor).abs()
+    }
+}
+
+/// [`SpindleRound`] from the circle class's analysis: the centre's meridian distance in
+/// `(tol, r - tol)` (nearer the axis, a sphere; nearer `r`, a horn torus, both
+/// [`circle_round`]'s), and the round's arc between the feet (the shorter, the ball's side
+/// toward the supports' corner) off the axis: every point of it at least `tol` from the axis.
+fn spindle_round(m: &Meridian, a: &Analysis) -> Option<SpindleRound> {
+    let Point2 { x: rho, y: h } = a.centre;
+    let (r, tol) = (a.radius, a.tol);
+    if !(rho > tol && rho < r - tol) {
+        return None;
+    }
+    let [f0, f1] = a.feet()?;
+    let (u0, u1) = ((f0 - a.centre) / r, (f1 - a.centre) / r);
+    // The shorter arc from `u0` to `u1` passes the direction `-x` (toward the axis) where
+    // `-x` lies strictly between them: the turns from `u0` to `-x` and from `-x` to `u1`
+    // both have the sign of the turn from `u0` to `u1`. Off it, the arc's nearest point to
+    // the axis is an end.
+    let cross = |p: Vec2, q: Vec2| p.x * q.y - p.y * q.x;
+    let toward = Vec2::new(-1.0, 0.0);
+    let between =
+        cross(u0, toward) * cross(toward, u1) > 0.0 && cross(u0, u1) * cross(u0, toward) > 0.0;
+    let near = rho + r * u0.x.min(u1.x);
+    // (a NaN refuses too)
+    if between || near.partial_cmp(&tol) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    Some(SpindleRound {
+        frame: frame(m.at(h), m.a)?,
+        major: rho,
+        minor: r,
+        sense: round_sense(a.sides[0]),
+    })
 }
 
 fn circle_chord(m: &Meridian, a: &Analysis) -> Option<ExactRound> {

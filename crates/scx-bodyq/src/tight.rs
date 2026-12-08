@@ -629,9 +629,13 @@ impl Run<'_> {
             }
             EdgeIn::Curve(curve, iv) => {
                 let mut sides = Sides::default();
+                // The six sides read the same ends and knot points: each evaluated once.
+                let mut points = CurvePoints::default();
                 for axis in 0..3 {
                     for sign in [1.0, -1.0] {
-                        let side = self.curve_max(curve, *iv, axis, sign, tol)?.ok_or(no)?;
+                        let side = self
+                            .curve_max(curve, *iv, axis, sign, tol, &mut points)?
+                            .ok_or(no)?;
                         sides.put(axis, sign, side);
                     }
                 }
@@ -650,12 +654,13 @@ impl Run<'_> {
         axis: usize,
         sign: f64,
         tol: f64,
+        points: &mut CurvePoints,
     ) -> Res<Option<Side>> {
         let value = |p: Point3<Ivl>| signed(pick(p.x, p.y, p.z, axis), sign);
         let mut best = f64::NEG_INFINITY;
         let mut reached = f64::NEG_INFINITY;
-        for t in [iv.min(), iv.max()] {
-            let v = value(curve.point_over(Ivl::from(t)));
+        for (end, t) in [iv.min(), iv.max()].into_iter().enumerate() {
+            let v = value(points.end(curve, end, t));
             if !v.is_finite() {
                 return Ok(None);
             }
@@ -685,7 +690,7 @@ impl Run<'_> {
                 inner: reached.max(corners),
             }));
         }
-        let (mut stack, cap) = match hull_scan(curve, iv, axis, sign, tol, best) {
+        let (mut stack, cap) = match hull_scan(curve, iv, axis, sign, tol, best, points) {
             Some(scan) => {
                 // One unit for every 256 spans read.
                 self.charge(1 + scan.scanned / 256)?;
@@ -1174,7 +1179,7 @@ impl Run<'_> {
             Generator::Conic { origin, a, b } => turn_conic_max(*origin, *a, *b, vr, axis, sign),
             Generator::Nurbs(n) => {
                 let curve = Curve::Nurbs(Arc::clone(n));
-                match self.curve_max(&curve, vr, axis, sign, tol)? {
+                match self.curve_max(&curve, vr, axis, sign, tol, &mut CurvePoints::default())? {
                     Some(side) => side.outer,
                     None => return Ok(None),
                 }
@@ -1498,6 +1503,37 @@ impl Turned<'_> {
     }
 }
 
+/// The points of one curve over one interval that each of its six sides reads: the
+/// interval's ends and the knots [`hull_scan`] ends its spans at, each evaluated (as an
+/// enclosure at the float parameter) the first time a side asks.
+#[derive(Default)]
+struct CurvePoints {
+    ends: [Option<Point3<Ivl>>; 2],
+    /// By the index of the span the knot ends.
+    knots: Vec<Option<Point3<Ivl>>>,
+}
+
+impl CurvePoints {
+    /// The enclosure of the point at `t`, end `end` (0 the start, 1 the end).
+    fn end(&mut self, curve: &Curve, end: usize, t: f64) -> Point3<Ivl> {
+        match self.ends.get_mut(end) {
+            Some(slot) => *slot.get_or_insert_with(|| curve.point_over(Ivl::from(t))),
+            None => curve.point_over(Ivl::from(t)),
+        }
+    }
+
+    /// The enclosure of the point at `t`, the knot that ends span `span`.
+    fn knot(&mut self, curve: &Curve, span: usize, t: f64) -> Point3<Ivl> {
+        if self.knots.len() <= span {
+            self.knots.resize(span + 1, None);
+        }
+        match self.knots.get_mut(span) {
+            Some(slot) => *slot.get_or_insert_with(|| curve.point_over(Ivl::from(t))),
+            None => curve.point_over(Ivl::from(t)),
+        }
+    }
+}
+
 /// What [`hull_scan`] reads off a B-spline's spans.
 struct HullScan {
     /// The largest enclosure's top of the coordinate at the knots strictly inside the
@@ -1541,6 +1577,7 @@ fn hull_scan(
     sign: f64,
     tol: f64,
     known: f64,
+    memo: &mut CurvePoints,
 ) -> Option<HullScan> {
     let Curve::Nurbs(n) = curve else {
         return None;
@@ -1626,7 +1663,8 @@ fn hull_scan(
             return None;
         }
         if s1 < b {
-            let v = value(s1);
+            let q = memo.knot(curve, i, s1);
+            let v = signed(pick(q.x, q.y, q.z, axis), sign);
             if !v.is_finite() {
                 return None;
             }

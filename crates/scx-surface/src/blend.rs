@@ -54,7 +54,7 @@ use scx_num::vector3d::Point3;
 use crate::Surface;
 
 pub use close::TangentClose;
-pub use exact::{ExactRound, Still, linear, sections_exact};
+pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub use net::{
