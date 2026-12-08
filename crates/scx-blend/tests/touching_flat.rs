@@ -212,9 +212,11 @@ fn rounds_as_derived(r: usize, scope: Scope) {
 }
 
 /// The radii at which the full check leaves the cone's crossing of a round undecided (row
-/// `PF2307`): the uv box of the cone along its rim, between a tube's dropped end and the
-/// corner's ball, goes unresolved.
-const CONE_UNDECIDED: [usize; 3] = [3, 14, 15];
+/// `PF2307`). At 3 the tube along the cone's joint with the round drops end runs of 8.4 and
+/// 13.4 mm, the corner balls asked to reach that far stay open, and the uv box of the cone
+/// along the run goes unresolved. At 14 and 15 the ball held the runs but its hole, square
+/// about the foot, stopped short of them; the hole now grows toward the runs (row `PF2307`).
+const CONE_UNDECIDED: [usize; 1] = [3];
 
 /// The radii at which the full check leaves a ball's crossing of the rim's round undecided
 /// (row `PF2297`). Through 9 the round's tube along the ball's edge is never taken, so the

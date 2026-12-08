@@ -420,9 +420,10 @@ pub(super) enum Strip {
     /// Along a side of the box, and how far its dropped end runs reach from the edge's
     /// start and end, in mm (module doc, "Failing ends"; 0 where none dropped).
     Side(Band, [f64; 2]),
-    /// Along the pcurve: the tube's boxes, disjoint, and how far its dropped end runs reach
-    /// from the edge's start and end, in mm (0 where none dropped; module doc, "Tubes").
-    Tube(Vec<Extent2d>, [f64; 2]),
+    /// Along the pcurve: the tube's boxes, disjoint, how far its dropped end runs reach
+    /// from the edge's start and end, in mm (0 where none dropped; module doc, "Tubes"), and
+    /// the pcurve's enclosure over each dropped run (row `PF2307`; `None` where none dropped).
+    Tube(Vec<Extent2d>, [f64; 2], [Option<Extent2d>; 2]),
 }
 
 impl Strip {
@@ -430,7 +431,7 @@ impl Strip {
     /// module doc; module doc, "Failing ends").
     pub(super) const fn dropped(&self) -> [f64; 2] {
         match self {
-            Self::Side(_, d) | Self::Tube(_, d) => *d,
+            Self::Side(_, d) | Self::Tube(_, d, _) => *d,
         }
     }
 
@@ -438,7 +439,7 @@ impl Strip {
     pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
             Self::Side(b, _) => b.beyond(bx),
-            Self::Tube(t, _) => t.iter().fold(vec![bx], |left, &hole| {
+            Self::Tube(t, _, _) => t.iter().fold(vec![bx], |left, &hole| {
                 left.into_iter()
                     .flat_map(|x| super::corner::less(x, hole))
                     .collect()
@@ -450,7 +451,7 @@ impl Strip {
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
             Self::Side(b, _) => b.within(bx).into_iter().collect(),
-            Self::Tube(t, _) => t
+            Self::Tube(t, _, _) => t
                 .iter()
                 .filter_map(|x| x.intersect(bx))
                 .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
@@ -789,7 +790,7 @@ fn band_of(
     let ends_reach = sides.each_ref().map(|s| {
         [t0, t1].map(|t| super::narrow::reach(s.surface(), s.pcurve(), t, curve.point(t), s.ends))
     });
-    let strip = |s: &Side<'_>, (t, dropped, _): Tubed, st: Option<(f64, f64)>| match s.kind {
+    let strip = |s: &Side<'_>, (t, dropped, _, runs): Tubed, st: Option<(f64, f64)>| match s.kind {
         Kind::Side { band, .. } => Strip::Side(
             Band {
                 along: st.or(band.along),
@@ -797,7 +798,7 @@ fn band_of(
             },
             dropped,
         ),
-        Kind::Tube(_) => Strip::Tube(t, dropped),
+        Kind::Tube(_) => Strip::Tube(t, dropped, runs),
     };
     let mut first = None;
     // The first band proved only by dropping end pieces whose pairs fail (module doc,
@@ -835,7 +836,7 @@ fn band_of(
                 tubes
                     .iter()
                     .zip(ends_reach.iter().rev())
-                    .any(|((_, dropped, _), reach)| {
+                    .any(|((_, dropped, _, _), reach)| {
                         dropped
                             .iter()
                             .zip(reach)
@@ -1154,7 +1155,7 @@ impl<'a> Images<'a> {
 
 /// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
 /// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
-type Tubed = (Vec<Extent2d>, [f64; 2], [usize; 2]);
+type Tubed = (Vec<Extent2d>, [f64; 2], [usize; 2], [Option<Extent2d>; 2]);
 
 /// The bands' verdict at one cut.
 enum Verdict {
@@ -1440,8 +1441,8 @@ fn proved(
     // kept pieces' stretch along its side where an end dropped; and how far the dropped end
     // runs reach and how many of the cut's pieces each holds.
     let mut tubes: [Tubed; 2] = [
-        (Vec::new(), [0.0; 2], [0; 2]),
-        (Vec::new(), [0.0; 2], [0; 2]),
+        (Vec::new(), [0.0; 2], [0; 2], [None; 2]),
+        (Vec::new(), [0.0; 2], [0; 2], [None; 2]),
     ];
     for ((((s, kept), laid), tubed), stretch) in sides
         .iter()
@@ -1507,7 +1508,19 @@ fn proved(
                 Vec::new()
             }
         };
-        *tubed = (boxes, [reach(t0, from), reach(t1, to)], count);
+        // The dropped runs' pcurve enclosed (row `PF2307`): the hole about the end's vertex
+        // grows to hold it (`corner::hole`).
+        let run = |a: f64, b: f64| {
+            (a < b)
+                .then(|| s.pcurve().enclose_over(a, b))
+                .and_then(|p| Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi))
+        };
+        *tubed = (
+            boxes,
+            [reach(t0, from), reach(t1, to)],
+            count,
+            [run(t0, from), run(to, t1)],
+        );
     }
     Some(if ends.dropped() {
         Verdict::Failing(tubes, stretches)
@@ -2024,7 +2037,7 @@ mod tests {
             });
             done.into_iter().chain(fresh).collect()
         });
-        let tube = Strip::Tube(disjoint, [0.0; 2]);
+        let tube = Strip::Tube(disjoint, [0.0; 2], [None; 2]);
         let (inside, rest) = (tube.within(bx), tube.beyond(bx));
         let total: f64 = inside.iter().chain(&rest).map(area).sum();
         assert!((total - area(&bx)).abs() < 1e-12, "{total}");

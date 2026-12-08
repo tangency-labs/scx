@@ -169,7 +169,13 @@
 //! along the joint and the intersector refuses; the ball's shared-edge case (`corner`, "A
 //! shared edge decides its own band") bounds the points along the edge inside it, and the
 //! ball reaches at least as far as the run (its sizing only, `corner::local`'s `least`), so
-//! its hole takes the run out of the asks and the bands' parts alike. The search's balls
+//! its hole takes the run out of the asks and the bands' parts alike. A hole square about
+//! the foot stops where its far corner on the side away from the run leaves the ball, short
+//! of a run that leaves the vertex one way, leaving a thin column of the face between hole
+//! and tube that the intersector cannot resolve (row `PF2307`, `touching_flat` r14/r15). So the
+//! ball is sized up front to hold the certified image of the uv hull of the foot and the
+//! runs' pcurve enclosures (`corner::reach_toward`), and the hole then grows each side the
+//! runs lie beyond on its own (`corner::hole`). The search's balls
 //! ("Shared corners") reach as far too (row `PF1983`): a branch the asks still traced in the
 //! run, beside the hole, is decided by the ball that sized it. At other vertices of
 //! a shared edge the bands decide what lies near the joint, and no ball is proved. A blend
@@ -728,6 +734,22 @@ fn pair(
             if !shared.is_empty() && least == 0.0 {
                 continue;
             }
+            let towards = [0, 1].map(|j| toward_run(body, &bands, k.vertex, j));
+            // The ball's reach is chosen once, from the geometry, before anything is asked:
+            // at least the dropped runs' reach, and far enough that the certified image of
+            // each face's uv hull of the foot and its dropped runs lies in it, so the hole
+            // can take the whole run (row `PF2307`, `corner::reach_toward`). One ball, no
+            // second try at another radius.
+            // perf: one hull image enclosure per face here, and the ball's charts and holes of
+            // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
+            // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
+            let reach = [(a, ea, 0), (b, eb, 1)]
+                .iter()
+                .filter_map(|&(f, uv, j)| {
+                    let at = body.vertex(k.vertex)?.point();
+                    corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
+                })
+                .fold(least, f64::max);
             let Local::Ball { at, r, .. } = corner::local(
                 body,
                 [a, b],
@@ -737,13 +759,13 @@ fn pair(
                 k.gap,
                 allowed,
                 0.0,
-                least,
+                reach,
             ) else {
                 continue;
             };
             let (Some(ha), Some(hb)) = (
-                corner::hole(a, charted[0], ea, k.vertex, at, r),
-                corner::hole(b, charted[1], eb, k.vertex, at, r),
+                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0]),
+                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1]),
             ) else {
                 continue;
             };
@@ -1053,6 +1075,31 @@ fn pair(
         }),
     }
     Ok(())
+}
+
+/// The uv boxes enclosing face `k`'s tubes' dropped end runs at `vertex` (row `PF2307`): the
+/// hole about the vertex grows to hold them ([`corner::hole`]). Empty where no tube of the
+/// face drops a run there.
+fn toward_run(
+    body: &Brep,
+    bands: &[(EdgeId, [band::Strip; 2])],
+    vertex: VertexId,
+    k: usize,
+) -> Vec<Extent2d> {
+    let mut out = Vec::new();
+    for (e, strips) in bands {
+        let (Some(edge), Some(band::Strip::Tube(_, _, runs))) = (body.edge(*e), strips.get(k))
+        else {
+            continue;
+        };
+        let ends = [edge.start().id(), edge.end().id()];
+        for (end, run) in ends.iter().zip(runs) {
+            if let (true, Some(run)) = (*end == vertex, run) {
+                out.push(*run);
+            }
+        }
+    }
+    out
 }
 
 /// How far the dropped end runs of the tubes in `bands` reach from `vertex` (`band::Strip::
