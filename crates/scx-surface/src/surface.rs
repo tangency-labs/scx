@@ -329,9 +329,11 @@ impl Surface {
     #[must_use]
     pub fn exact(&self) -> std::borrow::Cow<'_, Self> {
         match self {
-            Self::Procedural(p) => p.exact_net().map_or(std::borrow::Cow::Borrowed(self), |n| {
-                std::borrow::Cow::Owned(Self::Nurbs(Arc::new(n.clone())))
-            }),
+            Self::Procedural(p) => p
+                .exact_shared_net()
+                .map_or(std::borrow::Cow::Borrowed(self), |n| {
+                    std::borrow::Cow::Owned(Self::Nurbs(Arc::clone(n)))
+                }),
             _ => std::borrow::Cow::Borrowed(self),
         }
     }

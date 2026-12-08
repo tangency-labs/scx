@@ -10871,7 +10871,7 @@ impl Insert<'_> {
         let Surface::Procedural(p) = &surface else {
             return Err(bad);
         };
-        let net = Surface::Nurbs(Arc::new(p.exact_net().ok_or_else(|| bad.clone())?.clone()));
+        let net = Surface::Nurbs(Arc::clone(p.exact_shared_net().ok_or_else(|| bad.clone())?));
         let (on_lens, bound) = on_net(&net, &sec_curve, sec_over, self.res, tol, budget, self.stop)
             .ok_or_else(|| bad.clone())??;
         let ends = |me: &Self, id: EdgeId| me.draft.edge(id).map(scx_brep::Edge::ends);

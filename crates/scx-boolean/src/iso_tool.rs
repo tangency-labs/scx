@@ -102,7 +102,7 @@ pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)
         // procedural tool as its net (PF1455). The net lies within `Procedural::bound` of the
         // definition, so the cuts lie within that bound of the tool, not on it: the caller
         // owes FitNetRead on its result.
-        Surface::Procedural(p) if fitted(p) => Arc::new(p.net().clone()),
+        Surface::Procedural(p) if fitted(p) => Arc::clone(p.shared_net()),
         Surface::Procedural(_) => {
             let d = by.domain();
             let (Some(u), Some(v)) = (range(&d.u), range(&d.v)) else {
