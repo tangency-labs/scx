@@ -183,7 +183,7 @@
 3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#12 built - pin=built -
-3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 1.0224673807016655 is not proved (no Newton root))
+3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 built - pin=built -
 3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step#5 built - pin=built -
 3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1#5 built truth pin=built -
 3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built truth pin=refused -

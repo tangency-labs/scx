@@ -108,7 +108,20 @@ pub(super) fn turned(
         return Ok(None);
     };
     let mid = still.towards(ask.blend.spine().point(ask.tm));
-    let ends = [edge.start(), edge.end()].map(|v| still.towards(v.point()));
+    // row PF2398: a face read by its curvature may have a curved focal curve (an earlier
+    // round along a curved edge), and then its rim edges out of the edge's vertices do not
+    // run square to the circle's plane: the circle ends where each such rim edge crosses
+    // that plane ([`rim_crossing`]), not at the vertex turned square to the axis. Where no
+    // rim edge crosses it on the ball, the vertex as before (and [`on_rim`] decides).
+    let mut at = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+    if focal {
+        for (slot, v) in at.iter_mut().zip([edge.start().id(), edge.end().id()]) {
+            if let Some(x) = rim_crossing(ask, k, v, (c, axis, r), budget)? {
+                *slot = x;
+            }
+        }
+    }
+    let ends = at.map(|p| still.towards(p));
     let (Some(mid), [Some(e0), Some(e1)]) = (mid, ends) else {
         return Ok(None);
     };
@@ -859,6 +872,73 @@ fn recognised(
         Err(e) => surface_err(e).map_or(Ok(None), Err),
     }
 }
+
+/// Where a rim edge of the collapsed face `k` out of the vertex `v` (other than the asked
+/// edge) crosses the plane through the still ball's centre `c` square to its `axis`, on the
+/// ball (radius `r`) within the tolerance: the crossing nearest `v` along that edge, found by
+/// its sign change over [`RIM_SAMPLES`] steps from `v`'s end and bisected (row `PF2398`).
+/// `None` where no rim edge crosses the plane so.
+///
+/// # Errors
+///
+/// The budget's.
+fn rim_crossing(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    v: VertexId,
+    (c, axis, r): (Point3, Vec3, f64),
+    budget: &mut Budget,
+) -> Result<Option<Point3>, TraceError> {
+    let Some(vertex) = ask.body.vertex(v) else {
+        return Ok(None);
+    };
+    let vp = vertex.point();
+    for e in vertex.edges() {
+        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
+            continue;
+        };
+        budget.charge(1)?;
+        // from the vertex's end of the rim edge
+        let (from, to) = if (curve.point(a) - vp).length() <= (curve.point(b) - vp).length() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let h = |t: f64| (curve.point(t) - c).dot(axis);
+        let (mut lo, mut h_lo) = (from, h(from));
+        for i in 1..=RIM_SAMPLES {
+            let t = from + (to - from) * f64::from(i) / f64::from(RIM_SAMPLES);
+            let h_t = h(t);
+            if h_lo * h_t <= 0.0 {
+                let (mut p, mut q) = (lo, t);
+                for _ in 0..RIM_BISECTIONS {
+                    let m = 0.5 * (p + q);
+                    let h_m = h(m);
+                    if h_lo * h_m <= 0.0 {
+                        q = m;
+                    } else {
+                        p = m;
+                        h_lo = h_m;
+                    }
+                }
+                let x = curve.point(0.5 * (p + q));
+                if ((x - c).length() - r).abs() <= ask.tol {
+                    return Ok(Some(x));
+                }
+                break;
+            }
+            (lo, h_lo) = (t, h_t);
+        }
+    }
+    Ok(None)
+}
+
+/// The steps along a rim edge at which [`rim_crossing`] looks for the plane's crossing.
+const RIM_SAMPLES: u32 = 64;
+
+/// The bisections of [`rim_crossing`]'s bracket: past an edge parameter's last bit.
+const RIM_BISECTIONS: u32 = 64;
 
 /// Whether the rail's end `p` is on an edge of the collapsed face out of the vertex `v`,
 /// other than the asked one: the face is then trimmed along that edge to the rail.
