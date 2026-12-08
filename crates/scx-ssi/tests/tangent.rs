@@ -229,6 +229,54 @@ fn cylinder_is_tangent_to_a_plane_along_a_line() {
     }
 }
 
+/// Cylinder r = 1 about x on the plane `z = -1 + a x`, `a` = 5e-10: the plane leans off the
+/// generator by less than the tolerance over the whole length (-3.5e-10 to 6.5e-10), so the
+/// closed form answers one tangent line, as for `a` = 0 (row PF839). The half-widths of the
+/// true section, `sqrt(2 depth)`, spread by 2e-5 over that length, past the tolerance: read
+/// from them, the pair was not answered in closed form. Rounding leans a round's cylinder on
+/// its wall by about this much 1e6 mm from the origin.
+#[test]
+fn cylinder_on_a_plane_leaning_within_the_tolerance_is_one_tangent_line() {
+    let a = 5e-10;
+    for a in [a, -a] {
+        let pl = plane_side(
+            frame(p(0.0, 0.0, -1.0), v(-a, 0.0, 1.0), v(1.0, 0.0, a)),
+            [-2.0, 2.0],
+            [-2.0, 2.0],
+        );
+        let c = cylinder(
+            frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+            1.0,
+            Sense::Forward,
+            [0.0, TAU],
+            [-0.7, 1.3],
+        );
+        for (f, x, y) in [("closed", &c, &pl), ("swapped", &pl, &c)] {
+            let form = (f, (&x.surface, x.extent), (&y.surface, y.extent));
+            let (r, _) = ask(&form);
+            let Ok(Answer::Closed(Intersection::Pieces { curves, points })) = r else {
+                panic!("{a} {f}: {r:?}")
+            };
+            let [k] = curves.as_slice() else {
+                panic!("{a} {f}: {curves:?}")
+            };
+            assert!(
+                points.is_empty() && k.contact == Contact::Tangent,
+                "{a} {f}: {k:?}"
+            );
+            let ends = [k.span.min(), k.span.max()].map(|t| k.curve.point(t));
+            for q in ends {
+                assert!(hypot(q.y, q.z + 1.0) <= TOL, "{a} {f}: {q:?}");
+            }
+            let (lo, hi) = (ends[0].x.min(ends[1].x), ends[0].x.max(ends[1].x));
+            assert!(
+                (lo + 0.7).abs() <= 1e-9 && (hi - 1.3).abs() <= 1e-9,
+                "{a} {f}: [{lo}, {hi}]"
+            );
+        }
+    }
+}
+
 /// Torus R 3, r 1 on its tangent plane z = 1: the circle of radius 3, whole.
 #[test]
 fn torus_is_tangent_to_a_plane_along_a_circle() {

@@ -1070,6 +1070,40 @@ fn rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin() {
     }
 }
 
+/// Rounds of 4 wider than the rim at the uneven corners
+/// (`1080-fillet-sloped-basin-1-mm-rim-r4-2-edges` and `...-4-edges`) are blended 1e5 and 1e6
+/// mm out as in place, with the pin's counts (row `PF839`). Far out, rounding leans a round's
+/// cylinder 1e-11 against the wall it rests on; the gap's Boolean read that as two lines
+/// 2e-5 apart, not one tangent line, and refused the pair (`SsiPair` Uncertified at 1e6,
+/// a loose section at 1e5).
+#[test]
+fn rounds_wider_than_the_rim_fill_the_gap_far_from_the_origin() {
+    let b = Basin::rim(1.0);
+    for (walls, n) in [(&[0, 1][..], [13, 33, 22]), (&[0, 1, 2, 3], [15, 37, 24])] {
+        let on = core::array::from_fn(|k| walls.contains(&k));
+        let volume = opened_volume(b, on, 4.0, Section::Circle);
+        for body in [basin(b), lofted(b, [0.0; 4])] {
+            let es: Vec<_> = walls.iter().map(|&k| rim(&body, b, k)).collect();
+            for d in [1e5, 1e6] {
+                let mut m = relations::turned();
+                m.affine = Affine::translation(Vec3::new(d, -d, d)) * m.affine;
+                let at = relations::moved(&body, &m).unwrap();
+                let g = run(&at, es.clone(), 4.0, Section::Circle)
+                    .unwrap_or_else(|e| panic!("{walls:?} at {d:e}: {e:?}"))
+                    .done
+                    .body;
+                sound(&g);
+                assert_eq!(counts(&g), n, "{walls:?} at {d:e}");
+                let got = measures(&g).0;
+                assert!(
+                    (got - volume).abs() <= 1e-9 * volume,
+                    "{walls:?} at {d:e}: {got} against {volume}"
+                );
+            }
+        }
+    }
+}
+
 /// The same rounds run out at the uneven corners by a route decided before anything is built
 /// (row `PF1204`, `insert.rs` `runs_out_first`, which replaced scx's re-plan after a refused
 /// first pass): nothing is tried twice, so neither the result nor its report owes
