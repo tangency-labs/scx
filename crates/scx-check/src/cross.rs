@@ -247,6 +247,19 @@
 //! surface; a piece of no width is where the patches only touch within the coincidence (a
 //! small patch beside a face, PF1516), read as touch points for shells touching and not as
 //! one surface: scoring a boundary against the other face's `sd` holds only on its surface.
+//! A shared piece with width need not hold the whole of either face (a face that meets the
+//! other at a shallow crease lies within the allowance of it over a strip, PF2399), so a
+//! boundary point is scored against the other face `k` only where it lies within the
+//! allowance of `k`'s surface: a point off that surface by more is no point of the shared
+//! piece, whatever its `sd`, and is never a crossing. A point is proved within where its
+//! foot's distance (a point of the surface, so at least the distance) is; elsewhere its
+//! score has no lower bound. A piece is proved off where the surface's certified distance
+//! floor from its middle over the face's uv box ([`Surface::distance_floor`], NURBS
+//! included), less the box's reach from it, is past the allowance; it then scores nothing.
+//! The depth of a crossing within the coincidence is its `sd`, as before. A boundary that
+//! rises off the other face's surface straight over that face's own edge scores its height
+//! there, up to the allowance where it leaves the strip: [`Why::AtAllowance`], not clean
+//! (row PF2399's imported pair; a score of the foot's depth in the face is the follow-up).
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -1679,6 +1692,11 @@ fn halt(h: Halt, open: impl Fn(Why) -> Undecided, out: &mut Found) -> Result<(),
     }
 }
 
+/// `x` rounded up by a few ulps of itself.
+fn round_up_by(x: f64) -> f64 {
+    x + 8.0 * f64::EPSILON * x.abs()
+}
+
 /// `[0, inf)`: nothing known.
 fn whole() -> Bracket {
     Bracket::new(0.0, f64::INFINITY).unwrap_or_else(|| unreachable!())
@@ -2653,7 +2671,14 @@ impl Pair<'_> {
                 )
             }
             Target::Against(k) => {
-                let (s, g, n) = self.sd(k, p, budget, stop)?;
+                let (mut s, g, n) = self.sd(k, p, budget, stop)?;
+                // Only a point within the allowance of face `k`'s surface is scored (module
+                // doc, "Coincident surfaces", PF2399): `g`, the foot's distance, is at least
+                // `p`'s from the surface, so within it `p` is proved scored; past it, nothing
+                // is known below.
+                if self.offset == 0.0 && round_up_by(g) > self.allowed {
+                    s = Ivl::new(f64::NEG_INFINITY, s.hi);
+                }
                 let mut near = [None; 2];
                 if let Some(x) = near.get_mut(k) {
                     *x = n;
@@ -2955,6 +2980,27 @@ impl Pair<'_> {
                     {
                         upper = upper.min(inner);
                     }
+                }
+            }
+        }
+        // A boundary piece wholly off face `k`'s surface by more than the allowance is not
+        // scored (module doc, "Coincident surfaces", PF2399): its distance is at least the
+        // surface's certified distance floor from the piece's middle (over the face's uv box)
+        // less the box's reach from it.
+        if self.offset == 0.0
+            && upper > self.allowed
+            && let Target::Against(k) = it.target
+            && let Some(face) = self.faces.get(k)
+        {
+            let reach = box_far(p, &bx);
+            let want = self.allowed + reach;
+            if let Some(floor) = face
+                .surface()
+                .distance_floor(p, face.uv_box().as_ref(), want)
+            {
+                let d = floor - reach - 4.0 * f64::EPSILON * (floor.abs() + reach);
+                if d > self.allowed {
+                    upper = f64::NEG_INFINITY;
                 }
             }
         }
@@ -4513,5 +4559,101 @@ mod tests {
         assert!(matches!(hold, Ok(None)), "{hold:?}");
         let got = pair.touch(&[whole], &[], &mut budget, &stop);
         assert!(!matches!(got, Ok(Outcome::Clean)), "{got:?}");
+    }
+
+    /// A boundary scored against a face of a surface the pair shares (module doc, "Coincident
+    /// surfaces", row PF2399) is no crossing where it lies off that face's surface by more
+    /// than the allowance, whatever its distance from the face's edges: a capped cylinder's
+    /// bottom cap, as its NURBS image, against a line across the inside at half height, a
+    /// radius and more off the wall, scores clean (against the cap and against the wall), and
+    /// the same line moved down onto the cap, inside it, still crosses: the cut takes only
+    /// what lies off the surface. From an imported pair (`StealthChanger` 26809 under the STEP
+    /// Source mode) whose rim 2.4 mm off a plane was found crossing it 2.4 mm deep, and whose
+    /// plane's far edges, 40 mm off the NURBS face, never settled.
+    #[test]
+    fn a_boundary_off_the_other_face_s_surface_is_no_crossing() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        // The caps' middles.
+        let middles: Vec<(FaceId, Point3)> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .filter_map(|f| Some((f.id(), f.bounding_box()?)))
+            .map(|(id, b)| (id, b.min().midpoint(b.max())))
+            .collect();
+        let (Some(&(bottom, low)), Some(&(_, top))) = (middles.first(), middles.get(1)) else {
+            panic!("two caps")
+        };
+        let image = body
+            .face(bottom)
+            .and_then(|f| f.surface().to_nurbs(&f.uv_box()?).ok());
+        let Some(image) = image else {
+            panic!("the cap's NURBS image")
+        };
+        let mut d = body.clone().into_draft();
+        if let Some(f) = d.face_mut(bottom) {
+            f.surface = Surface::Nurbs(Arc::new(image));
+        }
+        let Ok((body, _)) = d.finish(&Document::default()) else {
+            panic!("the cap as NURBS")
+        };
+        let (Some(cap), Some(wall)) = (
+            body.face(bottom),
+            body.faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_))),
+        ) else {
+            panic!("a cap and a wall")
+        };
+        let (Some(bc), Some(bw)) = (bounds(cap), bounds(wall)) else {
+            panic!("both faces have edges")
+        };
+        let allowed = 1e-2;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, wall],
+            bounds: [bc, bw],
+            caps: [cap, wall].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let Surface::Cylinder(c) = wall.surface() else {
+            panic!("a cylinder")
+        };
+        // Across the axis, half a radius long.
+        let along = c.frame().x().as_vec() * (0.5 * c.radius().mm());
+        let across = |at: Point3| {
+            let Ok(l) = scx_curve::Line::new(at - along * 0.5, along) else {
+                panic!("a line")
+            };
+            Curve::Line(l)
+        };
+        let verdict = |curve: &Curve, k: usize| {
+            let items = [Item {
+                target: Target::Against(k),
+                ..Item::on(curve, 0.0, 1.0)
+            }];
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            pair.search(&items, allowed, &mut budget, &stop)
+        };
+        let (middle, on) = (across(low.midpoint(top)), across(low));
+        for k in [0, 1] {
+            let got = verdict(&middle, k);
+            assert!(matches!(got, Ok(Outcome::Clean)), "{k} {got:?}");
+        }
+        let got = verdict(&on, 0);
+        assert!(
+            matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > allowed),
+            "{got:?}"
+        );
     }
 }

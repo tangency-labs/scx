@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod arc_conversion;
+mod arc_on_hole;
 mod bezier_crossings;
 mod boolean_chorded;
 mod bounds;
