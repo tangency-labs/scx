@@ -1805,3 +1805,65 @@ fn a_hole_s_rim_closed_by_its_own_patch_runs_on_to_its_pole_or_apex() {
         assert_eq!(err, not_enclosed(&[hole]));
     }
 }
+
+/// A drum of radius 8 from z 0 to 10 about `z`, made in one turn, its top rim grooved by a
+/// torus tube of radius `r` about the circle of radius 8 at height `zt`, and its top face.
+fn grooved_drum(zt: f64, r: f64) -> (Brep, FaceId) {
+    let p = Point2::new;
+    let top = 8.0 - (r * r - (10.0 - zt) * (10.0 - zt)).sqrt();
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(8.0, zt - r)),
+        Segment::arc(p(8.0, zt), p(8.0, zt - r), p(top, 10.0), Sense::Reversed),
+        Segment::line(p(top, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let lid = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 9.5)
+        .unwrap()
+        .id();
+    (b, lid)
+}
+
+/// The pin's `ext_surface_rebuild` on a ring torus alone round its whole turn (a drum's top rim
+/// grooved by a tube, the top taken off, the gap the groove's top rim): the pin grows the tube's
+/// direction only, and the band beyond the gap runs round the tube to the groove's other rim or
+/// the extension's, an open piece. Pin (ba1011fe0d, the same drums, a cylinder less a torus):
+/// tubes of radius 2 at heights 10 and 9 and of radius 1 at 10 refuse `NotEnclosed` (extended
+/// by 24, 25.07 and 28; the drums 1869.4607886991835, 1784.8108868815814, 1973.2352757955032).
+/// Was `NeighbourCount 1`. Capped by its own plane the top is the same body (the pin's too).
+#[test]
+fn a_torus_alone_round_its_gap_is_not_enclosed() {
+    for (zt, r, v0) in [
+        (10.0, 2.0, 1869.4607886991835),
+        (9.0, 2.0, 1784.8108868815814),
+        (10.0, 1.0, 1973.2352757955032),
+    ] {
+        let (b, lid) = grooved_drum(zt, r);
+        close(vol(&b), v0);
+        assert_eq!(b.faces().len(), 4);
+        assert_eq!(
+            run(&b, &[Feature::extended(vec![lid])]).unwrap_err(),
+            not_enclosed(&[lid])
+        );
+        let done = run(&b, &[Feature::capped(vec![lid])]).unwrap();
+        close(vol(&done.body), v0);
+        full_clean(&done.body);
+    }
+}
