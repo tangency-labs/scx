@@ -311,7 +311,8 @@ struct Passage {
 /// end (mean value theorem), and each next twice as long, so that the cut takes about
 /// `log2(2 s L / r)` pieces for a parameter length `L` and the run found reaches past `r` by
 /// at most its own length again. The run is the pieces from the end whose boxes come within
-/// `r`; every later piece must lie past `r`.
+/// `r`; every later piece must lie past `r`: its box, or each of its halves' boxes, halved down to
+/// the first piece's length where a box still comes within `r`.
 fn leaving(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
@@ -347,9 +348,34 @@ fn leaving(
         let p = curve.enclose_over(a.min(b), a.max(b));
         box_lower(v, &[p.x, p.y, p.z]) <= r
     };
+    // A later piece is past `r` where its box is; one whose box still comes within `r` is
+    // halved until each half's box lies past it, down to the first piece's length (row
+    // `PF2343`): a long arc's doubled piece has a box reaching back over the vertex though
+    // the arc does not (a crown rim's top circle, ending a turn short of where it starts).
+    // An adaptive cover refined by its own boxes, not a retry: the same proof, finer.
+    let past = |k: usize| {
+        let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
+            return false;
+        };
+        let mut stack = vec![(x0, x1)];
+        while let Some((y0, y1)) = stack.pop() {
+            let (a, b) = (from_end(y0), from_end(y1));
+            let p = curve.enclose_over(a.min(b), a.max(b));
+            if box_lower(v, &[p.x, p.y, p.z]) > r {
+                continue;
+            }
+            if y1 - y0 <= first {
+                return false;
+            }
+            let m = 0.5 * (y0 + y1);
+            stack.push((y0, m));
+            stack.push((m, y1));
+        }
+        true
+    };
     let pieces = cuts.len() - 1;
     let run = (0..pieces).take_while(|&k| near(k)).count();
-    if run == 0 || run == pieces || (run..pieces).any(near) {
+    if run == 0 || run == pieces || !(run..pieces).all(past) {
         return None;
     }
     let reach = *cuts.get(run)?;
@@ -1176,6 +1202,45 @@ mod tests {
 
     /// A box's directions are the arc between its outermost corners; a box over the origin
     /// has none.
+    /// An arc that ends a short turn from where it starts leaves its start along its
+    /// tangent and stays past the ball (row `PF2343`: the crown rim's top circle at the turn
+    /// of `crown_rim_turn`'s 40 degree gap, as the blend leaves it): its long doubled pieces'
+    /// boxes reach back over the start, and are halved until they lie past it. An arc whose
+    /// end comes back within the ball has no run there.
+    #[test]
+    fn an_arc_ending_short_of_a_turn_leaves_its_start_along_its_tangent() {
+        use scx_curve::Circle;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let h = 20.0 * DEG;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 9.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(h), fmath::sin(h), 0.0),
+        )
+        .unwrap();
+        let c = scx_curve::Curve::Circle(
+            Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap(),
+        );
+        let (t0, r) = (0.009_165_103_672_965_842, 0.049_428_304_547_603_22);
+        let v = c.point(t0);
+        let over = Extent1d::new(t0, 5.585_053_606_381_854).unwrap();
+        let Some(d) = leaving(&c, over, true, v, r) else {
+            panic!("the arc leaves its start once")
+        };
+        // The run's directions hold the tangent at the start and stay within a turn of it.
+        let t = c.enclose_derivs_over::<1>(Ivl::new(t0, t0)).d[0];
+        for (x, y) in [(d.x, t.x), (d.y, t.y), (d.z, t.z)] {
+            assert!(
+                x.lo <= y.hi && y.lo <= x.hi && x.hi - x.lo < 1.0,
+                "{d:?} {t:?}"
+            );
+        }
+        let back = Extent1d::new(t0, t0 + core::f64::consts::TAU - 0.001).unwrap();
+        assert!(leaving(&c, back, true, v, r).is_none());
+    }
+
     #[test]
     fn a_box_off_the_origin_subtends_the_arc_of_its_corners() {
         let Some((from, len)) = cone(Ivl::new(1.0, 2.0), Ivl::new(-1.0, 1.0)) else {

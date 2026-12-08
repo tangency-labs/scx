@@ -76,7 +76,11 @@ pub(crate) fn law_hole(
     {
         return Ok(None);
     }
-    let Some(g) = Legs::read(body, plan, asks, corner) else {
+    // the law hole's sides are arcs: no Gⁿ section (row `PF2327`'s corners are
+    // [`crate::law_coons`]'s or the vertex blend's)
+    let Some(g) =
+        Legs::read(body, plan, asks, corner).filter(|g| g.rounds.iter().all(|l| !l.smooth))
+    else {
         return Ok(None);
     };
     let v = corner.vertex();

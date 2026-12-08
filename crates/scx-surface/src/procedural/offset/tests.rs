@@ -117,6 +117,9 @@ fn check(p: &Procedural, over: Extent2d, want: impl Fn(Point2) -> Point3) {
 /// The jet's partials against central differences of the points.
 #[track_caller]
 fn check_jet(p: &Procedural, uv: Point2) {
+    if let Definition::Offset(o) = &p.def {
+        series::assert_sized_like_default(&(o.def(), ABOVE), uv);
+    }
     let h = 1e-4;
     let s = |du: f64, dv: f64| p.point(Point2::new(uv.x + du, uv.y + dv)).to_vec();
     let j = p.jet::<2>(uv, ABOVE);

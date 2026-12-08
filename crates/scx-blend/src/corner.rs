@@ -1204,6 +1204,29 @@ pub(crate) fn tangent_within(
     }
 }
 
+/// The convex and the concave blended edge of `corner` where it is a convex and a concave
+/// blend, not both chamfers, meeting at a vertex of four edges (two blended, two not): the
+/// pin's `FilletCorner::create` refuses that corner, other than its Mixed one
+/// ([`mixed_rounds`], read first by the caller), with `MIXED_CORNER_OF_FOUR_EDGES` (#10876).
+/// `None` for any other corner. Work: topology and the plan's convexities.
+pub(crate) fn mixed_of_four_edges(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<[EdgeId; 2]> {
+    let (CornerKind::Mixed, &[a, b]) = (corner.kind(), corner.blended()) else {
+        return None;
+    };
+    if corner.others().len() != 2 || all_chords(plan, asks, corner.blended()) {
+        return None;
+    }
+    match (bend_of(plan, a)?, bend_of(plan, b)?) {
+        (Bend::Convex, Bend::Concave) => Some([a, b]),
+        (Bend::Concave, Bend::Convex) => Some([b, a]),
+        _ => None,
+    }
+}
+
 /// Whether every edge at the corner is blended by a chord or a chamfer.
 fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
     !blended.is_empty()
@@ -5068,7 +5091,11 @@ pub(crate) fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) 
 }
 
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
-/// plane through `q` normal to `n`, and rebuilds its pcurves there.
+/// plane through `q` normal to `n`, and rebuilds its pcurves there. A Gⁿ round's rail on a
+/// straight spine (its net's row, a closed-form NURBS curve by the spine parameter, row
+/// `PF2327`) crosses it where [`station_on`] finds, on the rail itself run at its proved
+/// straight rate ([`straight_rate`]), within the body's zone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn trim_rail(
     body: &Brep,
     surface: &Surface,
@@ -5080,20 +5107,38 @@ pub(crate) fn trim_rail(
     edge: EdgeId,
 ) -> Result<Point3, CornerError> {
     let bad = CornerError::Trim { edge };
-    let Curve::Line(l) = &rail.curve else {
-        return Err(bad);
-    };
-    let along = n.dot(l.direction());
-    if !(along.abs() > 1e-12) || !rail.closed_form {
+    if !rail.closed_form {
         return Err(bad);
     }
-    let t = n.dot(q - l.origin()) / along;
+    let t = match &rail.curve {
+        Curve::Line(l) => {
+            let along = n.dot(l.direction());
+            if !(along.abs() > 1e-12) {
+                return Err(bad);
+            }
+            n.dot(q - l.origin()) / along
+        }
+        Curve::Nurbs(_) => {
+            let tol = res.zone().mm();
+            let rate = straight_rate(&rail.curve, rail.over, tol).ok_or(bad)?;
+            if !(n.dot(rate).abs() > 1e-12) {
+                return Err(bad);
+            }
+            let t0 = if k == 0 {
+                rail.over.min()
+            } else {
+                rail.over.max()
+            };
+            station_on(|t| rail.curve.point(t), (q, n), t0, rate, tol).ok_or(bad)?
+        }
+        _ => return Err(bad),
+    };
     trim_rail_at(body, surface, rail, k, t, res, edge)
 }
 
-/// Moves rail end `k` of line or circle rail `rail` to spine parameter `t` (a circle past
-/// its run as well, in the period of its run), and rebuilds its
-/// pcurves there.
+/// Moves rail end `k` of line, circle or NURBS rail `rail` to spine parameter `t` (a
+/// circle past its run as well, in the period of its run), and rebuilds its
+/// pcurves there ([`retrim`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trim_rail_at(
     body: &Brep,
@@ -5105,9 +5150,33 @@ pub(crate) fn trim_rail_at(
     edge: EdgeId,
 ) -> Result<Point3, CornerError> {
     let bad = CornerError::Trim { edge };
-    if !rail.closed_form || !matches!(rail.curve, Curve::Line(_) | Curve::Circle(_)) {
+    if !rail.closed_form
+        || !matches!(
+            rail.curve,
+            Curve::Line(_) | Curve::Circle(_) | Curve::Nurbs(_)
+        )
+    {
         return Err(bad);
     }
+    retrim(body, surface, rail, k, t, res, edge)?;
+    Ok(rail.curve.point(t))
+}
+
+/// Moves end `k` of `rail` to spine parameter `t` and rebuilds its closed-form pcurves on
+/// the blend's `surface` and its support there; a pcurve that is not a closed form (on a
+/// net, or a traced rail on the support) is kept, by the same parameter, and the run of a
+/// NURBS rail may then only shorten (row `PF1717`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn retrim(
+    body: &Brep,
+    surface: &Surface,
+    rail: &mut FaceRail,
+    k: usize,
+    t: f64,
+    res: Resolution,
+    edge: EdgeId,
+) -> Result<(), CornerError> {
+    let bad = CornerError::Trim { edge };
     let over = if k == 0 {
         Extent1d::new(t, rail.over.max())
     } else {
@@ -5116,10 +5185,23 @@ pub(crate) fn trim_rail_at(
     .filter(|x| x.length() > 0.0)
     .ok_or(bad)?;
     let support = body.face(rail.face).ok_or(bad)?.surface();
-    rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
-    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    // a NURBS rail (a net round's) keeps the pcurves that are not closed forms, which are by
+    // the same parameter (the line `v = const` on a net, the traced rail on the support):
+    // the trim only shortens its run
+    let nurbs = matches!(rail.curve, Curve::Nurbs(_));
+    let net = matches!(surface, Surface::Procedural(_) | Surface::Nurbs(_));
+    if nurbs && !over.is_contained_by(&rail.over, 0.0) {
+        return Err(bad);
+    }
+    if !(nurbs && net) {
+        rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    }
+    if !nurbs || rail.closed_form {
+        rail.on_support =
+            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    }
     rail.over = over;
-    Ok(rail.curve.point(t))
+    Ok(())
 }
 
 /// The rib of `curve` over `over` on blend face `f`.

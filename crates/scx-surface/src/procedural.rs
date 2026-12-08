@@ -2169,21 +2169,20 @@ impl Procedural {
                 profile,
                 motion: Motion::Path(m),
             }) => {
-                let order = D.min(series::MAX);
-                let u = series::Ser::<f64>::variable(uv.x, 1.0, 0, order);
-                let v = series::Ser::<f64>::variable(uv.y, 1.0, 1, order);
                 let near = if side[1] == Approach::Below {
                     uv.y.next_down()
                 } else {
                     uv.y
                 };
-                let p = m.eval(u, profile.point(v, near), side[0]);
-                SurfaceJet::from_fn(|i, j| {
-                    if i + j > series::MAX {
-                        return Vec3::splat(f64::NAN);
-                    }
-                    Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
-                })
+                series::jet::<D>(
+                    &PathAt {
+                        m,
+                        profile,
+                        near,
+                        side: side[0],
+                    },
+                    uv,
+                )
             }
             Definition::Sweep(Sweep {
                 profile,
@@ -2220,6 +2219,25 @@ impl Procedural {
             Definition::DraftWall(w) => Some(line.jet::<D>(w, v)),
             _ => None,
         }
+    }
+}
+
+/// A path sweep's point read in series ([`Procedural::jet`]): the motion at `u` on the `u`
+/// side picked, of the profile's point at `v` read on the piece holding `near`.
+struct PathAt<'a> {
+    m: &'a PathMotion,
+    profile: &'a Profile,
+    near: f64,
+    side: Approach,
+}
+
+impl series::SeriesPoint for PathAt<'_> {
+    fn point<const W: usize>(
+        &self,
+        u: series::Ser<f64, W>,
+        v: series::Ser<f64, W>,
+    ) -> Point3<series::Ser<f64, W>> {
+        self.m.eval(u, self.profile.point(v, self.near), self.side)
     }
 }
 

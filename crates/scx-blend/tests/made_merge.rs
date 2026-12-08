@@ -16,6 +16,7 @@
 )]
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -24,7 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -85,6 +86,16 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 /// `body` chamfered at 2 one call per group of edges (each named by a point on it), each
 /// result checked a Solid with nothing found at `Scope::Full`.
 fn chamfered(body: &Brep, groups: &[&[Point3]]) -> Brep {
+    blended(
+        body,
+        groups,
+        &Size::Chamfer(Chamfer::Equal(Length::from_mm(2.0))),
+        Section::Chord,
+    )
+}
+
+/// `body` blended with `size` and `section` one call per group of edges, as [`chamfered`].
+fn blended(body: &Brep, groups: &[&[Point3]], size: &Size, section: Section) -> Brep {
     let doc = Document::default();
     let mut b = body.clone();
     for g in groups {
@@ -92,8 +103,8 @@ fn chamfered(body: &Brep, groups: &[&[Point3]]) -> Brep {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
             edges: g.iter().map(|&q| edge_at(&b, q)).collect(),
-            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(2.0))),
-            section: Section::Chord,
+            size: size.clone(),
+            section,
         };
         b = blend(&b, &[ask], &mut cx)
             .unwrap_or_else(|e| panic!("{groups:?}: {e:?}"))
@@ -225,4 +236,99 @@ fn halves_a_kink_apart_keep_two_chamfer_faces() {
     .collect();
     let b = chamfered(&body, &[&t]);
     assert_eq!(b.faces().count(), 12);
+}
+
+/// The boss of #4174 (row `PF2332`): a block 40 x 30 x 5 (`y >= 0`) with a cylinder of
+/// r 10.5, 30 high, standing on its top, the cylinder's axis on the block's front top edge, so
+/// half of it overhangs the front face `y = 0`. The concave half circle where the cylinder
+/// stands on the block is rounded r 2 and runs out at the front face at each end; the round's
+/// end section there lies on the front face's plane. The pin's clean-up takes the pass's caps
+/// too, so the front face takes both ends in (the pin's 11 faces in the recorded case, with the
+/// foot in two edges: one round face per foot edge). Its volume is the block, the
+/// cylinder and, by Pappus over half a turn, the round's corner region `(1 - pi/4) r^2` at
+/// `10.5 + c`, `c = r - (r / 6) / (1 - pi/4)` its centroid's distance from the wall.
+#[test]
+fn a_round_s_end_caps_on_the_face_it_runs_out_at_are_that_face() {
+    let doc = Document::default();
+    let block = made::block(
+        &Frame::new(
+            p(-20.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [
+            Length::from_mm(40.0),
+            Length::from_mm(30.0),
+            Length::from_mm(5.0),
+        ],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let boss = made::cylinder(
+        &Frame::new(
+            p(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(10.5),
+        Length::from_mm(30.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let body = {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&block, &boss, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body
+    };
+    let foot: Vec<Point3> = [45.0_f64, 90.0, 135.0]
+        .iter()
+        .map(|a| {
+            let t = a.to_radians();
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            p(10.5 * c, 10.5 * s, 5.0)
+        })
+        .collect();
+    let mut edges: Vec<EdgeId> = foot.iter().map(|&q| edge_at(&body, q)).collect();
+    edges.sort();
+    edges.dedup();
+    let foot: Vec<Point3> = edges
+        .iter()
+        .map(|&e| match body.edge(e).unwrap().shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => unreachable!(),
+        })
+        .collect();
+    let b = blended(
+        &body,
+        &[&foot],
+        &Size::Radius(Length::from_mm(2.0)),
+        Section::Circle,
+    );
+    let (r, a) = (2.0, 1.0 - core::f64::consts::FRAC_PI_4);
+    let c = r - (r / 6.0) / a;
+    let round = core::f64::consts::PI * (10.5 + c) * a * r * r;
+    let want = 6000.0 + core::f64::consts::PI * 10.5 * 10.5 * 30.0 + round;
+    assert!(
+        (vol(&b) - want).abs() <= 1e-9 * want,
+        "{} != {want}",
+        vol(&b)
+    );
+    let fronts = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let n = s.frame().z().as_vec();
+                n.y.abs() > 1.0 - 1e-12 && s.frame().origin().y.abs() < 1e-9
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(fronts, 1);
+    assert_eq!(b.faces().count(), 9 + edges.len());
 }

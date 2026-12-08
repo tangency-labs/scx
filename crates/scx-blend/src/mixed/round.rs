@@ -71,7 +71,7 @@ pub(super) fn round_patch(
 
 /// [`round_patch`] of the round surface `surface` of `e` (a cylinder or a torus), read off
 /// a face where no plan holds its run (a round an earlier pass built, row `PF2005`).
-pub(super) fn patch_of(
+pub(crate) fn patch_of(
     surface: &Surface,
     e: EdgeId,
     from: Point3,
