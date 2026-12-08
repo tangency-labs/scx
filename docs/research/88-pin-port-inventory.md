@@ -65316,3 +65316,15 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Truth: the seam angle.** The patch's sides lie on exact rounds, fillets and walls and it is built tangent to them, so the true angle across every patch edge is 0. Measured (worst over 63 stations an edge, both normals at the surfaces' feet): homogeneous 0.1118 deg on the 3x2 corner at r 0.5, 1 and 2 and on the stair, 0.1243 on the creased arm; Euclidean 0.4277 and 0.1003. The worst case of either is the homogeneous one's 0.124 against the Euclidean's 0.428, so the Mixed corner keeps the homogeneous fill. All three cases run through the one site at three_two.rs's `corner` (the second three_two site and concave_nxn's are not reached by them), so a per-site split cannot take the creased arm's better Euclidean seam alone.
 - **Tests.** `corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` now also holds the worst seam angle under 0.112 deg (new helper `worst_seam_degrees`). Removed: none. Mapping: none moved; a PF2385 note on `create_corner_patch_3x2_with`.
 - sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none. pin-shape: none.
+
+## ball-dip-3 slice 2 as built (12-06, area-ball-dip-4-1): PF2346, a creeping leg ends inside the edge when settled
+
+- PF2346: the march's creep reading ended a leg only outside the edge. Inside it, a leg with a rail off its face
+  toward an end the plan settles anyway (`settles` or `runs_out` that way, a rail exited) now ends at its first span
+  whose feet each move less than the tolerance. r 1.9's forward leg crept from the rail exit (t 2.6445) toward a
+  limit point of the sections at t 3.10925422 in 65,536 spans (steps to 2.3e-13; feet under the tolerance from
+  about span 9,000). r1_9 test 61.5 s -> 32.2 s on one host, result unchanged.
+- PF1843's knot-cut condition, first built with this slice, is split off (ruling 12-08) and reworked on its own branch.
+- Tests: PF2346 regression is r1_9 (its time); no new test. None removed.
+- sampled: none. retries: none. slow-downs: none (less work: the leg stops at its first creeping span). solidcore
+  bugs: none. pin-shape: none.
