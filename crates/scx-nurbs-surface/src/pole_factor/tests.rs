@@ -218,12 +218,15 @@ fn the_plane_reading_over_a_pole_holds_the_height_over_the_squared_distance() {
                     let q = h / rho2;
                     let truth = 1.0 / (1.0 + (1.0 - rho2).sqrt());
                     assert!((q.abs() - truth).abs() < 1e-12, "{uu} {vv}: {q} {truth}");
-                    let tol = 1e-12;
+                    // the height within `lean ρ` of `ratio ρ²`
+                    let tol = 1e-12 + read.lean / rho2.sqrt();
+                    assert!(read.lean < 1e-12, "{:?}", read.lean);
                     assert!(
                         read.ratio.lo - tol <= q && q <= read.ratio.hi + tol,
                         "{uu} {vv}: {q} {:?}",
                         read.ratio
                     );
+                    let tol = 1e-12;
                     // the direction: (x, y) is a positive multiple of a point of `along`
                     let l = rho2.sqrt();
                     let [ax, ay] = read.along;
@@ -262,4 +265,80 @@ fn the_plane_reading_over_a_pole_holds_the_height_over_the_squared_distance() {
         p.plane_reading_over([Ivl::new(0.0, 1.0), Ivl::new(0.5, 2.0)], side)
             .is_none()
     );
+}
+
+/// Row `PF2382`: over boxes of the sphere octant's band, `m~` enclosed holds the factor's
+/// own `m~` at every sampled point, which there is along the sphere's normal (the point
+/// itself, the unit sphere's centre at the origin), and is kept from zero along it, on the
+/// side too.
+#[test]
+fn the_reduced_normal_over_a_pole_holds_the_normal_and_its_limit() {
+    use scx_num::interval::Ivl;
+    let s = sphere_octant();
+    let p = &s.pole_factors()[0];
+    let side = [Approach::Above; 2];
+    let steps = 8;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| k as f64 / steps as f64;
+    for i in 0..steps {
+        for j in 0..steps / 2 {
+            let (u, v) = ([at(i), at(i + 1)], [at(j) * 0.25, at(j + 1) * 0.25]);
+            let m = p
+                .reduced_over([Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])], side)
+                .unwrap();
+            for a in 0..=4 {
+                for b in 0..=4 {
+                    let uu = u[0] + (u[1] - u[0]) * f64::from(a) / 4.0;
+                    let vv = v[0] + (v[1] - v[0]) * f64::from(b) / 4.0;
+                    let mf = p.normal_at([uu, vv], side).unwrap();
+                    for (x, e) in mf.iter().zip(m) {
+                        assert!(e.lo - 1e-12 <= *x && *x <= e.hi + 1e-12, "{uu} {vv}");
+                    }
+                    let pt = s.point([uu, vv], side).unwrap();
+                    let c = cross(mf, pt);
+                    assert!(dot(c, c).sqrt() < 1e-9 * dot(mf, mf).sqrt(), "{uu} {vv}");
+                    let along =
+                        m[0] * Ivl::from(pt[0]) + m[1] * Ivl::from(pt[1]) + m[2] * Ivl::from(pt[2]);
+                    assert!(along.lo > 0.0 || along.hi < 0.0, "{uu} {vv}: {along:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF2382`: a side whose control points are one point only to the tolerance is factored
+/// (the offset reads it), but its readings over boxes are not given: the true surface is not
+/// `A + λ R` there, its height has a part that does not vanish at the pole.
+#[test]
+fn a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes() {
+    use scx_num::interval::Ivl;
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let up = 1.0 + f64::EPSILON;
+    let s = rational(
+        2,
+        2,
+        &[
+            &[
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            &[
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            &[
+                ([0.0, 0.0, up], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ],
+    );
+    let poles = s.pole_factors();
+    assert_eq!(poles.len(), 1);
+    let box_ = [Ivl::new(0.25, 0.5), Ivl::new(0.0, 0.125)];
+    let side = [Approach::Above; 2];
+    assert!(poles[0].plane_reading_over(box_, side).is_none());
+    assert!(poles[0].reduced_over(box_, side).is_none());
 }
