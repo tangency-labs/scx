@@ -116,6 +116,7 @@ mod ledge;
 mod lobe_edge_roll;
 mod loft_cut_rim;
 mod loft_square_rim;
+mod made_merge;
 mod mitre_at_scale;
 mod mitre_elbow;
 mod mixed_end_overflow;

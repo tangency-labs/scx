@@ -453,7 +453,7 @@ pub(crate) fn splits_out(
                 retried,
             });
         };
-        if crate::own_splits::put(&mut draft, body, b, &onto, cx).is_none()
+        if crate::own_splits::put(&mut draft, b, &onto, cx).is_none()
             || draft
                 .merge_faces_across(e, &BTreeSet::new(), cx.doc)
                 .is_err()

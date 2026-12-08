@@ -170,6 +170,7 @@ fn loft_guided_within(
     let doc = cx.doc;
     let stop = cx.stop;
     super::leave::plain_only(how.ends)?;
+    super::build::no_corners(how)?;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
     plan.owe(cx);
