@@ -110,6 +110,7 @@ mod continued;
 mod flip;
 mod nodes;
 mod reach;
+mod saddle_end;
 mod split;
 mod step;
 mod touch;
@@ -288,7 +289,7 @@ pub fn replace_faces(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
-        BTreeMap::new(),
+        (BTreeMap::new(), BTreeMap::new()),
         Finish::Oriented,
         (BTreeSet::new(), Pinches::Part),
         cx,
@@ -359,7 +360,7 @@ pub fn replace_faces_crossing(
         body,
         with,
         (given, images),
-        BTreeMap::new(),
+        (BTreeMap::new(), BTreeMap::new()),
         Finish::Crossing,
         (BTreeSet::new(), Pinches::Part),
         cx,
@@ -397,6 +398,11 @@ pub enum Offsetting<'a> {
 /// method (an offset's tangent-ended crease met at stations, row `PF1511`): each such edge is
 /// written with its record, and its pcurves are fitted within it.
 ///
+/// `fits` are the certified fit accuracies of the new surfaces that are fitted nets (an
+/// offset's net, within its bound of the exact offset): where a traced section misses a known
+/// vertex at a saddle junction of two surfaces, at least one such, it may end there
+/// (`saddle_end`, row `PF2256`).
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
@@ -404,6 +410,7 @@ pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
+    fits: BTreeMap<FaceId, Accuracy>,
     images: BTreeMap<VertexId, Point3>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
@@ -416,7 +423,7 @@ pub fn replace_faces_opened(
         body,
         with,
         (given, images),
-        records,
+        (records, fits),
         Finish::Crossing,
         opening,
         cx,
@@ -445,7 +452,7 @@ fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
-    records: BTreeMap<EdgeId, Arc<Recorded>>,
+    (records, fits): (BTreeMap<EdgeId, Arc<Recorded>>, BTreeMap<FaceId, Accuracy>),
     finish: Finish,
     (open, pinches): (BTreeSet<FaceId>, Pinches),
     cx: &mut Cx<'_>,
@@ -459,6 +466,7 @@ fn replace_judged(
         carry,
         given,
         records,
+        fits,
         images,
         finish,
         open,
@@ -583,6 +591,7 @@ pub fn replace_faces_given(
         carry: None,
         given,
         records: BTreeMap::new(),
+        fits: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
@@ -601,6 +610,9 @@ pub(crate) struct Known {
     /// ([`replace_faces_opened`]): each such edge is written with its record, so its pcurves
     /// are fitted within it.
     pub(crate) records: BTreeMap<EdgeId, Arc<Recorded>>,
+    /// The certified fit accuracies of new surfaces that are fitted nets
+    /// ([`replace_faces_opened`]).
+    pub(crate) fits: BTreeMap<FaceId, Accuracy>,
     /// Smooth vertices' images ([`replace_faces_crossing`]).
     pub(crate) images: BTreeMap<VertexId, Point3>,
     /// How the result is finished, as the caller decides.
@@ -659,6 +671,7 @@ pub(crate) fn replace_carrying(
         carry,
         given: BTreeMap::new(),
         records: BTreeMap::new(),
+        fits: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
@@ -1027,6 +1040,7 @@ fn replace_core(
         no_wide: false,
         feet: Feet::default(),
         sampled: Some(Sampled::default()),
+        fits: std::mem::take(&mut known.fits),
         noded: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
@@ -1065,12 +1079,14 @@ fn replace_core(
     known.carry = work.carry.take();
     known.given = std::mem::take(&mut work.given);
     known.images = std::mem::take(&mut work.images);
+    known.fits = std::mem::take(&mut work.fits);
     let plan = planned?;
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
     let Sampled {
         edges: sampled,
         caps,
+        saddle,
         ..
     } = work.sampled.take().unwrap_or_default();
     let mut dropped_from: Vec<FaceId> = Vec::new();
@@ -1118,6 +1134,18 @@ fn replace_core(
             Some(&dev) => Some(Sampled::record(dev)),
             None => known.records.get(e).cloned(),
         };
+    }
+    // An edge ended on a vertex at a saddle junction: the miss is the vertex's, owed its
+    // reach's proof, never the edge's (research 98: an end miss is no distance from the
+    // surfaces, so it must not loosen the edge's pcurves or its faces).
+    for (v, miss) in saddle.values() {
+        let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
+        let mut r = saddle_end::record(*miss);
+        if let Some(old) = rec.accuracy.as_deref() {
+            r.acc = if old.acc > r.acc { old.acc } else { r.acc };
+            r.basis = r.basis.join(old.basis);
+        }
+        rec.accuracy = Some(Arc::new(r));
     }
     let mut faces = plan.faces;
     let mut capping = Vec::new();
@@ -1634,6 +1662,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
+    /// The certified fit accuracies of the new surfaces that are fitted nets ([`Known`]).
+    pub(crate) fits: BTreeMap<FaceId, Accuracy>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
@@ -1650,6 +1680,9 @@ pub(crate) struct Sampled {
     caps: Vec<cap::Cap>,
     /// Where each edge at a capped vertex now ends there.
     ends: BTreeMap<(EdgeId, VertexId), Point3>,
+    /// The edges ended on a vertex their section misses at a saddle junction of fitted
+    /// surfaces ([`saddle_end`], row `PF2256`), with the vertex missed and the miss.
+    saddle: BTreeMap<EdgeId, (VertexId, Accuracy)>,
 }
 
 impl Sampled {
@@ -3378,6 +3411,58 @@ impl Work<'_, '_> {
         }
     }
 
+    /// A piece through one of `ends` within the tolerance that misses the other by `d`, taken
+    /// as edge `e`'s curve ended on that vertex where the vertex is a saddle junction of the
+    /// edge's two fitted surfaces and `d` is within the reach their fit accuracies give it
+    /// ([`saddle_end::reach`], row `PF2256`, the pin's `end_on_previous_tangent`), with the
+    /// miss and which of `ends` it misses (0 or 1). Only where the work records sampled
+    /// edges. Retire after AR-1.
+    fn saddle_ended<'p>(
+        &mut self,
+        e: EdgeId,
+        pieces: &'p [IntersectionCurve],
+        ends: [Point3; 2],
+    ) -> Result<Option<(&'p IntersectionCurve, usize, Accuracy)>, LocalError> {
+        if self.sampled.is_none() || self.fits.is_empty() {
+            return Ok(None);
+        }
+        let faces = self.fins(e)?;
+        if !faces.iter().any(|f| self.fits.contains_key(f)) {
+            return Ok(None);
+        }
+        // The reach about each end, read once and only where a piece misses that end.
+        let mut reach: BTreeMap<usize, Option<f64>> = BTreeMap::new();
+        for pc in pieces {
+            let mut d = [f64::INFINITY; 2];
+            for (dk, &p) in d.iter_mut().zip(&ends) {
+                if let Ok(i) = self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
+                    *dk = i.foot().distance;
+                }
+            }
+            let [d0, d1] = d;
+            let [p0, p1] = ends;
+            for (k, held, miss, at) in [(0, d1, d0, p0), (1, d0, d1, p1)] {
+                if !(held <= self.tol && miss > self.tol) {
+                    continue;
+                }
+                let r = if let Some(&r) = reach.get(&k) {
+                    r
+                } else {
+                    let r = saddle_end::reach(self, faces, at)?;
+                    reach.insert(k, r);
+                    r
+                };
+                if let Some(r) = r
+                    && miss <= r
+                    && let Some(acc) = Accuracy::new(Length::from_mm(miss))
+                {
+                    return Ok(Some((pc, k, acc)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Two traced pieces of a closed section joined end to end where the edge's ends `ends`
     /// lie one on each, across the point the trace split the loop at (a cylinder and a cone
     /// with parallel axes, a lens of the cone cut off the cylinder's rim: the section is split
@@ -3580,6 +3665,21 @@ impl Work<'_, '_> {
                         sampled.edges.insert(e, dev);
                     }
                     Some(joint)
+                } else if let Some((pc, k, miss)) = self.saddle_ended(e, ps, [p0, p1])? {
+                    // The miss is the end's, recorded on the vertex it misses (the pin raises
+                    // a vertex for a vertex-edge gap); the curve, a traced section on both
+                    // surfaces, keeps its own trace's record (research 98, ruling (i)).
+                    let v = if k == 0 { v0 } else { v1 };
+                    if let Some(sampled) = self.sampled.as_mut() {
+                        if let Curve::Nurbs(n) = &pc.curve
+                            && let Some(&(_, dev)) =
+                                sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
+                        {
+                            sampled.edges.insert(e, dev);
+                        }
+                        sampled.saddle.insert(e, (v, miss));
+                    }
+                    Some(pc.curve.clone())
                 } else {
                     None
                 };

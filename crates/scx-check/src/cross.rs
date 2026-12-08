@@ -310,6 +310,7 @@ use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -494,6 +495,141 @@ const fn analytic(s: &Surface) -> bool {
     !matches!(s, Surface::Nurbs(_))
 }
 
+/// The largest record of the rim edges and vertices of either face that may lie where the
+/// two meet (research 98; rulings 12-08 PF2329 S2 pair reach, option (c)). An edge counts
+/// where its box, grown by its own record, meets the overlap of the faces' boxes. A vertex
+/// counts where its grown box meets that overlap and, unless both faces reach it, where it
+/// may lie within its record and the resolution of the other face's surface
+/// ([`within_surface`]): a face's axis box is too loose a test for a point (shell/26766's
+/// saddle-end vertex, 8.65e-3, sits inside the box of a slanted face that never comes near
+/// it). A record counts where it is: one on a part of a rim the other face does not reach
+/// does not loosen the pair, while one beside the overlap does, shared or not (the shared
+/// boundary alone is too narrow for `rig_1207`'s round). `None` where none is recorded
+/// there; where a face has no box, every rim edge record counts.
+fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
+    let overlap = match (a.bounding_box(), b.bounding_box()) {
+        // Boxes apart: no point of either rim is near the other face.
+        (Some(x), Some(y)) => Some(x.intersect(y)?),
+        _ => None,
+    };
+    let near = |bx: Option<Extent3d>| match (overlap, bx) {
+        (Some(o), Some(bx)) => !bx.are_disjoint(&o, 0.0),
+        _ => true,
+    };
+    let mut edges = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
+    let mut worst: Option<Accuracy> = None;
+    let mut take = |r: Accuracy| {
+        if worst.is_none_or(|w| r > w) {
+            worst = Some(r);
+        }
+    };
+    for f in [a, b] {
+        for u in f.uses() {
+            let e = u.edge();
+            if !edges.insert(e.id()) {
+                continue;
+            }
+            if let Some(r) = e.accuracy()
+                && near(e.bounding_box())
+            {
+                take(r.acc);
+            }
+            for v in [e.start(), e.end()] {
+                if !vertices.insert(v.id()) {
+                    continue;
+                }
+                if let Some(r) = v.accuracy()
+                    && near(v.bounding_box())
+                    && vertex_near(v, a, b, r.acc, zone)
+                {
+                    take(r.acc);
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// Whether the vertex `v` of a pair's rims, recorded `acc`, may reach the pair: at once where
+/// both faces reach it, else where it may lie within `acc` and `zone` of the surface of the
+/// face whose rim it is not on.
+fn vertex_near(
+    v: scx_brep::Vertex<'_>,
+    a: Face<'_>,
+    b: Face<'_>,
+    acc: Accuracy,
+    zone: f64,
+) -> bool {
+    let reaches = |f: Face<'_>| f.uses().any(|u| u.edge().ends().contains(&v.id()));
+    let reach = acc.length().mm() + zone;
+    [a, b]
+        .into_iter()
+        .all(|f| reaches(f) || within_surface(f, v.point(), reach, zone))
+}
+
+/// Whether `p` may lie within `reach` of `face`'s surface over the face's uv box: `false`
+/// only where certified enclosures of the surface over a cover of that box all lie farther
+/// than `reach` (the face lies on its surface inside that box, so this bounds its distance to
+/// the face too). A branch and bound on the least distance: the cell whose enclosure is
+/// nearest `p` is taken first; once that nearest lower bound is past `reach`, every cell is;
+/// a cell whose middle's point is within `reach` decides near; any other is split in four.
+/// A cell whose enclosure is within the resolution `zone` of `p`, or that cannot be split,
+/// counts as near (so near may be up to the zone past `reach`). Without a uv box or an
+/// enclosure, near.
+fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
+    let Some(uv) = face.uv_box() else {
+        return true;
+    };
+    let surface = face.surface();
+    let lower = |c: Extent2d| {
+        surface.box_over(c).map(|bx| {
+            let iv = [
+                Ivl::new(bx.x_min(), bx.x_max()),
+                Ivl::new(bx.y_min(), bx.y_max()),
+                Ivl::new(bx.z_min(), bx.z_max()),
+            ];
+            (box_lower(p, &iv), bx.max_length())
+        })
+    };
+    let Some((d, len)) = lower(uv) else {
+        return true;
+    };
+    let mut cells = vec![(d, len, uv)];
+    loop {
+        let Some(k) = cells
+            .iter()
+            .enumerate()
+            .min_by(|x, y| x.1.0.total_cmp(&y.1.0))
+            .map(|(k, _)| k)
+        else {
+            return false;
+        };
+        let (d, len, c) = cells.swap_remove(k);
+        if d > reach {
+            return false;
+        }
+        let m = c.mid();
+        if (surface.point(m) - p).length() <= reach || len <= zone {
+            return true;
+        }
+        let (lo, hi) = (c.min(), c.max());
+        if !(lo.x < m.x && m.x < hi.x && lo.y < m.y && m.y < hi.y) {
+            return true;
+        }
+        for (x0, x1) in [(lo.x, m.x), (m.x, hi.x)] {
+            for (y0, y1) in [(lo.y, m.y), (m.y, hi.y)] {
+                let Some((q, (d, len))) =
+                    Extent2d::from_bounds(x0, y0, x1, y1).and_then(|q| lower(q).map(|l| (q, l)))
+                else {
+                    return true;
+                };
+                cells.push((d, len, q));
+            }
+        }
+    }
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face,
 /// for the pairs after this one.
@@ -509,8 +645,19 @@ fn pair(
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let (ia, ib) = (a.id(), b.id());
-    // The faces as wholes, boundaries included: their rims' records (research 98).
-    let accs = [a, b].map(|f| f.rim_accuracy().unwrap_or(Accuracy::ZERO));
+    // Each face's accuracy joined with the records of the rim edges and vertices near where
+    // the two may meet ([`records_near`]): the pair may cross by such an entity's miss.
+    let near = records_near(a, b, body.resolution().zone().mm());
+    let accs = [a, b].map(|f| match (f.accuracy(), near) {
+        (Some(x), Some(n)) => {
+            if n > x {
+                n
+            } else {
+                x
+            }
+        }
+        (x, n) => x.or(n).unwrap_or(Accuracy::ZERO),
+    });
     let res = body.resolution();
     // The coincidence reach the boolean reads (PF1179, one rule kernel-wide): the tolerance
     // and the rounding of the copies past it, at the largest coordinate the body reaches, so
@@ -3393,6 +3540,176 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// Ruling 12-08 PF2329 S2 (c): a point inside a slanted face's axis box but away from its
+    /// plane is not within reach of it. A unit block turned 45 degrees about z: for each side
+    /// face, a corner of its axis box's middle section lies `d` (0.5 here) from its plane, so it is proved
+    /// apart at a reach a tenth under `d` and may reach at one a tenth past it.
+    #[test]
+    fn a_point_in_a_slanted_faces_box_is_not_near_it() {
+        let doc = Document::default();
+        let Some(frame) = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        ) else {
+            panic!("frame")
+        };
+        let Ok(made) = scx_testkit::bodies::made::block(&frame, [Length::from_mm(1.0); 3], &doc)
+        else {
+            panic!("block")
+        };
+        let zone = made.body.resolution().zone().mm();
+        let mut slanted = 0;
+        for f in made.body.faces() {
+            let pts: Vec<Point3> = f
+                .uses()
+                .filter_map(|u| {
+                    made.body
+                        .vertex(u.edge().ends()[0])
+                        .map(scx_brep::Vertex::point)
+                })
+                .collect();
+            let (Some(&o), Some(bx)) = (pts.first(), f.bounding_box()) else {
+                panic!("face")
+            };
+            let Some(n) = pts
+                .iter()
+                .flat_map(|&p| pts.iter().map(move |&q| (p - o).cross(q - o)))
+                .max_by(|x, y| x.length().total_cmp(&y.length()))
+                .and_then(Vec3::normalized)
+            else {
+                panic!("normal")
+            };
+            if n.z.abs() > 0.5 || n.x.abs() > 0.99 || n.y.abs() > 0.99 {
+                continue;
+            }
+            slanted += 1;
+            // The corner of the box's middle section farthest from the plane.
+            let z = bx.mid().z;
+            let Some((c, d)) = [
+                (bx.x_min(), bx.y_min()),
+                (bx.x_min(), bx.y_max()),
+                (bx.x_max(), bx.y_min()),
+                (bx.x_max(), bx.y_max()),
+            ]
+            .map(|(x, y)| {
+                let c = Point3::new(x, y, z);
+                (c, (c - o).dot(*n).abs())
+            })
+            .into_iter()
+            .max_by(|x, y| x.1.total_cmp(&y.1)) else {
+                panic!("corner")
+            };
+            assert!(d > 0.4, "{}: {d}", f.id());
+            assert!(!within_surface(f, c, 0.9 * d, zone), "{}: apart", f.id());
+            assert!(within_surface(f, c, 1.1 * d, zone), "{}: near", f.id());
+        }
+        assert_eq!(slanted, 4, "four slanted sides");
+    }
+
+    /// Ruling 12-08 PF2329 S2 (pair reach): a face pair takes the records of the rim edges and
+    /// vertices whose grown boxes meet the overlap of the faces' boxes, not the whole rim and
+    /// not only the boundary the two share. On a unit block, the top face's edge opposite the
+    /// edge it shares with a side face (and that far edge's vertices) records 2e-3 and 3e-3:
+    /// the whole rim reads 3e-3, the pair reads nothing. A record on the top's edge beside the
+    /// shared one, which the side face does not use, reaches the pair (it ends on the overlap);
+    /// so does one on the shared edge.
+    #[test]
+    fn a_pair_takes_the_records_near_its_overlap_only() {
+        let doc = Document::default();
+        let Ok(made) =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &doc)
+        else {
+            panic!("block")
+        };
+        let block = made.body;
+        let measured = |mm: f64| {
+            let Some(acc) = Accuracy::new(Length::from_mm(mm)) else {
+                panic!("accuracy")
+            };
+            Some(Arc::new(scx_num::cert::Recorded {
+                acc,
+                basis: scx_num::cert::Basis::Measured,
+            }))
+        };
+        let Some(top) = block.faces().next() else {
+            panic!("face")
+        };
+        let ends = |e: EdgeId| {
+            let Some(edge) = block.edge(e) else {
+                panic!("edge")
+            };
+            edge.ends()
+        };
+        let top_edges: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
+        let shared = top_edges[0];
+        let Some(side) = block
+            .faces()
+            .find(|f| f.id() != top.id() && f.uses().any(|u| u.edge().id() == shared))
+        else {
+            panic!("the face across the shared edge")
+        };
+        let [s0, s1] = ends(shared);
+        let touches = |e: EdgeId| ends(e).iter().any(|v| *v == s0 || *v == s1);
+        let (Some(&far), Some(&beside)) = (
+            top_edges.iter().find(|&&e| !touches(e)),
+            top_edges.iter().find(|&&e| e != shared && touches(e)),
+        ) else {
+            panic!("a quad's edges")
+        };
+        assert!(
+            !side.uses().any(|u| u.edge().id() == beside),
+            "the side face does not use the edge beside"
+        );
+        let (ia, ib) = (top.id(), side.id());
+        let with = |edge: Option<(EdgeId, f64)>, vertex: Option<(VertexId, f64)>| {
+            let mut d = block.edit();
+            if let Some((e, mm)) = edge {
+                let Some(g) = d.edge_mut(e) else {
+                    panic!("edge")
+                };
+                g.accuracy = measured(mm);
+            }
+            if let Some((v, mm)) = vertex {
+                let Some(r) = d.vertex_mut(v) else {
+                    panic!("vertex")
+                };
+                r.accuracy = measured(mm);
+            }
+            let Ok((b, _)) = d.finish(&doc) else {
+                panic!("finish")
+            };
+            b
+        };
+        let near = |b: &Brep| {
+            let (Some(a), Some(c)) = (b.face(ia), b.face(ib)) else {
+                panic!("faces")
+            };
+            (
+                records_near(a, c, b.resolution().zone().mm()).map(|r| r.length().mm()),
+                a.rim_accuracy().map(|r| r.length().mm()),
+            )
+        };
+        let close = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() <= 1e-12);
+        // Far: the whole rim would read it, the pair does not.
+        let far_v = ends(far)[0];
+        let (got, rim) = near(&with(Some((far, 2e-3)), Some((far_v, 3e-3))));
+        assert_eq!(got, None, "the far edge and vertex do not reach the pair");
+        assert!(close(rim, 3e-3), "the whole rim reads them: {rim:?}");
+        // Beside: not shared, but ending on the overlap.
+        let (got, _) = near(&with(Some((beside, 2e-3)), None));
+        assert!(
+            close(got, 2e-3),
+            "the edge beside reaches the pair: {got:?}"
+        );
+        // Shared edge, and a vertex of it.
+        let (got, _) = near(&with(Some((shared, 2e-3)), Some((s1, 3e-3))));
+        assert!(
+            close(got, 3e-3),
+            "the shared boundary reaches the pair: {got:?}"
+        );
+    }
 
     /// SD47 (module doc, "Asks apart"): two parallel planes `d` apart are apart at any
     /// reach under `d` and not at one past it; boxes that overlap are never apart.

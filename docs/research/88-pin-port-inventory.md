@@ -65366,3 +65366,50 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - **Tests.** `a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` now runs each depth with the seam off the line and on it (the pin's frame, along -z). `SUNK_REFUSED` is now empty: d = 1e-5 builds in both, two solids, Full-proved, volume within the closed form. `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching` gains a `rod` seam variant (0.6131 rad), which builds at every eps. Removed: the `"d 0.00001 Union: non_manifold"` expectation, on purpose (it now builds).
 - **Cost.** Only contacts the exact writer refuses reach the fit (before, they were refused): no added work on cases that built before.
 - Mapping: none (the pin fits any loop's edge; this is the scx loops writer's rule applied at the slit). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ssi-field-2 slice 2 as built (12-06, area-ssi-field-2-2, WIP): PF2256, a section ended on a saddle junction it misses
+
+- Cause (shell/26766, edge e10 between the cylinder f3 and the offset NURBS net f5): the nets' fit error parts the true X at the three-branch junction into a hyperbola; the traced pieces pass 8.654e-3 and 8.663e-3 from the vertex, so no piece holds both ends within the tolerance (2e-5) and the replacement refused `GapDoesNotClose` (`offset_unsupported_topology_change`).
+- Change (the pin's `end_on_previous_tangent`, #27200, in scx's route): `replace::saddle_end::reach` and `Work::saddle_ended`. Where no piece holds both ends, a piece through one end within the tolerance that misses the other by `d` is taken when that vertex is within each face's allowance of its new surface and `d <= r = (sin t + sqrt(sin^2 t + 2 lambda eps)) / lambda`: `eps` the faces' certified fit accuracies (`Work::fits`, from scx-offset's `Meet::Net` bound; the point tolerance for a face with none), `t` the normals' angle, `lambda` the smaller |eigenvalue| of `II_A - II_B` at the vertex's feet. The edge is recorded Sampled `Owed::SaddleReach` (172) with accuracy `d`. Only where the work records sampled edges and at least one face is a fitted net. Retire after AR-1.
+- Result: 26766 e10 is ended (miss 8.654e-3, reach 4.486e-2); the replacement passes; the shell then fails `offset_exhausted` in `join::gate` (the pair check, curve-to-surface gap enclosures, ~490 s): not yet built.
+- Tests: scx-local `replace::saddle_end::tests::crossed_tangent_cylinders_part_by_the_saddle_reach` (closed form `2 sqrt(eps)`), `parallel_tangent_cylinders_have_no_saddle_reach`. None removed.
+- sampled: `replace/saddle_end.rs` reach, Owed::SaddleReach (third-order remainder over the disc; PF2310). retries: none (decided after the pieces are traced, before any refusal; no step repeated). slow-downs: the gate after it runs to the budget on 26766 (refused before at ~4 s; now `offset_exhausted` at ~497 s): not acceptable as is, WIP. solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-2 slice 2 as built (12-08, PF2329 S2 + PF2256)
+
+- (a) `scx_brep::pcurve`: an edge's end claim (`Claim::EndsAtVertex`) no longer widens the
+  pcurve fitter's reach or aim; a measured or other certified record still does. Test
+  `an_end_claim_does_not_widen_the_pcurve_reach` (both ways).
+- (b) PF2256 (ssi-field-2's `ddf90f160`, rebased): the saddle end's miss is recorded on the
+  end vertex it misses (Sampled, `Owed::SaddleReach`), not the edge. shell/26766 built truth
+  (24 s case, 16 s call, 8 s check, 1 warned, 0 fail); was refused
+  `offset_unsupported_topology_change` with pin=built.
+- sampled: saddle_end reach `Owed::SaddleReach` (now on the vertex). retries: none.
+  slow-downs: none (26766 newly built, 24 s). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-3 slice 1 as built (12-08, PF2329 S2 pair reach)
+
+- Ruling 12-08 PF2329 S2 pair reach, then option (c): `scx_check::cross::pair` reads each face's
+  accuracy joined with `records_near`: the records of rim edges and vertices of either face
+  that may lie where the two meet. An edge counts where its box (grown by its own record)
+  meets the overlap of the faces' boxes. A vertex counts where its grown box meets that
+  overlap and, unless both faces reach it, where `within_surface` cannot prove it farther
+  than its record plus the resolution from the other face's surface (a branch and bound on
+  certified enclosures `Surface::box_over` over the face's uv box; the nearest cell first).
+  `scx_brep::Vertex::bounding_box` added (as `Edge::bounding_box`).
+- Why (c): with the box-overlap rule alone shell/26766 #2 exhausted again (`offset_exhausted`,
+  584 s): its saddle-end vertex v2 (8.654e-3, Owed::SaddleReach) lies inside the axis box of
+  the big slanted face f2, which never comes near it, so f1-f2, f2-f3 and f2-f5 widened from
+  ~1e-8 to 8.65e-3. The whole rim (S1) exhausts too; the shared boundary alone fails
+  rig_1207's work bound.
+- Results: shell/26766 built truth; rig_1207 work 194,853 (bound 208,268, unchanged; the shared-boundary WIP spent 259,483);
+  defeature_replay_count pass; scx-boolean pf48_49 pass. Bound count: 119 `within_surface`
+  calls over 26766 + rig_1207 + defeature_replay, 5 to 45 enclosures each.
+- Tests: scx-check `cross::tests::a_pair_takes_the_records_near_its_overlap_only` (negative:
+  a far edge and vertex the whole rim reads do not reach the pair; an unshared edge beside
+  the overlap and the shared boundary do), `a_point_in_a_slanted_faces_box_is_not_near_it`
+  (a point in a 45-degree face's axis box, 0.5 off its plane, apart at 0.9 d, near at 1.1 d).
+  None removed.
+- sampled: none new (v2's record is the existing Owed::SaddleReach). retries: none.
+  slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
+  (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.

@@ -61,7 +61,7 @@ use scx_local::{
 };
 use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Sense;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
@@ -595,16 +595,20 @@ fn replaced_on_nets(
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let mut fits: BTreeMap<FaceId, Accuracy> = BTreeMap::new();
     for (face, _, along, meet) in made {
         match meet {
             Meet::Exact(s) => {
                 nets |= matches!(s, Surface::Nurbs(_));
                 with.push((face, s));
             }
-            Meet::Net { net, exact } => {
+            Meet::Net { net, exact, bound } => {
                 nets = true;
                 with.push((face, net));
                 exacts.insert(face, exact);
+                if let Some(acc) = Accuracy::new(Length::from_mm(bound)) {
+                    fits.insert(face, acc);
+                }
             }
             Meet::Round(round) => {
                 nets = true;
@@ -637,6 +641,7 @@ fn replaced_on_nets(
             body,
             &with,
             (given, records),
+            fits,
             images,
             offsetting,
             cx,
@@ -678,8 +683,15 @@ fn replaced_on_nets(
         given.insert(e, s.curve);
         records.insert(e, s.record);
     }
-    let mut made =
-        scx_local::replace_faces_opened(body, &with, (given, records), images, offsetting, cx);
+    let mut made = scx_local::replace_faces_opened(
+        body,
+        &with,
+        (given, records),
+        fits,
+        images,
+        offsetting,
+        cx,
+    );
     if let Ok(done) = &mut made {
         if !rounds.is_empty() {
             done.body = moved_round::recorded(&done.body, &rounds, cx)?;

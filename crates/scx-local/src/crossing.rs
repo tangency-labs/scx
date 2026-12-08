@@ -655,6 +655,7 @@ fn resolve_face(
                     no_wide: false,
                     feet: crate::feet::Feet::default(),
                     sampled: None,
+                    fits: BTreeMap::new(),
                     noded: Vec::new(),
                     held: crate::delete::Held::WORLD,
                     open: BTreeSet::new(),
