@@ -2918,3 +2918,40 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
         }
     }
 }
+
+/// Blend-track stand-ins (credit @dudedagger42) where scx built a wrong body and the pin
+/// refuses: each now refuses too. 20516 #3 (row `PF2366`): the 3x2 corner's crossing lies past
+/// the side face's 7.5r extension (the pin's `IntersectionEndsOffFace`); 20980 r4 #8 (row
+/// `PF2367`): the side turn's mitre closed on its tangent end by a kinked chord (the pin's
+/// `SrfSrfNoCurveThroughEnds`).
+#[test]
+fn bt_wrong_bodies_the_pin_refuses_are_refused() {
+    for (case, call, why) in [
+        (
+            "20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5",
+            3,
+            "blend_corner_solve",
+        ),
+        (
+            "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4",
+            8,
+            "",
+        ),
+    ] {
+        let cs: Vec<Call> = calls_in(&bt_corpus(), |n| n == case)
+            .into_iter()
+            .filter(|c| c.index == call)
+            .collect();
+        assert_eq!(cs.len(), 1, "{case}#{call}");
+        for c in &cs {
+            match scx_built(c, |_, _, _, _, _| ()) {
+                Ok(()) => panic!("{case}#{call}: built"),
+                Err(l) => assert!(
+                    matches!(l, Land::Refused(_) | Land::Unsupported(_)) && l.why().contains(why),
+                    "{case}#{call}: {}",
+                    l.why()
+                ),
+            }
+        }
+    }
+}

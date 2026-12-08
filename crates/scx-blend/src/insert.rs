@@ -874,6 +874,15 @@ impl InsertError {
             | Self::ViaSetback {
                 why: SetbackWhy::AtEnd,
                 ..
+            }
+            // the 3x2 corner's crossing past the side face's extension: the pin refuses it
+            // (row `PF2366`)
+            | Self::CornerSolve {
+                cause:
+                    CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
+                        step: crate::mixed::ThreeTwoStep::PastSideExtension { .. },
+                    }),
+                ..
             } => ErrorKind::Refused,
             Self::Unrolled { why, .. } if why.refuses() => ErrorKind::Refused,
             Self::Overflow(_)
@@ -6431,7 +6440,7 @@ fn once_routed(
             CornerRoute::ThreeTwo { edges } => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::corner(
-                    body, plan, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
+                    body, plan, asks, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);
