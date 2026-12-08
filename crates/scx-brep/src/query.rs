@@ -17,7 +17,7 @@ use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
 use crate::id::ShellId;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
-use crate::view::{Edge, Face, Finished, Stage};
+use crate::view::{Edge, Face, Finished, Stage, Vertex};
 
 impl LoopRecord {
     /// Whether this loop alone bounds a region from outside on `surface`, proved:
@@ -183,6 +183,14 @@ impl Edge<'_, Finished> {
             self.geom,
             Finished::look(self.at.body).resolution,
         )
+    }
+}
+
+impl Vertex<'_, Finished> {
+    /// A box holding the vertex, grown by its accuracy and the body's resolution.
+    #[must_use]
+    pub fn bounding_box(self) -> Option<Extent3d> {
+        vertex_box(self.record(), Finished::look(self.at.body).resolution)
     }
 }
 

@@ -1212,3 +1212,31 @@ fn the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone() {
         }
     }
 }
+
+/// Row `PF2402`: the slope's edge with the edge above it, one chain through the vertex where
+/// the cove meets the wall. The pin builds every size below (pin ba1011fe0d, 12-08, this part
+/// made there) with 16 faces, 38 edges and 24 vertices: its one spine through the chain
+/// (`create_smooth_edge_sequence`) carries the slope's round on past the vertex to where its
+/// rail leaves the cove (the Join's `RailXEdgeuse`). scx gives the pin's volume (within 1e-8)
+/// with one face more, 17, 40 and 25: on this part the slope's edge is not a fitted spline, so
+/// the joined spine of row `PF2333` is not built and a roll-on piece stays. Held to scx's
+/// counts until `PF2402` lands.
+#[test]
+fn the_slope_and_up_edges_are_the_pins_volume_with_one_face_more_until_pf2402() {
+    let part = part();
+    // the size, the pin's volume
+    let rows = [
+        (round(0.5), 33_231.618_128_714),
+        (round(1.0), 33_230.798_149_785),
+        (chamfer(0.5), 33_231.239_523_269),
+        (chamfer(1.0), 33_229.355_110_950),
+    ];
+    for (size, pin) in rows {
+        let asks = set_ask(&part, &[SLOPE, UP], size.clone());
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        sound(&out);
+        assert_eq!(counts(&out), [17, 40, 25], "{size:?}");
+        let v = vol(&out);
+        assert!((v - pin).abs() <= 1e-8, "{size:?}: {v} against {pin}");
+    }
+}

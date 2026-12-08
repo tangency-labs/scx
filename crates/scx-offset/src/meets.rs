@@ -73,6 +73,8 @@ pub(crate) enum Meet {
         net: Surface,
         /// The exact offset.
         exact: Surface,
+        /// The net's certified bound from the exact offset (its fit accuracy).
+        bound: f64,
     },
     /// The fitted net of a round moved along its normals, and its rails on it.
     Round(MovedRound),
@@ -168,6 +170,7 @@ pub(crate) fn meet_surface(
     Ok(Meet::Net {
         net,
         exact: made.surface.clone(),
+        bound: o.bound(),
     })
 }
 

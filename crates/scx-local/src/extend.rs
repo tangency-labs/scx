@@ -499,6 +499,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 no_wide: false,
                 feet: crate::feet::Feet::default(),
                 sampled: None,
+                fits: BTreeMap::new(),
                 noded: Vec::new(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
