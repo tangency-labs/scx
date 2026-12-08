@@ -65430,3 +65430,24 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - sampled: none new (v2's record is the existing Owed::SaddleReach). retries: none.
   slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
   (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.
+
+## ball-dip-4 slice 2 as built (12-06, area-ball-dip-4-2): PF1843's knot-line condition closed as not needed
+
+- PF1843 (BD3-1) leaves a span whose pcurve turns and that crosses a knot line to the knot cut, not limited whole.
+  ball-dip-3 then built the 12-08 condition that the turn must lie on the line (the cut's velocity on the turning
+  axis none to rounding), refusing otherwise (`TurnOffKnot`). That regressed 3604#6, bulge48.11/48.2, the
+  cylinder-foot round, pf87's half torus and pin_move_2b's coil twin (CI 48170534595).
+- Reworked per the second 12-08 ruling: the cut was solved first in `limit` and reused by `Verdict::Knot`, with the
+  span deferred only where the turn was proved on the line and otherwise limited whole. Every other case then
+  matched main (bend_ends' rim crossing proved on the line, velocities 3e-17 and 8e-16), but bulge48.11 again fell
+  to sampled RibTrace. Its cut at (46.364, 18.923, 10.0) has turning-axis velocities 6.7e-3 and 1.25e-6: off the
+  line. Limited whole, the end velocity is cut to none and the tangent defect stays.
+- The premise was false, and main is right without it. After the knot cut, a half that still turns keeps
+  `spans.turns`, so `limit` skips it and `Verdict::Turn` cuts it at its own extreme (`turn_vert`, a solved vertex).
+  A turn off the line is cut twice (knot, then extreme), not limited, and nothing is assumed or sampled. Coordinator
+  ruling 12-08 (option A): close the condition as not needed. No code change. The comment in `limit` now says this.
+- Test: scx-ssi `a_turn_off_the_knot_line_a_span_crosses_is_cut_at_its_own_extreme`. A ball of radius 1.5 and a
+  plane z = sqrt(1.25) with a knot line 0.9 along its u (unit circle); the span from 15 to 50 degrees crosses the
+  line at 19.2 degrees and turns at 45. Certify puts a vertex on the line and one at the turn (u velocity none), and
+  keeps both ends' velocities. With the pre-PF1843 limit (cut spans limited whole) it fails: no vertex at the turn.
+- sampled: none. retries: none. slow-downs: none (no behaviour change). solidcore bugs: none. pin-shape: none.
