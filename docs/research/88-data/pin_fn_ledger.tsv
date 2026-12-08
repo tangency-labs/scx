@@ -21058,7 +21058,7 @@ solidcore::primitive::primitive_creation::p3::sweeps::spline_ends_on_axis	solidc
 solidcore::prism::arc_conversion::<PathRefusal as Display>::fmt	solidcore-sweep	prism/arc_conversion.rs	45	3	planar	replaced	scx typed error causes (thiserror Display); 04 §1 typed errors	JUDGED	R2	
 solidcore::prism::arc_conversion::Piece::invalid	solidcore-sweep	prism/arc_conversion.rs	165	6	planar	replaced	direct call of `to_string` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::arc_conversion::invalid	solidcore-sweep	prism/arc_conversion.rs	173	6	planar	replaced	direct call of `into` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::prism::arc_conversion::admit_path	solidcore-sweep	prism/arc_conversion.rs	186	25	planar	ported	scx_planar::arc_conversion::admit_path	JUDGED	R8	distinct name in home crate
+solidcore::prism::arc_conversion::admit_path	solidcore-sweep	prism/arc_conversion.rs	186	25	planar	ported	scx_planar::arc_conversion::admit_path	JUDGED	R8	distinct name in home crate | PF2321 (12-06): the pin's only style check (arc tolerance finite and >= 1e-9 mm) is typed away by scx's Resolution; admit_path takes no style
 solidcore::prism::arc_conversion::path_shapes	solidcore-sweep	prism/arc_conversion.rs	221	37	planar	ported	scx_planar::arc_conversion::path_shapes	JUDGED	R8	distinct name in home crate
 solidcore::prism::arc_conversion::recognized_path	solidcore-sweep	prism/arc_conversion.rs	261	64	planar	ported	scx_planar::arc_conversion::recognized_path	JUDGED	R8	distinct name in home crate
 solidcore::prism::arc_conversion::admit_piece	solidcore-sweep	prism/arc_conversion.rs	327	3	planar	replaced	direct call of `admit` (forwarder: no logic of its own)	JUDGED	R5	
