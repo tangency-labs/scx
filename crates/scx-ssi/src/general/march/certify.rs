@@ -612,10 +612,14 @@ impl March<'_, '_> {
                     let Some(sp) = self.leaves(a, b, k, axis) else {
                         continue;
                     };
-                    // A span across a knot line is cut there first (`Verdict::Knot`), and is
-                    // limited as before: its halves may no longer turn.
+                    // A span across a knot line is cut there in this pass (`Verdict::Knot`),
+                    // and its halves are limited (or cut at their own extremes) in the next:
+                    // limited whole, an end whose pcurve turns at the knot line had its
+                    // velocity cut to none for good, a tangent defect of the velocity's size
+                    // in every span that end closes (PF1843: a cylinder's pcurve turning on
+                    // the torus's knot line v = 0.5, one span left at 5.2e-6, over the bar).
                     let cut = spans.get(i).is_none_or(|s| s.knots) && self.straddle(a, b).is_some();
-                    if sp.turns() && !cut && spans.get(i).is_some_and(|s| s.turns) {
+                    if cut || (sp.turns() && spans.get(i).is_some_and(|s| s.turns)) {
                         continue;
                     }
                     let Leaves { m0, m1, dx } = sp;
