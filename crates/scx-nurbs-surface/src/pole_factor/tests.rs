@@ -342,3 +342,41 @@ fn a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes() {
     assert!(poles[0].plane_reading_over(box_, side).is_none());
     assert!(poles[0].reduced_over(box_, side).is_none());
 }
+
+/// Row `PF2382` (review finding 4): with two spans across, the factor is of the band's rows
+/// as knot insertion recomputes them, rounded, not of the face's own: the pole is factored but
+/// its readings over boxes are not given. One span across (the octant itself) they are.
+#[test]
+fn a_pole_with_more_than_one_span_across_is_not_read_over_boxes() {
+    use scx_num::interval::Ivl;
+    let s = sphere_octant().insert_knot(ParamAxis::V, 0.5, 1).unwrap();
+    let poles = s.pole_factors();
+    assert_eq!(poles.len(), 1);
+    let box_ = [Ivl::new(0.25, 0.5), Ivl::new(0.0, 0.125)];
+    let side = [Approach::Above; 2];
+    assert!(poles[0].plane_reading_over(box_, side).is_none());
+    assert!(poles[0].reduced_over(box_, side).is_none());
+    let one = &sphere_octant().pole_factors()[0];
+    assert!(one.plane_reading_over(box_, side).is_some());
+    assert!(one.reduced_over(box_, side).is_some());
+}
+
+/// Row `PF2382` (review finding 8): `|P|²` is an even square, so a box whose `P_x` straddles
+/// zero is read where `P_y` is kept from it (the octant's `u = 1` end leaves along `e1` or
+/// `e2` alone, by the frame).
+#[test]
+fn the_plane_reading_reads_a_box_whose_direction_straddles_an_axis() {
+    use scx_num::interval::Ivl;
+    let p = &sphere_octant().pole_factors()[0];
+    let side = [Approach::Above; 2];
+    for u in [Ivl::new(0.0, 0.0625), Ivl::new(0.9375, 1.0)] {
+        let r = p
+            .plane_reading_over([u, Ivl::new(0.0, 0.125)], side)
+            .unwrap();
+        let [ax, ay] = r.along;
+        assert!(
+            ax.lo <= 0.0 && 0.0 <= ax.hi || ay.lo <= 0.0 && 0.0 <= ay.hi,
+            "{r:?}"
+        );
+    }
+}

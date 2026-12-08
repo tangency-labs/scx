@@ -299,6 +299,9 @@ impl PoleFactor {
             let py = along(&Bernstein2::new(0, q - 1, proj(e2)).ok()?)?;
             let mut qz = proj(n);
             let z = if q == 1 {
+                // `Q`'s one coefficient across is the leaving direction, its `n` part dropped
+                // with `Z = 0`: recorded, as the zeroed side coefficient is for `q > 1`
+                z_res = qz.iter().fold(z_res, |m, c| m.max(c.abs()));
                 Bernstein2::new(0, q, vec![0.0; q + 1]).ok()?
             } else {
                 if let Some(c) = qz.get_mut(on_side) {
@@ -345,7 +348,9 @@ impl PoleFactor {
             frame: [e1, e2, n],
             factor,
             residual,
-            exact: shift_res == 0.0,
+            // one span across: `restrict` then copies the net, so the factor is of the face's
+            // own control points, not of rows recomputed by knot insertion
+            exact: shift_res == 0.0 && breaks.len() == 2,
         };
         // `n` on the surface's normal's side: `m~` on the side, at the middle of each span
         // along, the largest of them read (the pin's widest patch).
@@ -526,6 +531,8 @@ impl PoleFactor {
     /// `ρ² Z / |P + δP|² + ρ δn / |P + δP|`: `ratio ρ²` within `lean ρ`, `lean = ε0 / |P + δP|`.
     /// The linear part is not divided away: it is what a pole's plane tilted by rounding, or a
     /// side coefficient zeroed to its tolerance, leaves, and it does not vanish at the pole.
+    /// Exact poles are those whose side row is one point exactly and whose surface has one
+    /// span across (the factor is then of the face's own control points).
     /// `along` is `P` widened by `ε0`, so every point's direction in the plane is one of its.
     /// `None` where the pole is not exact, the box is not the band's
     /// ([`PoleFactor::holds`]), the factor is not enclosed there, or `|P + δP|` is not kept
@@ -542,7 +549,7 @@ impl PoleFactor {
         if ![px, py, z].iter().all(|x| x.is_finite()) {
             return None;
         }
-        let p2 = px * px + py * py;
+        let p2 = px.sqr() + py.sqr();
         if p2.lo.is_nan() || p2.lo <= 0.0 {
             return None;
         }
@@ -604,14 +611,12 @@ impl PoleFactor {
         };
         let pm = |x: Ivl, e: f64| Ivl::checked(x.lo - e, x.hi + e);
         // `(P_x, P_y, λ Z)` and its partials, each widened by what the true `R` may differ
-        let big = self.world([pm(r[0], e0), pm(r[1], e0), pm(l * r[2], e0)]);
-        let bu = self.world([pm(ru[0], eu), pm(ru[1], eu), pm(l * ru[2] + lu * r[2], eu)]);
-        let bv = self.world([pm(rv[0], ev), pm(rv[1], ev), pm(l * rv[2] + lv * r[2], ev)]);
-        let m = combine(&[
-            (l, cross(bu, bv)),
-            (lv, cross(bu, big)),
-            (lu, cross(big, bv)),
-        ]);
+        // (the error is not a multiple of `λ` in the `n` part, so `R` is formed here and the
+        // shared `m~` of [`PoleFactor::reduced`] applied to it)
+        let big = [pm(r[0], e0), pm(r[1], e0), pm(l * r[2], e0)];
+        let bu = [pm(ru[0], eu), pm(ru[1], eu), pm(l * ru[2] + lu * r[2], eu)];
+        let bv = [pm(rv[0], ev), pm(rv[1], ev), pm(l * rv[2] + lv * r[2], ev)];
+        let m = self.reduced_of(big, bu, bv, [l, lu, lv]);
         m.iter().all(|x| x.is_finite()).then_some(m)
     }
 
@@ -630,9 +635,26 @@ impl PoleFactor {
         [vx, vy, vz]: [T; 3],
         [l, lu, lv]: [T; 3],
     ) -> [T; 3] {
-        let big = self.world([rx, ry, l * rz]);
-        let bu = self.world([ux, uy, l * uz + lu * rz]);
-        let bv = self.world([vx, vy, l * vz + lv * rz]);
+        self.reduced_of(
+            [rx, ry, l * rz],
+            [ux, uy, l * uz + lu * rz],
+            [vx, vy, l * vz + lv * rz],
+            [l, lu, lv],
+        )
+    }
+
+    /// `m~` from `R` and its partials in the frame (`[R . e1, R . e2, R . n]`), the one form
+    /// [`PoleFactor::reduced`] and [`PoleFactor::reduced_over`] share.
+    fn reduced_of<T: Ring>(
+        &self,
+        r: [T; 3],
+        ru: [T; 3],
+        rv: [T; 3],
+        [l, lu, lv]: [T; 3],
+    ) -> [T; 3] {
+        let big = self.world(r);
+        let bu = self.world(ru);
+        let bv = self.world(rv);
         let a = cross(bu, bv);
         let b = cross(bu, big);
         let c = cross(big, bv);
