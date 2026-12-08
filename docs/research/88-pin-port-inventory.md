@@ -65342,3 +65342,15 @@ Also: Reader A's factoring already exists in scx as `scx_nurbs_surface::pole_fac
 - Result: 26766 e10 is ended (miss 8.654e-3, reach 4.486e-2); the replacement passes; the shell then fails `offset_exhausted` in `join::gate` (the pair check, curve-to-surface gap enclosures, ~490 s): not yet built.
 - Tests: scx-local `replace::saddle_end::tests::crossed_tangent_cylinders_part_by_the_saddle_reach` (closed form `2 sqrt(eps)`), `parallel_tangent_cylinders_have_no_saddle_reach`. None removed.
 - sampled: `replace/saddle_end.rs` reach, Owed::SaddleReach (third-order remainder over the disc; PF2310). retries: none (decided after the pieces are traced, before any refusal; no step repeated). slow-downs: the gate after it runs to the budget on 26766 (refused before at ~4 s; now `offset_exhausted` at ~497 s): not acceptable as is, WIP. solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-2 slice 2 as built (12-08, PF2329 S2 + PF2256)
+
+- (a) `scx_brep::pcurve`: an edge's end claim (`Claim::EndsAtVertex`) no longer widens the
+  pcurve fitter's reach or aim; a measured or other certified record still does. Test
+  `an_end_claim_does_not_widen_the_pcurve_reach` (both ways).
+- (b) PF2256 (ssi-field-2's `ddf90f160`, rebased): the saddle end's miss is recorded on the
+  end vertex it misses (Sampled, `Owed::SaddleReach`), not the edge. shell/26766 built truth
+  (24 s case, 16 s call, 8 s check, 1 warned, 0 fail); was refused
+  `offset_unsupported_topology_change` with pin=built.
+- sampled: saddle_end reach `Owed::SaddleReach` (now on the vertex). retries: none.
+  slow-downs: none (26766 newly built, 24 s). solidcore bugs: none. pin-shape: none.
