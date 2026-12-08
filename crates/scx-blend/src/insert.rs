@@ -9479,9 +9479,11 @@ impl Insert<'_> {
         others.all(|g| g == shared).then_some(shared)
     }
 
-    /// The closed edge of a one-link chain whose run rolls on over slight creases (row
-    /// `PF2075`, ruled 12-08: the crossings' certified swing within the zone), and the crease
-    /// edges it crosses: decided from the plan alone.
+    /// The closed edge of a one-link chain whose run rolls on round it over slight creases
+    /// (row `PF2075`, ruled 12-08: the crossings' certified swing within the zone) or smooth
+    /// seams (row `PF2381`), and the edges it crosses: decided from the plan alone. Such a
+    /// roll-on's pieces join the run itself past the edge's vertex (their `next`); no other
+    /// seam of a one-link chain has one.
     fn creased_closed(&self) -> Option<(EdgeId, Vec<EdgeId>)> {
         for c in self.plan.chains() {
             let [link] = c.chain().links() else {
@@ -9490,7 +9492,7 @@ impl Insert<'_> {
             let mut creases: Vec<EdgeId> = c
                 .seams()
                 .iter()
-                .filter(|s| s.at.swing > 0.0)
+                .filter(|s| s.next.is_some())
                 .map(|s| s.boundary)
                 .collect();
             if creases.is_empty() {

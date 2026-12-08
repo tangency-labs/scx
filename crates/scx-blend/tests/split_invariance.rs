@@ -863,9 +863,9 @@ rows! {
     boxjoin_slant_top_g2: BoxJoin, G2, [SLANT_TOP], &[];
     #[ignore = "PF2376: a G2 Join: Mitre Unresolved; parity: the pin builds it invalid"]
     boxjoin_slant_front_g2: BoxJoin, G2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
+    #[ignore = "SD245: passes, but takes about 57 s; kept out of CI until it is faster"]
     corner3_none_g2: Corner3, G2, [], &[];
-    #[ignore = "PF2380: the G2 ball corner is not Full-clean (SsiRefused: the ball's Hessian over its chart box straddles a zero determinant, about 60 s); gap: the pin builds it"]
+    #[ignore = "PF2400: the split body's G2 corner refuses in the build (TooLarge, fits 1.99); the unsplit one is Full-clean"]
     corner3_slant_top_g2: Corner3, G2, [SLANT_TOP], C3_TOP;
 
     // two distances, the first along the split face
@@ -1119,19 +1119,43 @@ macro_rules! named_rows {
     };
 }
 
+// Row PF2381: from 4.5 the foot's band reaches the R 8 round and rolls on over its smooth
+// seam round the closed edge, built. Parity: the pin refuses 4.5 and 6 as TooLarge naming
+// 3.99, though 4 and 9 build there; scx builds them (the chamfers Full-clean).
 named_rows! {
     named_size_round_3: Round, 3.0;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    #[ignore = "PF2381: builds, but the Full check leaves face 8 against faces 12 and 13 undecided (SsiRefused Procedural); parity: the pin refuses it (TooLarge 3.99)"]
     named_size_round_4_5: Round, 4.5;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
+    #[ignore = "PF2381: builds, but the Full check leaves face 8 against faces 12 and 13 undecided (SsiRefused Procedural); parity: the pin refuses it (TooLarge 3.99)"]
     named_size_round_6: Round, 6.0;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; gap: the pin builds it"]
     named_size_round_9: Round, 9.0;
     named_size_chamfer_3: Chamfer, 3.0;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
     named_size_chamfer_4_5: Chamfer, 4.5;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; parity: the pin names 3.99 but 4 builds"]
     named_size_chamfer_6: Chamfer, 6.0;
-    #[ignore = "PF2381: the foot's rail reaching the R8 round: AtSeam, naming no size; gap: the pin builds it"]
     named_size_chamfer_9: Chamfer, 9.0;
+}
+
+/// Row `PF2381`: the boss's foot at 9 reaches past the plate's top onto the R 8 round beside
+/// the foot edge's own vertex. The rails roll on over the smooth seam between the top and the
+/// round, round the closed edge to its vertex from both ends (as over a slight crease, row
+/// `PF2075`): 12 faces, as the pin's, and the pin's volume (ba1011fe0d, the same recipe, a
+/// pin-recorded answer) to 1e-8, round and chamfer.
+#[test]
+fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
+    let body = plate_and_boss();
+    for (kind, pin) in [
+        (Kind::Round, 29_419.175_362_798),
+        (Kind::Chamfer, 31_258.037_693_782),
+    ] {
+        let edges = picked_sized(&body, &[[38.0, 30.0, 10.0]], &[], 9.0);
+        let made = blended(&body, &edges, kind, [0.0; 3]).unwrap();
+        assert_eq!(made.done.body.faces().count(), 12);
+        let Outcome::Built { volume, .. } = outcome(Ok(made)) else {
+            unreachable!()
+        };
+        assert!(
+            (volume - pin).abs() <= 1e-8 * pin,
+            "volume {volume}, the pin's {pin}"
+        );
+    }
 }

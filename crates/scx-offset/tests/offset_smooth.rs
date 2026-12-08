@@ -98,9 +98,15 @@ fn a_rounded_box_shelled_closed_leaves_the_wall() {
 }
 
 #[test]
-fn a_rounded_box_offset_past_its_rounds_is_refused() {
-    // Moved in by 3 or more, the rounds' radii reach zero: no carry, the join's refusal.
+fn a_rounded_box_offset_past_its_rounds_drops_them() {
+    // Moved in by 3 or more, the rounds' radii reach zero: no carry. The rounds and balls drop
+    // and the offset is the sharp block's, 23 x 13 x 3, as the pin's executive mates the
+    // planes across them (PF1090, `scx_offset` `drop`; this was a refusal before).
     let b = rounded_box();
-    let made = with_cx(|cx| offset_faces(&b, &whole(&b, -3.5), Join::Extend, cx));
-    assert!(made.is_err(), "{made:?}");
+    let made = with_cx(|cx| offset_faces(&b, &whole(&b, -3.5), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let (got, want) = (vol(&made), 23.0 * 13.0 * 3.0);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} != {want}");
+    assert_eq!(made.faces().len(), 6);
 }

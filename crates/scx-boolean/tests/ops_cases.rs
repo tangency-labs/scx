@@ -434,18 +434,21 @@ const TWO_REFUSED: [&str; 0] = [];
 /// touch along one line and the coplanar caps' rims at one point: the union is the two solids
 /// touching along the line, of the two volumes 2 pi 5^2 60 (the lens they share is under
 /// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
-/// one on it (both along +x, the pin's frames) and both off it (along +y), in both orders. At
+/// one on it (both along +x, the pin's frames), both off it (along +y) and both where SolidCraft's
+/// `rod` puts them (0.6131 rad from +x), in both orders. At
 /// the tolerance itself `36 - eps` rounds to either side of it, within the rounding of copies,
 /// so it is a touch too, as the pin builds it (PF1179; one solid less the lens before, `PF740`).
 #[test]
 fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
     let want = 2.0 * PI * 25.0 * 60.0;
+    let (s, c) = 0.6131_f64.sin_cos();
     let mut log = Log::default();
     for eps in [1e-7, 5e-6, 1e-5] {
         for (seam, (xa, xb)) in [
             ("on", ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0])),
             ("one", ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
             ("off", ([0.0, 1.0, 0.0], [0.0, 1.0, 0.0])),
+            ("rod", ([c, s, 0.0], [c, s, 0.0])),
         ] {
             let a = cyl_on(&frame([26.0, 0.0, -30.0], [0.0, 0.0, 1.0], xa), 5.0, 60.0);
             let b = cyl_on(
@@ -470,36 +473,37 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
 /// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they
 /// are one solid less a sliver of (4/3) sqrt(2 r) d^1.5 per unit length, which the volume check
-/// does not see.
+/// does not see. Each with the cylinder's seam off the line (along +y) and on it (along -z, the
+/// pin's frame).
 #[test]
 fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     let (r, len) = (9.0, 30.0);
     let whole = 40.0 * 40.0 * 10.0 + PI * r * r * len;
     let mut log = Log::default();
     for (d, solids_want) in [(1e-6, 2), (5e-6, 2), (1e-5, 2), (2e-5, 1)] {
-        let b = blk([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
-        let c = cyl_on(
-            &frame([-15.0, 0.0, r - d], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            r,
-            len,
-        );
-        if let Some(u) = log.ans(&format!("d {d}"), &b, &c, BooleanOp::Union) {
-            proved(&u, &format!("d {d}"));
-            assert_eq!(solids(&u), solids_want, "d {d}");
-            let v = volume(&u);
-            assert!(
-                (v - whole).abs() <= 1e-8 * whole + 2e-5 * 2e-5 * 60.0,
-                "d {d}: {v}, closed form {whole}"
-            );
+        for (seam, x) in [("off", [0.0, 1.0, 0.0]), ("on", [0.0, 0.0, -1.0])] {
+            let b = blk([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
+            let c = cyl_on(&frame([-15.0, 0.0, r - d], [1.0, 0.0, 0.0], x), r, len);
+            let label = format!("d {d} seam {seam}");
+            if let Some(u) = log.ans(&label, &b, &c, BooleanOp::Union) {
+                proved(&u, &label);
+                assert_eq!(solids(&u), solids_want, "{label}");
+                let v = volume(&u);
+                assert!(
+                    (v - whole).abs() <= 1e-8 * whole + 2e-5 * 2e-5 * 60.0,
+                    "{label}: {v}, closed form {whole}"
+                );
+            }
         }
     }
     log.expect(&SUNK_REFUSED, true);
 }
 
-/// At 1e-6 and 5e-6 the top face is slit along the line (`BO31b`): two solids meeting at an
-/// edge of four fins. At 1e-5 the line, 1e-5 off the top face, has no exact pcurve on it to
-/// slit with, so the contact stays refused.
-const SUNK_REFUSED: [&str; 1] = ["d 0.00001 Union: non_manifold"];
+/// Up to 1e-5 the top face is slit along the line (`BO31b`): two solids meeting at an edge of
+/// four fins. At 1e-5 the line stands the tolerance off the top face, with no exact pcurve on
+/// it: the slit's use is fitted, each span proved within the edge's reach plus the zone, as the
+/// loops writer fits any edge (PF2235; refused `non_manifold` before).
+const SUNK_REFUSED: [&str; 0] = [];
 
 /// A 0.68 mm sphere and a block whose edge runs 4.2e-6 deep inside it, across the sphere's seam,
 /// with a corner 9.8e-6 outside it: each of the union, the intersection and the difference is

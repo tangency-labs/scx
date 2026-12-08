@@ -31,10 +31,12 @@
 //! 4. **Refit** (14.3, `try_refit_3d_cusp_edge`, PF2083 slice 2): the curve replaced over its
 //!    interval by each candidate of [`refit`] in the pin's order (the certified refit within a
 //!    quarter, two fifths and a tenth of the edge's tolerance; G1 bridges over hooks and
-//!    cusps; least-squares cubics on 8, 16 and 32 spans), the uses' pcurves kept. The pin
-//!    rebuilds a pcurve the new curve leaves (`sync_trims_for_replaced_3d_curve`, through its
-//!    2D trim rebuild); here a candidate whose pcurves the check does not certify is refused
-//!    (the rebuild on drift is not ported yet), and the 2D path after mends sharp trims.
+//!    cusps; least-squares cubics on 8, 16 and 32 spans). The uses follow the new curve as
+//!    the pin's `sync_trims_for_replaced_3d_curve` (PF2083 slice 5, [`synced`]): a use whose
+//!    pcurve's lift is not certified within the edge's tolerance of the candidate, or whose
+//!    trim failed a shape test before, is given the first fit of [`trim2d`] against the
+//!    candidate whose lift is certified within it; the others keep their pcurves. A candidate
+//!    with such a use and no such fit is refused (the pin's `Ok(false)`).
 //!
 //! **The 2D path** (PF2083 slice 3, the pin's `heal_2d_uv_trim_cusps`), after every edge:
 //! each use whose NURBS pcurve fails the trim check's radius test (test 13,
@@ -409,6 +411,81 @@ fn split(d: &mut Draft, body: &Brep, e: EdgeId, params: &[f64]) -> Option<Vec<Ed
     Some(pieces)
 }
 
+/// The uses of an edge re-made in `trial` for a refit candidate (the pin's
+/// `sync_trims_for_replaced_3d_curve`): `to` is the edge, the candidate curve, its interval
+/// and the edge's tolerance. Each use of the edge in `cur` whose pcurve's lift is not
+/// certified within the tolerance of the candidate at the same parameter
+/// ([`trim2d::lift_within`], the pin's `trim_same_parameter_gap_bound_within`), or whose
+/// trim is in `faulty` (failed a shape test before, the pin's `check_bspline`), is given the
+/// first fit of [`trim2d::candidates`] against the candidate (no failing parameter, as the
+/// pin's) whose lift is certified within the tolerance. `false` where such a use has no NURBS
+/// pcurve or no fit is certified: the candidate is refused, as the pin's `Ok(false)`. The
+/// pin takes a fit within the tolerance only after its own shape and dog-leg checks; here the
+/// certify after reads those on the whole edge.
+fn synced(
+    trial: &mut Draft,
+    cur: &Brep,
+    to: (EdgeId, &Curve, Extent1d, f64),
+    faulty: &[(FaceId, EdgeId)],
+    traces: &mut Budget,
+    gauge: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, RepairError> {
+    let (edge, cand, ivl, tol) = to;
+    let Some(e) = cur.edge(edge) else {
+        return Ok(false);
+    };
+    for u in e.uses() {
+        let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+            continue;
+        };
+        let face = u.face().id();
+        let sense = u.sense();
+        let surface = u.face().surface().clone();
+        let on = trim2d::lift_within(&surface, pc, cand, ivl, tol, gauge, stop)?;
+        if on && !faulty.contains(&(face, edge)) {
+            continue;
+        }
+        let Curve2::Nurbs(old) = pc else {
+            return Ok(false);
+        };
+        let src = trim2d::Source {
+            surface: &surface,
+            curve: cand,
+            interval: ivl,
+            tol,
+        };
+        let mut fit = None;
+        let mut take = |c: NurbsCurve<2>| -> Result<bool, RepairError> {
+            let pc = Curve2::Nurbs(Arc::new(c));
+            if trim2d::lift_within(&surface, &pc, cand, ivl, tol, gauge, stop)? {
+                fit = Some(pc);
+                return Ok(true);
+            }
+            Ok(false)
+        };
+        if !trim2d::candidates(&src, old, &[], traces, stop, &mut take)? {
+            return Ok(false);
+        }
+        let Some(pc) = fit else {
+            return Ok(false);
+        };
+        trial.edit_face(face, |f| {
+            for l in &mut f.loops {
+                for x in &mut l.uses {
+                    if x.edge == edge && x.sense == sense {
+                        x.geom = UseGeom::Pcurve {
+                            curve: pc.clone(),
+                            interval: ivl,
+                        };
+                    }
+                }
+            }
+        });
+    }
+    Ok(true)
+}
+
 /// The trim shape failures of `found` on `edges`, as `(face, edge)` pairs.
 fn trim_faults(found: &Findings, edges: &[EdgeId]) -> Vec<(FaceId, EdgeId)> {
     let mut out: Vec<_> = found
@@ -780,14 +857,35 @@ fn heal_found(
             let mut budget = cx.budget();
             let mut accept = |cand: NurbsCurve<3>| -> Result<bool, RepairError> {
                 let mut trial = d.clone();
+                let cand = Curve::Nurbs(Arc::new(cand));
                 let Some(g) = trial.edge_mut(cusp.edge) else {
                     return Ok(false);
                 };
                 g.shape = EdgeShape::Curve {
-                    curve: Curve::Nurbs(Arc::new(cand)),
+                    curve: cand.clone(),
                     interval: ivl,
                 };
                 asked += 1;
+                // the pin's trim sync, decided by certified readings before the certify
+                // perf: one certified lift reading per use for every candidate, and the
+                // trim rebuild's traces and fits where a use is off (SD223)
+                let (mut traces, mut gauge) = (cx.budget(), cx.budget());
+                let ok = synced(
+                    &mut trial,
+                    &cur,
+                    (cusp.edge, &cand, ivl, tol),
+                    &before.trims,
+                    &mut traces,
+                    &mut gauge,
+                    cx.stop,
+                )?;
+                work = work
+                    .saturating_add(traces.used())
+                    .saturating_add(gauge.used());
+                if !ok {
+                    cause = CuspCause::TrimFails { edge: cusp.edge };
+                    return Ok(false);
+                }
                 let touched = [cusp.edge];
                 let got = attempt(
                     trial,

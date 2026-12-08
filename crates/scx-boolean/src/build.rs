@@ -37,8 +37,8 @@ use scx_brep::op::MergeFaces;
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
-    UseGeom, UvSide, VertexId, turns_past_check,
+    FaceSide, Fin, FitCause, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -201,8 +201,33 @@ fn slit(
         ([], [at]) => ([(e, Sense::Reversed), (e, Sense::Forward)], Some(*at)),
         _ => return Ok(false),
     };
-    let Ok(mut written) = m.draft.exact_loops(&surface, &[seq.to_vec()], &doc) else {
-        return Ok(false);
+    // A contact off the face within the coincidence (a cylinder sunk 1e-5 into a flat face:
+    // its tangent line stands the tolerance off the face, no exact pcurve) is fitted as the
+    // loops writer fits any edge with none (`write_loops`, BO24), and kept only where every
+    // span is proved within the edge's reach plus the zone, as [`crate::imprint::certified`]
+    // accepts a fit.
+    let loops = [seq.to_vec()];
+    let mut written = match m.draft.exact_loops(&surface, &loops, &doc) {
+        Ok(w) => w,
+        Err(PcurveWriteError::NeedsFit { .. }) => {
+            match m
+                .draft
+                .fitted_loops(&surface, &loops, &[], &doc, budget, stop)
+            {
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
+                // A fit's budget running out is the Boolean's, and a stop its cancel.
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(x),
+                    ..
+                }) => return Err(BooleanError::of_budget(x)),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Ok(_) | Err(_) => return Ok(false),
+            }
+        }
+        Err(_) => return Ok(false),
     };
     let Some(mut lr) = written.pop() else {
         return Err(defect());
