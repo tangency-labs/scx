@@ -4145,6 +4145,10 @@ fn tangent_end(
 /// The solved stations a step's end is aimed at a formula's line by ([`Tracer::up_to_a_break`]).
 const LINE_STEPS: usize = 6;
 
+/// The share of a support's arc within which a step's end passes over a formula's line
+/// ([`Tracer::up_to_a_break`]; the `near` of the blend's `formula_line_between`).
+const LINE_CLEAR: f64 = 1e-9;
+
 /// How far along `t` past a knot a march looks for the knot line its rate's probe met
 /// where its step is empty ([`Tracer::cross`]): the probe's length.
 const JOINT_REACH: f64 = 1.0 / 1024.0;
@@ -6564,6 +6568,13 @@ impl<'a> Tracer<'a> {
     /// where the span has to end ([`Blend::rail_span`] refuses one across it). The line is an
     /// aim, met by a few solved stations: a span that runs on past one is proved with what
     /// that costs its bound, which an aim keeps at rounding.
+    ///
+    /// A line within [`LINE_CLEAR`] of the spine's knot the step ends at is passed over, as one
+    /// within it of `cur` is: the step ends at the knot (row PF2345). Aimed at, it left a
+    /// sliver from the line to the knot, and the next step, grown from the sliver's length,
+    /// crept: with row PF1843's knot-line limit, on the middle edge of `end_rail_rollover` at
+    /// r 1.9 the second support's seam (u = 2 pi) lies 7.9e-13 inside the edge's start, and
+    /// the march crept past the start and stalled.
     fn up_to_a_break(
         &self,
         cur: &RailKnot,
@@ -6576,7 +6587,7 @@ impl<'a> Tracer<'a> {
         let (x0, t0) = (cur.x(), cur.t());
         let Some((i, line, arc)) =
             self.blend
-                .formula_line_between(x0, uvs(cur.ahead(t1 - t0)), 1e-9)
+                .formula_line_between(x0, uvs(cur.ahead(t1 - t0)), LINE_CLEAR)
         else {
             return Ok(t1);
         };
@@ -6593,6 +6604,12 @@ impl<'a> Tracer<'a> {
             };
             let g = at(uvs(st.uv()));
             if g.abs() <= 1e-10 * arc {
+                // the foot's unknown at the knot, along its rate from the line
+                let rate = cur.velocity().get(i).copied().unwrap_or(f64::NAN);
+                let past = g + rate * (t1 - t);
+                if self.blend.at_spine_knot(t1) && past.abs() <= LINE_CLEAR * arc {
+                    return Ok(t1);
+                }
                 return Ok(t);
             }
             let next = t - g * (t - ta) / (g - ga);
@@ -8037,6 +8054,48 @@ mod tests {
                         ..
                     } if (jump - want).abs() < 1e-3 * want
                 ));
+            }
+        }
+
+        // row PF2345: a step that ends at a knot of the spine passes over a formula's line
+        // within the clearance of the knot, as it does one within it of its start, and does
+        // not leave a sliver from the line to the knot; one further off is still aimed at.
+        // The spine is the wall's foot circle as a rational quadratic, its knot at the
+        // quarter turn turned on by `delta` past the wall's quarter line
+        let quartered = |delta: f64| {
+            let w = core::f64::consts::FRAC_1_SQRT_2;
+            let (s, c) = fmath::sin_cos(delta);
+            let on = |[x, y]: [f64; 2]| [c * x - s * y, s * x + c * y, 0.0];
+            let points = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+            let spine = NurbsCurve::new(
+                knots,
+                points.map(on).to_vec(),
+                Some(vec![1.0, w, 1.0, w, 1.0]),
+            )
+            .unwrap();
+            let wall = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+            tracer(
+                Surface::Cylinder(wall),
+                Side::Back,
+                Curve::Nurbs(Arc::new(spine)),
+            )
+        };
+        for (delta, passed) in [(1e-11, true), (1e-12, true), (1e-6, false)] {
+            let t = quartered(delta);
+            assert!(t.blend.at_spine_knot(1.0));
+            // the quadratic's middle is its quarter's: an eighth turn on
+            let (s, c) = fmath::sin_cos(core::f64::consts::FRAC_PI_4 + delta);
+            let seed = [
+                Point2::new(0.9 * c, 0.9 * s),
+                Point2::new(core::f64::consts::FRAC_PI_4 + delta, 0.1),
+            ];
+            let start = knot(&t, 0.5, seed);
+            let aimed = t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap();
+            if passed {
+                assert_eq!(aimed, 1.0, "{delta}");
+            } else {
+                assert!(aimed < 1.0 && aimed > 1.0 - 2.0 * delta, "{delta}: {aimed}");
             }
         }
 
