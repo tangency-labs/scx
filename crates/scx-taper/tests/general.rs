@@ -17,7 +17,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -1180,4 +1180,103 @@ fn at_angle_zero_the_taper_is_the_straight_extrusion() {
     }
     // the closed solid check, once
     let _ = built(&r, &plain(), [0.0, h], 0.0);
+}
+
+/// PF2371: four cubics drafted 5 degrees over 10. A drafted wall's rims are its net's rows,
+/// up to the net's bound off its definition, so each wall's rim uses carry a bound at least
+/// the gap measured there, and the volume integral closes the faces onto the rims: its
+/// volume about any reference, and a volume alone about the body's, is the offset integral
+/// within the error it states. Before, the rims were recorded exact while the top ones
+/// stood 4.4e-6 mm off, and the volume about the origin and about `z = 10` parted by 4.1e-5
+/// (the top plane's 4.1e-6 mm² short of the walls' rim, times the height), each stating
+/// errors near 1e-9.
+#[test]
+fn a_drafted_round_has_one_volume_whatever_the_reference() {
+    let k = 10.0 * 0.552_284_749_8;
+    let quarters = [
+        [p(10.0, 0.0), p(10.0, k), p(k, 10.0), p(0.0, 10.0)],
+        [p(0.0, 10.0), p(-k, 10.0), p(-10.0, k), p(-10.0, 0.0)],
+        [p(-10.0, 0.0), p(-10.0, -k), p(-k, -10.0), p(0.0, -10.0)],
+        [p(0.0, -10.0), p(k, -10.0), p(10.0, -k), p(10.0, 0.0)],
+    ];
+    let segs = quarters
+        .iter()
+        .map(|q| Segment::cubic(q[0], q[1], q[2], q[3]))
+        .collect();
+    let r = region(segs, vec![]);
+    let len: f64 = quarters.iter().map(|q| cubic_length(*q)).sum();
+    let (t, h) = (fmath::tan(5f64.to_radians()), 10.0);
+    let (body, _) = built(&r, &plain(), [0.0, h], t);
+    let want = offset_volume(r.area(), len, PI, t, h);
+    // every use's image within its recorded bound of its edge's curve (none: rounding)
+    let mut bounded = 0;
+    for f in body.faces() {
+        let s = f.surface();
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let (
+                EdgeShape::Curve { curve, .. },
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ) = (u.edge().shape(), u.geom())
+            else {
+                continue;
+            };
+            let gap = (0..=200)
+                .map(|i| {
+                    let x = interval.min() + interval.length() * f64::from(i) / 200.0;
+                    s.point(pc.point(x)).distance(curve.point(x))
+                })
+                .fold(0.0, f64::max);
+            let allowed = u.bound().map_or(1e-12, |b| b.acc.length().mm());
+            assert!(
+                gap <= allowed,
+                "{:?} {:?}: {gap:e} past {allowed:e}",
+                f.id(),
+                u.edge().id()
+            );
+            bounded += usize::from(u.bound().is_some());
+        }
+    }
+    assert_eq!(bounded, 8, "each wall's two rims");
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    for about in [
+        Point3::ORIGIN,
+        Point3::new(0.0, 0.0, 10.0),
+        Point3::new(0.0, 0.0, -100.0),
+        Point3::new(100.0, 50.0, 0.0),
+    ] {
+        let spec = MassSpec::new(acc).with_about(about);
+        let m = mass(
+            &body,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let miss = (m.volume - want).abs();
+        assert!(
+            miss <= m.error.volume && m.error.volume <= 1e-9 * want,
+            "about {about:?}: {} misses {want} by {miss:e}, error {:e}",
+            m.volume,
+            m.error.volume
+        );
+    }
+    let v = scx_mass::volume(
+        &body,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let miss = (v.value - want).abs();
+    assert!(
+        miss <= v.error && v.error <= 1e-9 * want,
+        "volume alone: {} misses {want} by {miss:e}, error {:e}",
+        v.value,
+        v.error
+    );
 }
