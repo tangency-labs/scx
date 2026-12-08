@@ -895,18 +895,13 @@ fn roll_cases(cases: &[(f64, u32, f64)]) {
 /// The named refusal a roll case gives, or `None` where it builds. Before the re-bound all 120
 /// stopped at `ssi_pair`. The poles on the face and 1e-6 either side now build: the 16 cases
 /// 1e-6 inside at the small turns, once refused as `pole_edge_along`, build since the thin-lens
-/// touches (research 88), each a valid solid with the closed-form volume. 1e-4 either side
-/// at turn 0 (the pin test's) builds since the refit starts its solve beside the pole from the
-/// foot of the branch's point (PF2231); at the other turns it still stops at `ssi_pair`,
-/// except 1e-4 inside at turn 0.03 in frames 1 and 3, which stops at `no_exact_pcurve`.
-fn roll_refusal(delta: f64, frame_no: u32, turn: f64) -> Option<&'static str> {
-    if delta == -1e-4 && turn == 0.03 && (frame_no == 1 || frame_no == 3) {
-        Some("no_exact_pcurve")
-    } else if delta.abs() == 1e-4 && turn != 0.0 {
-        Some("ssi_pair")
-    } else {
-        None
-    }
+/// touches (research 88), each a valid solid with the closed-form volume. Since the refit
+/// starts its solve beside the pole from the foot of the branch's point (PF2231), 1e-4 outside
+/// builds at every turn and 1e-4 inside at turns up to 0.01, each a valid solid with the
+/// closed-form volume; 1e-4 inside at turns 0.03 and 0.1 still stops at `ssi_pair` (frames 1
+/// and 3 at 0.03 once stopped at `no_exact_pcurve` instead).
+fn roll_refusal(delta: f64, _frame_no: u32, turn: f64) -> Option<&'static str> {
+    (delta == -1e-4 && (turn == 0.03 || turn == 0.1)).then_some("ssi_pair")
 }
 
 /// A sample of the roll sweep below, cheap enough for every run: each refusal kind in two
