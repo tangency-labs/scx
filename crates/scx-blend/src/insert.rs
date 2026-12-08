@@ -1557,6 +1557,25 @@ fn blend_clean(
     pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // two faces of one cylinder or cone split at its seam, an asked edge cut by the split
+    // where it runs on: the faces joined across the split and the pieces joined first, then
+    // blended as scx's own body of the part (pin #23833, row PF2226)
+    // perf: PF2226: the test reads each asked edge end's other edges once (+<0.01% on a blend
+    // it does not apply to); where it applies, two face turns, a merge and two joins
+    if let Some(off) = crate::seam_pieces::off_seam_splits(body, asks, cx)? {
+        let Blended {
+            done,
+            made,
+            fills,
+            removed,
+        } = blend_clean(&off.body, &off.asks, opts, pass, cx)?;
+        let changes = off.changes.then(done.changes, &done.body, |o| o);
+        let report = reported(&done.body, done.report.work);
+        return Ok(Blended {
+            removed,
+            ..Blended::new(Done::new(done.body, changes, report), made, fills)
+        });
+    }
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx)? {
