@@ -65,8 +65,9 @@ fn close(got: Option<f64>, want: f64) -> bool {
 /// edge and one vertex and a narrow one (three times the resolution) on another edge. A
 /// mirror and a rotation keep every bound; a scaling by 2 doubles each, and gives every
 /// other entity twice the resolution; a scaling by 1/4 quarters the wide bounds and drops
-/// the narrow one, now inside the resolution. A face's accuracy is the largest bound of its
-/// edges and vertices, so each face using the wide edge reports the wide bound.
+/// the narrow one, now inside the resolution. A face's accuracy is its uses' pcurve bounds
+/// only (research 98, as the pin's face tolerance never takes its edges'), so no face using
+/// the wide edge reports the wide bound.
 #[test]
 fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     let zone = doc().resolution().zone().mm();
@@ -123,11 +124,113 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
             if f.uses().any(|u| u.edge().id() == wide_edge) {
                 using += 1;
                 let acc = f.accuracy().map(|a| a.length().mm());
-                assert!(close(acc, k * wide), "{name}: face {} {acc:?}", f.id());
+                let uses = f
+                    .uses()
+                    .filter_map(|u| u.bound().map(|r| r.acc.length().mm()))
+                    .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+                assert_eq!(acc, uses, "{name}: face {}", f.id());
+                assert!(
+                    acc.is_none_or(|a| a < k * wide),
+                    "{name}: face {} {acc:?}",
+                    f.id()
+                );
             }
         }
         assert_eq!(using, 2, "{name}: an edge of a block bounds two faces");
     }
+}
+
+/// Research 98 (PF2329): a face's accuracy is the largest pcurve bound of its uses, never its
+/// edges' or vertices' own records. A block records wide bounds on one edge (1e-3) and its
+/// start vertex (2e-3) and a tight pcurve bound (5e-5) on one of that edge's two uses: the
+/// face holding that use reads 5e-5, the other face reads nothing, and every face away from
+/// the edge reads nothing. The face box still holds each of the face's boundary curves (the
+/// pcurve bound is the curve's distance to the surface), and the edge and vertex boxes are
+/// still grown by their own records.
+#[test]
+fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
+    let block = body(Kind::Block, 1, 1);
+    let e = block.edges().next().unwrap().id();
+    let v = block.edge(e).unwrap().ends()[0];
+    let users: Vec<_> = block
+        .faces()
+        .filter(|f| f.uses().any(|u| u.edge().id() == e))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(users.len(), 2, "an edge of a block bounds two faces");
+    let (tight, edge_wide, vertex_wide) = (5e-5, 1e-3, 2e-3);
+    let mut d = block.edit();
+    d.edge_mut(e).unwrap().accuracy = Some(measured(edge_wide));
+    d.vertex_mut(v).unwrap().accuracy = Some(measured(vertex_wide));
+    let rec = d.face_mut(users[0]).unwrap();
+    let u = rec
+        .loops
+        .iter_mut()
+        .flat_map(|l| &mut l.uses)
+        .find(|u| u.edge == e)
+        .unwrap();
+    u.bound = Some(measured(tight));
+    let (b, _) = d.finish(&doc()).unwrap();
+
+    for f in b.faces() {
+        let acc = f.accuracy().map(|a| a.length().mm());
+        if f.id() == users[0] {
+            assert!(close(acc, tight), "{}: {acc:?}", f.id());
+        } else {
+            assert_eq!(acc, None, "{}: takes no edge or vertex record", f.id());
+        }
+        // The rim's records still reach the face as a whole: the largest of its accuracy,
+        // its edges' and their end vertices' records.
+        let at_v = f
+            .uses()
+            .any(|u| u.edge().start().id() == v || u.edge().end().id() == v);
+        let at_e = f.uses().any(|u| u.edge().id() == e);
+        let rim = f.rim_accuracy().map(|a| a.length().mm());
+        if at_v {
+            assert!(close(rim, vertex_wide), "{}: rim {rim:?}", f.id());
+        } else if at_e {
+            assert!(close(rim, edge_wide), "{}: rim {rim:?}", f.id());
+        } else {
+            assert_eq!(rim, None, "{}: rim", f.id());
+        }
+        let fb = f.bounding_box().unwrap();
+        for u in f.uses() {
+            let edge = u.edge();
+            if let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() {
+                for i in 0..=16 {
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+                    assert!(
+                        holds(fb, curve.point(t)),
+                        "{}: edge {} curve",
+                        f.id(),
+                        edge.id()
+                    );
+                }
+            }
+        }
+    }
+    assert!(close(edge_acc(&b, e), edge_wide));
+    assert!(close(vertex_acc(&b, v), vertex_wide));
+    let eb = b.edge(e).unwrap().bounding_box().unwrap();
+    let vp = b.vertex(v).unwrap().point();
+    let reach = |bx: Extent3d, p: Point3| {
+        let (lo, hi) = (bx.min(), bx.max());
+        [
+            p.x - lo.x,
+            p.y - lo.y,
+            p.z - lo.z,
+            hi.x - p.x,
+            hi.y - p.y,
+            hi.z - p.z,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+    };
+    assert!(
+        reach(eb, vp) >= edge_wide,
+        "the edge box is grown by its own record"
+    );
 }
 
 /// (name, map, ratio, the narrow edge's bound after, every other entity's bound after)

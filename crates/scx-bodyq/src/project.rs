@@ -227,7 +227,7 @@ fn sampled_cuts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<f64>, BodyqError> {
-    let near = coincidence(body, face.accuracy());
+    let near = coincidence(body, face.rim_accuracy());
     let (lo, hi) = (extent.min(), extent.max());
     #[allow(clippy::cast_precision_loss)] // STEPS is 20.
     let at = |i: usize| -> f64 {
@@ -278,7 +278,7 @@ fn keep(
     stop: &Stop,
     out: &mut Vec<OnFace>,
 ) -> Result<(), BodyqError> {
-    let near = coincidence(body, face.accuracy());
+    let near = coincidence(body, face.rim_accuracy());
     let mut runs: Vec<(f64, f64)> = Vec::new();
     for w in cuts.windows(2) {
         let &[a, b] = w else { continue };
@@ -582,7 +582,10 @@ fn fit(
         &uv,
         &Surface::Nurbs(Arc::new(sweep)),
         &se,
-        [face.accuracy().unwrap_or(Accuracy::ZERO), Accuracy::ZERO],
+        [
+            face.rim_accuracy().unwrap_or(Accuracy::ZERO),
+            Accuracy::ZERO,
+        ],
         res,
         res.approx(),
         budget,
