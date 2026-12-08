@@ -2647,11 +2647,13 @@ fn fe_u(v: &serde_json::Value, key: &str, default: u64) -> u64 {
 
 /// Golden scripts the pin builds and scx refuses on purpose (ruled 12-05), each with its
 /// docs/12 slug: taking every face off leaves no neighbour to close the gap; the pin returns
-/// an empty base, scx refuses `EveryFace`.
+/// an empty base, scx refuses `EveryFace`. A feature of no loops (`empty_loops_defillet`) is
+/// every face reached from its face, the whole body, the same way.
 const FE_ON_PURPOSE: &[(&str, &str)] = &[
     ("all_faces_defillet", "pin-every-face-empty-base"),
     ("all_faces_filleted_box", "pin-every-face-empty-base"),
     ("empty_edges_defillet", "pin-every-face-empty-base"),
+    ("empty_loops_defillet", "pin-every-face-empty-base"),
 ];
 
 /// Golden scripts the pin refuses where scx builds, with the true base volume, on the
@@ -2731,11 +2733,24 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
     // on the result the pin has no counterpart of
     let ops: Vec<&serde_json::Value> = inputs["ops"].as_array().into_iter().flatten().collect();
     let calls = ops.iter().filter(|o| o["op"] == "defeature").count();
-    if calls != 1 {
+    // A later call after one that took every feature off, all of them succeeding, leaves the
+    // pin's base as the first call left it: `take_off` skips a feature whose base already
+    // carries its cut, and `restore_features` puts back only features kept. Such a script is
+    // replayed as its first call, with the setters before it, and judged against the base the
+    // pin recorded at the end (which checks that reading of the later calls).
+    let pin_ops: Vec<&serde_json::Value> = pin["ops"].as_array().into_iter().flatten().collect();
+    let first_took_all = pin_ops.iter().all(|p| p["error"].is_null())
+        && pin_ops
+            .iter()
+            .filter(|p| p["op"] == "defeature")
+            .all(|p| p["kept"].as_u64() == Some(0));
+    if calls == 0 || (calls > 1 && !first_took_all) {
         return Ok(Out::Unsupported(format!(
             "not-replayed-{calls}_defeature_calls"
         )));
     }
+    let first = ops.iter().position(|o| o["op"] == "defeature").unwrap_or(0);
+    let ops: Vec<&serde_json::Value> = ops.into_iter().take(first + 1).collect();
     let mut set_base = None;
     let mut set_feat = None;
     for o in &ops {
@@ -2785,10 +2800,11 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
             .into_iter()
             .map(|(b0, f0)| (set_base.unwrap_or(b0), set_feat.unwrap_or(f0)))
             .collect();
-        let Some(&(b0, f0)) = pairs.first() else {
-            return Ok(Out::Unsupported(
-                "not-replayed-a_feature_of_no_loops".to_owned(),
-            ));
+        // A feature of no loops (the pin's `add_feature_with_loops` with none) is every face
+        // reached from its face: the whole body, with no patch to build.
+        let (b0, f0) = match pairs.first() {
+            Some(&p) => p,
+            None => (set_base.unwrap_or(0), set_feat.unwrap_or(0)),
         };
         if pairs.iter().any(|&p| p != (b0, f0)) {
             return Ok(Out::Unsupported(

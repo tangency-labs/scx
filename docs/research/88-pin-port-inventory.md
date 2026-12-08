@@ -64685,3 +64685,12 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - Tests: + scx-surface `nurbs_invert::tests::a_start_at_a_local_minimum_changes_nothing`. On a net with two ridges, Newton alone from the lower ridge stays at its local foot. `invert_gapped` given that start returns the same foot and gap bits as with no start, and nothing of the net is nearer than that foot less the gap. No test removed.
 - Mapping: none. No ledger row moves.
 - sampled: none. retries: none. slow-downs: none (nothing in the kernel changes). solidcore bugs: none. pin-shape: none.
+
+## defeature-replay-1 slice 3 as built (12-08, area-dfr1-3): later calls and a feature of no loops replayed (PF1195)
+
+- **Scripts with more than one call.** The pin's `take_off` skips a feature whose base already carries its cut, and `restore_features` puts back only kept features. So once a first call takes every feature off with no error, later restores and calls leave the base as that call left it. Such a script is replayed as its first call, with the setters before it, and judged against the base the pin recorded at the end. Moved: `defeature_twice_defillet` match-pin (8.7853981634, as `rebuild_fillets_defillet`); `restore_after_failed_rebuild_defillet` and `restore_redefeature_box_with_large_fillet` match-pin, open sheet (the first call is (None, None), which the later setters reach too late). `no_ops_defillet` (no call) stays not replayed.
+- **A feature of no loops** (`empty_loops_defillet`, the pin's `add_feature_with_loops` with none) is every face reached from its face, the whole body: the pin's base is empty (volume 0), scx refuses EveryFace. Refused-on-purpose under `pin-every-face-empty-base`, as `empty_edges_defillet`.
+- Still not replayed: 4 attribute scripts, `no_ops_defillet`, `empty_faces_defillet`, `non_bisecting_edge_defillet` and 8 `fillet_group_*` (the pin made no feature).
+- Tests: 4 replay lines moved from unsupported (3 match-pin, 1 refused-on-purpose). None removed. Mapping: none; no ledger row moves.
+- Cost: no kernel change; the replay test ran in 9.7 s wall (the three replays are defillet and box_with_large_fillet single calls).
+- sampled: none. retries: none. slow-downs: none (kernel). solidcore bugs: `pin-every-face-empty-base` (existing slug, one more script). pin-shape: none.
