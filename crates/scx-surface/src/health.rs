@@ -54,7 +54,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
-const NET_TOL: f64 = ZONE_DEFAULT / 10.0;
+pub(crate) const NET_TOL: f64 = ZONE_DEFAULT / 10.0;
 
 /// The turn between successive steps of a control line, in degrees, above which the line
 /// turns back (test 5).

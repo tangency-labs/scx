@@ -5515,14 +5515,7 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
         match self.closing(cur, dir, None, budget, stop)? {
-            Closing::Closed(_, c) if self.short(c.from(), c.to()) => {
-                self.close_from_back(dir, leg, (back, c.to()), err, budget, stop)
-            }
-            Closing::Closed(t_end, c) => {
-                leg.reached = t_end;
-                leg.close = Some(c);
-                Ok(leg)
-            }
+            Closing::Closed(t_end, c) => self.closed(dir, leg, (back, t_end, c), err, budget, stop),
             Closing::OffFace(..) | Closing::Unproved => {
                 // past a joint the next stations are the far piece's tracer's
                 if leg.joints.is_empty() && self.approach(cur, dir, &mut leg, budget, stop)? {
@@ -5648,28 +5641,98 @@ impl<'a> Tracer<'a> {
             })
     }
 
+    /// Whether the span's rails both move less in space than the resolution: a traced station
+    /// within the resolution of the one before, which the pin does not keep at a trace's end
+    /// (`FilletSolver::c2_clean_ends`, `approx_tol_3d`). Toward a vanishing end the march's
+    /// steps shrink with the distance to it, and such spans' Hermite tangents, read where the
+    /// station's system is near singular, bend the rail far more tightly than it bends
+    /// (row PF2141: radii of 5e-6 on the stored trim where the rail is straight to 5e-7).
+    fn span_short(&self, span: &RailSpan) -> bool {
+        let c = span.controls();
+        let least = self.body.resolution().zone().mm();
+        self.blend
+            .supports()
+            .iter()
+            .zip(c)
+            .all(|(s, [a, _, _, b])| {
+                let s = s.surface();
+                !(s.point(a).distance(s.point(b)) >= least)
+            })
+    }
+
+    /// Whether the leg's last span is one [`Self::span_short`] drops: the leg then closes
+    /// from a station further back ([`Self::close_from_back`]).
+    fn tail_short(&self, leg: &Leg) -> bool {
+        leg.spans.last().is_some_and(|s| self.span_short(s))
+    }
+
+    /// The leg closed by the certified piece `c` to the end at `t_end`, from its last station
+    /// where that piece is as long as the resolution and the leg's last span is not one
+    /// [`Self::span_short`] drops. Otherwise from a station further back
+    /// ([`Self::close_from_back`]): first one past no such span; failing that, where the piece
+    /// is long enough, the piece from the last station as before; else any station back as
+    /// long as the resolution, `err` where there is none (row PF892).
+    fn closed(
+        &self,
+        dir: f64,
+        leg: Leg,
+        (back, t_end, c): (Option<&Back>, f64, TangentClose),
+        err: TraceError,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
+        let short = self.short(c.from(), c.to());
+        let leg = if short || self.tail_short(&leg) {
+            match self.close_from_back(dir, leg, (back, c.to()), true, budget, stop)? {
+                Ok(leg) => return Ok(leg),
+                // perf: a second walk back only where no clean station is found (PF2141)
+                Err(leg) if short => {
+                    return self
+                        .close_from_back(dir, leg, (back, c.to()), false, budget, stop)?
+                        .map_err(|_| err);
+                }
+                Err(leg) => leg,
+            }
+        } else {
+            leg
+        };
+        let mut leg = leg;
+        leg.reached = t_end;
+        leg.close = Some(c);
+        Ok(leg)
+    }
+
     /// The leg whose march ran on to within the resolution of the vanishing end, closed from a
     /// station before that (row PF892), its spans past the station dropped, as the pin drops a
     /// traced point within the tolerance of the last (`FilletSolver::c2_clean_ends`). The
     /// station is `back`'s, where a closing piece was certified and only its rails' faces left
     /// to the march, else the last one whose piece is as long as the resolution. The piece is
     /// certified and every rail still open proved on its face along it, its cells cut to
-    /// [`BACK_DEPTH`]. `err` where neither is, where a rail left its face past the station, or
-    /// where no span of the leg is left.
+    /// [`BACK_DEPTH`]. With `clean`, no station is taken that ends a span
+    /// [`Self::span_short`] drops (row PF2141). The leg as it was (`Err`) where neither is,
+    /// where a rail left its face past the station, or where no span of the leg is left.
     fn close_from_back(
         &self,
         dir: f64,
         mut leg: Leg,
         (back, to): (Option<&Back>, [Point2; 2]),
-        err: TraceError,
+        clean: bool,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Leg, TraceError> {
+    ) -> Result<Result<Leg, Leg>, TraceError> {
         let open = leg.exits.map(|x| x.is_none());
+        // with `clean`, no station that ends a span [`Self::span_short`] drops
+        let after_short = |n: usize| {
+            clean
+                && n.checked_sub(1)
+                    .and_then(|i| leg.spans.get(i))
+                    .is_some_and(|s| self.span_short(s))
+        };
         let held = match back {
             Some(b)
                 if b.exits == leg.exits
                     && !self.short(b.close.from(), to)
+                    && !after_short(b.spans)
                     && self.closing_on_faces(&b.close, open, BACK_DEPTH, None, budget)? =>
             {
                 Some((b.t_end, b.close, b.spans, b.joints))
@@ -5678,16 +5741,16 @@ impl<'a> Tracer<'a> {
         };
         let found = match held {
             Some(h) => Some(h),
-            None => self.last_long(dir, &leg, to, open, budget, stop)?,
+            None => self.last_long(dir, &leg, to, open, clean, budget, stop)?,
         };
         let Some((t_end, close, spans, joints)) = found else {
-            return Err(err);
+            return Ok(Err(leg));
         };
         leg.spans.truncate(spans);
         leg.joints.truncate(joints);
         leg.reached = t_end;
         leg.close = Some(close);
-        Ok(leg)
+        Ok(Ok(leg))
     }
 
     /// The closing piece from the last station of `leg` whose piece is no shorter than the
@@ -5700,6 +5763,7 @@ impl<'a> Tracer<'a> {
         leg: &Leg,
         to: [Point2; 2],
         open: [bool; 2],
+        clean: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(f64, TangentClose, usize, usize)>, TraceError> {
@@ -5717,7 +5781,9 @@ impl<'a> Tracer<'a> {
                 .controls()
                 .map(|[c0, _, _, c3]| if dir > 0.0 { c0 } else { c3 });
             budget.charge(1)?;
-            if self.short(ends, to) {
+            if self.short(ends, to)
+                || (clean && leg.spans.get(n - 1).is_some_and(|s| self.span_short(s)))
+            {
                 continue;
             }
             budget.charge(2)?;
@@ -6167,19 +6233,14 @@ impl<'a> Tracer<'a> {
             let over = worst(&span) > here.tol;
             if halved || over {
                 match self.closing(&cur, dir, (!over).then_some(open), budget, stop)? {
-                    Closing::Closed(_, c) if self.short(c.from(), c.to()) => {
+                    Closing::Closed(t_end, c) => {
                         let refused = TraceError::Stalled {
                             edge: here.edge,
                             t: cur.t(),
                             step: h,
                         };
-                        let from = (back.as_ref(), c.to());
-                        return self.close_from_back(dir, leg, from, refused, budget, stop);
-                    }
-                    Closing::Closed(t_end, c) => {
-                        leg.reached = t_end;
-                        leg.close = Some(c);
-                        return Ok(leg);
+                        let from = (back.as_ref(), t_end, c);
+                        return self.closed(dir, leg, from, refused, budget, stop);
                     }
                     // a rail near its face's boundary toward the end stays there: the
                     // march's exit tests decide the rest of this leg, as before
