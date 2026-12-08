@@ -65500,6 +65500,27 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
   slow-downs: up to 45 surface enclosures per recorded vertex not on both faces, per pair
   (records are rare); not measured as instructions. solidcore bugs: none. pin-shape: none.
 
+## step-accuracy-2 slice 1 as built (12-08, area-step-accuracy-2-1): a boundary off the other face's surface is no crossing (PF2399)
+
+- **Cause** (StealthChanger 26809, STEP `ProvedTo::Source`, pair 58 NURBS / 59 plane, allowance 9.986e-3). The tracer gives one shared piece with width, a tiny one beside the shared edge 158, so the pair is read as coincident and each face's unshared edges are scored against the other face's `sd`. That score holds only on the other face's surface. Face 58's rim 2.4 mm above plane 59 had its foot inside 59 and scored 2.4 mm deep, which was the false FacesCross. Face 59's far edges, about 40 mm from face 58, kept an upper bound of 45.5 (`sd` plus the `2 g` slack) and never settled once the predecessor's WIP removed the false finding. That WIP had a plane-only cut and ran past 900 s.
+- **What.** An `Against(k)` item scores `sd_k` only where the point lies within the allowance of face `k`'s surface. Off the surface by more, the point is no point of the shared piece and is never a crossing. No allowance is widened and no count stop is added.
+  - **Lower bound.** A point counts with its `sd` lower bound where its foot's distance `g` is within the allowance. `g` is never below the true distance. Past that, the point has no lower bound (`-inf`).
+  - **Upper bound.** A piece scores nothing (`-inf`) where `Surface::distance_floor` from its middle, less the box's reach, is past the allowance. The floor is taken over face `k`'s uv box: closed form for analytic surfaces, Bezier hulls for NURBS.
+  - **Depth.** The depth of a crossing within the coincidence is still its `sd`.
+  - **Why not the first form.** The first form, `min(sd, 2 allowed - d)`, capped every coincident depth at `2 allowed`. CI failed on it: `faces_cross_shared::sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross` reported depth 2e-5 instead of about 1e-3.
+  - **Only on coincident pairs.** The cut runs only on `Against` items, which exist only on coincident pairs.
+- **Result on 26809 Source.** No finding. One Undecided AtAllowance, (58, 59) [0.0096237, 0.0096327] against 0.0096254 on main 913c10341, whose rim accuracies differ, and the pair alone takes about 1 s.
+  - Face 58's rim edge 34 rises straight above face 59's own rim edge 33 from their common corner. Its `sd` against 59 there is the distance to edge 33, which is its height `d`.
+  - So the score is `d`, up to the allowance where the rim leaves the strip. Any score that counts 3D distance to the face's boundary does the same.
+  - Scoring the foot's depth in the face is slice 2 (ruled 12-08): planes first, then curved surfaces with a proved Lipschitz factor for the foot map. That slice is what unblocks Source as SolidCraft's default.
+- **Cost** (instructions:u, one pinned core, best of 2; full Scope::Full check = build plus check, minus build only; main fbc78fe0b vs the first form, `min(sd, 2 allowed - d)`; not yet re-measured for the final form on main 913c10341):
+  - 26809 Source check: 250.47G -> 265.67G, **+6.1%**. Main stops at the false Over; this branch runs the pair to AtAllowance.
+  - 26809 Document check: 413.74G -> 414.00G, +0.06%. The output is the same.
+  - The final form's pair (58, 59) alone takes about 1 s, against 1.9 s for the first form.
+  - CI (run 48184773485, PASS): tests job 566 s, difftest 405 s. The first form's failed run took 556 s and 406 s. These figures are noise-level.
+- Tests: `cross::tests::a_boundary_off_the_other_face_s_surface_is_no_crossing`. A capped cylinder's bottom cap is taken as its NURBS image. A line across the inside at half height scores clean against the cap and against the wall; on main it is Over at depth 1.41, the false crossing. The same line on the cap still crosses. Removed: none. The WIP's integration test `falling` was not kept: it never reached the coincident path.
+- Mapping: none (scx's own). No ledger row moves.
+- sampled: none. retries: none. slow-downs: 26809 Source check +6.1% (a pair now searched to the allowance instead of a false early finding); Document +0.06%. One `distance_floor` per unsettled Against piece. solidcore bugs: none. pin-shape: none.
 ## blend-probe-gaps-6 slice 1 as built (12-06, area-blend-probe-gaps-6-1): a reach bound before the two-pass test (SD248)
 
 - What: `scx_blend::past_ends::out_of_reach`, asked in `past_ends::passes` before
@@ -65538,6 +65559,27 @@ the overrun as an error; `tube::closed` and `ring_pair::closed` pass it on). Tes
   PF83 is met on the pin's own tests; suggested closed.
 - Tests: t_fillets `each_ambiguous_case_is_judged_by_no_truth` (new). Removed: the TRUTHS entries core3433 #8 and #11 and the TRUTH_CALLS entry #5, on purpose (ruling (d): the truth is of another operation).
 - Mapping: none (test harness). sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
+
+## blend-seams-1 slice 2 (12-06, area-blend-seams-1-2): PF101 measured, the per-section trim planned (docs only)
+
+- **Where it stands.** `crease_trim.rs` (PF106, BL63c) still makes the apart-chain chamfer as one Boolean `B \ W`, `W` a loft through sampled chord sections cut by a slab between the end planes. The 10 apart rows of 18823 build sampled (Owed::CreaseTrim) at the pin's volume, and the 4 overlap rows are refused early (`cuts_into`, PF831, `BandsCross`) before any loft.
+- **Cost now** (pin-cost on main 913c10341, instructions:u, one pinned core; the pin op is the recorder with the row removed less the recorder with it; the scx op is the difftest of the case less matching nothing and less the recorder load, so it also holds scx's contract check and volume and is an upper bound on the op):
+  | case | pin op | scx op (upper bound) | ratio |
+  | --- | --- | --- | --- |
+  | s1p65-top5p1-d0p4-bands-apart#3 | 0.813G | 8.822G | 10.85x |
+  | s1p65-top5p2-d0p3881-bands-apart#3 | 0.815G | 8.361G | 10.25x |
+  | s1p8-top5p05-d0p4-bands-overlap-refused#3 (refused both) | 0.565G | 2.452G | 4.34x |
+  The coordinator's hourly case-cost (35954c94 -> 68170afe) has the apart rows at 7.9-11.2G and the overlap rows at 2.44G per whole case. The "4.0x" in the row is out of date: against the re-pinned pin the apart rows are about 10x. The overlap refusal, at 2.45G, is over the pin's own refusal (0.565G), which is the bar ruled 12-02 for those rows. A perf profile of the apart case (dwarf stacks, many truncated) puts much of the visible time in interval enclosures of the lofted NURBS sheet (`scx_nurbs_surface::enclose::piece_in`, `partials_over_piece`, `Surface::box_over`), the blend net's series (`blend::net::system_series`), general SSI tracing, and the contract check's pair crossing (`scx_check::cross`, about 10%).
+- **The pin's route** (`trim_sheet_into`, 988 lines, trim_at_creases.rs 2238-3226), to port in scx idiom:
+  1. The sheet is a lamina B-rep of the round's faces, traced on the supports continued past their faces (scx: the open blend sheet `blend_open` already makes, `Land::Opened`).
+  2. Each sheet face is split along its creases: the section by every body face whose box meets it, except the supports that hold a rail (`held`); certified torus creases where a roll-over meets a cliff. Pieces outside the body are deleted (scx: `scx_ssi::general::intersect` plus face splitting by curves, PF105).
+  3. The rounds keep a length, else `CornersTakeWholeEdge`/`OverflowKeepsNothing` (scx: crease's `note_fit_of_corners_taking_the_edge` is ported).
+  4. Edges a crease runs along move onto the crease (WR-717, `move_edge_onto_crease`, ported in crease.rs); the kept boundary is imprinted on the faces it lies on (scx: `scx_boolean::imprint_curves`).
+  5. The faces between the imprint and the blended edges are taken off; extensions are made where a rail runs past its support into the material.
+  6. The sheet is merged and stitched in at the sheet's tolerance, and the body oriented (scx: `scx_make::sewn` / `scx_stitch`).
+  Steps 3 and 4's helpers are already in scx (crease.rs). Steps 1, 2, 5 and 6 are the new work: about four slices (sheet-as-lamina and crease split; keep/delete and imprint; take-off and extensions; sew and route the 18823 rows through it, with the Boolean route removed). The two-chain plan (`BL63d`: the other chains blended first) stays as it is.
+- **Cheap tries named in the row.** The stations-first sheet (`sheet4-ahead-finer.patch`, 1.51G -> 0.28G on its sheet) is not on any host any more (searched coord, reports and sc-swarm); it would have to be rebuilt from the BL63d hand-back's description. Dropping the room check after a valid trim was not tried here.
+- Code: none. Tests: none. sampled: none. retries: none (the `let Ok(..) = boolean(..) else { return Ok(None) }` arms in crease_trim are existing and not changed here). slow-downs: the apart rows are about 10x the pin and the overlap refusals 4.3x the pin's refusal, as measured above (existing, not added). solidcore bugs: none. pin-shape: the Boolean route itself (`B \ W` for the pin's per-section trim): what the port above would replace.
 ## split-gaps-5 slice 1 as built (12-06, area-split-gaps-5-1): the corner-takes fit reads the body with its own splits out (PF2400, PF2355's round)
 
 - **Pin probe** (ba1011fe0d, the split suite's recipes): `corner3_slant_top_g2` builds, Full-valid, 23713.784814284 (the unsplit G2 corner's volume and area); `corner3_slant_top_round` builds at the unsplit round's 23701.687229558. Both are gaps. The pin refuses `corner3_strip_top_round` and `corner3_strip_front_round` (TooLarge 2.0), fails the strip chamfers (BlendFailed 1001) and names 2.21 on the slanted chamfer.
@@ -65639,3 +65681,30 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - Ellipse arcs of one ellipse go through `crossings` still (`same_ellipse` is a sampled test, not a proof that every point is within the zone); `crossings` itself is still linear in length over resolution on two conics apart by more than rounding and less than the resolution (other callers: the HLR crossings). Rows asked of the coordinator.
 - Tests: `scx-planar/tests/arc_on_hole.rs`, five plate/hole/slot sizes (one that exhausted, two undecided, two that built), Subtract at 1e-9 and 1e-7 and a keyhole Union, areas against closed forms, within a 2000-unit budget. Both fail on main.
 - CI follow-up (PF2394 ruling, 12-09): the sketch replay `circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469` was refused as Pinched only because two hexagon corners sat on the circle's quarter joints, where `crossings` reported a false 6e-5 overlap between the adjacent quarter arcs; the same drawing rotated by 10, 20 or 45 degrees gave 7 regions on main. Now 7 at every rotation: the six corner slivers the pin finds are about 1.2e-5 wide, below the case's 1e-4 zone. The case wants 7 at that radius; the count line is match-truth 7 (no other line moved).
+### blend-far-1 port slice 2 as built (12-09, #23575 far-origin tests)
+
+- Pin PR #23575's far-origin part (#22467) centres the rational curve and surface enclosures of
+  `curve_surface_gap` far from the origin (`is_far_from_origin`, `curve_derivs_for_gap`,
+  `NetSurface::partials_with`, `trim_image_gap_bound_within_any`), with two tests in
+  solidcore-ops `tests/blend.rs`. scx already encloses about the piece middle (those rows
+  were replaced before this slice), so only the tests are ported. No code changes.
+- Tests: scx-blend `far_box::a_box_rounded_on_every_edge_far_from_the_origin_is_as_in_place`
+  (the pin's `far_origin_fillet_auto_box_matches_origin_geometry`: the 60 x 40 x 20 box r = 4
+  on all 12 edges at x = 0 and 2000, sound, the same counts, the Steiner volume to 1e-4 and
+  each other to 1e-5, far edge accuracy at most twice in place) and
+  `a_box_rounded_with_turns_far_from_the_origin_is_as_in_place` (the pin's
+  `far_origin_fillet_session_auto_matches_origin_geometry`: 11 edges, six balls and two
+  turns, and two adjacent edges, default automatic turns). The pin's release timing test
+  (`#[ignore]`) is not ported; it is a benchmark. None removed.
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none.
+  pin-shape: none.
+
+## offset-drop-6 port slice 1 as built (12-09, area-offset-drop-6): PF1090's last items, a hole's whole loop and NURBS junctions
+
+- pin -> scx: `OffsetExecutive::edgeuse_across_collapsed_face` (p1) and `OffsetGeometryCreation::edgeuse_across_collapsed_face` -> `scx_offset::drop::{hollow_dropped, offset_dropped}` with `scx_local` delete::{rebuild, banded} (whole; both keys partial -> ported). Test-only slice: no kernel code changed, the rebuild's module docs corrected.
+- A whole loop that is a hole. `delete::rebuild::shape` declines it on shape (its loop alone bounds no region), before any geometry, and the piece goes on to the band closure (`banded`: the rim's rounds between the face's hole loop and the hole's walls), which closes it. Traced with a side-channel print on D, triangle, slot, cubic-walled and box holes in a block, two box holes, and a box hole in a spline-walled plate: every hole rim piece reaches the rebuild's `None` once per op and is closed by `banded`; none refuses. The pin mates across every edge of the collapsed face whatever the loop; the results agree, so this is already covered (no second route in the rebuild; one implementation per behaviour).
+- A NURBS junction of three rounded faces. Built since ledger-offset-21 slice 2 (the spline prism rounded all round); the note carried forward on the rows was stale. The spline plate here (its cubic wall meeting the end walls at junctions of three rounded faces) builds too.
+- Probe (pin ba1011fe0d, shell closed -1.5/-2/-3 and offset_solid -2): D rim, D all, triangle rim, triangle all, slot rim, cubic rim, spline plate all: scx equals the pin's cavity in every case both build (to 1e-10, the plate to 4.3e-8; its truth, by the parallel curve, is 1.1e-8 from scx and 5.3e-8 from the pin). Differences: triangle rim at -3 scx builds the closed form, the pin refuses WallsTouch (docs/12 `shell-hole-base-on-inset-wall-refused`); the cubic-walled hole is off the pin and truth by 1.7e-5 even with no rounds (an Extend join of a NURBS wall at a concave edge, not this area: PF2409); cubic and slot holes with every edge rounded refuse in scx-blend (PF2410; the pin builds the cubic one, its slot blend ran past 900 s).
+- tests (scx-offset tests/offset_drop.rs): `holes_of_other_shapes_rounded_shelled_past_their_rounds` (D at -2 and -1.5, triangle, slot: closed form and pin to 1e-8; plate: pin to 1e-7), `a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity` (closed form 667.7727924536, to 1e-8). Removed: none.
+- cost: no kernel change, so none added. The new tests run in about 7 s together (debug-opt test profile, one core).
+- sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: `shell-hole-base-on-inset-wall-refused` (new). pin-shape: none.
