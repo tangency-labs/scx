@@ -209,7 +209,9 @@ fn without_flat_voids(
 /// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
 /// each join certified, and a solid's result is oriented by the certified volume sign. What
 /// stays open past the allowance is [`BuildError::Stitch`] for a solid, and stays open (named
-/// in [`Built::stitch`]) for a sheet.
+/// in [`Built::stitch`]) for a sheet. A sheet whose faces cannot be sewn (a face refused when
+/// built alone) is the sheet as the file wrote it, built first (the pin's `surface_part`,
+/// noted [`Owed::PinRetry`]).
 ///
 /// # Errors
 ///
@@ -226,8 +228,25 @@ pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -
             Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
                 close(ex, body, cx, work)
             }
-            Ok(b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
-                close(ex, body, cx, work)
+            Ok(mut b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
+                let mark = cx.scratch.owed_mark();
+                match close(ex, body, cx, work) {
+                    // The sheet as the file wrote it stands where its faces, each built alone,
+                    // cannot be sewn (a face smaller than the allowance it is built alone at):
+                    // the pin's `surface_part` reads an open shell's faces as the one sheet the
+                    // file has (`read_solid_as_sheets`) where `stitched_part` fails. That second
+                    // read after a failed sewing is the pin's own retry (PF2316, RD86), noted
+                    // [`Owed::PinRetry`] and recorded on the sheet (the refused sewing's own
+                    // notes are dropped with it); here the sheet was already built first, so
+                    // nothing is built again.
+                    Err(e) if !cx.stop.is_set() && e.kind() != ErrorKind::Cancelled => {
+                        drop(cx.scratch.take_owed(mark));
+                        cx.scratch.owe(Owed::PinRetry, None);
+                        let _warnings = scx_brep::op::settle(&mut b.body, cx.scratch, mark);
+                        Ok(b)
+                    }
+                    closed => closed,
+                }
             }
             r => r,
         }

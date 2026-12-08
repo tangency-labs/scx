@@ -17,3 +17,9 @@ spindle_pin_end_in_halves.step is the file the pin's test
 nearly_round_spindle_torus_pin_end_in_halves_imports_whole (crates/kernel/src/step_in/tests.rs,
 same repository and commit) writes from formulas, as SolidCraft dumped it. Same copyright and
 licence.
+
+tiny_rounds_coarse_tolerance.step is copied unchanged from https://github.com/tangency-labs/solidcraft,
+directory tests/step-regressions/, at the pin ba1011fe0d (the pin's test
+faces_smaller_than_a_coarse_tolerance_read). It is written by hand, entity by entity (its
+FILE_DESCRIPTION says "three faces smaller than the file uncertainty"); none comes from another
+program. Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
