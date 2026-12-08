@@ -165,11 +165,12 @@ fn an_opener_rim_builds_where_the_pin_builds() {
 }
 
 /// At a 40 degree gap the pin builds the equal radii 0.5 and 0.5 (and refuses 1.0 and 0.5,
-/// above); scx builds it with the pin's volume, but its Full check leaves the torus and the
-/// upright's cylinder undecided at the mitre (`FacesCross`, `AtAllowance`, depth up to 2.2e-4
-/// against 1e-5): the cylinder's axis is on the torus's spine, so the two touch there.
+/// above); scx builds it with the pin's volume, Full-check clean. The cylinder's axis is on
+/// the torus's spine, so the two are tangent where the mitre ends on the outer wall; the
+/// check decides that corner by the mitre's band over the least ball about it, on the
+/// centred slope (row `PF2343`; before, `FacesCross` `AtAllowance` there, depth up to 2.2e-4
+/// against 1e-5).
 #[test]
-#[ignore = "PF2343"]
 fn equal_radii_at_a_forty_degree_gap_build_clean() {
     built_as_the_pin(40.0, 0.5, 0.5, 3_110.917_091_457_185);
 }

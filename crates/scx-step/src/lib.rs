@@ -43,6 +43,14 @@
 //! open is built a sheet per face and sewn within the file's allowance, and what stays open
 //! past it is a typed [`BuildError::Stitch`]. A body that closes without it is built exactly
 //! as without the option.
+//!
+//! - **Proof accuracy** ([`ProvedTo`], [`ReadOptions::proving_to`]): how tight the build
+//!   proves each edge's gap to its faces. [`ProvedTo::Document`] (the default) proves every
+//!   gap past the document's zone to within half the zone; [`ProvedTo::Source`] decides each
+//!   gap against the file's stated uncertainty (a quarter of the body's smallest feature where
+//!   that is under twice it, as the pin) and records the bound that decision reached, for
+//!   less search on files that state a coarse one. Both record a proved bound of every gap
+//!   past the zone as the edge's accuracy; only how tight that bound is changes.
 
 pub mod assemble;
 mod build;
@@ -70,7 +78,7 @@ pub use import::{
     Waits,
 };
 pub use products::{Instance, Part, PlacedBody, ProductTree, Unplaced, Use, World};
-pub use read::{Imported, ImportedBody, ReadOptions, SolidOrSheet, read};
+pub use read::{Imported, ImportedBody, ProvedTo, ReadOptions, SolidOrSheet, read};
 pub use report::{AssumedUnits, GapKind, ImportReport, ImportWarning, Raise, SkipReason, Skipped};
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use units::{MissingUnits, Resolved, Uncertainty};

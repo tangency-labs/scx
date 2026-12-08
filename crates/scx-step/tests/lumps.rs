@@ -69,7 +69,14 @@ fn assemble(roles: &[ShellRole], blocks: &[Block]) -> (Brep, usize, bool, f64) {
             reversed: false,
         })
         .collect();
-    let mut asm = Assembler::new(&doc, SolidOrSheet::Solid, Uncertainty::Absent, shells, None);
+    let mut asm = Assembler::new(
+        &doc,
+        SolidOrSheet::Solid,
+        Uncertainty::Absent,
+        scx_step::ProvedTo::Document,
+        shells,
+        None,
+    );
     let mut budget = cx.budget();
     for (b, block) in blocks.iter().enumerate() {
         let base = 1000 * b as u64;
