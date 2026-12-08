@@ -210,9 +210,6 @@ pub enum NurbsSite {
     /// The strip between a section and a seam beside it (`seam_strip`): a surface's foot,
     /// box or normals over a ball about the section.
     SeamStrip,
-    /// Two edges within each other's coincidence on one plane over a band (PF2074): a crossing
-    /// there that the search could not prove the only one, or tell from a touch.
-    BandCrossing,
 }
 
 impl NurbsSite {
@@ -234,7 +231,6 @@ impl NurbsSite {
             Self::Ranged => "past a sampled range",
             Self::RoundOverlap => "round overlap",
             Self::SeamStrip => "seam strip",
-            Self::BandCrossing => "band crossing",
         }
     }
 }

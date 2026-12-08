@@ -910,12 +910,16 @@ fn unnamed_crossings(
 ///   one point, proved the only one there by the Krawczyk test: the crossing, a contact of
 ///   the two edges with reach `r` where its two points are within `r`;
 /// - an end side that is not certified, a stretch with more than one crossing or none
-///   proved, or an unproved point: [`NurbsSite::BandCrossing`], a typed refusal.
+///   proved, an unproved point, or a search that fails: undecided, and no contact is made
+///   there, as before this search ran. A loose span that needed the crossing is still
+///   reported by the later checks.
+///
+/// Two lines are not searched: where they meet is closed form, and stage 2 places it.
 ///
 /// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
 /// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
 /// Decided up front: the second search refines the stretch the first answered, and runs only
-/// where the first found a crossing; nothing is tried again after a refusal.
+/// where the first found a crossing; nothing is tried again after an undecided stretch.
 #[allow(clippy::too_many_arguments)]
 fn band_crossings(
     ops: Operands<'_>,
@@ -944,6 +948,9 @@ fn band_crossings(
     else {
         return Ok(Vec::new());
     };
+    if matches!((ec, gc), (Curve::Line(_), Curve::Line(_))) {
+        return Ok(Vec::new());
+    }
     // the plane both edges lie on: a plane face of one edge the other lies on by a span
     let on_plane = |me: Side, edge: scx_brep::Edge<'_>, other: EdgeId| {
         edge.fins().find_map(|fin| {
@@ -962,7 +969,6 @@ fn band_crossings(
         return Ok(Vec::new());
     };
     let r = ops.coincidence(recorded(ee.accuracy()), recorded(ge.accuracy()));
-    let refused = crate::geom::nurbs_at(e, side, NurbsSite::BandCrossing);
     let search = |over: [Extent1d; 2], tol: f64, budget: &mut Budget| {
         ec.pair_zeros(
             over[0],
@@ -973,10 +979,10 @@ fn band_crossings(
             budget,
             stop,
         )
-        .map_err(|x| match x {
-            PropertyError::Exhausted(x) => BooleanError::of_budget(x),
-            PropertyError::Stopped => BooleanError::Cancelled,
-            _ => crate::geom::nurbs_at(e, side, NurbsSite::CurveSearch),
+        .or_else(|x| match x {
+            PropertyError::Exhausted(x) => Err(BooleanError::of_budget(x)),
+            PropertyError::Stopped => Err(BooleanError::Cancelled),
+            _ => Ok(Vec::new()),
         })
     };
     // the side of `g` (in the plane) that `e(t)` lies on, certified, or `None`
@@ -1018,16 +1024,16 @@ fn band_crossings(
         }
         let [t, u] = match z.to {
             None if z.proved => z.at,
-            None => return Err(refused),
+            None => continue,
             Some(to) => match (side_of(z.at), side_of(to)) {
                 (Some(a), Some(b)) if a == b => continue,
                 (Some(_), Some(_)) => {
                     match search(z.within, rounding_of_copies(ops.size()).mm(), budget)?[..] {
                         [one] if one.proved && one.to.is_none() => one.at,
-                        _ => return Err(refused),
+                        _ => continue,
                     }
                 }
-                _ => return Err(refused),
+                _ => continue,
             },
         };
         let (pe, pg) = (ec.point(t), gc.point(u));
