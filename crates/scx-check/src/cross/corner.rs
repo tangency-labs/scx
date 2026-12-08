@@ -50,6 +50,17 @@
 //! the plane, the Hessians and the tangency are read on it; the sectors and the holes on the
 //! face's own edges and chart, which do not need the surface's partials at the vertex.
 //!
+//! **A face vanishing at the vertex** (row `PF2295`). A blend whose supports are tangent at
+//! `V` (an elbow's half round at its tangent points) narrows to `V`: its loop passes `V` in
+//! along one contact edge, round its zero-width section (an edge from `V` to `V` that is the
+//! face's alone) and out along the other. Its chart is singular there, so the plane and the
+//! Hessians cannot be read and no ball is proved; the tube on each contact edge drops a run
+//! at `V`. [`widest`] then sizes the run from the blend instead ([`vanishing_reach`]): a
+//! constant ball radius `rho` touches each support at its feet, and within
+//! `sqrt(2 rho allowed)` of a foot an arc of radius `rho` tangent there stays within the
+//! allowance of the tangent plane, so the band is graded to there and the asks left near `V`
+//! meet faces that part by about the allowance. Sizing only: nothing is proved from it.
+//!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
 //! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
@@ -1223,7 +1234,9 @@ fn at_vertex(
 /// graph over the plane (`kappa` the larger of the heights' Hessians at the feet, as
 /// [`local`] reads it against the allowance alone). A run reaching further leaves part of
 /// itself outside every ball the geometry can prove, where the asks meet the faces along
-/// their joint. `None` where the plane or the Hessians cannot be read there: sizing only.
+/// their joint. Where they cannot be read and a face vanishes at the vertex (module doc, "A
+/// face vanishing at the vertex"), the radius [`vanishing_reach`] sizes, cut to [`cap`],
+/// marked as such ([`Widest::vanishing`]). `None` where neither can be read: sizing only.
 pub(super) fn widest(
     body: &Brep,
     faces: [Face<'_>; 2],
@@ -1231,11 +1244,76 @@ pub(super) fn widest(
     bounds: [&[Bound<'_>]; 2],
     vertex: VertexId,
     allowed: f64,
-) -> Option<f64> {
-    let at = at_vertex(body, faces, surfaces, vertex)?;
-    let (_, kappa) = meet_reach(at.surfaces(surfaces), at.own, at.feet, at.frame, allowed)?;
-    let v = at.v;
-    Some((0.25 / kappa).min(cap(bounds, body, vertex, v)))
+) -> Option<Widest> {
+    let read = at_vertex(body, faces, surfaces, vertex).and_then(|at| {
+        let (_, kappa) = meet_reach(at.surfaces(surfaces), at.own, at.feet, at.frame, allowed)?;
+        Some((at.v, kappa))
+    });
+    if let Some((v, kappa)) = read {
+        return Some(Widest {
+            r: (0.25 / kappa).min(cap(bounds, body, vertex, v)),
+            vanishing: false,
+        });
+    }
+    let r = faces
+        .iter()
+        .filter_map(|&f| vanishing_reach(f, vertex, allowed))
+        .reduce(f64::min)?;
+    let v = body.vertex(vertex)?.point();
+    Some(Widest {
+        r: r.min(cap(bounds, body, vertex, v)),
+        vanishing: true,
+    })
+}
+
+/// [`widest`]'s radius, and whether it was sized at a face vanishing at the vertex.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Widest {
+    /// The radius.
+    pub(super) r: f64,
+    /// Sized by [`vanishing_reach`]: no ball is read at the vertex.
+    pub(super) vanishing: bool,
+}
+
+/// Where face `f` vanishes at `vertex` (module doc, "A face vanishing at the vertex"): its
+/// loop passes the vertex in along an edge, round a point edge from the vertex to itself
+/// that only `f` uses, and out along another edge.
+fn vanishes_at(f: Face<'_>, vertex: VertexId) -> bool {
+    let point = |e: scx_brep::Edge<'_>| {
+        e.start().id() == vertex && e.end().id() == vertex && e.uses().len() == 1
+    };
+    f.loops().any(|l| {
+        l.uses().any(|u| {
+            let w = u.next();
+            let x = w.next();
+            u.end().id() == vertex
+                && !point(u.edge())
+                && point(w.edge())
+                && x.start().id() == vertex
+                && !point(x.edge())
+        })
+    })
+}
+
+/// The radius a band's run at `vertex` is graded to where face `f` vanishes there (module
+/// doc, "A face vanishing at the vertex"): `sqrt(2 rho allowed)`, `rho` the constant radius
+/// of the ball `f`'s blend rolls (any section: the feet are the ball's). `None` where `f`
+/// does not vanish at the vertex or is not such a blend. Sizing only.
+fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
+    let Surface::Procedural(p) = f.surface() else {
+        return None;
+    };
+    let scx_surface::Definition::Blend(bs) = p.definition() else {
+        return None;
+    };
+    let scx_surface::blend::Size::Constant(rho) = bs.base().blend().size() else {
+        return None;
+    };
+    if !vanishes_at(f, vertex) {
+        return None;
+    }
+    let r = (2.0 * rho.mm() * allowed).sqrt();
+    (r.is_finite() && r > 0.0).then_some(r)
 }
 
 /// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower

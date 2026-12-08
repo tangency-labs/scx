@@ -193,6 +193,14 @@ const MAX_PIECES: usize = 512;
 /// cut does it.
 const MAX_FINER: usize = 4 * MAX_PIECES;
 
+/// The levels a graded cut may go past [`MAX_FINER`] at an end where a face vanishes (row
+/// `PF2295`, `corner` module doc, "A face vanishing at the vertex"): no ball is read there,
+/// so the run must come within the radius the blend sizes, about `sqrt(2 rho allowed)`
+/// (0.0045 mm for a 1 mm round at the 1e-5 allowance), from about a millimetre. A graded
+/// cut adds about two pieces a level, so these add about a dozen pieces at such an end. A
+/// choice of method like [`MAX_FINER`].
+const VANISH_LEVELS: u32 = 6;
+
 /// A cut of the edge's parameter into pieces: `n` equal ones, except that at each end the
 /// first `k` of them may be graded (`graded`, `(k, m)` per end; `(0, 0)` keeps the end's
 /// pieces as they are): cut at points of the even cut into `n 2^m`, whose pieces `d` long
@@ -874,11 +882,17 @@ fn band_of(
         if !smooth || d <= 0.0 || k == 0 {
             return None;
         }
-        let w = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
+        let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
+        let w = widest.r;
         if d <= w {
             return None;
         }
-        Some((k, levels(d, w, n, k)?, w))
+        // perf: row PF2295: at an end where a round vanishes the run is graded up to
+        // [`VANISH_LEVELS`] finer, and the asks left there are tried on: the elbow halves'
+        // round tests take about twice as long (299 -> 583 s over four, up to 3.8x for the
+        // seams together, 62 -> 236 s).
+        let more = if widest.vanishing { VANISH_LEVELS } else { 0 };
+        Some((k, levels(d, w, n, k, more)?, w))
     };
     let graded = [
         grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
@@ -928,11 +942,11 @@ fn band_of(
 /// end for a dropped run reaching `d` over it to come within `w`: the least `m` with
 /// `d / 2^m <= w / 2` (a run of the finest pieces holds up to two of them, as the even cuts
 /// drop). `None` where that would cut finer than [`MAX_FINER`] equal pieces (a ball that
-/// reads nowhere, `w` zero, is never reached): the band first proved is then taken. Sizing
-/// only.
-fn levels(d: f64, w: f64, n: usize, k: usize) -> Option<u32> {
+/// reads nowhere, `w` zero, is never reached): the band first proved is then taken. `more`
+/// levels past that at an end where a face vanishes ([`VANISH_LEVELS`]). Sizing only.
+fn levels(d: f64, w: f64, n: usize, k: usize, more: u32) -> Option<u32> {
     // The finest piece may be no shorter than one of `MAX_FINER` equal pieces.
-    let most = (k * MAX_FINER / n.max(1)).max(1).ilog2();
+    let most = (k * MAX_FINER / n.max(1)).max(1).ilog2() + more;
     let mut r = d;
     let mut m = 0;
     while r > 0.5 * w {
@@ -1889,14 +1903,21 @@ mod tests {
         // 9.4 mm at one of eight pieces into a 0.26 mm ball (the six-thick shell's flare):
         // cut finer until within half the ball, 9.4 / 64 = 0.147 > 0.13, 9.4 / 128 = 0.073.
         assert_eq!(MAX_FINER, 2048);
-        assert_eq!(levels(9.4, 0.26, 8, 1), Some(7));
+        assert_eq!(levels(9.4, 0.26, 8, 1, 0), Some(7));
         // Within half the ball already: no finer cut.
-        assert_eq!(levels(0.1, 0.26, 8, 1), Some(0));
+        assert_eq!(levels(0.1, 0.26, 8, 1, 0), Some(0));
         // One of 1024 pieces may be cut in two at most (2048 even pieces).
-        assert_eq!(levels(0.156, 0.143, 1024, 1), None);
-        assert_eq!(levels(0.07, 0.143, 1024, 1), Some(0));
+        assert_eq!(levels(0.156, 0.143, 1024, 1, 0), None);
+        assert_eq!(levels(0.07, 0.143, 1024, 1, 0), Some(0));
         // A ball reading nowhere is never reached.
-        assert_eq!(levels(0.018, 0.0, 8, 1), None);
+        assert_eq!(levels(0.018, 0.0, 8, 1, 0), None);
+        // An elbow round vanishing at its tangent point (row PF2295): a 1.04 mm run of three
+        // of 128 pieces into the 1 mm round's sqrt(2e-5) = 0.0045 mm: 1.04 / 512 = 0.0020
+        // is within half, past the five levels three of 128 may take (48 of 2048), within
+        // the vanishing end's six more.
+        let w = (2.0e-5_f64).sqrt();
+        assert_eq!(levels(1.044, w, 128, 3, 0), None);
+        assert_eq!(levels(1.044, w, 128, 3, VANISH_LEVELS), Some(9));
     }
 
     /// A ball cut by a plane (testkit `cut_sphere`): the crease along the cut runs through the
