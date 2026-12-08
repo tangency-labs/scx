@@ -498,7 +498,7 @@ pub(crate) fn concave(
             edge: c.edge,
             chain: c.chain,
             ask: c.ask,
-            blend: blend.clone(),
+            blend: crate::MadeBlend::Rolled(blend.clone()),
         })
         .collect::<Vec<_>>();
     if made.is_empty() {

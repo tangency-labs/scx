@@ -302,7 +302,7 @@ pub(crate) fn crease_trim(
             edge: first.edge(),
             chain: 0,
             ask: planned.ask(),
-            blend: blend.clone(),
+            blend: crate::MadeBlend::Rolled(blend.clone()),
         })
         .collect();
     Ok(Some((out, changes, made, Vec::new())))

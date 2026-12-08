@@ -95,7 +95,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::{Section, Size};
 
-use crate::{InsertError, MadeFace, MadeFill};
+use crate::{InsertError, MadeBlend, MadeFace, MadeFill};
 
 /// The new face that breaks through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,9 +195,14 @@ fn apart(body: &Brep, a: Face<'_>, b: Face<'_>) -> bool {
     side(a, b) || side(b, a)
 }
 
-/// The faces across a blend face's edges that lie on one of its supports' surfaces.
+/// The faces across a blend face's edges that lie on one of its supports' surfaces: the two
+/// a rolled ball rests on, or the edge roll's one ([`MadeBlend::OnEdge`]; its rim edge is no
+/// support's surface).
 fn supports(face: Face<'_>, m: &MadeFace) -> BTreeSet<FaceId> {
-    let on = m.blend().supports();
+    let on: &[scx_surface::blend::Support] = match m.blend() {
+        MadeBlend::Rolled(b) => b.supports(),
+        MadeBlend::OnEdge(e) => core::slice::from_ref(e.support()),
+    };
     face.loops()
         .flat_map(scx_brep::Loop::uses)
         .flat_map(|u| u.edge().uses())
@@ -515,7 +520,11 @@ fn normal_at_origin(s: &Surface) -> Option<Vec3> {
 /// the faces it crosses.
 fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
     const SQUARE: f64 = 1e-9;
-    let blend = m.blend();
+    // a round between two planes only: the edge roll's ball rests on one face and an edge
+    // ([`MadeBlend::OnEdge`]), which this closed form does not read
+    let MadeBlend::Rolled(blend) = m.blend() else {
+        return None;
+    };
     let (Size::Constant(r), Section::Circle) = (blend.size(), blend.section()) else {
         return None;
     };
