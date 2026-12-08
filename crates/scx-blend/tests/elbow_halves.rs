@@ -21,16 +21,16 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 
-use crate::mitre_elbow::{elbow, joint, truth_halves};
+use crate::mitre_elbow::{Tube, elbow_of, joint, truth_halves};
 
 const R: f64 = 10.0;
 const BEND: f64 = FRAC_PI_2;
 const SMOOTH: f64 = 0.5 * PI / 180.0;
 
-/// The elbow with its tubes' seams at `seams` (turns about each axis, as
-/// [`elbow`] takes them), its joint cut where the crease turns over.
-fn cut_elbow(seams: [f64; 2]) -> Brep {
-    let mut b = elbow(R, BEND, seams[0], seams[1]);
+/// The elbow with its tubes made as `tube` says and their seams at `seams` (turns about each
+/// axis, as [`elbow_of`] takes them), its joint cut where the crease turns over.
+fn cut_elbow((tube, seams): (Tube, [f64; 2])) -> Brep {
+    let mut b = elbow_of(tube, R, BEND, seams[0], seams[1]);
     loop {
         let mut cut = None;
         for e in joint(&b, BEND) {
@@ -66,11 +66,16 @@ fn half(b: &Brep, sign: f64) -> Vec<EdgeId> {
 
 /// The layouts: both seams at the inner half's middle (they end together there), at the
 /// tangent points, and apart inside the halves (one inside the inner half, one inside the
-/// outer).
-const LAYOUTS: [(&str, [f64; 2]); 3] = [
-    ("seams together", [0.0, 0.0]),
-    ("seams at the tangent points", [FRAC_PI_2, -FRAC_PI_2]),
-    ("seams apart", [0.5, -1.1]),
+/// outer); and the pin's revolved tubes (PF2276), each a rectangle turned about its axis, their
+/// seams in the rectangles' planes at the tangent points as the pin's test turns them.
+const LAYOUTS: [(&str, (Tube, [f64; 2])); 4] = [
+    ("seams together", (Tube::Made, [0.0, 0.0])),
+    (
+        "seams at the tangent points",
+        (Tube::Made, [FRAC_PI_2, -FRAC_PI_2]),
+    ),
+    ("seams apart", (Tube::Made, [0.5, -1.1])),
+    ("revolved tubes", (Tube::Revolved, [FRAC_PI_2, -FRAC_PI_2])),
 ];
 
 /// The halves asked: inner (concave), outer (convex), both in one ask; as `truth_halves`
@@ -160,8 +165,8 @@ fn volume(b: &Brep) -> f64 {
 /// the elbow less the convex half's lens, plus the concave half's).
 fn rounds_as_one_face(layout: usize) {
     let rho = 1.0;
-    let (name, seams) = LAYOUTS[layout];
-    let b = cut_elbow(seams);
+    let (name, tubes) = LAYOUTS[layout];
+    let b = cut_elbow(tubes);
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked}");
         let done = halves(
@@ -180,8 +185,8 @@ fn rounds_as_one_face(layout: usize) {
 /// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
 /// convex edge's lens off and fills a concave edge's).
 fn chamfers_as_one_face(layout: usize) {
-    let (name, seams) = LAYOUTS[layout];
-    let b = cut_elbow(seams);
+    let (name, tubes) = LAYOUTS[layout];
+    let b = cut_elbow(tubes);
     let elbow = truth_halves(R, BEND, 1.0, [false, false]);
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked} chamfer");
@@ -239,8 +244,8 @@ fn a_half_chamfers_as_one_face_with_the_seams_apart() {
 /// elbow.
 fn rounds_delete(layout: usize) {
     let rho = 1.0;
-    let (name, seams) = LAYOUTS[layout];
-    let b = cut_elbow(seams);
+    let (name, tubes) = LAYOUTS[layout];
+    let b = cut_elbow(tubes);
     let doc = Document::default();
     for (asked, which) in ASKED {
         let what = format!("{name}, {asked}");
@@ -317,4 +322,19 @@ fn a_halfs_round_deletes_with_the_seams_at_the_tangent_points() {
 #[test]
 fn a_halfs_round_deletes_with_the_seams_apart() {
     rounds_delete(2);
+}
+
+#[test]
+fn a_half_of_revolved_tubes_rounds_as_one_face() {
+    rounds_as_one_face(3);
+}
+
+#[test]
+fn a_half_of_revolved_tubes_chamfers_as_one_face() {
+    chamfers_as_one_face(3);
+}
+
+#[test]
+fn a_halfs_round_on_revolved_tubes_deletes() {
+    rounds_delete(3);
 }

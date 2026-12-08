@@ -95,6 +95,9 @@
 //! turn, the cycle one of its rims, runs on from the rim to the pole or apex the same way, a
 //! cap face of its own ([`own_pole`]).
 //!
+//! A ring torus's face round the whole turn alone on its gap is refused as the pin's open
+//! piece ([`lone_torus`]).
+//!
 //! Not yet: a NURBS or procedural face round its whole turn alone
 //! ([`lone_turn`]: refused as the pin's open piece, as is a whole-turn cylinder alone on its
 //! gap); a whole-turn face with others on its surface; neighbours on one surface that touch; a
@@ -1565,6 +1568,32 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
     }
     let count = |k: SideGrown| grown.sides.iter().filter(|&&s| s == k).count();
     Ok(count(SideGrown::Closed) == 2 && count(SideGrown::Extended) == 2)
+}
+
+/// Whether gap cycle `c` lies on one neighbour alone, a ring torus's face round its whole turn
+/// about the axis, its loop crossing the seam (a groove or round about a drum's rim, the drum's
+/// top taken off): the pin's `analytic_extended_sides` leaves the closed turn and grows the
+/// tube's direction by the extension distance, and the band beyond the gap runs round the tube
+/// to the face's other rim or to the extension's, neither on the loop, so it keeps an open
+/// piece and refuses [`NoClosure::NotEnclosed`] (`open_piece_limit`; pin probe: a drum of
+/// radius 8 grooved by tubes of radius 2 or 1 at its top rim, the top taken off, `NotEnclosed`
+/// extended by 24 to 28). Only a neighbour's: where the torus face is the deleted one, its own
+/// patch's band meets the other loop's closure ([`lone_turn`] does not take a torus). A horn
+/// torus has a pole and is not judged here.
+pub(super) fn lone_torus(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
+    let Some(first) = c.first() else {
+        return Ok(false);
+    };
+    if c.iter().any(|b| b.face != first.face) {
+        return Ok(false);
+    }
+    let face = body
+        .face(first.face)
+        .ok_or_else(|| absent(first.face.into()))?;
+    let Surface::Torus(t) = face.surface() else {
+        return Ok(false);
+    };
+    Ok(t.pole().is_none() && seam_uses(face.record()).is_some())
 }
 
 /// Whether cone face `face` of `body`, round its whole turn (its one loop crossing the seam),

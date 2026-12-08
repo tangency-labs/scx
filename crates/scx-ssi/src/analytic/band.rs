@@ -91,8 +91,10 @@ fn meet(r: f64, c: Point2, big: f64, q: Point2) -> Option<Point2> {
 }
 
 /// The pieces of the angle interval `[lo, hi]` (unwrapped) inside the extent's angles
-/// `around`: one piece, two where it straddles a whole turn's seam, `None` where part of it
-/// falls outside a partial extent (the band then stays the plain crossing).
+/// `around`: one piece, two where it straddles a whole turn's seam or both ends of a partial
+/// extent; `None` where none of it falls inside. A band reaching past a face's extent is the
+/// part of it on the face: no geometry lies beyond to part the walls (the coordinator's 12-08
+/// PF2238 ruling; the band was the plain crossing before).
 fn in_turn(lo: f64, hi: f64, around: [f64; 2]) -> Option<Vec<[f64; 2]>> {
     let [a0, a1] = around;
     let k = ((lo - a0) / TAU).floor();
@@ -105,7 +107,82 @@ fn in_turn(lo: f64, hi: f64, around: [f64; 2]) -> Option<Vec<[f64; 2]>> {
             vec![[l, end], [a0, h - TAU]]
         });
     }
-    (h <= a1).then(|| vec![[l, h]])
+    // `l` lies in `[a0, a0 + TAU)`: the band's turn before it may reach into the extent too.
+    let pieces: Vec<[f64; 2]> = [l - TAU, l]
+        .into_iter()
+        .filter_map(|s| {
+            let (x0, x1) = (s.max(a0), (s + (h - l)).min(a1));
+            (x0 < x1).then_some([x0, x1])
+        })
+        .collect();
+    (!pieces.is_empty()).then_some(pieces)
+}
+
+/// The angles on `a`'s wall (its own, as `around`) of the two extents' shared stretch: `a`'s
+/// extent met with the angles `b`'s extent subtends from `a`'s axis (each point of `b`'s wall
+/// seen along its ray from `a`'s axis, one to one since that axis lies inside `b`'s circle),
+/// widened by the angles' rounding and the tilt's reach `delta` (seen from `a`'s axis, at
+/// least `r2 - |c|` away) so it is never narrower than the faces share. `None` where both
+/// extents are whole turns.
+fn shared(
+    ra: &Revolution,
+    rb: &Revolution,
+    r2: f64,
+    c: Point2,
+    delta: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let full = |[x0, x1]: [f64; 2]| x1 - x0 >= FULL_TURN;
+    if full(rb.around) {
+        return (!full(ra.around)).then(|| vec![ra.around]);
+    }
+    let back = |xb: f64| {
+        let (s, c) = fmath::sin_cos(xb);
+        let p = ra.axes.local(rb.axes.point([r2 * c, r2 * s, 0.0]));
+        fmath::atan2(p[1], p[0])
+    };
+    let [b0, b1] = rb.around;
+    // `b`'s extent is under a whole turn, so each end lies within half a turn of its middle
+    // seen from `a` (the axes `delta` apart, far less than the radii).
+    let mid = back(0.5 * (b0 + b1));
+    let (y0, y1) = (mid + wrap(back(b0) - mid), mid + wrap(back(b1) - mid));
+    let near = r2 - c.to_vec().length();
+    if near <= delta {
+        return (!full(ra.around)).then(|| vec![ra.around]);
+    }
+    let pad = gamma(8) * (1.0 + y0.abs().max(y1.abs())) + 2.0 * delta / near;
+    in_turn(y0.min(y1) - pad, y0.max(y1) + pad, ra.around)
+}
+
+/// The radial gap from `a`'s wall at angle `x` to `b`'s wall: `|r1 u(x) - c| - r2`.
+fn gap(r1: f64, r2: f64, c: Point2, x: f64) -> f64 {
+    let (s, k) = fmath::sin_cos(x);
+    (Point2::new(r1 * k, r1 * s) - c).length() - r2
+}
+
+/// The least, over the crescents (the stretches of one sign of [`gap`]) the angles `over`
+/// meet, of the widest the walls part within `over` there. The gap runs monotone between the
+/// angle of `c` and its opposite, so within each piece of `over` it is widest at a piece end
+/// or at one of those two; each crescent holds one of the two, so every crescent `over` meets
+/// has a candidate in it.
+fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]]) -> f64 {
+    let xc = fmath::atan2(c.y, c.x);
+    // The widest |gap| met on each sign: `(outside, inside)`, `None` where unmet.
+    let (mut out, mut inn): (Option<f64>, Option<f64>) = (None, None);
+    for &[x0, x1] in over {
+        let extremes = [xc, xc + PI]
+            .into_iter()
+            .map(|x| x0 + (x - x0).rem_euclid(TAU))
+            .filter(|&x| x <= x1);
+        for x in [x0, x1].into_iter().chain(extremes) {
+            let g = gap(r1, r2, c, x);
+            let w = if g < 0.0 { &mut inn } else { &mut out };
+            *w = Some(w.map_or(g.abs(), |m| m.max(g.abs())));
+        }
+    }
+    [out, inn]
+        .into_iter()
+        .flatten()
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// The rounding of the cross-section's closed forms (the band ends' and the parting's).
@@ -121,9 +198,26 @@ fn rounding_of(r1: f64, r2: f64, c: Point2) -> f64 {
 /// the axes and the rounding. Where that is proved, every crossing stays plain and exact (as
 /// on main, the #24064 screws and SolidCraft #1984); otherwise every point of the thinner
 /// crescent is within the tolerance of a wall, and the band answers.
-fn resolved(r1: f64, r2: f64, c: Point2, tol: f64, delta: f64) -> bool {
-    let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding_of(r1, r2, c);
-    parting > 2.0 * tol
+///
+/// The parting is read over the faces' `shared` angles where they are no whole turn
+/// ([`shared`]; the coordinator's 12-08 PF2238 ruling): outside them no geometry exists to
+/// part, so each crescent the shared stretch meets must part by more than `2 tol` within it
+/// ([`parting_over`]). That only ever lowers the whole circles' parting: a whole turn reads
+/// as before.
+fn resolved(
+    r1: f64,
+    r2: f64,
+    c: Point2,
+    tol: f64,
+    delta: f64,
+    shared: Option<&[[f64; 2]]>,
+) -> bool {
+    let rounding = rounding_of(r1, r2, c);
+    let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding;
+    let over = shared.map_or(f64::INFINITY, |over| {
+        parting_over(r1, r2, c, over) - delta - rounding
+    });
+    parting.min(over) > 2.0 * tol
 }
 
 /// The two ends of the band about crossing `q` (module docs), each midway between `a`'s
@@ -175,14 +269,22 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
 /// other wall there meets it at no determined place: the walls are one surface over the band
 /// (PF670 edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2).
 pub(super) fn holds(
-    (r1, r2): (f64, f64),
+    (ra, r1): (&Revolution, f64),
+    (rb, r2): (&Revolution, f64),
     c: Point2,
     crossings: &[Point2],
     tol: f64,
     delta: f64,
     p: Point2,
 ) -> bool {
-    if resolved(r1, r2, c, tol, delta) {
+    if resolved(
+        r1,
+        r2,
+        c,
+        tol,
+        delta,
+        shared(ra, rb, r2, c, delta).as_deref(),
+    ) {
         return false;
     }
     let rounding = rounding_of(r1, r2, c);
@@ -232,7 +334,14 @@ pub(super) fn bands(
     };
     // The exact route resolves the pair, or the band answers ([`resolved`]).
     let rounding = rounding_of(r1, r2, c);
-    if resolved(r1, r2, c, tol, delta) {
+    if resolved(
+        r1,
+        r2,
+        c,
+        tol,
+        delta,
+        shared(ra, rb, r2, c, delta).as_deref(),
+    ) {
         out.plain.extend(0..crossings.len());
         return Some(out);
     }
@@ -350,6 +459,59 @@ mod tests {
     fn a_band_across_a_whole_turns_seam_is_two_pieces() {
         assert_eq!(in_turn(-0.1, 0.1, [0.0, TAU]).unwrap().len(), 2);
         assert_eq!(in_turn(1.0, 1.2, [0.0, TAU]).unwrap().len(), 1);
-        assert!(in_turn(1.0, 1.2, [0.0, 1.1]).is_none());
+        assert!(in_turn(2.0, 2.2, [0.0, 1.1]).is_none());
+    }
+
+    #[test]
+    fn a_band_past_a_partial_extent_is_its_part_on_the_face() {
+        // The 12-08 PF2238 ruling: the band is clipped to the face, no longer refused.
+        assert_eq!(in_turn(1.0, 1.2, [0.0, 1.1]).unwrap(), vec![[1.0, 1.1]]);
+        let [[l, h]] = in_turn(-0.1, 0.1, [0.0, 1.1]).unwrap()[..] else {
+            panic!("one piece")
+        };
+        assert!(l == 0.0 && (h - 0.1).abs() < 1e-15, "{l} {h}");
+        // Wider than the extent: the whole extent.
+        assert_eq!(in_turn(0.9, 2.0, [1.0, 1.5]).unwrap(), vec![[1.0, 1.5]]);
+        // Over both ends of a partial extent across the seam.
+        let both = in_turn(0.5, 0.5 + TAU - 0.1, [0.0, 1.0]).unwrap();
+        assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn the_parting_over_a_stretch_is_read_per_crescent() {
+        // Equal unit circles 1e-3 apart along y cross where sin x = 5e-4, near 0 and pi.
+        let c = Point2::new(0.0, 1e-3);
+        let x = fmath::asin(5e-4);
+        let whole = c.to_vec().length();
+        // Over the whole turn each crescent parts by |c|.
+        let all = parting_over(1.0, 1.0, c, &[[-PI, PI]]);
+        assert!((all - whole).abs() < 1e-12, "{all}");
+        // A stretch of 1e-6 about the crossing near 0: the walls part by about 5e-10 there.
+        let sliver = parting_over(1.0, 1.0, c, &[[x - 5e-7, x + 5e-7]]);
+        assert!(sliver < 1e-9, "{sliver}");
+        // A stretch in one crescent only, far from the crossings: its own widest.
+        let one = parting_over(1.0, 1.0, c, &[[1.0, 2.0]]);
+        assert!((one - whole).abs() < 1e-9, "{one}");
+    }
+
+    #[test]
+    fn a_pair_resolved_over_its_circles_is_not_over_a_sliver_they_share() {
+        let c = Point2::new(0.0, 1e-3);
+        let x = fmath::asin(5e-4);
+        let tol = 1e-7;
+        assert!(resolved(1.0, 1.0, c, tol, 0.0, None));
+        assert!(resolved(1.0, 1.0, c, tol, 0.0, Some(&[[-PI, PI]])));
+        assert!(!resolved(
+            1.0,
+            1.0,
+            c,
+            tol,
+            0.0,
+            Some(&[[x - 5e-7, x + 5e-7]])
+        ));
+        // Never more resolved than over the whole circles.
+        let near = Point2::new(0.0, 1.5e-7);
+        assert!(!resolved(1.0, 1.0, near, tol, 0.0, None));
+        assert!(!resolved(1.0, 1.0, near, tol, 0.0, Some(&[[1.0, 2.0]])));
     }
 }

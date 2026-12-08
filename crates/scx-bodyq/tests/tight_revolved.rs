@@ -3,6 +3,7 @@
 //! sides come from the generator in closed form, judged against the exact extremes of the
 //! turned profile; a face that holds the generator's farthest point searches no cell of its
 //! own, and one that does not (half a turn, a skew generator) is still boxed to the truth.
+//! Extrusions and drafted walls, affine along `v`, are boxed by their boundary alone.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::f64::consts::{PI, TAU};
@@ -20,9 +21,10 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Procedural, Revolution, Screw, Surface, Sweep};
+use scx_surface::{DraftWall, Extrusion, Procedural, Revolution, Screw, Surface, Sweep};
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -303,4 +305,129 @@ fn a_quarter_turn_screw_is_boxed_to_its_turn() {
     let truth = [0.0, 0.0, 0.0, 10.0, 10.0, 4.0];
     let tol = 1e-3 * zone(&body);
     assert_box("quarter screw", &got, truth, zone(&body) + 1e-9, tol);
+}
+
+/// One face on `def` over its whole `u` range `(0, 1)` and the heights `v` in `(0, 10)`.
+fn ruled_sheet(def: impl Into<scx_surface::Definition>) -> Brep {
+    let doc = Document::default();
+    let p = Procedural::new(def).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let net = p.net_over(&over).unwrap().0.clone();
+    let s = Surface::Procedural(Arc::new(p));
+    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
+        .unwrap()
+        .0
+}
+
+/// The S-shaped cubic `(0, 0, 0), (10, -8, 0), (20, 8, 0), (30, 0, 0)` over `[0, 1]`: its `y`
+/// peaks inside, at about `+-2.31`.
+fn s_cubic() -> Curve {
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [0.0, 0.0, 0.0],
+                [10.0, -8.0, 0.0],
+                [20.0, 8.0, 0.0],
+                [30.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The face's true box, `[min x, min y, min z, max x, max y, max z]`, from its boundary: each
+/// side the best of 4000 samples on each of the four sides of the uv rectangle, refined by
+/// golden section. A 200 x 200 grid over the inside is checked to reach no further (the
+/// surface is affine along `v`, so the boundary holds each side).
+fn ruled_truth(s: &Surface) -> [f64; 6] {
+    let edges: [&dyn Fn(f64) -> Point2; 4] = [
+        &|t| Point2::new(t, 0.0),
+        &|t| Point2::new(t, 10.0),
+        &|t| Point2::new(0.0, 10.0 * t),
+        &|t| Point2::new(1.0, 10.0 * t),
+    ];
+    let mut truth = [0.0; 6];
+    for axis in 0..3 {
+        for (k, sign) in [(axis, -1.0), (axis + 3, 1.0)] {
+            let f = |q: Point2| {
+                let p = s.point(q);
+                sign * [p.x, p.y, p.z][axis]
+            };
+            let mut best = f64::NEG_INFINITY;
+            for at in edges {
+                let g = |t: f64| f(at(t));
+                let n: u32 = 4000;
+                let i = (0..=n)
+                    .max_by(|&a, &b| {
+                        g(f64::from(a) / f64::from(n)).total_cmp(&g(f64::from(b) / f64::from(n)))
+                    })
+                    .unwrap();
+                let (mut a, mut b) = (
+                    f64::from(i.saturating_sub(1)) / f64::from(n),
+                    f64::from((i + 1).min(n)) / f64::from(n),
+                );
+                let gr = 0.5 * (5f64.sqrt() - 1.0);
+                for _ in 0..200 {
+                    let (c, d) = (b - gr * (b - a), a + gr * (b - a));
+                    if g(c) < g(d) {
+                        a = c;
+                    } else {
+                        b = d;
+                    }
+                }
+                best = best
+                    .max(g(f64::from(i) / f64::from(n)))
+                    .max(g(0.5 * (a + b)));
+            }
+            for i in 1..200 {
+                for j in 1..200 {
+                    let q = Point2::new(f64::from(i) / 200.0, 10.0 * f64::from(j) / 200.0);
+                    assert!(f(q) <= best + 1e-9, "inside past the boundary at {q:?}");
+                }
+            }
+            truth[k] = sign * best;
+        }
+    }
+    truth
+}
+
+/// PF1689 (staper): a drafted wall and an extrusion of an S-shaped cubic, whose `y` peaks
+/// inside the generator: the sides are the boundary's (the bottom and top sections and the
+/// end lines), and the face adds no cell to its edges' work.
+#[test]
+fn drafted_and_extruded_walls_are_boxed_by_their_boundary() {
+    let g = s_cubic();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let heights = Extent1d::new(0.0, 10.0).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (what, body) in [
+        (
+            "drafted",
+            ruled_sheet(
+                DraftWall::new(
+                    &g,
+                    range,
+                    up,
+                    0.15,
+                    heights,
+                    Document::default().resolution(),
+                )
+                .unwrap(),
+            ),
+        ),
+        (
+            "extruded",
+            ruled_sheet(Extrusion::new(&g, range, Vec3::new(0.1, 0.2, 1.0), heights).unwrap()),
+        ),
+    ] {
+        let s = body.faces().next().unwrap().surface().clone();
+        let truth = ruled_truth(&s);
+        let (got, work) = boxes_and_face_work(&body);
+        // The top section's edge is a fit of the offset within the resolution's
+        // approximation, so the values reached on it are within the zone of the surface's.
+        assert_box(what, &got, truth, zone(&body) + 1e-9, zone(&body));
+        assert_eq!(work, 0, "{what}: the face searches no cell");
+    }
 }

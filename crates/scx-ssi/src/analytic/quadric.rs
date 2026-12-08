@@ -239,10 +239,10 @@ fn parallel(
         other => return Some(Closed::Solved(other)),
     };
     curves.extend(bd.curves);
+    // A band is partly one surface ([`Intersection::Mixed`]) even where it fills the faces'
+    // shared stretch and leaves no curve (PF2238): the walls part past it.
     Some(Closed::Solved(if bd.overlaps.is_empty() {
         Intersection::pieces(curves, points)
-    } else if curves.is_empty() && points.is_empty() {
-        Intersection::Coincident(bd.overlaps)
     } else {
         Intersection::Mixed {
             overlaps: bd.overlaps,

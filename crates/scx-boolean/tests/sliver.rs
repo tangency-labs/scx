@@ -5,9 +5,10 @@
 //! stay within 1e-10 of each other: they meet only there, along each other. Each result is
 //! one valid solid whose volume is the closed form within 1e-6 (the wedges are 0.14 and 0.43).
 //!
-//! Both are ignored for now. This is a near-coincidence over a band, not a tangent point or
-//! line, so neither the stated-fact nor the closed-form tier of BO22 answers it: the first
-//! case's intersection gives `Unsupported(Pcurve)`, the second's `Defect(Piece)`.
+//! Over the faces' shared stretch the walls are within the tolerance of each other, so it is
+//! one band (PF670 R2), decided over the faces' shared extent and not the whole circles (the
+//! coordinator's 12-08 PF2238 ruling). Each result has the pin's counts: the wedge and the
+//! cut 5 faces, 9 edges and 6 vertices, the union 6, 12 and 8.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -68,7 +69,7 @@ fn wedge_volume(overlap: f64) -> f64 {
 }
 
 /// Slice `c` against the second slice turned 120° − `overlap`: one valid solid whose volume is
-/// `want` within 1e-6.
+/// `want` within 1e-6, with the pin's face, edge and vertex counts.
 fn slices(c: f64, overlap: f64, op: BooleanOp, want: f64) {
     let a = slice(c, 0.0);
     let b = slice(c, 2.0 * PI / 3.0 - overlap);
@@ -99,12 +100,22 @@ fn slices(c: f64, overlap: f64, op: BooleanOp, want: f64) {
         (v - want).abs() <= 1e-6,
         "{c} {overlap} {op:?}: {v}, closed form {want}"
     );
+    let counts = [
+        body.faces().count(),
+        body.edges().count(),
+        body.vertices().count(),
+    ];
+    let pin = if op == BooleanOp::Union {
+        [6, 12, 8]
+    } else {
+        [5, 9, 6]
+    };
+    assert_eq!(counts, pin, "{c} {overlap} {op:?}: the pin's counts");
 }
 
 /// Turned 120° − 1e-6: the first wall lies 8.55e-5 inside the first slice at the corners,
 /// and the two arcs cross halfway between the corners at about 1e-6 rad.
 #[test]
-#[ignore = "near-coincident arc walls over a band: Unsupported(Pcurve) or Defect(Piece) (75 §13.39, open)"]
 fn pie_slices_with_off_centre_arcs_and_overlapping_walls_meet_in_the_wedge() {
     let overlap = 1e-6;
     let wedge = wedge_volume(overlap);
@@ -117,7 +128,6 @@ fn pie_slices_with_off_centre_arcs_and_overlapping_walls_meet_in_the_wedge() {
 /// Turned 120° − 3.3e-7: the corners lie 2.82e-5 apart, each on the other slice's arc within
 /// 1.4e-11, and the arcs never cross between them.
 #[test]
-#[ignore = "near-coincident arc walls over a band: Defect(Piece) (75 §13.39, open)"]
 fn pie_slices_whose_arcs_run_along_each_other_without_crossing_meet_in_the_wedge() {
     let overlap = 3.3e-7;
     let wedge = wedge_volume(overlap);
