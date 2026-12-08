@@ -37,6 +37,8 @@ scx-surface = { path = "../scx-surface" }
 # The items are defects scx-check reports; the tests hold each heal to the check.
 scx-boolean = { path = "../scx-boolean" }
 scx-mass = { path = "../scx-mass" }
+# narrowed.rs makes its prisms from planar regions.
+scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 

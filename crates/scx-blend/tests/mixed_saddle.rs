@@ -266,10 +266,11 @@ fn boss_corners_past_the_fold_are_exact_tori() {
     }
 }
 
-/// The boss below the fold (45 degrees, R = 1): the pin keeps its one pass and meets the
-/// Pappus volume; scx's one-pass corner patch is 4.1e-7 off it.
+/// The boss below the fold (45 degrees, R = 1): both kernels keep the one pass, whose corner
+/// face is the exact ring torus about the upright's axis (major `R + r`, minor `r`, row
+/// `PF2253`) and meets the Pappus volume, as the pin's; the Coons fill of the same sides was
+/// 4.1e-7 off it.
 #[test]
-#[ignore = "PF2253"]
 fn boss_corner_below_the_fold_meets_pappus() {
     let (deg, big_r) = (45.0, 1.0);
     let (b, e) = boss(deg);
@@ -280,6 +281,8 @@ fn boss_corner_below_the_fold_meets_pappus() {
         "boss below",
     );
     assert_clean(&out, "boss below");
+    assert_eq!(counts(&out), [15, 34, 22]);
+    assert_eq!(surfaces(&out, |s| matches!(s, Surface::Torus(_))), 1);
     let (a, l, s) = deltas(deg, big_r);
     let want = base - a + l + s;
     assert!(rel(vol(&out), want) < 1e-9, "{} vs {want}", vol(&out));

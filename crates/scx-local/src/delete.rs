@@ -2990,9 +2990,10 @@ fn close(
                 if let Some(reach) = extended::pole(work, c, plan, cx)? {
                     return Ok(reach);
                 }
-                // One neighbour round a NURBS surface's or a cylinder's whole turn, its
-                // extension with no pole: the pin's one sheet keeps an open piece (PF1228).
-                if extended::lone_turn(work.body, c, cx)? {
+                // One neighbour round a NURBS surface's, a cylinder's or a ring torus's whole
+                // turn, its extension with no pole: the pin's one sheet keeps an open piece
+                // (PF1228).
+                if extended::lone_turn(work.body, c, cx)? || extended::lone_torus(work.body, c)? {
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.to_vec(),
                         why: NoClosure::NotEnclosed,
