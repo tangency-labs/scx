@@ -64840,3 +64840,11 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - **Cost** (instructions:u, best of 3, one pinned core, the op net of a run without it): G,C,G 74.8G (pin 44.0G), C,G,G 72.9G (pin 18.5G), G,G,C 22.3G (pin 6.57G); the case was refused before. About 85% is `scx_nurbs_surface::enclose` (interval enclosures of the corner patch and the nets). Slow-down row `SD241`.
 - sampled: the corner face's ribs stay `Owed::MixedCorner` (no new site). retries: none. slow-downs: SD241. solidcore bugs: none. pin-shape: none.
 - Ledger: notes on `classify_setback`, `make_convex_nxn_corner_topology`, `calc_cross_section_in` (no state moves; `corner_blend_4`'s fill stays where it was ported).
+
+## ball-dip-2 slice 2 as built (12-06, area-ball-dip-2-2): PF2345 on its own, a step to a spine knot passes over a formula line within its clearance
+
+- The PF2345 change of slice 1 (area-ball-dip-2-1), split off main without PF1843 so it lands now. Cause and change as in slice 1: `Tracer::up_to_a_break` passes over a formula line within `LINE_CLEAR` (the existing 1e-9 of the support's arc, now named) of the spine knot the step ends at, as it already did one within it of the step's start. Without PF1843 no recorded case meets such a line (on main r1_9's seam lies 6.6e-9 past edge 15's start); with PF1843 it ends r1_9's 7.9e-13 sliver and the creep and Stalled refusal after it.
+- Pin -> scx: none (scx's own march). No ledger rows move.
+- Cost: one comparison per aimed line. r1_9 with PF1843 (slice 1): 1000.448G with the change against 1001.879G with main's limit.
+- Tests: + the PF2345 case in scx-blend `trace::tests::a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` (rational quadratic spine, knot 1e-11 and 1e-12 past the wall's quarter line ends the step at the knot; 1e-6 still aims at the line; red without the change). None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
