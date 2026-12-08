@@ -18,7 +18,8 @@
 //! **Taken** (the pin's gates, `tangent_rollover`'s `own_edge_concave`, `sharp_far_edge`,
 //! `convex_far_edge`, `in_fan`): each chain one edge, concave, its round off a plane face
 //! (about a circle edge, or a cylinder or cone coaxial with it, whose meridian is a line from
-//! the edge to the far edge as a plane's is); the far edge of that face sharp and convex (the face across turns away from the
+//! the edge to the far edge as a plane's is; along a line edge, or a convex cylinder along it,
+//! row `PF2223`, whose chord from the far edge to the edge lies in the material); the far edge of that face sharp and convex (the face across turns away from the
 //! face's material side); the ball's direction from `Q` in the fan between the two faces'
 //! outward normals; for a circle, the swept arc clear of the axis (the pin's `clip_at_fold`:
 //! a fan past the pipe's fold has no support). A line edge's strip ends on planes square to
@@ -209,6 +210,16 @@ fn outward_at(body: &Brep, f: FaceId, q: Point3, budget: &mut Budget, stop: &Sto
     } else {
         n
     })
+}
+
+/// The unit direction of a straight edge's curve (a line, or a curve proved one by its
+/// control points, [`crate::flat::line_of`]).
+fn spine_direction(curve: &Curve, over: Extent1d, tol: f64) -> Option<Vec3> {
+    let du = match curve {
+        Curve::Line(l) => l.direction(),
+        _ => crate::flat::line_of(curve, over, tol)?.1,
+    };
+    du.normalized().map(|d| *d)
 }
 
 /// The edge's section: its frame (x, y in the section; z along a line edge, the circle's
@@ -511,6 +522,22 @@ fn gates(
     let s_off = body.face(off)?.surface().clone();
     match (&s_off, curve) {
         (Surface::Plane(_), _) => {}
+        // a line edge's face rolled off may be a convex cylinder along the edge (row PF2223,
+        // the pin's #24737: the lobes' sliver): every section is the same, the chord `Q P`
+        // inside the material, so the region `P F Q` closed by it adds what the arc does
+        (Surface::Cylinder(cy), _) if !matches!(curve, Curve::Circle(_)) => {
+            let du = spine_direction(curve, *interval, tol)?;
+            let a: Vec3 = cy.frame().z().into();
+            if a.cross(du).length() > 1e-9 * a.length() {
+                return None;
+            }
+            // convex: the face's outward normal at the edge points away from the axis
+            let d = p3 - cy.frame().origin();
+            let radial = d - a * (d.dot(a) / a.dot(a));
+            if outward_at(body, off, p3, budget, stop)?.dot(radial) <= 0.0 {
+                return None;
+            }
+        }
         (Surface::Cylinder(_) | Surface::Cone(_), Curve::Circle(c)) => {
             let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
             if !crate::meridian::coaxial(&s_off, o, a, tol) {
@@ -712,7 +739,10 @@ fn gates(
     ) else {
         return None;
     };
-    let d = (rd.p - q3).normalized()?;
+    // the face rolled off leaves `Q` towards `P` along its tangent there (a plane's is the
+    // chord; a cylinder's turns from it), square to the edge
+    let chord = rd.p - q3;
+    let d = (chord - o_off * chord.dot(o_off)).normalized()?;
     if d.dot(o_onto).is_nan() || d.dot(o_onto) >= -FAN || !in_fan(c3 - q3, o_off, o_onto, FAN) {
         return None;
     }
