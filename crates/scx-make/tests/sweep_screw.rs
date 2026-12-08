@@ -616,3 +616,40 @@ fn slanted_rods_screwed_have_the_pins_volumes() {
         );
     }
 }
+
+/// PF2389: a screw prism's helicoidal walls are procedural sweeps read by their definitions,
+/// joined along their vertices' paths, the walls' net rows. Each use along those paths records
+/// the wall's net bound, at least its gap there (recorded exact before), and the volume is one
+/// about any reference within the errors it states.
+#[test]
+fn a_screw_prism_s_paths_carry_the_wall_s_net_bound() {
+    let body = boxed([2.0, 3.0], [0.0, 1.0], [0.0, 1.0]);
+    let s = sweep(&body, screw(core::f64::consts::FRAC_PI_2, 8.0)).unwrap();
+    let gaps = crate::sweep_laws::use_gaps(&s.body);
+    assert!(!gaps.is_empty());
+    for (gap, bound) in &gaps {
+        assert!(bound.is_some_and(|b| *gap <= b), "{gap:e} past {bound:?}");
+    }
+    let at = |about: Point3| {
+        let m = scx_mass::mass(
+            &s.body,
+            &scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-9).unwrap()).with_about(about),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        (m.volume, m.error.volume)
+    };
+    let (v0, e0) = at(Point3::new(0.0, 0.0, 0.0));
+    for about in [
+        Point3::new(0.0, 0.0, 50.0),
+        Point3::new(-100.0, 60.0, -30.0),
+    ] {
+        let (v, e) = at(about);
+        assert!(
+            (v - v0).abs() <= e + e0 && e <= 1e-9 * v,
+            "about {about:?}: {v} against {v0}, errors {e:e} {e0:e}"
+        );
+    }
+}
