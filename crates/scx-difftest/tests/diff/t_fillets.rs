@@ -1912,6 +1912,42 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     }
 }
 
+/// Row PF2333: in `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` the slope's
+/// edge (a fitted spline, the step's plane on the cove) runs on into the line above it,
+/// turned 5.7e-8 rad at their vertex, and its round's rail leaves the cove for the wall just
+/// past that vertex. The pin joins the two edges' curves into one spine
+/// (`create_smooth_edge_sequence`) and its Join is where that rail crosses (`RailXEdgeuse`):
+/// the slope's round runs on to there, the line's starts there, one Blend face each, 20 faces,
+/// 48 edges, 30 vertices (pin ba1011fe0d, 12-08). scx joins the two spines there too and gives
+/// the pin's counts; the volume is within the case's truth span (33225.6523923, half the span
+/// of where the three rounds meet without a corner blend, 0.038).
+#[test]
+fn the_slope_round_runs_on_along_the_line_to_where_its_rail_leaves_the_cove() {
+    let cs = calls();
+    let c = cs
+        .iter()
+        .find(|c| {
+            c.case == "23831-round-fold-and-cove-chain-meet-where-the-cove-is-split" && c.index == 8
+        })
+        .unwrap();
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let v = scx_volume(&b).unwrap();
+    assert!((v - 33_225.652_392_3).abs() <= 0.038, "{v}");
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().count()),
+        (20, 48, 30)
+    );
+}
+
 /// Row PF966: 4365's two continuation edges (the top's side wall carried down the boss's
 /// cylinder at (18, 40), and the block's corner arc's cylinder on the boss's at (4, 38)) are
 /// rulings of both their faces' surfaces. They are the exact straight segment, not a march
