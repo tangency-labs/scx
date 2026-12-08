@@ -25,17 +25,27 @@
 //! curve has 2 to 64 inner breaks, the projected trace at four steps a span on cubics with
 //! those breaks (the pin's fallback for uneven spans).
 //!
+//! **The surface's box** (the pin's `UvClamp`, PF2083 slice 4): in each bounded direction of
+//! the surface's domain, a fit whose control points leave the box has its inner control
+//! points clamped into it, the end points (the pcurve's own) kept; a fit still outside is
+//! not offered (`control_points_within`, `clamp_bspline_interior`). The excised trace's
+//! stand-in point on the line between its neighbours, taken where no foot is near, is
+//! clamped into the box as the pin's projection clamps its start.
+//!
 //! **Against the pin.** The pin's foot is a damped Gauss-Newton from the seed clamped to the
-//! surface's box (`project_near_uv`, `UvClamp`); here it is the surface's certified nearest
-//! point ([`Surface::invert`], the seed its warm start), each periodic direction turned by
-//! whole periods to lie nearest the seed. A fit with control points outside the surface's
-//! box is not clamped back into it (`clamp_bspline_interior`): the finish and the check
-//! refuse what leaves the surface. The pin keeps the fit with the least sampled gap within
-//! the original's gap (`allowed_gap`, which may exceed the edge's tolerance); here the first
-//! fit the check certifies is kept, with no more gap findings than the edge had.
+//! surface's box (`project_near_uv`); here it is the surface's certified nearest point
+//! ([`Surface::invert`], the seed its warm start, which stays in the box), each periodic
+//! direction turned by whole periods to lie nearest the seed. The pin clamps a direction
+//! that is finite, shorter than `1e8` and not closed (read by sampling); here every bounded
+//! direction is clamped and a periodic one is not (a pcurve outside a bounded domain is
+//! refused by the finish anyway, so the `1e8` cap and the sampled closure choose nothing
+//! here). The pin keeps the fit with the least sampled gap within the original's gap
+//! (`allowed_gap`, which may exceed the edge's tolerance); here the first fit the check
+//! certifies is kept, with no more gap findings than the edge had.
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::vector2d::Point2;
@@ -62,6 +72,83 @@ const BREAK_STEPS: usize = 4;
 const MOST_BREAKS: usize = 65;
 
 type P2 = [f64; 2];
+
+/// How far past the box a control point may stand and count as in it (the pin's `eps`).
+const BOX_SLACK: f64 = 1e-12;
+
+/// The surface's box in its bounded directions (the pin's `UvClamp`); a periodic or
+/// half-bounded direction is free.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct UvBox {
+    u: Option<[f64; 2]>,
+    v: Option<[f64; 2]>,
+}
+
+impl UvBox {
+    /// The box of `surface`'s domain (`UvClamp::from_surface`).
+    pub(super) fn of(surface: &Surface) -> Self {
+        let side = |d: ParamDomain| match d {
+            ParamDomain::Bounded(e) => Some([e.min(), e.max()]),
+            _ => None,
+        };
+        let d = surface.domain();
+        Self {
+            u: side(d.u),
+            v: side(d.v),
+        }
+    }
+
+    /// `uv` moved into the box (`UvClamp::clamp`).
+    pub(super) fn clamp(&self, uv: P2) -> P2 {
+        let one = |x: f64, b: Option<[f64; 2]>| b.map_or(x, |[lo, hi]| x.max(lo).min(hi));
+        [one(uv[0], self.u), one(uv[1], self.v)]
+    }
+
+    /// Whether every control point of `c` is finite and in the box
+    /// (`UvClamp::control_points_within`).
+    pub(super) fn holds(&self, c: &NurbsCurve<2>) -> bool {
+        let one = |x: f64, b: Option<[f64; 2]>| {
+            x.is_finite() && b.is_none_or(|[lo, hi]| x >= lo - BOX_SLACK && x <= hi + BOX_SLACK)
+        };
+        c.points()
+            .iter()
+            .all(|p| one(p[0], self.u) && one(p[1], self.v))
+    }
+
+    /// `c` with its inner control points clamped into the box, its ends kept
+    /// (`UvClamp::clamp_bspline_interior`; a rational point clamped as its image, its weight
+    /// kept).
+    pub(super) fn clamped(&self, c: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
+        let n = c.points().len();
+        let points: Vec<P2> = c
+            .points()
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                if i == 0 || i + 1 == n {
+                    p
+                } else {
+                    self.clamp(p)
+                }
+            })
+            .collect();
+        NurbsCurve::new(
+            c.knot_vector().clone(),
+            points,
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .ok()
+    }
+
+    /// `c` where its control points are in the box, else clamped into it where that holds;
+    /// `None` where no fit in the box comes of it (`validate_2d_uv_trim_candidate`'s start).
+    pub(super) fn boxed(&self, c: NurbsCurve<2>) -> Option<NurbsCurve<2>> {
+        if self.holds(&c) {
+            return Some(c);
+        }
+        self.clamped(&c).filter(|k| self.holds(k))
+    }
+}
 
 fn ended(e: &SurfaceError) -> Option<RepairError> {
     match e {
@@ -183,6 +270,7 @@ impl Source<'_> {
     ) -> Result<Option<Vec<P2>>, RepairError> {
         let n = ts.len().saturating_sub(1);
         let dt = self.interval.length() / (n.max(1) as f64);
+        let bx = UvBox::of(self.surface);
         let mut uvs = Vec::with_capacity(ts.len());
         let mut flagged = vec![false; ts.len()];
         for (i, &t) in ts.iter().enumerate() {
@@ -221,7 +309,7 @@ impl Source<'_> {
                     let line = [a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1])];
                     let chosen = match self.foot(pj, line, budget, stop)? {
                         Some((uv, d)) if d <= self.tol => uv,
-                        _ => line,
+                        _ => bx.clamp(line),
                     };
                     if let Some(slot) = uvs.get_mut(j) {
                         *slot = chosen;
@@ -304,8 +392,9 @@ fn even_knots(t0: f64, t1: f64, spans: usize) -> Vec<f64> {
     knots
 }
 
-/// The candidates for the use's pcurve `pc` (module docs), each handed to `accept` in the
-/// pin's order until it takes one: `true` when one was taken.
+/// The candidates for the use's pcurve `pc` (module docs), each in the surface's box
+/// ([`UvBox::boxed`]) handed to `accept` in the pin's order until it takes one: `true` when
+/// one was taken.
 ///
 /// # Errors
 ///
@@ -320,13 +409,18 @@ pub(super) fn candidates(
     accept: &mut dyn FnMut(NurbsCurve<2>) -> Result<bool, RepairError>,
 ) -> Result<bool, RepairError> {
     let (t0, t1) = (src.interval.min(), src.interval.max());
+    let bx = UvBox::of(src.surface);
+    let mut offer = |c: NurbsCurve<2>| match bx.boxed(c) {
+        Some(c) => accept(c),
+        None => Ok(false),
+    };
     let (ts, ps) = src.samples(TRACE_SAMPLES);
     let excised = src.excised(pc, &ts, &ps, at, budget, stop)?;
     let projected = src.projected(pc, &ts, &ps, budget, stop)?;
     for trace in [&excised, &projected].into_iter().flatten() {
         for spans in TRIM_SPANS {
             if let Some(c) = fitted(even_knots(t0, t1, spans), trace, &ts)
-                && accept(c)?
+                && offer(c)?
             {
                 return Ok(true);
             }
@@ -372,7 +466,48 @@ pub(super) fn candidates(
     );
     knots.extend([t1; 4]);
     match fitted(knots, &trace, &bts) {
-        Some(c) => accept(c),
+        Some(c) => offer(c),
         None => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    /// The pin's `clamp_bspline_interior_keeps_endpoints_and_bounds_non_rational_cpts`: a
+    /// trace along `v` with a dip to the box's side `u = 0`, fitted by a cubic on 6 spans,
+    /// overshoots past `u = 0`; clamped, every control point is in the unit box and the
+    /// ends are where they were.
+    #[test]
+    fn a_fit_past_the_box_is_clamped_into_it() {
+        let ts: Vec<f64> = (0..=20).map(|i| f64::from(i) / 20.0).collect();
+        let trace: Vec<P2> = ts
+            .iter()
+            .map(|&t| {
+                let d = t - 0.5;
+                [(d * d * 0.4 - 0.01).max(0.0), t]
+            })
+            .collect();
+        let fit = fitted(even_knots(0.0, 1.0, 6), &trace, &ts).unwrap();
+        let bx = UvBox {
+            u: Some([0.0, 1.0]),
+            v: Some([0.0, 1.0]),
+        };
+        assert!(!bx.holds(&fit), "{:?}", fit.points());
+        let c = bx.boxed(fit.clone()).unwrap();
+        assert!(bx.holds(&c));
+        for t in [0.0, 1.0] {
+            let (a, b) = (
+                c.point(t, Approach::Above).unwrap(),
+                fit.point(t, Approach::Above).unwrap(),
+            );
+            assert!((a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12);
+        }
+        assert!((c.point(1.0, Approach::Below).unwrap()[1] - 1.0).abs() < 1e-12);
+        // a free direction is never clamped
+        let free = UvBox { u: None, v: None };
+        assert_eq!(free.boxed(fit.clone()), Some(fit));
     }
 }
