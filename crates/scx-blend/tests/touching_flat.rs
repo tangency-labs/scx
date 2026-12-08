@@ -22,6 +22,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -276,7 +277,15 @@ fn a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_materi
     assert_eq!(report.class, Class::Solid);
     let edges = chain(&body);
     match round(&body, edges, 5.0) {
-        Err(InsertError::Touching { at, cause, .. }) => {
+        Err(e @ InsertError::Touching { .. }) => {
+            // The pin answers `Error::CornerUnsupported` here ("not supported yet"), so the
+            // refusal is `Unsupported`, not `Refused`: the count file's landing for the pin's
+            // case (PF2322).
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert_eq!(e.name(), "blend_touching_faces");
+            let InsertError::Touching { at, cause, .. } = e else {
+                unreachable!()
+            };
             assert_eq!(cause, TouchingError::OtherMaterial);
             assert!(
                 at.x.abs() < 1e-6 && (at.y - 50.0).abs() < 1e-6 && (at.z - 100.0).abs() < 1e-6,
