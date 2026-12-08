@@ -360,12 +360,7 @@ fn a_moved_vertex_is_judged_at_the_accuracy_it_has_now() {
     let (held, _) = back.finish(&doc).map_err(|u| u.cause).unwrap();
     for scope in [Scope::Import, Scope::Stitched, Scope::Full] {
         let f = found(&held, scope);
-        assert!(
-            f.is_clean(),
-            "{scope:?}: {:?} {:?}",
-            f.list,
-            f.undecided
-        );
+        assert!(f.is_clean(), "{scope:?}: {:?} {:?}", f.list, f.undecided);
     }
     let mut again = held.edit();
     again.vertex_mut(v).unwrap().accuracy = recorded(ACC);
