@@ -33,7 +33,7 @@ use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::boost_line::BoostLine2;
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
-use crate::hull::{derivatives, derivatives_continued, hull};
+use crate::hull::{derivatives, derivatives_continued, hull, hull_point};
 use crate::line::{Line, Line2};
 use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 
@@ -316,9 +316,9 @@ impl Curve {
     #[must_use]
     pub fn enclose_over(&self, a: f64, b: f64) -> Point3<Ivl> {
         if let Self::Nurbs(n) = self
-            && let Some(h) = hull(n, a, b)
+            && let Some(h) = hull_point(n, a, b)
         {
-            return point3(h.point);
+            return point3(h);
         }
         self.point_over(Ivl::new(a, b))
     }
@@ -508,8 +508,8 @@ impl Curve2 {
     #[must_use]
     pub fn enclose_over(&self, a: f64, b: f64) -> Point2<Ivl> {
         match self {
-            Self::Nurbs(n) => match hull(n, a, b) {
-                Some(h) => point2(h.point),
+            Self::Nurbs(n) => match hull_point(n, a, b) {
+                Some(h) => point2(h),
                 None => self.point_over(Ivl::new(a, b)),
             },
             Self::OnChart(c) => c.enclose_over(a, b),

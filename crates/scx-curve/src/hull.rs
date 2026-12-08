@@ -83,6 +83,30 @@ impl<const D: usize> Hull<D> {
 /// the range is not finite or empty (`a < b` is needed for the derivative), a weight of a
 /// piece is not positive, or a box is not finite.
 pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Option<Hull<D>> {
+    hull_with(curve, a, b, true)
+}
+
+/// [`hull`]'s box of the points alone, the same bits: a span cut by the range takes its
+/// Bezier points' quotients and no derivative's (about half of the work on a range narrower
+/// than a 1024th of its span, where the derivative takes the direction's blossoms). `None`
+/// as [`hull`], but for a range where the points' box is finite and the derivative's is
+/// not, which needs a control point's difference from its neighbour over the knot spacing
+/// to overflow (coordinates near `1e290` over unit knots).
+pub(crate) fn hull_point<const D: usize>(
+    curve: &NurbsCurve<D>,
+    a: f64,
+    b: f64,
+) -> Option<[Ivl; D]> {
+    hull_with(curve, a, b, false).map(|h| h.point)
+}
+
+/// [`hull`], with `derivative`, else [`hull_point`]'s (a cut span's derivative box then 0).
+fn hull_with<const D: usize>(
+    curve: &NurbsCurve<D>,
+    a: f64,
+    b: f64,
+    derivative: bool,
+) -> Option<Hull<D>> {
     if !(a.is_finite() && b.is_finite() && a < b) {
         return None;
     }
@@ -131,7 +155,7 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
         if let Some((s0, s1)) = run.take() {
             add(spans(curve, s0, s1)?);
         }
-        add(piece(curve, s, x, y)?);
+        add(piece(curve, s, x, y, derivative)?);
         s += 1;
     }
     if let Some((s0, s1)) = run {
@@ -293,7 +317,7 @@ fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<
         for s in s0..=s1 {
             let (a, b) = (*knots.get(s)?, *knots.get(s + 1)?);
             if a < b {
-                let h = piece(curve, s, a, b)?;
+                let h = piece(curve, s, a, b, true)?;
                 all = Some(all.map_or(h, |acc| acc.join(h)));
             }
         }
@@ -330,7 +354,8 @@ fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<
     Some(Hull { point, d })
 }
 
-/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
+/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`; without `derivative`, the
+/// points' box alone (the derivative's left 0).
 ///
 /// The piece is taken about its span's first control point `o` (exact), its homogeneous
 /// points `w (P - o)`: a rational piece's derivative `(A' - w' C) / w` multiplies the box
@@ -339,7 +364,13 @@ fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<
 /// fillet rim 1e6 mm out had a tangent box of ±7e5 over half its edge for a speed of
 /// 1.4, and the radial-order certificate ran out of pieces). About `o` the factors are the
 /// size of the piece, at any placement; the point's box is moved back by `o` at the end.
-fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Option<Hull<D>> {
+fn piece<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    derivative: bool,
+) -> Option<Hull<D>> {
     let p = curve.degree();
     let o = *curve.points().get(s.checked_sub(p)?)?;
     let q = controls(curve, s, a, b, Some(o))?;
@@ -354,6 +385,15 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
             let c = y / h.w;
             *x = Ivl::new(x.lo.min(c.lo), x.hi.max(c.hi));
         }
+    }
+    if !derivative {
+        for (x, &c) in point.iter_mut().zip(&o) {
+            *x = *x + Ivl::from(c);
+        }
+        return Some(Hull {
+            point,
+            d: [Ivl::new(0.0, 0.0); D],
+        });
     }
     let rational = curve.is_rational();
     // The derivative's Bezier points: the differences of the points over `b - a`, whose
@@ -719,6 +759,61 @@ mod tests {
             let (ww, wn) = (wide.hi - wide.lo, narrow.hi - narrow.lo);
             assert!(wn < 0.2 * ww, "{wn} against {ww}");
         }
+    }
+
+    /// The points' box alone is the full hull's point box bit for bit, on a polynomial and a
+    /// rational curve, over wide ranges, ranges across knots and runs of whole spans, and
+    /// ranges narrower than a 1024th of their span (where the derivative takes the
+    /// direction's blossoms), in two and three dimensions.
+    #[test]
+    fn the_point_box_alone_is_the_hulls_bit_for_bit() {
+        fn same<const D: usize>(c: &NurbsCurve<D>) {
+            let ranges = [
+                (0.0, 1.0),
+                (0.1, 0.7),
+                (0.2, 0.9),
+                (0.35, 0.45),
+                (0.6, 0.61),
+                (0.4, 0.4 + 1e-5),
+                (0.3, 0.3 + 3e-13),
+                (0.123_456, 0.123_457),
+                (-0.05, 0.02),
+                (0.97, 1.04),
+            ];
+            for (a, b) in ranges {
+                let want = hull(c, a, b).map(|h| h.point);
+                let got = hull_point(c, a, b);
+                let bits =
+                    |x: Option<[Ivl; D]>| x.map(|p| p.map(|i| (i.lo.to_bits(), i.hi.to_bits())));
+                assert_eq!(bits(got), bits(want), "{a} {b}");
+                assert!(got.is_some() || a < 0.0 || b > 1.0, "{a} {b}");
+            }
+        }
+        let kv = KnotVector::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.4, 0.5, 0.8, 1.0, 1.0, 1.0, 1.0],
+        )
+        .unwrap();
+        let pts2 = vec![
+            [0.0, 0.0],
+            [1.0, 3.0],
+            [2.0, -1.0],
+            [4.0, 2.0],
+            [5.0, 0.0],
+            [6.5, 1.5],
+            [7.0, -2.0],
+            [9.0, 0.5],
+        ];
+        let pts3: Vec<[f64; 3]> = pts2
+            .iter()
+            .enumerate()
+            .map(|(i, p)| [p[0], p[1], 0.3 * i as f64 - 1.0])
+            .collect();
+        let w = vec![1.0, 2.5, 0.7, 1.0, 1.3, 0.9, 2.0, 1.0];
+        same(&NurbsCurve::<2>::new(kv.clone(), pts2.clone(), None).unwrap());
+        same(&NurbsCurve::<2>::new(kv.clone(), pts2, Some(w.clone())).unwrap());
+        same(&NurbsCurve::<3>::new(kv.clone(), pts3.clone(), None).unwrap());
+        same(&NurbsCurve::<3>::new(kv, pts3, Some(w)).unwrap());
     }
 
     /// A uniform weight scale is a free factor: a 2-D and a 3-D rational cubic at weight
