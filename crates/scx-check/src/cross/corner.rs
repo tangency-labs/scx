@@ -37,8 +37,9 @@
 //! Over the ball each face is a graph over it: [`general::height_hessian_over`] proves the
 //! plane a chart of the face over a uv box holding the face's part of the ball
 //! ([`general::ball_box`] cut to the face's own uv box, row `PF1502`: a face's points all
-//! have parameters in its box, and a patch is not read past its domain) and encloses the
-//! height's Hessian there. Directions in the plane are kept as [`BINS`] bins round a
+//! have parameters in its box, and a patch is not read past its domain; then cut to the
+//! least box over the parts of it whose certified image is not proved past the ball, row
+//! `PF2380`, [`near_part`]) and encloses the height's Hessian there. Directions in the plane are kept as [`BINS`] bins round a
 //! turn, every set an outward cover.
 //!
 //! **Spheres** (row `PF2297`). A sphere's own chart is singular at its poles and stretched
@@ -462,12 +463,75 @@ fn past_collapsed(w: scx_brep::Use<'_>) -> scx_brep::Use<'_> {
 /// the ball needs, and the cut keeps the box off a patch's parameters past its domain
 /// (2903's corner patches, whose vertex foot is a domain corner).
 /// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
+/// The box is then cut to [`near_part`] about `s(foot)`: the parameters whose image may
+/// come within `reach` (row `PF2380`).
 fn chart_box(s: &Surface, own: Option<Extent2d>, foot: Point2, reach: f64) -> Option<Extent2d> {
     let bx = general::ball_box(s, foot, reach)?;
-    match own {
-        Some(own) => bx.intersect(own),
-        None => Some(bx),
+    let bx = match own {
+        Some(own) => bx.intersect(own)?,
+        None => bx,
+    };
+    near_part(s, bx, s.point(foot), reach)
+}
+
+/// How many times [`near_part`] halves a box each way: its cells are at least `2^-4` of the
+/// box's sides. A choice of method, not a tolerance: every cell it leaves out is proved
+/// past the ball by its own image enclosure, so it widens no bound; it only sets how close
+/// to the ball's part the box it gives is (row `PF2380`: corner3's G2 patch proves its
+/// chart over each of its box's 16 x 16 cells, not over the box whole).
+const NEAR_HALVINGS: u32 = 4;
+
+/// The least uv box holding every parameter of `bx` whose point on `s` may lie within
+/// `reach` of `c`: `bx` cut into quarters, again and again ([`NEAR_HALVINGS`] times), a
+/// cell left out where its certified image ([`Surface::box_over`]) lies past `reach` of `c`,
+/// kept whole where the image lies within it ([`within`]) or the box already holds it, and
+/// kept as it is at the last halving. Every point of the surface over `bx` within `reach` of
+/// `c` then has its parameters in the box given, so a chart proved over it holds for each
+/// (row `PF2380`: the ball's first-order ellipse doubled spans corner3's G2 patch across,
+/// where the plane's coordinates are not proved a chart over the box whole though they are
+/// over each part of it). `None` where every cell lies past the ball. A cell whose image
+/// cannot be enclosed is halved like one that meets the ball's sphere, and kept at the last
+/// halving.
+// perf: up to four image enclosures per cell the ball's sphere crosses, per halving (row
+// PF2380).
+fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
+    let mut kept: Option<Extent2d> = None;
+    let mut cells = vec![(bx, 0_u32)];
+    while let Some((cell, depth)) = cells.pop() {
+        if kept.is_some_and(|k| k.intersect(cell) == Some(cell)) {
+            continue;
+        }
+        let img = s.box_over(cell);
+        let past = img.is_some_and(|img| {
+            let ivl = |lo: f64, hi: f64| Ivl::new(lo, hi);
+            let b = [
+                ivl(img.x_min(), img.x_max()),
+                ivl(img.y_min(), img.y_max()),
+                ivl(img.z_min(), img.z_max()),
+            ];
+            box_lower(c, &b) > reach
+        });
+        if past {
+            continue;
+        }
+        if depth >= NEAR_HALVINGS || img.is_some() && within(s, cell, c, reach) {
+            kept = Some(kept.map_or(cell, |k| k.union(cell)));
+            continue;
+        }
+        let m = cell.mid();
+        let quarters = [
+            (cell.x_min(), cell.y_min(), m.x, m.y),
+            (m.x, cell.y_min(), cell.x_max(), m.y),
+            (cell.x_min(), m.y, m.x, cell.y_max()),
+            (m.x, m.y, cell.x_max(), cell.y_max()),
+        ];
+        for (x0, y0, x1, y1) in quarters {
+            if let Some(q) = Extent2d::from_bounds(x0, y0, x1, y1) {
+                cells.push((q, depth + 1));
+            }
+        }
     }
+    kept
 }
 
 /// A face's height Hessian over the plane `frame` ([`general::height_hessian_over`]),
@@ -1448,11 +1512,12 @@ mod tests {
 
     /// A box's directions are the arc between its outermost corners; a box over the origin
     /// has none.
-    /// The slope the natural extension encloses over a chart box: the band ball's first read
-    /// (`local`'s loop).
+    /// The slope the natural extension encloses over the ball's first-order ellipse box
+    /// ([`general::ball_box`]), before [`chart_box`] cuts it to the ball's part (row
+    /// `PF2380`): the box the band ball read when the centred form was chosen.
     fn natural_slope(s: &Surface, foot: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -> f64 {
         let j = s
-            .jet1_over(chart_box(s, None, foot, reach).unwrap())
+            .jet1_over(general::ball_box(s, foot, reach).unwrap())
             .unwrap();
         let nn = j.su.cross(j.sv);
         let along = nn.dot(iv(n));
@@ -1498,6 +1563,69 @@ mod tests {
         assert!(natural > 1.002, "natural {natural}");
         let whole = natural_slope(&s, foot, 0.049, frame);
         assert!(whole > 1.05, "natural over the whole ball {whole}");
+        // Row `PF2380`: over the box cut to the ball's part the natural extension is tighter
+        // than over the ellipse's (1.0007 here).
+        let j = s
+            .jet1_over(chart_box(&s, None, foot, least).unwrap())
+            .unwrap();
+        let nn = j.su.cross(j.sv);
+        let along = nn.dot(iv(n));
+        let (gx, gy) = (nn.dot(iv(e1)) / along, nn.dot(iv(frame[1])) / along);
+        let cut = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+        assert!(cut < natural, "cut {cut} natural {natural}");
+    }
+
+    /// Row `PF2380`: the chart box is cut to the parameters whose image may come within the
+    /// reach. On a plane read at unit speed, a box twenty wide about a ball of radius 1 is
+    /// cut to the disc's square, give or take one cell of the last halving (`20 / 16`), and
+    /// it holds every sampled parameter whose point lies in the ball, here and on a sphere
+    /// read away from its poles.
+    #[test]
+    fn a_chart_box_is_cut_to_the_parameters_that_can_reach_the_ball() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        let bx = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+        let c = plane.point(Point2::new(0.0, 0.0));
+        let Some(cut) = near_part(&plane, bx, c, 1.0) else {
+            panic!("the ball's centre is on the plane")
+        };
+        let cell = 20.0 / 16.0;
+        for (lo, hi) in [(cut.x_min(), cut.x_max()), (cut.y_min(), cut.y_max())] {
+            assert!(lo <= -1.0 && lo >= -1.0 - cell, "{cut:?}");
+            assert!(hi >= 1.0 && hi <= 1.0 + cell, "{cut:?}");
+        }
+        assert!(near_part(&plane, bx, Point3::new(0.0, 0.0, 2.0), 1.0).is_none());
+        let sphere = Surface::Sphere(
+            scx_surface::Sphere::new(f, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        let bx = Extent2d::from_bounds(0.0, 0.3, 0.5, 0.7).unwrap();
+        let at = sphere.point(Point2::new(0.1, 0.5));
+        let Some(cut) = near_part(&sphere, bx, at, 0.5) else {
+            panic!("the ball's centre is on the sphere")
+        };
+        assert!(
+            cut.x_length() < bx.x_length() && cut.y_length() < bx.y_length(),
+            "{cut:?}"
+        );
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let p = Point2::new(
+                    bx.x_min() + bx.x_length() * f64::from(i) / 40.0,
+                    bx.y_min() + bx.y_length() * f64::from(j) / 40.0,
+                );
+                if (sphere.point(p) - at).length() <= 0.5 {
+                    assert!(p.x >= cut.x_min() && p.x <= cut.x_max(), "{p:?} {cut:?}");
+                    assert!(p.y >= cut.y_min() && p.y <= cut.y_max(), "{p:?} {cut:?}");
+                }
+            }
+        }
     }
 
     /// An arc that ends a short turn from where it starts leaves its start along its
