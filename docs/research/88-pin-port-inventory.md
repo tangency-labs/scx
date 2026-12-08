@@ -64658,3 +64658,23 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - Tests: + scx-surface `gap::tests::a_many_knot_curve_over_a_nurbs_patch_is_bracketed_in_few_cuts` (a 400-span cubic 1e-3 over a tilted NURBS plane, Width(1e-7): the bracket holds the height and the search uses under 800,000 units; 360,600 now, 1,609,660 with the basis form alone). No test removed.
 - Mapping: none (scx's own search). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none (one more curve jet per piece, net -11% to -13% on the search-heavy cases, 0.0% on 854). solidcore bugs: none. pin-shape: none.
+
+## check-speed-3 slice 2 as built (12-06, area-check-speed-3-2): a window's strip seen wide is not thin without the partial's bound (PF2311)
+
+- **Where the time went** (perf with frame pointers, 968 on main 1e739592f): `general::pieces::onto_knots` was 23.7% of the run, through `Surface::jet1_over` (`Patch::jet1_tight`), all of it from the Full check's `cross::run_pairs` -> `general::intersect`. It reads each strip between a window end and its first or last knot line as thin (within the face's accuracy, PF1241) by the certified bound of the partial across it times its width. Almost every strip is a whole span wide, so the answer is nearly always "not thin". The other `box_over` callers were each 2-6%: `field::traced`, `moved`, `run_pairs`, `coincide::routed` and `Candidates::cells`.
+- **Change (scx-ssi).** `pieces::apart_across` evaluates the surface at the strip's two side points (in the net's domain), at the window's other low end. When their distance, less the pin's `evaluation_rounding` for each point (`point_rounding` at degree `p_u + p_v + 2` and the point's largest coordinate) and `gamma(8)` of the distance, still exceeds the accuracy, the strip is not thin. This holds by the mean value theorem: `|S(q) - S(p)| <= sup |S_a| (b - a) <=` the bound's upper end times the width, rounded outward. The answer is the same by construction. Every other strip goes to the bound as before. No piece or pair is dropped.
+- **Proof on the corpus.** A probe build computed both reads at every strip and panicked where the shortcut said "not thin" and the bound said thin. It never panicked on difftest booleans, rig, `offset_replay` or the scx-blend `elbow_halves`.
+- **Cost** (instructions:u, whole run, one pinned core, main 1e739592f -> the slice on it; outputs identical but for timings):
+
+  | case | before | after | change |
+  |---|---|---|---|
+  | 968 | 21.98G | 16.36G | -25.6% |
+  | 443 | 4.956G | 4.894G | -1.3% |
+  | 15513 | 342.2G | 337.2G | -1.5% |
+  | rig `shell/` | 2605.7G | 2573.5G | -1.2% |
+  | scx-blend `elbow_halves` | 4644.3G | 4638.3G | -0.1% |
+  | `offset_replay` | 36.21G | 36.21G | 0.0% |
+
+- Tests: + scx-ssi `general::tests::field::a_window_moves_onto_its_knots_as_the_partials_bound_alone_moves_it`. It compares against a copy of the bound-only form, bit for bit, on the PF1241 wall: window ends 0 to 3 from its knot lines, accuracies 0 to 1. It fails when the shortcut claims "apart" everywhere. None removed.
+- Mapping: none (scx's own window read). No ledger row moves.
+- sampled: none. retries: none. slow-downs: none (two point evaluations per strip, measured above). solidcore bugs: none. pin-shape: none.
