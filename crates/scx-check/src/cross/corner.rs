@@ -312,7 +312,11 @@ struct Passage {
 /// `log2(2 s L / r)` pieces for a parameter length `L` and the run found reaches past `r` by
 /// at most its own length again. The run is the pieces from the end whose boxes come within
 /// `r`; every later piece must lie past `r`: its box, or each of its halves' boxes, halved down to
-/// the first piece's length where a box still comes within `r`.
+/// the first piece's length where a box still comes within `r`. Where the run takes every piece,
+/// the last of them starting inside `r` and its box reaching it though the edge leaves (corner3's
+/// G2 patches, whose edge runs 2 r from the vertex, its last piece from 0.97 r out, row
+/// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
+/// a finer cut of the same edge, each piece still proved by its own box.
 fn leaving(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
@@ -340,7 +344,7 @@ fn leaving(
         len *= 2.0;
     }
     cuts.push(span);
-    let near = |k: usize| {
+    let near = |cuts: &[f64], k: usize| {
         let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
             return false;
         };
@@ -348,6 +352,18 @@ fn leaving(
         let p = curve.enclose_over(a.min(b), a.max(b));
         box_lower(v, &[p.x, p.y, p.z]) <= r
     };
+    let mut pieces = cuts.len() - 1;
+    let mut run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
+    // perf: one curve enclosure per halving, only where every piece came within `r` (row
+    // PF2380).
+    while run == pieces
+        && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
+        && x1 - x0 > first
+    {
+        cuts.insert(pieces, 0.5 * (x0 + x1));
+        pieces += 1;
+        run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
+    }
     // A later piece is past `r` where its box is; one whose box still comes within `r` is
     // halved until each half's box lies past it, down to the first piece's length (row
     // `PF2343`): a long arc's doubled piece has a box reaching back over the vertex though
@@ -373,8 +389,6 @@ fn leaving(
         }
         true
     };
-    let pieces = cuts.len() - 1;
-    let run = (0..pieces).take_while(|&k| near(k)).count();
     if run == 0 || run == pieces || !(run..pieces).all(past) {
         return None;
     }
@@ -1090,12 +1104,7 @@ pub(super) fn hole(
     if !h.into_iter().all(positive) {
         return None;
     }
-    let fits = |cand: Extent2d| {
-        s.box_over(cand).is_some_and(|img| {
-            // The farthest corner of the image's box, rounded up.
-            img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r
-        })
-    };
+    let fits = |cand: Extent2d| within(s, cand, at, r);
     // Rounding of the box's sides moves its image by a few ulps of the parameters times the
     // speeds, far inside the half of `r` left over.
     let about = |[hu, hv]: [f64; 2]| {
@@ -1230,6 +1239,14 @@ pub(super) fn reach_toward(
 /// in which every box kept is proved in the ball by its own image enclosure, so it widens
 /// no bound and changes no answer, only how much of the run the hole takes (ruled 12-08).
 const HOLE_HALVINGS: u32 = 3;
+
+/// Whether the image of the uv box `bx` on `s` lies within `r` of `at`: the farthest corner
+/// of its certified box ([`Surface::box_over`](scx_surface::Surface::box_over)), rounded up.
+/// A point of a face read as `s` whose parameters lie in `bx` then lies in the ball.
+pub(super) fn within(s: &Surface, bx: Extent2d, at: Point3, r: f64) -> bool {
+    s.box_over(bx)
+        .is_some_and(|img| img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r)
+}
 
 /// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
 /// then below and above it between them); `bx` itself when they do not overlap.

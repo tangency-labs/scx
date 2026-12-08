@@ -64900,3 +64900,130 @@ Ledger: notes added to `sphere_face_into_brep_box`, `sphere_tight_box_complete`,
 - Tests: scx-surface `edit::tests::restricting_a_net_is_splitting_the_whole_net_bit_for_bit` (a dense net, polynomial and rational, degrees 3 and 2 with a double knot each way: `restrict` over six boxes is the whole net split at each end, knots, points and weights bit for bit). The point cache is covered by the approximate tests' exact values and the rig's record hashes above. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## split-gaps-1 slice 2 as built (12-08, area-split-gaps-1-2): asks inside a ball or outside the face, the search's width per piece, an edge's last piece halved (PF2378, PF2379, PF2380 step)
+
+Each row from slice 1 got one more traced step. The fixes stay in the check's own certified terms: no tolerance is widened and no retry is added.
+
+- **PF2378 dprism (fixed for the unsplit body).** After the bands and the corner holes, two kinds of ask remained between torus 16 and fill patch 19:
+  - **Slivers that lie wholly in a proved ball.** These are the parts between a tube's dropped end run and the corner hole, at V22 and at V24. The hole is a single box about the foot, so the cut leaves these pieces next to it.
+  - **Slivers wholly outside the torus face.** The face's uv box is the hull of its pcurves' enclosures. It runs to u = 0.25, the quarter turn that its circles' arcs are enclosed by, which is 0.0064 of a turn past the trim at u = 0.2567.
+
+  Both kinds touch along the continuation of the smooth joint, and the intersector refused them as Unresolved, size 2.78. Two changes fix this:
+  - An ask whose box image lies in a proved ball is not asked. This uses the same proof as the hole (`corner::within`, which is now shared with `corner::hole`).
+  - An ask whose box `Face::side_of_cell` proves Outside is not asked. Such a box holds no point of the face. See the cross module doc, "Outside the face".
+
+  With both, dprism none round is Full-clean (2.5 s) and its row is un-ignored. dprism strip round now fails earlier, in the build: the split body's setback fill refuses with TooLong. The pin fails there too, so that is parity, and the row stays ignored with the new reason.
+  - Note: check-undecided-4's PF2307 branch, which grows the hole toward the runs, does not cover this case on its own. Tried on top of it, its V24 hole stops 5e-5 in v short of the run. The in-ball ask covers whatever any hole leaves, so the two compose.
+- **PF2379 halfcyl3 (fixed).** The search settled the pair's bracket at AtAllowance [0, 5.75e-4] on a piece of an exact-to-1.9e-6 branch beside V15. The cause was the settling width `near`: it was NEAR·allowed plus twice the pair's largest claim, 4.6e-4, taken from another branch. `near` is now NEAR·allowed plus the claims of the two pieces the bracket's ends were read on (the top piece and the best lower bound).
+  - This only stops the search later. Every verdict is still proved by its own bounds.
+  - halfcyl3 none round is Full-clean in 27 s and runs in CI.
+  - halfcyl3 slant side round is Full-clean but takes about 71 s, so it is ignored as SD244, "passes, but slow".
+  - `settles` (the edge short-cut) still uses the pair's largest claim. That is an upper bound on the new width, so it stays sound.
+- **PF2380 corner3 G2 (one step fixed, the next named).**
+  - Fixed: the ball at V23 was Open in `passage`. `leaving` cuts the edge in doubling pieces, and the last piece (from 0.864 to 1.778 mm, with r = 0.889) starts inside the ball, so its box is near even though the edge leaves. Every piece then counted as near and the run was refused. That piece is now halved, keeping its first half, while it is longer than the first piece. This is a finer cut of the same edge, and each piece is still proved by its own box.
+  - Next blocker: `general::height_hessian_over` over the ball's chart box (u [0, 1] × v [0.706, 1] of the 5×7 patch) cannot show the determinant's sign. This is overestimation: every one of the box's 2×2, 4×4, 8×8 and 16×16 sub-boxes proves it, and the normals at the box corners are within 35° of n.
+  - The fix is a design question, because the chart proof needs the interval Jacobian to be regular over the whole box, and pieces proved regular one by one do not show injectivity. The candidates are below under "PF2380's next step".
+  - Both corner3 rows stay ignored with the new reason.
+- **Cost.** The added work is:
+  - one image enclosure per ask and per ball (only pairs with a proved ball);
+  - one `side_of_cell` per ask that is not apart;
+  - per-piece `near`, which can cut further before AtAllowance (bounded by PIECES and the budget);
+  - one curve enclosure per halving (only where every piece came within r).
+
+  Measured counts are in the slice report.
+- **Tests.** Un-ignored: `dprism_none_round`, `halfcyl3_none_round`. Changed reason: `halfcyl3_slant_side_round` (SD244, slow), `dprism_strip_round` (parity, TooLong), `corner3_none_g2` and `corner3_slant_top_g2` (next blocker). No tests removed.
+
+### PF2380's next step: a chart over a wide box
+
+`height_hessian_over` treats the plane as a chart of the face over the box when the interval determinant of `A = [S_u·e_k, S_v·e_k]` keeps its sign. That makes the interval matrix regular, so the projection is injective by the mean value theorem. The naive determinant `a11 a22 - a12 a21` over interval entries loses the correlation between the entries, and over a box that spans the whole patch width it straddles zero.
+
+There are two options:
+- **(a)** Hull the entries of A over a cut of the box, then test regularity with Beeck's condition ρ(|A_c⁻¹| Δ) < 1 instead of the naive determinant. This proves the hull regular, so the projection is injective. Each piece's Hessian is hulled.
+- **(b)** Size the ball's chart box from the image rather than the first-order ellipse doubled. This is the hole's own test: only parameters whose image can reach the ball are read. The box then shrinks to the part of the patch near V23.
+
+Option (b) is preferred because it adds no cut count. It needs care: the chart box must hold every face point inside the ball, so it has to come from a proved bound (for example, the complement of the box shown outside the ball by `within`'s converse, `box_lower > r`).
+
+## PF2382 design: a certified corner ball at a collapsed corner (12-08, split-gaps-1; for review before building)
+
+**The gap.** `corner::local` reads each face at a vertex as a graph over the first face's tangent plane:
+- the gradient comes from `N = S_u × S_v` over the chart box;
+- the Hessian comes from `general::height_hessian_over`, which inverts `A = [S_u·e_k, S_v·e_k]`.
+
+At a corner where one side of the patch collapses to the vertex, `S(u, 1) = P` for every u, so `S_u = 0` along that side. Then:
+- N and det A vanish there, and their enclosures over any box that reaches the side contain 0;
+- `A⁻¹` carries 1/(1-v) terms that cancel only symbolically.
+
+`regular_chart` (PF2297) re-reads a sphere about another pole, but nothing does this for a patch. There are two pin-valid cases:
+- **the NURBS pole:** PF2377 setback3. Face 9 is a rational biquadratic setback fill with its v = 1 side collapsed to V12 (4, 4, 20). It is G1 to rounds 7 and 8, with tangent plane z = 20 there.
+- **the blend-net tip:** PF2335. The mitre round's exact net vanishes at its tip, S(1, v) = P.
+
+### Reader A: the collapsed side factored out (both cases, if the collapse is exact)
+
+**Normal.** On the Bézier span next to the collapsed side, every control point of the last row is P. With `B_j^q(v) = (1-v)(q/(q-j)) B_j^{q-1}(v)` for j < q:
+
+`S - P = (1-v) G`, with `G = Σ_{i, j<q} w_ij (q/(q-j)) B_i^p(u) B_j^{q-1}(v) (P_ij - P) / W(u, v)`
+
+G is a rational patch whose numerator is of degree (p, q-1) and whose denominator W is the original one. Its control vectors `P_ij - P` are enclosed once.
+
+Then `S_u = (1-v) G_u` and `S_v = -G + (1-v) G_v`, so
+
+`S_u × S_v = (1-v) Β`, with `Β = G_u × (-G + (1-v) G_v)`
+
+and Β has no division. At v = 1 it is `-G_u × G`. That is non-zero wherever the approach directions G(u, 1) turn with u, which is the regular pole. Because (1 - v) ≥ 0 on the patch, Β is oriented like `S_u × S_v`, so the sectors' record-orientation rule stands.
+
+The gradient over the plane is `-(Β·e1, Β·e2) / (Β·n)`, enclosed directly. The chart test `Β·n ≠ 0` replaces `det A ≠ 0`; they are the same quantity divided by (1-v).
+
+**Second order without a Hessian.** In the plane frame at P, write `G = g1 e1 + g2 e2 + g3 n`. A point is then
+- `x = (1-v) (g1, g2)` over the plane;
+- `h = (1-v) g3` along n.
+
+When the pole has a tangent plane, `g3(u, 1) = 0`, because every row-q-1 vector `P_{i,q-1} - P` lies in the plane. Then:
+- `g3 = (1-v) K + ε(u)`: K comes from a second factoring of `(P_ij - P)·n`, and ε comes from the row-q-1 offsets `(P_{i,q-1} - P)·n`, which are zero in exact arithmetic and a few ulps once stored;
+- so `h = ρ² K / |g|² + ρ ε / |g|` along the direction `t = g / |g|`, with `ρ = |x|`.
+
+This is a per-direction second-order coefficient `c(t) = 2K / |g|²` plus a slope `s(t) = ε / |g|`. Both are enclosed over the box, with no 1/(1-v) anywhere. `|g|` is bounded away from 0 by `|G(u, 1)|` on a regular pole.
+
+The ball's tangent-contact test already works per direction: a bin where `q(t) = tᵀ M t` keeps a sign beats `|D_0| + |g| inner`. So for the collapsed face, `q_a(t)` is read as `c(t)` over the u range whose directions g fall in the bin, `s(t)` joins the slope term, and the other face keeps its mean-value Hessian. The apex is P itself, the vertex, so the expansion is about the point where the factoring holds. This is why the reader needs the apex at P: `general::tangency` is not used when one face is collapsed there, and `D_0` is the other face's gap at P.
+
+**Graph-ness.** The polar map `(u, v) → (1-v)(g1, g2)` is injective on the sector when:
+- `det[g, g_u] = Β·n / (1-v)`-like keeps its sign, so the angle of g is monotone in u;
+- `Β·n` keeps its sign, so the map is a local diffeomorphism.
+
+The same bracket gives both. The `kappa` cap on r (1 / (4 κ_max)) becomes `max |c(t)|` read the same way.
+
+**Where it applies.** It applies to a NURBS face at a vertex whose foot lies on a side all of whose control points equal the vertex's point. That side becomes an `EdgeShape::Collapsed` use, which `past_collapsed` already passes. The reader works on the one Bézier span next to that side, extracted with the face's knots.
+
+### Reader B: canal curvature (the blend-net tip, from the blend's definition)
+
+This is repin-fillet-gaps-11's idea, recorded in the PF2382 row: read the curvature from the blend's own definition. A constant-radius round is the envelope of balls of radius r about its spine c(t). Its normal at a point X is `(X - c(t)) / r`, which is regular at the tip, where the round's arc closes to a point but the ball does not.
+
+Its shape operator is `𝐒 = (1/r)(I - N Nᵀ - T Tᵀ) + κ₂ T Tᵀ`, with T the unit direction square to the characteristic circle. `κ₂ = -κ_s cos φ / (1 - r κ_s cos φ)` comes from the spine's curvature κ_s, enclosed over the span, with `r κ_s < 1` required.
+
+The graph Hessian follows exactly from `h_ij = sqrt(1 + |∇h|²) (e_i + h_i n)ᵀ 𝐒 (e_j + h_j n)`, and every term is enclosed from c, r, the spine frame and the net's point. There is no chart, so the tip's singular parameterization never enters.
+
+It needs:
+- the face's points to be exactly the canal's: `exact_shared_net`, AR-6;
+- the spine parameter of each net parameter, enclosed: the blend's stations already map u to t;
+- a constant radius, or the variable-radius terms in r′ and r″, which this note does not cover.
+
+### Choice
+
+Reader A covers both cases, but only if the blend net's tip is collapsed exactly, with identical control points. Reader B covers only blend faces, but it needs no exact collapse and also lifts the chart limit everywhere on a round.
+
+Proposal:
+- Build A first, with setback3 and PF2335's mitre as its tests.
+- Before building, confirm on PF2335's net that the tip's control column is one point. If it is not, A does not apply there and B is the reader for the tip.
+- B is queued as its own row if A does not cover PF2335.
+
+### Adversarial review
+
+1. **Is the collapse exact?** A side whose control points agree only to rounding is not collapsed: the face's edge there is a short curve, not `EdgeShape::Collapsed`, and A must refuse it. Rule: A applies only to bit-identical points under a Collapsed use. Anything else stays Open, as now.
+2. **A higher-order pole.** If row q-1 also equals P, then G(u, 1) = 0 and Β vanishes at v = 1. Refuse, without factoring again. Both cases have first-order poles (setback3's row 1 holds the r3 arc's tangents).
+3. **A cone point (no tangent plane).** If `(P_{i,q-1} - P)·n` is not about 0 (larger than a few ulps of `|P_{i,q-1} - P|`), the face has an apex at P and is not a graph over any plane there. The ε term then becomes a slope as large as the cone's, and the bin test fails honestly (Open or TangentCorner). No wrong verdict follows, because ε is enclosed, not assumed zero.
+4. **Rational weights.** W has no zero on the span (positive weights, already required by the net). The weights of the factored numerator are the original `w_ij` times `q/(q-j)`, all exact in binary only when q/(q-j) is. They are enclosed as intervals, never rounded silently.
+5. **Interior knots in v.** The factoring holds on the last span only. The chart box must be cut to it. A ball whose box reaches past the span reads the rest with the ordinary chart, and if that fails the ball is Open.
+6. **The apex at P.** The per-direction form expands about P. If the faces' common tangency T lies away from P (a gap bigger than the inner disc), A does not decide the pair. That is acceptable for these cases, where the vertex is shared and the gap is a few ulps.
+7. **Mixing the forms.** The other face's `tᵀ M t` (mean value over segments from P) and A's `c(t)` (exact ratio) are both bounds on `2(h(x) - h(0) - ∇h(0) x) / |x|²` along t. Their difference bounds D's second-order part per direction, as the bin test needs. Both must be read over the same ball radius.
+8. **The triangular re-reading fails.** Mapping (u, v) to the triangle ((1-v)u, 1-v) turns `(1-v) G(u, v)` into `b G(a/b, 1-b)`, which is not polynomial for p ≥ 2. A triangle Bézier reading is exact only for p ≤ 1, so it is rejected.
+9. **Reader B's assumptions.** These are a constant radius, `r κ_s < 1` (no self-intersection of the canal, which a valid round already satisfies), and an enclosed spine parameter. If any one is missing, B refuses. B must not be applied to a fit-within-bound procedural face, only to an exact net.
+10. **Cost.** A runs only at a vertex with a Collapsed use, so there is no change elsewhere. B would run on every blend face at a ball, so it needs its own perf count before it replaces the chart there.
