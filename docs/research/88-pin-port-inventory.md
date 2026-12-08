@@ -64592,3 +64592,34 @@ Both sides refuse in each case below; only the cause named differs. Ruled 12-08 
 - **Ruling (coordinator, 12-08, "PF700 round_once").** (a): parked, not merged. (b) is PF2369 (tier T): a certified linear-time simplification of a traced section, the 3D curve and both pcurves together. The trace's density already costs on main: the edge, the check and the plane cap's mass all read the 62,630 knots. (c), keeping the traced pcurve below a span count, is refused as an arbitrary constant.
 - **PF700 left.** The elbows stay at research 88 "ledger-ssi-27 port slice 1 as built": 9.25G and 12.35G as cases, 5.84 and 6.41 times the pin's 1.584G and 1.928G. Ledger: no row moves (scx-only route). Measured again here, the case totals are 9.08G and 12.10G at 38ab3d394.
 - Tests: none land. sampled: none. retries: none. slow-downs: none land (the parked change's +15.8% on 793 split is why it is parked). solidcore bugs: none. pin-shape: none.
+
+## check-speed-3 slice 1 as built (12-06, area-check-speed-3-1): the field path skips placing chain stretches proved past the field side's extent (PF2311)
+
+- **Where the time went** (perf, 443 on the ledger-ssi-28 branch and on main): the field path's `runs` placed every traced vertex, a NURBS net point (`ns.point`) and the field side's foot. On 443 most chains (up to 55k vertices) lie wholly or mostly outside the field side's small extent, so placing was about 40-45% of the case on ledger-ssi-28. The field side is always analytic (`field_side` needs `Implicit::of`), so its invert is a closed form; skipping only the invert, the ruled form, would have saved about 6-9%. The coordinator accepted the form below in its place.
+- **Change (scx-ssi, scx-surface).**
+  - `general::field::placed_skipping` places an outside vertex past a side. It then tries a stretch of the following vertices: the net side's certified box over the stretch's uv hull (`Surface::box_over`), widened by the pin's `evaluation_rounding` (`point_rounding` at degree `p_u + p_v + 2` and the box's largest coordinate). It also needs an enclosure of the field foot's parameter over that box (`Surface::foot_over`: a plane's `u` and `v`, a cylinder's height; outward interval arithmetic plus the `closest` evaluation's rounding, `gamma(8)` of the terms). If that enclosure lies past the same side, every point of the stretch places past it.
+  - The inner vertices are left out, and the two end vertices are placed as before. Because of that, `crossed`, `clip`, the loop rotation and the pieces are those of placing every vertex, bit for bit.
+  - The tries gallop: a span starts at `SKIP_FIRST` vertices, doubles on a proof and halves on a miss down to `SKIP_LEAST`, then pauses. Both are work-only constants and decide no answer. Each try is charged one budget unit.
+- **Proof on the corpus.** A probe build placed every vertex as well and compared the two runs' outputs (runs, nodes and crossings) at every `runs` call. There was no mismatch:
+  - difftest booleans: 10159 chains, 6.98M of 15.56M vertices skipped;
+  - rig: 10536 chains, 3.87M of 16.49M skipped;
+  - offset_replay: 17 chains.
+- **Cost** (instructions:u, whole run, one pinned core, main ea7932ff5 -> the slice on it; outputs identical but for timings):
+
+  | case | before | after | change |
+  |---|---|---|---|
+  | 443 | 4.962G | 4.393G | -11.5% |
+  | 15513 | 346.51G | 346.49G | 0.0% |
+  | rig `shell/` | 2630.9G | 2631.3G | +0.01% |
+  | scx-blend `elbow_halves` | 4660.5G | 4661.6G | +0.02% |
+  | 968 | 22.19G | 22.20G | +0.02% |
+  | `offset_replay` | 36.20G | 36.20G | +0.01% |
+
+  These are inside run-to-run noise except 443.
+- Tests added:
+  - scx-ssi `general::field::tests::skipping_stretches_past_a_side_leaves_the_runs_of_placing_every_vertex`: a NURBS cylinder net against a plane window, four chains (in-out, all outside, out-in, a loop). It checks the runs are equal and that over three quarters of the vertices are skipped, and it fails when the proof is bypassed.
+  - scx-ssi `general::field::tests::a_stretch_proved_past_a_side_places_past_it_at_every_point`.
+  - scx-surface `invert::feet_of_a_box_lie_in_the_foot_enclosure`.
+  - None removed.
+- Mapping: none (scx's own trace). No ledger row moves.
+- sampled: none. retries: none. slow-downs: none (one box per try, measured above). solidcore bugs: none. pin-shape: none.
