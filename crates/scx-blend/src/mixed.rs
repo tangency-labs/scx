@@ -937,31 +937,7 @@ fn trim_to(
     if let Some(period) = rail.curve.domain().period() {
         t += period * ((old - t) / period).round();
     }
-    let over = if k == 0 {
-        Extent1d::new(t, rail.over.max())
-    } else {
-        Extent1d::new(rail.over.min(), t)
-    }
-    .filter(|x| x.length() > 0.0)
-    .ok_or(bad)?;
-    let support = body.face(rail.face).ok_or(bad)?.surface();
-    // a NURBS rail (a net round's, row `PF1717`) keeps the pcurves that are not closed forms,
-    // which are by the same parameter (the line `v = const` on a net, the traced rail on the
-    // support): the trim only shortens its run
-    let nurbs = matches!(rail.curve, Curve::Nurbs(_));
-    let net = matches!(surface, Surface::Procedural(_) | Surface::Nurbs(_));
-    if nurbs && !over.is_contained_by(&rail.over, 0.0) {
-        return Err(bad);
-    }
-    if !(nurbs && net) {
-        rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
-    }
-    if !nurbs || rail.closed_form {
-        rail.on_support =
-            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
-    }
-    rail.over = over;
-    Ok(())
+    crate::corner::retrim(body, surface, rail, k, t, res, edge)
 }
 
 /// [`trim_to`] for a traced rail, a NURBS curve whose pcurves run on its own parameter over

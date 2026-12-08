@@ -85,7 +85,7 @@
 //! parameters (the pin's plane cut), each side's cross tangent the pin's tangent field
 //! (`SmTangentField`, the neighbours' end derivatives blended by `0.5 + 0.5 cos(pi t)` and
 //! projected into the side's support's tangent plane, fitted as a cubic Hermite spline) and
-//! the twists the mean of the two fields' (`sm_CreateCoonsSrf`, [`algebra::coons_mean`]).
+//! the twists the mean of the two fields' (`sm_CreateCoonsSrf`, [`algebra::coons_euclid`]).
 //! WR-547 and WR-613 do not run. That face is tangent to the rounds only to the fields' fit,
 //! so its ribs are Sampled ([`Owed::MixedCorner`]). The exact face misses the pin's volume
 //! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`. On a curved `T`
@@ -662,7 +662,13 @@ fn coons_face(
                 uv_curve(&[a0, a1]).ok_or(table)?,
             )),
         ];
-        let srf = pin_fill([&side_k.0, conic, &side_b.0, &side_a.0], on.clone()).map_err(patch)?;
+        let srf = pin_fill(
+            [&side_k.0, conic, &side_b.0, &side_a.0],
+            on.clone(),
+            FIELD_PIECES,
+            FillBlend::Homogeneous,
+        )
+        .map_err(patch)?;
         (srf, Some(on))
     } else {
         let srf = exact_fill(side_k, side_a, side_b, conic, across, size)?;
@@ -885,13 +891,32 @@ fn exact_fill(
 /// while the cost is five times, so four.
 pub(crate) const FIELD_PIECES: usize = 4;
 
+/// How [`pin_fill`] blends its sides and fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FillBlend {
+    /// The homogeneous sides and ribbons, the mean of the ribbons' twists: the Mixed
+    /// corner's fill, whose tests hold its volumes and angles to it (its sides polynomial or
+    /// nearly so there; the pin's Euclidean blend moves the 3x2 volume toward the pin's and
+    /// the creased-arm volume away: row `PF2385`).
+    Homogeneous,
+    /// The sides in Euclidean space with the fields' mean twists, as the pin
+    /// ([`algebra::coons_euclid`]): exact on rational sides (row `PF2327`).
+    Euclidean,
+}
+
 /// The pin's corner fill (`corner_blend_4` before WR-547 and WR-613): the bicubically blended
 /// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
 /// tangent the pin's tangent field ([`TangentField`], `SmTangentField`: the two adjacent
 /// sides' end derivatives blended and projected into the side's support's tangent plane),
-/// fitted by its value and exact derivative as [`FIELD_PIECES`] cubic Hermite pieces (the
+/// fitted by its value and exact derivative as `pieces` cubic Hermite pieces (the
 /// derivative at a stored end read just inside it, [`TangentField::fit_jet`]), the
-/// corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`). `on` holds each side's
+/// corners' twists the mean of the two fields' (`sm_CreateCoonsSrf`; Euclidean, each field's
+/// ends' derivatives moved to that mean so the patch meets every field). The pin blends the
+/// non-rational sides `corner_blend_4` makes of the given ones in Euclidean space;
+/// [`FillBlend::Euclidean`] blends the exact rational sides so ([`algebra::coons_euclid`],
+/// row `PF2327`), [`FillBlend::Homogeneous`] the homogeneous ones, which leaves the cross
+/// derivative off the field by the weights' twists where a side is rational (a circle
+/// `K`'s, 1.2 rad on the block corner of a circle among G2 rounds). `on` holds each side's
 /// support and the side's uv on it over `[0, 1]`; a side without one must be a point (a
 /// three-sided patch's free side, the pin's degenerate curve that lies on no surface in
 /// `corner_blend_4`), its cross tangent the cubic `t0, t0, t1, t1` between the two
@@ -904,13 +929,15 @@ pub(crate) const FIELD_PIECES: usize = 4;
 pub(crate) fn pin_fill(
     sides: [&Crv; 4],
     on: [Option<(Arc<Surface>, Curve2)>; 4],
+    pieces: usize,
+    blend: FillBlend,
 ) -> Result<Srf, MixedStep> {
     let [c0, c1, d0, d1] = sides;
     // each side's ends' neighbours: the v sides' fields run from d0's to d1's derivative,
     // the u sides' from c0's to c1's, at the side's own end parameter
     let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
     let unit_over = Extent1d::new(0.0, 1.0).ok_or(MixedStep::Table)?;
-    let mut ribbons = Vec::with_capacity(4);
+    let mut fields = Vec::with_capacity(4);
     for ((side, support), (from, to, at)) in sides.into_iter().zip(on).zip(ends) {
         let (t0, t1) = (tangent(from, at)?, tangent(to, at)?);
         let f = if let Some((support, uv)) = support {
@@ -922,8 +949,8 @@ pub(crate) fn pin_fill(
                     .map_err(|_| MixedStep::SideLeavesTangentPlane)
             };
             let mut f = Crv::default();
-            for i in 0..=FIELD_PIECES {
-                f.brk.push(i as f64 / FIELD_PIECES as f64);
+            for i in 0..=pieces {
+                f.brk.push(i as f64 / pieces as f64);
             }
             for w in f.brk.clone().windows(2) {
                 let &[a, b] = w else { continue };
@@ -958,9 +985,68 @@ pub(crate) fn pin_fill(
                 ]],
             }
         };
-        // the homogeneous ribbon w F + lambda c, lambda running between the neighbours' end
-        // weight derivatives, its ends the neighbours' homogeneous derivatives, so the patch
-        // takes the sides and stays positive
+        fields.push(f);
+    }
+    if blend == FillBlend::Homogeneous {
+        return homogeneous(sides, &fields);
+    }
+    // the corners as (side, end) pairs, as `coons_euclid` meets them: (v = 0, u = 0) and so on
+    let corners = [
+        [(0, 0), (2, 0)],
+        [(0, 1), (3, 0)],
+        [(1, 0), (2, 1)],
+        [(1, 1), (3, 1)],
+    ];
+    // each field's derivative (its twist) at its ends moved to the mean of the two fields'
+    // twists at each corner by the cubic Hermite derivative terms (`[0, d0 / 3, -d1 / 3, 0]`):
+    // with both fields' twists the corner's, the mean-twist patch meets each field along its
+    // side (measured on the circle among G2 rounds: the patch is the pin's to `5e-6`, row
+    // `PF2327`)
+    let mut shift = [[Vec3::splat(0.0); 2]; 4];
+    for pair in corners {
+        let twist = |(i, e): (usize, usize)| -> Result<Vec3, MixedStep> {
+            let f = fields.get(i).ok_or(MixedStep::Table)?;
+            let d = algebra::crv_deriv_at(f, e as f64, 1)?;
+            Ok(Vec3::new(d[0], d[1], d[2]))
+        };
+        let [a, b] = pair;
+        let (ta, tb) = (twist(a)?, twist(b)?);
+        let mean = (ta + tb) * 0.5;
+        for ((i, e), t) in [(a, ta), (b, tb)] {
+            let slot = shift
+                .get_mut(i)
+                .and_then(|x| x.get_mut(e))
+                .ok_or(MixedStep::Table)?;
+            *slot = mean - t;
+        }
+    }
+    for (f, [d0, d1]) in fields.iter_mut().zip(shift) {
+        let hermite = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![
+                algebra::dir(Vec3::splat(0.0)),
+                algebra::dir(d0 * (1.0 / 3.0)),
+                algebra::dir(d1 * (-1.0 / 3.0)),
+                algebra::dir(Vec3::splat(0.0)),
+            ]],
+        };
+        *f = algebra::sum(f, &hermite, 1.0, 1.0)?;
+    }
+    let [f0, f1, f2, f3] = fields.as_slice() else {
+        return Err(MixedStep::Table);
+    };
+    algebra::coons_euclid([c0, c1, d0, d1], [f0, f1, f2, f3])
+}
+
+/// [`pin_fill`]'s homogeneous blend ([`FillBlend::Homogeneous`]): each ribbon `w F + lambda c`,
+/// lambda running between the neighbours' end weight derivatives, its ends the neighbours'
+/// homogeneous derivatives, so the patch takes the sides and stays positive; the twists the
+/// mean of the two ribbons' ([`algebra::coons_mean`]).
+fn homogeneous(sides: [&Crv; 4], fields: &[Crv]) -> Result<Srf, MixedStep> {
+    let [c0, c1, d0, d1] = sides;
+    let ends = [(d0, d1, 0.0), (d0, d1, 1.0), (c0, c1, 0.0), (c0, c1, 1.0)];
+    let mut ribbons = Vec::with_capacity(4);
+    for ((side, f), (from, to, at)) in sides.into_iter().zip(fields).zip(ends) {
         let (h0, h1) = (
             algebra::crv_deriv_at(from, at, 1)?,
             algebra::crv_deriv_at(to, at, 1)?,
@@ -971,7 +1057,7 @@ pub(crate) fn pin_fill(
             seg: vec![vec![[h0[3], 0.0, 0.0, 0.0], [h1[3], 0.0, 0.0, 0.0]]],
         };
         let mut r = algebra::sum(
-            &algebra::times(&w, &f)?,
+            &algebra::times(&w, f)?,
             &algebra::times(&lambda, side)?,
             1.0,
             1.0,
@@ -1161,7 +1247,7 @@ fn rail_param(r: &FaceRail, p: Point3, tol: f64) -> Option<f64> {
 /// (the spine parameter), whole in `v` (the section), with each end's `uv` (its rail's
 /// parameter, by inversion, on the rail's pcurve, the line `v = const`). `None` where an end
 /// is on no rail of `f`, or the net is not a clamped one.
-fn net_patch(
+pub(crate) fn net_patch(
     f: &BlendFace,
     from: (FaceId, Point3),
     to: (FaceId, Point3),
