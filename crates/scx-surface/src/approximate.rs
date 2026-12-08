@@ -1266,8 +1266,17 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             })),
         };
         let (f, fm) = (taken.over, taken.at);
-        let s = fit.partials_over_piece::<3>(spans, [u, v], About::Origin)?;
-        let sm = fit.partials_over_piece::<2>(spans, [cu, cv], About::Origin)?;
+        // The fit's partials over the box and at its centre, to order 4 (the deep form's
+        // too), from one expansion at the centre where it is the box's own middle.
+        let jets = fit_jets(fit, spans, [u, v], [mu, mv])?;
+        let s = match &jets {
+            Some((over, _)) => lower(over),
+            None => fit.partials_over_piece::<3>(spans, [u, v], About::Origin)?,
+        };
+        let sm = match &jets {
+            Some((_, at)) => lower(at),
+            None => fit.partials_over_piece::<2>(spans, [cu, cv], About::Origin)?,
+        };
         let diff = |f: Option<[Ivl; D]>, s: Option<[Ivl; D]>| -> [Ivl; D] {
             let (Some(f), Some(s)) = (f, s) else {
                 return [Ivl::whole(); D];
@@ -1325,8 +1334,13 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                 }
             }
             if let Some(t) = taken.deep.as_deref() {
-                let s_at = fit.partials_over_piece::<3>(spans, [cu, cv], About::Origin)?;
-                let s_over = fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?;
+                let (s_at, s_over) = match jets {
+                    Some((over, at)) => (lower(&at), over),
+                    None => (
+                        fit.partials_over_piece::<3>(spans, [cu, cv], About::Origin)?,
+                        fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?,
+                    ),
+                };
                 let form = g_taylor(t, &s_at, &s_over, du, dv);
                 let met = SurfaceJet::from_fn(|i, j| {
                     let mut m = diff(f.get(i, j), s.get(i, j));
@@ -1361,6 +1375,49 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             tight,
         })
     }
+}
+
+/// The fit's partials to order 4 over the box `uv` and at its centre `m`, from one
+/// [`NurbsSurface::expansion`] about the origin, where `m` is the box's own middle
+/// (`Ivl::mid`, which the expansion is taken at) and the box is not one point wide on a
+/// side: `None` elsewhere, and where the expansion is refused, for the caller to ask each
+/// enclosure as before.
+///
+/// Bit for bit [`NurbsSurface::partials_over_piece`] over the box and at `m`, to any lower
+/// order: over the box the expansion is that enclosure's (its doc); at `m` a partial is the
+/// homogeneous one at `m` with no Taylor term, summed along `u` first as the point's own
+/// enclosure sums it (a box wide on both sides does too), and every partial of a lower
+/// order, and its quotient, reads only the lower orders. Errors in the order the two would
+/// give them (the weights over the box, then at `m`).
+///
+/// **Cost.** One expansion where there were two (four where the deep form is taken).
+#[allow(
+    clippy::type_complexity,
+    reason = "the two enclosures, as over_box reads them"
+)]
+fn fit_jets<const D: usize>(
+    fit: &NurbsSurface<D>,
+    spans: [usize; 2],
+    [u, v]: [Ivl; 2],
+    [mu, mv]: [f64; 2],
+) -> Result<Option<(SurfaceJet<[Ivl; D], 4>, SurfaceJet<[Ivl; D], 4>)>, NurbsSurfaceError> {
+    let own = u.lo < u.hi && v.lo < v.hi && u.mid() == mu && v.mid() == mv;
+    let Some(e) = own
+        .then(|| fit.expansion::<4>(spans, [u, v], About::Origin).ok())
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let over = e.partials_over([u, v])?;
+    let at = e.partials_over([Ivl::from(mu), Ivl::from(mv)])?;
+    Ok(Some((over, at)))
+}
+
+/// The partials of `j` to order `M`, `M <= N`.
+fn lower<const D: usize, const N: usize, const M: usize>(
+    j: &SurfaceJet<[Ivl; D], N>,
+) -> SurfaceJet<[Ivl; D], M> {
+    SurfaceJet::from_fn(|a, b| j.get(a, b).unwrap_or([Ivl::whole(); D]))
 }
 
 /// A box that took the source's deep enclosures ([`SurfaceFn::partials_over_deep`]) and
