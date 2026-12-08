@@ -120,16 +120,20 @@
 //! square to the pieces' sides first, with the ranges of the pieces' own control points (row
 //! `PF965`). Faces that leave a bent edge have no one such direction and go on (row `PF945`).
 //!
-//! So the solve of a pair no valley was
-//! found in first runs on its own budget of [`TRIAL`] boxes; a pair with isolated critical
-//! points (every crossing pair) finishes inside it and is answered as before. One that does
-//! not is halved at most [`APART_NODES`] times, each part dropped once [`Candidates::apart`]
-//! proves it or the pieces' ranges along the direction between them within their common
-//! tangent plane are further apart than the tolerance; the piece halved is the one whose
-//! range along that direction its uv halves narrow most. A pair every part of which is
-//! dropped has no intersection and gets no plan; one that is not is solved again on the
-//! caller's budget, so the halving only ever removes work the solve would have proved
-//! empty. The trial is a choice of method, not a cap: what is answered never depends on it.
+//! So a pair no valley was found in is first halved at most [`APART_NODES`] times, each part
+//! dropped once [`Candidates::apart`] proves it or the pieces' ranges along the direction
+//! between them within their common tangent plane are further apart than the tolerance; the
+//! piece halved is the one whose range along that direction its uv halves narrow most. A
+//! pair every part of which is dropped has no intersection and gets no plan, whatever
+//! critical points it holds (none of them is on the intersection, so none starts or
+//! surrounds a curve of it). The rest go to the solve, which first runs on its own budget of
+//! [`TRIAL`] boxes; a pair with isolated critical points (every crossing pair) finishes
+//! inside it and is answered as before. Halving comes first because a pair the solve cannot
+//! finish spends the whole trial before anything else can drop it: the walls of a bent tube
+//! and its bore (`968-loft-hollow-elbow`, row PF700) are dropped in a few parts each, after
+//! 256 boxes of the trial when the trial ran first. A crossing pair pays the halving's tries
+//! before its solve. The trial and the halving are choices of method, not caps: what is
+//! answered never depends on them.
 //!
 //! # Split before the sweep
 //!
@@ -973,6 +977,11 @@ impl<'s> Survey<'s> {
             ivl_v(&p.b.uv),
         ];
         let floor = self.found.floor();
+        // Apart by halving first (module docs, "Apart before the solve", row PF700): a pair
+        // proved apart has no intersection, whatever critical points the solve would find.
+        if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
+            return Ok(Ok(None));
+        }
         // The trial solve (module docs, "Apart before the solve"); a caller's budget below the
         // trial's is the trial's limit, so running out there is the caller's.
         let mut trial = Budget::new(TRIAL.min(budget.remaining()));
@@ -983,9 +992,6 @@ impl<'s> Survey<'s> {
         budget.charge(if past { TRIAL } else { trial.used() })?;
         let roots = match tried {
             Err(SsiError::Budget(_)) if past => {
-                if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
-                    return Ok(Ok(None));
-                }
                 // Pieces larger than the gap at a critical point the search finds cannot be
                 // proved apart by their boxes, so the pair is halved (module docs, "Split
                 // before the sweep").

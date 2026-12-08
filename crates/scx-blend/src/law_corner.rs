@@ -152,7 +152,7 @@ pub(crate) fn solve(
     let fa = face(all, a)?;
     // the feet: face a's rails' ends at the vertex, by support
     let [r0, r1] = &fa.rails;
-    let feet = [r0, r1].map(|r| near_end(r, vertex));
+    let feet = [r0, r1].map(|r| rail_end(r, a.2));
     let supports = [r0.face, r1.face];
     let one = side(body, plan, all, a, feet, (v, vertex), reach)?;
     // face b's rails on the same supports end at the same feet
@@ -163,7 +163,7 @@ pub(crate) fn solve(
             .iter()
             .find(|r| r.face == *s)
             .ok_or(CornerError::Faces)?;
-        let gap = (near_end(rail, vertex) - foot).length();
+        let gap = (rail_end(rail, b.2) - foot).length();
         if !(gap <= reach) {
             return Err(CornerError::Apart { gap });
         }
@@ -344,25 +344,23 @@ fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
         .ok_or(CornerError::Faces)
 }
 
-/// `rail`'s end nearer `vertex`.
-fn near_end(rail: &crate::FaceRail, vertex: Point3) -> Point3 {
-    let (p, q) = (
-        rail.curve.point(rail.over.min()),
-        rail.curve.point(rail.over.max()),
-    );
-    if (p - vertex).length() <= (q - vertex).length() {
-        p
+/// `rail`'s end at its face's end `k` (the rails run by the spine parameter, end 0 at the
+/// run's start). Not the end nearer the vertex: where the radius falls steeply toward the
+/// far end, as on a law closing to a point, the far foot can lie nearer the vertex than the
+/// near one (row `PF2319`).
+fn rail_end(rail: &crate::FaceRail, k: usize) -> Point3 {
+    rail.curve.point(if k == 0 {
+        rail.over.min()
     } else {
-        q
-    }
+        rail.over.max()
+    })
 }
 
-/// `rail`'s unit tangent at its end nearer `vertex`, pointing into the rail; zero where the
-/// rail stands still there.
-fn leaving(rail: &crate::FaceRail, vertex: Point3) -> Vec3 {
+/// `rail`'s unit tangent at its face's end `k` ([`rail_end`]), pointing into the rail; zero
+/// where the rail stands still there.
+fn leaving(rail: &crate::FaceRail, k: usize) -> Vec3 {
     let (lo, hi) = (rail.over.min(), rail.over.max());
-    let (p, q) = (rail.curve.point(lo), rail.curve.point(hi));
-    let (t, side, sign) = if (p - vertex).length() <= (q - vertex).length() {
+    let (t, side, sign) = if k == 0 {
         (lo, Approach::Above, 1.0)
     } else {
         (hi, Approach::Below, -1.0)
@@ -433,7 +431,7 @@ fn side(
     }
     let into = {
         let [r0, r1] = &f.rails;
-        leaving(r0, vertex) + leaving(r1, vertex)
+        leaving(r0, at.2) + leaving(r1, at.2)
     };
     Ok(Side {
         at,
