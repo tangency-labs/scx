@@ -59,3 +59,4 @@ pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items
 pub use repair::{Step, StepCause, repair};
 pub use sew::sew;
 pub use sliver::Sliver;
+pub use tighten::narrowed;

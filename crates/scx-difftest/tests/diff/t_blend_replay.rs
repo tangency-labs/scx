@@ -4456,6 +4456,10 @@ enum CornerVolume {
     /// extrapolated, lands within 4.5e-4 of it, against gaps of 7.5e-3 to 1.2e-2. Both sides
     /// on `T` meet the same ends; scx's lies on `T` (1e-14), the pin's is off `T` by 1e-6 to
     /// 4.8e-6 and from scx's by 1.5e-3 to 1.1e-2 inside (docs/88 blend-rails7 slice 1).
+    /// Row `PF2253` (12-06): each body's four plane-`T` corners where a ball of 0.5 rolls
+    /// round a 0.5 upright are the exact ring torus (major 1), not a Coons fill. That adds
+    /// 3.48e-4 per corner, 1.392e-3 per body, so every `scx` value rose by that much
+    /// (`bug:concave-nxn-ring-corner-below-torus`).
     Own { scx: f64, pin: f64 },
 }
 
@@ -4554,7 +4558,7 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
             8.0,
             1.0,
             Own {
-                scx: 853.702_430_065,
+                scx: 853.703_822_145,
                 pin: 853.694_903_446_897,
             },
         ),
@@ -5001,7 +5005,7 @@ fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
             2.0,
             1.0,
             Own {
-                scx: 984.895_910_627,
+                scx: 984.897_302_706,
                 pin: 984.884_482_061_615,
             },
         ),
@@ -5064,7 +5068,7 @@ fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
             12.0,
             1.0,
             Own {
-                scx: 839.789_036_674,
+                scx: 839.790_428_754,
                 pin: 839.779_235_853_533,
             },
         ),
@@ -5142,19 +5146,19 @@ fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
     // (T, K, the volume, T's distance)
     for (shape, k, want, off) in [
         ("cone", 0.3, Pin(890.709_315_361_820), cone),
-        ("cone", 1.0, own(891.704_171_146, 891.694_916_309_750), cone),
+        ("cone", 1.0, own(891.705_563_226, 891.694_916_309_750), cone),
         ("torusz", 0.3, Pin(834.924_045_816_211), torusz),
         (
             "torusz",
             1.0,
-            own(835.913_421_825, 835.901_203_587_074),
+            own(835.914_813_905, 835.901_203_587_074),
             torusz,
         ),
         ("torusy", 0.3, Pin(835.907_853_177_272), torusy),
         (
             "torusy",
             1.0,
-            own(836.904_862_926, 836.893_554_950_153),
+            own(836.906_255_006, 836.893_554_950_153),
             torusy,
         ),
     ] {
