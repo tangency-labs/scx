@@ -71104,3 +71104,27 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
   known (new capability). solidcore bugs: `degenerate-row-test-depends-on-position` (the pin's
   equal-length cusp passes only by it). pin-shape: none (no setters, out-params or failing
   defaults; errors typed).
+
+## forms-rechart-2 slice 1 as built (12-06, area-forms-rechart-1-1): PF2543 finished, the known DegenerateRow named
+
+- **What.** forms-rechart-1's slice 1 above, rebased on main, with its subdivision test settled
+  by the 12-09 ruling. Every singular corner of the recorded subdivision fits has its two
+  tangents parallel and of equal length (the pin test's `points[4] = points[1]` shape). On the
+  dissolved cube's four singular patches (7, 13, 16, 19; tangent 0.040) the first Duffy chart,
+  the body's face 0, has a point-sized first control row that is not its collapsed pole side,
+  and the Full check flags it: `DegenerateRow { axis: U, index: 1 }`, Sampled SurfaceHealth.
+  The pin builds the same chart and its SMLib row test passes it only by position
+  (`degenerate-row-test-depends-on-position`, docs/12, a line added for this case). Accepted
+  for parity; the regular chart for that corner is PF2551 (L). The sculpted and thickened
+  patches (tangent 0.589, the same equal-length shape) have no finding.
+- **Tests.** `singular_subdivision_patches_take_exact_pole_charts_on_their_rim` is split per
+  recording (`_raised_2`, `_raised_4`, `_dissolved_a`, `_dissolved_b`, `_thickened`; the
+  dissolved patches' Full checks take about 25 s each, so they are two tests) and counts the
+  singular patches exactly (4, 4, 2 + 2, 8). The dissolved ones assert exactly that one
+  finding on face 0 (`known_degenerate_row`); every other patch asserts no finding. The
+  undecided pole-to-neighbour `SsiRefused` items stay test gap (c). No test removed.
+- **Cost.** Unchanged from slice 1 (op-only, instructions: the cusped box 0.61 G, the
+  diamond's fitted chart 7.8 G); the change is test-only.
+- sampled: as slice 1 (`Owed::GuidedFit`). retries: none. slow-downs: none (new capability).
+  solidcore bugs: `degenerate-row-test-depends-on-position` (the dissolved patches' equal-length
+  corners). pin-shape: none.

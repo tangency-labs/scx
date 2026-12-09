@@ -137,7 +137,7 @@ fn off_wire(p: [f64; 2], wire: &[[f64; 2]]) -> f64 {
             let d = [b[0] - a[0], b[1] - a[1]];
             let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))
                 .clamp(0.0, 1.0);
-            (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+            scx_num::fmath::hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1])
         })
         .fold(f64::INFINITY, f64::min)
 }
@@ -294,7 +294,11 @@ fn singular_patches_take_pole_charts(
 ) {
     let (deviation, patches) = recorded(name);
     let mut singular = 0;
-    for (i, p) in patches.iter().enumerate().filter(|(i, _)| range.contains(i)) {
+    for (i, p) in patches
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| range.contains(i))
+    {
         if singular_corner(p).unwrap().is_none() {
             continue;
         }
@@ -317,7 +321,7 @@ fn singular_patches_take_pole_charts(
 /// PF2543, 12-09): the corner's two tangents are parallel and of equal length, so the first
 /// Duffy chart (the body's face 0) has a point-sized first control row that is not its
 /// collapsed pole side; the Full check flags it (`DegenerateRow`, U row 1, Sampled
-/// SurfaceHealth), where the pin builds the same chart and its SMLib row test passes it only by
+/// `SurfaceHealth`), where the pin builds the same chart and its SMLib row test passes it only by
 /// position (`bug:degenerate-row-test-depends-on-position`). A regular chart for that corner
 /// is PF2551. The sculpted and thickened patches have the same equal-length corners but a
 /// tangent about fifteen times longer, and no finding. Otherwise as [`flawless`].
