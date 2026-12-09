@@ -178,8 +178,11 @@ fn coincident_end_poles_on_a_block_edge_fail_tests_3_and_4() {
 /// The same curve as a cylinder's seam ruling, whose two uses' faces (the wall twice) are
 /// tangent at both ends: the start is a zero-speed tangent end, so test 3 is passed over
 /// (WR-668). The curve is straight, so its radius does not grow from the stop
-/// (`C'' x C'''` vanishes, no stretch) and test 14 fails at the start instead, as the pin's
-/// `zero_speed_radius_stretch` gives none and its radius solution there stands.
+/// (`C'' x C'''` vanishes, no stretch). The pin's `zero_speed_radius_stretch` gives none and
+/// its radius solution there stands, so the pin fails test 14 at the start. Row `PF2421`
+/// (ruling 12-09): the radius at a tangent zero-speed end is read by its limit along the
+/// curve (`ShapeCheck::limit_start`); a straight line's is unbounded (`A' x A'''` is 0), so
+/// no test fails: the curve has no findings. It failed test 14 until then.
 #[test]
 fn a_seam_s_coincident_start_poles_are_a_tangent_end() {
     let doc = Document::default();
@@ -194,8 +197,7 @@ fn a_seam_s_coincident_start_poles_are_a_tangent_end() {
     };
     let (b, id) = on_line(&body, seam, &[0.0, 0.0, 1.0]);
     let (list, open) = shapes(&found(&b, Scope::Full));
-    assert_eq!(list.len(), 1, "{list:?}");
-    assert_eq!((list[0].0, list[0].1), (id, ShapeTest::Radius));
+    assert!(list.is_empty(), "{id:?}: {list:?}");
     assert!(open.is_empty(), "{open:?}");
 }
 

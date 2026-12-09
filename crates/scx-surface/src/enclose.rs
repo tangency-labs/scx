@@ -295,21 +295,31 @@ impl Surface {
     /// surface, whose partials have no enclosure yet.
     #[must_use]
     pub fn jet_over(&self, uv: Extent2d) -> Option<Jet> {
-        self.over_pieces(uv, Patch::jet_tight, |a, b| a.hull(&b))
+        self.over_pieces(uv, false, Patch::jet_tight, |a, b| a.hull(&b))
+    }
+
+    /// [`Surface::jet_over`], and also for a revolution or an extrusion (not one that is
+    /// exactly its net), read from its definition ([`Patch::jet`]) over the parts of the box
+    /// cut at its arcs ([`Procedural::near_arcs`]), as [`Surface::normal_over`] reads its
+    /// normal. A separate entry so that [`Surface::jet_over`]'s readers, which take `None`
+    /// for every procedural surface, are not changed.
+    #[must_use]
+    pub fn swept_jet_over(&self, uv: Extent2d) -> Option<Jet> {
+        self.over_pieces(uv, true, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
     /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
     /// about a third of its cost ([`Patch::jet1_tight`]).
     #[must_use]
     pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
-        self.over_pieces(uv, Patch::jet1_tight, |a, b| a.hull(&b))
+        self.over_pieces(uv, false, Patch::jet1_tight, |a, b| a.hull(&b))
     }
 
     /// The point and partials to total order 4 over `uv`, as [`Surface::jet_over`] encloses
     /// them to order 2 ([`Patch::jet4`]), the parts' hull.
     #[must_use]
     pub fn jet4_over(&self, uv: Extent2d) -> Option<SurfaceJet<[Ivl; 3], 4>> {
-        self.over_pieces(uv, Patch::jet4, |a, b| {
+        self.over_pieces(uv, false, Patch::jet4, |a, b| {
             SurfaceJet::from_fn(|i, k| match (a.get(i, k), b.get(i, k)) {
                 (Some([a0, a1, a2]), Some([b0, b1, b2])) => [a0.hull(b0), a1.hull(b1), a2.hull(b2)],
                 _ => [Ivl::whole(); 3],
@@ -317,10 +327,12 @@ impl Surface {
         })
     }
 
-    /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined.
+    /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined; with
+    /// `swept`, a revolution's or extrusion's too, at its arcs.
     fn over_pieces<'s, R>(
         &'s self,
         uv: Extent2d,
+        swept: bool,
         each: impl Fn(&Patch<'s>, Ivl, Ivl) -> Option<R>,
         join: impl Fn(R, R) -> R,
     ) -> Option<R> {
@@ -343,6 +355,17 @@ impl Surface {
             Self::Sphere(_) => cut(Some(sphere::U), Some(sphere::V))?,
             Self::Torus(_) => cut(Some(torus::TURN), Some(torus::TURN))?,
             Self::Nurbs(n) => knots(n)?,
+            Self::Procedural(p)
+                if swept
+                    && p.exact_net().is_none()
+                    && matches!(
+                        p.definition(),
+                        Definition::Revolution(_) | Definition::Extrusion(_)
+                    ) =>
+            {
+                let [cu, cv] = p.near_arcs();
+                cut(cu, cv)?
+            }
             Self::Procedural(_) => return None,
         };
         let mut out: Option<R> = None;

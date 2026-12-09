@@ -1087,7 +1087,7 @@ pub fn twists(sides: &mut [Side], eqs: &[[TwistTerm; 2]], scale: f64, want_k: bo
 }
 
 /// `sm_MxRibbon`: the side's cross-derivative ribbon.
-fn ribbon(s: &Side) -> Result<Crv> {
+pub fn ribbon(s: &Side) -> Result<Crv> {
     let a = hermite(s.val[0][0], s.val[1][0], s.der[0][0], s.der[1][0]);
     let b = hermite(s.val[0][1], s.val[1][1], s.der[0][1], s.der[1][1]);
     let gm_ = hermite(s.val[0][2], s.val[1][2], s.der[0][2], s.der[1][2]);
@@ -1239,6 +1239,18 @@ pub fn coons(c0: &Side, c1: &Side, d0: &Side, d1: &Side) -> Result<Srf> {
         [&r[0], &r[1], &r[2], &r[3]],
         false,
     )
+}
+
+/// The bicubically blended Coons patch of four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`,
+/// as [`coons`]) and the ribbons given across them, each corner's twist the `v` side's
+/// ribbon's derivative there: the patch meets every ribbon exactly where the corners' data
+/// agree (each ribbon's end the neighbour's derivative, the two ribbons' derivatives one).
+///
+/// # Errors
+///
+/// [`MixedStep::Table`] for a side or ribbon with no segment.
+pub fn coons_ribbons(c: [&Crv; 4], r: [&Crv; 4]) -> Result<Srf> {
+    blend(c, r, false)
 }
 
 /// The bicubically blended Coons patch of four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`,

@@ -5408,7 +5408,7 @@ fn passes(
     // every round in its one call and fills each such corner with its patch; chosen up front
     // from the plan, never after a refusal. Two convex rounds there keep BL11's passes, where
     // BL32 wraps the convex round around the concave one (its closed-form truth)
-    if concave_pair_corners(plan, routes)
+    if (concave_pair_corners(plan, routes) || chamfered_concave_corners(plan, asks, routes))
         && let Some(routes) = one_pass(plan, asks, routes)
     {
         let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
@@ -5746,6 +5746,31 @@ fn concave_pair_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool
                 .filter(|&&e| corner::bend_of(plan, e) == Some(Bend::Convex))
                 .count()
                 <= 1
+        })
+}
+
+/// Whether some Mixed corner of `plan` has one concave blended edge, a chamfer, among convex
+/// rounds (row `PF2421`): BL11's convex pass wraps a convex round around the concave blend's
+/// tangent arc (row `BL32`), and a chamfer's sides are no such arc, so the pin's one call
+/// with its concave N x N corner takes it. Work: topology.
+fn chamfered_concave_corners(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+) -> bool {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
+        .any(|(c, _)| {
+            let concave: Vec<EdgeId> = c
+                .blended()
+                .iter()
+                .copied()
+                .filter(|&e| corner::bend_of(plan, e) == Some(Bend::Concave))
+                .collect();
+            matches!(concave[..], [e] if corner::ask_of(plan, asks, e)
+                .is_some_and(|a| a.section == scx_surface::blend::Section::Chord))
         })
 }
 
