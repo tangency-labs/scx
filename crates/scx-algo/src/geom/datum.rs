@@ -29,6 +29,7 @@
 //! | [`midplane`], [`plane_perpendicular_through_line`], [`plane_square_to_line`] | the same names |
 //! | [`plane_through_point`], [`plane_at_angle`], [`centroid`], [`nearest_point`] | the same names |
 //! | [`plane_onto_line`], [`PLANE_ONTO_LINE_SQUARE_SIN`] | `math::plane_onto_line`, `math::PLANE_ONTO_LINE_SQUARE_SIN` (#6297) |
+//! | [`path_directions`], [`plane_along_path`] | the same names (#26950) |
 //! | [`DatumError`] | `DatumFailure` and the module's `invalid_input` refusals |
 //!
 //! There is no angle tolerance. A direction is parallel or square to another when the tilt
@@ -40,6 +41,7 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Point3;
 use scx_num::tol::SmallTopoType;
@@ -724,6 +726,153 @@ pub fn plane_onto_line(base: &Frame, at: Point3, dir: UnitVec3) -> Result<Frame>
         unit_or_no_direction(tilt(n))?,
         unit_or_no_direction(tilt(*base.x()))?,
     )
+}
+
+/// How many even steps [`path_directions`] first reads a path's direction at (the pin's
+/// `geom::datum::PATH_STEPS`, #26950).
+pub const PATH_STEPS: u32 = 16;
+/// At most this many of a path's directions are read in all, however many steps are halved
+/// (the pin's `PATH_READS_MAX`).
+pub const PATH_READS_MAX: usize = 256;
+/// A step narrower than this (of the path's length, 0 to 1) is not halved again: a corner
+/// between two curves stays sharp however small the step round it (the pin's
+/// `PATH_STEP_NARROWEST`).
+pub const PATH_STEP_NARROWEST: f64 = 1e-6;
+/// The cosine of the widest angle (60°) a wall's normal may make with a plane along a path's
+/// normal, either way, and still decide which side the plane faces (the pin's `0.5` in
+/// `plane_along_path`).
+pub const PATH_WALL_COS: f64 = 0.5;
+
+/// A path's unit directions at steps along it, in order, for [`plane_along_path`].
+/// `direction_at(s)` gives the direction `s` (0 to 1) of the way along; a step where it gives
+/// none, or one with no length, is left out. The path is read at [`PATH_STEPS`] even steps,
+/// and each step again at its middle; a step that turns a right angle or more on either side
+/// of its middle is halved until neither does (or it is [`PATH_STEP_NARROWEST`] wide, or
+/// [`PATH_READS_MAX`] reads are made), so no step's turn reads the wrong way round. It decides
+/// by the signs of directions' dot products only, so it needs no tolerance, and it calls
+/// `direction_at` and nothing else.
+pub fn path_directions(mut direction_at: impl FnMut(f64) -> Option<Vec3>) -> Vec<UnitVec3> {
+    let mut read = |s: f64| {
+        direction_at(s)
+            .and_then(Vec3::length_and_unit)
+            .map(|(_, unit)| (s, unit))
+    };
+    let even: Vec<(f64, UnitVec3)> = (0..=PATH_STEPS)
+        .filter_map(|k| read(f64::from(k) / f64::from(PATH_STEPS)))
+        .collect();
+    let mut reads = PATH_STEPS as usize + 1;
+    let mut directions: Vec<UnitVec3> = even.first().map(|&(_, d)| d).into_iter().collect();
+    for (&start, &end) in even.iter().zip(even.iter().skip(1)) {
+        // From `from`, reach each of `ahead` in turn (the last first): a sharp half is
+        // reached through its own middle.
+        let mut from = start;
+        let mut ahead = vec![end];
+        while let Some(&to) = ahead.last() {
+            let middle = if reads < PATH_READS_MAX && to.0 - from.0 > PATH_STEP_NARROWEST {
+                reads += 1;
+                read(0.5 * (from.0 + to.0))
+            } else {
+                None
+            };
+            if let Some(m) = middle {
+                if from.1.dot(*m.1) <= 0.0 || m.1.dot(*to.1) <= 0.0 {
+                    ahead.push(m);
+                    continue;
+                }
+                directions.push(m.1);
+            }
+            directions.push(to.1);
+            from = to;
+            ahead.pop();
+        }
+    }
+    directions
+}
+
+/// The plane that lies along a path at `origin`, where the path runs along `tangent`: it
+/// holds the tangent, its x axis, and stands square to the plane the path turns in.
+/// `directions` are the path's unit directions at steps along it, in order
+/// ([`path_directions`]).
+///
+/// The path's plane is square to the turns between neighbouring directions, each counted the
+/// same way round as the widest, so a path that bends both ways (an S) has one too. The plane
+/// faces out of the way the path turns in all: on a loop, out of the loop on every stretch, a
+/// hollow one too; an open path that turns as much each way faces out of its first bend.
+/// Where one of `walls` (the outward normals of the faces the path runs along at `origin`;
+/// one not finite or of no length is left out) is within 60° ([`PATH_WALL_COS`]) of the
+/// plane's normal either way, the plane faces the side the nearest such wall faces: out of
+/// the material, on a hole's rim too. Whether the path turns at all, and whether the tangent
+/// leaves its plane, are decided over the model's extent at `origin` ([`tilt_within`]).
+///
+/// # Errors
+///
+/// [`DatumError::NoDirection`] for a straight path, which turns in no plane, or a `tangent`
+/// with no length; [`DatumError::LineSquareToPlane`] where the tangent is square to the
+/// path's plane (a path that leaves its plane there); [`DatumError::NotFinite`] for a
+/// coordinate of `origin` or `tangent` not finite.
+pub fn plane_along_path(
+    origin: Point3,
+    tangent: Vec3,
+    walls: &[Vec3],
+    directions: &[UnitVec3],
+    tol: &Tolerances,
+) -> Result<Frame> {
+    check_finite(&[origin], &[tangent])?;
+    let tangent = unit_or_no_direction(tangent)?;
+    let ext = extent(&[origin], tol);
+    let turns: Vec<(Vec3, f64)> = directions
+        .iter()
+        .zip(directions.iter().skip(1))
+        .map(|(a, b)| (a.cross(**b), a.dot(**b)))
+        .collect();
+    let widest = turns
+        .iter()
+        .map(|t| t.0)
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or(Vec3::ZERO);
+    let spanned = turns.iter().fold(Vec3::ZERO, |sum, (c, _)| {
+        if c.dot(widest) < 0.0 {
+            sum - *c
+        } else {
+            sum + *c
+        }
+    });
+    if tilt_within(spanned.length(), ext, tol) {
+        return Err(DatumError::NoDirection);
+    }
+    let axis = unit_or_no_direction(spanned)?;
+    // The path turns anticlockwise in all about the axis it keeps; a path that turns as much
+    // each way, about its first bend.
+    let angles: Vec<f64> = turns
+        .iter()
+        .map(|(c, cos)| fmath::atan2(c.dot(*axis), *cos))
+        .collect();
+    let total: f64 = angles.iter().sum();
+    let sense = if tilt_within(total, ext, tol) {
+        angles
+            .iter()
+            .copied()
+            .find(|a| !tilt_within(*a, ext, tol))
+            .unwrap_or(1.0)
+    } else {
+        total
+    };
+    let up = if sense < 0.0 { -*axis } else { *axis };
+    let out = tangent.cross(up);
+    if tilt_within(out.length(), ext, tol) {
+        return Err(DatumError::LineSquareToPlane);
+    }
+    let normal = unit_or_no_direction(out)?;
+    let wall = walls
+        .iter()
+        .filter_map(|w| w.length_and_unit().map(|(_, unit)| unit.dot(*normal)))
+        .filter(|cos| cos.abs() >= PATH_WALL_COS)
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()));
+    let normal = match wall {
+        Some(cos) if cos < 0.0 => -*normal,
+        _ => *normal,
+    };
+    frame(origin, unit_or_no_direction(normal)?, tangent)
 }
 
 /// The centroid of points (their mean), in the world frame.

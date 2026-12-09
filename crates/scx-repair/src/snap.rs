@@ -24,11 +24,18 @@
 //! pin's `re_ended_ends`). Each use's pcurve on a plane is written again as the curve's
 //! exact image there (the pin's `rebuild_edgeuse_trim` through `plane_map` and
 //! `planar_trim`); on any other face the draft's writer writes it again ([`refit`]: its
-//! exact form, else a certified fit, where the pin fits a trim), with each record pcurve
-//! at the vertex that its raised reach held (the pin's loop trim rebuild). A curve of
-//! another kind is [`HoldCause::EndKind`]; a face whose pcurves cannot be written again
-//! certified, [`HoldCause::EndPcurve`]. An edge the edge pass refused is not snapped, as in
-//! the pin.
+//! exact form, else a certified fit, where the pin fits a trim). A curve of another kind is
+//! [`HoldCause::EndKind`]. An edge the edge pass refused is not snapped, as in the pin.
+//!
+//! **Stale trims** (the pin's loop trim rebuild, pass 4c: `find_loop_offender_edgeuses`,
+//! `try_rebuild_loop_trims`). Each face, of any kind, with a use at the vertex whose bound
+//! is past the zone (a record's pcurve that strays from its edge, held by its bound and the
+//! vertex's raised reach) has those uses written again by the draft's writer from their
+//! edges' curves ([`refit`]), with or without a snapped end. A face whose pcurves cannot be
+//! written again certified is [`HoldCause::EndPcurve`]; a vertex with no end off and no
+//! such use, [`HoldCause::NoEndOff`]. The pin rebuilds a trim at any loop failing
+//! `SmTrimmingTools` tests 0-2; scx's finish refuses such a loop, so an imported one is held
+//! by raised reaches, and only a vertex taken here (one too wide for the body) is narrowed.
 //!
 //! **Certified.** For each snapped edge:
 //!
@@ -394,23 +401,38 @@ fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
     Ok(raise)
 }
 
-/// Face `f` of `d`, not a plane, with the pcurves of the snapped edges `moved` written
-/// again from their new curves (the pin's `rebuild_edgeuse_trim`), and with them each use
-/// at vertex `v` that carries a bound past the zone: a record's pcurve held to the vertex's
-/// raised reach, which the snap lowers (the pin's loop trim rebuild, pass 4c). Each is
-/// written as [`Draft::fitted_loops`] writes it: its exact form where one exists, else a
-/// certified fit. Every other use keeps its pcurve and bound ([`Given`]).
+/// The faces of the uses at `vx` whose bound is past `zone`, on edges not in `keep`: each
+/// a record's stale trim held by its bound (see [`refit`]).
+fn stale_faces(vx: scx_brep::Vertex<'_>, zone: f64, keep: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
+    vx.edges()
+        .filter(|e| !keep.contains(&e.id()))
+        .flat_map(scx_brep::Edge::uses)
+        .filter(|u| u.bound().is_some_and(|b| b.acc.length().mm() > zone))
+        .map(|u| u.face().id())
+        .collect()
+}
+
+/// Face `f` of `d` with the pcurves of the snapped edges in `rewrite` written again from
+/// their new curves (the pin's `rebuild_edgeuse_trim`), and with them each use at vertex
+/// `v` of an edge not in `keep` that carries a bound past the zone: a record's pcurve held
+/// to the vertex's raised reach, which the snap lowers (the pin's loop trim rebuild, pass
+/// 4c). `keep` holds the edges the edge pass refused (the pin's pass 4c skips them) and the
+/// snapped edges, whose uses on a plane [`write`] has written. Each is written as
+/// [`Draft::fitted_loops`] writes it: its exact form where one exists, else a certified
+/// fit. Every other use keeps its pcurve and bound ([`Given`]).
 ///
 /// # Errors
 ///
 /// [`HoldCause::EndPcurve`]: the writer's refusal, or a fit not proved or past its edge's
 /// reach and the zone (the writer's raise), which the snap does not take.
+#[allow(clippy::too_many_arguments)]
 fn refit(
     d: &mut Draft,
     body: &Brep,
     f: FaceId,
     v: VertexId,
-    moved: &BTreeSet<EdgeId>,
+    rewrite: &BTreeSet<EdgeId>,
+    keep: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), HoldCause> {
@@ -420,7 +442,8 @@ fn refit(
         face: f,
         cause,
     };
-    let at_v = |e: EdgeId| body.edge(e).is_some_and(|x| x.ends().contains(&v));
+    let at_v =
+        |e: EdgeId| !keep.contains(&e) && body.edge(e).is_some_and(|x| x.ends().contains(&v));
     let Some(view) = d.face(f) else {
         return Err(refused(None));
     };
@@ -435,7 +458,7 @@ fn refit(
                 && u.bound
                     .as_deref()
                     .is_some_and(|b| b.acc.length().mm() > zone);
-            if moved.contains(&u.edge) || stale {
+            if rewrite.contains(&u.edge) || stale {
                 continue;
             }
             if let UseGeom::Pcurve { curve, interval } = &u.geom {
@@ -540,7 +563,13 @@ pub(crate) fn snap(
             Err(cause) => return Ok(Err(cause)),
         }
     }
-    if snapped.is_empty() {
+    // The faces with a use at the vertex held by a bound past the zone: a record's stale
+    // trim, which the vertex's raised reach holds (the pin's loop trim rebuild, pass 4c,
+    // which runs whether or not an end was snapped). Each is written again ([`refit`]).
+    let moved: BTreeSet<EdgeId> = snapped.iter().map(|s| s.edge).collect();
+    let keep: BTreeSet<EdgeId> = moved.union(refused).copied().collect();
+    let stale = stale_faces(vx, zone, &keep);
+    if snapped.is_empty() && stale.is_empty() {
         return Ok(Err(HoldCause::NoEndOff { vertex: v }));
     }
     let mut trial = d.clone();
@@ -548,10 +577,17 @@ pub(crate) fn snap(
     for s in &snapped {
         raised.extend(write(&mut trial, body, s).map_err(|()| draft_bug())?);
     }
-    let moved: BTreeSet<EdgeId> = snapped.iter().map(|s| s.edge).collect();
-    let refits: BTreeSet<FaceId> = snapped.iter().flat_map(|s| s.refit.clone()).collect();
-    for f in refits {
-        if let Err(cause) = refit(&mut trial, body, f, v, &moved, budget, cx) {
+    let mut refits: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    for s in &snapped {
+        for &f in &s.refit {
+            refits.entry(f).or_default().insert(s.edge);
+        }
+    }
+    for f in stale {
+        refits.entry(f).or_default();
+    }
+    for (f, rewrite) in &refits {
+        if let Err(cause) = refit(&mut trial, body, *f, v, rewrite, &keep, budget, cx) {
             return Ok(Err(cause));
         }
     }
