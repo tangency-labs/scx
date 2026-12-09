@@ -1756,3 +1756,137 @@ fn a_square_prism_passes_solidcraft_s_check_clean() {
     let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
     assert_eq!(v, scx_rig::check::Verdict::Clean);
 }
+
+/// The circle of radius `r` about `(0, cy, z)`, from `start` to `end` radians, as an arc.
+fn arc_at(cy: f64, z: f64, r: f64, start: f64, end: f64) -> String {
+    format!(
+        r#"{{"arc": {{"axis": [0.0, 0.0, 1.0], "center": [0.0, {cy:?}, {z:?}], "radius": {r:?},
+        "reference": [1.0, 0.0, 0.0], "start": {start:?}, "end": {end:?}}}}}"#
+    )
+}
+
+/// The rig's `ladder/04-spline-profiles/007-loft-three-circles` (PF2123): the smooth loft
+/// through circles of radii 20, 10, 20 at z = 0, 20, 40 is the solid of revolution of
+/// `r(z) = 10 + (z - 20)^2 / 40`, `V = 22400 pi / 3`. Its middle control row is the point
+/// `(0, 0, 20)`, off the surface, and the surface is regular: SolidCraft's check passes it.
+#[test]
+fn a_waisted_loft_through_three_circles_passes_the_check() {
+    let section = |z: f64, r: f64| list(&[arc_at(0.0, z, r, 0.0, TAU)]);
+    let p = format!(
+        r#"{{"cap": true, "degree": 2, "sections": [{}, {}, {}]}}"#,
+        section(0.0, 20.0),
+        section(20.0, 10.0),
+        section(40.0, 20.0)
+    );
+    let b = go("loft", &p, &[]).unwrap();
+    close(volume(&b), 22400.0 * PI / 3.0);
+    let doc = Document::default();
+    let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert!(v.passes(), "{v:?}");
+}
+
+/// The rig's `sweeps/2570-loft-circle-to-a-non-star-shaped-comb` (PF2124): a ruled loft from
+/// a 20-edge comb at z = 0 to a circle of radius 10 about (0, 8) at z = 40 in 20 arcs, edge
+/// i with arc i. The body crosses itself, so SolidCraft's check rightly fails it
+/// (`FacesCross`). The witness, apart from the check and from how a wall pairs the points of
+/// its edge and arc: at a height `t` of the way up, the right-hand wall's section runs from
+/// the ruling through (18, 0) to the one through (18, 16) with y increasing (its edge and its
+/// arc both rise), so it is a graph `x = f_t(y)`, and every point of it has
+/// `x <= (1 - t) 18 + t max_arc x`. The ruling through the corner (14, 6), fixed by the
+/// pairing, starts left of the wall (14 < 18) and at t = 0.6 lies right of it, its height
+/// between the wall's ends all the way: it passes through the wall, which shares no edge
+/// with the walls it bounds.
+#[test]
+fn a_ruled_loft_from_a_comb_to_a_circle_crosses_itself() {
+    let comb: [[f64; 2]; 20] = [
+        [-18.0, 0.0],
+        [18.0, 0.0],
+        [18.0, 16.0],
+        [14.0, 16.0],
+        [14.0, 6.0],
+        [10.0, 6.0],
+        [10.0, 16.0],
+        [6.0, 16.0],
+        [6.0, 6.0],
+        [2.0, 6.0],
+        [2.0, 16.0],
+        [-2.0, 16.0],
+        [-2.0, 6.0],
+        [-6.0, 6.0],
+        [-6.0, 16.0],
+        [-10.0, 16.0],
+        [-10.0, 6.0],
+        [-14.0, 6.0],
+        [-14.0, 16.0],
+        [-18.0, 16.0],
+    ];
+    // the traced arcs' ends, each arc from its angle to the next's (the last runs to the
+    // first's, the 19th across the angle's wrap as traced)
+    let at: [f64; 20] = [
+        -1.548_828_071_116_799_7,
+        -1.002_464_131_362_053_3,
+        -0.865_873_146_423_366_4,
+        -0.524_395_684_076_650_2,
+        -0.387_804_699_137_963_1,
+        -0.046_327_236_791_246_84,
+        0.090_263_748_147_439_76,
+        0.431_741_210_494_156_9,
+        0.568_332_195_432_843_5,
+        0.909_809_657_779_560_2,
+        1.046_400_642_718_246_8,
+        1.387_878_105_064_962_7,
+        1.524_469_090_003_650_6,
+        1.865_946_552_350_366_4,
+        2.002_537_537_289_053_5,
+        2.344_014_999_635_769_3,
+        2.480_605_984_574_457_2,
+        2.822_083_446_921_173,
+        2.958_674_431_859_859_2,
+        -2.778_146_935_564_979_7,
+    ];
+    let edges: Vec<String> = (0..20)
+        .map(|i| {
+            let (a, b) = (comb[i], comb[(i + 1) % 20]);
+            line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+        })
+        .collect();
+    let arcs: Vec<String> = (0..20)
+        .map(|i| {
+            let (s, e) = (at[i], at[(i + 1) % 20]);
+            let e = if e < s { e + TAU } else { e };
+            arc_at(8.0, 40.0, 10.0, s, e)
+        })
+        .collect();
+    let p = format!(
+        r#"{{"cap": true, "degree": 1, "sections": [{}, {}]}}"#,
+        list(&edges),
+        list(&arcs)
+    );
+    let b = go("loft", &p, &[]).unwrap();
+    // the pin's (SolidCraft's rig) volume for the same call
+    close(volume(&b), 13_440.951_857_702_818);
+    let doc = Document::default();
+    let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert!(
+        matches!(&v, scx_rig::check::Verdict::Fails(k) if k.iter().any(|k| k == "FacesCross")),
+        "{v:?}"
+    );
+    // the witness: the corner ruling against the right-hand wall, up to t = 0.6
+    let circle = |a: f64| [10.0 * scx_num::fmath::cos(a), 8.0 + 10.0 * scx_num::fmath::sin(a)];
+    let ruling = |c: [f64; 2], a: f64, t: f64| {
+        let q = circle(a);
+        [(1.0 - t) * c[0] + t * q[0], (1.0 - t) * c[1] + t * q[1]]
+    };
+    for t in [0.0, 0.3, 0.6] {
+        // the wall's ends below and above the corner ruling's height (all three move linearly
+        // in t, so between the samples too)
+        let w = ruling(comb[4], at[4], t);
+        assert!(ruling(comb[1], at[1], t)[1] < w[1] && w[1] < ruling(comb[2], at[2], t)[1]);
+    }
+    // the arc of the right-hand wall runs from at[1] to at[2], both in the fourth quadrant,
+    // so its largest x is at at[2]
+    let x_max = |t: f64| (1.0 - t) * 18.0 + t * circle(at[2])[0];
+    assert!(ruling(comb[4], at[4], 0.0)[0] < x_max(0.0));
+    let w = ruling(comb[4], at[4], 0.6);
+    assert!(w[0] > x_max(0.6) + 0.05, "{} against {}", w[0], x_max(0.6));
+}
