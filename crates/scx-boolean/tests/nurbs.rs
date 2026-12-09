@@ -1451,3 +1451,108 @@ fn open_by_a_hair(r: f64, h: f64, gap: f64, doc: Document) -> Brep {
         .unwrap()
         .0
 }
+
+/// A can whose wall is written as a NURBS (read as the cylinder it is, PF907), and a block
+/// whose long edges pierce the wall away from its net's knots: stage 2 reads the wall as the
+/// cylinder too, each hit's uv the net's foot there (PF2242). The block keeps `|y| <= r / 2`,
+/// `x >= 0` of the can between its two floors, `(r^2 (sqrt(3) / 4 + pi / 6)) (h - 2)` in
+/// closed form; in either order.
+#[test]
+fn edges_piercing_a_wall_read_as_a_cylinder_meet_it_on_its_net() {
+    let doc = Document::default();
+    let (r, h) = (3.0, 6.0);
+    let can = curved(&cyl([0.0; 3], Z, X, r, h, doc));
+    let block = cuboid([0.0, -0.5 * r, 1.0], [2.0 * r, 0.5 * r, h - 1.0], doc);
+    let both = r * r * (3.0_f64.sqrt() / 4.0 + PI / 6.0) * (h - 2.0);
+    let whole = PI * r * r * h;
+    for (what, a, b, op, want) in [
+        ("common", &can, &block, BooleanOp::Intersect, both),
+        ("turned", &block, &can, BooleanOp::Intersect, both),
+        ("cut", &can, &block, BooleanOp::Subtract, whole - both),
+    ] {
+        let body = run(a, b, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        checked(&body);
+        let v = volume(&body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}
+
+/// A can whose wall is a NURBS net over a whole turn (read as the cylinder it is, PF907)
+/// against a block with a bore of the same radius, the wall and the bore coincident (opposite
+/// sense, as the bore of pt-2140 and the twisted tool wall it holds; PF2538) or the can
+/// against an analytic can, its walls coincident in the same sense: the coincident pair is
+/// placed (as a polygon walked into the net, or by points inside both faces) and the
+/// results are the closed forms, in either order.
+#[test]
+fn a_whole_turn_net_coincident_with_a_bore_or_a_wall_meets_it_in_closed_form() {
+    let doc = Document::default();
+    let (r, h) = (2.0, 5.0);
+    let block = cuboid([-2.0 * r, -2.0 * r, 0.0], [2.0 * r, 2.0 * r, h], doc);
+    let holed = run(
+        &block,
+        &cyl([0.0; 3], Z, X, r, h, doc),
+        BooleanOp::Subtract,
+        doc,
+    )
+    .unwrap();
+    let can = curved(&cyl([0.0; 3], Z, X, r, h, doc));
+    let low = cyl([0.0, 0.0, -1.0], Z, X, r, 0.5 * h + 1.0, doc);
+    let (cube, disc) = (16.0 * r * r * h, PI * r * r);
+    for (what, a, b, op, want) in [
+        ("fills", &holed, &can, BooleanOp::Union, cube),
+        ("fills turned", &can, &holed, BooleanOp::Union, cube),
+        ("meets nothing", &holed, &can, BooleanOp::Intersect, 0.0),
+        ("half", &can, &low, BooleanOp::Intersect, 0.5 * h * disc),
+        (
+            "half turned",
+            &low,
+            &can,
+            BooleanOp::Intersect,
+            0.5 * h * disc,
+        ),
+        ("top", &can, &low, BooleanOp::Subtract, 0.5 * h * disc),
+    ] {
+        let body = run(a, b, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        if want == 0.0 {
+            assert_eq!(body.faces().count(), 0, "{what}");
+            continue;
+        }
+        checked(&body);
+        let v = volume(&body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}
+
+/// Half a can (`x <= 0`), its wall written as a NURBS net over half a turn (read as the
+/// cylinder it is, PF907, over the whole turn), and a block through it whose long edges cross
+/// the wall at `x = -sqrt(r^2 - 1)` and the cylinder read on its far side at `+sqrt(r^2 - 1)`,
+/// where the net is not: that hit is no point of the wall and is dropped (pt-9feda7b8, PF2242).
+/// The union is the half can and the block less their common part,
+/// `2 (sqrt(r^2 - 1) + r^2 asin(1 / r))` over the block's height 2; in either order.
+#[test]
+fn an_edge_meeting_a_half_turn_net_read_as_a_cylinder_on_its_far_side_meets_only_the_wall() {
+    let doc = Document::default();
+    let (r, h) = (3.0, 6.0);
+    let half = run(
+        &cyl([0.0; 3], Z, X, r, h, doc),
+        &cuboid([0.0, -r - 1.0, -1.0], [r + 1.0, r + 1.0, h + 1.0], doc),
+        BooleanOp::Subtract,
+        doc,
+    )
+    .unwrap();
+    let half = curved(&half);
+    assert!(
+        half.faces()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
+        "the wall is a net"
+    );
+    let block = cuboid([-5.0, -1.0, 2.0], [5.0, 1.0, 4.0], doc);
+    let common = 2.0 * ((r * r - 1.0_f64).sqrt() + r * r * fmath::asin(1.0 / r));
+    let want = 0.5 * PI * r * r * h + 40.0 - common;
+    for (what, a, b) in [("union", &half, &block), ("turned", &block, &half)] {
+        let body = run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        checked(&body);
+        let v = volume(&body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}

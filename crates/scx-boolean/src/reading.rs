@@ -35,15 +35,15 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap};
-use scx_ssi::general::CurveBound;
+use scx_ssi::general::{CurveBound, SharedRegion};
 use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
-use crate::faceface::widened;
+use crate::faceface::{in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
 
 /// The plane, cylinder or torus a NURBS face is.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reading {
     /// The surface, its normal the net's.
     surface: Surface,
@@ -67,13 +67,17 @@ struct Sided<'r> {
 }
 
 /// The readings of an operation's faces: each NURBS face is read once.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Readings(BTreeMap<(Side, FaceId), Option<Reading>>);
 
 /// The closed forms' answer to a pair of faces, at least one of them read.
 pub(crate) struct Answer {
     /// The answer, its overlaps in the faces' own uv.
     pub(crate) met: Intersection,
+    /// Where the pair is coincident but a net read has no polygon in its own uv (a twisted
+    /// net, [`walkable`]): the region, as points inside both faces; `met` is then
+    /// [`Intersection::Empty`] (PF2538).
+    pub(crate) in_both: Option<SharedRegion>,
     /// Each side's bound, in mm: 0 for a face that is its own surface.
     pub(crate) gaps: [f64; 2],
 }
@@ -87,7 +91,43 @@ impl Answer {
     }
 }
 
+impl Reading {
+    /// The plane or cylinder read.
+    pub(crate) const fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// A box in the surface's uv holding the face's image on it.
+    pub(crate) const fn over(&self) -> &Extent2d {
+        &self.over
+    }
+}
+
 impl Readings {
+    /// The reading of NURBS face `face` of `side`, read once (PF2242: stage 2's edge-face
+    /// test asks it too). `None` for a face that is no NURBS face or reads as neither.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+    pub(crate) fn of(
+        &mut self,
+        ops: Operands<'_>,
+        side: Side,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<&Reading>, BooleanError> {
+        if !matches!(face.surface(), Surface::Nurbs(_)) {
+            return Ok(None);
+        }
+        Ok(match self.0.entry((side, face.id())) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
+        }
+        .as_ref())
+    }
+
     /// Reads each NURBS face of the pair not read yet, the second only where the first
     /// leaves a closed form to ask.
     fn fill(
@@ -193,6 +233,7 @@ impl Readings {
         else {
             return Ok(None);
         };
+        let mut shared = None;
         let met = match met {
             // A nodal pair's lobes are fitted curves, a little off both surfaces.
             Intersection::Pieces { ref curves, .. }
@@ -202,10 +243,14 @@ impl Readings {
             }
             Intersection::Coincident(pieces) => {
                 let reach = ops.coincidence(Some(wide[0]), Some(wide[1]));
-                let Some(pieces) = own_uv(faces, [&a, &b], &pieces, reach, budget, stop)? else {
-                    return Ok(None);
-                };
-                Intersection::Coincident(pieces)
+                match own_uv(faces, [&a, &b], [ua, ub], &pieces, reach, budget, stop)? {
+                    Some(Own::Pieces(pieces)) => Intersection::Coincident(pieces),
+                    Some(Own::InBoth(region)) => {
+                        shared = Some(region);
+                        Intersection::Empty
+                    }
+                    None => return Ok(None),
+                }
             }
             // The coincident pieces of a partly coincident pair, as above; its curves are
             // the generator's crossings swept, read as the closed forms give them.
@@ -220,7 +265,10 @@ impl Readings {
                 points,
             } => {
                 let reach = ops.coincidence(Some(wide[0]), Some(wide[1]));
-                let Some(overlaps) = own_uv(faces, [&a, &b], &overlaps, reach, budget, stop)?
+                // A partly coincident pair's points inside both faces are not all in its
+                // coincident part: a twisted net there stays the general intersector's.
+                let Some(Own::Pieces(overlaps)) =
+                    own_uv(faces, [&a, &b], [ua, ub], &overlaps, reach, budget, stop)?
                 else {
                     return Ok(None);
                 };
@@ -232,7 +280,11 @@ impl Readings {
             }
             other => other,
         };
-        Ok(Some(Answer { met, gaps }))
+        Ok(Some(Answer {
+            met,
+            in_both: shared,
+            gaps,
+        }))
     }
 }
 
@@ -241,17 +293,29 @@ impl Readings {
 /// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
 /// uv boxes. Where one side is a net that goes half way round a cylinder or more, its polygon
 /// is walked into the net's uv by [`round_pieces`], and a piece across the net's seam is cut
-/// there. `None` where both sides are such nets, or where a vertex is not on both.
+/// there; where the net cannot be walked, the region is points inside both faces. `None`
+/// where both sides are such nets, or where a vertex is not on both.
 fn own_uv(
     faces: [Face<'_>; 2],
     [a, b]: [&Sided<'_>; 2],
+    own: [&Extent2d; 2],
     pieces: &[Overlap],
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<Overlap>>, BooleanError> {
+) -> Result<Option<Own>, BooleanError> {
     if !(a.open && b.open) {
-        return round_pieces(faces, [a, b], pieces, reach, budget, stop);
+        return round_pieces(faces, [a, b], own, pieces, reach, budget, stop);
+    }
+    // A twisted skin read as a cylinder (decided from its net, up front): its box's corners
+    // are not its own, so its region is points inside both faces (PF2538).
+    if !(a.read && b.read)
+        && let Some(read) = [a, b]
+            .iter()
+            .zip(faces)
+            .position(|(s, f)| s.read && !iso_net(f, s.surface, reach))
+    {
+        return points_in_both(faces, own, read, reach, budget, stop).map(Some);
     }
     let flat = matches!(
         (a.surface, b.surface),
@@ -276,25 +340,58 @@ fn own_uv(
         }
         out.push(own);
     }
-    Ok(Some(out))
+    Ok(Some(Own::Pieces(out)))
+}
+
+/// A coincident answer in the faces' own uv ([`own_uv`]).
+#[derive(Debug)]
+enum Own {
+    /// The pieces, each a polygon in both faces' uv.
+    Pieces(Vec<Overlap>),
+    /// The region as points inside both faces: a net read round a cylinder that cannot be
+    /// walked ([`walkable`]), PF2538.
+    InBoth(SharedRegion),
 }
 
 /// [`own_uv`] where a side is a net read as a cylinder over half a turn or more: each side
 /// that is its own surface keeps its polygon, each read side takes [`round_uv`]'s.
+///
+/// **A net that cannot be walked** (PF2538: a twisted skin, its iso lines not the
+/// cylinder's, or one that winds round the axis with no periodic direction) has no polygon
+/// in its uv with straight sides. The pair is decided up front from the net's shape
+/// ([`walkable`]), not after a walk fails: the region is then given as points inside both
+/// faces ([`in_both`]), each the middle of a lattice cell over one face's uv box proved inside
+/// it and its foot on the other face, within `reach`, proved inside that one. The closed form
+/// has proved the two surfaces one within the coincidence, so every such point is in the
+/// region they share; the region's outline is the faces' own edges, each lying on the other
+/// surface (stage 2's spans, as for every coincident pair); the points place it for the
+/// readers that ask at points (the faces' sense, the guard), as [`in_both`]'s other caller
+/// (two faces on one sphere) and the general intersector's `InBothFaces` answer do. This is
+/// the pin's own shape for such a pair: its walls that turn `MOST_TURN` (a turn less 0.2 rad) or more stay
+/// B-splines, the surface pair is found coincident, the faces are split along the edges
+/// imprinted on each other, and a split face is matched to the other side's by its edge set
+/// and one interior point dropped within tolerance (`face_face_coincidence`).
 fn round_pieces(
     faces: [Face<'_>; 2],
     sides: [&Sided<'_>; 2],
+    own: [&Extent2d; 2],
     pieces: &[Overlap],
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<Overlap>>, BooleanError> {
+) -> Result<Option<Own>, BooleanError> {
     let [a, b] = sides;
     // Two nets read round their seams are the general intersector's, as before.
     if a.read && b.read {
         return Ok(None);
     }
     let read = usize::from(!a.read);
+    let (Some(&face), Some(s)) = (faces.get(read), sides.get(read)) else {
+        return Ok(None);
+    };
+    if !walkable(face, s.surface, reach) {
+        return points_in_both(faces, own, read, reach, budget, stop).map(Some);
+    }
     let mut out = Vec::with_capacity(pieces.len());
     for piece in pieces {
         // A sliver where the two seams fall a rounding apart is no region of either face.
@@ -324,7 +421,7 @@ fn round_pieces(
             None => return Ok(None),
         }
     }
-    Ok(Some(out))
+    Ok(Some(Own::Pieces(out)))
 }
 
 /// The walked piece `own` (each side's polygon in its face's uv, `read` the side walked), as
@@ -487,19 +584,7 @@ fn round_uv(
             site: NurbsSite::RoundOverlap,
         }));
     }
-    // A net that closes round the read cylinder without a periodic direction (a clamped
-    // net whose ends meet) gives a seam corner two feet: left to the general intersector.
-    // So is one whose iso lines are not the cylinder's: a straight side in its uv would not
-    // be the piece's side.
-    let around = match (pu, pv) {
-        (Some(_), None) => ParamAxis::U,
-        (None, Some(_)) => ParamAxis::V,
-        _ => return Ok(None),
-    };
-    let (Surface::Nurbs(net), Surface::Cylinder(cyl)) = (face.surface(), read) else {
-        return Ok(None);
-    };
-    if !turned_net(net, cyl, around, reach) || !walk_told(net, around, cyl.radius().mm(), reach) {
+    if !walkable(face, read, reach) {
         return Ok(None);
     }
     let near = |x: f64, last: f64, p: Option<f64>| match p {
@@ -549,6 +634,78 @@ fn round_uv(
         .map(|p| Point2::new(p.x + d.x, p.y + d.y))
         .collect();
     Ok(Some(moved))
+}
+
+/// The region a coincident pair shares as points inside both faces ([`in_both`]), side
+/// `read` a net read round a cylinder that has no polygon in its own uv ([`round_pieces`]).
+///
+/// # Errors
+///
+/// [`NurbsSite::RoundOverlap`] where no lattice point lies inside both faces: the region is
+/// not placed, and is not handed on to the general intersector either (a route after a
+/// failure); the feet's errors.
+fn points_in_both(
+    faces: [Face<'_>; 2],
+    own: [&Extent2d; 2],
+    read: usize,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Own, BooleanError> {
+    let [fa, fb] = faces;
+    let region = in_both(faces, own, budget, |budget, turned, uv| {
+        let (from, to, side) = if turned {
+            (fb, fa, Side::A)
+        } else {
+            (fa, fb, Side::B)
+        };
+        let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
+        Ok((d <= reach).then_some(foot))
+    })?;
+    match region {
+        Some(region) => Ok(Own::InBoth(region)),
+        None => Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: (if read == 0 { Side::A } else { Side::B }).operand(),
+            at: Entity::Face(if read == 0 { fa } else { fb }.id()),
+            site: NurbsSite::RoundOverlap,
+        })),
+    }
+}
+
+/// Whether a net read as a cylinder over less than half a turn has the cylinder's iso lines
+/// one way or the other ([`turned_net`]): the box of the reading is then the face's image,
+/// and its corners are the net's. A twisted skin's is not (PF2538: its image is a slanted
+/// strip of the box), so its region is points inside both faces.
+fn iso_net(face: Face<'_>, read: &Surface, reach: f64) -> bool {
+    match (face.surface(), read) {
+        (Surface::Nurbs(net), Surface::Cylinder(cyl)) => iso_net_of(net, cyl, reach),
+        _ => true,
+    }
+}
+
+/// [`iso_net`] of the net itself.
+fn iso_net_of(net: &NurbsSurface<3>, cyl: &Cylinder, reach: f64) -> bool {
+    turned_net(net, cyl, ParamAxis::U, reach) || turned_net(net, cyl, ParamAxis::V, reach)
+}
+
+/// Whether [`round_uv`] can walk a polygon on `read` into the uv of `face`'s net: the net
+/// goes round the cylinder read in one periodic direction, its iso lines are the cylinder's
+/// ([`turned_net`]) and the walk's steps tell its periodic copies apart ([`walk_told`]). A net
+/// that closes round the cylinder without a periodic direction (a clamped net whose ends meet,
+/// or a twisted skin winding round past a turn) gives a seam corner two feet; one whose iso
+/// lines are not the cylinder's has no straight side in its uv that is the piece's side.
+fn walkable(face: Face<'_>, read: &Surface, reach: f64) -> bool {
+    let dom = face.surface().domain();
+    let periodic = |d: ParamDomain| matches!(d, ParamDomain::Periodic { .. });
+    let around = match (periodic(dom.u), periodic(dom.v)) {
+        (true, false) => ParamAxis::U,
+        (false, true) => ParamAxis::V,
+        _ => return false,
+    };
+    let (Surface::Nurbs(net), Surface::Cylinder(cyl)) = (face.surface(), read) else {
+        return false;
+    };
+    turned_net(net, cyl, around, reach) && walk_told(net, around, cyl.radius().mm(), reach)
 }
 
 /// Whether each side of `poly` keeps one coordinate exactly: an iso line of its surface.
@@ -817,6 +974,7 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use scx_brep::UvSide;
     use scx_num::frame::Sense;
     use scx_num::vector3d::Vec3;
     use scx_surface::Cylinder;
@@ -1085,6 +1243,88 @@ mod tests {
             let p = far.point(Point2::new(x, 0.5));
             let r = (p.x * p.x + p.y * p.y).sqrt();
             assert!((r - 5.0).abs() < 1e-12, "{x}: {r}");
+        }
+    }
+
+    /// The clamped bore net goes round with no periodic direction, so it is not walked; its
+    /// pairs are placed by points inside both faces (PF2538). A twisted one has no iso lines
+    /// of the cylinder either way.
+    #[test]
+    fn a_clamped_turn_is_not_walked_and_a_twisted_net_is_no_iso_net() {
+        let read = Surface::Cylinder(upright());
+        let reach = 1e-5;
+        assert!(iso_net_of(&bore(0.0, 1.0), &upright(), reach));
+        assert!(!iso_net_of(&bore(0.3, 1.0), &upright(), reach));
+        let doc = scx_brep::Document::default();
+        let made = scx_testkit::bodies::made::cylinder(
+            upright().frame(),
+            Length::from_mm(5.0),
+            Length::from_mm(10.0),
+            &doc,
+        )
+        .unwrap();
+        // An analytic face is never walked as a net.
+        assert!(!walkable(
+            made.body.face(made.faces.wall).unwrap(),
+            &read,
+            reach
+        ));
+    }
+
+    /// Two walls on one cylinder, the second over z 4..14 of the first's 0..10, share a band:
+    /// the region is points inside both faces, each pair one place in space (same sense, so
+    /// the faces agree there); walls over z 0..10 and 12..22 share none, and the pair is
+    /// refused `RoundOverlap` by name, never handed on.
+    #[test]
+    fn walls_on_one_cylinder_share_points_inside_both_or_are_refused() {
+        let doc = scx_brep::Document::default();
+        let wall_at = |z: f64| {
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            scx_testkit::bodies::made::cylinder(
+                &f,
+                Length::from_mm(5.0),
+                Length::from_mm(10.0),
+                &doc,
+            )
+            .unwrap()
+        };
+        let a = wall_at(0.0);
+        let fa = a.body.face(a.faces.wall).unwrap();
+        let ua = fa.uv_box().unwrap();
+        for (z, shared) in [(4.0, true), (12.0, false)] {
+            let b = wall_at(z);
+            let fb = b.body.face(b.faces.wall).unwrap();
+            let ub = fb.uv_box().unwrap();
+            let got = points_in_both(
+                [fa, fb],
+                [&ua, &ub],
+                0,
+                1e-6,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            match got {
+                Ok(Own::InBoth(SharedRegion::InBothFaces(at))) if shared => {
+                    assert!(!at.is_empty() && at.len() <= 4);
+                    for [pa, pb] in at {
+                        assert_eq!(fa.contains_uv(pa), Some(UvSide::Inside));
+                        assert_eq!(fb.contains_uv(pb), Some(UvSide::Inside));
+                        let (qa, qb) = (fa.surface().point(pa), fb.surface().point(pb));
+                        assert!(qa.distance(qb) <= 1e-9, "{qa:?} {qb:?}");
+                        assert!(qa.z > 4.0 && qa.z < 10.0, "{qa:?}");
+                    }
+                }
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::RoundOverlap,
+                    ..
+                })) if !shared => {}
+                other => panic!("{z}: {other:?}"),
+            }
         }
     }
 }

@@ -1,0 +1,126 @@
+// Written for solidcorex. Apache-2.0.
+//! Where a curve crosses a NURBS net near a known place: a certified local solve (PF2242).
+//!
+//! A caller that has located a crossing on a surface standing in for the net (a plane or
+//! cylinder the net is proved within a bound of, PF907) holds the crossing's `t` and the
+//! net's foot there, but the point lies on the stand-in, off the net by up to that bound.
+//! [`net_crossing`] moves it onto the net: Newton on `F(u, v, t) = S(u, v) - C(t)` from the
+//! given start, then Krawczyk's test ([`krawczyk_region`]) over a box about Newton's root,
+//! with `F` and its columns `(S_u, S_v, -C')` enclosed over the box (the net's partials over
+//! its pieces, [`NurbsSurface::partials_over_continued`], hulled across the knot lines; the
+//! curve's [`Curve::enclose_derivs_over`]). A proved box holds exactly one crossing of the
+//! curve with the net; the answer is its middle, the curve's point there, and the box's reach
+//! in space as the bound.
+//!
+//! A start whose system is singular there (the curve tangent to the net) or whose box is not
+//! proved is not answered: no other start, step or box is tried (no retry). The caller
+//! decides the route from the hit's kind, up front, and refuses by name where a crossing is
+//! not proved.
+
+use core::convert::Infallible;
+
+use scx_algo::krawczyk::{Invert, Linearised, krawczyk_region, newton};
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{About, NurbsSurface};
+
+/// A crossing of a curve with a NURBS net, proved ([`net_crossing`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetCrossing {
+    /// The curve's parameter: the middle of the proved box's `t` side, or the end of the
+    /// curve's interval that side holds.
+    pub t: f64,
+    /// The net's parameters: the middle of the proved box's `(u, v)` sides.
+    pub uv: Point2,
+    /// The curve's point at `t` (the net's foot may lie past the net's domain, on its end
+    /// pieces continued, where the crossing is outside the face).
+    pub point: Point3,
+    /// How far, in mm, the crossing may lie from `point`: the reach of the proved box's
+    /// `t` side through the curve's derivative over it, rounded up.
+    pub bound: f64,
+}
+
+type V3 = [Ivl; 3];
+
+/// `F = S - C` over the box `x = (u, v, t)`, and its columns `(S_u, S_v, -C')`, about the
+/// point `o` (the curve's at the start, so the values stay small); `None` where an enclosure
+/// is not finite or the net's partials are not enclosed there.
+fn system(net: &NurbsSurface<3>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(V3, [V3; 3])> {
+    let [u, v, t] = *x;
+    let j = net
+        .partials_over_continued::<1>([u, v], 0, About::Point(o))
+        .ok()?;
+    let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
+    let c = curve.enclose_derivs_over::<1>(t);
+    let [d] = c.d;
+    let p = c.point;
+    let [o0, o1, o2] = o;
+    let [s0, s1, s2] = s;
+    let f = [
+        s0 - (p.x - Ivl::from(o0)),
+        s1 - (p.y - Ivl::from(o1)),
+        s2 - (p.z - Ivl::from(o2)),
+    ];
+    let minus = [
+        Ivl::from(0.0) - d.x,
+        Ivl::from(0.0) - d.y,
+        Ivl::from(0.0) - d.z,
+    ];
+    let ok = |a: &V3| a.iter().all(|x| x.is_finite());
+    (ok(&f) && ok(&su) && ok(&sv) && ok(&minus)).then_some((f, [su, sv, minus]))
+}
+
+/// The crossing of `curve` (over `interval`) with `net` nearest the start `(t, uv)`, proved
+/// by Krawczyk's test (module docs). `None` where Newton does not settle, the system is
+/// singular at its root (a tangent contact), the proved box's `t` lies wholly past
+/// `interval`, or the box is not proved.
+#[must_use]
+pub fn net_crossing(
+    curve: &Curve,
+    interval: Extent1d,
+    net: &NurbsSurface<3>,
+    t: f64,
+    uv: Point2,
+) -> Option<NetCrossing> {
+    let start = curve.point(t);
+    let o = [start.x, start.y, start.z];
+    if !o.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let at = |y: [f64; 3]| -> Result<Linearised<3>, Infallible> {
+        Ok(system(net, curve, &y.map(Ivl::from), o)
+            .map(|(f, cols)| (f.map(Ivl::mid), cols.map(|c| c.map(Ivl::mid)))))
+    };
+    let root = newton([uv.x, uv.y, t], at).ok().flatten()?;
+    let (_, cols) = system(net, curve, &root.map(Ivl::from), o)?;
+    let c = cols.map(|c| c.map(Ivl::mid)).inverse_of_columns()?;
+    let value = |y: V3| -> Result<_, Infallible> { Ok(system(net, curve, &y, o).map(|(f, _)| f)) };
+    let jacobian =
+        |y: V3| -> Result<_, Infallible> { Ok(system(net, curve, &y, o).map(|(_, c)| c)) };
+    let proved = krawczyk_region(root, c, value, jacobian).ok().flatten()?;
+    let [u, v, ts] = proved.root;
+    // A crossing proved past the curve's ends is none of it; one whose box holds an end is
+    // at that end within the box (a hit at the edge's vertex, its `t` a rounding past it).
+    if ts.hi < interval.min() || ts.lo > interval.max() {
+        return None;
+    }
+    let (_, [_, _, minus]) = system(net, curve, &proved.root, o)?;
+    // |C(t) - C(t*)| <= |t - t*| |C'| per component over the proved box; sqrt 3 for the
+    // three components, rounded up past the operations' roundings.
+    let mag = |a: &V3| a.iter().fold(0.0_f64, |m, x| m.max(x.mag()));
+    let bound = 1.75 * (ts.hi - ts.lo) * mag(&minus);
+    let t = ts.mid().clamp(interval.min(), interval.max());
+    let point = curve.point(t);
+    (bound.is_finite() && point.is_finite()).then(|| NetCrossing {
+        t,
+        uv: Point2::new(u.mid(), v.mid()),
+        point,
+        bound: bound.next_up(),
+    })
+}
+
+#[cfg(test)]
+mod tests;
