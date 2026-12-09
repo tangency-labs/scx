@@ -42,7 +42,7 @@ use std::sync::Arc;
 use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Absent, Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_brep::{Absent, Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -125,6 +125,13 @@ pub enum NetRefusal {
     /// A refit's degrees, spans or tolerance ([`rebuild_face`]): a degree of 0, no spans, a
     /// tolerance not finite or negative, or more samples than [`REBUILD_MAX_SAMPLES`].
     Rebuild,
+    /// A net read ([`surface_net`]) of more points than the caller takes.
+    TooLarge {
+        /// The net's points, rows times columns.
+        count: usize,
+        /// The most the caller takes.
+        max: usize,
+    },
     /// The refit is farther than the tolerance from the surface at some parameter.
     PastTolerance {
         /// The certified bound of the refit's distance from the surface.
@@ -148,6 +155,23 @@ pub enum NetUnsupported {
         face: FaceId,
         /// The edge.
         edge: EdgeId,
+    },
+    /// A knot vector of the face's surface is periodic ([`KnotVector::is_periodic`]): an
+    /// edit takes clamped nets only.
+    Periodic {
+        /// The face.
+        face: FaceId,
+        /// The direction.
+        axis: ParamAxis,
+    },
+    /// A knot vector of the face's surface is not clamped ([`KnotVector::is_clamped`]), so
+    /// the net's outer lines are not the surface's boundary curves: an edit takes clamped
+    /// nets only.
+    Unclamped {
+        /// The face.
+        face: FaceId,
+        /// The direction.
+        axis: ParamAxis,
     },
     /// A moving point lies on `edge`, whose two faces' rows are not one curve's.
     SeamMismatch {
@@ -185,6 +209,12 @@ impl fmt::Display for NetUnsupported {
                     f,
                     "{face}: a trimmed face (edge {edge} is off its box's sides)"
                 )
+            }
+            Self::Periodic { face, axis } => {
+                write!(f, "{face}: periodic knots along {axis}")
+            }
+            Self::Unclamped { face, axis } => {
+                write!(f, "{face}: unclamped knots along {axis}")
             }
             Self::SeamMismatch { edge, why } => {
                 write!(
@@ -255,43 +285,168 @@ fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
     None
 }
 
-/// The box of `s`'s knots, `[[u0, u1], [v0, v1]]`.
-fn knot_box(s: &NurbsSurface<3>) -> [[f64; 2]; 2] {
+/// The domain of `s`'s knots, `[[u0, u1], [v0, v1]]` (`[U[p], U[m - p]]` each way): the box
+/// an untrimmed face covers. The pin's `knot_domain` in `untrimmed_face`.
+fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 2] {
     let ends = |axis| {
-        let k = s.knots(axis);
-        [
-            k.first().copied().unwrap_or(f64::NAN),
-            k.last().copied().unwrap_or(f64::NAN),
-        ]
+        let (a, b) = s.knot_vector(axis).ends();
+        [a, b]
     };
     [ends(ParamAxis::U), ends(ParamAxis::V)]
 }
 
-/// Face `face` of `body` as a [`FaceNet`] when it is a net face; `Err` saying why not.
-fn read_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
+/// Face `face` of `body` and the NURBS surface it lies on.
+fn nurbs_face(body: &Brep, face: FaceId) -> Result<&Arc<NurbsSurface<3>>, LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
-    let Surface::Nurbs(surface) = f.surface() else {
-        return Err(NetUnsupported::NotNurbs(face).into());
+    match f.surface() {
+        Surface::Nurbs(surface) => Ok(surface),
+        _ => Err(NetUnsupported::NotNurbs(face).into()),
+    }
+}
+
+/// The side of `surface`'s domain box each edge of face `face`'s one loop runs along, in the
+/// loop's order; why the face is less than that whole box where it is (holes, an edge off the
+/// box's sides). The pin's `untrimmed_face`.
+fn box_sides(
+    body: &Brep,
+    face: FaceId,
+    surface: &NurbsSurface<3>,
+) -> Result<Vec<(EdgeId, Boundary)>, NetUnsupported> {
+    let Some(f) = body.face(face) else {
+        return Err(NetUnsupported::NotNurbs(face));
     };
     let mut loops = f.loops();
     let (Some(lp), None) = (loops.next(), loops.next()) else {
-        return Err(NetUnsupported::Holes(face).into());
+        return Err(NetUnsupported::Holes(face));
     };
-    let domain = knot_box(surface);
-    let sides = lp
-        .uses()
+    let domain = domain_box(surface);
+    lp.uses()
         .map(|u| {
             let edge = u.record().edge;
             side_in(domain, u.geom())
                 .map(|s| (edge, s))
                 .ok_or(NetUnsupported::Trimmed { face, edge })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// Why a net edit does not take face `face`'s surface `surface` for its knots: periodic
+/// knots, then unclamped ones (the net's outer lines are then not the surface's boundary
+/// curves, which an edit's edges and corners follow). The knot half of the pin's
+/// `FaceNet::edit_refusal`.
+fn knot_refusal(face: FaceId, surface: &NurbsSurface<3>) -> Option<NetUnsupported> {
+    let axes = [ParamAxis::U, ParamAxis::V];
+    if let Some(&axis) = axes.iter().find(|&&a| surface.knot_vector(a).is_periodic()) {
+        return Some(NetUnsupported::Periodic { face, axis });
+    }
+    axes.iter()
+        .find(|&&a| !surface.knot_vector(a).is_clamped())
+        .map(|&axis| NetUnsupported::Unclamped { face, axis })
+}
+
+/// Face `face` of `body` as a [`FaceNet`] when it is a net face; `Err` saying why not.
+fn read_net(body: &Brep, face: FaceId) -> Result<FaceNet, LocalError> {
+    let surface = nurbs_face(body, face)?;
+    let sides = box_sides(body, face, surface)?;
+    if let Some(why) = knot_refusal(face, surface) {
+        return Err(why.into());
+    }
     let ties = surface.net_ties(zone(body))?;
     Ok(FaceNet {
         surface: Arc::clone(surface),
         sides,
         ties,
+    })
+}
+
+/// A face's control net as it is read for display ([`surface_net`]): the net of the NURBS
+/// surface the face lies on, whole, however the face is trimmed on it. Its points, weights,
+/// knots, degrees and domain are the surface's ([`NurbsSurface::points`],
+/// [`NurbsSurface::weights`], [`NurbsSurface::knot_vector`], [`NurbsSurface::domain`]). The
+/// pin's ops `surface_cvs::FaceNet`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceNet {
+    /// The face.
+    pub face: FaceId,
+    /// The surface the face lies on.
+    pub surface: Arc<NurbsSurface<3>>,
+    /// The net's own ties ([`NurbsSurface::net_ties`] within the body's zone): a closed
+    /// surface's seam, a pole.
+    pub ties: Vec<Vec<Index>>,
+    /// Whether each knot vector (u, v) is clamped ([`KnotVector::is_clamped`]).
+    pub clamped: [bool; 2],
+    /// Whether each knot vector (u, v) is a periodic one ([`KnotVector::is_periodic`]).
+    pub periodic: [bool; 2],
+    /// Why the face is less than its surface's whole domain box (holes, or an edge off the
+    /// box's sides), or `None` where it is that box: a net edit refuses a trimmed face, though
+    /// its net reads.
+    pub trimmed: Option<NetUnsupported>,
+    /// Whether the face's normal out of its material is its surface's natural normal (the
+    /// front side void, the back solid); `None` for a face with material on both sides or
+    /// neither (a sheet's: its sense is the natural one by definition). The pin's
+    /// `same_sense`, its first shell use's sense.
+    pub same_sense: Option<bool>,
+}
+
+impl SurfaceNet {
+    /// Whether the surface is rational: then [`NurbsSurface::weights`] holds a weight for
+    /// each point.
+    #[must_use]
+    pub fn is_rational(&self) -> bool {
+        self.surface.weights().is_some()
+    }
+
+    /// Why a net edit ([`move_face_cvs`], [`move_face_net`], [`rebuild_face`]) does not take
+    /// this face as it is, or `None` when it does: a trimmed face, then periodic knots, then
+    /// unclamped ones. The pin's `FaceNet::edit_refusal`; the edits refuse by the same
+    /// causes.
+    #[must_use]
+    pub fn edit_refusal(&self) -> Option<NetUnsupported> {
+        self.trimmed
+            .or_else(|| knot_refusal(self.face, &self.surface))
+    }
+}
+
+/// The control net of the NURBS surface face `face` of `body` lies on, for a client to draw:
+/// the surface (its points, weights, knots and degrees), its own ties, whether the face is
+/// trimmed on it and which way the face faces ([`SurfaceNet`]). A trimmed face reads too: the
+/// net is its whole surface's (an edit of it is [`move_face_cvs`]'s, which takes untrimmed
+/// faces only, [`SurfaceNet::edit_refusal`]). At most `max_points` points are read. The
+/// pin's ops `surface_cvs::face_surface_net` (with its `face_record_net` and `face_spline`).
+///
+/// # Errors
+///
+/// [`LocalRefusal::NoFace`] for a face the body does not hold; [`NetUnsupported::NotNurbs`]
+/// for a face not on a NURBS surface (the pin's `NotSpline`: an analytic face's exact NURBS
+/// form is a working form, not a net the face was modelled with);
+/// [`NetRefusal::TooLarge`] for a net of more than `max_points` points.
+pub fn surface_net(body: &Brep, face: FaceId, max_points: usize) -> Result<SurfaceNet, LocalError> {
+    let surface = nurbs_face(body, face)?;
+    let net = surface.points();
+    let count = net.nrows().saturating_mul(net.ncols());
+    if count > max_points {
+        return Err(LocalRefusal::Net(NetRefusal::TooLarge {
+            count,
+            max: max_points,
+        })
+        .into());
+    }
+    let trimmed = box_sides(body, face, surface).err();
+    let ties = surface.net_ties(zone(body))?;
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    let (front, back) = (
+        f.shell(FaceSide::Front).region().is_solid(),
+        f.shell(FaceSide::Back).region().is_solid(),
+    );
+    let axes = [ParamAxis::U, ParamAxis::V];
+    Ok(SurfaceNet {
+        face,
+        surface: Arc::clone(surface),
+        ties,
+        clamped: axes.map(|a| surface.knot_vector(a).is_clamped()),
+        periodic: axes.map(|a| surface.knot_vector(a).is_periodic()),
+        trimmed,
+        same_sense: (front != back).then_some(back),
     })
 }
 
@@ -628,7 +783,7 @@ fn refit(
     if p == 0 || q == 0 || spans.0 == 0 || spans.1 == 0 || !(tol.is_finite() && tol >= 0.0) {
         return Err(refused());
     }
-    let [[u0, u1], [v0, v1]] = knot_box(s);
+    let [[u0, u1], [v0, v1]] = domain_box(s);
     let samples = |spans: usize, degree: usize| {
         spans
             .checked_add(degree)
@@ -806,7 +961,7 @@ fn moved_curve(
         return Err(trimmed.into());
     };
     let (o, d) = (l.origin(), l.direction());
-    let [[u0, u1], [v0, v1]] = knot_box(&body_surface(body, face)?);
+    let [[u0, u1], [v0, v1]] = domain_box(&body_surface(body, face)?);
     let (fixed_axis, at, along_origin, along_dir) = match side {
         Boundary::UMin => (ParamAxis::U, u0, o.y, d.y),
         Boundary::UMax => (ParamAxis::U, u1, o.y, d.y),
@@ -1018,4 +1173,53 @@ fn splice(
         steps += e.points.len() as u64;
     }
     Ok(Done::new(made, changes, Report::empty(steps)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A 4 x 4 bicubic on `u` knots `u` and clamped `v` knots.
+    fn bicubic(u: Vec<f64>) -> NurbsSurface<3> {
+        let mut pts = Vec::new();
+        for i in 0..4_u8 {
+            for j in 0..4_u8 {
+                let z = if (i, j) == (1, 2) { 1.0 } else { 0.0 };
+                pts.push([f64::from(i), f64::from(j), z]);
+            }
+        }
+        let u = KnotVector::new(3, u).unwrap();
+        let v = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(u, v, Net::new(4, 4, pts).unwrap(), None).unwrap()
+    }
+
+    /// The pin's unclamped bicubic (#26261): `u` knots -3..4 at degree 3 are periodic on
+    /// [0, 1], refused by name; unclamped knots not one period apart are refused as
+    /// unclamped; clamped ones are taken. (No maker builds a face on unclamped knots, since
+    /// its iso edges cannot be formed, so the refusal is tested on the surface.)
+    #[test]
+    fn knots_that_are_periodic_or_unclamped_are_refused_by_name() {
+        let face = FaceId::from_raw(0);
+        let periodic = bicubic(vec![-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+        let d = periodic.domain();
+        assert_eq!((d.x_min(), d.x_max()), (0.0, 1.0));
+        assert_eq!(
+            knot_refusal(face, &periodic),
+            Some(NetUnsupported::Periodic {
+                face,
+                axis: ParamAxis::U
+            })
+        );
+        let unclamped = bicubic(vec![-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 5.0]);
+        assert_eq!(
+            knot_refusal(face, &unclamped),
+            Some(NetUnsupported::Unclamped {
+                face,
+                axis: ParamAxis::U
+            })
+        );
+        let clamped = bicubic(vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(knot_refusal(face, &clamped), None);
+    }
 }

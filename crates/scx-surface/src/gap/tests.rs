@@ -1974,6 +1974,49 @@ mod self_chart {
         );
     }
 
+    /// The pass halves a span while its bound is above the target, so a larger target halves
+    /// a subset of the same pieces: where the pass for the smaller target ends within a larger
+    /// one, the pass for that larger one does too, over the same spans, and never tighter
+    /// (row PF2299, `scx_brep::within_reach`).
+    #[test]
+    fn a_larger_target_halves_a_subset_and_decides_what_a_smaller_one_does() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let o = over(0.0, 2.0);
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        let c = cubic(
+            &f,
+            &ang.map(|a| (r * fmath::cos(a), r * fmath::sin(a), 0.1 * a)),
+        );
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        let truth = sampled(&f, &c, r, o);
+        let pass = |target: f64| chart::self_gap(&s, &p, &c, (0.0, 2.0), target).unwrap();
+        let mut decided = 0;
+        for k in [0.5, 0.99, 1.01, 1.05, 1.2, 1.5, 2.0, 10.0] {
+            let reach = k * truth;
+            let (small, large) = (pass(reach / 1024.0), pass(reach));
+            assert_eq!(small.spans, large.spans);
+            assert!(
+                small.upper <= large.upper,
+                "{} {}",
+                small.upper,
+                large.upper
+            );
+            assert!(large.upper >= truth, "{} vs {truth}", large.upper);
+            if small.upper <= reach {
+                assert!(
+                    large.upper <= reach,
+                    "k {k}: {} {}",
+                    small.upper,
+                    large.upper
+                );
+                decided += 1;
+            }
+        }
+        assert!(decided >= 3, "{decided}");
+    }
+
     #[test]
     fn a_plane_bounds_the_height() {
         let f = tilted();

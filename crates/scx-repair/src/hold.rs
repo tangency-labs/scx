@@ -408,7 +408,8 @@ pub fn hold_gaps(
         }
     }
     let mut answered = std::collections::BTreeSet::new();
-    let mut snapped = 0_usize;
+    // Vertices kept: snapped, or with their stale trims written again.
+    let mut kept_vertices = 0_usize;
     // The body as the raises leave it: the input until something is kept (no copy where
     // nothing is snapped).
     let mut now: Option<Brep> = None;
@@ -429,7 +430,7 @@ pub fn hold_gaps(
                 d = kept.draft;
                 now = Some(kept.body);
                 raised.extend(kept.raised);
-                snapped += kept.edges.len();
+                kept_vertices += 1;
                 answered.extend(kept.edges);
                 work = work.saturating_add(kept.work);
                 continue;
@@ -479,7 +480,7 @@ pub fn hold_gaps(
     }
     work = work.saturating_add(budget.used());
     let report = Report::new(Vec::new(), failed, raised, work);
-    if report.raised.is_empty() && snapped == 0 {
+    if report.raised.is_empty() && kept_vertices == 0 {
         return Ok(Done::new(
             body.clone(),
             scx_brep::Changes::default(),
