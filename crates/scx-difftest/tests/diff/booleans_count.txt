@@ -34,7 +34,7 @@ booleans/20390-edge-notches-with-arcs-tangent-to-the-plates-side#11 built truth+
 booleans/2055-countersink-holes-from-several-sketch-points#7 built pin pin=built
 booleans/2076-rectangular-pattern-of-cylinder-join#75 built truth+pin pin=built
 booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 built sampled owed=RunAlongSampled pin=built
-booleans/21687-insert-intersect-chamfered-block-corner#7 built truth pin=built
+booleans/21687-insert-intersect-chamfered-block-corner#7 built truth+pin pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#2 unsupported operand made by revolve pin=unsupported
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#4 unsupported operand made by boolean pin=unsupported
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#2 unsupported operand made by revolve pin=unsupported
