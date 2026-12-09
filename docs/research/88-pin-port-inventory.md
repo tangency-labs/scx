@@ -66778,6 +66778,30 @@ scx-only; the pin has no band or ball proof, so no ledger row moves.
 - sampled: none. retries: none. slow-downs: one more corner ball proved at each vertex where a side band is cut
   short (PF1503/PF1629 edges); counts above. solidcore bugs: none. pin-shape: none.
 - **Left.** The six slowly separating pairs (about 1.4M units on the loft body); see the slice report.
+
+## check-undecided-15: why the spline mitre round's net bound is infinite (12-09, PF2335 tip / SD251, parked to L; PF2447)
+
+- **Question** (ruling 12-09 (ii)): face 9's `Procedural::bound()` is infinite on the five t_fillets spline mitre bodies, so the tip snap's row q-1 move (2.3e-9) has no certified bound to go into. Which span is unproven, and why?
+- **Answer: not one tip span, most of the net.** Probe on b47b9b9b4, face 9's `BlendNet::spans()`, counted per proof:
+
+| case | spans | Unproven (all `Floor`) | from t | Closing |
+|---|---|---|---|---|
+| pt-0de850a5 (60 deg R 1.7) | 2335 | 497 | 0.878 | 4 |
+| pt-1706c533 (30 deg R 1.7) | 2597 | 482 | 0.882 | 4 |
+| pt-03f7d800 (60 deg R 1.9) | 4063 | 2502 | 0.048 | 4 |
+| pt-79376c50 (45 deg R 1.95) | 4100 | 4096 | 0 | 4 |
+| pt-2b540f49 (45 deg R 1.995) | 4100 | 4096 | 0 | 4 |
+
+- **Causes** (certify traced per floor span, 0de850a5 and 2b540f49): at the floor (span 2^-12 of the run, `MAX_DEPTH` 12) either the Hermite bound is just over the allowance (5.04e-6 vs 5e-6 at t 0.878 on 0de850a5, growing toward the tip), or `station::over` (Krawczyk) proves no box for the span (0de850a5 from t 0.999; every span of 2b540f49, R near r). The sampled distances are 1e-14 to 2e-10: the net is accurate, the certificate is what fails. The last four spans are the tangent close (`SpanProof::Closing`, gap 2.15e-6), which is a backward bound by design (BL52d), so `bound()` stays `None` there whatever the spans before it prove.
+- **Ruled (coordinator, 12-09): (c).** PF2335's tip and SD251 go to tier L. The certificate route, a closed-form section series for the mitre run in scx-surface's `certify` (centre the spine, feet its affine images `O + B(c - O)`, as PF1126's `ExtrusionRound`), is PF2447 at tier L. Its open point: the closed form is exact only where the spine lies exactly on both `kr`-offsets, which it does not in floats (closed::mitre accepts its rails at the rounding level), so it needs a bound on the closed form against the true station, and near the tip that is singular too. Refused: a deeper bisection floor (a budget raise).
+
+## check-undecided-15: PF2331 side-by-side hole growth tried, pair stays undecided (12-09, not merged)
+
+- **Built and measured (not landed):** `corner::hole` grew each side on its own after the square doubling (the four sides in turn, step doubling and `HOLE_HALVINGS` halvings, up to the face's box), first with the image's own enclosure and then with the image read over up to 4 x 4 cells (`within_cells`).
+- **Holes at V15 (ball r 0.1336, pt-11f84741):** the plane's hole grew from a 0.067 square to 0.100 x 0.0835 (far corner at 0.1305 from V15). The round's hole grew in v from 1.7e-3 to 4.2e-3; in u it stayed 7.9e-4. One more u step takes its image's far corner to 0.146, past r: about 100 mm per unit u there.
+- **Result:** both cases still leave (0, 8) undecided at the same points: Unresolved at (90.267, 89.922, 99.99997) and (90.080, 89.922, 99.99997), 0.102 from V15 (0.76 r). The point lies in the ball but outside the largest box either face's chart holds in it. A box in uv cannot cover the disc, and the point is near the ball's rim on a diagonal of both charts.
+- **What would decide it:** the other option from check-undecided-13's handoff. Cut the rest asks next to the ball into cells, and count a cell as `spent` when its image lies in the ball. The `spent` test already does this for whole asks. Not built: it is beyond the 12-09 ruling, and it needs a coordinator decision.
+- The patch is kept outside the repo for a successor (side growth, `within_cells`, unit test `a_hole_at_a_corner_of_its_box_grows_side_by_side_past_the_square`, the adjusted PF2307 toward-test assert, and env-gated probes). Cost not measured, since nothing landed.
 ## blend-seams-4 slice 2 as built (12-06, area-blend-seams-4-2): a spline lying on a plane face is imprinted (PF101 step 4's prerequisite)
 
 - **Why.** Step 4 of `trim_sheet_into` imprints the kept sheet's boundary on the body faces it lies on (the pin's `merge_curves` on the target, `merge_curves_on_surface`, which reads every face in its uv). On 18823 the rails on the slot's inner wall (a plane) are the nets' `v` rows, NURBS curves. `scx_boolean::imprint_curves` read a plane face only through line and arc atoms, so a NURBS curve on a plane was `CutUnsupported::Curve`.
