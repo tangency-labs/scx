@@ -808,6 +808,96 @@ fn copies_whose_sectors_overlap_are_not_joined() {
     assert!(f.iter().any(|k| k == "EdgesWithinCoincidence"), "{f:?}");
 }
 
+/// `a` and `b` as one record: `b`'s vertices, edges, faces and shells numbered after `a`'s,
+/// the infinite region holding both's outer shells, then `a`'s other regions and `b`'s. Two
+/// bodies saved side by side, each with its own vertices and edges.
+fn merged(a: &record::Brep, b: &record::Brep) -> record::Brep {
+    let n = |x: usize| u32::try_from(x).unwrap();
+    let (nv, ne, nf, ns) = (
+        n(a.vertices.len()),
+        n(a.edges.len()),
+        n(a.faces.len()),
+        n(a.shells.len()),
+    );
+    let mut r = a.clone();
+    r.vertices.extend(b.vertices.iter().cloned());
+    r.edges.extend(b.edges.iter().map(|e| {
+        let mut e = e.clone();
+        e.vertices = e.vertices.map(|v| v + nv);
+        for u in &mut e.uses {
+            u.face += nf;
+        }
+        e
+    }));
+    r.faces.extend(b.faces.iter().map(|f| {
+        let mut f = f.clone();
+        for l in &mut f.loops {
+            match l {
+                Loop::Edges { edges } => edges.iter_mut().for_each(|o| o.edge += ne),
+                Loop::Vertex { vertex } => *vertex += nv,
+            }
+        }
+        f
+    }));
+    r.shells.extend(b.shells.iter().map(|s| {
+        let mut s = s.clone();
+        match &mut s {
+            record::Shell::Faces { faces, wires } => {
+                for o in faces {
+                    o.face += nf;
+                }
+                for w in wires {
+                    *w += ne;
+                }
+            }
+            record::Shell::Wire { edges } => edges.iter_mut().for_each(|e| *e += ne),
+            record::Shell::Vertex { vertex } => *vertex += nv,
+        }
+        s
+    }));
+    let moved = |g: &Region| Region {
+        shells: g.shells.iter().map(|s| s + ns).collect(),
+        void: g.void,
+    };
+    r.regions[0].shells.extend(moved(&b.regions[0]).shells);
+    r.regions.extend(b.regions.iter().skip(1).map(moved));
+    r
+}
+
+/// PF2259: faces tangent along a touch line. A unit cylinder about z (height 1, its seam the
+/// line x = 1, y = 0) saved beside a box [1, 2] x `ys` x [0, 1] with an edge on that seam:
+/// the box's face x = 1 leaves the line in the direction the cylinder's wall does on that side
+/// (+y for `ys` = [0, 1], -y for [-1, 0]), so the two faces leave it in one direction and only
+/// their bends (0 for the plane, 1 for the wall, bending away into -x) put them in radial order.
+/// Each record order and both ends' spellings (split, shared) open as one edge of four fins:
+/// the sectors are the wall's half turn and the box's quarter, a zero-angle cusp of void
+/// between the tangent faces. The full check finds nothing, and the volume is pi + 1.
+#[test]
+fn copies_whose_faces_leave_tangent_along_the_line_join_in_order_of_their_bends() {
+    use std::f64::consts::PI;
+    for ys in [[0.0, 1.0], [-1.0, 0.0]] {
+        let cyl = cylinder(1.0, 1.0);
+        let block = boxes(&[([1.0, ys[0], 0.0], [2.0, ys[1], 1.0])]);
+        for (first, second) in [(&cyl, &block), (&block, &cyl)] {
+            let split = merged(first, second);
+            for (spelling, r) in [("split", split.clone()), ("shared", shared_ends(split))] {
+                let what = format!("ys {ys:?}, {spelling} ends");
+                let o = opened(&r, Trust::Exact).unwrap();
+                assert_eq!(counts(&o.body), [9, 14, 8], "{what}");
+                assert_eq!(
+                    o.body.edges().filter(|e| e.fins().len() == 4).count(),
+                    1,
+                    "{what}"
+                );
+                assert!(!o.changes.is_empty(), "{what}: the copy is absorbed");
+                let f = findings(&o.body);
+                assert!(f.is_empty(), "{what}: {f:?}");
+                near(measures(&o.body).0, PI + 1.0, 1e-9, &what);
+            }
+        }
+    }
+}
+
 /// `cube`'s edge along x at y = 0, z = 10 lifted `gap` up, its accuracy and its ends' at
 /// [`reach`] of it (`Measured`), its uses on the top and the front projected within that.
 fn lifted_front(cube: &Brep, gap: f64) -> Brep {

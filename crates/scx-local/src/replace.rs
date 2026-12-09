@@ -82,6 +82,7 @@ use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, VertexId
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -224,6 +225,14 @@ pub enum ReplaceUnsupported {
     /// intersection that could have was not decided (a NURBS curve on a NURBS surface, or a
     /// root not certified at the resolution).
     Undecided {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// A vertex at a crossing node of a traced section, where two surfaces are tangent, whose
+    /// accuracy would have to cover the node run of the crossings there past
+    /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's
+    /// zone ([`NodeRun`], row PF2491).
+    NodeRunPastLimit {
         /// The vertex.
         vertex: VertexId,
     },
@@ -1042,6 +1051,7 @@ fn replace_core(
         sampled: Some(Sampled::default()),
         fits: std::mem::take(&mut known.fits),
         noded: Vec::new(),
+        node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
@@ -1141,6 +1151,35 @@ fn replace_core(
     for (v, miss) in saddle.values() {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         let mut r = saddle_end::record(*miss);
+        if let Some(old) = rec.accuracy.as_deref() {
+            r.acc = if old.acc > r.acc { old.acc } else { r.acc };
+            r.basis = r.basis.join(old.basis);
+        }
+        rec.accuracy = Some(Arc::new(r));
+    }
+    // A vertex inside the ball about a crossing node of a traced section: its accuracy
+    // covers the node run there ([`NodeRun`], row PF2491).
+    let limit = res.zone().mm() * MAX_ACCURACY_RATIO;
+    for (v, p) in &plan.vertices {
+        let Some(acc) = work
+            .node_runs
+            .iter()
+            .filter_map(|n| n.reach(*p))
+            .reduce(f64::max)
+        else {
+            continue;
+        };
+        if !acc.is_finite() || acc > limit {
+            return Err(ReplaceUnsupported::NodeRunPastLimit { vertex: *v }.into());
+        }
+        let Some(acc) = Accuracy::new(Length::from_mm(acc)) else {
+            return Err(ReplaceUnsupported::NodeRunPastLimit { vertex: *v }.into());
+        };
+        let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
+        let mut r = Recorded {
+            acc,
+            basis: Basis::Measured,
+        };
         if let Some(old) = rec.accuracy.as_deref() {
             r.acc = if old.acc > r.acc { old.acc } else { r.acc };
             r.basis = r.basis.join(old.basis);
@@ -1658,6 +1697,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
+    /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
+    pub(crate) node_runs: Vec<NodeRun>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
@@ -1683,6 +1724,33 @@ pub(crate) struct Sampled {
     /// The edges ended on a vertex their section misses at a saddle junction of fitted
     /// surfaces ([`saddle_end`], row `PF2256`), with the vertex missed and the miss.
     saddle: BTreeMap<EdgeId, (VertexId, Accuracy)>,
+}
+
+/// A traced crossing's run beside a crossing node (row PF2491): where two surfaces are
+/// tangent, the spans of a crossing touching its node are bounded only by their reach from
+/// the node plus the node's error, so the crossing holds its tight bound only outside a
+/// ball about the node ([`general::Away`]). A vertex the section's edge ends at inside that
+/// ball records the run in its accuracy, as the pin grows a vertex's tolerance there: the
+/// crossing's true points beside the node lie within the ball's radius of the node, plus the
+/// branch's whole bound (that of its node-side spans), so within that plus the vertex's
+/// distance from the node of the vertex.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NodeRun {
+    /// The node.
+    at: Point3,
+    /// The ball about it holding the crossing's node-side spans.
+    radius: f64,
+    /// The crossing's whole bound, its node-side spans' (`Certificate::curve`).
+    bound: f64,
+}
+
+impl NodeRun {
+    /// The accuracy a vertex at `p` takes from this run: `|p - node| + radius + bound`,
+    /// rounded up; `None` where `p` lies outside the ball.
+    fn reach(&self, p: Point3) -> Option<f64> {
+        let d = (p - self.at).length();
+        (d <= self.radius).then_some((d + self.radius + self.bound) * (1.0 + 4.0 * f64::EPSILON))
+    }
 }
 
 impl Sampled {
@@ -2661,6 +2729,15 @@ impl Work<'_, '_> {
         for b in t.branches {
             let contact = b.contact();
             let c = &b.certificate;
+            if let Some(away) = c.away {
+                let bound = c.curve.to_surfaces().mm();
+                self.node_runs
+                    .extend(away.balls.iter().flatten().map(|&(at, r)| NodeRun {
+                        at,
+                        radius: r.mm(),
+                        bound,
+                    }));
+            }
             // Beside a crossing node the surfaces nearly touch, and the bound of the curve is
             // its distance to the node, far more than it is off either surface. What an edge
             // needs is proved by each side's residual.
@@ -4061,4 +4138,26 @@ pub(crate) fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d
 fn is_collapsed(body: &Brep, e: EdgeId) -> Result<bool, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
     Ok(matches!(edge.geometry().shape, EdgeShape::Collapsed))
+}
+
+#[cfg(test)]
+mod node_run_tests {
+    use super::*;
+
+    /// Row PF2491: a vertex inside the ball about a crossing node takes its distance from the
+    /// node plus the ball's radius and the crossing's whole bound; one outside takes nothing.
+    #[test]
+    fn a_vertex_inside_a_node_ball_covers_the_node_run() {
+        let run = NodeRun {
+            at: Point3::new(1.0, 2.0, 3.0),
+            radius: 2.2e-5,
+            bound: 3.2e-5,
+        };
+        let Some(r) = run.reach(Point3::new(1.0 + 4.5e-7, 2.0, 3.0)) else {
+            panic!("inside the ball")
+        };
+        let want = 4.5e-7 + 2.2e-5 + 3.2e-5;
+        assert!((r - want).abs() <= 1e-15, "{r:e}");
+        assert_eq!(run.reach(Point3::new(1.0 + 3e-5, 2.0, 3.0)), None);
+    }
 }

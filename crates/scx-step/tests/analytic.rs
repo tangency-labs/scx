@@ -4097,3 +4097,109 @@ fn the_barrel_halves_on_their_nets_are_one_revolution() {
     assert_eq!(flatter.len(), 2);
     assert!(!same(&barrel[0], &flatter[0]));
 }
+
+/// A wall [0, 1] x [0, 10] x [0, 10] and a floor plate [1, 11] x [0, 10] x [-1, 0] written as
+/// one closed shell touching itself along the line x = 1, z = 0, the way a system that keeps a
+/// self-touch's two sides apart writes it: each box with an `EDGE_CURVE` of its own along the
+/// line, between the same two `VERTEX_POINT`s. With `respelled` the plate's copy is on a
+/// `LINE` of its own through (1, -5, 0), the same line in another parameterisation, so the
+/// copies are not one curve over one interval (PF1070's exact copies); else both copies are
+/// written alike.
+fn pinched(respelled: bool) -> Exchange {
+    let mut w = W::default();
+    // A box's corner `i` is its VERTEX_POINT `first + 2 (i + 1)` (a point, then the vertex).
+    let vertex = |first: u64, i: u64| first + 2 * (i + 1);
+    let wall_first = w.n;
+    let mut faces = box_faces(
+        &mut w,
+        [0., 0., 0.],
+        [1., 10., 10.],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let plate_first = w.n;
+    let plate = box_faces(
+        &mut w,
+        [1., 0., -1.],
+        [11., 10., 0.],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let line = if respelled {
+        let o = w.pt([1., -5., 0.]);
+        let d = w.dir([0., 1., 0.]);
+        let v = w.add(format!("VECTOR('',#{d},1.)"));
+        Some(w.add(format!("LINE('',#{o},#{v})")))
+    } else {
+        None
+    };
+    // The wall's corners (1, 0, 0) and (1, 10, 0) are its 1 and 3, the plate's 4 and 6.
+    let ends = [
+        (vertex(plate_first, 4), vertex(wall_first, 1)),
+        (vertex(plate_first, 6), vertex(wall_first, 3)),
+    ];
+    let mut s = String::new();
+    for text in w.s.lines() {
+        let mut text = text.to_owned();
+        if text.contains("EDGE_CURVE") {
+            let copy = text.contains(&format!(",#{},#{},", ends[0].0, ends[1].0));
+            for (p, q) in ends {
+                text = text.replace(&format!(",#{p},"), &format!(",#{q},"));
+            }
+            if let (true, Some(l)) = (copy, line) {
+                let (head, tail) = text.rsplit_once(",#").unwrap();
+                let (_, sense) = tail.split_once(',').unwrap();
+                text = format!("{head},#{l},{sense}");
+            }
+        }
+        s.push_str(&text);
+        s.push('\n');
+    }
+    w.s = s;
+    faces.extend(plate);
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('pinched',#{shell})"));
+    w.file(&[solid])
+}
+
+/// PF2257 (the pin's `glue_self_touching_edges`, which every pin Boolean runs on its
+/// operands): a solid written with two copies of the line it touches itself along is built as
+/// scx spells it, one edge of four fins, and the full check finds no edge held twice: 12
+/// faces, 23 edges, 14 vertices, volume 100 + 100. Copies written alike are one edge as they
+/// are read (PF1070); copies on two spellings of the line are joined after the assembly
+/// ([`scx_stitch::join_touching`]), noted [`Note::CopiesJoined`].
+#[test]
+fn a_solid_written_with_two_copies_of_its_touch_line_is_one_edge_of_four_fins() {
+    for respelled in [false, true] {
+        let b = try_built(&pinched(respelled)).unwrap_or_else(|e| panic!("{respelled}: {e:?}"));
+        assert_eq!(counts(&b)[2..], [12, 23, 14], "{respelled}");
+        assert!(
+            b.findings.list.is_empty(),
+            "{respelled}: {:?}",
+            b.findings.list
+        );
+        assert_eq!(b.body.edges().filter(|e| e.fins().len() == 4).count(), 1);
+        let full = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap()
+        };
+        assert!(full.list.is_empty(), "{respelled}: {:?}", full.list);
+        let joined = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::CopiesJoined { .. }))
+            .count();
+        assert_eq!(joined, usize::from(respelled), "{respelled}: {:?}", b.notes);
+        // Both copies' entities name the one edge.
+        let line: Vec<_> = b
+            .edges
+            .iter()
+            .filter(|e| b.body.edge(e.1).is_some_and(|g| g.fins().len() == 4))
+            .collect();
+        assert_eq!(line.len(), 2, "{respelled}: {line:?}");
+        near(vol(&b), 200.0);
+    }
+}

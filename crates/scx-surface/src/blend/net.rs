@@ -111,7 +111,9 @@ use super::breaks;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Over, SizeAt};
-use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose};
+use super::{
+    Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
+};
 use crate::Surface;
 
 mod coarse;
@@ -171,6 +173,13 @@ pub enum Undecided {
     /// No certificate was tried: the net was built by the pin's sampled fit
     /// ([`Blend::to_nurbs_sampled`]), each span checked at its sample points only.
     Sampled,
+    /// No certificate was tried at the caller's choice ([`Proofs::Defer`], research 99, row
+    /// PF2482): the net was built by the pin's sampled fit ([`Blend::to_nurbs_deferred`]),
+    /// each span checked at its sample points only. Unlike [`Undecided::Sampled`] it is no
+    /// parity debt; the proof skipped is `Owed::BlendNet`'s.
+    ///
+    /// [`Proofs::Defer`]: scx_num::Proofs::Defer
+    Deferred,
 }
 
 impl Undecided {
@@ -183,6 +192,7 @@ impl Undecided {
             Self::Floor => "floor",
             Self::Budget => "budget",
             Self::Sampled => "sampled",
+            Self::Deferred => "deferred",
         }
     }
 }
@@ -960,35 +970,36 @@ fn radius_at(blend: &Blend, t: f64, seeds: &Seeds) -> f64 {
 /// station or its series is not had.
 fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
     let s = seeds.station(blend, t).ok()?;
-    progress_of(blend, &s, true).map(|(least, _)| least)
+    progress_of(blend, &s.near(), true).map(|(least, _)| least)
 }
 
 impl Blend {
-    /// The least progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` at the station `s`, over
+    /// The least progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` at the section `s`, over
     /// `|c'|^2` (the pin's `judge_ball_at`, its check 3: `f_tt / |c'|^2` on the section, row
     /// `PF1292`): over the feet, and with `arc` over the touch circle's arc between them too
     /// (the pin reads the arc for a circular section only). The envelope of the balls folds
-    /// back on itself where it is not above zero. Read in `f64` at the station, as the pin
-    /// reads it. `None` where the station's series is not had or the centre does not move
+    /// back on itself where it is not above zero. Read in `f64` at Newton's section, unproved,
+    /// as the pin reads it (row `PF2500`: whether a section is judged does not hang on its
+    /// proof). `None` where the section's series is not had or the centre does not move
     /// (`c' = 0`).
     #[must_use]
-    pub fn progress(&self, s: &Station, arc: bool) -> Option<f64> {
+    pub fn progress(&self, s: &FeetNear, arc: bool) -> Option<f64> {
         progress_of(self, s, arc).map(|(least, cp2)| least / cp2)
     }
 
-    /// A certified upper bound on the least progress at the station `s`, the numerator of
-    /// [`Self::progress`] (`|c'|^2 > 0`, so its sign is the verdict's): below zero, the balls'
-    /// envelope is proved to fold back at `s` (row `PF2330`). The progress is enclosed over
-    /// the station's proved series at each foot, and with `arc` at the point of the touch
+    /// A certified upper bound on the least progress at the section `s` (its feet as given),
+    /// the numerator of [`Self::progress`] (`|c'|^2 > 0`, so its sign is the verdict's): below
+    /// zero, the balls' envelope is proved to fold back at `s` (row `PF2330`). The progress is
+    /// enclosed over the section's series at each foot, and with `arc` at the point of the touch
     /// circle's arc where [`Self::progress`] reads its least: a point taken on the arc
     /// between the feet in the enclosed frame (a non-negative mix of the radii to the feet,
     /// scaled to the circle), so the true least is no more than any of them. `None` where the
     /// series is not had or does not enclose the progress.
     #[must_use]
-    pub fn progress_below(&self, s: &Station, arc: bool) -> Option<f64> {
-        let x = station_x(s);
-        let ov = station::over(self, Ivl::from(s.t()), Approach::Above, x)?;
-        let sol = station_solved(self, Ivl::from(s.t()), Approach::Above, x, &ov, 3)?;
+    pub fn progress_below(&self, s: &FeetNear, arc: bool) -> Option<f64> {
+        let (t, x) = (s.t, feet_x(s));
+        let ov = station::over(self, Ivl::from(t), Approach::Above, x)?;
+        let sol = station_solved(self, Ivl::from(t), Approach::Above, x, &ov, 3)?;
         let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
         let feet = &sol.feet;
         let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
@@ -1031,13 +1042,12 @@ impl Blend {
 }
 
 /// [`Blend::progress`]: the least progress and `|c'|^2`.
-fn progress_of(blend: &Blend, s: &Station, arc: bool) -> Option<(f64, f64)> {
-    let t = s.t();
-    let x = station_x(s);
+fn progress_of(blend: &Blend, s: &FeetNear, arc: bool) -> Option<(f64, f64)> {
+    let (t, x) = (s.t, feet_x(s));
     let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
     let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
     let mid = |v: Vec3<Ser>, k: usize| Vec3::new(v.x.at(k).mid(), v.y.at(k).mid(), v.z.at(k).mid());
-    let (c, r, [f0, f1]) = (s.centre() - Point3::ORIGIN, s.radius(), s.feet());
+    let (c, [r, _], [f0, f1]) = (s.centre - Point3::ORIGIN, s.offsets, s.feet);
     let (f0, f1) = (f0 - Point3::ORIGIN, f1 - Point3::ORIGIN);
     let cp = mid(sol.feet.c, 1);
     let cpp = mid(sol.feet.c, 2) * 2.0;
@@ -1483,11 +1493,31 @@ fn feet_series(
 // ------------------------------------------------------------------- the stations
 
 /// How a net's spans are decided: by their certificates, or by the pin's sampled fit
-/// ([`Blend::to_nurbs_sampled`]).
+/// ([`Blend::to_nurbs_sampled`]), as parity debt or at the caller's choice
+/// ([`Blend::to_nurbs_deferred`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum How {
     Certified,
     Sampled,
+    /// The pin's sampled fit under [`scx_num::Proofs::Defer`]: decided as [`How::Sampled`],
+    /// each span [`Undecided::Deferred`]; the exact nets (revolved, walled) are kept as
+    /// under [`How::Certified`], since they prove nothing by refinement.
+    Deferred,
+}
+
+impl How {
+    /// Whether spans are decided by the pin's sampled fit, not by their certificates.
+    const fn samples(self) -> bool {
+        matches!(self, Self::Sampled | Self::Deferred)
+    }
+
+    /// Why a span decided by the sampled fit is not certified.
+    const fn unproven(self) -> Undecided {
+        match self {
+            Self::Deferred => Undecided::Deferred,
+            Self::Certified | Self::Sampled => Undecided::Sampled,
+        }
+    }
 }
 
 /// A span end: its station's feet parameters and the section's control points, as stored
@@ -1524,6 +1554,12 @@ fn station_x(s: &Station) -> [f64; 4] {
     [p.x, p.y, q.x, q.y]
 }
 
+/// [`station_x`] of an unproved section.
+fn feet_x(s: &FeetNear) -> [f64; 4] {
+    let [p, q] = s.uv;
+    [p.x, p.y, q.x, q.y]
+}
+
 /// The span end at `t`: from the station's series at the point where it is reached, else
 /// the section's control points with central differences.
 fn knot(
@@ -1535,7 +1571,7 @@ fn knot(
 ) -> Result<Knot, NetError> {
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
-    if how == How::Sampled {
+    if how.samples() {
         return sampled_knot(blend, layout, t, &s, x, memo);
     }
     let ts = Ivl::from(t);
@@ -2295,6 +2331,34 @@ impl Blend {
         self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Sampled)
     }
 
+    /// [`Blend::to_nurbs_across`] under [`Proofs::Defer`] (research 99 §9.1a option (b),
+    /// ruled 12-09 from PF2492's measurement; row PF2482): the exact nets of
+    /// [`Blend::to_nurbs`] (a round of the revolution class, a walled round) as under
+    /// [`Proofs::Prove`], else the pin's sampled fit of [`Blend::to_nurbs_sampled`] (the pin's
+    /// `sampled_span_error` with "Certify geometry" off), each span [`SpanProof::Unproven`]
+    /// with [`Undecided::Deferred`] and its sampled distance. The net's knots differ from the
+    /// certified net's (another refinement rule), within the allowance at the sampled points;
+    /// the caller records the face's bounds as deferred (`Owed::BlendNet`,
+    /// [`BlendNet::deferred`]).
+    ///
+    /// [`Proofs::Defer`]: scx_num::Proofs::Defer
+    /// [`Proofs::Prove`]: scx_num::Proofs::Prove
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs_across`].
+    pub fn to_nurbs_deferred(
+        &self,
+        along: Extent1d,
+        joints: &[NetJoint],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendNet, NetError> {
+        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Deferred)
+    }
+
     fn nurbs(
         &self,
         along: Extent1d,
@@ -2308,7 +2372,7 @@ impl Blend {
         // a round of the revolution class has its exact net (ruled 12-06, "exact rational
         // rounds, amended"), decided from the definition and the run before anything is
         // built; the sampled fit and the other fits keep the Hermite net
-        if how == How::Certified
+        if how != How::Sampled
             && fit == NetFit::Exact
             && let Some(net) = self.to_nurbs_revolved(along, tolerance)?
         {
@@ -2316,7 +2380,7 @@ impl Blend {
         }
         // a round between a plane and a wall extruded from its profile has its walled net
         // (row PF2149), decided from the definition and the run in the same way
-        if how == How::Certified
+        if how != How::Sampled
             && fit == NetFit::Exact
             && let Some(net) = self.to_nurbs_walled(along, tolerance, budget, stop)?
         {
@@ -2424,7 +2488,7 @@ impl Blend {
         // a sampled net proves nothing across a joint: its spans owe no spread
         let owed = match how {
             How::Certified => joints_owed(self, layout, at.all())?,
-            How::Sampled => Vec::new(),
+            How::Sampled | How::Deferred => Vec::new(),
         };
         let mut done: Vec<Laid> = Vec::new();
         for (k, (b, run)) in regions.iter().enumerate() {
@@ -2783,7 +2847,7 @@ fn decide(
         if !out_of_budget && budget.charge(1).is_err() {
             out_of_budget = true;
         }
-        if how == How::Sampled {
+        if how.samples() {
             // the pin's sampled fit: a span is kept where its sample points are within
             // the allowance, else halved
             let s = sampled(blend, layout, &p.lo, &p.hi, memo);
@@ -2808,7 +2872,7 @@ fn decide(
                 &p.hi,
                 SpanProof::Unproven {
                     sampled: s,
-                    why: Undecided::Sampled,
+                    why: how.unproven(),
                 },
             ));
             continue;
@@ -3286,6 +3350,7 @@ fn how_of(claims: &[SpanClaim]) -> Option<How> {
             // a sampled distance not reached is infinite
             SpanClaim::Unproven { sampled, why } if sampled >= 0.0 => match why {
                 Undecided::Sampled => How::Sampled,
+                Undecided::Deferred => How::Deferred,
                 _ => How::Certified,
             },
             // a closing piece runs on from either
@@ -3869,20 +3934,39 @@ impl BlendNet {
     /// sampled (`Owed::TraceAtSeam`). `None` for a certified net.
     #[must_use]
     pub fn sampled(&self) -> Option<f64> {
-        (self.how == How::Sampled).then(|| {
-            self.spans
-                .iter()
-                .map(|s| match s.proof {
-                    SpanProof::Unproven { sampled, .. } | SpanProof::Closing { sampled, .. } => {
-                        sampled
-                    }
-                    SpanProof::Certified { bound } => bound,
-                })
-                .fold(
-                    0.0_f64,
-                    |m, x| if x.is_nan() { f64::INFINITY } else { m.max(x) },
-                )
+        (self.how == How::Sampled).then(|| self.largest_sampled())
+    }
+
+    /// Where the net was built under [`scx_num::Proofs::Defer`] ([`Blend::to_nurbs_deferred`])
+    /// by the sampled fit: the largest of its spans' sampled distances, an estimate, not a
+    /// bound, and the basis a record of it carries ([`Basis::Deferred`], the span
+    /// certificates skipped). `None` for a net built otherwise, an exact net built under
+    /// Defer included.
+    #[must_use]
+    pub fn deferred(&self) -> Option<(f64, Basis)> {
+        (self.how == How::Deferred).then(|| {
+            (
+                self.largest_sampled(),
+                Basis::Deferred {
+                    owed: Owed::BlendNet,
+                },
+            )
         })
+    }
+
+    /// The largest of the spans' sampled distances (a certified span's bound where one is
+    /// certified); infinite where one is not a number.
+    fn largest_sampled(&self) -> f64 {
+        self.spans
+            .iter()
+            .map(|s| match s.proof {
+                SpanProof::Unproven { sampled, .. } | SpanProof::Closing { sampled, .. } => sampled,
+                SpanProof::Certified { bound } => bound,
+            })
+            .fold(
+                0.0_f64,
+                |m, x| if x.is_nan() { f64::INFINITY } else { m.max(x) },
+            )
     }
 
     /// Whether the net's control points stand more than [`FAR_REACH`] times their extent

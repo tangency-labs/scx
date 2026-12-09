@@ -771,22 +771,73 @@ fn a_torus_slid_square_to_its_axis_checks_clean() {
 }
 
 /// [`torus_slid_square`] by less than the hole (`h = 5`): the parts' solids overlap in two
-/// tori of one size side by side, whose union the boolean refuses at their tangent nodes
-/// (row `PF2246`): named, not built.
+/// tori of one size side by side, met in closed form (row `PF2205`), each branch a cubic
+/// (row `PF2246`: the polyline's sag put its crossing with the slid meridian's cylinder past
+/// coincidence of the meridian, and the boolean refused the span there as undecided). The
+/// union meets the closed form.
 #[test]
-fn a_torus_slid_square_by_less_than_its_hole_is_named() {
-    let (body, ring, _) = torus_slid_square(5.0);
+fn a_torus_slid_square_by_less_than_its_hole_fills_its_sweep() {
+    let (body, ring, want) = torus_slid_square(5.0);
     let slide = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
-    let r = run(&body, &faces(&[ring]), &slide);
-    assert!(
-        matches!(
-            r,
-            Err(SweepSolidError::Boolean(scx_boolean::BooleanError::Defect(
-                scx_boolean::BooleanDefect::UndecidedSpan { .. }
-            )))
-        ),
-        "{r:?}"
-    );
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = sweep_selected(&body, &faces(&[ring]), &slide, &mut cx).unwrap();
+    assert!(done.body.face(ring).is_some());
+    assert!(!done.changes().faces.removed.contains(&ring));
+    close(volume(&done.into_body()), want);
+}
+
+/// [`a_torus_slid_square_by_less_than_its_hole_fills_its_sweep`] through the Full check:
+/// every finding is a face between two solid cells, but for KNOWN `ShellsTouch` findings
+/// (row `PF2506`): faces tangent at a vertex they share whose rims leave it at an angle (the
+/// two tori's tangent nodes, and where a branch crosses the meridian the slid cylinder
+/// touches the torus along), which the fan's holds (`PF2206`) do not cover yet. Each lies
+/// within 2e-2 of such a vertex. About a minute.
+#[test]
+#[ignore = "Full check of the slid torus, about two and a half minutes: CI's slow tier"]
+fn a_torus_slid_square_by_less_than_its_hole_checks() {
+    let (body, ring, want) = torus_slid_square(5.0);
+    let slide = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = sweep_selected(&body, &faces(&[ring]), &slide, &mut cx)
+        .unwrap()
+        .into_body();
+    close(volume(&out), want);
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    let corners = |f: FaceId| -> Vec<(VertexId, Point3)> {
+        out.face(f)
+            .unwrap()
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .flat_map(|u| {
+                let e = u.edge();
+                [e.start(), e.end()]
+            })
+            .map(|v| (v.id(), v.point()))
+            .collect()
+    };
+    for f in &found.list {
+        match f {
+            scx_check::Finding::NotSolid { .. } => {}
+            // KNOWN (PF2506): a contact a shared vertex holds, the fan's transversal rims.
+            scx_check::Finding::ShellsTouch { a, b, witness, .. } => {
+                let of_b = corners(*b);
+                assert!(
+                    corners(*a)
+                        .iter()
+                        .any(|(v, p)| of_b.iter().any(|(w, _)| w == v)
+                            && p.distance(*witness) <= 2e-2),
+                    "{f:?}"
+                );
+            }
+            _ => panic!("{f:?}"),
+        }
+    }
 }
 
 /// The upper half of a ring torus's tube (`R = 10`, `r = 2`, over the plane annulus `y = 0`,

@@ -33,7 +33,7 @@ use scx_record::{
 };
 use scx_surface::blend::{
     Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
-    Section, Side, Size, SmoothOrder, SpanClaim, StationCache, Support, Undecided,
+    Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
@@ -711,8 +711,8 @@ fn rim_parts() -> NetParts {
     }
 }
 
-/// The nets no second build gives back (row PF729): sampled, widened, closed at a
-/// tangent end, and with spans no certificate or distance was found for,
+/// The nets no second build gives back (row PF729): sampled, deferred (row PF2482),
+/// widened, closed at a tangent end, and with spans no certificate or distance was found for,
 /// each as built and then moved twice.
 #[test]
 fn a_net_no_rebuild_gives_back_round_trips() {
@@ -750,7 +750,31 @@ fn a_net_no_rebuild_gives_back_round_trips() {
             sampled: f64::INFINITY,
         };
     });
-    let mut nets = vec![sampled, widened, closed];
+    // a net built under `Proofs::Defer` (row PF2482): the sampled fit, its spans Deferred
+    // (the rim itself is revolved under Defer, as under Prove)
+    let deferred = BlendNet::from_parts(NetParts {
+        blend: sampled.blend().clone(),
+        tolerance: sampled.tolerance(),
+        fit: sampled.fit(),
+        joints: Vec::new(),
+        claims: sampled
+            .spans()
+            .iter()
+            .map(|s| match s.proof() {
+                SpanProof::Unproven { sampled, .. } => SpanClaim::Unproven {
+                    sampled,
+                    why: Undecided::Deferred,
+                },
+                other => other.into(),
+            })
+            .collect(),
+        net: sampled.hermite().clone(),
+        revolved: None,
+        reserve: sampled.reserve(),
+    })
+    .unwrap();
+    assert!(deferred.deferred().is_some() && deferred.sampled().is_none());
+    let mut nets = vec![sampled, widened, closed, deferred];
     for why in [
         Undecided::NoSeries,
         Undecided::Break,

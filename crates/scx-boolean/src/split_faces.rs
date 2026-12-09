@@ -38,8 +38,11 @@
 //!    answer, used owing `Owed::SplitMeetingsUnproved`; an overlap not proved along is not
 //!    answered ([`SplitUnsupported::Crossing`]). Sections that are one stretch (the same
 //!    ends, and points along each on the other) are one cut, made by every tool on it;
-//!    sections that share only part of a stretch are refused
-//!    ([`SplitRefusal::ToolsOverlap`]).
+//!    sections that share only part of a stretch are each parted where the other ends
+//!    inside it, and the pieces on the shared stretch are one cut (PF2456), as the pin's
+//!    merge classifies a later curve's stretch onto the edge an earlier one made. A shared
+//!    stretch not answered so (a whole closed cut, or no end of either inside the other)
+//!    is refused ([`SplitRefusal::ToolsOverlap`]).
 //! 3. **What cuts nothing.** A section with an end inside the face that no other section
 //!    reaches (a tool that stops short) cuts nothing off and is dropped, until none is left.
 //!    When nothing is split and one was dropped, the call is refused
@@ -161,7 +164,8 @@ struct Cut {
 /// [`Done::changes`] for tool `i`: `g` is the sheet's face the cut lies on, or for a plane
 /// the face on the plane of the block it is met as (as [`section`](crate::section)'s
 /// lineage names it). Tools whose cuts of a face are one stretch make one edge, and it
-/// names each of them.
+/// names each of them; cuts that share part of a stretch are parted at its ends, and the
+/// shared piece is one edge naming both (PF2456).
 ///
 /// A [`Tool::Sheet`]'s `facing` names sides for [`split`](crate::split) and is not read
 /// here.
@@ -170,7 +174,8 @@ struct Cut {
 ///
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): no face or no tool; a face that is
 ///   not the body's, or asked twice; a tool sheet that is not a sheet; two tools whose
-///   cuts share part of a stretch of a face, one running on past the other; and [`SplitRefusal::ToolStopsShort`] when no face is
+///   cuts share part of a stretch of a face that is not a piece of each between their ends
+///   (a whole closed cut); and [`SplitRefusal::ToolStopsShort`] when no face is
 ///   split but a tool ends inside a face (the first such tool, then face). Two tools whose
 ///   cuts are the same stretch are not refused: they make one edge.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a NURBS, procedural or horn
@@ -571,6 +576,9 @@ enum Meet<T> {
     At(Vec<T>),
     /// Along a stretch: the cut lies in the plane, or the cuts overlap.
     Along,
+    /// The cuts overlap along stretches that end at these, found with the stretches (and
+    /// any points they meet at besides).
+    AlongTo(Vec<T>),
 }
 
 /// What the closed form says of where `c` and `d` cross: the points (each on both), from
@@ -786,6 +794,8 @@ fn crossed(
     // Cuts on the same stretch as an earlier one: (kept, dropped).
     let mut twins: Vec<(usize, usize)> = Vec::new();
     let mut gone: BTreeSet<usize> = BTreeSet::new();
+    // Cuts sharing part of a stretch, parted where the other ends inside: (i, j, tools, face).
+    let mut partial: Vec<(usize, usize, [usize; 2], FaceId)> = Vec::new();
     for (&face, ks) in &by_face {
         let tools: BTreeSet<usize> = ks
             .iter()
@@ -864,13 +874,28 @@ fn crossed(
                         },
                     },
                 };
-                let Meet::At(at) = meet else {
-                    if same_stretch(c, d, coin, budget, cx.stop)? {
-                        twins.push((i, j));
-                        gone.insert(j);
-                        continue;
+                let at = match meet {
+                    Meet::At(at) => at,
+                    Meet::Along | Meet::AlongTo(_) => {
+                        if same_stretch(c, d, coin, budget, cx.stop)? {
+                            twins.push((i, j));
+                            gone.insert(j);
+                            continue;
+                        }
+                        // Cuts sharing part of a stretch (PF2456): each is parted at the
+                        // stretch's ends (where the other ends inside it, or where the curves
+                        // part), and the pieces on it become one cut below, as the pin's
+                        // `merge_curves_on_surface` classifies the stretch of a later curve
+                        // onto the edge an earlier one made.
+                        let stretch = match meet {
+                            Meet::AlongTo(p) => p,
+                            _ => Vec::new(),
+                        };
+                        let at = overlap_marks(c, d, stretch, points, coin, budget, cx.stop)?
+                            .ok_or_else(overlap)?;
+                        partial.push((i, j, pair, face));
+                        at
                     }
-                    return Err(overlap());
                 };
                 for p3 in at {
                     let k = if let Some(k) = points.iter().position(|q| q.at.distance(p3) <= coin) {
@@ -906,12 +931,17 @@ fn crossed(
         more.extend(d.also.iter().copied());
         cuts.get_mut(keep).ok_or_else(defect)?.also.extend(more);
     }
-    // Each cut at its marks.
+    // Each cut at its marks, and the cut each piece came from.
     let mut out = Vec::with_capacity(cuts.len());
+    let mut from: Vec<usize> = Vec::with_capacity(cuts.len());
+    let mut owner = usize::MAX;
     for (n, (c, ms)) in cuts.into_iter().zip(marks).enumerate() {
         if gone.contains(&n) {
             continue;
         }
+        // The pieces pushed since the last cut began are that cut's.
+        from.resize(out.len(), owner);
+        owner = n;
         if ms.is_empty() {
             out.push(c);
             continue;
@@ -990,7 +1020,88 @@ fn crossed(
             }
         }
     }
+    from.resize(out.len(), owner);
+    let out = shared_pieces(out, &from, &partial, coin, budget, cx.stop)?;
     Ok((out, owed))
+}
+
+/// Where two cuts found to share part of a stretch are parted so the shared stretch is a
+/// piece of each: the points `stretch` names (the ends of the stretches, from the curves'
+/// meetings), and each end of one cut lying inside the other. `None` (not answered, the
+/// caller's `ToolsOverlap`) for a cut with no ends (a whole closed curve), or when there is
+/// no such point.
+fn overlap_marks(
+    c: &Cut,
+    d: &Cut,
+    mut stretch: Vec<Point3>,
+    points: &[Point],
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Point3>>, BooleanError> {
+    let (Some(ce), Some(de)) = (c.ends, d.ends) else {
+        return Ok(None);
+    };
+    for (x, ye) in [(c, de), (d, ce)] {
+        let own = [x.curve.point(x.t.min()), x.curve.point(x.t.max())];
+        for k in ye {
+            let p = points.get(k).ok_or_else(defect)?.at;
+            if own.iter().all(|e| e.distance(p) > coin) && on_cut(x, p, coin, budget, stop)? {
+                stretch.push(p);
+            }
+        }
+    }
+    Ok((!stretch.is_empty()).then_some(stretch))
+}
+
+/// The pieces with each pair of cuts that share part of a stretch (`partial`, by the cut
+/// index `from` names each piece by) made one on it: a piece of the later cut that is the
+/// same stretch as a piece of the earlier is dropped, and its tools go to the kept piece,
+/// as [`crossed`]'s twins. A pair with no such pieces is refused
+/// ([`SplitRefusal::ToolsOverlap`]): the stretch they share is not one piece of each.
+fn shared_pieces(
+    mut out: Vec<Cut>,
+    from: &[usize],
+    partial: &[(usize, usize, [usize; 2], FaceId)],
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Cut>, BooleanError> {
+    let mut dropped: BTreeSet<usize> = BTreeSet::new();
+    for &(i, j, tools, face) in partial {
+        let mut merged = false;
+        for q in (0..out.len()).filter(|&q| from.get(q) == Some(&j)) {
+            if dropped.contains(&q) {
+                continue;
+            }
+            for p in (0..out.len()).filter(|&p| from.get(p) == Some(&i)) {
+                if dropped.contains(&p) {
+                    continue;
+                }
+                let (Some(x), Some(y)) = (out.get(p), out.get(q)) else {
+                    return Err(defect());
+                };
+                if !same_stretch(x, y, coin, budget, stop)? {
+                    continue;
+                }
+                let mut more = vec![(y.tool, y.tool_face)];
+                more.extend(y.also.iter().copied());
+                out.get_mut(p).ok_or_else(defect)?.also.extend(more);
+                dropped.insert(q);
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            return Err(refused(SplitRefusal::ToolsOverlap { tools, face }));
+        }
+    }
+    Ok(out
+        .into_iter()
+        .enumerate()
+        .filter(|(q, _)| !dropped.contains(q))
+        .map(|(_, c)| c)
+        .collect())
 }
 
 /// Where `c` and `d` cross on a planar face by the planar crossings of their atoms (each
@@ -1046,7 +1157,7 @@ type Owing = (Meet<Point3>, Option<Owed>);
 /// in space from their curves, as the pin's
 /// `merge_curves_on_surface` classifies a curve against the face's others with its general
 /// curve-curve intersection (`global_curve_intersect`, here [`Curve::meetings`] within the
-/// coincidence): a stretch they share is `Meet::Along`, kept only where the stretch is
+/// coincidence): a stretch they share is `Meet::AlongTo` its ends, kept only where the stretch is
 /// proved to keep each within the coincidence of the other along it (no
 /// [`Meetings::owed`](scx_curve::Meetings::owed)); otherwise each meeting's point on
 /// `c`, kept only where the meetings are proved to be all of them
@@ -1078,7 +1189,18 @@ fn space_meets(
         .iter()
         .any(|m| matches!(m, Meeting::Overlap { .. }))
     {
-        return Ok(met.owed.is_none().then_some((Meet::Along, None)));
+        // The stretches' ends and any points met besides, each on `c`: where the cuts are
+        // parted when they share only part of a stretch.
+        let to = met
+            .meets
+            .iter()
+            .flat_map(|m| match *m {
+                Meeting::Point { t, .. } => vec![t[0]],
+                Meeting::Overlap { over, .. } => vec![over[0].min(), over[0].max()],
+            })
+            .map(|t| c.curve.point(t))
+            .collect();
+        return Ok(met.owed.is_none().then_some((Meet::AlongTo(to), None)));
     }
     // sampled: the meetings found by search and not proved all, as the pin's
     // `global_curve_intersect` finds them (Owed::SplitMeetingsUnproved)

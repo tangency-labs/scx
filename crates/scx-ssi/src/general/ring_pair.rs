@@ -75,6 +75,17 @@ impl<'s> Axes<'s> {
         [fmath::atan2(y, x), fmath::atan2(h, rp - big)]
     }
 
+    /// The torus's normal at `p` (its length from the tube's centre circle, sign free).
+    fn normal(&self, p: &Point3, big: f64) -> Vec3 {
+        let l = *p - self.o;
+        let (x, y, h) = (l.dot(self.x), l.dot(self.y), l.dot(self.z));
+        let rp = fmath::hypot(x, y);
+        if rp == 0.0 {
+            return self.z * h;
+        }
+        (self.x * x + self.y * y) * ((rp - big) / rp) + self.z * h
+    }
+
     /// `p`'s distance to the torus, as computed.
     fn distance(&self, p: &Point3, big: f64, small: f64) -> f64 {
         let l = *p - self.o;
@@ -315,12 +326,15 @@ impl Walk for Ring<'_> {
         self.bar
     }
 
-    // Two tori's branches stay polylines (row PF2246): their spans' cubics (PF2292) put the
-    // sub-span middles the boolean reads on the true curve beside the tangent nodes, where it
-    // then decides spans it cannot yet join, and builds a union whose shells touch there.
-    // The cubic waits for the boolean's fix at tangent nodes.
-    fn normals(&self, _: &Pt) -> Option<[Vec3; 2]> {
-        None
+    // Each span a cubic along the normals' cross product (PF2246): a chord's sag put a
+    // branch's crossing with a third surface (the slid meridian's cylinder, tangent to the
+    // first torus along that meridian) past coincidence of the meridian, leaving the boolean
+    // a span it could not decide.
+    // perf: the cubic spans (their tangents, bulge-lifted bounds and the finer stretch they
+    // allow) cost the ring-pair SSI about 2.0x (scx-ssi tests/ring_pair 18.1G -> 36.8G and
+    // 13.0G -> 27.0G instructions); SD276.
+    fn normals(&self, p: &Pt) -> [Vec3; 2] {
+        [self.a.normal(&p.p, self.big), self.b.normal(&p.p, self.big)]
     }
 
     fn base(&self) -> f64 {
