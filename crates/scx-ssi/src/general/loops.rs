@@ -1419,17 +1419,8 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
-                // A floor box is a touch (module docs, "Edge touches"), else, where the line
-                // crosses the other surface over it, read against the bound it reaches
-                // ("Floor boxes at a bound").
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
-                    Ok(sys
-                        .touch(x, &start, floor, [tol, size], budget, stop)?
-                        .or_else(|| {
-                            sys.transversal(x)
-                                .then(|| sys.at_bound(x, &start, (tol * size).sqrt()))
-                                .flatten()
-                        }))
+                    sys.floor_box(x, &start, floor, [tol, size], budget, stop)
                 };
                 for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
@@ -2076,6 +2067,35 @@ impl Iso<'_> {
         } else {
             self.curve.jet1(f, tau)
         }
+    }
+
+    /// A floor box `x` of the edge's solve in `start` (module docs): where the line crosses
+    /// the other surface over all of `x` ([`Iso::transversal`]) and `x` is decided at the
+    /// bound it reaches ([`Iso::at_bound`], "Floor boxes at a bound"), that root; else the
+    /// touch ([`Iso::touch`], "Edge touches"). A transversal box holds no touch (the line's
+    /// tangent is off the other's tangent plane over all of it), so the bound is read first
+    /// and the touch solve is not run there (row SD189: an edge with triple contact at a
+    /// turn mitre's side point left 294 floor boxes in a row, each a 4-D touch solve that
+    /// could not succeed). `size` is the longer of the pieces'.
+    ///
+    /// # Errors
+    ///
+    /// As [`Iso::touch`].
+    fn floor_box(
+        &self,
+        x: &[Ivl; 3],
+        start: &[Ivl; 3],
+        floor: f64,
+        [tol, size]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<ProvedRoot<3>>, SsiError> {
+        if self.transversal(x)
+            && let Some(r) = self.at_bound(x, start, (tol * size).sqrt())
+        {
+            return Ok(Some(r));
+        }
+        self.touch(x, start, floor, [tol, size], budget, stop)
     }
 
     /// The touch of the line on the other patch in `x` (a box at `floor` the solve could not
@@ -2760,6 +2780,78 @@ mod tests {
             Patch::new(&arch, &whole).unwrap(),
         );
         assert!(!lying.transversal(&x));
+    }
+
+    #[test]
+    fn a_transversal_floor_box_at_a_bound_is_read_there_without_a_touch_solve() {
+        // SD189: the flat sheet's middle line at z = -0.27 crosses the arch at x = sqrt(0.1)
+        // (u0 = (1 + x) / 2). A floor box about the crossing that reaches the arch piece's
+        // low `u` bound is transversal, so it is decided at the bound and the touch solve
+        // (one budget unit per box) is never asked.
+        let (line, arch) = (flat(-0.27), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let (w, u) = (1e-6, 0.5 * (1.0 + 0.1_f64.sqrt()));
+        let x = [
+            Ivl::new(u - w, u + w),
+            Ivl::new(u - w, u + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let start = [Ivl::new(0.0, 1.0), Ivl::new(u - w, 1.0), Ivl::new(0.0, 1.0)];
+        assert!(sys.transversal(&x));
+        let mut budget = Budget::new(4096);
+        let r = sys
+            .floor_box(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(budget.used(), 0, "no touch solve");
+        assert_eq!(r.root[1], Ivl::from(u - w), "{r:?}");
+        assert_eq!(r.region, x);
+        assert_eq!(Some(r), sys.at_bound(&x, &start, (1e-5_f64 * 2.0).sqrt()));
+    }
+
+    #[test]
+    fn a_floor_box_about_a_touch_still_finds_the_touch() {
+        // SD189: the flat sheet's middle line at z = -0.3 + 1e-8 touches the arch's crown
+        // (x = 0, u = 0.5) within the coincidence. A floor box about the crown is not
+        // transversal, so it is the touch's, at the crown, as before.
+        let (line, arch) = (flat(-0.3 + 1e-8), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let w = 1.5e-6;
+        let x = [
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let start = [
+            Ivl::new(0.0, 1.0),
+            Ivl::new(0.5 - w, 1.0),
+            Ivl::new(0.0, 1.0),
+        ];
+        assert!(!sys.transversal(&x));
+        let mut budget = Budget::new(4096);
+        let got = sys
+            .floor_box(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .unwrap();
+        let mut again = Budget::new(4096);
+        let touch = sys
+            .touch(&x, &start, 1e-5, [1e-5, 2.0], &mut again, &Stop::new())
+            .unwrap();
+        assert!(budget.used() > 0, "the touch solve ran");
+        assert_eq!(got, touch);
+        let r = got.unwrap();
+        assert!(r.root[0].lo <= 0.5 && 0.5 <= r.root[0].hi, "{r:?}");
     }
 
     #[test]
