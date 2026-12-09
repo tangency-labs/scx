@@ -67583,6 +67583,31 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## ssi-node-1 port slice 1 as built (12-06, area-ssi-node-1-2): a crossing touching a knot line at a knot (PF2456)
+
+- Case: the PF1955 spline prism, r4 with three r1 rounds, shelled by 2 (Extend). The extended rebuild's ring of the r4
+  NURBS round (degree 3 by 2) meets the ring of the `x = 0` end wall, and the field path refused `Unresolved` at
+  (0, 10, 6), where the round's rim reaches the wall. There `x(u, v) ~ -k (u - u*) + c v^2` about a knot corner
+  (`u* = 31.5527`, `v = 0`): the crossing `u = u* + (c / k) v^2` touches the knot line `u = u*` at the knot `v = 0`.
+  The two cells before the line hold only the corner (an arc of no length, both ends the one point); the curve
+  passes the corner from the cell below it to the cell above. `zeros::link` found, for the grazed cell's port, the
+  cell across its edge (sharing a segment over a length) and the cell across the corner (on the same line, the other
+  segment), and refused.
+- Built (scx-ssi `general::zeros::link`, one path): where the port's own cell is the one grazed, its port links to
+  the one cell across the edge they share over a length. The other case (the cell across the edge is the grazed one,
+  PF1131's) is as before; a node, where every arc leaves the corner, is refused as before.
+- Pin route: the pin marches through the corner (no cells); this is the scx linking of its traced cells. Ledger:
+  `solidcore_ssi::patches::intersect::join_arcs` note (target `+ zeros::link`), state unchanged.
+- Results: the pair answers one branch from rim to rim. The shell itself then refuses further on: the extended
+  rebuild's cut of the `x = 20` end wall's ring by the round's ring and the top plane's ring (the round tangent to
+  the top along its rim) refuses `Split(ToolsOverlap { tools: [0, 1] })`, left on PF2456.
+- Cost: none added (the same pass over the found ports).
+- Tests: + scx-ssi `general::tests::corner_graze::a_crossing_touching_a_knot_line_at_a_knot_passes_the_corner` (the
+  net `(u - v^2, v, u + v)` with knots at 0, simple and doubled, against `x = 0`, both orders: one branch on the
+  closed form `x = 0, z = y^2 + y` from `y = -1` to `1` through the corner, and the field path itself answers it;
+  it refused `Unresolved` at the corner before). Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## repin-geom-1 slice 1 as built (12-06, area-repin-geom-1): group geom-25890 (PF2164)
 
 - **What.** The pin's #25890 (ray-torus leaf crossings, near-singularity steps kept in a trimmed domain, equal-length foldbacks and zigzags in a spline net), verified first with its three pin tests in scx form on main: the line test passed as it was, the two others failed and are ported.
