@@ -48,10 +48,12 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::geom::recorded;
 
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
 const TIED: f64 = 1e-9;
@@ -721,9 +723,12 @@ fn reach(
     budget: &mut Budget,
 ) -> Result<Option<(bool, bool)>, BooleanError> {
     // An edge's box is grown by its own accuracy and the zone already; the face's accuracy
-    // covers its uses (a pcurve's image off its edge).
+    // covers its uses (a pcurve's image off its edge). A line's or arc's range is grown by
+    // its edge's and end vertices' own records, there only: a record counts where it is
+    // (research 98, PF2329 S3), not over the whole face.
     let l1 = n.x.abs() + n.y.abs() + n.z.abs();
-    let acc = face.rim_accuracy().map_or(0.0, |a| a.length().mm()) * l1;
+    let mm = |r: Option<Accuracy>| r.map_or(0.0, |a| a.length().mm());
+    let acc = mm(face.accuracy()) * l1;
     let wide = acc + zone * l1;
     let side = |lo: f64, hi: f64, w: f64| (hi + w - d > slack, lo - w - d < -slack);
     let (mut above, mut below) = (false, false);
@@ -731,6 +736,8 @@ fn reach(
         for u in lp.uses() {
             budget.charge(1)?;
             let e = u.edge();
+            let ends = mm(recorded(e.start().accuracy())).max(mm(recorded(e.end().accuracy())));
+            let own = mm(recorded(e.accuracy())).max(ends) * l1;
             let (lo, hi, w) = match e.shape() {
                 EdgeShape::Curve {
                     curve: Curve::Line(l),
@@ -738,19 +745,20 @@ fn reach(
                 } => {
                     let a = n.dot(l.point(interval.min()).to_vec());
                     let b = n.dot(l.point(interval.max()).to_vec());
-                    (a.min(b), a.max(b), wide)
+                    (a.min(b), a.max(b), wide + own)
                 }
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     interval,
                 } => {
                     let (lo, hi) = arc_along(c, *interval, n);
-                    (lo, hi, wide)
+                    (lo, hi, wide + own)
                 }
                 _ => match e.bounding_box() {
                     Some(bx) => {
+                        // The box holds the edge's own record; its ends' are added.
                         let (lo, hi) = along_box(bx, n);
-                        (lo, hi, acc)
+                        (lo, hi, acc + ends * l1)
                     }
                     None => return Ok(None),
                 },
@@ -959,5 +967,84 @@ fn bodyq(e: BodyqError) -> BooleanError {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,
         _ => defect(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_num::budget::Budget;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::Vec3;
+    use scx_testkit::bodies::made::block;
+
+    use super::reach;
+
+    /// Research 98 (PF2329 S3): a face reaches past a plane by its own accuracy, and by an
+    /// edge's record only at that edge. The unit block's top, its edge on y = 0 recorded
+    /// 1e-3, against the plane y = 1 + 5e-4: the face lies below it (its far edge y = 1
+    /// records nothing), where the whole rim's record (1e-3 on every edge) made it reach
+    /// above too.
+    #[test]
+    fn a_face_reaches_past_a_plane_by_its_own_accuracy_not_its_edges_record() {
+        let doc = Document::default();
+        let frame = Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let top = made.faces.top;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let edge = made
+            .body
+            .face(top)
+            .unwrap()
+            .uses()
+            .find(|u| {
+                let e = u.edge();
+                let (p, q) = (e.start().point(), e.end().point());
+                near(p.y, 0.0) && near(q.y, 0.0)
+            })
+            .expect("the top's edge on y = 0")
+            .edge()
+            .id();
+        let mut d = made.body.edit();
+        d.edge_mut(edge).expect("edge").accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let face = body.face(top).unwrap();
+        let zone = body.resolution().zone().mm();
+        let mut budget = Budget::unlimited();
+        let got = reach(
+            face,
+            Vec3::new(0.0, 1.0, 0.0),
+            1.0 + 5e-4,
+            1e-9,
+            zone,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(got, Some((false, true)));
+        // At the recorded edge, its record counts: the plane y = -5e-4 is reached from both
+        // sides.
+        let got = reach(
+            face,
+            Vec3::new(0.0, 1.0, 0.0),
+            -5e-4,
+            1e-9,
+            zone,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(got, Some((true, true)));
     }
 }

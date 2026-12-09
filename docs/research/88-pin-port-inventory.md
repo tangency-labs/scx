@@ -65951,3 +65951,18 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
   test's op 1,637,554 -> 1,574,040.
 - sampled: none. retries: none. slow-downs: one memoized edge box per recorded rim edge and one
   ball per recorded vertex (+0.002% on the file). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 4 as built (12-09, PF2329 S3: scx-boolean pinch reach)
+
+- `scx_boolean::pinch::reach` (whether a face reaches past a candidate plane, tighter than its
+  box): a line's or arc's range is grown by the face's own accuracy and by that edge's and its
+  end vertices' own records; another edge's box (grown by its own record) by the face's
+  accuracy and its ends' records. The old reader grew every edge and uv part by the rim's
+  largest record.
+- Test: scx-boolean `pinch::tests::a_face_reaches_past_a_plane_by_its_own_accuracy_not_its_edges_record`
+  (unit block's top, edge y = 0 recorded 1e-3: against y = 1 + 5e-4 it lies below only, was
+  both; against y = -5e-4 at the recorded edge, both). Fails on the old reader. Removed: none.
+- Cost: three record reads per edge use; the whole crate's tests pass (866). The unit test's op
+  618,017 (old, stops at its first assert) -> 667,737.
+- sampled: none. retries: none. slow-downs: none (three reads per edge). solidcore bugs: none.
+  pin-shape: none.
