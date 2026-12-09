@@ -376,6 +376,9 @@ impl fmt::Display for LocalError {
                 "rebuild refused: a degree of 0, no spans, a tolerance not finite or \
                  negative, or too many samples",
             ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::TooLarge { count, max })) => {
+                write!(f, "net read refused: {count} points, past the {max} asked")
+            }
             Self::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol })) => {
                 write!(
                     f,

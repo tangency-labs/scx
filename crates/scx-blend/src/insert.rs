@@ -15336,7 +15336,18 @@ fn against_rib(
 /// this face, fitted on the net within `tol` where it has no closed form, as
 /// [`against_rib`] does for an edge that runs against the rib. `None` where the edge is
 /// the rib's own: its interval, or one the rib's curve meets the edge over at its ends and
-/// middle within the resolution (an interval off the rib's by rounding).
+/// middle within the resolution (an interval off the rib's by rounding), and the rib does
+/// not slip along the edge ([`slips`]).
+///
+/// A join's two ribs over one interval are one section only where they put the same point
+/// at each parameter (the pin's `section_trim_on_other_round`, #27081, T-4812): a round
+/// built exactly beside one kept as its definition parametrises the same arc otherwise
+/// (two rational spans against one), meeting at the ends and the middle but up to 0.15 mm
+/// apart between. There the rib's pcurve is no trim of the edge, so the pcurve is the
+/// edge's own on this face, as for an interval that is not the rib's. That route is chosen
+/// from the slip test up front; the pin's keeping of the slipped line where no lifted trim
+/// is proved, and its second fit at the slip reach, are not ported: a fit refused here is
+/// refused by name ([`InsertError::Side`]).
 #[allow(clippy::too_many_arguments)]
 fn with_rib(
     f: &BlendFace,
@@ -15354,7 +15365,7 @@ fn with_rib(
     let own = [over.min(), 0.5 * (over.min() + over.max()), over.max()]
         .iter()
         .all(|&t| (rib.curve().point(t) - curve.point(t)).length() <= near);
-    if over == rib.over() || own {
+    if (over == rib.over() || own) && !slips(rib.curve(), curve, over, SLIP_REACH * tol) {
         return None;
     }
     let side = InsertError::Side { edge: f.edge() };
@@ -15384,6 +15395,30 @@ fn with_rib(
             (Err(_), _) => Err(side),
         },
     )
+}
+
+/// The steps a join's rib is read against its edge in, over the edge's interval (the pin's
+/// `SLIP_SAMPLES`, `fillet_geom/p5.rs`): the rib is read at the parameters between them.
+const SLIP_SAMPLES: u32 = 16;
+
+/// How far from the edge, in tolerances, a rib's point shows it slipping (the pin's `50 tol`
+/// in `section_trim_on_other_round`, the drop's own tolerance, as `p4::create_uv_curve` drops
+/// a section's ends).
+const SLIP_REACH: f64 = 50.0;
+
+/// Whether `rib`, a join's section over the interval `over` of the edge `curve`, puts a point
+/// farther than `reach` from the edge's at the same parameter, at any of the [`SLIP_SAMPLES`]
+/// parameters inside `over` (the pin's slip test in `section_trim_on_other_round`, #27081).
+/// The rib's curve is read for its pcurve's image on the face: the pcurve is its section.
+/// A point that does not evaluate (NaN) shows no slip, as the pin's comparison reads it.
+///
+/// perf: `SLIP_SAMPLES - 1` points of each curve for each rib use over its own interval (the
+/// first face's too, whose rib is the edge's own curve: its points agree, at the same cost).
+fn slips(rib: &Curve, curve: &Curve, over: Extent1d, reach: f64) -> bool {
+    (1..SLIP_SAMPLES).any(|i| {
+        let t = over.min() + (over.max() - over.min()) * (f64::from(i) / f64::from(SLIP_SAMPLES));
+        (rib.point(t) - curve.point(t)).length() > reach
+    })
 }
 
 /// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;
@@ -15967,6 +16002,67 @@ mod tests {
         assert_eq!(held(1e-3), (1e-3, 0));
         let (a, used) = held(5e-4);
         assert!(a <= 5e-4 && used > 0, "{a} {used}");
+    }
+
+    /// The pin's slip test (`section_trim_on_other_round`, #27081, T-4812, row `PF2197`): a
+    /// quarter circle of radius 10 as one rational quadratic span and as two, both over
+    /// `[0, 1]`, meet at the ends and the middle (the 45 degree point is the one span's middle
+    /// by symmetry and the two spans' knot), which [`super::with_rib`]'s end and middle test
+    /// reads as one rib; but at `t = 1/4` the two spans are at 22.5 degrees and the one span at
+    /// `atan2(y, x)` of its rational point, about 0.9 degrees short, a chord of 0.157 mm (the
+    /// pin's "up to 0.15 mm"). That slips at the pin's reach (50 tolerances); the same curve
+    /// read against itself does not.
+    #[test]
+    fn a_join_rib_parametrised_otherwise_slips_along_its_edge() {
+        use super::{SLIP_REACH, slips};
+        use scx_nurbs::NurbsCurve;
+        use std::sync::Arc;
+        let r = 10.0;
+        let c = fmath::cos(PI / 8.0);
+        let h = r * fmath::tan(PI / 8.0);
+        let s2 = core::f64::consts::FRAC_1_SQRT_2;
+        let one = NurbsCurve::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[r, 0.0, 0.0], [r, r, 0.0], [0.0, r, 0.0]],
+            Some(vec![1.0, s2, 1.0]),
+        )
+        .unwrap();
+        let two = NurbsCurve::new(
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [r, 0.0, 0.0],
+                [r, h, 0.0],
+                [r * s2, r * s2, 0.0],
+                [h, r, 0.0],
+                [0.0, r, 0.0],
+            ],
+            Some(vec![1.0, c, 1.0, c, 1.0]),
+        )
+        .unwrap();
+        let [one, two] = [one, two].map(|n| Curve::Nurbs(Arc::new(n)));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        // the end and middle test of `with_rib` reads them as one rib
+        for t in [0.0, 0.5, 1.0] {
+            assert!((one.point(t) - two.point(t)).length() < 1e-12, "{t}");
+        }
+        // the truth at t = 1/4: the two spans' point is at 22.5 degrees, the one span's at
+        // its rational point's angle
+        let w = [0.5625, 2.0 * 0.25 * 0.75 * s2, 0.0625];
+        let d = w[0] + w[1] + w[2];
+        let angle = fmath::atan2((w[1] + w[2]) / d, (w[0] + w[1]) / d);
+        let chord = 2.0 * r * fmath::sin(0.5 * (PI / 8.0 - angle));
+        assert!(
+            (two.point(0.25) - Point3::new(r * c, r * fmath::sin(PI / 8.0), 0.0)).length() < 1e-12
+        );
+        assert!((one.point(0.25) - two.point(0.25)).length() - chord < 1e-12);
+        assert!(chord > 0.15 && chord < 0.16, "{chord}");
+        let tol = scx_num::units::Resolution::default().approx().mm();
+        assert!(SLIP_REACH * tol < chord);
+        assert!(slips(&one, &two, over, SLIP_REACH * tol));
+        assert!(slips(&two, &one, over, SLIP_REACH * tol));
+        assert!(!slips(&one, &one, over, SLIP_REACH * tol));
+        // the arcs are nowhere a millimetre apart
+        assert!(!slips(&one, &two, over, 1.0));
     }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row

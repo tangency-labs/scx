@@ -442,8 +442,8 @@ fn an_end_pulled_sideways_past_the_gap_is_refused_too_far() {
 /// `body` with each face that has a vertex at one of `at` on its plane's exact NURBS form
 /// over the face's uv box (a plane's uv is its NURBS form's, 63 D13); the pcurves stay as
 /// they are, and the use of edge (lower, higher) `stale` on the face with points `on`
-/// starts `by` further along `u` than its vertex, its bound that move (a record's trim held
-/// by the vertex's raised reach).
+/// starts `by` further along `u` than its vertex (backwards where negative), its bound that
+/// move (a record's trim held by the vertex's raised reach).
 fn on_nurbs(body: &Brep, at: &[VertexId], stale: Option<(EdgeId, FaceId, f64)>) -> Brep {
     let mut d = body.edit();
     let faces: Vec<_> = body
@@ -485,7 +485,7 @@ fn on_nurbs(body: &Brep, at: &[VertexId], stale: Option<(EdgeId, FaceId, f64)>) 
                     curve: Curve2::Line(moved),
                     interval: *interval,
                 };
-                u.bound = recorded(by * (1.0 + 1e-9));
+                u.bound = recorded(by.abs() * (1.0 + 1e-9));
             }
         })
         .unwrap();
@@ -641,4 +641,191 @@ fn a_nurbs_end_on_nurbs_faces_is_snapped() {
     assert!(worst_end(healed, v) <= healed.resolution().zone().mm());
     let after = check(healed);
     assert!(clean(&after), "{after:#?}");
+}
+
+/// The face with edges `a` and `b` both on it.
+fn face_of(b: &Brep, a: EdgeId, c: EdgeId) -> FaceId {
+    b.faces()
+        .find(|f| {
+            let es: Vec<EdgeId> = f
+                .loops()
+                .flat_map(|l| l.uses())
+                .map(|u| u.record().edge)
+                .collect();
+            es.contains(&a) && es.contains(&c)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The bound (mm) of edge `e`'s use on face `f`, zero where it records none.
+fn use_bound(b: &Brep, f: FaceId, e: EdgeId) -> f64 {
+    b.face(f)
+        .unwrap()
+        .loops()
+        .flat_map(|l| l.uses())
+        .find(|u| u.record().edge == e)
+        .unwrap()
+        .bound()
+        .map_or(0.0, |r| r.acc.length().mm())
+}
+
+/// The hold of a block whose front face's use of the edge up from vertex 0 starts `by`
+/// along the front from it, every curve and vertex point exact, the vertex raised to
+/// `raise` (as the heal holds the stale trim when the record is opened), on `nurbs`'s
+/// faces at the vertex; the vertex comes back at the zone, the use's bound within it, and
+/// the body checks clean.
+fn stale_trim_with_no_end_off_is_written_again(nurbs: bool, by: f64, raise: f64, max_gap: f64) {
+    let (pts, rings) = u_channel(2.0);
+    let vacc = BTreeMap::from([(0, raise)]);
+    let planar = polyhedron(&pts, &rings, &Pulls::new(), &vacc);
+    let v = vertex(&planar, 0);
+    let up = edge(&planar, 0, 8);
+    let front = face_of(&planar, up, edge(&planar, 0, 1));
+    let at: &[VertexId] = if nurbs { &[v] } else { &[] };
+    let b = on_nurbs(&planar, at, Some((up, front, by)));
+    assert!(use_bound(&b, front, up) > b.resolution().zone().mm());
+    assert!(!clean(&check(&b)));
+
+    let done = hold(&b, max_gap, OnItemFailure::Stop).unwrap();
+    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+    assert!(done.report.raised.is_empty(), "{:?}", done.report.raised);
+    let healed = &done.body;
+    let zone = healed.resolution().zone().mm();
+    assert!(healed.vertex(v).unwrap().accuracy().is_none());
+    let bound = use_bound(healed, front, up);
+    assert!(bound <= zone, "{bound}");
+    let after = check(healed);
+    assert!(clean(&after), "{after:#?}");
+}
+
+/// The pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`: a box on planes
+/// whose one trim starts 0.5 mm off its vertex in uv, all curves and vertices exact, healed
+/// with `max_gap` 0.2. The pin's pass 4c rebuilds the trim (kept, one trim rebuilt, nothing
+/// refused); the trim's own miss is not held to `max_gap` there. scx holds the stale trim
+/// by the vertex's raised reach when the record is opened, so the vertex is wide; the hold
+/// writes the use again from its edge's line (exact on the plane) with no end to snap
+/// (PF2496), where it refused `NoEndOff` before.
+#[test]
+fn a_stale_trim_at_a_wide_vertex_on_a_plane_is_written_again_with_no_end_off() {
+    stale_trim_with_no_end_off_is_written_again(false, 0.5, 0.5 * (1.0 + 1e-9), 0.2);
+}
+
+/// The same on the vertex's faces' NURBS forms: the pin's pass 4c fits the trim again on a
+/// face that is not a plane; the draft's writer writes a certified fit (PF2496).
+#[test]
+fn a_stale_trim_at_a_wide_vertex_on_a_nurbs_face_is_written_again_with_no_end_off() {
+    stale_trim_with_no_end_off_is_written_again(true, 0.3, 0.3 * (1.0 + 1e-9), 0.5);
+}
+
+/// A snapped vertex whose stale trim lies on a NURBS face that no snapped edge bounds: the
+/// block's end pulled 0.35 mm along the bottom front edge, and the left face's use of the
+/// edge up from the vertex starting 0.3 mm off it along the face. That face is written
+/// again with the snapped edge's faces (PF2496 item 4), where the snap was refused
+/// `VertexFinish` before: the vertex needs only the zone and the body checks clean.
+#[test]
+fn a_stale_trim_on_a_face_no_snapped_edge_bounds_is_written_again() {
+    let (pts, rings) = u_channel(2.0);
+    let mut pulls = Pulls::new();
+    pulls.insert(((0, 1), 0), Point3::new(0.35, 0.0, 0.0));
+    let vacc = BTreeMap::from([(0, gap(&pts, &pulls, 0))]);
+    let planar = polyhedron(&pts, &rings, &pulls, &vacc);
+    let v = vertex(&planar, 0);
+    let up = edge(&planar, 0, 8);
+    let left = face_of(&planar, up, edge(&planar, 0, 7));
+    // The left face's u runs from point 7 to point 0, so the trim's start is moved back
+    // along it, into the face.
+    let b = on_nurbs(&planar, &[v], Some((up, left, -0.3)));
+    assert!(use_bound(&b, left, up) > b.resolution().zone().mm());
+
+    let done = hold(&b, 0.5, OnItemFailure::Stop).unwrap();
+    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+    let healed = &done.body;
+    let zone = healed.resolution().zone().mm();
+    assert!(healed.vertex(v).unwrap().accuracy().is_none());
+    assert!(worst_end(healed, v) <= zone);
+    let bound = use_bound(healed, left, up);
+    assert!(bound <= zone, "{bound}");
+    let after = check(healed);
+    assert!(clean(&after), "{after:#?}");
+}
+
+/// A vertex that still needs twice the ratio limit once its ends are snapped (coord test
+/// gaps, #25631 PF2161): the bottom front edge's end pulled 0.3 mm along itself, and the
+/// edge up from the vertex pulled 0.6 mm sideways off the front face, past `max_gap` 0.5.
+/// The edge pass refuses that edge too far (the pin's `ExceedsMaxGap`), so the snap leaves
+/// it; the other end is snapped, but the refused end still needs the vertex's reach, and
+/// the vertex is refused on the limit (the pin's vertex `ExceedsRatioLimit` after its pass
+/// 4b), not kept.
+#[test]
+fn a_vertex_still_wide_once_its_ends_are_snapped_is_refused_on_the_limit() {
+    let (pts, rings) = u_channel(2.0);
+    let mut pulls = Pulls::new();
+    pulls.insert(((0, 1), 0), Point3::new(0.3, 0.0, 0.0));
+    pulls.insert(((0, 8), 0), Point3::new(0.0, -0.6, 0.0));
+    let vacc = BTreeMap::from([(0, gap(&pts, &pulls, 0))]);
+    let b = polyhedron(&pts, &rings, &pulls, &vacc);
+    let v = vertex(&b, 0);
+    let up = edge(&b, 0, 8);
+
+    let done = hold(&b, 0.5, OnItemFailure::Skip).unwrap();
+    let causes: Vec<&HoldCause> = done.report.skipped.iter().map(|s| &s.cause).collect();
+    assert!(
+        causes
+            .iter()
+            .any(|c| matches!(c, HoldCause::TooFar { edge, .. } if *edge == up)),
+        "{causes:?}"
+    );
+    let need = causes
+        .iter()
+        .find_map(|c| match c {
+            HoldCause::VertexLimit {
+                vertex,
+                need,
+                limit,
+            } if *vertex == v => Some((*need, *limit)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{causes:?}"));
+    assert!(need.0.mm() >= need.1.mm(), "{need:?}");
+    // Nothing at the vertex is kept: its ends and reach are the input's.
+    assert!(worst_end(&done.body, v) > 0.5);
+    assert!(done.body.vertex(v).unwrap().accuracy().is_some());
+}
+
+/// A snapped edge whose new line grows past its reach and whose tube then reaches the slot's
+/// far wall (coord test gaps, #25631 PF2161): in the 0.004 mm slot, the top edge along the
+/// slot wall has its end at the slot's back corner pulled 0.02 mm down off the top face and
+/// its end at the slot's front pulled 0.0039 mm across the slot, off the wall face. The edge
+/// pass leaves it to the snaps (its miss is the back end's gap, PF2476). Snapped at the back
+/// corner, the line from there to the front end is off the wall face by 0.0039, its reach
+/// grows to that and its tube reaches the far wall 0.004 away: refused `NotClear` (the pin's
+/// `verify_edge_clearance`, `TubeReachesOtherTopology`), not kept.
+#[test]
+fn a_snapped_edge_whose_grown_tube_reaches_the_slot_wall_is_refused_not_clear() {
+    let (pts, rings) = u_channel(0.004);
+    let mut pulls = Pulls::new();
+    pulls.insert(((13, 14), 14), Point3::new(5.0, 10.0, 9.98));
+    pulls.insert(((13, 14), 13), Point3::new(5.0039, 2.0, 10.0));
+    let vacc = BTreeMap::from([(13, gap(&pts, &pulls, 13)), (14, gap(&pts, &pulls, 14))]);
+    let b = polyhedron(&pts, &rings, &pulls, &vacc);
+    let top = edge(&b, 13, 14);
+
+    let done = hold(&b, 0.2, OnItemFailure::Skip).unwrap();
+    let causes: Vec<&HoldCause> = done.report.skipped.iter().map(|s| &s.cause).collect();
+    assert!(
+        causes
+            .iter()
+            .any(|c| matches!(c, HoldCause::NotClear { edge, .. } if *edge == top)),
+        "{causes:?}"
+    );
+    // Snapped at the front instead, the line still misses the top face by 0.02, past the
+    // ratio limit; and the edge left to the snaps keeps its own refusal: both `Limit`.
+    let limits = causes
+        .iter()
+        .filter(|c| matches!(c, HoldCause::Limit { edge, .. } if *edge == top))
+        .count();
+    assert_eq!(limits, 2, "{causes:?}");
+    // Nothing is kept at the slot's back corner: the edge's ends are the input's.
+    assert!(worst_end(&done.body, vertex(&b, 14)) > 0.01);
 }
