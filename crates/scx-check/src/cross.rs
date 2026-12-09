@@ -11,7 +11,8 @@
 //! each, is read by CK3's leaving test ([`fold`]): faces that leave it in directions apart
 //! (a crease or a smooth joint) meet along it; a fold whose bends part separates at second
 //! order; a fold whose bends tie is [`Undecided::FacesTangent`], and the pair is not
-//! searched. A tangent joint (a blend on its support) is so decided from the edge alone.
+//! searched, unless the closed forms prove the faces one surface ("Tied folds on one
+//! surface"). A tangent joint (a blend on its support) is so decided from the edge alone.
 //! An edge of more fins (a sheet standing on a solid's edge) is read on the pair's own two
 //! fins (row `PF1963`): how two faces leave an edge is theirs alone, so a crease or smooth
 //! joint there is classified and banded as on a two-fin edge. A pair whose two fins there do
@@ -315,6 +316,14 @@
 //! height; every other bound on a piece (its edge distance, the cells in uv, the corners)
 //! bounds `sd_k(p)` and so the least. A curved face keeps `sd` alone: its foot map
 //! stretches by up to `1 / (1 - kappa d)` at height `d`, which a bound would carry.
+//!
+//! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
+//! that the classifier cannot tell which face lies where near it. Where the closed forms
+//! prove the two surfaces one surface with width at the pair's reach (two planes closer
+//! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge),
+//! there is no side to tell: the pair is read by the coincident rule above, as it was
+//! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
+//! other tied pair, a NURBS face's included, stays [`Undecided::FacesTangent`].
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -764,6 +773,8 @@ fn pair(
     let mut slow = false;
     // The shared edges the faces part from slowly.
     let mut slow_edges: Vec<EdgeId> = Vec::new();
+    // The first shared edge whose fold ties (module doc, "Tied folds on one surface").
+    let mut tied: Option<EdgeId> = None;
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -789,14 +800,42 @@ fn pair(
                 slow_edges.push(e);
             }
             Some(Fold::Tied) | None => {
-                out.undecided.push(Undecided::FacesTangent {
-                    a: ia,
-                    b: ib,
-                    edge: e,
-                });
-                return Ok(());
+                tied = tied.or(Some(e));
             }
         }
+    }
+    // A tied fold is decided only where the closed forms prove the faces one surface, with
+    // width, at the pair's reach (module doc, "Tied folds on one surface"): then nothing lies
+    // on either side of the other near the edge, and the coincident rule reads the pair.
+    // That closed form is the pair's own, kept for the asking below.
+    let mut proved_one: Option<Intersection> = None;
+    if let Some(e) = tied {
+        let one = if analytic(a.surface()) && analytic(b.surface()) {
+            if budget.charge(1).is_err() {
+                out.undecided.push(open(Why::Exhausted));
+                return Ok(());
+            }
+            let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+            match analytic::intersect(a.surface(), &ea, b.surface(), &eb, reach, res) {
+                Closed::Solved(Intersection::Coincident(pieces))
+                    if pieces.iter().any(|o| o.has_width(a.surface(), allowed)) =>
+                {
+                    Some(Intersection::Coincident(pieces))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(one) = one else {
+            out.undecided.push(Undecided::FacesTangent {
+                a: ia,
+                b: ib,
+                edge: e,
+            });
+            return Ok(());
+        };
+        proved_one = Some(one);
     }
     // A plane meeting a NURBS face only next to sides of its domain, from the nets (`side`
     // module doc): every common point is within the allowance of that face's boundary, so
@@ -812,12 +851,14 @@ fn pair(
     if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
         return Ok(());
     }
-    // The closed-form intersection: one unit.
-    if budget.charge(1).is_err() {
+    // The closed-form intersection: one unit (already charged and asked for a tied fold).
+    if proved_one.is_none() && budget.charge(1).is_err() {
         out.undecided.push(open(Why::Exhausted));
         return Ok(());
     }
-    let closed = if analytic(a.surface()) && analytic(b.surface()) {
+    let closed = if proved_one.is_some() {
+        proved_one
+    } else if analytic(a.surface()) && analytic(b.surface()) {
         // The closed forms read the same reach: the intersector's tolerance is the largest
         // of the resolution and the accuracies it is given, so both are given as the reach.
         let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
