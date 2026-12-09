@@ -69034,3 +69034,45 @@ gains the pin row for w 1 h 1.5 r 3 and a Full check on it. None removed.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
+
+## PF2506 slice 1 as built (12-06): the fan's transversal rims (check-fan-rims-1)
+
+**What.** Beyond the pin (scx-check's own hold, row PF2206 design). A torus R10 r2 slid square
+by 5 (`sweep_selected::a_torus_slid_square_by_less_than_its_hole_checks`) had 72
+`ShellsTouch` findings at vertices two faces share, within 2e-5..1e-2 of the vertex. 44 of
+them sit where the rims leave the vertex at angles to one another: the two tori's tangent
+nodes (2.5, +-9.68, +-2), where the top circles cross the ring pair's branches (24 plane over
+torus, 16 torus against torus), and the slid cylinder walls at (2.5, +-9.84, +-1.99) (4
+cylinder against cylinder). The fan's hold (`cross/fan.rs`) took only rims along one line or
+square to it, so it refused all of them.
+
+**Route** (`cross/fan/cone.rs`). Where a rim is not of the fan's four kinds, each rim's part
+near the vertex lies in the cone of its projected first derivative
+(`Curve::enclose_derivs_centred` over its range up to where it first leaves the radius; the
+remainder shown farther by halved boxes); each face fills the sector between its rims' cones
+that a probe in the wider gap finds it in. Two angular sets with least angle `g` between them
+bound a point within `e_x` of one and `e_y` of the other to `(e_x + e_y) / sin(min(g, pi/2)) +
+min(e_x, e_y)`. A face against a face: `e = r_v` and `beat + r_v`. A plane face over a cylinder
+or torus whose tangent plane it is along a contact line or circle: the plane face's points
+within the beat lie within `x_b + r_v` of the contact's two opposite cones (`x_b^2 = b (2 rho +
+x_b)`, as in the fan's "Over a plane"), paired with either face's sector. The hold is the least
+such bound, lifted to space, plus `r_v`, within the fan's reach. Rims that are of the four kinds
+keep the old route, unchanged. Rims leaving along one ray at first order are not held: that is
+the second-order route (slice 2).
+
+**Result.** On the h = 5 body the 44 are held (holds 2.2e-4 for the face pairs, 1.43e-2 for the
+plane over a torus); 28 remain, all at the meridian vertices x = 0 and x = 5, where a branch and
+a cylinder or torus rim leave along one ray (the handoff counted 19 there, 63 in all, on the
+earlier body). The `_checks` test's KNOWN allowance is narrowed to those vertices.
+
+**Cost.** Full check of the h = 5 body (instructions:u, one pinned core): main 2,258.99G,
+branch 2,264.53G (+0.25%), the cones and probes on the 44 pairs' vertices. Other bodies'
+vertices reach the route only where the old one refused at a rim's kind, as before.
+
+**Tests.** `cross::fan::cone::tests`: sectors' least angle (across the turn's end, touching),
+the apart bound against a grid of points, a box of directions' cone, a top circle's and a
+cylinder's band. The slow-tier `_checks` test asserts no `ShellsTouch` but at the meridian
+vertices. None removed.
+
+sampled: none (the cones are interval enclosures). retries: none. slow-downs: +0.25% on the
+Full check of the h = 5 body, measured. solidcore bugs: none. pin-shape: none.
