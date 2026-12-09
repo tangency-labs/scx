@@ -1852,3 +1852,107 @@ fn a_coarse_net_reads_back_and_edits_coarse() {
         assert!(span_count(edited.net()) < edited.spans().len());
     }
 }
+
+/// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
+/// sampled fit, the same net as [`Blend::to_nurbs_sampled`] builds, but every span says it is
+/// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and
+/// [`BlendNet::deferred`] gives its largest sampled distance with the basis a record of it
+/// carries. It proves nothing (no bound), and reads back from its parts as built.
+#[test]
+fn a_deferred_net_is_the_sampled_fit_marked_deferred() {
+    use scx_num::cert::{Basis, Owed};
+    let (b, stop) = (square(1.0, Section::Circle, bent(1.0)), Stop::new());
+    let along = run(1.2, 1.8);
+    let all = Budget::unlimited;
+    let deferred = b
+        .to_nurbs_deferred(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .unwrap();
+    let sampled = b
+        .to_nurbs_sampled(along, &[], 1e-7, NetFit::Exact, &mut all(), &stop)
+        .unwrap();
+    assert_eq!(deferred.net(), sampled.net());
+    assert_eq!(deferred.spans().len(), sampled.spans().len());
+    for (d, s) in deferred.spans().iter().zip(sampled.spans()) {
+        assert_eq!(d.along(), s.along());
+        let SpanProof::Unproven { sampled: ds, why } = d.proof() else {
+            panic!("a deferred span is unproven: {d:?}");
+        };
+        assert_eq!(why, Undecided::Deferred);
+        assert!(
+            matches!(s.proof(), SpanProof::Unproven { sampled, why: Undecided::Sampled } if sampled == ds)
+        );
+    }
+    assert_eq!(deferred.sampled(), None);
+    assert_eq!(deferred.undecided(), Some(Undecided::Deferred));
+    assert!(deferred.bound().is_none());
+    let most = sampled.sampled().unwrap();
+    assert!(most <= 1e-7, "{most}");
+    assert_eq!(
+        deferred.deferred(),
+        Some((
+            most,
+            Basis::Deferred {
+                owed: Owed::BlendNet
+            }
+        ))
+    );
+    assert_eq!(sampled.deferred(), None);
+    assert_eq!(net(&b, along, 1e-7).deferred(), None);
+    let back = stored(&deferred).unwrap();
+    assert_eq!(back, deferred);
+    assert_eq!(back.deferred(), deferred.deferred());
+}
+
+/// Row PF2482: a round of the revolution class keeps its exact revolution net under
+/// `Proofs::Defer`, as under Prove (it proves nothing by refinement): the same net, nothing
+/// deferred.
+#[test]
+fn a_deferred_round_of_the_revolution_class_keeps_its_exact_net() {
+    use core::f64::consts::PI;
+    let b = post_rim();
+    let along = run(0.0, 1.5 * PI);
+    let all = Budget::unlimited;
+    let proved = b
+        .to_nurbs(along, 1e-9, NetFit::Exact, &mut all(), &Stop::new())
+        .unwrap();
+    let deferred = b
+        .to_nurbs_deferred(along, &[], 1e-9, NetFit::Exact, &mut all(), &Stop::new())
+        .unwrap();
+    assert_eq!(deferred, proved);
+    assert_eq!(deferred.deferred(), None);
+    assert!(deferred.bound().is_some());
+}
+
+/// Row PF2482 (research 99 §9.2): a procedural face on a deferred net says so
+/// ([`NetProof::Deferred`], with the net's estimate), so a reader that needs a proved bound
+/// never reads it as certified; a use on one of its rows records the estimate as deferred.
+#[test]
+fn a_face_on_a_deferred_net_is_deferred_not_certified() {
+    use crate::procedural::{BlendSurface, NetProof, Procedural};
+    use scx_num::cert::{Basis, Owed};
+    let (b, stop) = (square(1.0, Section::Circle, bent(1.0)), Stop::new());
+    let along = run(1.2, 1.8);
+    let n = b
+        .to_nurbs_deferred(
+            along,
+            &[],
+            1e-7,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+    let (estimate, basis) = n.deferred().unwrap();
+    let p = Procedural::new(BlendSurface::from(n)).unwrap();
+    assert_eq!(p.proof(), NetProof::Deferred { estimate, basis });
+    let row = p.row_record().unwrap();
+    assert_eq!(
+        row.basis,
+        Basis::Deferred {
+            owed: Owed::BlendNet
+        }
+    );
+    assert_eq!(row.acc.length().mm(), estimate);
+    let proved = Procedural::new(BlendSurface::from(net(&b, along, 1e-7))).unwrap();
+    assert!(matches!(proved.proof(), NetProof::Certified { .. }));
+}

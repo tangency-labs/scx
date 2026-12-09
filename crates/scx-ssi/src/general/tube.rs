@@ -875,8 +875,8 @@ impl Walk for Ctx<'_> {
         self.bar
     }
 
-    fn normals(&self, a: &Pt) -> Option<[Vec3; 2]> {
-        Some(self.p.normals(a))
+    fn normals(&self, a: &Pt) -> [Vec3; 2] {
+        self.p.normals(a)
     }
 
     fn base(&self) -> f64 {

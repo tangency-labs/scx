@@ -42,7 +42,9 @@ pub struct Traced {
     /// cubic after the march's proof of it refused or missed the bar (row PF1216, scx's own
     /// fallback; the pin has no twin). The branches stand on their certificates either way;
     /// [`Owed::BoundaryPlaneMeetings`] or [`Owed::MeetingOverlapSampled`] where the boundary
-    /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`).
+    /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
+    /// [`Owed::BandNode`] where a node square was read on a field made again about it that
+    /// lies within its exact band (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
 }

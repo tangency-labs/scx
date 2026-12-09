@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, Entity, VertexId};
+use scx_brep::{
+    Brep, Document, EdgeId, Entity, FaceSide, FinishCause, ShellId, StructureCause, VertexId,
+};
 use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -484,6 +486,7 @@ fn finished(
     work: &mut Budget,
 ) -> Result<Built> {
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
+    linked(&body_out, &parts)?;
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
@@ -600,6 +603,29 @@ fn joined_touching(
             }));
     }
     Ok(t.done.body)
+}
+
+/// Refuses a shell the source wrote in pieces (row PF2514, [`Assembled::pieces`]) whose
+/// pieces the join of their copies left apart, as the finish refuses a shell in pieces
+/// ([`StructureCause::ShellNotConnected`], naming the least of their shells): linked, the
+/// pieces' faces lie in one shell outside and a shell each inside, one more shell than
+/// pieces; apart, two each.
+fn linked(body: &Brep, parts: &Assembled) -> Result<()> {
+    for (_, faces) in &parts.pieces {
+        let shells: BTreeSet<ShellId> = faces
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .flat_map(|f| FaceSide::BOTH.map(|side| f.record().side(side)))
+            .collect();
+        if shells.len() != faces.len() + 1
+            && let Some(&shell) = shells.first()
+        {
+            return Err(BuildError::Unfinished(FinishCause::Structure(
+                StructureCause::ShellNotConnected { shell },
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The body's allowance as [`Assembler::allowance`].

@@ -737,7 +737,14 @@ fn section(
             a.y.max(b.y) + pad,
         ))
     };
-    let se = around(s)?;
+    // a NURBS support is its net over its own domain only: the box about the two ends,
+    // padded, is cut to it, as the closed form answers only inside that domain (row PF1986,
+    // w 1 h 1.5 r 3: the caps stand far past the edge's ends, and the pad reached past the
+    // continued wall's edge)
+    let se = match s {
+        Surface::Nurbs(n) => around(s)?.and_then(|e| e.intersect(n.domain())),
+        _ => around(s)?,
+    };
     // a NURBS support's section by the cap (an extrusion's carried generator) is answered only
     // for whole spans, so the cap's box is grown by the net's size to hold them (PF1302)
     let ce = match s {

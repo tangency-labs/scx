@@ -363,3 +363,66 @@ fn the_cut_of_a_slanted_end_face_on_the_round_reaches_past_the_rails() {
         assert_eq!(bulging, 1, "c {c}: ribs reaching past their rails");
     }
 }
+
+/// Row PF2482 (research 99, fast mode F2c): the slanted rim's round under `Proofs::Defer` is
+/// the pin's sampled fit of its net, its bounds deferred, never a decision changed. The
+/// body has the faces of the Prove body, kind for kind, passes the same checks, and each
+/// face's area is within what the approximation tolerance allows of the Prove face's (the
+/// net is another fit of the round, about 3e-7 relative on the round's area at r 1, where
+/// the Prove areas match their closed forms to 1e-7); the slanted round's
+/// edges owe `BlendNet` (`op::deferred`), and the Prove body owes nothing deferred. The
+/// sampled warnings (parity debt) are the same under both.
+#[test]
+fn a_slanted_rims_round_under_defer_has_its_bounds_deferred() {
+    use scx_brep::op::{Proofs, deferred, sampled_warnings};
+    use scx_num::cert::Owed;
+    let body = cut();
+    let mut edges = rims(&body, true);
+    edges.extend(rims(&body, false));
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let built = |proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
+            .unwrap()
+            .done
+            .body
+    };
+    let (proved, fast) = (built(Proofs::Prove), built(Proofs::Defer));
+    with_cx(|cx| {
+        let report = scx_check::check(&fast, cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{report:?}");
+        scx_check::contract(&fast, cx, Contacts::Refused).unwrap();
+    });
+    let kinds = |b: &Brep| {
+        b.faces()
+            .map(|f| core::mem::discriminant(f.surface()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&fast), kinds(&proved));
+    assert_eq!(
+        (fast.edges().count(), fast.vertices().count()),
+        (proved.edges().count(), proved.vertices().count())
+    );
+    // the net is another fit of the same round (other knots), within the approximation
+    // tolerance `t` of it where the Prove net is: a face moved by at most `t` along its
+    // normal changes its area by at most about `t A / r` (twice its mean curvature, at most
+    // `1 / r` on the round), and its neighbours, cut by it, by less; the Prove areas match
+    // their closed forms to 1e-7 (`convex`)
+    let t = Document::default().resolution().approx().mm();
+    for (a, b) in fast.faces().zip(proved.faces()) {
+        let (a, b) = (area(a), area(b));
+        assert!((a - b).abs() <= t * b, "{a} != {b} (t {t})");
+    }
+    assert!(deferred(&proved).is_empty());
+    let owed = deferred(&fast);
+    assert!(!owed.is_empty());
+    assert!(owed.iter().all(|(_, o)| *o == Owed::BlendNet), "{owed:?}");
+    assert_eq!(sampled_warnings(&fast), sampled_warnings(&proved));
+}
