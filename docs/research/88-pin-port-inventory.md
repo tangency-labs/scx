@@ -69086,6 +69086,34 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape:
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
 
+## PF2487 as built (12-09, area-shell-slot-loft-1): a loose branch refused only where it is taken
+The pin's #26579 engine case (a 40x20 slot lofted to a circle r8 at z 20, shelled with the bottom open) refused at
+t 2 with `Replace` `Section { edge 2, cause: Uncertified }`. Traced to its decision:
+- The loft's walls meet at four corner rulings, tangent at both ends and creased between (about 0.17 rad at
+  mid-height). The join leaves each corner to the replacement's own section of the two walls' extended offsets.
+- That section has the corner branch, certified, and two more that cross the work box away from the edge: the
+  extended offsets touch beyond the corner (a tangency at y 0.18) and branch from there to the bottom and to the rim.
+  The branch to the bottom is off the surfaces by 5.64e-6 against the 5e-6 bar: beside the tangency the march's
+  corrector finds no midpoint for a depth-5 span, so its conceded bound stands (`certify`).
+- `Work::trace` refused the whole section for that one branch, although no edge or vertex takes it.
+Fix: the replacement's own edge sections (`Work::edge_section`) keep a loose branch among their pieces and record
+it in `Work::loose` with the point its trace names; `Work::certified` refuses it, with the same `Section`
+`Uncertified` cause, wherever an edge's curve, a vertex's placing curve, a cap's run or a split's new curve takes
+it. An edge with only loose pieces through both ends is refused by name, never given another piece; joints and
+saddle ends are made of certified pieces alone; a curve joined through a crossing from a loose arc is loose
+(`nodes::through`). Every other section (`section_of`, `trace`) refuses as before. No bar, budget or retry changes.
+- Truth: the shell is Full-clean at 4187.51435. `INTEGRATED` (loft less a Simpson-over-levels cavity whose loops
+  run straight across each corner) is 4187.454, 1.44e-5 under: the extended walls' offsets meet past those chords
+  (the corner edges stand up to 7.2e-3 farther than t from the crease, the probe's feet all on the ruling).
+  `corner_wedges` works that sliver from the loft alone (each level's triangle between the chord's ends and the
+  offset tangent planes' meet): 0.0530 at 2, 0.0128 at 1, 0.0031 at 0.5. With it the shells are within 1.8e-6,
+  4.3e-7 and 5.3e-7 at 2, 1 and 0.5 (before: 1.44e-5, 1.8e-7, 3.0e-6).
+- Left: open at both ends, t 2 refuses `FacesUndecided { 0, 1, AtAllowance }` (the row's Exhausted is gone) and
+  t 1 is still to be re-traced; the test stays ignored under PF2487.
+- Tests: `shell_slot_loft::a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom` un-ignored (refused before);
+  `replace::nodes::tests::a_line_joined_from_a_loose_arc_is_loose`. Removed: none.
+- Cost: on cases that built before, `Work::loose` is empty and each piece pick adds a scan of it; no new
+  evaluation. Not measured by counter. retries: none. slow-downs: none known. sampled: none. solidcore bugs: none.
 ## boolean-pin-results-1 slice 2 as built (12-06, area-boolean-pin-results-1): PF2250, a closed section cut at a tangent dip's crossings
 
 - **Case.** pt-63673edb (pin test `a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair`, d = -1e-5): a y hole of r 0.9 whose axis misses an equal z hole's by 1e-5. scx built the pin's counts (8/21/14) but Full-check failed `LoopsCross` on the y hole's wall (witness y = -0.00424). In scx-boolean's own hair test only d = -1e-5 failed; -2e-5, -5e-6, 0, +1e-5, -1e-4 and 1e-3 were clean.

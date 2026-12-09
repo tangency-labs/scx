@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::analytic::IntersectionCurve;
 use scx_ssi::general::{End, Ends, Node};
@@ -21,9 +21,12 @@ const OPPOSITE: f64 = -1.0 + 1.0e-9;
 
 /// `arcs` with each pair that runs straight through a crossing node joined, and the joined
 /// curves. A pair that the join would close on itself is left as it is: it has two ways round.
+/// A curve joined from an arc in `loose` (not certified to the bar, with the point named) is
+/// loose too, and is added there with that point (row PF2487).
 pub(super) fn through(
     mut arcs: Vec<(IntersectionCurve, Ends)>,
     nodes: &[Node],
+    loose: &mut Vec<(Arc<NurbsCurve<3>>, Point3)>,
 ) -> (Vec<IntersectionCurve>, Vec<Arc<NurbsCurve<3>>>) {
     let mut joined: Vec<Arc<NurbsCurve<3>>> = Vec::new();
     for (n, _) in nodes.iter().enumerate().filter(|(_, n)| n.kind.meets()) {
@@ -32,6 +35,15 @@ pub(super) fn through(
             let (b, _) = arcs.remove(j);
             let (a, _) = arcs.remove(i);
             let (curve, ends) = one;
+            let at = [&a, &b].iter().find_map(|p| {
+                loose
+                    .iter()
+                    .find(|(c, _)| is(&p.curve, c))
+                    .map(|(_, at)| *at)
+            });
+            if let Some(at) = at {
+                loose.push((Arc::clone(&curve), at));
+            }
             joined.retain(|c| ![&a, &b].iter().any(|p| is(&p.curve, c)));
             joined.push(Arc::clone(&curve));
             let span = curve.domain();
@@ -117,7 +129,6 @@ fn pair(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_ssi::analytic::Contact;
     use scx_ssi::general::{NodeKind, Rim};
@@ -154,7 +165,7 @@ mod tests {
                 arc(o, [0.0, -2.0, 0.0], at, rim),
             ]
         };
-        let (got, joined) = through(arcs(), &[node(NodeKind::Crossing)]);
+        let (got, joined) = through(arcs(), &[node(NodeKind::Crossing)], &mut Vec::new());
         assert_eq!((got.len(), joined.len()), (2, 2));
         for (c, half) in got.iter().zip([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]) {
             let [x, y, z] = half;
@@ -169,8 +180,40 @@ mod tests {
             assert!(c.curve.point(c.span.mid()).distance(Point3::ORIGIN) < 1e-15);
             assert!(joined.iter().any(|n| is(&c.curve, n)));
         }
-        let (got, joined) = through(arcs(), &[node(NodeKind::Pole)]);
+        let (got, joined) = through(arcs(), &[node(NodeKind::Pole)], &mut Vec::new());
         assert_eq!((got.len(), joined.len()), (4, 0));
+    }
+
+    /// A line joined through a crossing from an arc not certified to the bar is loose too,
+    /// at the point that arc's trace named; the line joined from two certified arcs is not
+    /// (row PF2487).
+    #[test]
+    fn a_line_joined_from_a_loose_arc_is_loose() {
+        let o = [0.0; 3];
+        let (rim, at) = (End::Rim(Rim::A), End::Node(0));
+        let arcs = vec![
+            arc([-1.0, 0.0, 0.0], o, rim, at),
+            arc(o, [0.0, 2.0, 0.0], at, rim),
+            arc([1.0, 0.0, 0.0], o, rim, at),
+            arc(o, [0.0, -2.0, 0.0], at, rim),
+        ];
+        let Curve::Nurbs(first) = &arcs[0].0.curve else {
+            panic!("a NURBS arc")
+        };
+        let named = Point3::new(-1.0, 0.0, 0.0);
+        let mut loose = vec![(Arc::clone(first), named)];
+        let (got, _) = through(arcs, &[node(NodeKind::Crossing)], &mut loose);
+        assert_eq!((got.len(), loose.len()), (2, 2));
+        let held: Vec<bool> = got
+            .iter()
+            .map(|c| {
+                loose
+                    .iter()
+                    .skip(1)
+                    .any(|(l, p)| is(&c.curve, l) && *p == named)
+            })
+            .collect();
+        assert_eq!(held, [true, false]);
     }
 
     /// Two arcs between the same two crossings have two ways round: they are left apart.
@@ -180,7 +223,7 @@ mod tests {
         let (na, nb) = (End::Node(0), End::Node(1));
         let nodes = [node(NodeKind::Crossing), node(NodeKind::Crossing)];
         let back = arc(a, [-1.0, 0.0, 0.0], na, nb);
-        let (got, joined) = through(vec![arc(a, b, na, nb), back], &nodes);
+        let (got, joined) = through(vec![arc(a, b, na, nb), back], &nodes, &mut Vec::new());
         assert_eq!((got.len(), joined.len()), (2, 0));
     }
 }
