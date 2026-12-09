@@ -69912,3 +69912,69 @@ skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10
 -10.05% on the zone rule).
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
 work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
+
+## cfails3 slice 1 as built (12-06, area-cfails3-1): rails that meet at a run's end end at one point (PF2122, the pin's WR-594)
+
+**Case.** fillets/22151-fillet-wing-cusps-tangent-chain-r2#5 (rig) and fillets_pin_tests
+pt-5b3b0eddc1937785 and pt-9972ef444af579b4 (slow-listed, checked with `SCX_CHECKS_SLOW=1`):
+the concave cone round, a procedural blend face, starts at the cusp vertex, where its
+section closes to a point. Each foot is solved on its own support, so the net's first row
+(three control points) was spread 2.5e-12, past the singular bound `EFF_ZERO (1 + size)`,
+and the Full check's test 5 read NearlySingular. The pin passes: its WR-594
+(`CircularCrossSectionFsg::create_surface_from_curves_of_balls`, p1.rs about l.3093) moves
+both rails' end control points to their midpoint where the rails' ends lie within the
+approximation tolerance of each other, so the point section is exact.
+
+**Fix (scx-surface blend/net.rs).** `meet_at_ends`: where a run end's row has its feet
+(first and last control points) apart by more than the effective zero (`MEET_ZERO`, 1e-12,
+the check's own) and by no more than the rounding of their point (`MEET_ROUNDING (1 + |p|)`,
+`1024 eps`, the march's allowance for a point on a knot line), and within the net's
+tolerance (the pin's `end1.distance(end2) < approx_tol_3d`, a NaN refuting it), every
+control point of that row is moved to the feet's midpoint, keeping its weight. Applied to
+the run's first and last knots in `Blend::to_nurbs` (and its sampled and deferred forms),
+to the first region's first and the last region's last knot across rail joints, to a new
+end of an edited net, and to the far end of a closing piece (`BlendNet::closed`), the run's
+new end where the supports close up tangent. The cone round's cusp is that last kind (feet
+2.5e-12 apart at a point 30.3 from the origin, bar 7.1e-12): its first row is a closing
+piece's end. The moved row is the stored data, which the span certificate's step 4 compares
+with the exact Hermite data, so the move is certified within the allowance, not assumed.
+The pin moves only the rails' end poles, and its cross sections then make the point
+section; scx's row holds the whole section, so the whole row is moved (the same result: one
+point).
+
+**Why narrower than the pin.** The first build joined feet anywhere within the tolerance, as
+the pin does, and CI failed four ways (run 48311590192): scx-blend
+`elbow_halves::a_half_{chamfers,rounds}_..._seams_apart` (Trim errors),
+`t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` (two faces left narrow)
+and 14283-chamfer-tangent-bore-edges#3 (InternalPole, fillets and rig). A probe of every
+join: the elbows, the tee's sharp tip and 14283 joined closing-piece rows already a point
+to 1.9e-15..4.3e-14, and 14283 also joined two run ends 1.8e-6 apart. The pin's tolerance is
+safe there because its edges are made from the rails it moves; scx makes edges and vertices
+apart from the net, so a moved row leaves the vertex its rails end on. Only the three PF2122
+cases' joins (2.5e-12, closing pieces) fall between the effective zero and the rounding.
+The pin's joins of feet between the rounding and the tolerance are not made (ledger
+`partial`); moving the vertex and the rails' ends with the row would be the way to make
+them.
+
+**Mapping.** `solidcore::blend::fillet_standard_solver::p1::CircularCrossSectionFsg::create_surface_from_curves_of_balls`
+-> `scx_surface::blend::net::Blend::to_nurbs` + `net::meet_at_ends` (whole for the WR-594
+step; the ledger said ported, it was partial until now).
+
+**Tests.** Ported the pin's `wr_594_rails_meet_at_one_end_point.rs`:
+`rails_end_at_one_point` -> `blend::net::tests::rails_that_meet_at_an_end_end_at_one_point`
+(a law round from `x = 30` whose radius at the run's start is 3e-12, feet 4.2e-12 apart, inside
+the 7.1e-12 bar: the end row is one point, corners to the bit, the far end a full section,
+every span certified); new `feet_at_one_point_or_past_its_rounding_are_left_as_solved` (feet
+7.1e-13 and 1.4e-9 apart keep their own distance);
+`non_finite_tolerance_is_refused_and_rails_kept` ->
+`a_tolerance_not_finite_is_refused_before_the_ends_meet` (NaN and both infinities refused
+by name before any row is built). Removed on purpose: the three `checks::KNOWN` entries
+for PF2122 (22151 r2#5, pt-5b3b0eddc1937785#0, pt-9972ef444af579b4#0) and the rig's
+`CHECK_ROWS` line for blend_dropping NearlySingular: they listed this defect, now mended.
+
+**Cost.** Two distance tests per net build (each run end, each closing piece's end) and,
+where the ends meet, one row rewritten (3 to 5 points): no new solve. The three cases'
+instruction counts were not measured against main; the work is a few dozen flops per net.
+
+**Checks.** 22151 r2#5 rig line now `built rig rig=pass`; both pin tests read clean with
+`SCX_CHECKS_SLOW=1`.

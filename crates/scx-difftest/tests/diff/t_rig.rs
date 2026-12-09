@@ -553,7 +553,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 /// not here is new: file it and add its row.
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
-    ("blend_dropping", "SurfaceFlaw:NearlySingular", "PF2122"),
     ("loft", "FacesCross,RadialOrder", "PF2124"),
 ];
 

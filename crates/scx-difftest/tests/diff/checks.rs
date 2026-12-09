@@ -88,24 +88,9 @@ const KNOWN: &[Known] = &[
         row: "PF2532",
     },
     Known {
-        case: "fillets:22151-fillet-wing-cusps-tangent-chain-r2#5",
-        kinds: "SurfaceFlaw:NearlySingular",
-        row: "PF2122",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
-        kinds: "SurfaceFlaw:NearlySingular",
-        row: "PF2122",
-    },
-    Known {
         case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",
         kinds: "CurveShape:InnerPoles",
         row: "PF2139",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-9972ef444af579b4#0",
-        kinds: "SurfaceFlaw:NearlySingular",
-        row: "PF2122",
     },
 ];
 
