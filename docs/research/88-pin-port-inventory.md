@@ -67961,3 +67961,22 @@ Mapping: none.
 - **Cost** (instructions:u, one pinned core, best of 3, side-channel probes not committed). scx-taper kink probe (12 bodies, build and Full check): 38,169,548,874 -> 38,327,852,160 (+0.41%), the radial searches now run where they stopped at `Enclosure`. `sweep_open` quarter turn (both facings, build and Full check): 1,531,867,891 -> 1,538,063,765 (+0.40%).
 - **Tests.** Added `scx-surface` `enclose::tests::path_sweep_and_drafted_wall_normal_boxes_hold_the_normal` (a twisted line along a line then a quarter arc, over each piece, across the joint, whole and at a point; a drafted two-span cubic over narrow parts, across its knot and at a point: every sampled normal in the box and the point box along the unit normal, same way) and `scx-taper` `general::a_kinks_drafted_walls_have_their_radial_orders_decided` (two cubics kinked 0.3 past the band, round corner: Full check, nothing undecided). Changed `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions`: it asserted one `RadialOrder` `Enclosure` left; now nothing undecided. Removed: none. Local: scx-surface, scx-check, scx-taper, scx-make pass but the two main-break `faces_cross_shared` tests (gate 697).
 - sampled: none. retries: none (the definition's partials are the route for these kinds, chosen from the definition's kind; no fallback). slow-downs: the +0.41% and +0.40% above; corpora not measured here (case-cost per gate batch). solidcore bugs: none. pin-shape: none. Ledger: no row moves (an scx enclosure; the pin has no certified normal box).
+
+## repin-wall-mesh port slice 2 as built (12-06, PF2194): a round ending on a wall held as two faces, verified
+
+Ledger group blend-end-two-face-wall (pin #25596, SolidCraft #24512, 76 pin loc). Verified first, nothing to port: the
+pin's `a_round_ends_on_a_taller_wall_held_as_two_faces`, rebuilt with scx's makers (extrude, cylinder, union, the wall
+split at z = 3 by `split_faces`), builds Full-clean with 12 faces and takes off the pin test's closed form to 1e-6 (the
+pin's own bar). At the touch point the plan has an `OnEndFace` end of three other edges; the rail on the arm's wall
+leaves onto the lower wall face, the rail on the top onto the upper, and the two share the cut, so geom ends the run as
+`EndAt::Cuts` of two faces (row BL14h, `corner::two_end_faces`): the round cut by one face up to the cut and by the
+other past it. Both faces are the one cylinder, so the end is the pin's. The pin needed `wall_in_two_faces` and
+`continued_face_holds_edge` to undo its tangent-seam pass (#2843) that otherwise took the seam as an edge of opposite
+convexity; scx has no such pass at this end. Both rows replaced by `scx_blend::corner::two_end_faces`.
+The PR's three kernel cases, on main already: `24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards` built (truth),
+`24512-round-end-misses-tangency-by-1e-4-rad` built (truth; the pin refuses, `round_end_near_tangent.rs`),
+`24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc` refused by both (the pin's known-failing list; scx
+`blend_unrolled`). The pin test's capture (pin_tests pt-6a74df5ea3a6c1d2) is built on main too.
+Tests: `scx-blend/tests/round_end_wall_in_two_faces.rs` (1, the pin test, ported). Removed: none.
+Cost: the test's blend, 11.5 s wall under nextest (most of it the check and volume); no code changed, so no op cost moved.
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
