@@ -67385,3 +67385,38 @@ still proves the node.
   1e-5 of the pin's, 41 samples a branch on both surfaces within 1e-5). Removed: none.
 - sampled: none. retries: none (slice 1's one knot-mode pass, now asked on the nearest inner side). solidcore bugs:
   none. pin-shape: none. Ledger: no row moves.
+
+
+## repin-snap-ends-1 port slice 1 as built (12-09, PF2161): curve ends snapped onto their vertex
+
+Pin PR #25631 (Repair Part: snap curve endpoints when vertex tolerance growth reaches nearby topology), group
+repair-snap-ends (16 rows, 806 loc). Verified first on scx: the pin's first test body (a U channel, slot 0.004 mm, two
+lines at a slot corner pulled 0.02 mm, the corner raised to 0.02 mm) was found `WideVertex` and
+`VerticesWithinCoincidence` and no existing step (heal, centre, hold) cleared it; the third (an end 0.35 mm off, gap
+0.1 mm) found `WideVertex`; the second (a stale pcurve on a box face) opens exactly: a plane face's pcurves are written
+from its edges (`Draft::exact_loops`) as the record is opened, so the pin's trim rebuild has nothing to act on there.
+- `scx_repair::snap` (new), run by `hold_gaps` after its edge raises: items are the vertices the check finds not clear,
+  wide, or within coincidence of another by their own reach. Each curve end past the zone from its vertex is measured and
+  refused past `max_gap` (`HoldCause::EndTooFar`); a line is rebuilt from its vertices over the unit interval with exact
+  pcurves on its plane faces, a NURBS curve trimmed and re-ended (`heal::ends`, RP2's re-ending); any other curve, or a
+  NURBS edge on a non-plane face, is refused (`EndKind`). An edge whose new curve strays from a face grows its reach to
+  the certified gap (Measured, a `Raise`), within the ratio limit and its length. The vertex is lowered to what its ends
+  then need (none past the zone: `VertexLimit` at twice the ratio limit), the copy finished, the vertex and every grown
+  edge checked clear (`tube_clearance`) and the vertex apart from each vertex it was within coincidence of
+  (`VertexNotClear`, `NotClear`, `VertexFinish`). A wide vertex none of whose ends stands off it is `NoEndOff`.
+- `hold_gaps` now takes a `max_gap` past the ratio limit, as the pin does (its test snaps within 0.2 mm): a raise past
+  the limit is still refused (`Limit`), a snap grows nothing.
+- Not ported, by design: the pin's snapshots (`EdgeSnapSnapshot`, `EdgeuseTrimSnapshot`): each snap is written on a copy
+  of the draft, so put-back is by construction. The pin's loop trim rebuild (pass 4c) for plane faces: scx never reads a
+  plane face's record pcurve. Left: a NURBS face's stale record pcurves (Trust::Heal raises the use bound instead) and a
+  snapped NURBS edge's pcurve on a non-plane face.
+Found: `scx-import-sc` under `Trust::Heal` refuses the pin's first and third test records themselves
+(`PcurveWriteError::LoopOpen`): the exact plane pcurves are written before the heal raises the vertex, so the loop's
+joint budget is the zone. The tests build the bodies the heal would give directly (PF asked of the coordinator).
+Cost (instructions:u, whole test incl. building and two checks, optimized test profile): U-channel snap 79.6M; end
+pulled along its line and snapped 14.7M; wide vertex with no end off 5.6M. A body with no snap item pays one pass over
+the check's findings and no copy. The pin's own op: not measured (no pin probe built for this slice).
+Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 mm end snapped within 0.5 mm, `NoEndOff`);
+`scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
+`tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
+sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
