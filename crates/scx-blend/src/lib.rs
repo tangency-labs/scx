@@ -76,6 +76,7 @@
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
 mod apart;
+pub(crate) mod band_cut;
 mod blended_fans;
 mod carried;
 mod carry_on;
@@ -161,6 +162,7 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 
+pub use band_cut::BAND_CUT_BASIS;
 pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
     rolled_off_other_face, slab_outline,

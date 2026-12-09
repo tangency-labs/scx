@@ -100,4 +100,5 @@ owed_kinds! {
     WallsFold = 169, "walls_fold", "solidcore::sweep::loft_sections::folds::walls_fold";
     NoVolumeArea = 173, "no_volume_area", "none";
     SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent";
+    BandCutSections = 146, "band_cut_sections", "solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached";
 }

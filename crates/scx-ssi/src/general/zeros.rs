@@ -540,6 +540,9 @@ pub(super) struct StallAt {
     pub(super) uv: Point2,
     pub(super) size: f64,
     pub(super) bbox: Option<Extent3d>,
+    /// The side of the cell (`s = 0`, `s = 1`, `t = 0`, `t = 1`) the stalled square lies on
+    /// that is no rim, a knot line between two pieces, where there is one.
+    pub(super) knot: Option<usize>,
 }
 
 /// How a cell's trace halts.
@@ -1086,6 +1089,15 @@ impl<R: Rules> Cell<'_, R> {
         }
         out
     }
+
+    /// The first of the square's sides on the cell's side that is no rim of the traced
+    /// extent (a knot line between two pieces), if any.
+    fn knot_side(&self, q: &Square) -> Option<usize> {
+        let [s0, s1, t0, t1] = q.grid();
+        let end = 1_u64 << MAX_LEVEL;
+        let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
+        (0..4).find(|&k| on.get(k) == Some(&true) && self.rim.get(k) == Some(&false))
+    }
 }
 
 /// How a square is taken.
@@ -1391,6 +1403,7 @@ impl<R: Rules> Cell<'_, R> {
             uv: self.uv_at([0.5 * (s0 + s1), 0.5 * (t0 + t1)]),
             size: self.size(q),
             bbox,
+            knot: self.knot_side(q),
         })
     }
 
@@ -3059,6 +3072,7 @@ impl Trace {
                     uv: cell.uv.mid(),
                     size: b.max_length(),
                     bbox: Some(b),
+                    knot: None,
                 }));
             }
             Assembled::Failed(failed, failed_nodes) => {
@@ -3282,6 +3296,7 @@ pub(super) fn link(
         uv,
         size,
         bbox: None,
+        knot: None,
     };
     // The ports in key order, read by position: the pairings below compare every pair.
     let entries: Vec<(PortKey, Port)> = ports.iter().map(|(k, v)| (*k, *v)).collect();

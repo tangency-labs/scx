@@ -156,6 +156,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`point-outside-box-called-inside`](#point-outside-box-called-inside): a point outside a 2-D box on one axis is accepted if it is on the edge of the other.
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
+- [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
 
 **Low-level numbers**
 
@@ -1597,6 +1598,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: boxes started at ±1e20 lose coordinates beyond it; a domain past ±1234567 has its ends swapped. The middle of the box [1e20, 1e20] is given as 2e20.
 - scx: no such numbers.
 - Evidence: `pin_defects::pb_bounding`, `domain_working`, `e2_mid`; `pin_truths::e1_hull` and the other `hull` entries.
+- Seen: current pin.
+
+### `band-cut-foreign-sections`
+
+**The check that a convex blend would cut the part in pieces (`BandCutsThePart`) refuses a chamfer from ball sections far off its edge.**
+
+- Input: the fillets case `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` call 2. A 1.2 chamfer runs along the slot wall's tangent chain (edges 29, 25 and 35). Edge 25 is the wall plane meeting an R1 convex round, and the chain's ball is 0.8817.
+- Truth: a section of the band is a ball touching both faces near the edge, continued along it. On edge 25 no ball of 0.8817 touches the wall plane and the round's cylinder near the edge. The ball's centre must lie 0.8817 inside the wall and within 0.1183 of the cylinder's axis, and that axis crosses the wall plane at the edge's end V. So the band has no section on edge 25 that cuts the part. Edges 29 and 35 keep material at every section.
+- solidcore (current pin ba1011fe0d, instrumented probe): states on edge 25 are `--------------------------CCCCCC`. The six "cut" sections are balls centred near (1.83, -10.48, 3.18), 0.8817 off the wall and 0.1183 off the axis but 3.3 to 3.6 from the edge's point, 2.6 down the axis: balls on the faces' far extensions, wholly outside the part. Its foreign-section guard (`leave_foreign_sections_unjudged`, T-4812) compares a cut only with kept sections on the same edge, and edge 25 has none, so the run stands. With edge 29 kept beyond, it refuses too large, fitting 0.9597791, a bisection on those far balls.
+- scx: the band check (`scx_blend` `band_cut`, row PF1258) judges a run with no kept section on its edge against the kept section of the chain's link across that end (reach about 1.25 on edge 29 here). These far balls are then not the band's, and nothing is judged a cut. scx's certified station solve does not find them anyway. The case goes on to the blend and is refused by name there (`blend_unrolled NotLine`, the crease roll over a curved edge). The pin's refusal kind and fit are not reproduced, on purpose (ruled 12-09).
+- Evidence: scx-blend `band_cut::tests::a_run_with_no_kept_section_is_judged_against_the_kept_link_across_the_chain`; fillets_count row `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2`.
 - Seen: current pin.
 
 ## Low-level numbers
