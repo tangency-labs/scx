@@ -162,6 +162,7 @@ pub fn find_profiles(
                         seg: *seg,
                         s0,
                         s1,
+                        ends: [a, b],
                     });
                     a = b;
                 }
@@ -328,10 +329,17 @@ fn chord_crossing_from_sampling(
 /// a central difference of the derivative (sampled, [`Owed::ChordTouch`]). `None` when `o`
 /// is not a chord.
 fn chord_heading(o: &Origin, u: Point2, at_end: bool) -> Option<(f64, f64)> {
-    let &Origin::Chord { seg, s0, s1, .. } = o else {
+    let &Origin::Chord {
+        seg,
+        s0,
+        s1,
+        ends: [u0, u1],
+        ..
+    } = o
+    else {
         return None;
     };
-    let (su, so) = if dist(at(&seg, s0), u) <= dist(at(&seg, s1), u) {
+    let (su, so) = if dist(u0, u) <= dist(u1, u) {
         (s0, s1)
     } else {
         (s1, s0)
@@ -375,6 +383,11 @@ pub(crate) enum Origin {
         seg: Segment,
         s0: f64,
         s1: f64,
+        /// The chord's ends as drawn, [`at`] `s0` and `s1`: kept so the chord is read without
+        /// evaluating the curve again (PF2427: a loop's segments were each matched against
+        /// every chord, evaluating a degree-7 Bézier at both ends of each, 14 s for one
+        /// Boolean).
+        ends: [Point2; 2],
     },
 }
 
@@ -650,6 +663,7 @@ fn nearest_on(
             seg,
             s0,
             s1,
+            ends: [u, v],
         } = *o
         else {
             continue;
@@ -657,7 +671,6 @@ fn nearest_on(
         if piece.is_some_and(|q| q != pc) {
             continue;
         }
-        let (u, v) = (at(&seg, s0), at(&seg, s1));
         let d = v - u;
         let len2 = d.dot(d);
         let t = if len2 > 0.0 {

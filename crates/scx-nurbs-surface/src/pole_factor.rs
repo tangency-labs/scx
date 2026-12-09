@@ -36,6 +36,14 @@
 //! the pin's tolerances of zero; [`PoleFactor::residual`] bounds what that, carried through
 //! the divisions, moves the factor's numerators, as the pin carries it in its forms' errors.
 //!
+//! A rational net whose side is one point in its Cartesian control points, bit for bit, but
+//! whose stored homogeneous points `fl(A w)` round (a general `A` times a weight such as
+//! `1/sqrt 2` needs up to 106 bits) is an exact pole of the surface `(P, w)` the net
+//! represents: its factor is of that surface, the side's shifted coefficients zero exactly,
+//! every other stored `fl(P w)` within its own rounding of `P w` (exact by `fma`) carried in
+//! the residual, and [`PoleFactor::stored_gap`] bounds how far the surface evaluated from the
+//! stored points lies from it (row `PF2382`, setback3's corner patch).
+//!
 //! | solidcore at the pin (`sheets.rs`) | here |
 //! |---|---|
 //! | `detect_pole`, `shift_and_zero_pole`, `smooth_pole_boundary` | [`NurbsSurface::pole_factors`] |
@@ -72,11 +80,19 @@ pub struct PoleFactor {
     factor: NurbsSurface<3>,
     /// A bound on what the zeroed side coefficients move the factor's numerators.
     residual: f64,
-    /// The side's control points are one point exactly (no shifted coefficient set to zero):
-    /// `S - A = λ R` holds with `R` within [`PoleFactor::residual`] of the factor, so the
-    /// readings over boxes ([`PoleFactor::plane_reading_over`], [`PoleFactor::reduced_over`])
-    /// are given for these poles only.
+    /// The side's control points are one point exactly (no shifted coefficient set to zero:
+    /// the homogeneous ones are `A w` exactly, or the Cartesian ones are `A` bit for bit and
+    /// the factor is of the surface `(P, w)`, row `PF2382`'s 12-09 ruling): `S - A = λ R`
+    /// holds with `R` within [`PoleFactor::residual`] of the factor, so the readings over
+    /// boxes ([`PoleFactor::plane_reading_over`], [`PoleFactor::reduced_over`]) are given for
+    /// these poles only.
     exact: bool,
+    /// `max |P w - fl(P w)|` over the net where the side is one point in the Cartesian net
+    /// (the factor is then of `(P, w)`), 0 otherwise: what the stored homogeneous points move
+    /// each numerator of the surface evaluated from them ([`PoleFactor::stored_gap`]).
+    stored: f64,
+    /// The pole `A`.
+    apex: [f64; 3],
 }
 
 /// The surface over its pole's tangent plane over a box of the band
@@ -202,11 +218,35 @@ impl PoleFactor {
             .copied()
             .find(|&(_, w)| w == 1.0)
             .or_else(|| row.first().copied())?;
-        let apex = pr.map(|x| x * (1.0 / wr));
+        // A rational net whose side's Cartesian control points are one point bit for bit
+        // (row `PF2382`, the 12-09 ruling): the surface the net represents, `(P, w)`, has
+        // that point as its pole exactly, though its homogeneous points `fl(A w)` round. The
+        // factor is then of `(P, w)`: the side's shifted coefficients are `(A - A) w = 0`
+        // exactly, and every other stored `fl(P w)` is within its own rounding of `P w`
+        // ([`fma`] gives it exactly), carried into the residual (`stored`).
+        let cartesian = piece.points();
+        let one_point = ws
+            .and_then(|_| {
+                (0..n_along)
+                    .map(|k| {
+                        let (i, j) = index(k, side);
+                        cartesian.get(i, j).copied()
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .and_then(|r| {
+                let first = *r.first()?;
+                r.iter().all(|&p| p == first).then_some(first)
+            });
+        let apex = match one_point {
+            Some(a) => a,
+            None => pr.map(|x| x * (1.0 / wr)),
+        };
         if !apex.iter().all(|x| x.is_finite()) {
             return None;
         }
-        // The largest shifted coefficient set to zero on the side.
+        // The largest shifted coefficient set to zero on the side (none where the side is one
+        // point in the Cartesian net).
         let mut shift_res = 0.0_f64;
         for &(p, w) in &row {
             for (pc, cc) in p.into_iter().zip(apex) {
@@ -215,7 +255,30 @@ impl PoleFactor {
                 if miss > tol {
                     return None;
                 }
-                shift_res = shift_res.max(miss);
+                if one_point.is_none() {
+                    shift_res = shift_res.max(miss);
+                }
+            }
+        }
+        // `|P w - fl(P w)|` over the net, exact by [`fma`]: off the side, what the stored
+        // homogeneous points move the factor's numerators from `(P, w)`'s (`stored_res`); over
+        // the whole net, what they move the evaluated surface from it (`stored_all`).
+        let (mut stored_res, mut stored_all) = (0.0_f64, 0.0_f64);
+        if one_point.is_some() {
+            for k in 0..n_along {
+                for j in 0..=q {
+                    let (i, jj) = index(k, j);
+                    let (Some(p), Some((x, w))) = (cartesian.get(i, jj), at(k, j)) else {
+                        return None;
+                    };
+                    for (pc, xc) in p.iter().zip(x) {
+                        let d = fma(*pc, w, -xc).abs();
+                        stored_all = stored_all.max(d);
+                        if j != side {
+                            stored_res = stored_res.max(d);
+                        }
+                    }
+                }
             }
         }
         // `Q = (X - A W) / λ` along each row across, the side's coefficient set to zero (the
@@ -326,7 +389,7 @@ impl PoleFactor {
         // quotients' size.
         #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
         let qf = q as f64;
-        let first = qf * shift_res;
+        let first = qf * (shift_res + stored_res);
         let residual = (qf * (first + z_res) + gamma(16) * size) * (1.0 + gamma(16));
         if !residual.is_finite() {
             return None;
@@ -351,6 +414,8 @@ impl PoleFactor {
             // one span across: `restrict` then copies the net, so the factor is of the face's
             // own control points, not of rows recomputed by knot insertion
             exact: shift_res == 0.0 && breaks.len() == 2,
+            stored: stored_all,
+            apex,
         };
         // `n` on the surface's normal's side: `m~` on the side, at the middle of each span
         // along, the largest of them read (the pin's widest patch).
@@ -422,6 +487,13 @@ impl PoleFactor {
         Some(self.reduced(j.point(), j.get(1, 0)?, j.get(0, 1)?, [l, lu, lv]))
     }
 
+    /// The pole `A`: the side's one Cartesian control point where it is one bit for bit, else
+    /// the pin's (a unit weight's point of the side).
+    #[must_use]
+    pub const fn apex(&self) -> [f64; 3] {
+        self.apex
+    }
+
     /// The direction across the side.
     #[must_use]
     pub const fn across(&self) -> ParamAxis {
@@ -463,6 +535,21 @@ impl PoleFactor {
     #[must_use]
     pub const fn residual(&self) -> f64 {
         self.residual
+    }
+
+    /// How far, at most, the surface evaluated from the net's stored homogeneous points lies
+    /// from the surface `(P, w)` the factor is of, at any point: 0 unless the side is one
+    /// point in the Cartesian net and the stored `fl(A w)` round (row `PF2382`; a numerator
+    /// moved by at most `max |P w - fl(P w)|` moves the point by that over the least weight).
+    /// `None` where a weight is not positive.
+    #[must_use]
+    pub fn stored_gap(&self) -> Option<f64> {
+        if self.stored == 0.0 {
+            return Some(0.0);
+        }
+        let (w_least, _) = self.weight_range()?;
+        let g = self.stored / w_least * (1.0 + gamma(4));
+        g.is_finite().then_some(g)
     }
 
     /// `λ` at the parameter across `c`.

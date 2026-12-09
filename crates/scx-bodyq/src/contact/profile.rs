@@ -187,8 +187,18 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
         }
         (Turn::Axial { .. }, Turn::Ball { .. }) => max_of(axial_gap(x, y, by), tube_gap(x, y)),
         (Turn::Ball { .. }, Turn::Axial { .. }) => max_of(axial_gap(y, x, bx), tube_gap(x, y)),
-        (Turn::Axial { .. }, _) => axial_gap(x, y, by),
-        (_, Turn::Axial { .. }) => axial_gap(y, x, bx),
+        (Turn::Axial { .. }, Turn::Flat { o, n, .. }) => {
+            max_of(axial_gap(x, y, by), flat_tube_gap(x, o, n))
+        }
+        (Turn::Flat { o, n, .. }, Turn::Axial { .. }) => {
+            max_of(axial_gap(y, x, bx), flat_tube_gap(y, o, n))
+        }
+        (Turn::Axial { .. }, Turn::Line { p0, p1 }) => {
+            max_of(axial_gap(x, y, by), line_tube_gap(x, p0, p1))
+        }
+        (Turn::Line { p0, p1 }, Turn::Axial { .. }) => {
+            max_of(axial_gap(y, x, bx), line_tube_gap(y, p0, p1))
+        }
         (Turn::Flat { n: na, o: oa, .. }, Turn::Flat { n: nb, o: ob, .. }) => {
             flat_gap(na, oa, nb, ob, by)
         }
@@ -300,6 +310,37 @@ fn tube_gap(x: Turn<'_>, y: Turn<'_>) -> Option<f64> {
     let g = flat_seg_gap(a0, a1, b0, b1).max(flat_seg_gap(b0, b1, a0, a1));
     let mag = seg3_mag(a0, a1) + seg3_mag(b0, b1) + ra + rb;
     Some(g - ra - rb - 16.0 * ROUND * mag)
+}
+
+/// A lower bound on the gap between a part on a round surface and the points of the plane
+/// through `o` with unit normal `n` (PF2425): a point of the part lies within its tube's
+/// radius of its axis segment ([`tube`]), whose height over the plane is linear along it,
+/// so where both ends are on one side the part is at least the nearer end's height less the
+/// radius from the plane. Exact, to rounding, for a cylinder whose axis is parallel to the
+/// plane, the nearest points a whole line: a hole beside a plate's side, where the axial
+/// bound ([`axial_gap`], for planes square to the axis) gives nothing and a part's box and
+/// range close only in second order as cells shrink.
+fn flat_tube_gap(t: Turn<'_>, o: Point3, n: Vec3) -> Option<f64> {
+    let (a0, a1, r) = tube(t)?;
+    let (h0, h1) = (n.dot(a0 - o), n.dot(a1 - o));
+    // both ends strictly on one side (a NaN is neither)
+    if (h0 * h1).partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let mag = o.to_vec().max_dimension() + seg3_mag(a0, a1) + r;
+    Some(h0.abs().min(h1.abs()) - r - 16.0 * ROUND * mag)
+}
+
+/// A lower bound on the gap between a part on a round surface and the line's piece from
+/// `p0` to `p1` (PF2425): the segments' distance less the tube's radius, as [`tube_gap`]
+/// with a tube of no radius about the piece. Exact, to rounding, for a cylinder and a
+/// straight edge square to its axis, as a plate's edge beside a hole, where the axial
+/// bound keeps only the edge's chord in the half-plane.
+fn line_tube_gap(t: Turn<'_>, p0: Point3, p1: Point3) -> Option<f64> {
+    let (a0, a1, r) = tube(t)?;
+    let g = flat_seg_gap(a0, a1, p0, p1).max(flat_seg_gap(p0, p1, a0, a1));
+    let mag = seg3_mag(a0, a1) + seg3_mag(p0, p1) + r;
+    Some(g - r - 16.0 * ROUND * mag)
 }
 
 /// A lower bound on the distance between the segments `a0 a1` and `b0 b1`: seen along
@@ -691,6 +732,39 @@ mod tests {
         assert!(g <= 5.0 - 3.0 - 1.0 && 1.0 - g < 1e-11, "{g}");
         // a plane has no tube
         assert!(tube(Turn::Line { p0: o, p1: c }).is_none());
+    }
+
+    #[test]
+    fn a_tube_beside_a_plane_or_an_edge_is_its_nearer_reach_less_its_radius() {
+        let o = Point3::new(1.5, -2.0, 0.0);
+        let hole = Turn::Axial {
+            o,
+            d: Vec3::new(0.0, 0.0, 1.0),
+            seg: [(3.0, 0.0), (3.0, 10.0)],
+        };
+        // a side parallel to the axis, 12 from it: 9, to rounding
+        let side = Point3::new(1.5, 10.0, 4.0);
+        let g = flat_tube_gap(hole, side, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+        assert!(g <= 9.0 && 9.0 - g < 1e-11, "{g}");
+        // a plane leaning over the axis: the nearer end is 4 under it, so 4 - 3 (the wall is
+        // truly 2.2 from it)
+        let n = Vec3::new(0.0, 0.6, 0.8);
+        let g = flat_tube_gap(hole, o + n * 12.0, n).unwrap();
+        assert!(g <= 1.0 && 1.0 - g < 1e-11, "{g}");
+        // a straight edge square to the axis, 17 from it: 14
+        let edge = line_tube_gap(
+            hole,
+            Point3::new(-20.0, 15.0, 4.0),
+            Point3::new(20.0, 15.0, 4.0),
+        );
+        assert!(
+            edge.is_some_and(|g| g <= 14.0 && 14.0 - g < 1e-11),
+            "{edge:?}"
+        );
+        // a plane the axis crosses gives nothing
+        assert!(
+            flat_tube_gap(hole, o + Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 1.0)).is_none()
+        );
     }
 
     #[test]
