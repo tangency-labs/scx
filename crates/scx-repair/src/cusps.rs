@@ -35,7 +35,8 @@
 //!    the pin's `sync_trims_for_replaced_3d_curve` (PF2083 slice 5, [`synced`]): a use whose
 //!    pcurve's lift is not certified within the edge's tolerance of the candidate, or whose
 //!    trim failed a shape test before, is given the first fit of [`trim2d`] against the
-//!    candidate whose lift is certified within it; the others keep their pcurves. A candidate
+//!    candidate that passes the trim shape tests and whose lift is certified within it (the
+//!    pin's `validate_2d_uv_trim_candidate` order); the others keep their pcurves. A candidate
 //!    with such a use and no such fit is refused (the pin's `Ok(false)`).
 //!
 //! **The 2D path** (PF2083 slice 3, the pin's `heal_2d_uv_trim_cusps`), after every edge:
@@ -418,10 +419,12 @@ fn split(d: &mut Draft, body: &Brep, e: EdgeId, params: &[f64]) -> Option<Vec<Ed
 /// ([`trim2d::lift_within`], the pin's `trim_same_parameter_gap_bound_within`), or whose
 /// trim is in `faulty` (failed a shape test before, the pin's `check_bspline`), is given the
 /// first fit of [`trim2d::candidates`] against the candidate (no failing parameter, as the
-/// pin's) whose lift is certified within the tolerance. `false` where such a use has no NURBS
-/// pcurve or no fit is certified: the candidate is refused, as the pin's `Ok(false)`. The
-/// pin takes a fit within the tolerance only after its own shape and dog-leg checks; here the
-/// certify after reads those on the whole edge.
+/// pin's) that passes the trim shape tests ([`scx_check::trim_shape`], the pin's
+/// `check_bspline` in `validate_2d_uv_trim_candidate`) and whose lift is certified within the
+/// tolerance, in the pin's order: a fit with a sharp turn is passed over for the next.
+/// `false` where such a use has no NURBS pcurve or no fit passes: the candidate is refused, as
+/// the pin's `Ok(false)`. The pin also refuses a fit that jumps a period or runs a dog-leg at
+/// a pole before its gap; here those are the finish's refusals of the whole candidate.
 fn synced(
     trial: &mut Draft,
     cur: &Brep,
@@ -457,12 +460,26 @@ fn synced(
         };
         let mut fit = None;
         let mut take = |c: NurbsCurve<2>| -> Result<bool, RepairError> {
-            let pc = Curve2::Nurbs(Arc::new(c));
-            if trim2d::lift_within(&surface, &pc, cand, ivl, tol, gauge, stop)? {
-                fit = Some(pc);
-                return Ok(true);
+            // A fit is taken when it passes the pin's `check_bspline` (one failing shape test
+            // refuses it, and the next fit is offered) and its lift is certified within the
+            // tolerance. The pin asks the shape first; both only refuse, so the fit taken is
+            // the same in either order, and the lift is asked first here: the shape tests'
+            // certify of a sampled reading below the tolerance costs far more than a lift.
+            let c = Arc::new(c);
+            let pc = Curve2::Nurbs(Arc::clone(&c));
+            if !trim2d::lift_within(&surface, &pc, cand, ivl, tol, gauge, stop)? {
+                return Ok(false);
             }
-            Ok(false)
+            // perf: tests 11 and 13 read on every fit within the tolerance (SD258: 2.9x to
+            // 3.5x on the refit-sync tests)
+            if !scx_check::trim_shape(u, &c, ivl, gauge, stop)
+                .map_err(checked)?
+                .is_empty()
+            {
+                return Ok(false);
+            }
+            fit = Some(pc);
+            Ok(true)
         };
         if !trim2d::candidates(&src, old, &[], traces, stop, &mut take)? {
             return Ok(false);
@@ -1063,3 +1080,6 @@ fn heal_found(
     let report = Report::new(warnings, failed, Vec::new(), work);
     Ok(Done::new(out, changes, report))
 }
+
+#[cfg(test)]
+mod tests;

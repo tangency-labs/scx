@@ -4958,56 +4958,29 @@ impl Ctx<'_> {
             // meets the wall)
             let far = if k == 0 { x.end() } else { x.start() }.point();
             let at_far = p.iter().any(|q| (*q - far).length() <= reach);
-            if !(left > 0.0) && !at_far && !self.ends_across_seams(x.id(), v, p, reach, budget)? {
-                return Err(GeomError::PastFace {
-                    edge: self.edge(),
-                    face: f,
-                    other: x.id(),
-                });
+            let past = GeomError::PastFace {
+                edge: self.edge(),
+                face: f,
+                other: x.id(),
+            };
+            if !(left > 0.0) && !at_far {
+                let across = crate::runout::on_side_chain(
+                    self.body,
+                    x.id(),
+                    v,
+                    &p,
+                    reach,
+                    budget,
+                    self.stop,
+                );
+                match across {
+                    Ok(true) => {}
+                    Ok(false) => return Err(past),
+                    Err(m) => return Err(fit_missed(m, past)),
+                }
             }
         }
         Ok(())
-    }
-
-    /// Whether a rail end `p` past the far end of side edge `x` at `v` lies on an edge that
-    /// continues `x` across seams' vertices ([`crate::chain::side_chain`]; the pin's
-    /// `calc_rail_int_edgeuse` continued by `side_edgeuse_across_seam_vertex`, the fork's
-    /// 63c7962): a seam is the surface's parameterisation, so the rail ends on the next
-    /// edge of the same two faces, which insert re-ends there.
-    fn ends_across_seams(
-        &self,
-        x: EdgeId,
-        v: VertexId,
-        p: [Point3; 2],
-        reach: f64,
-        budget: &mut Budget,
-    ) -> Result<bool, GeomError> {
-        let Ok(steps) = crate::chain::side_chain(self.body, x, v) else {
-            return Ok(false);
-        };
-        for s in steps {
-            let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
-                self.body.edge(s.next).map(scx_brep::Edge::shape)
-            else {
-                return Ok(false);
-            };
-            for &q in &p {
-                let foot = match curve.invert_within(q, None, budget, self.stop) {
-                    Ok(inv) => *inv.foot(),
-                    Err(CurveError::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
-                    Err(CurveError::Stopped) => return Err(GeomError::Stopped),
-                    Err(_) => continue,
-                };
-                let mut at = foot.at;
-                if let Some(per) = curve.domain().period() {
-                    at += per * ((interval.mid() - at) / per).round();
-                }
-                if foot.distance <= reach && interval.contains_value(at, 0.0) {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
     }
 
     /// What the model allows between the end face `face` and the round's supports where they

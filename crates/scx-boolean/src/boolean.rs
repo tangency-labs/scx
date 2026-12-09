@@ -444,7 +444,7 @@ pub(crate) fn interfere_pairs(
         .collect();
     // Corners the pair stage decides one are one point from the start (PF1019).
     let mut contacts = found.contacts;
-    let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, stop)?;
+    let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, budget, stop)?;
     contacts.extend(corners);
     let points = merge(ops, &found.touched, &contacts, budget, stop)?;
     let mut spans = found.spans;

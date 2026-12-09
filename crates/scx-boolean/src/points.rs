@@ -35,12 +35,11 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::analytic::{self, Intersection};
+use scx_ssi::analytic::Intersection;
 use scx_surface::{Closed, Surface};
 
-use crate::contact::{Contact, Member, On, Touched};
+use crate::contact::{Contact, Member, On, Touched, pair_accuracy};
 use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BooleanError, BooleanRefusal};
@@ -978,20 +977,23 @@ fn mean(ps: &[Point3]) -> Point3 {
 /// `sqrt(3) |adj N|_F / |det N|` times the largest reach of the three pairs (each plane moved
 /// by at most its reach), checked so that no pair of far vertices is joined.
 ///
-/// perf: one closed-form plane-plane call per pair of planar faces whose boxes meet (stage 4
-/// makes it again), and a scan of the two faces' vertices for each coincident pair.
+/// perf: one closed-form plane-plane call per pair of planar faces whose boxes meet, and its
+/// accuracies ([`pair_accuracy`]: a box test per wide rim edge, a foot per wide vertex near
+/// the other face; stage 4 makes both again), and a scan of the two faces' vertices for each
+/// coincident pair.
 ///
 /// # Errors
 ///
-/// [`BooleanError::Cancelled`] when `stop` is set.
+/// [`BooleanError::Cancelled`] when `stop` is set; [`pair_accuracy`]'s and the closed form's
+/// (an unbounded reach).
 pub(crate) fn coincident_corners(
     ops: Operands<'_>,
     pairs: &[(FaceId, FaceId)],
     touched: &Touched,
     contacts: &[Contact],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Contact>, BooleanError> {
-    let res = ops.a.resolution();
     // The coincident plane pairs, each with its reach.
     let mut same: BTreeMap<(FaceId, FaceId), f64> = BTreeMap::new();
     for &(fa, fb) in pairs {
@@ -1011,14 +1013,13 @@ pub(crate) fn coincident_corners(
         let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {
             continue;
         };
-        let acc = [
-            pa.accuracy.unwrap_or(Accuracy::ZERO),
-            pb.accuracy.unwrap_or(Accuracy::ZERO),
-        ];
+        // Stage 4's accuracies and closed form for the pair (PF2329 S3: a rim record
+        // counts where the faces meet, `pair_accuracy`).
+        let [acc_a, acc_b] = pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
         if let Closed::Solved(Intersection::Coincident(_)) =
-            analytic::intersect(sa, &ua, sb, &ub, acc, res)
+            ops.closed_form([sa, sb], [&ua, &ub], acc_a, acc_b)?
         {
-            same.insert((fa, fb), ops.coincidence(pa.accuracy, pb.accuracy));
+            same.insert((fa, fb), ops.coincidence(acc_a, acc_b));
         }
     }
     if same.is_empty() {
@@ -1133,4 +1134,74 @@ fn joined(
         tangent: false,
         sampled: [None, None],
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod corner_tests {
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document, FaceId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::coincident_corners;
+    use crate::contact::Touched;
+    use crate::geom::Operands;
+
+    /// PF2329 S3 (`coincident_corners` reads stage 4's `pair_accuracy`): a 0.2 block A at
+    /// the origin and a unit block B at (5e-4, 5e-4, 5e-4), each of B's edges away from its
+    /// corner there recorded 1e-3. The corner planes stand 5e-4 apart. Near the corners no
+    /// record holds B's faces, so the planes are not coincident and the corners are not one
+    /// (the whole rim's 1e-3 made them one); with B's corner edges recorded too, they are.
+    #[test]
+    fn corners_read_the_records_where_the_faces_meet() {
+        let doc = Document::default();
+        let d = 5e-4;
+        let frame = |o: f64| Frame::new(Point3::new(o, o, o), Vec3::Z, Vec3::X).unwrap();
+        let a = block(&frame(0.0), [Length::from_mm(0.2); 3], &doc).unwrap();
+        let made = block(&frame(d), [Length::from_mm(1.0); 3], &doc).unwrap();
+        let corner = Point3::new(d, d, d);
+        let record = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let recorded = |at_corner: bool| -> Brep {
+            let ids: Vec<_> = made
+                .body
+                .edges()
+                .filter(|e| {
+                    at_corner
+                        || [e.start(), e.end()]
+                            .iter()
+                            .all(|v| v.point().distance(corner) > 1e-9)
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let mut dr = made.body.edit();
+            for e in ids {
+                dr.edge_mut(e).unwrap().accuracy.clone_from(&record);
+            }
+            dr.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let joined = |b: &Brep| {
+            let ops = Operands { a: &a.body, b };
+            let pairs: Vec<(FaceId, FaceId)> = a
+                .body
+                .faces()
+                .flat_map(|f| b.faces().map(move |g| (f.id(), g.id())))
+                .collect();
+            let touched = Touched::of(ops, &pairs);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            coincident_corners(ops, &pairs, &touched, &[], &mut budget, &stop)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(joined(&recorded(false)), 0);
+        assert_eq!(joined(&recorded(true)), 1);
+    }
 }
