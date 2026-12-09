@@ -59,9 +59,9 @@ use std::sync::Arc;
 
 use scx_brep::op::Raise;
 use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FittedUse, Given,
-    LoopRecord, PcurveWriteError, RegionId, ReverseError, ShellId, ShellRecord, TransformError,
-    UseGeom, VertexId, VertexRecord,
+    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FittedUse,
+    Given, LoopRecord, PcurveWriteError, RegionId, ReverseError, ShellId, ShellRecord,
+    TransformError, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -180,9 +180,10 @@ pub struct Built {
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
     pub fitted: Vec<(u32, FittedUse)>,
-    /// Under [`Trust::Heal`], each face one of whose record pcurves stands off its edge past
-    /// the edge's reach, with that use's bound raised to the gap measured ([`Basis::Measured`];
-    /// see [`build_as`]); empty under [`Trust::Exact`].
+    /// Under [`Trust::Heal`], each vertex a curve end stands off past the reaches, raised to
+    /// the gap measured, and each face one of whose record pcurves stands off its edge past
+    /// the edge's reach, with that use's bound raised to the gap measured (both
+    /// [`Basis::Measured`]; see [`build_as`]); empty under [`Trust::Exact`].
     pub raised: Vec<Raise>,
     /// The faces (positions in the record) an open shell uses backward, turned over so that
     /// each one's front is the record's side ([`Draft::turn_over`]): their surfaces are the
@@ -281,7 +282,9 @@ pub fn build(
 /// decides a pcurve the checks find off its edge (86 R22): that use's bound is the gap
 /// measured, the certified bracket's upper end, [`Basis::Measured`], and the raise is
 /// reported on its face ([`Built::raised`]). The pin holds such a trim to its edge's stored
-/// tolerance; the record states none past the zone.
+/// tolerance; the record states none past the zone. Under [`Trust::Heal`] a curve end off its
+/// vertex past the reaches raises the vertex to the gap measured before any face is written
+/// (the finish's raise, made first so that the loops meeting there close: PF2472).
 ///
 /// # Errors
 ///
@@ -335,6 +338,14 @@ pub fn build_as(
         index.edges.push(id);
         intervals.push(made.interval);
     }
+    // Under a heal, a curve end off its vertex is decided before any loop meeting there is
+    // written (PF2472): the exact writer holds each joint to its ends' reaches, so a vertex
+    // the finish would raise refuses its faces first, `LoopOpen`.
+    let mut raised = if trust == Trust::Heal {
+        raise_ends(&mut draft, &index.edges, *doc)
+    } else {
+        Vec::new()
+    };
 
     // Regions: the first is the outside already in the draft.
     index.regions.push(RegionId::OUTSIDE);
@@ -410,7 +421,6 @@ pub fn build_as(
     let mut forms = Vec::new();
     let mut stored = Vec::new();
     let mut fitted = Vec::new();
-    let mut raised = Vec::new();
     let mut turned = Vec::new();
     for (fi, f) in body.faces.iter().enumerate() {
         let site = Site::Face(fi as u32);
@@ -900,6 +910,51 @@ fn vertex_loop(
         Sense::Forward,
         UseGeom::Point(foot.foot().at),
     )]))
+}
+
+/// Each vertex a curve end stands off past the reaches, raised to the gap measured
+/// ([`Basis::Measured`]), the edges taken in record order, each end as the finish's edge check
+/// meets it ([`Draft::edge_end_off`]): the raise the heal makes at the finish (86 R22,
+/// [`crate::open`]), made before the faces' loops are written so that their joints at the
+/// vertex hold within its reach. A vertex raised twice keeps one [`Raise`], its first
+/// `before` and its last `after`. An end whose gap no accuracy holds is left to the finish,
+/// which refuses it.
+fn raise_ends(draft: &mut Draft, edges: &[EdgeId], doc: Document) -> Vec<Raise> {
+    let mut raised: Vec<Raise> = Vec::new();
+    for &e in edges {
+        // Each raise puts the end it answers within (its reach is past the gap), so an edge
+        // is met at most once per end.
+        for _ in 0..2 {
+            let Some(scx_brep::GeometryCause::EdgeEndOffVertex { vertex, gap, .. }) =
+                draft.edge_end_off(e, &doc)
+            else {
+                break;
+            };
+            let Some(after) = measured(gap.mm()) else {
+                break;
+            };
+            let acc = after.acc;
+            let Some(rec) = draft.vertex_mut(vertex) else {
+                break;
+            };
+            let before = rec
+                .accuracy
+                .replace(after)
+                .map_or(Accuracy::ZERO, |r| r.acc);
+            match raised
+                .iter_mut()
+                .find(|r| r.entity == Entity::Vertex(vertex))
+            {
+                Some(r) => r.after = acc,
+                None => raised.push(Raise {
+                    entity: Entity::Vertex(vertex),
+                    before,
+                    after: acc,
+                }),
+            }
+        }
+    }
+    raised
 }
 
 fn p3([x, y, z]: [f64; 3]) -> Point3 {

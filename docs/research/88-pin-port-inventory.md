@@ -67420,3 +67420,39 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+## import-heal-order-1 slice 1 as built (12-06, area-import-heal-order-1): heal raises an end-off vertex before the loops (PF2472)
+
+Under `Trust::Heal`, `scx-import-sc` wrote each face's exact pcurves (`Draft::exact_loops`) before the finish's heal
+could raise a vertex a curve end stands off, so the joint there was held to the zone and the record refused at build,
+`Build(Pcurve(LoopOpen))`. The pin opens such records (`Body::from_record`) and its gap repair (#25631) snaps them.
+- `build::raise_ends` (new): under a heal, after the edges are added and before any face, each vertex a curve end
+  stands off past the reaches is raised to the gap measured (`Basis::Measured`), edges in record order, one `Raise`
+  per vertex (first `before`, last `after`). The rule is the finish's own: `scx-brep`'s edge check's end loop is
+  factored out as `check::ends_on_vertices` and exposed as `Draft::edge_end_off`, so both read one implementation.
+- `open::settle` seeds its raised list with the build's vertex raises, so a vertex found off again by no more than its
+  raise is refused as before. `Trust::Exact` is unchanged.
+- The pin's #25631 records: the U channel (slot 0.004, two ends at (5, 10, 10) pulled 0.02 along their lines) now
+  opens with one raise of the corner to 0.02, volume 999.68 within 1e-3 (the pin's bar after its repair). The box with
+  edge 0's start pulled 0.35 along x also leaves the face plane x = 0 by 0.35, past the edge's reach: it stays refused
+  at the open by name (`OffSurface`, face 4) at either trust; the pin ends refused too (its repair, max gap 0.1).
+  Ruled 12-09 (coordinator): (a) for this slice; a heal raise for a curve off its surface is PF2474.
+- Tests: + scx-import-sc `open::{line_ends_off_a_corner_near_the_slot_wall_open_by_one_raise_of_the_corner,
+  a_line_end_pulled_off_its_box_face_is_refused_at_either_trust}`. Pin tests (#25631): `repair_bad_gaps_snaps_off_
+  vertex_curves_when_vertex_ball_reaches_other_topology` and `..._reports_refusal_for_unrepairable_endpoint_and_trim_
+  gaps`: their records ported as the open tests above; the snap and refusal asserts are scx-repair's (PF2161).
+  `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`: already covered (`open::a_stale_pcurve_on_a_plane_face_
+  is_written_exactly_when_opened`, RSE1-1). End to end (open, then `scx_repair::hold_gaps` at 0.2) does not snap yet:
+  the opened corner is raised to the end gap, 0.0199999999999996, just under the check's WideVertex bar (twice the
+  ratio limit, 0.02), and `hold_gaps` takes its snap items from `scx_check::gaps`, which asks no clearance, so the
+  TubeNotClear / VerticesWithinCoincidence the Full check finds there never reach the snap. scx-repair's own test
+  passes because it raises the corner to 0.02 + 1e-12, past that bar. Reported to the coordinator (scx-repair, RSE1-1's
+  files); the end-to-end test lands with that fix. Removed: none.
+- Cost: under a heal, two curve-point evaluations and a distance per edge, the same arithmetic the finish's edge check
+  does; `Trust::Exact` adds nothing. instructions:u, whole test, one pinned core, best of 5, main -> branch:
+  `an_exact_record_opens_with_nothing_healed_at_either_trust` 5.678M -> 5.581M, `opening_twice_gives_the_same_body`
+  4.415M -> 4.562M (+3.3%), `a_vertex_off_its_edges_is_refused_exactly_and_raised_once_by_a_heal` 2.879M -> 3.051M
+  (+6.0%); the test harness's thread start dominates and its run-to-run spread is about 5-10%, so the op's own few
+  hundred instructions are not resolved by these figures.
+- sampled: none. retries: none new (the build's raise is settle's existing heal raise, decided once per end before the
+  loops; no loop over attempts). solidcore bugs: none. pin-shape: none. Ledger: no row moves (the pin's `from_record`
+  accepts any record; #25631's repair functions are PF2161's group).
