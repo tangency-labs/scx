@@ -7469,6 +7469,16 @@ impl<'a> Tracer<'a> {
         let mut short = None;
         for _ in 0..SAMPLED_HALVINGS {
             let h = (t1 - cur.t()).abs();
+            // the step rounds to nothing at `cur` (the least step under `cur`'s ulp): the
+            // rails' system turns singular here faster than the march can follow, as at a
+            // fold of the edge's planes, so the leg stalls typed, not as a span out of order
+            if !(h > 0.0) {
+                return Err(TraceError::Stalled {
+                    edge: self.edge,
+                    t: cur.t(),
+                    step: least,
+                });
+            }
             let tried = self.knot_at_once(cur, t1, budget);
             // the part of the step to try next
             let part = match &tried {

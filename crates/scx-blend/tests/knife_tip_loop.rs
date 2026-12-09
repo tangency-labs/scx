@@ -33,8 +33,13 @@ fn mm(x: f64) -> Length {
 
 /// The sphere less the cylinder.
 fn cut() -> Brep {
+    cut_with_sphere(&Frame::WORLD)
+}
+
+/// The sphere, on `frame`, less the cylinder.
+fn cut_with_sphere(frame: &Frame) -> Brep {
     let doc = Document::default();
-    let ball = sphere(&Frame::WORLD, mm(25.0), &mut PlainCx::new().cx(&doc))
+    let ball = sphere(frame, mm(25.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let axis = Frame::new(
@@ -241,4 +246,27 @@ fn a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip() {
     );
     // the round exists: the other route's volume at 8
     assert!((opened_volume(8.0) - 22902.959113978177).abs() < 1e-6);
+}
+
+/// Row `PF2590` (c): SolidCraft's body has the sphere's seam at -X (its revolve), so the
+/// loop's vertex is at the other knife tip; the round must not depend on that. Each seam
+/// placement, at r 2, 3.7 and 6, rounds to the opening's volume. WIP: at 6 with the seam at
+/// -X, edge 9's own march stalls where its planes fold near t = 53.06 (the middle probe of
+/// `planes_may_fold` misses the fold); the fold decider over the whole edge is owed.
+#[test]
+#[ignore = "PF2590 WIP: planes_may_fold needs a proved decider over the whole edge"]
+fn the_round_does_not_depend_on_the_sphere_s_seam() {
+    for x in [1.0, -1.0] {
+        let f = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(x, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = cut_with_sphere(&f);
+        for r in [2.0, 3.7, 6.0] {
+            let (v, truth) = (rounded(&body, r), opened_volume(r));
+            assert!((v - truth).abs() < 1e-6, "seam x {x} r {r}: {v} != {truth}");
+        }
+    }
 }
