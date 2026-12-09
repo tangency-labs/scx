@@ -68692,3 +68692,22 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+## heal-thin-box slice 1 as built (12-06, area-heal-thin-box-1-1): a tied fold on one surface (PF2464)
+After scx-repair heals a box thinner than its reach (truths
+`a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth`), the Full check left one
+`Undecided::FacesTangent` on the two wide faces at a collapsed side's edge. Truth: those faces are the planes x = 0
+and x = 2e-4, parallel, 2e-4 apart, inside the edge's 1e-3 reach; the heal moved neither, and the box was this thin
+before the heal, when the same pair had no shared edge and the check read it by its coincident rule, clean. So the
+heal leaves no new near-tangency: the faces are one surface to the check, and the classifier's tie (both leave the
+edge in one direction with bend 0) was asked to order faces that have no order.
+- scx-check `cross::pair`: a tied fold no longer returns at once. Where both surfaces are analytic and the closed
+  forms answer `Coincident` with a piece of width at the pair's reach (the same test the coincident rule uses), the
+  pair goes on to that rule, each face's unshared edges scored against the other's `sd`; the closed form is asked
+  once and reused. Any other tied pair (a NURBS face, surfaces not one) stays `FacesTangent`. No tolerance moves.
+- Test: the truths case now asserts nothing undecided, and that the wide faces are parallel planes the box's
+  thickness apart (fails on main: one `FacesTangent`).
+- Cost (whole truths case, heal and both checks, instructions:u, best of 3, one pinned core): 34.45M -> 43.29M. The
+  added work is the coincident scoring of the pair the check used to leave undecided; it is what the same pair cost
+  before the heal. Only pairs that were `FacesTangent` reach it.
+- retries: none. slow-downs: +8.8M on the case above, a pair now decided instead of left undecided. sampled: none.
+  solidcore bugs: none. pin-shape: none (scx-check's own classifier; the pin has no such rule).
