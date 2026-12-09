@@ -71271,3 +71271,49 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
+
+## forms-model-1 slice 1 as built (12-06, area-forms-model-1): PF2556, the cage as a base crate
+
+New base crate `scx-forms-model` (layers.txt main order after scx-tess-model, and `[base]`),
+on scx-num only. It holds what Forms needs without NURBS, surfaces or topology, so an
+application can share the cage outside the kernel:
+
+- moved whole from scx-forms, code unchanged: `cage` (primitives, `offset_controls`,
+  `ruled_strip`, `extrusion`, `projection`) and `subdivision` (the pin's Catmull–Clark
+  `step_points`, `crease_limit`, `smooth_limit`, `converged_limit`, `regular_bezier`, the
+  trim wall). Also moved, because the primitive pipe needs them: `transport` (was
+  `scx_forms::pipe::sweep::transport`, now `scx_forms_model::cage::transport`, shared by the
+  pipe sweep) and `segment_direction` (was `scx_forms::curves`, now the crate root; curves
+  re-exports it). The pin's `PERMANENT` sharpness is now public in `subdivision`.
+- stays in scx-forms: `cage::fit_cubic_tensor` (builds a NURBS surface); `scx_forms::cage`
+  re-exports the model's cage beside it, and `scx_forms::subdivision` is the model's, so no
+  path outside the two crates changes (none used them).
+- errors: `CageError { Invalid, TooLarge, Num }` (Display kept, docs/07 §10); scx-forms maps
+  each into the same `FormsError` variant, so every refusal reads as before.
+- new (the row's request, beyond what the pin's kernel has; the pin's app keeps its cage in
+  app code): `Cage` (points, faces, `Crease { edge, sharpness }`, `Corner { vertex,
+  sharpness }`, pins, seams, `Symmetry::{Plane { normal }, Axis { axis, count }}`), plain data
+  with public fields, no serde, no Display; `Cage::refine` (one step over the pin's
+  `step_points`, incidence built from the faces, creases and corners decayed by the pin's
+  `decay_sharpness`, seams split, pins and symmetry carried; old controls keep their index),
+  `refine_levels`, `levels_to_stencils`; `Cage::limit` -> `LimitPoint { position, tangents,
+  normal, rule }` for every control. Positions are the pin's stencils. Tangents: Halstead et
+  al. 1993 for smooth controls of any valence; across a crease sector of k faces, the left
+  eigenvector of the step under the pin's (standard) crease rules, derived in closed form
+  (lambda^2 - (5 + cos(pi/k)) lambda / 8 + 1/16 = 0); Biermann et al. 2000's masks were tried
+  first and fail the level test on a three-face sector (they belong to modified rules). A
+  semi-sharp crease or corner and a non-quad face are handled by refining first, the levels
+  `levels_to_stencils` names (at most ten).
+
+Tests (scx-forms-model `tests/refine_limit.rs`, 11): a regular grid's limit is the bicubic
+B-spline (z = x^2: z + h^2/3 and slope 2x exactly), boundary rows the cubic B-spline,
+every control's limit position and normal read the same from levels 0, 1 and 2 (valence 3,
+4, 8, boundary sectors of 1, 2, 3 faces, permanent creases), refined controls close on the
+limit at ratio 3.9-4.1 per level (torus, 4 levels), a fully creased cube stays a cube,
+semi-sharp creases decay and sit between smooth and sharp, tags carried, symmetry images,
+outward normals on closed primitives, malformed cages refuse, a pyramid's triangles refine
+once first. The moved unit tests move with their code (none removed).
+
+- sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
+  pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
+  existing port; no new pin-shaped code).
