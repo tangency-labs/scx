@@ -70563,3 +70563,44 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
   Booleans are not reached (the change is inside the blend's net plan); not measured.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
+
+## check-trim-sweep-1 slice 1 as built (12-06, area-check-trim-sweep-1-1): PF2536, the twisted sweep's rail trim
+
+**Finding.** scx-check `Full` on the twisted-sweep concave N x N corner bodies (K 0.3 and 1.0)
+found two Sampled `TrimShape` findings on the same use: face 13 (the procedural sweep `T`),
+edge 75 (the rail of the round of `T`'s upright edge at `y = -5`). `Slow`: speed 0 at
+t 6.005783779986975 against 8.7e-7; `Sharp`: radius 6.4e-13 at t 6.005783779986849 against
+1.0e-4. Both readings are true of the trim, not of the sampling: the trim was wrong.
+
+**Cause.** The rail pcurve is the trace's rail spans joined (`rail_curve_closed`). The march
+started at its edge's middle, `0.5 (ta + tb)` = 6.0057837799869755. The spine has a knot one
+unit in the last place below it, at 6.005783779986975 (a fit's first knot is its domain's middle,
+written `0.5 a + 0.5 b` in `scx_nurbs::fit`). The backward leg's first span ran to that knot
+(`up_to_a_break`): one unit long, its four control points equal (speed 0). Its bound, 5.3e-13,
+is the proof's rounding, not the span's length to the fourth, so the next steps grew from it by
+doubling (`grow`'s cap), 4.2e-14, 8.3e-14, ... to 0.73: about 45 spans of creep, each a certified
+station. The radius readings in those spans are the cubics' rounding.
+
+**Fix.** `trace::middle_on_knot`: a first station at the edge's middle that is a knot of the
+spine to the rounding of a midpoint (two units in the last place) starts on that knot. The march
+already reads the spine from each side at a knot it starts on (`rail_knot_across` on the first
+step back). The edge's reading at the middle is the same point to rounding. No bar, no retry, no
+new tolerance (the two units are the midpoint's rounding).
+
+**Results.** Both bodies: no `TrimShape` finding under `Full`. Volumes unchanged to 1e-9
+(898.332144504794, 899.330444751867). The 13 `SsiRefused` (face 13 against 13 faces, `Procedural`)
+undecided under `Full` are there before and after; not this row (reported to the coordinator).
+
+**Cost** (instructions:u, server, one pinned core, best of 3, op alone = whole run less the run
+that skips the blend):
+- twisted sweep K 0.3: main 167.687e9, branch 166.733e9 (-0.57%).
+- twisted sweep K 1.0: main 203.518e9, branch 202.570e9 (-0.47%).
+The saving is the 45 creeping spans no longer marched. `middle_on_knot` reads the spine's breaks
+over a four-unit window once per traced link.
+
+**Tests.** Added: the twisted sweep's K 0.3 and K 1.0 tests (`t_blend_replay`) assert no
+`TrimShape` finding under `Full` (`no_trim_findings`); both failed on main. None removed.
+
+Mapping: no pin function moved (scx's own march start; the pin's sampled trace has no such
+span). sampled: none. retries: none. slow-downs: none (both ops cheaper). solidcore bugs: none.
+pin-shape: none.
