@@ -45,6 +45,30 @@ fn trims(f: &Findings) -> Vec<&Finding> {
         .collect()
 }
 
+/// The quadratic on `interval` that keeps the line `l`'s parameter (control points at its
+/// Greville abscissae), among knots `w` apart about the middle, but for one control point
+/// moved `h` aside.
+fn bump(
+    l: &scx_curve::Line2,
+    interval: scx_num::extent1d::Extent1d,
+    w: f64,
+    h: f64,
+) -> NurbsCurve<2> {
+    let (a, b) = (interval.min(), interval.max());
+    let m = 0.5 * (a + b);
+    let knots = vec![a, a, a, m - 2.0 * w, m - w, m, m + w, m + 2.0 * w, b, b, b];
+    let dir = l.direction();
+    let pts = (0..knots.len() - 3)
+        .map(|i| {
+            let g = 0.5 * (knots[i + 1] + knots[i + 2]);
+            let q = l.point(g);
+            let off = if g == m - 0.5 * w { h } else { 0.0 };
+            [q.x - dir.y * off, q.y + dir.x * off]
+        })
+        .collect();
+    NurbsCurve::<2>::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap()
+}
+
 /// A block's first use, its line pcurve replaced by a quadratic that keeps the line's
 /// parameter (control points at the line's Greville abscissae) but for one control point
 /// moved `H` aside, among knots `W` apart: a bump below the edge's allowance in height whose
@@ -70,17 +94,7 @@ fn a_sharp_bump_in_a_pcurve_is_found_under_full_only() {
     };
     let (a, b) = (interval.min(), interval.max());
     let m = 0.5 * (a + b);
-    let knots = vec![a, a, a, m - 2.0 * W, m - W, m, m + W, m + 2.0 * W, b, b, b];
-    let dir = l.direction();
-    let pts = (0..knots.len() - 3)
-        .map(|i| {
-            let g = 0.5 * (knots[i + 1] + knots[i + 2]);
-            let q = l.point(g);
-            let off = if g == m - 0.5 * W { H } else { 0.0 };
-            [q.x - dir.y * off, q.y + dir.x * off]
-        })
-        .collect();
-    let bumped = NurbsCurve::<2>::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap();
+    let bumped = bump(l, *interval, W, H);
     u.geom = UseGeom::Pcurve {
         curve: Curve2::Nurbs(Arc::new(bumped)),
         interval: *interval,
@@ -115,4 +129,44 @@ fn a_sharp_bump_in_a_pcurve_is_found_under_full_only() {
             }
         );
     }
+}
+
+/// `trim_shape` (one pcurve offered in place of a use's, as the cusp heal asks of each trim
+/// fit): on the unchanged block's first use, the bump of the test above is read as `Full`
+/// reads it once installed (the same findings), and the same quadratic with no bump passes.
+#[test]
+fn a_pcurve_offered_in_place_of_a_use_is_read_as_the_check_reads_it_there() {
+    const W: f64 = 2e-5;
+    const H: f64 = 4e-6;
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    let f = d.faces().next().unwrap().id();
+    let (l, interval) = match &d.face_mut(f).unwrap().loops[0].uses[0].geom {
+        UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            interval,
+        } => (*l, *interval),
+        _ => panic!("a block's use is a line"),
+    };
+    let clean = finish(d.clone());
+    let face = clean.face(f).unwrap();
+    let u = face.loops().next().unwrap().uses().next().unwrap();
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = Stop::new();
+    let offered = |c: &NurbsCurve<2>, budget: &mut scx_num::budget::Budget| {
+        scx_check::trim_shape(u, c, interval, budget, &stop).unwrap()
+    };
+    assert_eq!(
+        offered(&bump(&l, interval, W, 0.0), &mut budget),
+        Vec::new()
+    );
+    let sharp = offered(&bump(&l, interval, W, H), &mut budget);
+    assert!(!sharp.is_empty());
+    assert!(budget.used() > 0);
+
+    d.face_mut(f).unwrap().loops[0].uses[0].geom = UseGeom::Pcurve {
+        curve: Curve2::Nurbs(Arc::new(bump(&l, interval, W, H))),
+        interval,
+    };
+    let full = found(&finish(d), Scope::Full);
+    assert_eq!(trims(&full), sharp.iter().collect::<Vec<_>>());
 }

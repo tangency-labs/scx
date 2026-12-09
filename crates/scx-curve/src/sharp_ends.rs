@@ -118,13 +118,7 @@ fn small_radius(
     // where to cut, which the pieces' own check then certifies)
     let domain = c.domain();
     let (lo, hi) = (domain.min(), domain.max());
-    let points: Vec<Point3> = c
-        .points()
-        .iter()
-        .map(|&[x, y, z]| Point3::new(x, y, z))
-        .collect();
-    let (blo, bhi) = polygon_box(&points);
-    let tol = box_diagonal(c, blo, bhi) / domain.length() / 10_000.0;
+    let tol = radius_tol(c);
     let r = [
         radius_at(c, lo, Approach::Above).unwrap_or(f64::INFINITY),
         radius_at(c, hi, Approach::Below).unwrap_or(f64::INFINITY),
@@ -137,6 +131,99 @@ fn small_radius(
         [false, true] => SmallRadius::End(1),
         _ => SmallRadius::End(0),
     })
+}
+
+/// Test 14's radius tolerance for `c`: a ten-thousandth of its control box over its parameter
+/// length (the pin's `bounded_scale`).
+fn radius_tol(c: &NurbsCurve<3>) -> f64 {
+    let points: Vec<Point3> = c
+        .points()
+        .iter()
+        .map(|&[x, y, z]| Point3::new(x, y, z))
+        .collect();
+    let (blo, bhi) = polygon_box(&points);
+    box_diagonal(c, blo, bhi) / c.domain().length() / 10_000.0
+}
+
+/// Readings per knot span in [`sharp_end_cut`]'s scan.
+const SCAN_PER_SPAN: u32 = 16;
+
+/// Where to end `c` short of its end `end` (0: the start, 1: the end) so that the rest passes
+/// test 14 ([`ShapeTest::Radius`]) with the curve's own geometry, the tail beyond being a turn
+/// sharper than the test's tolerance (PF2422: a section's hyperbola tip beside a tangent
+/// vertex). The parameter of the cut, or `None` where the end's own radius is not below the
+/// tolerance, where the turn reaches past the curve's middle, or where the rest is not
+/// certified to pass.
+///
+/// The cut is chosen in floating point (each span read at [`SCAN_PER_SPAN`] places, against
+/// the whole curve's tolerance): one place past the last reading under the tolerance from
+/// `end`'s side, within the half of the curve at `end`. That is a choice of where to cut, not
+/// a certificate: the rest is then certified by the check ([`ShapeCheck`]), with its own
+/// tolerance; a rest that fails is `None`, never cut again.
+///
+/// # Errors
+///
+/// The check's ([`ShapeCheck::run`]): the budget and the stop.
+pub fn sharp_end_cut(
+    c: &NurbsCurve<3>,
+    end: usize,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PropertyError> {
+    let domain = c.domain();
+    let (lo, hi) = (domain.min(), domain.max());
+    let tol = radius_tol(c);
+    let (at, side) = if end == 0 {
+        (lo, Approach::Above)
+    } else {
+        (hi, Approach::Below)
+    };
+    if !(tol.is_finite() && radius_at(c, at, side).is_some_and(|r| r < tol)) {
+        return Ok(None);
+    }
+    let mid = 0.5 * (lo + hi);
+    // The readings from `end` to the middle, in that order.
+    let mut breaks: Vec<f64> = c
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .chain([lo, mid, hi])
+        .filter(|&k| if end == 0 { k <= mid } else { k >= mid })
+        .collect();
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    if end == 1 {
+        breaks.reverse();
+    }
+    let mut cut = None;
+    let mut sharp = true;
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        for i in 1..=SCAN_PER_SPAN {
+            let u = a + (b - a) * f64::from(i) / f64::from(SCAN_PER_SPAN);
+            let r = radius_at(c, u, side).unwrap_or(f64::INFINITY);
+            if r < tol {
+                sharp = true;
+            } else if sharp {
+                sharp = false;
+                cut = Some(u);
+            }
+        }
+    }
+    let Some(cut) = cut.filter(|_| !sharp) else {
+        return Ok(None);
+    };
+    let rest = if end == 0 {
+        Extent1d::new(cut, hi)
+    } else {
+        Extent1d::new(lo, cut)
+    };
+    let Some(Ok(rest)) = rest.map(|r| c.trimmed(r)) else {
+        return Ok(None);
+    };
+    Ok(passes_radius(&rest, res, budget, stop)?.then_some(cut))
 }
 
 /// The radius of curvature `|C'|^3 / |C' x C''|` at `u`, in floating point.
@@ -295,5 +382,38 @@ mod tests {
         let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
         assert!(!passes(&hairpin));
         assert!(split(&hairpin).is_none());
+    }
+
+    /// PF2422: the curve with a sharp end is ended short of it where the rest passes test 14
+    /// (the end's own radius 3e-5 is under the tolerance); the start, whose radius passes, is
+    /// not cut; a smooth curve and the hairpin (its least radius inside) are not cut at all.
+    #[test]
+    fn a_sharp_end_cut_leaves_a_rest_that_passes() {
+        let cut = |c: &NurbsCurve<3>, end| {
+            sharp_end_cut(
+                c,
+                end,
+                Resolution::DEFAULT,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let c = bezier([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.01, 0.0],
+        ]);
+        let at = cut(&c, 1).unwrap();
+        assert!(at > 0.5 && at < 1.0, "{at}");
+        assert!(passes(&c.trimmed(Extent1d::new(0.0, at).unwrap()).unwrap()));
+        assert_eq!(cut(&c, 0), None);
+        let smooth = bezier([[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]]);
+        assert_eq!(cut(&smooth, 0), None);
+        assert_eq!(cut(&smooth, 1), None);
+        let h = 2000.0;
+        let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
+        assert_eq!(cut(&hairpin, 1), None);
     }
 }
