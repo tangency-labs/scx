@@ -870,12 +870,18 @@ fn half_roll(frame_no: u32) -> Brep {
 
 /// The half roll less the r 6 ball about (0, 50 + delta, 20): its poles `delta` off the roll's
 /// outside, from 1e-6 to 1e-4 either side and on it, in four frames and six turns of the
-/// ball. Each case either is one valid solid of V = 3920 pi less the ball between radii 48 and
-/// 50 (contract, closed-form volume), or refuses by name as `roll_refusal` says.
+/// ball. Each case is one valid solid of V = 3920 pi less the ball between radii 48 and 50
+/// (contract, closed-form volume). Before the re-bound all 120 stopped at `ssi_pair`. The poles
+/// on the face and 1e-6 either side build since the thin-lens touches (research 88); 1e-4
+/// outside, and 1e-4 inside at turns up to 0.01, since the refit starts its solve beside the
+/// pole from the foot of the branch's point (PF2231); 1e-4 inside at turns 0.03 and 0.1 since
+/// the field trace halves a chord that crosses the ball's seam meridian beside its pole
+/// (PF2235: the branch passes the pole 1e-4 off it, and one chord swept a quarter turn and
+/// more of the ball's `u` there, too far for a seam cut and too far from the pole for a pole
+/// cut).
 fn roll_cases(cases: &[(f64, u32, f64)]) {
     let mut log = Log::default();
     let mut failed = Vec::new();
-    let mut want = Vec::new();
     for &(delta, frame_no, turn) in cases {
         let d = 50.0 + delta;
         let volume = 3920.0 * PI - (ball_inside(|_| 50.0, d) - ball_inside(|_| 48.0, d));
@@ -887,34 +893,19 @@ fn roll_cases(cases: &[(f64, u32, f64)]) {
             volume,
             &name,
         ));
-        if let Some(refusal) = roll_refusal(delta, frame_no, turn) {
-            want.push(format!("{name} Subtract: {refusal}"));
-        }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    let want: Vec<&str> = want.iter().map(String::as_str).collect();
-    log.expect(&want, true);
+    log.expect(&[], true);
 }
 
-/// The named refusal a roll case gives, or `None` where it builds. Before the re-bound all 120
-/// stopped at `ssi_pair`. The poles on the face and 1e-6 either side now build: the 16 cases
-/// 1e-6 inside at the small turns, once refused as `pole_edge_along`, build since the thin-lens
-/// touches (research 88), each a valid solid with the closed-form volume. Since the refit
-/// starts its solve beside the pole from the foot of the branch's point (PF2231), 1e-4 outside
-/// builds at every turn and 1e-4 inside at turns up to 0.01, each a valid solid with the
-/// closed-form volume; 1e-4 inside at turns 0.03 and 0.1 still stops at `ssi_pair` (frames 1
-/// and 3 at 0.03 once stopped at `no_exact_pcurve` instead).
-fn roll_refusal(delta: f64, _frame_no: u32, turn: f64) -> Option<&'static str> {
-    (delta == -1e-4 && (turn == 0.03 || turn == 0.1)).then_some("ssi_pair")
-}
-
-/// A sample of the roll sweep below, cheap enough for every run: each refusal kind in two
-/// frames, and builds across every delta, frame and turn that builds.
+/// A sample of the roll sweep below, cheap enough for every run: builds across every delta,
+/// frame and turn.
 #[test]
 fn a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut() {
     roll_cases(&[
         (1e-4, 0, 0.0),
         (-1e-4, 2, 0.03),
+        (-1e-4, 1, 0.1),
         (-1e-6, 0, 1e-8),
         (-1e-6, 3, 0.01),
         (0.0, 0, 0.0),
