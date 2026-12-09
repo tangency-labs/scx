@@ -262,13 +262,16 @@ pub(crate) struct Swept {
     pub(crate) span: Span,
     /// The section's regions, in the frame's plane.
     pub(crate) regions: Vec<Region>,
+    /// The zone its caps were read within (mm): the resolution's, widened by the mesh's
+    /// rounding and the axis's turn ([`rounding`]).
+    pub(crate) zone: f64,
 }
 
 /// The prism along `axis` of a mesh that is at most the extrusion of its two matching end
 /// caps, with no proof ([`Sides::Any`]).
 pub(crate) fn cap_prism(
     mesh: &TriMesh,
-    normal: Vec3,
+    normal: AxisNormal,
     fit: Fit,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
@@ -278,11 +281,23 @@ pub(crate) fn cap_prism(
         zone,
         deviation: fit.deviation.mm(),
     };
+    let AxisNormal { normal, turn } = normal;
     let tris = mesh.triangles();
     // a triangle facing each way along the axis
+    // (on a rounded mesh, one whose normal lies along the axis within the turns the rounding
+    // allows: a wall square to the axis reads a little either way)
+    let acc = mesh.accuracy().mm();
     let facing = |sign: f64| {
         tris.iter().position(|t| {
-            corners(mesh, t).is_some_and(|[a, b, c]| (b - a).cross(c - a).dot(normal) * sign > 0.0)
+            corners(mesh, t).is_some_and(|[a, b, c]| {
+                let cross = (b - a).cross(c - a);
+                cross.dot(normal) * sign > 0.0
+                    && (acc == 0.0
+                        || cross.length_and_unit().is_some_and(|(twice, n)| {
+                            n.as_vec().cross(normal).length()
+                                <= spread([a, b, c], twice, acc) + turn
+                        }))
+            })
         })
     };
     let (Some(up), Some(down)) = (facing(1.0), facing(-1.0)) else {
@@ -295,6 +310,7 @@ pub(crate) fn cap_prism(
         area: 0.0,
         up,
         down,
+        turn,
     };
     along(mesh, &axis, tol, Sides::Any, cx, budget)
 }
@@ -335,25 +351,39 @@ struct Tol {
     deviation: f64,
 }
 
+/// A candidate axis's unit normal and how far it may be turned from the true one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AxisNormal {
+    pub(crate) normal: Vec3,
+    /// The sine of the largest angle between `normal` and the axis the mesh's unrounded
+    /// triangles give: 0 for an exact mesh ([`TriMesh::accuracy`] 0).
+    pub(crate) turn: f64,
+}
+
 /// The unit normals of the candidate axes, largest area first (each has triangles facing both
 /// ways).
 pub(crate) fn axis_normals(
     mesh: &TriMesh,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Vec3>, MeshError> {
+) -> Result<Vec<AxisNormal>, MeshError> {
     Ok(axes(mesh, budget, stop)?
         .into_iter()
-        .map(|a| a.normal)
+        .map(|a| AxisNormal {
+            normal: a.normal,
+            turn: a.turn,
+        })
         .collect())
 }
 
-/// A candidate axis: a unit normal, the area voting for it, and a triangle facing each way.
+/// A candidate axis: a unit normal, the area voting for it, a triangle facing each way, and
+/// the sine of the angle the mesh's rounding may have turned the normal by (0 when exact).
 struct Axis {
     normal: Vec3,
     area: f64,
     up: usize,
     down: usize,
+    turn: f64,
 }
 
 fn charge(budget: &mut Budget, work: usize) -> Result<(), MeshError> {
@@ -374,14 +404,28 @@ fn corners(mesh: &TriMesh, t: &[VertexId; 3]) -> Option<[Point3; 3]> {
 }
 
 /// The axes by area, largest first, each with triangles facing both ways.
+///
+/// An exact mesh's votes are keyed to [`AXIS_KEY`]. A mesh that carries an accuracy
+/// ([`TriMesh::accuracy`]) has normals the rounding turns by far more than the key (an `f32`
+/// coordinate of 300 moves by 1.5e-5), so one true axis splits over many keys, and none
+/// may have triangles facing both ways. Its votes are then joined, largest area first, where
+/// their largest triangles' normals lie within the sum of the turns the rounding allows
+/// them ([`spread`]); each joined axis is the direction of its triangles' summed area
+/// vectors, turned from the true one by at most [`Voters::turn`].
 fn axes(mesh: &TriMesh, budget: &mut Budget, stop: &Stop) -> Result<Vec<Axis>, MeshError> {
     struct Vote {
         normal: Vec3,
         largest: f64,
+        /// The turn the rounding allows the largest triangle's normal ([`spread`]).
+        spread: f64,
         area: f64,
         up: Option<usize>,
         down: Option<usize>,
+        /// Rounded meshes only: the triangles, each with whether it was turned over.
+        voters: Voters,
     }
+    let acc = mesh.accuracy().mm();
+    let rounded = acc > 0.0;
     poll(stop)?;
     let mut votes: BTreeMap<[i64; 3], Vote> = BTreeMap::new();
     for (i, t) in mesh.triangles().iter().enumerate() {
@@ -401,39 +445,196 @@ fn axes(mesh: &TriMesh, budget: &mut Budget, stop: &Stop) -> Result<Vec<Axis>, M
         } else {
             (-n, [-key.x, -key.y, -key.z])
         };
-        let v = votes.entry(key).or_insert(Vote {
+        let v = votes.entry(key).or_insert_with(|| Vote {
             normal: n,
             largest: 0.0,
+            spread: 0.0,
             area: 0.0,
             up: None,
             down: None,
+            voters: Voters::default(),
         });
         // The largest triangle's normal: the least rounded.
         if twice > v.largest {
             v.largest = twice;
             v.normal = n;
+            if rounded {
+                v.spread = spread([a, b, c], twice, acc);
+            }
         }
         v.area += twice;
+        if rounded {
+            v.voters.list.push((i, !up));
+        }
         if up {
             v.up.get_or_insert(i);
         } else {
             v.down.get_or_insert(i);
         }
     }
-    let mut axes: Vec<Axis> = votes
-        .into_values()
-        .filter_map(|v| {
-            Some(Axis {
-                normal: v.normal,
-                area: v.area,
-                up: v.up?,
-                down: v.down?,
-            })
-        })
-        .collect();
+    let mut votes: Vec<Vote> = votes.into_values().collect();
+    // perf: joining a rounded mesh's votes gives it the candidate axes its unrounded mesh has
+    // (267 on the plain f32 bored block, where split keys had hidden many): the plain f32
+    // crossing test costs 5.68G -> 8.87G instructions (PF1831; slow-down declared).
+    if rounded {
+        // Stable: equal areas keep the keys' order.
+        votes.sort_by(|a, b| b.area.total_cmp(&a.area));
+        let mut kept: Vec<Vote> = Vec::new();
+        for v in votes {
+            charge(budget, kept.len())?;
+            match kept
+                .iter_mut()
+                .find(|k| k.normal.cross(v.normal).length() <= k.spread + v.spread)
+            {
+                Some(k) => {
+                    let flip = k.normal.dot(v.normal) < 0.0;
+                    let (up, down) = if flip { (v.down, v.up) } else { (v.up, v.down) };
+                    // Each way's first triangle, as one vote keeps it.
+                    k.up = first_of(k.up, up);
+                    k.down = first_of(k.down, down);
+                    k.area += v.area;
+                    k.voters
+                        .list
+                        .extend(v.voters.list.iter().map(|&(t, over)| (t, over != flip)));
+                }
+                None => kept.push(v),
+            }
+        }
+        votes = kept;
+    }
+    let mut axes: Vec<Axis> = Vec::with_capacity(votes.len());
+    for v in votes {
+        let (Some(up), Some(down)) = (v.up, v.down) else {
+            continue;
+        };
+        let (normal, turn) = if rounded {
+            charge(budget, v.voters.list.len())?;
+            // An axis the rounding leaves undetermined is no axis.
+            match v.voters.direction(mesh, acc) {
+                Some((n, turn)) if turn < 1.0 => (n, turn),
+                _ => continue,
+            }
+        } else {
+            (v.normal, 0.0)
+        };
+        axes.push(Axis {
+            normal,
+            area: v.area,
+            up,
+            down,
+            turn,
+        });
+    }
     // Stable: equal areas keep the keys' order.
     axes.sort_by(|a, b| b.area.total_cmp(&a.area));
     Ok(axes)
+}
+
+/// The lower of two triangle indices, either absent.
+fn first_of(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The sine of the largest turn that moving each corner of a triangle by up to `acc` in
+/// each coordinate (`sqrt 3 acc` in all) can give its normal, `twice` its doubled area. The
+/// cross product `(b - a) x (c - a)` moves by at most `2e (|b - a| + |c - a|) + 4 e^2`, and
+/// a vector of length `twice` moved by `d` turns by an angle whose sine is at most
+/// `d / twice`. The perimeter bounds the two sides.
+fn spread([a, b, c]: [Point3; 3], twice: f64, acc: f64) -> f64 {
+    let e = 3f64.sqrt() * acc;
+    let perimeter = a.distance(b) + b.distance(c) + c.distance(a);
+    (2.0 * e * perimeter + 4.0 * e * e) / twice
+}
+
+/// The triangles voting for one axis of a rounded mesh, each with whether it was turned
+/// over into the axis's hemisphere.
+#[derive(Default)]
+struct Voters {
+    list: Vec<(usize, bool)>,
+}
+
+impl Voters {
+    /// The direction of the voters' summed area vectors (each turned over as voted), and
+    /// the sine of the largest angle between it and the direction the same triangles give
+    /// with every coordinate moved back by up to `acc`.
+    ///
+    /// The sum of a set of triangles' area vectors is the integral over its boundary (the
+    /// edges no other voter runs the other way), `sum p_i x p_j` over those edges: interior
+    /// edges cancel exactly. Moving each vertex by `e = sqrt 3 acc` moves it by at most
+    /// `2 e L + E e^2`, `L` the boundary's length and `E` its edges (grouping each vertex's
+    /// terms, its in and out edges pair up). The `f64` sum adds at most `(n + 3) u` times
+    /// the sum of `|b - a| |c - a|` over the `n` voters. A sum `S` moved by `d` turns by at
+    /// most `asin(d / |S|)`.
+    fn direction(&self, mesh: &TriMesh, acc: f64) -> Option<(Vec3, f64)> {
+        let e = 3f64.sqrt() * acc;
+        let mut sum = Vec3::new(0.0, 0.0, 0.0);
+        let mut size = 0.0;
+        // Each voter's edges as the vote runs them: (low, high, +1 low to high, else -1).
+        let mut edges: Vec<(u32, u32, i32)> = Vec::with_capacity(self.list.len() * 3);
+        for &(i, over) in &self.list {
+            let t = mesh.triangles().get(i)?;
+            let [a, b, c] = corners(mesh, t)?;
+            let cross = (b - a).cross(c - a);
+            sum = if over { sum - cross } else { sum + cross };
+            size += (b - a).length() * (c - a).length();
+            let t = if over { [t[0], t[2], t[1]] } else { *t };
+            for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                edges.push((p.0.min(q.0), p.0.max(q.0), if p < q { 1 } else { -1 }));
+            }
+        }
+        edges.sort_unstable();
+        let (mut length, mut count) = (0.0, 0.0);
+        for group in edges.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
+            let Some(&(lo, hi, _)) = group.first() else {
+                continue;
+            };
+            let net = f64::from(group.iter().map(|g| g.2).sum::<i32>().abs());
+            if net > 0.0 {
+                let p = mesh.positions();
+                let (Some(&a), Some(&b)) = (p.get(lo as usize), p.get(hi as usize)) else {
+                    return None;
+                };
+                length += net * a.distance(b);
+                count += net;
+            }
+        }
+        let n = self.list.len() as f64;
+        let moved = 2.0 * e * length + count * e * e + (n + 3.0) * f64::EPSILON * size;
+        let (s, unit) = sum.length_and_unit()?;
+        Some((unit.as_vec(), moved / s))
+    }
+}
+
+/// How far apart along the axis two points of one cap plane may read, and across it the
+/// two ends of one straight wall line (mm): each point moved by `sqrt 3` times the mesh's
+/// accuracy, plus the axis's `turn` (a sine) across the mesh's diagonal. 0 for an exact
+/// mesh and an exact axis, so the zone tests are the resolution's as before.
+fn rounding(mesh: &TriMesh, turn: f64) -> f64 {
+    let acc = mesh.accuracy().mm();
+    if acc == 0.0 && turn == 0.0 {
+        return 0.0;
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in mesh.positions() {
+        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
+                *l = l.min(c);
+                *h = h.max(c);
+            }
+        }
+    }
+    let diagonal = lo
+        .iter()
+        .zip(&hi)
+        .map(|(l, h)| (h - l) * (h - l))
+        .sum::<f64>()
+        .sqrt();
+    let tan = turn / (1.0 - turn * turn).sqrt();
+    2.0 * 3f64.sqrt() * acc + diagonal * tan
 }
 
 /// A hint for the frame's x axis: the world axis least along `n`.
@@ -520,6 +721,11 @@ fn along(
     };
     // Heights along the frame's (rounded) z axis, from the origin, a vertex of the upper cap.
     let proj = Projection::new(mesh, origin, frame);
+    // A rounded mesh's caps and walls read within its rounding too.
+    let tol = Tol {
+        zone: tol.zone + rounding(mesh, axis.turn),
+        ..tol
+    };
     let (lo, hi) = (proj.h(down[0]), proj.h(up[0]));
     if hi - lo <= tol.zone {
         return not(NotExtrusion::Flat);
@@ -632,6 +838,7 @@ fn along(
         frame: proj.frame,
         span,
         regions,
+        zone: tol.zone,
     }))
 }
 
