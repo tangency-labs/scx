@@ -110,6 +110,8 @@ pub enum NotCrossed {
 /// One extrusion of the mesh's end caps along an axis.
 struct Axis {
     swept: Swept,
+    /// The sine of the angle the mesh's rounding may have turned its normal by (0 exact).
+    turn: f64,
 }
 
 impl Axis {
@@ -180,15 +182,19 @@ pub(crate) fn crossed_on(
     let size = size(mesh);
     let mut axes: Vec<Axis> = Vec::new();
     for normal in axis_normals(mesh, budget, cx.stop)? {
-        // a normal within the source's rounding of an axis already taken is that axis
-        if axes
-            .iter()
-            .any(|a| size * a.frame().z().as_vec().cross(normal).length() <= zone * 3.0)
-        {
+        // a normal within the source's rounding of an axis already taken is that axis (each
+        // turned by the mesh's own rounding at most `turn`)
+        if axes.iter().any(|a| {
+            size * a.frame().z().as_vec().cross(normal.normal).length()
+                <= zone * 3.0 + size * (a.turn + normal.turn)
+        }) {
             continue;
         }
         if let Recognised::Found(swept) = cap_prism(mesh, normal, fit, cx, budget)? {
-            axes.push(Axis { swept });
+            axes.push(Axis {
+                swept,
+                turn: normal.turn,
+            });
         }
     }
     if axes.len() < 2 {
@@ -236,12 +242,12 @@ pub(crate) fn crossed_on(
         // hole: a triangle on a later extrusion's outline or cap would be material it keeps.
         let on_first = axes
             .first()
-            .is_some_and(|first| bounds(first, corners, zone, tolerance, Bound::Whole));
+            .is_some_and(|first| bounds(first, corners, tolerance, Bound::Whole));
         if !on_first
             && !axes
                 .iter()
                 .skip(1)
-                .any(|a| bounds(a, corners, zone, tolerance, Bound::Holes))
+                .any(|a| bounds(a, corners, tolerance, Bound::Holes))
         {
             return not(NotCrossed::OffBoundary { triangle: i as u32 });
         }
@@ -501,11 +507,12 @@ enum Bound {
     Holes,
 }
 
-/// Whether the triangle is one of the extrusion's cap triangles (within the zone of a cap's
-/// plane) or lies whole within `tolerance` of one of its walls, for the part of the boundary
-/// `bound` allows.
-fn bounds(axis: &Axis, corners: [Point3; 3], zone: f64, tolerance: f64, bound: Bound) -> bool {
+/// Whether the triangle is one of the extrusion's cap triangles (within the zone its caps
+/// were read in of a cap's plane: the resolution's, widened by the mesh's rounding) or lies
+/// whole within `tolerance` of one of its walls, for the part of the boundary `bound` allows.
+fn bounds(axis: &Axis, corners: [Point3; 3], tolerance: f64, bound: Bound) -> bool {
     let at = corners.map(|p| axis.at(p));
+    let zone = axis.swept.zone;
     if bound == Bound::Whole
         && [axis.lo(), axis.hi()]
             .iter()

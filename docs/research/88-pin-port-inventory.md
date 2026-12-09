@@ -66493,6 +66493,50 @@ NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extrac
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
 
+## mesh-bores-2 slice 1 as built (12-06, area-mesh-bores-2-1): stl::read carries its rounding (PF1831 API)
+
+- Change (ruled 12-09): `scx_mesh::stl::read` returns `Facets { facets, accuracy }`. `accuracy` is how far each coordinate may lie from the value it stands for: binary, half the `f32` ulp of the largest magnitude read (`stl::f32_accuracy`, exact by the exponent; 0 for no facets or all zeros); ASCII, 0 (the text is the writer's value). One entry point; every caller moved (`.facets`): scx-mesh tests `stl.rs`, `outcome.rs`, `crossed.rs`, difftest `t_mesh.rs`. Nothing reads the accuracy yet; slice 2 welds it onto the mesh.
+- Mapping: no pin function moves (the pin's STL reader drops the rounding; `IO/lib.rs` reads into f64 with no bound). No ledger keys changed.
+- Tests: new `read_carries_the_rounding_it_read` (binary 2^-20 for a largest 30, 2^-19 at 32, 2^-18 for a value just under 64 that rounds up, every coordinate within it; ASCII 0; empty 0; zeros 0; subnormal 2^-150). None removed.
+- Cost: one max per coordinate on binary read; not measured (no op cost changes outside the reader).
+- sampled: none. retries: none. slow-downs: one `f32` max per coordinate in `read_binary` (not measured; the reader's 1M-facet figure was 22-42 ms). solidcore bugs: none. pin-shape: none.
+
+## mesh-bores-2 slice 2 as built (12-06, area-mesh-bores-2-2): recognition reads a rounded mesh within its rounding (PF1831)
+
+- Case: scx-mesh tests/crossed.rs `tilted_crossing_bores_stay_crossed_through_f32` (beyond the pin, which tests only the plain frame; docs/12 `f32-cap-epsilon-scales-with-size-not-place`). Coordinates near 300 round to f32 by 7.6e-6, which turns a cap triangle's normal far past the 1e-7 axis key: main split the axes over 2589 keys, none of the block's axes had triangles facing both ways, and the body was `Form::Faceted` (`crossed: TooFewAxes`).
+- Change: `TriMesh` carries `accuracy` (0 for a soup welded exactly; `stl::Facets::weld` keeps the file's; parts' and mixed's pieces, faceted's kept mesh and reduce's output inherit their source's). `extrusion::axes`, on a mesh with accuracy > 0 only: (1) each key's largest triangle carries the turn the rounding allows its normal, `spread = (2e perimeter + 4e^2) / twice-area`, `e = sqrt3 acc`; votes join, largest area first, where their normals lie within the sum of their spreads; each way's first triangle is the lowest index, as one vote keeps it; (2) a joined axis is the direction of its triangles' summed area vectors, with the certified turn `(2eL + E e^2 + (n+3) u sum|b-a||c-a|) / |S|` from the vote set's boundary (length L, E edges; interior edges cancel); an axis whose turn is not below 1 is dropped. `along` widens the zone (cap test, wall-between test, cap-outline match, circle fit) by `rounding = 2e + diagonal * tan(turn)`; `cap_prism` takes a facing triangle only along the axis within its spread plus the turn (a wall square to the axis reads a little either way); `Swept` keeps the zone it read in, and `crossed`'s cap-bounds test uses it; crossed's axis dedupe adds `size * (turn_a + turn_b)`. At accuracy 0 every test is the old one (`zone + 0.0`, no joining, same up/down, no extra budget charge), so exact meshes are bit for bit unchanged.
+- The probe's least-squares refit (area-mesh-bores1-2, 739d43375) is not used: the summed area vector gives the refit with a derived bound, and CapsDiffer on the second axis went once the zone carried the rounding.
+- Result: tilted f32 block `Form::Crossed { axes: 3 }`, volume within the f32 bound (each of the two cases). The same facets welded exactly (accuracy 0) still give `crossed: TooFewAxes` (new test). Plain and apart f32 cases unchanged in form and volume.
+- Not threaded (no case needs it yet): parts' shoulder/flat zone and halve, crossed's `straight` convexity slack and its volume allowance.
+- Mapping: no pin function moves (the pin's mesh fit left solidcore for SolidCraft's feature-mesh-fit; its `MR/mod.rs:147` key is AXIS_KEY, unchanged for exact meshes). No ledger keys changed.
+- Cost (instructions:u, whole test, best of 3, one pinned core, one host; mesh building identical both sides): plain f32 crossing 5,682,958,454 -> 8,867,191,064 (+56%: the joined votes give the rounded mesh the 267 candidate axes its unrounded mesh has; main's rounded count not printed); tilted f32 32,229,022,375 (Faceted) -> 17,896,651,828 (Crossed); apart f32 242,312,542 -> 246,466,378 (+1.7%); apart unrounded 240,614,213 -> 240,608,245; outcome (accuracy 0): block 46,552,253 -> 46,513,444, octahedron 42,179,609 -> 42,350,120, cylinder 12,249,843,759 -> 12,261,172,953 (+0.09%), cone 43,657,769,869 -> 43,679,613,230 (+0.05%), sphere 101,424,488,607 -> 101,535,699,198 (+0.11%), torus 413,815,189,538 -> 414,341,939,390 (+0.13%; the larger Vote kept in the key map, not otherwise explained).
+- Tests: un-ignored `tilted_crossing_bores_stay_crossed_through_f32`; new `tilted_f32_facets_declared_exact_are_not_crossed` (accuracy 0 keeps TooFewAxes, `Facets::weld` keeps the accuracy and is found). None removed. scx-mesh whole: 172 passed.
+- sampled: none. retries: none (the join is one pass; no tolerance is retried). slow-downs: plain f32 crossing +56% (`// perf:` at the join, extrusion.rs axes); apart f32 +1.7%; exact meshes +0.05% to +0.13% on the outcome cases. solidcore bugs: `f32-cap-epsilon-scales-with-size-not-place` (scx line updated). pin-shape: none.
+## sc-hangs-4 slice 1 as built (12-09, area-sc-hangs-4-2): a pair refused whatever its bands proves none (PF2396)
+
+scx-only; the pin has no band proof, so no ledger row moves.
+- **Who calls Full.** SolidCraft's tapered-hole pattern test calls `scx_check::check(body, cx, Scope::Full)` itself,
+  about twenty times on the growing pattern body. No op self-checks. 80% of that test's time was in `check_proved`.
+- **Cause.** Pairs with a procedural face that has no exact net are refused at their first ask
+  (`SsiError::Procedural`), whatever the boxes. Before that ask, the pair's bands were proved in full (`band_of`,
+  `Tube::pieces`, `procedural_along`). On a private pattern body, two procedural-against-procedural pairs spent
+  131,974 and 131,980 units (1.9 s each) on bands and then were refused all the same.
+- **Rule.** The first ask is the first face's box less all its bands. A side band takes at most `WIDEST` of the box
+  across, and its part past the far side (`Band::past`) is in that ask whatever stretch the proof cuts it to. So where
+  every band laid on the first face is a side and that part of the box is not empty, the pair is refused exactly as
+  without bands, and no band is proved. Where a face is a tube, or the box lies within its bands, they are proved as
+  before. `band_of` is split into `laid_along` (the sides and their kinds, before any piece is cut) and `band_of`
+  (the proof). The operand is certain before the bands: the first face's where it is procedural as asked either way,
+  the second's only where the first is asked as no procedural surface either way.
+- **Cost (one core, whole probe incl. reading the record; one binary, the rule off and on).** Same 16 undecided items
+  (all `SsiRefused`, same operands). Units 832,980 -> 545,015; instructions:u 94.50e9 -> 20.25e9; wall 5.48 s ->
+  0.99 s. The two pairs: 131,974 and 131,980 -> 7 units each.
+- **Test.** `band::tests::a_pair_refused_whatever_its_bands_proves_none_past_its_side_bands` (a 10 mm block's
+  bottom and side at their crease): proved bands when not refused; none and less budget when refused; proved as
+  before, at the same cost, when the box as asked lies within the band. `a_crease_on_a_closed_surface_is_banded_by_tubes`
+  now goes through `banded`. None removed.
+- sampled: none. retries: none. slow-downs: none (work only removed; the kinds are laid once as before).
+  solidcore bugs: none. pin-shape: none.
 
 ### face-accuracy-6 slice 2 as built (12-09, PF2329 S3: coincident corners; (a1e) re-measured)
 
@@ -66564,6 +66608,14 @@ Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing comm
 - **Tests.** + scx-repair unit `cusps::tests::a_sharp_fit_within_the_tolerance_is_passed_over_for_the_next`: a square sheet's straight unit edge (accuracy `1e-2`) and a candidate along it that backs up `1%` at its middle with a `1e-3` bump; the excised trace's fits are not within the tolerance, the projected trace's fit on 8 spans is within it and sharp (one test 13 finding), the fit on 12 spans is within it and passes: the sync installs the 12-span fit (15 control points, no shape finding). Before, it installed the 8-span one. + scx-check `trim_shape::a_pcurve_offered_in_place_of_a_use_is_read_as_the_check_reads_it_there` (the bump of the existing test offered on the clean block's use gives exactly the findings `Full` gives once it is installed; the same quadratic with no bump passes). Changed on purpose: `a_3d_cusp_beyond_tolerance_is_refused` now expects `TrimFails` for the 3D item (was `StillFails`): every fit of its pcurve within the tolerance of the last candidate has the bump's sharp turn, so the sync refuses the candidate before the certify, as the pin's does. Still refused, the body unchanged. Removed: none.
 - **Cost** (instructions:u, test program per test, one pinned core, best of 3, main 58befa2d0 -> branch). Up: `a_drifted_pcurve_follows_the_refit` 9.29 G -> 26.98 G (2.9x), `a_foldback_hook_heals_its_curve_and_trim` 16.36 G -> 56.21 G (3.4x), `a_callers_full_check_findings_heal` 15.93 G -> 55.76 G (3.5x). The rest within 0.3%: `a_3d_cusp_beyond_tolerance_is_refused` 17.31 -> 17.26 G, `a_sharp_hairpin_is_refused` 15.18 -> 15.18 G, `an_interior_cusp_is_bridged` 12.04 -> 12.04 G, `a_vertical_control_pair_is_decided` 11.32 -> 11.32 G, the pole spike 29.81 -> 29.81 G, the other eight unchanged. The added work: tests 11 and 13 on every fit within the tolerance; on a fit with a sampled reading below the tolerance, `certify_image` (80% of the branch's profile on the drifted hook); and, where every fit of a faulty trim is sharp, the candidate refused and the next candidate's traces, fits and lifts. Only an edge whose refit's sync rebuilds a trim pays it. `// perf:` at the site (SD223). Not measured against the pin's op (no pin heal probe built in this slice).
 - sampled: none new (the trim readings are the check's, `Owed::TrimShape`, as before). retries: none new (the fits are the pin's ladder, RD78). slow-downs: the three refit-path tests above, 2.9x to 3.5x (SD223). solidcore bugs: none. pin-shape: none.
+
+## repair-cusps-5 slice 2 as built (12-06, area-repair-cusps5-2): PF2083 the least-squares stage reached
+
+- **Mapping.** Tests only: the least-squares stage of the pin's `try_refit_3d_cusp_edge` (cubics on 8, 16 and 32 even spans, ported as step 3 of `scx_repair::cusps::refit::refits`) had no integration case (repair-cusps-3 slice 3 found none among non-rational curves: whatever an even-span cubic meets within half the tolerance, the refit within a distance meets too). The refit within a distance is asked of non-rational curves only (as the pin), so a rational curve skips it; two kinks make every bridge refuse, since each bridge leaves the other kink. No ledger row moves. The slice-1 perf note at the trim sync now names SD258.
+- **Tests.** + `scx-repair` `tests/cusps.rs` `a_rational_curve_with_two_kinks_heals_by_least_squares`: the straight 10 mm edge on 400 even knots, the middle control point (on the line) of weight `1.05`, kinks of `2e-3` at `0.3` and `0.7` over knot clusters `1e-6` wide, accuracy `5e-3`. Healed by the 8-span cubic (its knots the 8 even spans, 11 control points), within `2.5e-3` of the curve at 81 parameters, shapes and gaps clean, edge count kept, no accuracy grew. `wiggle_sheet` is now `wiggles_kinked` with kinks at the given parameters and an optional middle weight; `an_interior_cusp_is_bridged` builds the same sheet as before. Removed: none.
+- **Still unreached.** `UvBox::boxed` in a heal case (test-gaps line for #25636): no heal case yet has a trim fit that overshoots a bounded surface domain.
+- **Cost.** None in code. The new test: 7.20 G instructions:u (one core), under 1 s.
+- sampled: none. retries: none new (the stage is the pin's ladder, RD78). slow-downs: none in code. solidcore bugs: none. pin-shape: none.
 ## check-undecided-10 slice 1 as built (12-09, area-check-undecided-10-1): fewer slivers about a tube (SD249 option 2)
 
 - **What.** A tube's pieces were made disjoint by cutting each merged run by every run before it, and a face's box was cut by each piece in turn (`corner::less`, up to four boxes a cut), so the graded runs at a vanishing end (CU5-1) left about two hundred tube boxes and as many rest boxes, each asked against the round's whole box. Now both are one sweep (`scx_check::cross::corner::{less_all, union_of}`): the box (or the runs' hull) is cut into slabs at the boxes' sides along one axis, each slab's free (or covered) stretches across it read off, and a stretch carried on unchanged from slab to slab is one box; the axis giving fewer boxes is taken. Same union, same complement, disjoint but for shared sides: only how the asks are cut changes. `Strip::beyond` (tube) takes `less_all`; `tube::merged` lays its runs by `union_of`. Elbow halves, seams together, inner round, per tube/round pair: tube boxes 191 -> 165, asks listed 360 -> 334 (the rest stays 169 boxes: the complement of a staircase is about two boxes a step either way).
@@ -66615,3 +66667,38 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   the test.
 - **Not this.** `scx-offset` `shell_smooth_vertex` (the same box built by scx's makers) leaves 8 other pairs
   undecided under Full at z = 49 with or without this rule: PF2436.
+## sc-hangs-4 slice 2 as built (12-09, area-sc-hangs-4-3): a corner ball where a side band is cut short (PF2392)
+
+scx-only; the pin has no band or ball proof, so no ledger row moves.
+- **Repro.** A private SolidCraft loft body: one NURBS surface per section span (faces 10-17), joined smoothly at
+  the knots, the next span's face trimmed higher at the bottom. Full check with `PlainCx::with_budget(1e6)` ended with
+  7 adjacent loft pairs `Exhausted` (445,679 units); SolidCraft passes `u64::MAX` and it never ended.
+- **Boxes per depth.** Two separate causes.
+  - Six pairs separate slowly. Each asked part (a face's box less its 0.41 mm band, against the other's box) is
+    15-60 mm long along the joint and about 0.41 mm from the other across it, where the faces part at second order.
+    A `loops` call that does not prove apart costs about 325 units (halving 55-63, the trial solve 256, then
+    `critical_gap` and a split). Pieces went down to 8-32 mm; 18-800 `loops` calls a pair, 45k-300k units each. They
+    end; they need more than a 1e6 check's share.
+  - Pair (11, 12) did not end. Face 11's box runs about 2 mm below the shared edge's start along the joint, so its
+    side band is cut to the edge's stretch (row PF1503) and the strip past it is asked with the rest of the box,
+    against face 12's whole box, which reaches below the vertex too (its lower trim dips). Past the edge's start the
+    two surfaces go on touching along the joint's line, outside face 12. The search ran along that line: 10,856
+    `loops` calls, pieces about 1e-3 mm at depth 10, uv `u` within 6e-5 of the joint and `v` within 1e-5 of the
+    vertex. At 1e8 it stopped `Exhausted` at 4,391,286 units (59 s); at `u64::MAX` it was still running at 33,000
+    calls when stopped.
+- **Rule.** The corner ball (module doc of `cross`, "Corners decided first") is now also proved at a vertex where a
+  shared edge's side band is cut short of either face's box at that end (`Strip::cut_short_at`, the end of the
+  stretch nearer the vertex's foot). It was proved only at a tube's dropped run. The ball's shared-edge case bounds
+  the points along the edge inside it, and its hole takes the touch out of the asks. Decided from the bands before
+  anything is asked. No tolerance, no retry.
+- **Cost (one core, whole probe incl. reading the record, budget 1e8; one binary, the rule off and on).** Loft
+  body: 4,391,286 units with (11, 12) `Exhausted` -> 1,009,045, none undecided; instructions:u 1573e9 -> 307e9;
+  wall 58.5 s -> 13.2 s. The tapered-hole pattern body of slice 1: 545,015 units both ways, same 16 refusals.
+  At 1e6 the loft still ends with the six slow pairs `Exhausted` (below).
+- **Test.** `faces_cross_shared::walls_joined_smoothly_past_both_boxes_are_clean` (own sheet: a plane's wall and a
+  cylinder's leaving it smoothly along the shared line, both as NURBS images, both boxes running 1 mm past the line's
+  start): clean
+  within 200,000 units; without the rule the pair is refused at the edge's start (`SsiRefused`, `Untraced`). None removed.
+- sampled: none. retries: none. slow-downs: one more corner ball proved at each vertex where a side band is cut
+  short (PF1503/PF1629 edges); counts above. solidcore bugs: none. pin-shape: none.
+- **Left.** The six slowly separating pairs (about 1.4M units on the loft body); see the slice report.

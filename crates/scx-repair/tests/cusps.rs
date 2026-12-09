@@ -25,6 +25,8 @@
 //!   patch whose row `v = -1` is one point: rebuilt without a dog-leg at the pole.
 //! - **An interior cusp.** A line with 400 fine wiggles (no refit within 128 control points)
 //!   and a kink at the middle: a G1 bridge replaces the kink, the rest is kept.
+//! - **Two kinks on a rational curve.** No refit within a distance (rational), every bridge
+//!   leaves the other kink: the least-squares cubic on 8 even spans heals it.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
 //!   passes (`split_sharp_ends`).
 //! - **A vertical control pair** over close knots (PF2407): the shape tests decide it.
@@ -1032,13 +1034,40 @@ fn a_2d_trim_spike_near_a_collapsed_pole_heals_without_dog_leg() {
 /// (control points alternating `±c` off the line on even knots) and, at the middle, a kink
 /// of height `amp` over a cluster of knots `1e-6` wide; accuracy `acc`.
 fn wiggle_sheet(n: usize, c: f64, amp: f64, acc: f64) -> Brep {
+    wiggles_kinked(n, c, amp, acc, &[0.5], None)
+}
+
+/// [`wiggle_sheet`] with a kink at each of `kinks`.
+fn wiggles_kinked(
+    n: usize,
+    c: f64,
+    amp: f64,
+    acc: f64,
+    kinks: &[f64],
+    mid_weight: Option<f64>,
+) -> Brep {
     let w = 1e-6;
     let step = 1.0 / n as f64;
+    let near = |t: f64| {
+        kinks
+            .iter()
+            .map(|&k| (t - k).abs())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let nearest = |t: f64| {
+        kinks
+            .iter()
+            .copied()
+            .min_by(|a, b| (t - a).abs().total_cmp(&(t - b).abs()))
+            .unwrap()
+    };
     let mut ts: Vec<f64> = (1..n)
         .map(|i| i as f64 * step)
-        .filter(|t| (t - 0.5).abs() > 2.0 * step)
+        .filter(|&t| near(t) > 2.0 * step)
         .collect();
-    ts.extend([0.5 - w, 0.5 - w / 5.0, 0.5, 0.5 + w / 5.0, 0.5 + w]);
+    for &k in kinks {
+        ts.extend([k - w, k - w / 5.0, k, k + w / 5.0, k + w]);
+    }
     ts.sort_by(f64::total_cmp);
     let mut knots = vec![0.0; 4];
     knots.extend(ts.iter().copied());
@@ -1049,8 +1078,8 @@ fn wiggle_sheet(n: usize, c: f64, amp: f64, acc: f64) -> Brep {
         let g = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
         let y = if i == 0 || i == m - 1 {
             0.0
-        } else if (g - 0.5).abs() < 3.0 * w {
-            amp * (1.0 - (g - 0.5).abs() / (3.0 * w))
+        } else if near(g) < 3.0 * w {
+            amp * (1.0 - (g - nearest(g)).abs() / (3.0 * w))
         } else if i % 2 == 0 {
             c
         } else {
@@ -1058,8 +1087,16 @@ fn wiggle_sheet(n: usize, c: f64, amp: f64, acc: f64) -> Brep {
         };
         points.push([10.0 * g, y, 0.0]);
     }
+    let weights = mid_weight.map(|w| {
+        let mid = m / 2;
+        (0..m)
+            .map(|i| if i == mid { w } else { 1.0 })
+            .collect::<Vec<f64>>()
+    });
+    let kv = KnotVector::new(3, knots).unwrap();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, weights).unwrap()));
     sheet_with(
-        spline(knots, points),
+        curve,
         None,
         Extent1d::new(0.0, 1.0).unwrap(),
         &[
@@ -1108,5 +1145,62 @@ fn an_interior_cusp_is_bridged() {
         }
         let (p, q) = (new.point(t), old.point(t));
         assert!((p - q).length() < 1e-9, "{t}: {p:?} {q:?}");
+    }
+}
+
+/// The refit's least-squares stage (the pin's fallback in `try_refit_3d_cusp_edge`): a
+/// straight edge from `(0, 0, 0)` to `(10, 0, 0)` on 400 even knots, rational (its middle
+/// control point, on the line, of weight `1.05`, so the refit within a distance, asked of
+/// non-rational curves only, makes no candidate), with kinks of height `2e-3` at `0.3` and
+/// `0.7` over knot clusters `1e-6` wide; accuracy `5e-3`. A bridge over one kink leaves the
+/// other, so every bridge is refused; the cubic on 8 even spans closest to the curve's
+/// samples is within half the tolerance of it at the same parameters and smooth. Healed: the
+/// edge's curve is that cubic (8 even spans), every shape test passes, no gap opened, the
+/// edge count is kept and no accuracy grew.
+#[test]
+fn a_rational_curve_with_two_kinks_heals_by_least_squares() {
+    let b = wiggles_kinked(400, 0.0, 2e-3, 5e-3, &[0.3, 0.7], Some(1.05));
+    let e = b.edges().next().unwrap().id();
+    let curve_of = |body: &Brep| {
+        let EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            interval,
+        } = body.edge(e).unwrap().shape()
+        else {
+            panic!()
+        };
+        assert_eq!(*interval, Extent1d::new(0.0, 1.0).unwrap());
+        Arc::clone(c)
+    };
+    assert!(curve_of(&b).is_rational());
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(&b, &done.body);
+    let (old, new) = (curve_of(&b), curve_of(&done.body));
+    let even: Vec<f64> = [0.0; 4]
+        .into_iter()
+        .chain((1..8).map(|j| f64::from(j) / 8.0))
+        .chain([1.0; 4])
+        .collect();
+    assert_eq!(new.knots(), even.as_slice());
+    assert_eq!(new.points().len(), 11);
+    for k in 0..=80 {
+        let t = f64::from(k) / 80.0;
+        let (p, q) = (
+            new.point(t, scx_nurbs::Approach::Above).unwrap(),
+            old.point(t, scx_nurbs::Approach::Above).unwrap(),
+        );
+        let d = (0..3)
+            .map(|k| (p[k] - q[k]) * (p[k] - q[k]))
+            .sum::<f64>()
+            .sqrt();
+        assert!(d <= 2.5e-3, "{t}: {d}");
     }
 }

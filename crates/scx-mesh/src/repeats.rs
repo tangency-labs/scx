@@ -33,6 +33,7 @@
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
 use scx_num::exact_sum::TripleProducts;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{Corner, MeshError, MeshRefusal};
@@ -116,7 +117,7 @@ pub fn weld_without_repeats(
         });
         (tris, nrm)
     };
-    let mesh = TriMesh::checked(positions, triangles)?;
+    let mesh = TriMesh::checked(positions, triangles, Length::ZERO)?;
     let closed = !mesh.triangles().is_empty() && mesh.check_closed().is_ok();
     Ok(Unrepeated {
         mesh,
@@ -184,7 +185,7 @@ fn outward(reduced: Reduced) -> Result<Reduced, MeshError> {
                 .normals
                 .map(|n| n.into_iter().map(|[a, b, c]| [a, c, b]).collect());
             Ok(Reduced {
-                mesh: TriMesh::checked(positions, turned)?,
+                mesh: TriMesh::checked(positions, turned, mesh.accuracy())?,
                 normals,
                 deviation: reduced.deviation,
             })
