@@ -65805,3 +65805,32 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: none (a new function, no caller yet). solidcore bugs: none. pin-shape: none.
 - **Fix (12-06, second commit).** The first commit widened `Z` by the residual, which is not sound near the side: a side coefficient of `R_n` zeroed to its tolerance (the plane's normal rounded, `z_res`) enters `R_n` as itself, not times `λ`, so the height has a part linear in `ρ` whose quotient by `ρ²` grows without bound at the pole; and a side whose control points are one point only to the tolerance (`shift_res > 0`) is not `A + λ R` at all. Now: (i) the readings are given for exact poles only (`PoleFactor::exact`, every shifted side coefficient exactly zero; setback3's and the sphere's are); (ii) with `R` within `ε0 = residual / w_least` of `(P_x, P_y, λ Z)`, the height is `ratio ρ²` within `lean ρ`, `PlaneReading::lean = ε0 / |P + δP|`, `ratio = Z / |P + δP|²`, `along = P` widened by `ε0`; (iii) `PoleFactor::reduced_over(uv, side)` encloses `m~` from the factor's interval partials (`partials_over::<1>`), `R` widened by `ε0` and its partials by `ε1 = (2 p residual / L + ε0 2 p (w_max - w_least) / L) / w_least` (`L` the least knot span along that direction): the corner wiring's orientation and gradient on the band. Tests: the plane-reading test checks the height within `lean ρ`; new `the_reduced_normal_over_a_pole_holds_the_normal_and_its_limit` (the factor's own `m~` at 25 points of each of 32 boxes lies in the box's enclosure, along the sphere's normal, the enclosure kept from zero along it, side boxes included); new `a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes` (one pole control point 1 ulp off: factored, neither reading given).
 - **Review conditions (coord/notes/review-pf2382-readerA.md, 12-09), where met.** In this slice: (finding 2) exact poles only, `lean` carried: `PoleFactor::slack`, `PlaneReading::lean`; (finding 3) the `q == 1` branch of `PoleFactor::at` records the dropped `n` part of the leaving direction in `z_res` (so in `residual`; for the offset this widens the residual of degree-1-across poles by that part, more correct, no other change); (finding 4) exact also requires one span across (`restrict` then copies the face's own net), test `a_pole_with_more_than_one_span_across_is_not_read_over_boxes`; (finding 6, `|P|²`) an even square (`Ranged::sqr`), test `the_plane_reading_reads_a_box_whose_direction_straddles_an_axis`; (finding 10 / binding 2) `reduced_over` takes Bernstein (B-spline difference) derivative bounds of the residual and shares the one `m~` form with `reduced` (`PoleFactor::reduced_of`; `reduced` itself forms `λ Z` from `Z`, which the error's `n` part, not a multiple of `λ`, cannot be put through). For the corner wiring (slice 3): `lean` into the tangent test's `g` and the collapsed gradient (2); `m~ . n` one sign per cell and the fan's turn under a turn on the shared-edge path (5); both faces expanded about `A` (7); every `None` cell, `|P| = 0`, `λ` bound above 1 or an off-band part not proved past the ball gives Open, with a test (8); `widest` kept on its path, PF2295 elbow tests rerun (9).
+
+### face-accuracy-4 slice 1 as built (12-09, PF2329 S3: scx-bodyq project and still_names)
+
+- A record counts where it is (12-08 PF2329 rulings; research 98 §8 item 3). New helpers in
+  `scx_bodyq::geom`: `on_face_or_rim` (a point on a face as a whole: the surface within the
+  face's own accuracy where the foot's uv is inside or near its loops, else an edge of the
+  face within that edge's record over its curve and ends, else an end vertex within its own)
+  and `rim_reach` (the coincidence of the boundary entity the point is at).
+- `scx_bodyq::project` (IN4 sampled trim and fitter): `sampled_cuts`, `keep` and the fitter's
+  intersector accuracy read `Face::accuracy`, not `Face::rim_accuracy`. The image lies on the
+  face's surface and its cuts are placed by the pcurves, whose bounds the face's accuracy
+  holds; an edge's record no longer stops the bisection at that record.
+- `scx_bodyq::still::lies_on` (a stored face reference): `on_face_or_rim` instead of the
+  trimmed distance against the whole rim's reach.
+- Tests: scx-bodyq `project_onto_body::a_sampled_cut_is_bisected_to_the_face_not_its_edges_record`
+  (a parabola onto a plate's top, side x = 10 recorded 1e-3: run ends at (0, 6.125, 2) and
+  (10, 6.125, 2) within 1e-5), `still_names::a_face_reference_is_on_its_face_within_its_own_accuracy_not_its_edges_record`
+  (unit cube, top edge recorded 1e-3: 5e-4 above the top's middle Moved, was Names; 5e-4 above
+  the edge's middle Names through the edge's record). Both fail on the old readers. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, same host, the test binary run on main's
+  readers and on this slice's, minus a run matching no test): the new projection test's op
+  944,501 -> 893,563; the still_names test's 995,410 -> 909,506 (on main both panic after the
+  op, so the paths differ). Whole files: `project_onto_body::` 304,062,962 -> 304,000,483,
+  `still_names::` 8,237,058 -> 8,163,867. Work added where a rim holds records: a finer
+  bisection (to the face's coincidence, at most the 64 halvings it had) and, in still_names,
+  one edge foot per edge of the face only when the face's own foot misses.
+- sampled: none. retries: none. slow-downs: none measured (the finer bisection and rim_reach's
+  edge feet are added work on faces whose rim records exceed the face's; not met in these
+  files' bodies). solidcore bugs: none. pin-shape: none.
