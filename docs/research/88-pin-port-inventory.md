@@ -70776,7 +70776,7 @@ it), and with nothing conceded the whole pair refused. On main the same branch c
   `Proved { on: [direct; 2], dist: direct }` (`direct` = `e` plus the hull's farthest point from the node, already
   computed for the node bounds). The split is still tried first; the concession only replaces the refusal. It holds
   as far as `e` does: `e` is the node's reach from the surfaces' quadratic parting (`NodeRec::err`), not an
-  enclosure, the same `e` every node bound in `span` already reads. No bar, tolerance or budget changes; a
+  enclosure, the same `e` every node bound in `span` already reads; certifying it is PF2555 (tier L). No bar, tolerance or budget changes; a
   concession, not a retry (ruled 12-09).
 - Outcomes (count files blessed at both sides, main 7ab80fe860 vs this branch): booleans corpus, booleans pin tests,
   fillets corpus, offset replay and rig corpus all unchanged, row for row. With slice 2 on top, the slot loft builds
