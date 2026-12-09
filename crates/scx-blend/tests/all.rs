@@ -136,6 +136,7 @@ mod notch_equal_rounds;
 mod nurbs_support;
 mod nx1_overhang;
 mod nx1_side_edges;
+mod octahedron_mitres;
 mod open_base;
 mod open_corners;
 mod open_round_seam;

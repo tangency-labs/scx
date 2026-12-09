@@ -366,3 +366,60 @@ fn apart_off_axis_or_tilted_is_nothing() {
         Err(BodyqError::Refused(BodyqRefusal::Tolerance))
     );
 }
+
+/// Research 98 (PF2329 S3, `normal_on` and `face_square_level`): a face's normal is read
+/// within the face's own accuracy over its middle and within an edge's own record only about
+/// that edge, and a square face's level carries the face's own coincidence. The cube's top
+/// edge along y = 0 records 1e-3: 5e-4 above the top's middle has no normal (the whole rim's
+/// reach gave one), 5e-4 above that edge's middle has the top's, and the top's level
+/// tolerance stays the plane's (it was the edge's 1e-3).
+#[test]
+fn a_face_s_normal_and_level_read_its_own_accuracy_not_its_edges_record() {
+    let c = cube();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-2;
+    let edge = c
+        .body
+        .edges()
+        .find(|e| {
+            e.bounding_box()
+                .is_some_and(|b| close(b.mid().y, 0.0) && close(b.mid().z, 10.0))
+        })
+        .expect("the top edge along y = 0");
+    let mut d = c.body.edit();
+    d.edge_mut(edge.id()).expect("edge").accuracy =
+        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    assert!(
+        body.face(c.faces.top)
+            .and_then(scx_brep::Face::rim_accuracy)
+            .is_some_and(|a| a.length().mm() >= 1e-3),
+        "the top's rim holds the edge's record"
+    );
+    let at = |q| {
+        face_normal_at(
+            &body,
+            c.faces.top,
+            q,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(at(p(5.0, 5.0, 10.0 + 5e-4)), None);
+    let n = at(p(5.0, 0.0, 10.0 + 5e-4)).unwrap();
+    assert!((n - v(0.0, 0.0, 1.0)).length() < 1e-12, "{n:?}");
+    let level = face_square_level(
+        &body,
+        c.faces.top,
+        v(0.0, 0.0, 1.0),
+        p(5.0, 5.0, 0.0),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(level.tolerance < 1e-4, "{level:?}");
+}

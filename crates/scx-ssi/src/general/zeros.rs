@@ -520,6 +520,16 @@ pub(super) trait Rules: Sized {
     fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<(Bounded, Bounded)> {
         None
     }
+
+    /// A bound of the exact field's coefficients along the cell's edge `k` (row PF1858),
+    /// where the cell's squares carry the piece's own field (not one made again, nor a
+    /// quotient), computed exactly rather than read from the rounded field: a square's
+    /// coefficients on its piece of that edge are convex combinations of these (de
+    /// Casteljau), so they bound the exact field there at every level. `None` where the
+    /// rules have none.
+    fn edge_exact(&self, _k: usize) -> Option<f64> {
+        None
+    }
 }
 
 /// A square refused: why, where (its middle, or a port, in uv), its size and its box when
@@ -809,10 +819,26 @@ pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
 /// `d e <= eps = (max |g0| + err g + max |h0| + err h) / min |H|`, and lies within `sqrt(eps)`
 /// of one edge or the other. Returns `H`'s sign (the field's past that strip) and
 /// `sqrt(eps)`. `None` otherwise ([`off_rim`] reads one edge alone).
-pub(super) fn off_corner(g: &Bounded, k: usize, k2: usize) -> Option<(i8, f64)> {
+///
+/// `exact`, when given, bounds the exact field's coefficients along the edges `k` and `k2`
+/// ([`Rules::edge_exact`]), with no rounding of the field in it. It bounds `g0` itself, and
+/// `h0`, whose coefficients are `n / (i + 1)` times differences of `g`'s along `k2` (`n`
+/// the degree across `k`, [`quotient`]), within `2 n` times it. Where the plane is tangent
+/// to the crown at the corner, `H` is of the order of the square's side squared while the
+/// field's rounding is of its coordinates' size, so the rounding alone blurs the corner by
+/// `sqrt(err / |H|)` in space at every level (5.6e-6 at the floor on the different-legs
+/// wrap, over the eighth bar); the exact edges bound it by the net's own distance from the
+/// plane there.
+pub(super) fn off_corner(
+    g: &Bounded,
+    k: usize,
+    k2: usize,
+    exact: Option<[f64; 2]>,
+) -> Option<(i8, f64)> {
     if k > 1 || !(2..4).contains(&k2) {
         return None;
     }
+    let n = g.f.degrees().0;
     let (g0, h) = quotient(g, k)?;
     if g0.iter().any(|x| x.abs() > g.err) {
         return None;
@@ -827,8 +853,15 @@ pub(super) fn off_corner(g: &Bounded, k: usize, k2: usize) -> Option<(i8, f64)> 
     let r = range(&hh);
     let least = if sign > 0 { r.lo } else { -r.hi };
     let max = |c: &[f64]| c.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
-    let eps = (Ivl::from(max(&g0)) + Ivl::from(g.err) + Ivl::from(max(&h0)) + Ivl::from(h.err))
-        / Ivl::from(least);
+    let mut on_k = (Ivl::from(max(&g0)) + Ivl::from(g.err)).hi;
+    let mut on_k2 = (Ivl::from(max(&h0)) + Ivl::from(h.err)).hi;
+    if let Some([a, b]) = exact {
+        #[allow(clippy::cast_precision_loss)]
+        let across = (Ivl::from(2.0 * n as f64) * Ivl::from(b)).hi;
+        on_k = on_k.min(a);
+        on_k2 = on_k2.min(across);
+    }
+    let eps = (Ivl::from(on_k) + Ivl::from(on_k2)) / Ivl::from(least);
     let root = eps.hi.sqrt();
     if !root.is_finite() {
         return None;
@@ -1606,7 +1639,15 @@ impl<R: Rules> Cell<'_, R> {
     /// field in the square lies within `sqrt(eps)` (in the unit square, [`off_corner`]) of one
     /// edge or the other: the wider of the square's sides at that depth is both spans' strip.
     fn corner_spans(&self, q: &Square, k: usize, k2: usize) -> Option<[RimSpan; 2]> {
-        let (sign, root) = off_corner(&q.g, k, k2)?;
+        let exact = if q.local {
+            None
+        } else {
+            self.rules
+                .edge_exact(k)
+                .zip(self.rules.edge_exact(k2))
+                .map(|(a, b)| [a, b])
+        };
+        let (sign, root) = off_corner(&q.g, k, k2, exact)?;
         let side = q.side() as f64 / SCALE;
         let x = Ivl::from(side) * Ivl::from(self.uv.x_length()) * Ivl::from(*self.j.first()?);
         let y = Ivl::from(side) * Ivl::from(self.uv.y_length()) * Ivl::from(*self.j.get(1)?);

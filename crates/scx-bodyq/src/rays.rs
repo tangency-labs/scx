@@ -145,7 +145,9 @@ pub(crate) fn cast_in(
             break;
         }
         stop.check()?;
-        let c = coincidence(body, face.rim_accuracy());
+        // The face's own accuracy: an edge or vertex near the ray is read below on its own
+        // record and makes the cast unclean (research 98, PF2329 S3).
+        let c = coincidence(body, face.accuracy());
         let se = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;

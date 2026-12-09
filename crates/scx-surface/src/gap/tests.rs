@@ -190,6 +190,87 @@ fn a_tangent_line_leaves_a_cylinder_at_its_ends() {
     holds(gap(&d, over(-5.0, 5.0), &cylinder(f, r)), 0.25);
 }
 
+/// Row PF2235 (`pt-e3856ff3`): a seam line one zone off a 31 mm cylinder, parallel to its
+/// axis. The search's bracket stopped 8.8e-13 wide, straddling an allowance 1.5e-14 past the
+/// gap; the closed form holds it to its own last digits, so both allowances 16 units
+/// either side decide, with no search: two reads' charge at most (the interval read, then the
+/// exact one).
+#[test]
+fn a_seam_line_a_hair_off_a_cylinder_decides_at_its_last_digits() {
+    let f = frame_at(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let r = 31.0 - 1e-5;
+    // exact: 31 and r are within a factor of two (Sterbenz)
+    let truth = 31.0 - r;
+    let c = line(Point3::new(31.0, 0.0, -2.0), Vec3::new(0.0, 0.0, 4.0));
+    let s = cylinder(f, r);
+    let ask = |aim: Aim| {
+        let mut budget = Budget::new(1_000_000);
+        let b = curve_surface_gap(&c, &over(0.0, 1.0), &s, aim, &mut budget, &Stop::new()).unwrap();
+        assert!(budget.used() <= 6, "{b:?}: {} units", budget.used());
+        b
+    };
+    // A width the intervals meet: their bracket.
+    let b = ask(Aim::Width(W));
+    assert!(b.lower() <= truth && truth <= b.upper(), "{b:?} {truth}");
+    assert!(b.width() <= W, "{b:?}");
+    // Allowances the intervals cannot decide: the exact sums'.
+    let past = truth * (1.0 + 16.0 * f64::EPSILON);
+    let b = ask(Aim::Against(past));
+    assert!(b.lower() <= truth && truth <= b.upper(), "{b:?} {truth}");
+    assert!(b.width() <= 16.0 * f64::EPSILON * truth, "{b:?}");
+    assert_eq!(b.exceeds(past), Some(false));
+    let short = truth * (1.0 - 16.0 * f64::EPSILON);
+    assert_eq!(ask(Aim::Against(short)).exceeds(short), Some(true));
+    // The same line through a tilted frame: still the gap, to well under the search's floor.
+    let t = tilted();
+    let d = line(at(&t, 31.0, 0.0, -2.0), *t.z() * 4.0);
+    let mut budget = Budget::new(1_000_000);
+    let aim = Aim::Against(truth);
+    let b = curve_surface_gap(
+        &d,
+        &over(0.0, 1.0),
+        &cylinder(t, r),
+        aim,
+        &mut budget,
+        &Stop::new(),
+    );
+    // decided, or straddling only at its own last digits
+    let b = match b {
+        Ok(b) => b,
+        Err(GapError::Undecided { reached, .. }) => reached,
+        Err(e) => panic!("{e:?}"),
+    };
+    assert!(
+        b.lower() <= truth + 1e-13 && truth - 1e-13 <= b.upper(),
+        "{b:?} {truth}"
+    );
+    assert!(b.width() <= 1e-18, "{b:?}");
+}
+
+/// A line across a cylinder or a sphere: `rho` is least inside the range, so the gap is
+/// there (`r - h`) when the line runs deep, and at an end when it runs shallow and long.
+#[test]
+fn a_line_through_a_cylinder_or_sphere_is_farthest_at_its_middle_or_its_ends() {
+    let f = tilted();
+    let r = 1.5;
+    for (h, l) in [(0.2, 2.0), (1.2, 2.0), (1.2, 0.5)] {
+        let c = line(at(&f, -l, h, 0.3), *f.x());
+        let far = (l * l + h * h).sqrt();
+        let truth = (far - r).max(r - h);
+        holds(gap(&c, over(0.0, 2.0 * l), &cylinder(f, r)), truth);
+        let d = line(at(&f, -l, h, 0.0), *f.x());
+        holds(gap(&d, over(0.0, 2.0 * l), &sphere(f, r)), truth);
+        // One side of the middle only: the least is at the inner end.
+        let near = (0.25 * l * l + h * h).sqrt();
+        let half = (far - r).max(r - near);
+        holds(gap(&c, over(0.0, 0.5 * l), &cylinder(f, r)), half);
+    }
+}
+
 #[test]
 fn circles_against_a_sphere() {
     let f = tilted();

@@ -65818,3 +65818,164 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - Tests: `cross::tests::a_boundary_rising_over_a_plane_face_s_edge_is_scored_by_its_foot`. A unit block's top face: a line rising straight up from a tenth of the allowance inside the face's edge to twice the allowance above it is clean (by `sd` alone it is open, [0.0051, 0.0100], Precision); a line across the face half the allowance above it still crosses, deeper than 0.2. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none measured (26809 -0.18% / -0.01%); added work: one edge-distance pass at the projection per `Against` point on a plane. solidcore bugs: none. pin-shape: none.
+## repin-bool-gaps-5 slice 1 as built (12-06, area-repin-bool-gaps5-1): a line's gap from a plane, sphere or cylinder in closed form (PF2235)
+
+- **pt-e3856ff3 (`two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching`, `rod` round-tripped, eps = 1e-5): built.** The seam line x = 31 against the other cylinder had a search bracket 8.8e-13 wide (the series' squares round at about `eps rho^2`), straddling the coincidence 1.46e-14 above the gap. `scx_surface::gap::curve_surface_gap_then` now closes a line against a plane, sphere or cylinder without a search (`line_closed_form`): a plane's `|z|` is affine, so largest at an end; a sphere's or cylinder's `rho = |c + a t|` is convex, so `rho - r` is largest at an end and least at `t* = -c.a / a.a` where that lies inside (`rho^2 = (c.c a.a - (c.a)^2) / a.a`), each `rho - r` read as `(rho^2 - r^2) / (rho + r)`. It is read first in intervals (a few thousand instructions; least over the whole range where `t*`'s side or `a.a` is not decided) and, where that bracket does not meet the aims, in exact sums (`scx_num::expansion::Expansion`, new `Expansion::enclosure`), a few units of the gap's own last place wide. Both are certified; the exact read is not a retry (no failure: a tighter certified bound for an aim the interval bracket cannot meet). The cone and torus keep the search (no closed form of the same size: the cone's apex arm, the torus's tube).
+- **imprint::write_loops.** The record is now the larger of the certified upper end and the writer's own rounded `miss` (where `miss` is within the coincidence): with brackets a few ulps wide the writer's reading stood 8.6e-17 above the record and the next write refused the edge (`pt-08fb8142`, `pt-180d7ae6` went built -> `no_exact_pcurve` before this). Still a bound on the edge's distance; smaller than main's records (the search's slack).
+- **Results.** booleans_pin_tests: pt-e3856ff3 unsupported `no_exact_pcurve` -> built (pin built). booleans corpus: 17167-cylinder-touching-a-torus-seam-r2-5 built `sampled owed=ScxRetry` -> built `truth+pin` (the retry no longer runs). No other row moves.
+- **Cost.** pt-e3856ff3 op alone (instructions:u, one core, best of 3, one host): scx 11.3M, pin 148.6M (0.08x). Per call (1000 calls, Aim::Width(zone/64)): line on plane 3.4k (search 47k), parallel line by a cylinder 7.8k (60k), tangent line on a cylinder 7.9k (59k), line through a sphere 7.5k (950k). The exact read (120k-320k per call) runs only where the interval bracket misses the aim (an allowance within its width, where the search ends at its floor).
+- **Tests.** scx-surface `gap::tests::a_seam_line_a_hair_off_a_cylinder_decides_at_its_last_digits` (pt-e3856ff3's shape: allowances 16 ulps either side decide, two reads' charge at most), `a_line_through_a_cylinder_or_sphere_is_farthest_at_its_middle_or_its_ends` (interior least and ends); scx-num `expansion::tests::the_enclosure_holds_the_exact_value`. The existing line/plane/cylinder/sphere gap tests now run through the closed form. Each read is charged 3 budget units before it is made (two ends and the foot, as the search charges per point), so scx-check `gaps::a_budget_too_small_leaves_the_edge_off_its_face_undecided` still runs out. Test correction (not a loosening): scx-brep `need::an_edge_off_its_face_needs_the_gap` and scx-step `a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face` bar the lift as the plane stores it, `(10 + 1e-3) - 10` = 9.9999999999944e-4 (exact, Sterbenz), not the 1e-3 asked; the search's wide bracket had landed above 1e-3. Removed: none.
+- Mapping: none (the pin has no closed form here: its `curve_surface_gap` bounds a line through its net; scx's is beyond pin, truth over pin). sampled: none. retries: none. slow-downs: none (the exact read is costlier than the interval one, never than the search it replaces on the same question). solidcore bugs: none. pin-shape: none.
+## corner-rim-1 slice 1 as built (12-09, area-corner-rim-1): PF1858 two-rim corner from the exact edges
+
+- Case: beads of different legs round the block's outside foot corner (`scx-weld` beads
+  `beads_of_different_legs_round_an_outside_corner_blend_their_sections`, the pin's Q06
+  wrap). The bead's cap plane meets the blended wrap's NURBS crown along two of the crown's
+  rims (the section's and the axis's), which meet at the bead's top corner, where the plane
+  is tangent to the crown. Brett 12-08: a proper two-rim corner solve, no loosening of the
+  rim span's bar of an eighth of the tolerance.
+- Why it stalled: in the corner square `g = g0 + d h0 + d e H` (`zeros::off_corner`), every
+  zero lies within `sqrt(eps)` of one edge or the other, `eps = (|g0| + |h0|) / min |H|`.
+  `g0` and `h0` were bounded by the field's rounding (7e-14 and 1.4e-13, of the size of
+  the net's coordinates, about 40), while `H` is of the order of the square's side squared,
+  so the blur `sqrt(err / |H|)` was about 5.6e-6 mm in space at every level, over the bar.
+- scx now: the bound comes from the edges themselves, exactly. A plane's field is linear in
+  the net, `Z . (H - O W)` per control point, so its coefficients along the piece's edge are
+  summed exactly (`Implicit::plane_edge`, `scx_num::expansion`), with none of the field's
+  rounding. A square's coefficients on its piece of that edge are convex combinations of
+  them, so the exact field's `g0` is bounded by them at every level, and `h0` (whose
+  coefficients are `n / (i + 1)` times differences along the other edge) by `2 n` times the
+  other edge's. `Rules::edge_exact` hands them to `Cell::corner_spans` where the cell
+  carries the piece's field as made (`FieldRules::plain`, not a square made again about its
+  middle); `off_corner` takes the smaller of each bound. The bar is unchanged.
+- On the case: one corner's edges lie exactly in the plane (exact bounds 0, rounded up to
+  underflow), the other's within 8.9e-16 and 0; the double quotient's root is 1.2e-8 of the
+  piece (rounded field alone: 1.8e-7 and 3.3e-7), and `corner_spans` answers the whole
+  piece at level 0 instead of stalling at the floor.
+- Volumes match the pin's (its `bead_body`, legs `[6, 4]` and `[4, 6]` on the second
+  edge): 647.123889803847 and 638.840704496667, to 1e-8 relative.
+- Tests: scx-weld `beads_of_different_legs_round_an_outside_corner_blend_their_sections`
+  un-ignored, now also against the pin's volumes; scx-ssi
+  `exact_edges_bound_a_tangent_corner` (the corner bound on the rounding alone, with exact
+  edges at 0 and at 1e-17, and a looser exact bound keeping the rounding's) and
+  `a_planes_field_along_an_edge_is_bounded_exactly` (against `scx_testkit::rat` over the
+  tilted plane forms and both nets; 0 along an edge lying in the plane; `None` for the other
+  kinds). No pin test: the pin has no different-legs wrap test (its Q06 tests are equal
+  legs, already ported). Removed: none.
+- Ledger: no rows (scx's own field trace; the pin marches this curve).
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: added work: one exact sum per control point of two edges (a few expansions)
+  per corner square that reaches `corner_spans`, only where both edges are rim runs. Op-only
+  instructions:u (one pinned core, best of 3, weld call only): legs `[6, 4]` scx 3,360.9M
+  vs pin 2,530.2M (1.33x); legs `[4, 6]` scx 343.6M vs pin 3,249.5M (0.11x). Both refused
+  on main before this slice. Corpus case-cost: not run (per gate batch, by the coordinator).
+
+## blend-station-3 slice 1 as built (12-06, area-blend-station-3-1): BS2-2's cost, 3374 #15's check, a canal surface about a curved core
+
+- **Cost of BS2-2 (PF2398) on 3374 #15**, instructions:u on one pinned core, the whole blend-track case (calls #3, #12, #15), its two bodies' checks included as the suite runs them: main before BS2-2 (2996a9af9, #15 refused) 18.57 G; main after (6514f6ac8, #15 built) 242.61 G; this slice (#15's check slow-listed) 50.05 G. So #15's op, its volume and its contract check cost about 31.5 G more than main's refusal did, and #15's body check 192.6 G.
+- **Where the op's cost is.** About 7.4 G is the still ball's reading by curvature (`closed::still::by_curvature`), read twice: once by `tangent_roll::decide`'s first-station run (`still::stands`) and once by the whole run (`still::turned`), about 3.6 G each. Almost all of it is `Surface::invert` on the first round's NURBS face (`nurbs_invert::Index::search`, the global foot search) from `foot_on`: the 17 stations of `focal::along`, the focal steps and the 16 circle steps of `focal::still`. The two reads are the same; reading once is a cheap later win, not taken here (post-parity, T).
+- **Two other focal-reading cases** (`scx-blend` `bspline_ball`, the pin's #2652 block, read by curvature over a straight focal curve), each test alone, before/after BS2-2: `the_round_over_a_nurbs_round_of_its_radius_is_the_ball_s_piece` 442.74 M -> 444.20 M (+0.33%: the focal step's one extra foot and focal read, which stops at once on a straight core); `a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_with_its_fit` 104.97 M -> 104.97 M (refused before the still ball). The corpora were not searched for other cases reaching the focal reading.
+- **Why the check takes 10 s.** It is not the new round. `scx_check::check` reads #15's body as Warned with 18 undecided face pairs (#12's body: 16), and the time is spread over the part's cylinder x NURBS and cylinder x blend pairs (`cross::run_pairs`, each up to its budget share; none exhausts). The bore x first-round pairs dominate; the still ball's sphere pairs add under 0.2 s. #12's body is already slow-listed for the same cost (PF2126, 14 s). The edge-image measurement (`cross::band::image_gap`) is small (at most 16 k pieces an edge). #15 is now slow-listed under PF2126 as #12 is: 10-14 s a run on the servers, over the list's 10 s bar.
+- **Test.** `scx-blend` `closed::still::focal::tests::a_canal_surface_about_a_curved_core_collapses_onto_its_core`: the torus of tube 2 about the circle of radius 10 (a canal surface whose core is a circle), as its NURBS image so it is read by its curvature. At 25 points `focal_at` gives the core's point at the point's angle to 1e-9 and the core's tangent there to 1e-9; a ball 1e-4 off the tube's radius, or on the far side, gets no reading. Closed form, no pin answer needed. No tests removed.
+- sampled: none new (the `Owed::FocalSampled` reading is unchanged). retries: none. slow-downs: none added; BS2-2's own cost is measured above (3374 #15 built where main refused, so no built case got slower). solidcore bugs: none. pin-shape: none. Pin op on 3374 #15: not measured in this slice.
+
+### RD87 (PF2362, 20176 r1.9 #8): findings, not ported
+
+- The pin's plane-adjust solve, ported as `centre_near` (the third plane put again at each step through the middle of the two offset feet, normal to `m0 x m1`) and tried only where `open_centre_spine`'s first centre in the edge's plane at `ta` fails, does find a first centre on edge 13: (-23.427, -4.483, 23.973) from the edge's point (-21.477, -4.928, 22.355).
+- But the spine still is not built. Edge 13 is 0.17 long (march step 7.5e-4), and from that centre the centre curve does not run along the edge: it closes on itself in about 0.77 of arc length, a small loop round the 0.1 tube (the R2 corner cylinder's offset by the ball of 1.9), and never crosses the edge's end plane. The march stops at its 1024-step bound and the link is named as folding at t = 0. In the two runs it was found from two seeds, on two branches of the loop, one leaving along the edge and one across it.
+- So the centre locus over this short edge is a loop about the corner's axis, not a curve along it. A tube of 0.1 (0.002 at r 1.998) is nearly the still ball's collapsed offset (PF2398's class, where the radius equals the corner's). The pin's ADJUST stations land on that loop's points nearest each seed. Porting only the first centre's solve does not build the case. Not committed (no case gains; a retry that builds nothing is not added), so no RD87 row in parity-debt.md yet. The trial diff is kept for the successor in the coordinator's notes.
+## blend-roll-strip-2 slice 1 as built (12-06, area-blend-roll-strip-2-1): a chamfer ends on an earlier chamfer square to it, its rails through that chamfer's corners at the station (PF2359, part)
+
+- **Case.** blend-track's `13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449` (by @dudedagger42; the octahedron `|x| + |y| + |z| <= 10`, its twelve edges chamfered `sqrt(6)` one after another). The first equator chamfer is the plane `x + y = 8`, square to both neighbouring equator edges. The next equator chamfer's rails (on the two faces either side of its edge, at `z = ±2`) meet that plane exactly at its corners `(8, 0, ±2)`, and they meet it at the end's own station: the station's section is `x + y = 8` itself. #8 and #11 were refused `Unrolled Partway`. The rail through the corner `w` crossed two edges of its face at once, and row PF1007's tie rule (`leave::through_vertex`) read it as leaving onto the face that does not hold the end vertex. `plan::end_face_corner` did not take a leave at the station itself, so the plan recorded an overflow.
+- **Change.** `plan::end_face_corner` takes a leave at the station when two things hold. First, the rail leaves its plane face through that corner (`exits_at_corner`): the face's two edges at `w` bound its sector there, and the direction past the station (the edge's own, laid in the face's plane) lies in the other sector from the direction the rail came in by. Second, the end face's plane holds the station's whole section (`holds_section`: the certified station's feet, and for a curved section its centre, within the station's bound, the run's bound and the edge's accuracy). Both are decided in closed form on the body, before anything is built. PF1007's leaning wall's foot is a reflex corner of the front face, and the rail passes through it into the wall's front face, so it stays the tie's overflow (`over_ledge::a_ledge_rail_through_the_leaning_walls_foot` unchanged; it failed while the first test alone was in, which is why the second test exists). `runout::shape` reads such a leave as onto the end face through the same function.
+- pin -> scx: no ledger row moves. This is scx's own reading of a leave: the pin has no tie to break, and builds these calls through its own insertion.
+- **Results.** fillets_bt: #8 and #11 go from unsupported to built (scx 1261.3333333 and 1226.6666667; the pin's record matches, no differs bucket). The closed form (the cut octahedron is convex; each `z` section is a polygon whose area is quadratic in `z` between the breaks at `|z| = 2`, so Simpson's rule is exact on each piece) gives `3784/3` and `3680/3`. #23 and #26 move from `Unrolled Partway` to `geom_crossing`, the cause of the other six calls (slice 2). fillets_pin_tests, against main e804bedc8: two calls the pin refuses move, both still refused. pt-39e5ba4f goes from End(RunsOut) to Unrolled Crowded (the pin: no room). pt-2ed11842 is trace_stalled at another t; its case costs the same on main and on the branch, so this line is probably main's drift, not this change. The bless at the slice's base 7193ca304 also moved pt-24665c65, pt-4de5d014 and pt-da9de2e4, but main already carries those lines. The rig fillets count does not move.
+- **Tests.** scx-blend `octahedron_mitres::equator_chamfers_end_on_the_earlier_chamfers_square_to_them`: the octahedron built by `scx_make::polyhedron`, then the three equator chamfers in turn. It checks the closed-form volumes `1296`, `3784/3` and `3680/3` to 1e-9, the Full check (Solid, contract), no owed proofs, and 9/10/11 faces. Removed: none.
+- **Cost** (instructions:u, one pinned core, best of 3, the whole case through `t_fillets` with `SCX_FILLETS_ONLY`, main a7c96eac2 against the branch, same host). The octahedron case's 12 calls: 3.782G -> 6.249G. That is the two new builds, plus #23/#26 running on to `geom_crossing` before they refuse. The pin's op for #8/#11 was not measured (no pin probe for the blend-track corpus yet; recorder op-cost not run). PT calls (each a whole case, the no-match run is about 11M): pt-39e5ba4f 70.57M -> 80.19M (+13.6%; refused on both sides, it now refuses later, at the roll), pt-24665c65 1.5953G -> 1.5953G, pt-2ed11842 28.991G -> 28.991G, pt-4de5d014 526.7M -> 522.1M, pt-da9de2e4 50.76M -> 48.65M. The added work on every leave at a station is one station solve and a few dot products, and only where a rail leaves through a corner of its face with an end face across.
+- **Next (slice 2, not built).** The other six calls (#17 to #38: the upper and lower edges, each ending on the mitre of two equator chamfers) refuse `geom_crossing` at `round_cuts`. The end chain's shared edge (the two chamfers' ridge `x = 8, y = 0`) is crossed by the new chamfer past the rails' ends along the spine (at `(8, 0, 0)`, `sqrt 2` before the edge's start). `round_cuts` searches the round's box, and grows it only across the width (`re.expanded_vec(0, size.y)`, PT11g), so it never reaches along the spine. 16936 r1#5 (PF2360) is refused at the same site.
+- sampled: none. retries: none (both tests are closed-form classifications, decided up front). slow-downs: pt-39e5ba4f (refused on both sides) costs +13.6% as a whole case: it runs on to the roll. The octahedron case costs more because it now builds; the pin's op was not measured. solidcore bugs: none. pin-shape: none.
+### face-accuracy-4 slice 1 as built (12-09, PF2329 S3: scx-bodyq project and still_names)
+
+- A record counts where it is (12-08 PF2329 rulings; research 98 §8 item 3). New helpers in
+  `scx_bodyq::geom`: `on_face_or_rim` (a point on a face as a whole: the surface within the
+  face's own accuracy where the foot's uv is inside or near its loops, else an edge of the
+  face within that edge's record over its curve and ends, else an end vertex within its own)
+  and `rim_reach` (the coincidence of the boundary entity the point is at).
+- `scx_bodyq::project` (IN4 sampled trim and fitter): `sampled_cuts`, `keep` and the fitter's
+  intersector accuracy read `Face::accuracy`, not `Face::rim_accuracy`. The image lies on the
+  face's surface and its cuts are placed by the pcurves, whose bounds the face's accuracy
+  holds; an edge's record no longer stops the bisection at that record.
+- `scx_bodyq::still::lies_on` (a stored face reference): `on_face_or_rim` instead of the
+  trimmed distance against the whole rim's reach.
+- Tests: scx-bodyq `project_onto_body::a_sampled_cut_is_bisected_to_the_face_not_its_edges_record`
+  (a parabola onto a plate's top, side x = 10 recorded 1e-3: run ends at (0, 6.125, 2) and
+  (10, 6.125, 2) within 1e-5), `still_names::a_face_reference_is_on_its_face_within_its_own_accuracy_not_its_edges_record`
+  (unit cube, top edge recorded 1e-3: 5e-4 above the top's middle Moved, was Names; 5e-4 above
+  the edge's middle Names through the edge's record). Both fail on the old readers. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, same host, the test binary run on main's
+  readers and on this slice's, minus a run matching no test): the new projection test's op
+  944,501 -> 893,563; the still_names test's 995,410 -> 909,506 (on main both panic after the
+  op, so the paths differ). Whole files: `project_onto_body::` 304,062,962 -> 304,000,483,
+  `still_names::` 8,237,058 -> 8,163,867. Work added where a rim holds records: a finer
+  bisection (to the face's coincidence, at most the 64 halvings it had) and, in still_names,
+  one edge foot per edge of the face only when the face's own foot misses.
+- sampled: none. retries: none. slow-downs: none measured (the finer bisection and rim_reach's
+  edge feet are added work on faces whose rim records exceed the face's; not met in these
+  files' bodies). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 2 as built (12-09, PF2329 S3: scx-bodyq measure and rays)
+
+- `scx_bodyq::measure::normal_on` (face_normal_at, material_sides_at, classify_with_normals):
+  a point is on the face's surface within the face's own coincidence, else within the
+  coincidence of the rim edge or vertex it lies at (`geom::rim_reach`, slice 1), which is then
+  the band it reports; never the whole rim's largest record.
+- `measure::flat_over` (face_plane_normal of a NURBS or procedural face) recognizes the plane
+  within the face's own accuracy (the pin's `IsPlanar` at the face tolerance, which takes no
+  edge records); `face_square_level`'s tolerance is the face's own coincidence.
+- `scx_bodyq::rays::cast_in`: a face hit is a clean crossing past the face's own coincidence;
+  edges and vertices near the ray were already read on their own records (unclean cast).
+- Tests: scx-bodyq `measure::a_face_s_normal_and_level_read_its_own_accuracy_not_its_edges_record`
+  (10 mm cube, top edge recorded 1e-3: no normal 5e-4 above the top's middle, was +z; +z 5e-4
+  above the edge's middle; level tolerance < 1e-4, was 1e-3+), `tests::a_face_hit_is_clean_past_its_own_accuracy_not_its_edges_record`
+  (a ray up from 5e-4 below the unit cube's top crosses cleanly from the solid; was unclean).
+  Both fail on the old readers. `flat_over` has no test of its own (a NURBS face within 1e-3
+  of a plane bounded by a recorded edge): test-gaps line. Removed: none.
+- Cost (as slice 1): the measure test's op 1,117,411 -> 1,457,641 (+30%: the point 5e-4 off
+  the top's middle now reads four edge feet in `rim_reach` before it is refused; the old
+  reader stopped at the face's foot), whole `measure::` 14,201,856 -> 14,532,612 (+2.3%); the
+  ray test 1,953,649 -> 1,882,528; the crate's unit tests 1,543,613,220 -> 1,537,128,122.
+- sampled: none. retries: none. slow-downs: `normal_on` reads up to one edge foot per edge of
+  the face when a point misses the face's own coincidence (+30% on the test's op above; nothing
+  on points on the face). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 3 as built (12-09, PF2329 S3: scx-bodyq tight boxes)
+
+- `scx_bodyq::tight` face box: the face's raw box grown by the face's own accuracy, joined
+  with each rim edge's box (grown by its own record) and each recorded end vertex's ball;
+  the body box (`whole`) likewise adds each recorded edge and vertex where it is, after the
+  faces. The old reader grew the whole face box by the rim's largest record on every side.
+  The search's cap (`FaceIn::margin`) still takes the rim growth back off `Face::bounding_box`,
+  which grows by the rim's records.
+- Test: scx-bodyq `tight_box::a_record_grows_the_tight_box_only_where_it_is` (unit cube, the
+  top edge along y = 0 recorded 1e-3: the top's and the body's boxes reach 1e-3 past that
+  edge, and the far side y = 1 stays within the zone; was 1e-3 on every side). Fails on the
+  old reader. Removed: none.
+- Cost (as slice 1): whole `tight_box::` 15,621,315,204 -> 15,621,585,356 (+0.002%); the new
+  test's op 1,637,554 -> 1,574,040.
+- sampled: none. retries: none. slow-downs: one memoized edge box per recorded rim edge and one
+  ball per recorded vertex (+0.002% on the file). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 4 as built (12-09, PF2329 S3: scx-boolean pinch reach)
+
+- `scx_boolean::pinch::reach` (whether a face reaches past a candidate plane, tighter than its
+  box): a line's or arc's range is grown by the face's own accuracy and by that edge's and its
+  end vertices' own records; another edge's box (grown by its own record) by the face's
+  accuracy and its ends' records. The old reader grew every edge and uv part by the rim's
+  largest record.
+- Test: scx-boolean `pinch::tests::a_face_reaches_past_a_plane_by_its_own_accuracy_not_its_edges_record`
+  (unit block's top, edge y = 0 recorded 1e-3: against y = 1 + 5e-4 it lies below only, was
+  both; against y = -5e-4 at the recorded edge, both). Fails on the old reader. Removed: none.
+- Cost: three record reads per edge use; the whole crate's tests pass (866). The unit test's op
+  618,017 (old, stops at its first assert) -> 667,737.
+- sampled: none. retries: none. slow-downs: none (three reads per edge). solidcore bugs: none.
+  pin-shape: none.
