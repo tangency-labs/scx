@@ -70717,6 +70717,39 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
 
+## PF2432 as built (12-09): a NURBS face's lattice is bounded by the budget and the index, not 4e6
+
+brep-bench sweep/helical-pipe-forty-turns builds at truth but `scx-tess` refused its wall
+(`FaceTooFine`, "4000001 points are more than a mesh indexes"). The 4e6 (`grid.rs` `MAX_POINTS`)
+was a work cap on the lattice; a mesh's `u32` index holds a thousand times that, and an edge's
+segments are held to `u32::MAX / 4` (`edge.rs`).
+
+- **Pin:** `solidcore-tess` `mesher/mod.rs` divides each direction apart (`uv::divide`, at most
+  `MAX_LINES` 8192 lines), then `grid::thin` cuts the grid to `MAX_FACE_GRID` 150 000 points and
+  records `Cap::GridThinned`: the pin meshes the face but holds no chord there.
+- **Density:** checked, not changed. The wall needs about 300 000 lattice points a turn at the
+  runner's chord of 2.5e-4 (40 turns: 11.2M points, 22.4M triangles). The face's aspect is already
+  the best of the half octaves (0.25 against 0.276 by the bounds); the rest is the lattice side's
+  `SIDE` margin (0.8) and the mixed partial's term in the sag bound, both shared by every curved
+  face. A coarser lattice would need a looser bound.
+- **Change:** `MAX_POINTS = u32::MAX / 4`; `Grid::lattice` reads the `Budget` and refuses a lattice
+  of more points than the budget has left (the triangulation charges a unit a point, so it would
+  run out) as `TessError::Exhausted`, before laying the rest; past the index it is `FaceTooFine`
+  (`grid::too_many` names which).
+- **Cost:** no case under the old cap changes (the check is one comparison per cell). instructions:u
+  of every scx-tess test program, main against this branch, one pinned core: all 16 integration
+  programs within 0.03% (noise; `face` 328.64M against 328.64M, `curved` 54.31G against 54.30G); the
+  unit program is +16.5% only for the two new lattice tests, and 73 886 098 416 against
+  73 886 056 594 (-0.00006%) with those two skipped. There is no tess difftest. The forty-turn
+  pipe: 57 s, 3.5 GB peak, 11.2M points, against the pin's 150 000 (chord not held).
+- **Tests:** `grid.rs` `a_lattice_of_more_than_four_million_points_is_laid`,
+  `a_lattice_past_the_budget_is_refused_without_laying_past_it`; `scx-make/tests/helix_tess.rs`
+  (16 turns, over 4M points: every face's chord bound within the chord, volume within chord times
+  area of the closed form; a budget of 1e6 runs out). 22 s.
+- sampled: none. retries: none. slow-downs: the forty-turn pipe, 11.2M points against the pin's
+  capped 150 000 (declared; the pin's does not hold the chord). solidcore bugs: the pin's silent
+  grid thinning (`Cap::GridThinned` is recorded, the chord is not held; entry
+  `grid-thinned-chord-not-held` in docs/12; slow-down SD286). pin-shape: none.
 ## PF2065 as built (12-09, area-recognize-normal-1): a recognised surface takes the given normals' proved side
 
 - Cause: `scx_surface::recognize` oriented its result by the given normal at one point, the middle of the extent, and only by its sign. SolidCraft's #26882 (0.078 x 0.058 x 0.0104, file uncertainty 0.01) has side bands that are vertical extruded rational cubics 0.010368 tall. The horizontal plane through their middle is within 0.0052 of every point, so it was proved within the stated 0.01 and replaced faces whose normals are horizontal everywhere, a quarter turn from the plane's.
