@@ -4076,6 +4076,17 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
+/// Whether a node group's box `e` lies in a square of `abouts` at whose node some chain ends
+/// ([`split_at_joins`], row PF2528).
+fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -> bool {
+    chains.iter().filter_map(|c| c.ends).flatten().any(|end| {
+        let Open::Node(r) = end else { return false };
+        r.checked_sub(base)
+            .and_then(|k| abouts.get(k))
+            .is_some_and(|q| e.is_contained_by(q, 0.0))
+    })
+}
+
 /// [`trace`] by the field path, `side` the field side and its form.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn traced(
@@ -4137,6 +4148,8 @@ pub(super) fn traced(
     let mut floors = Vec::new();
     // The squares the cells' traces proved a saddle about them (row PF2415).
     let mut abouts: Vec<Extent2d> = Vec::new();
+    // The node groups on the cells' inner edges left to the floor join (row PF2528).
+    let mut joins: Vec<Extent2d> = Vec::new();
     // A cell read a square on a remade field within its exact band (Owed::BandNode, PF2450).
     let mut banded = false;
     // The pieces whose only answer is touches: a run of them along a curve may be a
@@ -4294,6 +4307,7 @@ pub(super) fn traced(
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
+        joins.extend(o.joins);
         banded |= o.banded;
     }
     // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
@@ -4344,6 +4358,7 @@ pub(super) fn traced(
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
+        joins.extend(o.joins);
         banded |= o.banded;
     }
     let mut chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
@@ -4454,6 +4469,12 @@ pub(super) fn traced(
         unresolved_at(ns.point(at), tol)
     })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
+    // Row PF2528: a node group on a cell's inner edge whose edges read no crossing has its
+    // node where a floor's end was joined, inside a square proved a saddle about it (one
+    // node at most there), and the crossing chain is split there; any other is refused.
+    if let Some(e) = joins.iter().find(|e| !joined_at(e, &chains, &abouts, base)) {
+        return Err(unresolved_at(ns.point(e.mid()), tol));
+    }
     // Owed::BandNode (row PF2450): a square read on a remade field inside its exact band
     // makes the answer Sampled (the exact surfaces' branch count at the node is owed). A later
     // `Owed::ScxRetry` takes the one slot: the retry is declared over the sampling.

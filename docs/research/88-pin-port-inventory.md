@@ -70017,6 +70017,52 @@ skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
 work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
 
+## ssi-node-gap-2 slice 1 as built (12-06, area-ssi-node-gap-2-1): a node group on its cell's edge (PF2528)
+
+**Gap.** NG1-1 (PF2516) reads a node group whose edges read no crossing one ring of graph squares
+out, but kept the old drop for a group touching its cell's edge. Instrumented on main, the
+booleans (394 calls), fillets and rig corpora and the offset replays reach that drop in one case
+only, `22186-free-caps-on-a-through-opening` (fillets #0 and its rig line): five groups, each at a
+corner of the traced extent (every cell side a rim), within the tolerance, with no graph square
+beside them holding an arc. The scx-ssi suite reaches it in 26766's wall
+(`node_join::field_path_crossings_are_bounded_away_from_their_proved_node` and
+`a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node`): one group on the fillet's `v = 5` knot
+line, an inner cell edge, at the node the PF2415 floor join places. No case reaches SC7-1's
+documented gap (a proved wide group that reads no crossing).
+
+**Pin.** `trace2d::crossing` clamps its crossing box to the cell (`(c.s - hs).max(0.0)`, ...) and
+takes the roots on the clamped box's edges, the cell's edge included, as the branches' ends;
+`emit_found` emits nothing for a crossing with no ends.
+
+**Change** (`scx_ssi::general::zeros::Cell::node_arcs`, `field::joined_at`). A group whose edges
+read no crossing and that is not proved clear of the exact zeros:
+- on the rim of the traced extent only: its ring is read as inside (NG1-1), cut by the rim, as the
+  pin's box is clamped. Where no graph square beside it holds an arc (`Ring::Empty`, new), nothing
+  of the zero set inside the extent leaves the group's box (its inner edges read no crossing, the
+  squares beside it hold no arc), so its branches leave by the rim inside the box: the pin's
+  crossing with no ends, dropped. Inside, `Ring::Empty` is still refused, and a square already
+  another group's still refuses (`Ring::Refused`).
+- on an inner cell edge (a knot line): the ring's other half is the next cell's squares, which the
+  cell cannot read. The group's uv box goes to `CellOut::joins`; after the floor join and
+  `split_at_joins`, the trace is refused `Unresolved` at it unless it lies in an about square
+  (`Cell::about`, one node at most there) at whose node some chain ends. In 26766 the floor's end
+  is joined there and the crossing chain split, so the answer is as before; anywhere no floor joins
+  one, the group no longer drops silently (the row's "or refuse").
+- SC7-1's gap: a node proved by `Rules::wide_node` is taken past the ring's grown-box check, as the
+  wide group itself is (its chords lie in the grown box, `err` its diagonal). No case reaches it.
+
+**Mapping.** `solidcore_ssi::patches::trace2d::crossing -> scx_ssi::general::zeros::Cell::node_arcs
++ Cell::ring + field::joined_at` (replaced, as before; ledger note added).
+
+**Tests.** `general::tests::rim_corner::a_node_group_on_a_rim_corner_with_nothing_beside_it_is_dropped`
+(new; fixture `pf2528_octant.txt`, the 22186 ask: a sphere octant against the plane through its
+centre holding its side; truth: within both boxes they meet only at the pole, a corner of both;
+the answer holds no branch and no node). It passes on main too (main drops by the old rule); it
+holds the rim rule against a refusal. The 26766 node_join tests now pass through the join check.
+Removed: none. The scx-ssi suite passes (377 lib tests and the integration programs).
+
+sampled: none. retries: none. slow-downs: see the slice report (a ring scan per rim group with no
+crossing, a containment check per inner-edge group). solidcore bugs: none. pin-shape: none.
 ## cfails3 slice 1 as built (12-06, area-cfails3-1): rails that meet at a run's end end at one point (PF2122, the pin's WR-594)
 
 **Case.** fillets/22151-fillet-wing-cusps-tangent-chain-r2#5 (rig) and fillets_pin_tests
