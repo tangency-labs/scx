@@ -14,7 +14,7 @@
 //! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
 //! | [`Flaw::SidesOverlap`] | the two sides of an open direction run together over a stretch within the section tolerance, proved (base test 6) | neither of the above |
 //! | [`Flaw::InternalPole`] | the active control points of a patch side at an interior knot coincide (test 2) | not a point or curve |
-//! | [`Flaw::DegenerateRow`] | an interior control row or column is point sized (test 3) | no pole |
+//! | [`Flaw::DegenerateRow`] | an interior control row or column is point sized (test 3), and [`NurbsSurface::certify_regular`] does not prove the normal vanishes nowhere | no pole |
 //! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and neither knot refinement shows the net monotone nor [`NurbsSurface::certify_unfolded`] proves the surface turns back nowhere (test 5, "a planar control net that doubles back on itself") | no pole or row |
 //!
 //! Test 1 of the pin (a knot repeated more than the degree) is the constructor's refusal
@@ -41,6 +41,15 @@
 //! zigzags its refinement does not straighten; a surface that does fold has a cusp, where
 //! the normal vanishes, or reverses across a line, so the proof fails there and the flag
 //! stays. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
+//!
+//! A second step past it (PF2123): a point-sized interior row that test 3 reads is cleared
+//! where the surface is proved regular ([`NurbsSurface::certify_regular`]: its normal
+//! vanishes nowhere). A row the surface does not pass through is an off-surface control
+//! point: a smooth loft through circles of radii 20, 10, 20 puts its middle row at the axis
+//! (`2 * 10 - (20 + 20) / 2 = 0`) while every section of the surface is a circle of radius
+//! at least 10. A row that does pinch the surface makes its normal vanish on the pinch, so
+//! the proof fails there and the flag stays. Cleared, the net goes on to test 5, as the
+//! pin's gating runs it on a net without a degenerate row.
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
@@ -81,7 +90,7 @@ pub enum Flaw {
         knot: f64,
     },
     /// The interior control row (`axis` U: net row `index`) or column (V: net column
-    /// `index`) is point sized.
+    /// `index`) is point sized, and the surface is not proved regular there (PF2123).
     DegenerateRow {
         /// U for a row of the net, V for a column.
         axis: ParamAxis,
@@ -172,7 +181,9 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
     // already reported every such net.
     if let Some(pole) = internal_pole(s, &net, NET_TOL) {
         flaws.push(pole);
-    } else if let Some(row) = degenerate_row(&net, NET_TOL) {
+    } else if let Some(row) = degenerate_row(&net, NET_TOL)
+        && !proved_regular(s)
+    {
         flaws.push(row);
     }
     if flaws.len() == base_flaws {
@@ -507,6 +518,14 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
             let col: Vec<Point3> = net.iter().filter_map(|r| r.get(j).copied()).collect();
             advances(&col)
         })
+}
+
+/// Whether the normal of `s` is proved to vanish nowhere ([`NurbsSurface::certify_regular`]),
+/// which clears a degenerate interior row (PF2123): the row pinches nothing.
+// perf: runs only on a net test 3 flags (one in the rig, the r20-r10-r20 loft); the
+// per-patch `X'^4` forms of `certify_regular`, as test 5's clearing (PF1532).
+fn proved_regular(s: &NurbsSurface<3>) -> bool {
+    s.certify_regular().is_ok_and(|r| r == Regularity::Regular)
 }
 
 /// Whether `s` is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]), the

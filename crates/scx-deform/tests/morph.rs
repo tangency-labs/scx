@@ -214,6 +214,49 @@ fn parallel_planes_translate() {
     }
 }
 
+/// PF2329 (research 98): a body flush with the base's domain whose top edge along `y = 0`
+/// is recorded 1e-3 still reads as inside it, so the parallel planes move it by the exact
+/// translation: the box taken back off each face is its rim's growth, not the faces'
+/// accuracies (which no longer hold an edge's record).
+#[test]
+fn a_recorded_edge_keeps_a_flush_body_inside_the_domain() {
+    let d = square(0.0, 10.0);
+    let up = plane_at(Point3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 0.0));
+    let m = map(
+        reference(xy(), d),
+        reference(up, d),
+        Projection::Normal,
+        Carry::NormalToNormal,
+        1.0,
+    );
+    let plain = block([10.0, 10.0, 4.0]);
+    let top = plain
+        .edges()
+        .find(|e| {
+            e.bounding_box().is_some_and(|b| {
+                let m = b.mid();
+                m.y.abs() < 1e-2 && (m.z - 4.0).abs() < 1e-2
+            })
+        })
+        .unwrap();
+    let mut e = plain.edit();
+    e.edge_mut(top.id()).unwrap().accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(mm(1e-3)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let (b, _) = e.finish(&Document::default()).unwrap();
+    assert!(
+        b.bounding_box().is_some_and(|x| x.min().y < -1e-3),
+        "the body's box holds the edge's record"
+    );
+    let out = run(&b, &m, Faces::All, 1e-2).unwrap();
+    assert!((vol(&out) - 400.0).abs() <= 1e-9);
+    assert!(kinds(&out).iter().all(|k| *k == "plane"));
+    for (p, q) in points(&b).into_iter().zip(points(&out)) {
+        near(q, p + Vec3::new(0.0, 0.0, 5.0), 1e-12);
+    }
+}
+
 /// A plane carried to a congruent plane turned a quarter about `z` and moved to `x = 20` is
 /// that rotation: every vertex lands where the pointwise map sends it.
 #[test]

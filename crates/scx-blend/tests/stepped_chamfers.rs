@@ -20,7 +20,7 @@ use scx_blend::{
 };
 use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch};
+use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{MassSpec, RelAccuracy, edge_length, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
@@ -1255,5 +1255,83 @@ fn the_slope_and_up_edges_are_the_pins_blend() {
                 "{size:?}: {v} against {truth}, {off:e}"
             );
         }
+    }
+}
+
+/// Row `PF2402`, the Join side (ruled 12-09, option (a)): where a run's rail crosses the
+/// cove's split on its way to a vertex the chain meets (no free end), the round runs on over
+/// the split whole and its rail is split at the crossing, the pin's shape (pin ba1011fe0d,
+/// probed 12-09 on this part, `RailXEdgeuse`: a vertex on the split whose faces are the
+/// cove's two and the one blend face, at the same height as here). The cove edge alone and
+/// the four edges up the front, chamfered and rounded where both kernels build. The split
+/// is trimmed back to the crossing's vertex; the vertex's two other edges are
+/// the rail's, one on each cove face, both on the one face the blend made. The vertex lies
+/// on the split's plane (`y = 29`) within its own recorded accuracy (the zone without one).
+#[test]
+fn a_rail_crossing_the_split_toward_a_join_is_split_there_on_one_blend_face() {
+    let part = part();
+    let old: Vec<FaceId> = part.faces().map(scx_brep::Face::id).collect();
+    // the edges, the size, the crossing's height on the pin
+    let rows: [(&[[f64; 3]], Size, f64); 6] = [
+        (&[COVE], chamfer(0.5), 13.5),
+        (&[COVE], chamfer(1.0), 13.0),
+        (&[COVE], round(0.5), 13.5),
+        (&[COVE], round(1.0), 13.0),
+        (&[DOWN, COVE, SLOPE, UP], chamfer(0.5), 13.389_184),
+        (&[DOWN, COVE, SLOPE, UP], chamfer(1.0), 12.778_369),
+    ];
+    for (at, size, z) in rows {
+        let asks = set_ask(&part, at, size.clone());
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        let shown = format!("{} edges {size:?}", at.len());
+        let split: Vec<Edge<'_>> = out
+            .edges()
+            .filter(|e| e.fins().all(|f| on_cove(&out, f.face)))
+            .collect();
+        assert_eq!(
+            split.len(),
+            1,
+            "{shown}: the split is trimmed back to the rail"
+        );
+        let v = *split[0]
+            .ends()
+            .iter()
+            .min_by(|a, b| {
+                let dz = |v: &VertexId| (out.vertex(*v).unwrap().point().z - z).abs();
+                dz(a).total_cmp(&dz(b))
+            })
+            .unwrap();
+        let vertex = out.vertex(v).unwrap();
+        let p = vertex.point();
+        assert!(
+            (p.z - z).abs() <= 1e-6,
+            "{shown}: {p:?} against the pin's z {z}"
+        );
+        let zone = out.resolution().zone().mm();
+        let claim = vertex
+            .accuracy()
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        assert!(
+            (p.y - 29.0).abs() <= claim,
+            "{shown}: {p:?} off the split, {claim:e}"
+        );
+        let rails: Vec<Edge<'_>> = vertex
+            .edges()
+            .filter(|e| split.iter().all(|s| s.id() != e.id()))
+            .collect();
+        assert_eq!(rails.len(), 2, "{shown}");
+        let mut blend_faces = Vec::new();
+        let mut coves = Vec::new();
+        for r in &rails {
+            let faces: Vec<FaceId> = r.fins().map(|f| f.face).collect();
+            assert_eq!(faces.len(), 2, "{shown}");
+            coves.extend(faces.iter().copied().filter(|f| on_cove(&out, *f)));
+            blend_faces.extend(faces.iter().copied().filter(|f| !old.contains(f)));
+        }
+        coves.sort();
+        coves.dedup();
+        blend_faces.dedup();
+        assert_eq!(coves.len(), 2, "{shown}: one rail edge on each cove face");
+        assert_eq!(blend_faces.len(), 1, "{shown}: both on the one blend face");
     }
 }

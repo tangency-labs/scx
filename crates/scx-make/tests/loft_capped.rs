@@ -212,6 +212,22 @@ fn a_capped_loft_through_circles_is_its_solid_of_revolution() {
     }
 }
 
+/// The rig's `ladder/04-spline-profiles/007-loft-three-circles` (PF2123): circles of radii
+/// 20, 10, 20 at z = 0, 20, 40 skin to the surface whose section at `v` is the circle of
+/// radius `20 - 40 v + 40 v^2` (at least 10) at `z = 40 v`, volume `22400 pi / 3`. Its middle
+/// control row is the point `(0, 0, 20)` (`2 * 10 - (20 + 20) / 2 = 0`), off the surface:
+/// the Full check proves the surface regular and passes it clean.
+#[test]
+fn a_waisted_loft_whose_middle_row_is_a_point_checks_clean() {
+    let s = [
+        circle(20.0, 0.0, true),
+        circle(10.0, 20.0, true),
+        circle(20.0, 40.0, true),
+    ];
+    let m = built(&s, 2);
+    near(volume(&m.body), 22400.0 * PI / 3.0);
+}
+
 /// A circle to a point is a cone, capped at the circle only.
 #[test]
 fn a_capped_loft_to_a_point_is_a_cone() {
