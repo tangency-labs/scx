@@ -45,7 +45,15 @@
 //! whose bends part) the strip is cut **wide**,
 //! `allowed - acc`: every point in it has `sd` at most `allowed`, and nothing there
 //! crosses (row `PF81`: such faces are otherwise searched along their whole common rim,
-//! where they part more slowly than the tolerance resolves). Other pairs cut every strip
+//! where they part more slowly than the tolerance resolves). So too, on a pair that shares
+//! vertices and no edge, each side that is a curve edge's pcurve ending at a shared vertex
+//! (row `PF2470`): two drafted walls either side of a kink's corner face meet only at its
+//! bottom vertex, within a wedge about `1e-5` radians wide, far inside what the corner's
+//! ball can resolve ("Shared corners" below), and their nets' pads leave no narrow strip,
+//! so the asks met the near-coincident walls at the vertex and refused there. Cut wide,
+//! each wall's strip along its corner edge holds every point that close to its boundary
+//! (the proof above), and what is left of the two is apart by about twice the strip.
+//! Chosen from the topology before anything is asked. Other pairs and sides cut every strip
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
@@ -880,11 +888,37 @@ fn pair(
                 .entry((f.id(), false))
                 .or_insert_with(|| band::axis_speeds(net, bx))
         });
+        // On a pair meeting only at shared vertices, the sides along the curve edges that end
+        // there are cut wide (module doc, "Rim strips"; row PF2470), chosen from the topology
+        // before anything is asked.
+        let at_corners: Vec<VertexId> = if shared.is_empty() {
+            corners(body, a, b).iter().map(|k| k.vertex).collect()
+        } else {
+            Vec::new()
+        };
+        let corner_wide = on_net.map(|acc| (allowed - acc).max(0.0));
+        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
         let (Some(ia_box), Some(ib_box)) = (
-            inner(a, &nets[0], ea, face_speeds[0].as_ref(), narrow[0], wide[0])
-                .and_then(|x| narrow::less(x, &ends[0])),
-            inner(b, &nets[1], eb, face_speeds[1].as_ref(), narrow[1], wide[1])
-                .and_then(|x| narrow::less(x, &ends[1])),
+            inner(
+                a,
+                &nets[0],
+                ea,
+                face_speeds[0].as_ref(),
+                narrow[0],
+                wide[0],
+                at_a,
+            )
+            .and_then(|x| narrow::less(x, &ends[0])),
+            inner(
+                b,
+                &nets[1],
+                eb,
+                face_speeds[1].as_ref(),
+                narrow[1],
+                wide[1],
+                at_b,
+            )
+            .and_then(|x| narrow::less(x, &ends[1])),
         ) else {
             // A face wholly within its strips (or its narrow ends) scores within them
             // everywhere.
@@ -1703,7 +1737,11 @@ enum Cut {
 /// `|S_v|`) over `uv` (`axes`, [`band::axis_speeds`] of `s` over `uv`: [`Surface::along`]
 /// on the three axes); `uv` whole when that bound is not finite (`axes` `None`). A sheet's
 /// free edge counts as a seam here, which cuts less. `s` is the face's surface as the pair is
-/// asked (a blend's exact net, [`as_asked`]).
+/// asked (a blend's exact net, [`as_asked`]). `corner` is `(w, vertices)`: a side whose
+/// strip at `w` holds the whole pcurve of a curve edge ending at one of `vertices` is cut
+/// at `w` where it is cut wide (module doc, "Rim strips", row `PF2470`): the same proof as
+/// the wide strip, for a pair meeting only at those vertices.
+#[allow(clippy::too_many_arguments)]
 fn inner(
     face: Face<'_>,
     s: &Surface,
@@ -1711,6 +1749,7 @@ fn inner(
     axes: Option<&band::AxisSpeeds>,
     narrow: f64,
     wide: f64,
+    corner: (f64, &[VertexId]),
 ) -> Option<Extent2d> {
     let Some(axes) = axes else {
         return Some(uv);
@@ -1730,6 +1769,41 @@ fn inner(
     };
     let (hn, hw) = (width(narrow), width(wide.max(narrow)));
     let spans = [uv.x_interval(), uv.y_interval()];
+    // Each side's wide width: `wide`, or the corner's along a curve edge ending at one of its
+    // vertices whose pcurve lies wholly in that strip.
+    let mut hw = hw.map(|w| [w; 2]);
+    let (corner_w, at_corners) = corner;
+    if !at_corners.is_empty() {
+        let hc = width(corner_w.max(wide).max(narrow));
+        for u in face.uses() {
+            let e = u.edge();
+            if !e.ends().iter().any(|v| at_corners.contains(v)) {
+                continue;
+            }
+            let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
+                (e.shape(), u.geom())
+            else {
+                continue;
+            };
+            let en = curve.enclose_over(interval.min(), interval.max());
+            for ((w, x), (along, c)) in hw
+                .iter_mut()
+                .zip(&spans)
+                .zip([(en.x, hc[0]), (en.y, hc[1])])
+            {
+                if !along.is_finite() {
+                    continue;
+                }
+                let [low, high] = w;
+                if along.hi <= x.min() + c {
+                    *low = low.max(c);
+                }
+                if along.lo >= x.max() - c {
+                    *high = high.max(c);
+                }
+            }
+        }
+    }
     let domain = s.domain();
     // Per direction, how its low and high sides may be cut: never on a face with no loop,
     // nor across a closed direction the box spans a whole period of.
@@ -1780,7 +1854,8 @@ fn inner(
                 sides.iter_mut().zip(&spans).zip(dirs).enumerate()
             {
                 let near = |h: f64| [along.lo <= x.min() + h, along.hi >= x.max() - h];
-                for (cut, wide_near) in side.iter_mut().zip(near(w)) {
+                let wide_near = [along.lo <= x.min() + w[0], along.hi >= x.max() - w[1]];
+                for (cut, wide_near) in side.iter_mut().zip(wide_near) {
                     if wide_near && *cut == Cut::Wide {
                         *cut = Cut::Narrow;
                     }
@@ -1806,12 +1881,12 @@ fn inner(
         .iter_mut()
         .zip(spans.iter().zip(sides).zip(hw.into_iter().zip(hn)))
     {
-        let by = |c: Cut| match c {
+        let by = |c: Cut, w: f64| match c {
             Cut::Wide => w,
             Cut::Narrow => h,
             Cut::Whole => 0.0,
         };
-        let (a, b) = (x.min() + by(low), x.max() - by(high));
+        let (a, b) = (x.min() + by(low, w[0]), x.max() - by(high, w[1]));
         if a > b {
             return None;
         }
@@ -4145,7 +4220,15 @@ mod tests {
         };
         assert!(face.surface().to_nurbs(&long).is_err());
         let axes = band::axis_speeds(face.surface(), long);
-        let cut = inner(face, face.surface(), long, axes.as_ref(), 1e-9, 1e-9);
+        let cut = inner(
+            face,
+            face.surface(),
+            long,
+            axes.as_ref(),
+            1e-9,
+            1e-9,
+            (0.0, &[]),
+        );
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
