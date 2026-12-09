@@ -22,13 +22,13 @@
 13706-chamfer-cylinder-rim-to-the-apex-d5#3 built truth pin=built -
 13706-chamfer-octahedron-all-edges-in-one-call-d2-449#5 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#5 built - pin=built -
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 unsupported - pin=built BL16: blend_unrolled Partway
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 unsupported - pin=built BL16: blend_unrolled Partway
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#14 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#17 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#20 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 unsupported - pin=built BL16: blend_unrolled Partway
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 unsupported - pin=built BL16: blend_unrolled Partway
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 unsupported - pin=built geom_crossing
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#29 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 unsupported - pin=built geom_crossing
@@ -183,7 +183,7 @@
 3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#3 built - pin=built -
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#12 built - pin=built -
-3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 1.0224673807016655 is not proved (no Newton root))
+3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 built - pin=built -
 3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step#5 built - pin=built -
 3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1#5 built truth pin=built -
 3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built truth pin=refused -

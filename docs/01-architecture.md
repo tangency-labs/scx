@@ -1033,6 +1033,10 @@ impl Document {
 - A `Document` is a value describing the space bodies live in. It does not hold bodies.
 - An app keeps its bodies however it likes and stores the `Document` beside them; `scx-record` has a
   slot for it.
+- A blend face whose spine is joined (07 §3 item 6) is written as the record kind `blend_spined`
+  (format version 14): the spine's pieces, then the ordinary blend face with the own curve as its
+  spine. Older records wrote a joined spine as one NURBS curve and read back as that; they are not
+  converted (no compatibility codec), and a body built again on open writes the new kind.
 
 **C9. Session or no session.**
 

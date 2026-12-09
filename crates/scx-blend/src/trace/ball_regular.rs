@@ -252,12 +252,12 @@ fn moves_rigidly(tracer: &Tracer<'_>) -> bool {
         return false;
     }
     // a line moves along `dir`; a circle turns about the axis through `centre` along `dir`
-    let (centre, dir, turns) = match blend.spine() {
-        Curve::Line(l) => match l.direction().normalized() {
+    let (centre, dir, turns) = match blend.spine().single() {
+        Some(Curve::Line(l)) => match l.direction().normalized() {
             Some(d) => (l.origin(), d.as_vec(), false),
             None => return false,
         },
-        Curve::Circle(c) => (c.frame().origin(), c.frame().z().as_vec(), true),
+        Some(Curve::Circle(c)) => (c.frame().origin(), c.frame().z().as_vec(), true),
         _ => return false,
     };
     // the axes' positions to the resolution their directions are judged to (the pin's

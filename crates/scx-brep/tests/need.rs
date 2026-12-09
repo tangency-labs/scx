@@ -109,7 +109,11 @@ fn an_edge_off_its_face_needs_the_gap() {
             .unwrap()
             .unwrap();
         if tops.contains(&e.id()) {
-            assert!(gap >= d && gap <= d + z, "{gap}");
+            // The lift as the plane holds it: its origin `SIDE + d` rounded, 5.5e-16 under
+            // `d` (exact: within a factor of two of `SIDE`, Sterbenz). The gap's closed form
+            // reads it to its last digits (PF2235), so the bar is the lift made, not asked.
+            let made = (SIDE + d) - SIDE;
+            assert!(gap >= made && gap <= made + z, "{gap}");
             let need = edge_need(
                 e,
                 lifted.resolution(),

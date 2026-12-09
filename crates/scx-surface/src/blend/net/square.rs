@@ -82,7 +82,7 @@ fn square(blend: &Blend) -> Option<ExtrusionRound> {
     if !(axis.cross(n).length() <= gamma(16)) {
         return None;
     }
-    let Curve::Nurbs(spine) = blend.spine() else {
+    let Some(Curve::Nurbs(spine)) = blend.spine().single() else {
         return None;
     };
     let o = frame.origin();

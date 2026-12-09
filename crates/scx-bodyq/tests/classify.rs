@@ -232,3 +232,51 @@ fn refusals_and_limits() {
         Ok(PointClass::In(RegionId::OUTSIDE))
     );
 }
+
+/// Research 98 (PF2329 S3, `on_entity`): a face is met within its own accuracy, not its rim's.
+/// The unit cube's edge along y = 0 on the top face records 1e-3: a point 5e-4 above the
+/// top's middle is outside (the whole rim's reach read it as on the top face), and a point
+/// 5e-4 above that edge's middle is on the edge, through the edge's own record.
+#[test]
+fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
+    let cube = common::unit_cube();
+    let near = |v: f64, w: f64| (v - w).abs() < 1e-2;
+    let Some(edge) = cube.edges().find(|e| {
+        e.bounding_box()
+            .is_some_and(|b| near(b.mid().y, 0.0) && near(b.mid().z, 1.0))
+    }) else {
+        panic!("the top edge along y = 0")
+    };
+    let mut d = cube.edit();
+    let Some(g) = d.edge_mut(edge.id()) else {
+        panic!("edge")
+    };
+    let Some(acc) = scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(1e-3)) else {
+        panic!("accuracy")
+    };
+    g.accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+        acc,
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let Ok((body, _)) = d.finish(&Document::default()) else {
+        panic!("finish")
+    };
+    let Some(top) = body.faces().find(|f| {
+        f.bounding_box()
+            .is_some_and(|b| near(b.min().z, 1.0) && near(b.max().z, 1.0))
+    }) else {
+        panic!("top")
+    };
+    assert!(
+        top.rim_accuracy().is_some_and(|a| a.length().mm() >= 1e-3),
+        "the top's rim holds the edge's record"
+    );
+    assert_eq!(
+        class(&body, [0.5, 0.5, 1.0 + 5e-4]),
+        PointClass::In(RegionId::OUTSIDE)
+    );
+    assert_eq!(
+        class(&body, [0.5, 0.0, 1.0 + 5e-4]),
+        PointClass::On(Entity::Edge(edge.id()))
+    );
+}

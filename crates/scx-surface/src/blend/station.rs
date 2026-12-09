@@ -543,7 +543,7 @@ pub(super) fn spine_over<const N: usize>(
 ) -> CurveJet<N, Ivl> {
     let spine = blend.spine();
     if ts.lo == ts.hi {
-        spine.jet_over::<Ivl, N>(ts, side)
+        spine.jet_over::<N>(ts, side)
     } else {
         spine.enclose_derivs_continued::<N>(ts)
     }

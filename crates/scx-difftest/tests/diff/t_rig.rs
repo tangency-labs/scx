@@ -844,6 +844,10 @@ fn rig_307_touch_line_copies_open_as_edges_of_four_fins() {
 /// PF1541 (check20): a crease whose pcurve runs through a face's box is banded by a tube
 /// now, so one of the two has its bands proved and is asked as nets: still refused, by the
 /// intersector (`Unresolved`), the other still as procedural.
+/// PF2404: a smooth joint whose pcurve slants across a box side past the allowance is tubed
+/// where a face is procedural, so the other pair is banded and asked as nets too: refused by
+/// the intersector (`Unresolved`) as well, at the same corner (57, 35, 20). Both stay
+/// undecided.
 #[test]
 fn rig_021_blend_faces_are_asked_as_their_nets() {
     let (found, refused) = round_then_cross(
@@ -867,7 +871,7 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
         .iter()
         .filter(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. }))
         .count();
-    assert_eq!((procedural, unresolved), (1, 1), "{refused:?}");
+    assert_eq!((procedural, unresolved), (0, 2), "{refused:?}");
 }
 
 /// PF1579: 1207's r0.5 round of the bar's top edge after the boss arc round (recorded `b17`,

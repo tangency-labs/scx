@@ -450,6 +450,16 @@ impl Rules for FieldRules<'_> {
         wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
+    /// A plane's field along the piece's edge `k`, summed exactly over the net's control
+    /// points there ([`Implicit::plane_edge`]), where the cell carries the piece's field as
+    /// made.
+    fn edge_exact(&self, k: usize) -> Option<f64> {
+        if !self.plain {
+            return None;
+        }
+        self.form.plane_edge(self.net, k)
+    }
+
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
     }
@@ -1742,7 +1752,8 @@ fn runs_from(
     // Seams.
     let periods = periods(out.fs, out.fe, out.bar);
     let mut result = Vec::new();
-    for (mut vs, ends) in pieces {
+    for (vs, ends) in pieces {
+        let mut vs = past_poles(out, vs, periods, chain.sag, budget, stop)?;
         let mut jumps = seam_jumps(out, &vs, periods, chain.sag);
         // A loop's closing pair (its last vertex to its first) is one of its chords too: a
         // loop the trace started just past a seam crosses it there alone (PF2135: a bore's
@@ -2064,6 +2075,82 @@ fn pole_on(
         let dist = (a.p + d * t - pole.point).length();
         (dist <= reach).then_some((pole, t, dist))
     })
+}
+
+/// The halvings [`past_poles`] takes of one chord at most: past them the chord is below a
+/// micron in a metre's run, which no pole passage outlasts.
+const PAST_POLE_HALVINGS: usize = 30;
+
+/// `vs` with points added on the chords that cross a seam beside a pole (PF2235): a branch
+/// that passes a sphere's pole 1e-4 off it sweeps the field uv's `u` through half a period in
+/// a few chords, so one of them crosses the seam meridian with a step in uv larger than
+/// [`seam_cut`] takes for a seam (an eighth of a period), yet the pole is farther from it
+/// than its bound, so it is no pole cut either. Such a chord is halved in the net uv, the
+/// half that crosses the seam kept, until that half's step is a seam's or the pole lies
+/// within its bound; each point added lies on the chord, so it keeps the chord's ends'
+/// bound plus the sag, as [`crossed`]'s points do. Added work: none on a chord [`seam_cut`]
+/// would have cut; it refused every chord this splits. A point found outside the extent
+/// stops the halving, and the chord keeps its refusal.
+fn past_poles(
+    out: &Out<'_>,
+    vs: Vec<Placed>,
+    periods: [Option<f64>; 2],
+    sag: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, SsiError> {
+    let [pu, pv] = periods;
+    let unwrap =
+        |x: f64, near: f64, p: Option<f64>| p.map_or(x, |p| x - p * ((x - near) / p).round());
+    let jumps = |a: &Placed, b: &Placed| {
+        pu.is_some_and(|p| (b.q.x - a.q.x).abs() > 0.5 * p)
+            || pv.is_some_and(|p| (b.q.y - a.q.y).abs() > 0.5 * p)
+    };
+    let too_long = |a: &Placed, b: &Placed| {
+        let bq = Point2::new(unwrap(b.q.x, a.q.x, pu), unwrap(b.q.y, a.q.y, pv));
+        let step = (bq - a.q).length();
+        pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p)
+    };
+    let refused = |a: &Placed, b: &Placed| {
+        jumps(a, b) && too_long(a, b) && pole_on(out, a, b, periods, sag).is_none()
+    };
+    if !vs.windows(2).any(|w| matches!(w, [a, b] if refused(a, b))) {
+        return Ok(vs);
+    }
+    let mut result: Vec<Placed> = Vec::with_capacity(vs.len() + PAST_POLE_HALVINGS);
+    for v in vs {
+        if let Some(a) = result.last().copied()
+            && refused(&a, &v)
+        {
+            let err = up(a.err.max(v.err) + sag);
+            let mut added: Vec<(f64, Placed)> = Vec::new();
+            let (mut lo, mut hi) = ((0.0, a), (1.0, v));
+            for _ in 0..PAST_POLE_HALVINGS {
+                budget.charge(1)?;
+                stop.check()?;
+                let t = 0.5 * (lo.0 + hi.0);
+                let m = out.place(a.uv + (v.uv - a.uv) * t, err, budget, stop)?;
+                if !m.inside {
+                    break;
+                }
+                added.push((t, m));
+                if jumps(&lo.1, &m) {
+                    hi = (t, m);
+                } else if jumps(&m, &hi.1) {
+                    lo = (t, m);
+                } else {
+                    break;
+                }
+                if !refused(&lo.1, &hi.1) {
+                    break;
+                }
+            }
+            added.sort_by(|x, y| x.0.total_cmp(&y.0));
+            result.extend(added.into_iter().map(|(_, m)| m));
+        }
+        result.push(v);
+    }
+    Ok(result)
 }
 
 /// The two sides of the seam crossing between `a` and `b`: the end of the piece before (on

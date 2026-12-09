@@ -541,7 +541,9 @@ impl Run<'_> {
         let mut fail: Option<BodyqError> = None;
         let res: Res<()> = (|| {
             for face in self.body.faces() {
-                let margin = self.margin(face.rim_accuracy().map(|a| a.length().mm()));
+                // The face's own accuracy; its edges' and vertices' records are added below,
+                // each where it is (research 98, PF2329 S3).
+                let margin = self.margin(face.accuracy().map(|a| a.length().mm()));
                 self.floor = so_far.floor(margin);
                 let raw = self.face_raw(face)?;
                 so_far.add(raw, self.floor, margin, face.bounding_box());
@@ -551,7 +553,9 @@ impl Run<'_> {
                 });
             }
             for edge in self.body.edges() {
-                if edge.is_wire() {
+                // A wire edge, or a face's edge whose own record grows its box past its faces'
+                // (its raw box is the one the face's search read, memoized).
+                if edge.is_wire() || edge.accuracy().is_some() {
                     let margin = self.margin(edge.accuracy().map(|r| r.acc.length().mm()));
                     let raw = self.edge_raw(edge.id())?;
                     so_far.add(raw, UNSEEDED, margin, edge.bounding_box());
@@ -561,6 +565,11 @@ impl Run<'_> {
                 }
             }
             for v in self.body.vertices() {
+                // A vertex's own record, where it is.
+                if v.edges().next().is_some() && v.accuracy().is_some() {
+                    let b = self.entity(Entity::Vertex(v.id()))?;
+                    so_far.add(b, UNSEEDED, 0.0, None);
+                }
                 if v.edges().next().is_none() {
                     let b = self.entity(Entity::Vertex(v.id()))?;
                     so_far.add(b, UNSEEDED, 0.0, None);
@@ -835,9 +844,26 @@ impl Run<'_> {
         // of many spans may have none); the search does not need it.
         let loose = face.bounding_box();
         let raw = self.face_raw(face)?;
-        let acc = face.rim_accuracy().map(|a| a.length().mm());
-        let out = grown(Some(raw.outer), self.margin(acc))
+        // The face's own accuracy over the whole, then each rim edge and vertex grown by its
+        // own record: a record counts where it is (research 98, PF2329 S3).
+        let acc = face.accuracy().map(|a| a.length().mm());
+        let mut out = grown(Some(raw.outer), self.margin(acc))
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() }))?;
+        let mut rim = BTreeSet::new();
+        for u in face.uses() {
+            let edge = u.edge();
+            if !rim.insert(edge.id()) {
+                continue;
+            }
+            if edge.accuracy().is_some() {
+                out = out.union(self.edge_box(edge.id())?.outer);
+            }
+            for v in [edge.start(), edge.end()] {
+                if v.accuracy().is_some() {
+                    out = out.union(self.entity(Entity::Vertex(v.id()))?.outer);
+                }
+            }
+        }
         Ok(TightBox {
             inner: raw.inner,
             outer: loose.and_then(|l| out.intersect(l)).unwrap_or(out),
@@ -862,6 +888,8 @@ impl Run<'_> {
             loops.push(uses);
         }
         let input = FaceIn {
+            // The loose box's own growth (`Face::bounding_box` grows by the rim's records):
+            // the search's cap takes it back off that box, so it stays the rim's.
             margin: self.margin(face.rim_accuracy().map(|a| a.length().mm())),
             surface: face.surface().clone(),
             loops,

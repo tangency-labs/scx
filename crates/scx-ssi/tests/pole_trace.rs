@@ -39,8 +39,9 @@ const TOL: f64 = 1e-6;
 /// (the turn of the ball's axis, the pole's distance inside the wall)
 /// The pole well off the crossing: the answer is a loop of two branches.
 const AWAY: [(f64, f64); 2] = [(0.03, 1e-2), (0.2, 3e-2)];
-/// The pole within 1e-3 of the crossing, the pin's case: `intersect` answers `Unresolved`
-/// where the pole's cell meets the curve (found by this test; the tests on these are ignored).
+/// The pole within 1e-3 of the crossing, the pin's case. `intersect` answered `Unresolved`
+/// where the chord crossing the ball's seam beside the pole stepped too far for a seam cut
+/// (found by this test); the trace now halves that chord (PF2235, `field::past_poles`).
 const NEAR: [(f64, f64); 4] = [(0.01, 1e-6), (0.03, 1e-6), (0.03, 1e-4), (0.1, 1e-3)];
 const R_BALL: f64 = 6.0;
 const R_WALL: f64 = 50.0;
@@ -305,19 +306,16 @@ fn a_loop_with_the_pole_off_the_crossing_has_the_balls_u_with_the_longitude() {
 }
 
 #[test]
-#[ignore = "intersect answers Unresolved for a loop that passes within 1e-3 of a sphere pole"]
 fn a_loop_near_a_pole_is_on_both_surfaces_and_covers_the_loop() {
     on_both_and_covering(&NEAR);
 }
 
 #[test]
-#[ignore = "intersect answers Unresolved for a loop that passes within 1e-3 of a sphere pole"]
 fn a_loop_near_a_pole_has_its_ball_pcurve_on_the_curve_in_every_span() {
     pcurve_maps_onto_the_curve(&NEAR);
 }
 
 #[test]
-#[ignore = "intersect answers Unresolved for a loop that passes within 1e-3 of a sphere pole"]
 fn a_loop_near_a_pole_has_the_balls_u_with_the_longitude() {
     u_runs_with_the_longitude(&NEAR);
 }

@@ -2973,17 +2973,18 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
     // 40b03c4a3c2fc44e, 40b974bfbb5b15e4, 40b02bd951e4afa1, 40c1dd99f715551c): 60 degrees
     // R 1.7, 30 degrees R 1.7, 45 degrees R 1.95, 30 degrees R 1.9, and 60 degrees R 1.9,
     // which built before only by the pin's retry (sampled, `Owed::PinRetry`)
-    for (name, pin) in [
-        ("pt-0de850a5863d4d42", 9_151.829_882_098_487),
-        ("pt-1706c53358de6b42", 4_156.289_980_874_468),
-        ("pt-79376c5043f77c86", 6_516.748_952_572_674),
-        ("pt-fb69463afbda2034", 4_139.848_905_842_665),
-        ("pt-03f7d800b1b08368", 9_147.202_852_884_824),
+    // The last column is how many pairs the Full check leaves undecided (below).
+    for (name, pin, nets) in [
+        ("pt-0de850a5863d4d42", 9_151.829_882_098_487, 2),
+        ("pt-1706c53358de6b42", 4_156.289_980_874_468, 2),
+        ("pt-79376c5043f77c86", 6_516.748_952_572_674, 2),
+        ("pt-fb69463afbda2034", 4_139.848_905_842_665, 0),
+        ("pt-03f7d800b1b08368", 9_147.202_852_884_824, 2),
         // row PF2221 slice 2: 45 degrees R 1.995 and 30 degrees R 1.99, whose march stalled
         // near the seam's vanishing tip; now the closed-form run on the NURBS spine (rails its
         // affine images, `closed::mitre`) (bits 40b972ae35d0cfc1, 40b023d4b48daee0)
-        ("pt-2b540f49d49be709", 6_514.680_508_661_958),
-        ("pt-c8f98506ad72dd3d", 4_131.830_880_027_002),
+        ("pt-2b540f49d49be709", 6_514.680_508_661_958, 2),
+        ("pt-c8f98506ad72dd3d", 4_131.830_880_027_002, 0),
     ] {
         let cs = calls_in(&dir, |n| n.contains(name));
         let c = cs.first().expect("the case is in the pin tests' corpus");
@@ -3019,12 +3020,15 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
                 return Err(format!("counts {counts:?}"));
             }
             // row PF2335: the legs' cylinders (faces 0 and 1) against the seam's net round
-            // (face 9)
+            // (face 9). Every case now proves the band on edges 19 and 20 (row PF2404: each
+            // cylinder's pcurve lies about a millimetre off its box's side, so it gets a tube);
+            // at 30 degrees R 1.9 and R 1.99 the rest of both pairs is decided apart too,
+            // Solid with no findings and the volume the pin's
             let net = |u: &scx_check::Undecided| {
                 matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
                     if a.index() < 2 && b.index() == 9)
             };
-            if found.undecided.len() != 2 || !found.undecided.iter().all(net) {
+            if found.undecided.len() != nets || !found.undecided.iter().all(net) {
                 return Err(format!("undecided {:?}", found.undecided));
             }
             Ok(())

@@ -93,7 +93,6 @@
 use core::fmt;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction};
-use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
@@ -110,6 +109,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::breaks;
 use super::section::SectionMemo;
+use super::spine::Spine;
 use super::station::{self, Over, SizeAt};
 use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose};
 use crate::Surface;
@@ -2699,7 +2699,7 @@ fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
 /// They are where the round leaves its own edge and other faces start to trim it, and what
 /// reads the net halves its spans: a whole span from end to end would put the trimmed ends in
 /// every halving of the plain middle.
-fn cuts(spine: &Curve, along: Extent1d) -> Vec<f64> {
+fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     let (t0, t1) = (along.min(), along.max());
     let mut out = vec![t0];
     out.extend(breaks::net_breaks(spine, t0, t1));

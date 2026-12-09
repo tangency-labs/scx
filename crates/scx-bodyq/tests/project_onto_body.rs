@@ -276,3 +276,63 @@ fn a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter() {
     assert!((near_side - 2.0 * PI).abs() <= 1e-3, "{near_side}");
     assert!((far_side - 2.0 * PI).abs() <= 1e-3, "{far_side}");
 }
+
+/// Research 98 (PF2329 S3, the sampled trim): a run is cut against the face's own accuracy,
+/// not its rim's. A parabola in `z = 20`, `x = -5 + 20 t`, `y = 5 + 6 t (1 - t)`, projected
+/// down onto the plate's top crosses its sides `x = 0` and `x = 10` at `t = 1/4` and
+/// `t = 3/4`, both at `y = 6.125`. Its image is no conic in uv, so the cut is sampled and
+/// bisected. With the side `x = 10` recording 1e-3, the run still ends within `TOL` of the
+/// closed form there: the whole rim's reach stopped the bisection within the edge's record.
+#[test]
+fn a_sampled_cut_is_bisected_to_the_face_not_its_edges_record() {
+    use scx_num::cert::Recorded;
+    use scx_num::units::Accuracy;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+    let m = plate(
+        &Frame::WORLD,
+        [10.0, 10.0],
+        mm(2.0),
+        &[],
+        &Document::default(),
+    )
+    .unwrap();
+    let close = |v: f64, w: f64| (v - w).abs() < 1e-2;
+    let side = m
+        .body
+        .edges()
+        .find(|e| {
+            e.bounding_box()
+                .is_some_and(|b| close(b.mid().x, 10.0) && close(b.mid().z, 2.0))
+        })
+        .expect("the top's side x = 10");
+    let mut d = m.body.edit();
+    d.edge_mut(side.id()).expect("edge").accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(mm(1e-3)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    let top = m.faces.end;
+    assert!(
+        body.face(top)
+            .and_then(scx_brep::Face::rim_accuracy)
+            .is_some_and(|a| a.length().mm() >= 1e-3),
+        "the top's rim holds the side's record"
+    );
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[-5.0, 5.0, 20.0], [5.0, 8.0, 20.0], [15.0, 5.0, 20.0]];
+    let parabola = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+    let runs = project(&body, Some(&[top]), &parabola, (0.0, 1.0), -UnitVec3::Z).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let r = &runs[0];
+    assert_eq!(
+        r.basis,
+        Basis::Sampled {
+            owed: Owed::ProjectTrim
+        }
+    );
+    let (a, b) = ends(r);
+    let (a, b) = if a.x < b.x { (a, b) } else { (b, a) };
+    assert!(near(a, Point3::new(0.0, 6.125, 2.0)), "{a:?}");
+    assert!(near(b, Point3::new(10.0, 6.125, 2.0)), "{b:?}");
+}
