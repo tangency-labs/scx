@@ -66,6 +66,24 @@
 //!   can come under. The fit's jets over a piece are its Taylor form about the piece's middle,
 //!   not its basis sum, so the bound falls as the cube of the span's width when it is halved.
 //!
+//! # Under `Proofs::Defer` (research 99, fast mode, row PF2480)
+//!
+//! [`fit_within_under`] with [`Proofs::Defer`] runs the same search on the same samples, but
+//! takes each span's *estimate* where it would take its certificate: twice the largest
+//! distance seen between the source and the fit at the same parameter, at the middles between
+//! the fit's own samples (where a least-squares fit is least held), the pin's rule with
+//! "Certify geometry" off ("twice what is seen is the distance taken", #25181, as its
+//! `sampled_trim_gap` and `sampled_span_error` take it). It halves the span of the largest
+//! estimate, the same choice by the same rule, and stops [`Ended::Within`] when every estimate
+//! is within the aim. A polynomial B-spline source keeps FT1's certificate (it reads the
+//! control points once, cheaper than the estimate's evaluations), so nothing is deferred
+//! there; a rational one, which FT1 bounds loosely and the branch and bound tightens, and any
+//! other source are estimated. A source whose rounding is past the aim stops [`Ended::Floor`] after one
+//! fit as under Prove (its floor is the same); a span's own rounding is not read, so such a
+//! search halves on until [`Ended::Cap`] or [`Ended::NoRoom`]. The fit returned says its spans
+//! are estimates ([`Fitted::deferred`], `Basis::Deferred` owing [`Owed::FitWithin`]); under
+//! [`Proofs::Prove`] the search is [`fit_within`]'s, bit for bit.
+//!
 //! # Against the pin
 //!
 //! - Any [`CurveFn`] source, not a polynomial 3D B-spline only; rational sources are bounded.
@@ -83,7 +101,7 @@ use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Method;
+use scx_num::cert::{Basis, Method, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
@@ -232,6 +250,11 @@ pub struct Fitted<const D: usize> {
     pub end: Option<Held>,
     /// Why the search stopped.
     pub ended: Ended,
+    /// `None` where every span's bound is certified; under [`Proofs::Defer`]
+    /// ([`fit_within_under`]) `Basis::Deferred` owing [`Owed::FitWithin`]: the spans' bounds
+    /// are then the sampled estimates of the module docs, not bounds, and their `method` is
+    /// not read.
+    pub deferred: Option<Basis>,
 }
 
 /// `source` refitted as a clamped spline of the aim's degree on the same domain, through the
@@ -257,6 +280,51 @@ pub fn fit_within<const D: usize>(
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
     search(source, aim, MAX_CONTROL_POINTS, budget, stop)
+}
+
+/// [`fit_within`] under the caller's `proofs`: under [`Proofs::Prove`] that search, bit for
+/// bit; under [`Proofs::Defer`] the same search with each span's certificate replaced by its
+/// sampled estimate (module docs, "Under `Proofs::Defer`"), the fit returned marked
+/// [`Fitted::deferred`]. A caller passes `Defer` only where the fit's bound is recorded and
+/// decides nothing the bound would not (research 99 §3, row PF2480).
+///
+/// # Errors
+///
+/// As [`fit_within`].
+pub fn fit_within_under<const D: usize>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, FitError> {
+    let polynomial = source.as_nurbs().is_some_and(|c| !c.is_rational());
+    match proofs {
+        Proofs::Prove => search(source, aim, MAX_CONTROL_POINTS, budget, stop),
+        // FT1's hull reads a polynomial source's control points once: cheaper than the
+        // estimate's evaluations, so nothing is deferred.
+        Proofs::Defer if polynomial => search(source, aim, MAX_CONTROL_POINTS, budget, stop),
+        Proofs::Defer => {
+            let mut seen = Seen {
+                source,
+                p: aim.degree,
+            };
+            let plug = Plug::Estimate(&mut seen);
+            let mut fitted = search_by(
+                source,
+                aim,
+                MAX_CONTROL_POINTS,
+                Work::Verdict,
+                plug,
+                budget,
+                stop,
+            )?;
+            fitted.deferred = Some(Basis::Deferred {
+                owed: Owed::FitWithin,
+            });
+            Ok(fitted)
+        }
+    }
 }
 
 /// [`fit_within`] capped at `most` control points (at most [`MAX_CONTROL_POINTS`]): the same
@@ -361,10 +429,64 @@ pub fn fit_within_most_by<const D: usize, C: SpanCertificate<D>>(
         aim,
         most.min(MAX_CONTROL_POINTS),
         Work::Verdict,
-        Some(certificate),
+        Plug::Caller(certificate),
         budget,
         stop,
     )
+}
+
+/// A span's sampled estimate under [`Proofs::Defer`] (module docs, "Under `Proofs::Defer`"):
+/// twice the largest `|F(t) - C(t)|` seen at the middles between the fit's own samples, the
+/// `2 (p + 1) + 1` steps of [`samples`] in each span. The largest seen is its lower bound
+/// (a distance the span reaches, up to the evaluations' rounding). Not a bound: nothing
+/// between the middles is read.
+struct Seen<'a, S> {
+    source: &'a S,
+    p: usize,
+}
+
+impl<S: CurveFn<D>, const D: usize> SpanCertificate<D> for Seen<'_, S> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<D>,
+        spans: &[Extent1d],
+        _: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let steps = 2 * (self.p + 1) + 1;
+        let mut out = Vec::with_capacity(spans.len());
+        for span in spans {
+            stop.check()?;
+            budget.charge(steps as u64)?;
+            let (a, b) = (span.min(), span.max());
+            let mut seen = 0.0_f64;
+            for i in 0..steps {
+                let s = (i as f64 + 0.5) / steps as f64;
+                let t = a * (1.0 - s) + b * s;
+                let f = self.source.eval(t);
+                if !f.iter().all(|x| x.is_finite()) {
+                    return Err(FitError::SourceNotFinite { t });
+                }
+                let c = fit.point(t, Approach::Above)?;
+                let d = f
+                    .iter()
+                    .zip(c)
+                    .fold(0.0_f64, |m, (x, y)| m + (x - y) * (x - y))
+                    .sqrt();
+                seen = seen.max(d);
+            }
+            out.push(Certified {
+                bound: 2.0 * seen,
+                lower: seen,
+                method: Method::Interval,
+                floor: false,
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// The source's certificate: FT1's alone, FT1's then the branch and bound, or the branch and
@@ -470,7 +592,7 @@ pub(super) fn search<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
-    search_by::<D, Unplugged>(source, aim, most, Work::Verdict, None, budget, stop)
+    search_by::<D, Unplugged>(source, aim, most, Work::Verdict, Plug::None, budget, stop)
 }
 
 /// The certificate's type when the search certifies by its own distance: never called.
@@ -502,6 +624,25 @@ pub(super) enum Work {
     Every,
 }
 
+/// What certifies each span in place of the source's own certificate ([`search_by`]).
+pub(super) enum Plug<'p, C> {
+    /// The source's certificate (module docs).
+    None,
+    /// A caller's, in its own distance, which states its own floor.
+    Caller(&'p mut C),
+    /// The sampled estimate under [`Proofs::Defer`], with the source's floor.
+    Estimate(&'p mut C),
+}
+
+impl<C> Plug<'_, C> {
+    fn as_deref_mut(&mut self) -> Option<&mut C> {
+        match self {
+            Self::None => None,
+            Self::Caller(c) | Self::Estimate(c) => Some(&mut **c),
+        }
+    }
+}
+
 /// [`search`], working out `work` of each round's certificate, each span certified by `plug`
 /// where one is given (its distance, not the source's; every span, every round).
 pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
@@ -509,7 +650,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     aim: &FitAim<D>,
     most: usize,
     work: Work,
-    mut plug: Option<&mut C>,
+    mut plug: Plug<'_, C>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, C::Error> {
@@ -549,7 +690,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     }
     let (certify, floor) = match source.as_nurbs() {
         // A caller's certificate states its own floor, span by span.
-        _ if plug.is_some() => (Certify::General, None),
+        _ if matches!(plug, Plug::Caller(_)) => (Certify::General, None),
         Some(c) if c.is_rational() => match Homogeneous::of(c)? {
             Some(h) => (Certify::Rational(c, Box::new(h)), None),
             None => (
@@ -671,6 +812,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
                     start: held_start,
                     end: held_end,
                     ended,
+                    deferred: None,
                 });
             }
         }

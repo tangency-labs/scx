@@ -60,7 +60,7 @@ pub use spline_bounds::{FitSplineBounds, FitSplineError, fit_spline_bounds};
 pub use within::{
     CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, MAX_CONTROL_POINTS,
     MAX_PIECES, SpanBound, SpanCertificate, fit_within, fit_within_by, fit_within_most,
-    fit_within_most_by,
+    fit_within_most_by, fit_within_under,
 };
 
 #[cfg(test)]
