@@ -219,6 +219,26 @@ pub(crate) fn covered(
     corner::Corner::new([a, b], end.uv).is_some_and(|k| k.covers(at, size, res))
 }
 
+/// The crossing corner end that covers the square of middle `at` and size `size`
+/// ([`covered`]) wherever it lies, found from the knots: the crease corner pair of both nets
+/// nearest `at`, proved a crossing at the corner itself as the judge proves it there (row
+/// PF2567). `None` where there is no such pair, it is no crossing, or it does not cover the
+/// square.
+// perf: a scan of both nets' crease knots, and a corner's form where they meet, per survey
+// refusal that neither a touch nor a found end resolves.
+pub(crate) fn covering_corner(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    size: f64,
+    res: f64,
+) -> Option<TouchEnd> {
+    let c = corner::corner_pair([a, b], [ae, be], at, f64::INFINITY, res)?;
+    let p = corner::Corner::new([a, b], c)?.point;
+    let (end, contact) = corner_at([a, b], p, res, res, c)?;
+    (contact == Contact::Crossing && covered([a, b], &end, at, size, res)).then_some(end)
+}
+
 /// The arms a crossing corner end `end` (a corner pair of both nets) has, the directions
 /// its branches run out of it along ([`corner`]'s, row PF2546); empty for any other end.
 pub(crate) fn arms([a, b]: [&Surface; 2], end: &TouchEnd) -> Vec<Arm> {
