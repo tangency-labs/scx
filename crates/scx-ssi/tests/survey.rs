@@ -383,34 +383,8 @@ fn bezier_strip(rows: &[[[f64; 3]; 2]]) -> (Surface, Extent2d) {
     (Surface::Nurbs(Arc::new(n)), e)
 }
 
-/// The refusal of `intersect` on the pair, and on the pair swapped.
-fn refusals(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [SsiError; 2] {
-    let run = |(a, ae): &(Surface, Extent2d), (b, be): &(Surface, Extent2d)| {
-        intersect(
-            a,
-            ae,
-            b,
-            be,
-            acc(),
-            res(),
-            scx_num::units::coincident(res(), acc()[0], acc()[1]),
-            &mut Budget::new(200_000),
-            &Stop::new(),
-        )
-        .unwrap_err()
-    };
-    [run(a, b), run(b, a)]
-}
-
-fn refused_at(e: &SsiError) -> Point3 {
-    match e {
-        SsiError::Untraced { at } | SsiError::Singular { at, .. } => *at,
-        e => panic!("{e:?}"),
-    }
-}
-
 #[test]
-fn a_contact_of_order_two_along_a_line_is_a_valley_refused_as_untraced() {
+fn a_contact_of_order_two_along_a_line_is_a_valley_traced_tangent() {
     // The cylinder y^2 + z^2 = 1 on the plane z = -1: they touch along the line y = 0,
     // z = -1, where the cylinder curves away across the line and not along it (73 §22).
     let cyl = Cylinder::new(
@@ -457,15 +431,55 @@ fn a_contact_of_order_two_along_a_line_is_a_valley_refused_as_untraced() {
             "{v:?}"
         );
     }
-    let [e, swapped] = refusals(&a, &b);
-    assert_eq!(e.name(), "ssi_untraced");
-    let (p, q) = (refused_at(&e), refused_at(&swapped));
-    assert_eq!(arr(p).map(f64::to_bits), arr(q).map(f64::to_bits));
-    assert!(p.y.abs() <= 1e-6 && (p.z + 1.0).abs() <= 1e-6, "{p:?}");
+    // The plane patch's plane is the field side up front (row PF2114): the line of contact is
+    // traced from rim to rim, tangent, the same bits mirrored in either order (before, the
+    // march refused it as untraced at a valley).
+    let [t, swapped] = [(&a, &b), (&b, &a)].map(|(x, y)| {
+        intersect(
+            &x.0,
+            &x.1,
+            &y.0,
+            &y.1,
+            acc(),
+            res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    });
+    for got in [&t, &swapped] {
+        assert!(got.touches.is_empty() && got.nodes.is_empty(), "{got:?}");
+        let [br] = got.branches.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(br.contact(), scx_ssi::analytic::Contact::Tangent);
+        let pts = br.curve.points();
+        let (p, q) = (pts[0], pts[pts.len() - 1]);
+        let (lo, hi) = (p[0].min(q[0]), p[0].max(q[0]));
+        assert!(
+            (lo + 0.7).abs() <= 1e-9 && (hi - 1.3).abs() <= 1e-9,
+            "{lo} {hi}"
+        );
+        let d = br.curve.domain();
+        for i in 0..=16 {
+            let at = d.min() + (d.max() - d.min()) * f64::from(i) / 16.0;
+            let q = br.curve.point(at, scx_nurbs::Approach::Above).unwrap();
+            // Within the coincidence's reach of the line (a contact of order 2 fixes the
+            // curve across the line only to the square root of the tolerance).
+            assert!(q[1].abs() <= 1e-3 && (q[2] + 1.0).abs() <= 1e-9, "{q:?}");
+        }
+    }
+    let ends = |t: &scx_ssi::general::Traced| {
+        let pts = t.branches[0].curve.points();
+        [pts[0], pts[pts.len() - 1]].map(|p| p.map(f64::to_bits))
+    };
+    let [p, q] = ends(&t);
+    assert_eq!([q, p], ends(&swapped));
 }
 
 #[test]
-fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled() {
+fn a_contact_of_order_four_along_a_line_is_traced_as_a_contact_curve() {
     // z = (x - 1/2)^4 on the plane z = 0: they touch along x = 1/2, z = 0, where the
     // relative form vanishes (the Bernstein coefficients of (x - 1/2)^4 are +-1/16). The pin
     // answers two touches, at the line's ends on the strip's sides (bug:flat-contact-misread).
@@ -478,25 +492,9 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
         [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
         [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
     ]);
-    let [e, swapped] = refusals(&quartic, &plane);
-    assert_eq!(e.name(), "ssi_singular");
-    assert!(
-        matches!(
-            e,
-            SsiError::Singular {
-                kind: scx_ssi::SingularKind::DegenerateForm,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
-    let (p, q) = (refused_at(&e), refused_at(&swapped));
-    assert_eq!(arr(p).map(f64::to_bits), arr(q).map(f64::to_bits));
-    // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
-    // its fourth root.
-    assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
-    // Sampled, the line is traced from side to side: through the plane net's proved form
-    // (row PF2068; before, a fitted form owing `FittedForm`), whose field path proves it a
+    // The line is traced from side to side, by `intersect` and so by `intersect_sampled`:
+    // through the plane net's proved form, up front (rows PF2068, PF2114; before, `intersect`
+    // refused it as a degenerate form, `ssi_singular`), whose field path proves it a
     // contact curve of the fourth order (row SM12, the pin's `trace2d::contact_curve`, which
     // the pin's own retry reaches the same way). Before SM12 the tangent pass traced it (row
     // PF1072).
@@ -515,10 +513,23 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(owed, None);
+        let proved = intersect(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(),
+            res(),
+            mm(5e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(proved.as_ref().ok(), Some(&got));
         assert!(got.touches.is_empty(), "{got:?}");
         let [br] = got.branches.as_slice() else {
             panic!("{got:?}");
         };
+        assert_eq!(br.contact(), scx_ssi::analytic::Contact::Tangent);
         let d = br.curve.domain();
         let mut ys = Vec::new();
         for i in 0..=16 {
@@ -761,9 +772,10 @@ fn rational_patch(
 }
 
 /// The rational patch `z = h(y)` over the unit square, heights `z(i, j)` and the weights of
-/// [`rational_patch`], against the plane `z = 0`, both orders: `intersect` refuses
-/// (`Unresolved`), `intersect_sampled` answers one branch with the owed `want` (none where it
-/// is traced against the plane net's proved form, row PF2068). Every height
+/// [`rational_patch`], against the plane `z = 0`, both orders: `intersect_sampled` answers one
+/// branch with the owed `want`. Where that is none, it is traced against the plane net's
+/// proved form (row PF2068), which `intersect` takes up front with the same answer (row
+/// PF2114); else `intersect` refuses (`Unresolved`). Every height
 /// is non negative and the first row's (`y = 0`) is zero, so the patch's numerator is positive
 /// for `y > 0` whatever the weights: the plane meets it exactly along the side `y = 0`,
 /// `x` in `[0, 1]`, the truth. Returns each answer's curve's `x` range and its largest
@@ -781,7 +793,7 @@ fn along_a_plane(
     let patch = rational_patch(d, z, weight);
     let mut out = Vec::new();
     for (a, b) in [(&patch, &plane), (&plane, &patch)] {
-        let refused = intersect(
+        let proved = intersect(
             &a.0,
             &a.1,
             &b.0,
@@ -791,9 +803,7 @@ fn along_a_plane(
             scx_num::units::coincident(res(), acc()[0], acc()[1]),
             &mut Budget::new(200_000),
             &Stop::new(),
-        )
-        .unwrap_err();
-        assert_eq!(refused.name(), "ssi_unresolved", "{refused:?}");
+        );
         let (got, owed) = intersect_sampled(
             &a.0,
             &a.1,
@@ -807,6 +817,14 @@ fn along_a_plane(
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(owed, want);
+        // Traced against the plane net's proved form, `intersect` takes it up front (row
+        // PF2114) and gives the same answer; else it refuses.
+        if want.is_none() {
+            assert_eq!(proved.as_ref().ok(), Some(&got));
+        } else {
+            let refused = proved.unwrap_err();
+            assert_eq!(refused.name(), "ssi_unresolved", "{refused:?}");
+        }
         assert!(got.touches.is_empty(), "{got:?}");
         let [br] = got.branches.as_slice() else {
             panic!("{got:?}");

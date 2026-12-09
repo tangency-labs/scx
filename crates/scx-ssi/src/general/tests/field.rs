@@ -882,7 +882,8 @@ fn a_seam_crossing_ends_on_both_surfaces_and_owes_nothing() {
 /// plane `x = 3` (a spline, `u = y`, `v = z`) in the two lines `y - z = +-k`, `k = sqrt 32`.
 /// The patch's extent `y <= k + d`, `z >= 0` holds the line `y - z = k` only over its corner,
 /// `d sqrt 2` long. At a Boolean's resolution (1e-5) and bar, a clip of 1.4e-8 lies within the
-/// resolution and the coincidence of the corner: no branch there, and the answer owes nothing
+/// resolution and the coincidence of the corner: no branch there but one touch at the corner
+/// (PF2114 Q1: an empty answer there would be a false proof, PF1073), and the answer owes nothing
 /// (main wrote it as the dense cubic after the march's refusal, `Owed::ScxRetry`, PF1216). A
 /// clip of 1.4e-3 is a branch the march proves. The line `y - z = -k` is a long branch either
 /// way. (A clip past the resolution but within the coincidence stays a branch: PF2280's
@@ -918,9 +919,18 @@ fn a_crossing_that_clips_a_corner_within_the_coincidence_is_the_corner_point() {
         )
         .unwrap();
         assert_eq!(t.owed, None, "d {d}");
-        assert!(t.touches.is_empty(), "d {d}: {:?}", t.touches);
         let at = p3([3.0, top, 0.0]);
         let near = |p: Point3| dist(p, at) <= 2.0 * d + zone.mm();
+        // The corner's touch, within the clip's length of the corner point.
+        assert_eq!(
+            t.touches.len(),
+            usize::from(!corner),
+            "d {d}: {:?}",
+            t.touches
+        );
+        for tc in &t.touches {
+            assert!(near(tc.point), "d {d}: touch at {:?}", tc.point);
+        }
         let mut at_corner = 0;
         let mut long = 0;
         for br in &t.branches {

@@ -69445,6 +69445,55 @@ the wall of a step face flush with the cap: the side face ends at the section ar
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
 
+## ssi-field-side-2 slice 2 as built (12-09, area-ssi-field-side-2-2): a planar NURBS side's proved plane up front (option A), Q1, PF2517, PF2518, PF2522
+
+- **What.** (1) Option A (PF2114, Q1-Q3 ruled 12-09): where neither side has an analytic form (NURBS
+  against NURBS, the pin's fitted-form route), a side whose control points lie on a plane
+  (`Implicit::planar`, proved with slack) is a field side, chosen by the same cost as the analytic
+  forms; the pair is traced in one operand order and turned back (slice 1). The planar step that
+  `algebraic::trace` tried after its fit is dead and removed with its SD215 perf note; `trace` now
+  answers `Ok(None)` where it has no form and the caller always tags `Owed::FittedForm` on what it
+  gives. (2) Q1: a corner clip within the resolution and the coincidence (`at_corner`, PF2324) is a
+  touch at the run's middle vertex, never an empty answer (a certified empty answer would claim the
+  surfaces do not meet there, PF1073). (3) The march ends an arc at a touch end on the proved
+  crossing node it stands on, to the bit (`touch_vert`): the saddle's four branches end at the node's
+  point in either order (PF2517). (4) Where the field path refuses a NURBS pair's square at a
+  contact that is not a proved crossing, the march runs as it did before the pair had a form (the
+  PT13 fallback, PF1072's touch), and a fallback on operands the field path swapped is turned back
+  (before it was returned in the swapped order). (5) PF2522: a Boolean touch within reach of a
+  merged point is that point (the build places it at the point's vertex, `cells::touches`), so a
+  foot its placement tests take on a curved NURBS edge is not built on and owes nothing. The 18
+  thread cases Q1 moved to sampled `NurbsEdgeFoot` (the SSI touch where a thread's rim meets its end
+  cap, at the merged point where that rim already crosses the cap) are truth+pin again. The
+  imprint_curves site (SBND1-3, `merged` in imprint_curves.rs) takes no SSI touch: it snaps a point
+  within coincidence of a vertex to it first and owes `NurbsEdgeFoot` only for a point inside a
+  curved edge, which this route does not change.
+- **Tests to truth.** rim_curves::a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane: the
+  saddle on the flat NURBS side answers its one touch (the analytic floor answers none: PF2531). rim_curves (three), tangent::a_trough_on_a_floor, survey along_a_plane,
+  plane_sections planar_net: `intersect` answers what the sampled call did, owing nothing. survey:
+  `a_contact_of_order_two_along_a_line_is_a_valley_traced_tangent` and
+  `a_contact_of_order_four_along_a_line_is_traced_as_a_contact_curve` (renamed: were refusals),
+  curve_kind::a_cylinder_on_its_tangent_plane_is_tangent (NURBS-NURBS both orders, Tangent branches
+  along the line), local::a_thin_cap_on_the_pieces_edges_is_typed_by_its_depth (renamed from
+  `the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced`: the SS4 depth contract, one touch
+  within the coincidence, as the closed forms). march::the_field_path_reads_a_gap_as_the_exact_hyperbola
+  runs the bilinear flat too (Q2). field.rs corner clip: one touch at the corner.
+- **Removed on purpose.** march::branches_a_gap_apart_meet_at_one_node: it proved the march's tolerant
+  single node for the bilinear flat against the gap saddle (PF772); the pair now reads the exact
+  hyperbola on the field path (Q2), asserted by the hyperbola test. The march's tolerant gap node has no test now:
+  coord test-gaps (PF772). survey helpers `refusals` /
+  `refused_at` (unused once the refusals answer).
+- **Rulings.** Q1 lands with PF2522 (12-09); option A for NURBS-NURBS pairs only (the pin's route);
+  PF2516 by NG1-1 (rebased on it).
+- **Mapping.** none (pin functions unchanged; the ledger rows for `patches::algebraic` keep their
+  mapping, the planar step being scx's own).
+- **Cost.** Booleans and fillets corpora vs main 55070092d7: no outcome class moves; work +1117 of
+  22.13M units (+0.005%), fillets one case 15233 -> 15231. Crease-trim 18823: see the report line.
+  Two refusals that now answer cost what tracing them costs: the order-four line contact about
+  284k units, the order-two cylinder contact about 1.17M units (unlimited budget; before both refused).
+- sampled: none. retries: none new (the PT13 field-to-march fallback now also covers a NURBS pair's
+  non-crossing contact, the route that pair took before option A; not a second try of one method).
+  slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## weld-test-gaps-1 as built (12-06)
 
 Tests only, no kernel change; each pins what the code does today against a closed form.

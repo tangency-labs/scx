@@ -165,7 +165,7 @@ fn a_shallow_crossing_is_transversal_on_every_route() {
 
 /// The pin's true tangent: the unit cylinder about `z` on the plane `x = 1`, along the ruling
 /// `(1, 0, z)`, tangent, whether the cylinder is its own or its NURBS image (the closed form
-/// answers both). Two NURBS sides leave the contact to the tangent pass: refused at its valley.
+/// answers both), and two NURBS sides by the field path over the plane patch's proved plane.
 #[test]
 fn a_cylinder_on_its_tangent_plane_is_tangent() {
     let c = Cylinder::new(
@@ -189,10 +189,24 @@ fn a_cylinder_on_its_tangent_plane_is_tangent() {
             other => panic!("{other:?}"),
         }
     }
-    assert!(matches!(
-        ask(&nurbs(&c), &nurbs(&p)),
-        Err(SsiError::Untraced { .. })
-    ));
+    // Two NURBS sides: the plane patch's plane is the field side up front (row PF2114), and
+    // the ruling is traced, tangent, from rim to rim (before, refused at its valley).
+    for (a, b) in [(nurbs(&c), nurbs(&p)), (nurbs(&p), nurbs(&c))] {
+        let t = traced(&a, &b);
+        assert!(!t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert!(t.branches.iter().all(|b| b.contact() == Contact::Tangent));
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for q in points(&t) {
+            // On the plane, and within the square root of the tolerance of the ruling (a
+            // contact of order 2 fixes the curve across it only to that).
+            assert!((q.x - 1.0).abs() <= 1e-9 && q.y.abs() <= 1e-3, "{q:?}");
+            (lo, hi) = (lo.min(q.z), hi.max(q.z));
+        }
+        assert!(
+            (lo + 1.0).abs() <= 1e-9 && (hi - 1.0).abs() <= 1e-9,
+            "{lo} {hi}"
+        );
+    }
 }
 
 /// The pin's region boundary: two squares of the plane `z = 0` overlapping in `[1, 2]^2` are
