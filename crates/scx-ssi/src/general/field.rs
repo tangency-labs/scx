@@ -530,11 +530,12 @@ fn trace_or_floors<'a>(
         Ok(o) => Ok(PieceOut::Cell(o)),
         Err(Halt::Stall(at)) if !tried => match floors(budget, None)? {
             Some(f) => Ok(PieceOut::Floors(f)),
-            // A piece that stalls within the exact bound on a knot line (row PF2444): its
-            // valley squares on that side are not left to the trace as crossings, which it
-            // could not follow there, but split on to floors where the surfaces are within
-            // the coincidence ([`valley::piece`]); the floors' fork on the knot line is
-            // proved at the end ([`knot_fork`]).
+            // A piece that stalls within the exact bound on or beside a knot line (row
+            // PF2444; the cell's nearest side that is no rim): its valley squares on that
+            // side are not left to the trace as crossings, which it could not follow there,
+            // but split on to floors where the surfaces are within the coincidence
+            // ([`valley::piece`]); the floors' fork on the knot line is proved at the end
+            // ([`knot_fork`]).
             None if at.why == StallWhy::EdgeOn && at.knot.is_some() => {
                 match floors(budget, at.knot)? {
                     Some(f) => Ok(PieceOut::Floors(f)),
