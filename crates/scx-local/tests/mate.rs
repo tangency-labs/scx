@@ -22,8 +22,10 @@
 //!   plane `z = 1.2 + 0.2 x` (`1.2 L + 0.2 (5^1.5 − 1) / 12`), onto `z = 1` (unchanged);
 //! - its side `x = 1` onto `y = 1.3`: the ruled extension runs along the tangent `(1, 2)` at
 //!   `(1, 1)` and meets the plane at `(1.15, 1.3)`, `0.15 √5` on (`L + 0.15 √5`);
+//! - its side `x = 1` onto `x = 0.8`: cut back along the parabola (`arc(0, 0.8)`);
 //! - refused: its top onto `x = −5`, which its neighbours, the lines `x = 0` and `x = 1` along
-//!   z, never meet.
+//!   z, never meet; its side onto `x = 1.3`, past the end of the ruled extension (the pin's
+//!   `NoMatingCurve`).
 //!
 //! And on one procedural face (ledger-surface-5 slice 2, the pin's `extended_sides` on its
 //! extrusion and revolution arms), the quarter cylinder of radius 5 and height 10 (`Q = 5π/2`
@@ -224,6 +226,29 @@ fn a_nurbs_sheet_s_side_runs_on_its_ruled_extension() {
     let got = parabola_area([1.0, 1.0, 0.5], &s);
     let want = parabola_arc(1.0) + 0.15 * 5.0_f64.sqrt();
     assert!(rel(got, want) < 1e-9, "{got} {want}");
+}
+
+/// The side `x = 1` onto `x = c`. Cut back (`c = 0.8`): the neighbours run back along the
+/// parabola to `(0.8, 0.64)` (`arc(0, 0.8)`). Pushed out (`c = 1.3`, the pin's probe
+/// `ls5mate`): the extension is `1.5 · 0.3 = 0.45` along the tangent `(1, 2) / √5`, which
+/// ends at `x = 1 + 0.45 / √5 ≈ 1.201`, short of the plane; the pin's `NoMatingCurve`, here
+/// `NoSection`. Any `c > 1` is out of reach the same way: `1 + 1.5 (c − 1) / √5 < c`.
+#[test]
+fn a_nurbs_sheet_s_side_cut_back_or_past_its_extension() {
+    let side = [1.0, 1.0, 0.5];
+    let back = plane([0.8, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let got = parabola_area(side, &back);
+    let want = parabola_arc(0.8);
+    assert!(rel(got, want) < 1e-9, "{got} {want}");
+    let b = parabola_sheet_to(1.0);
+    let e = edge_through(&b, side);
+    let out = plane([1.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    match with_cx(|cx| mate_sheet_edge(&b, e, &out, cx)) {
+        Err(LocalError::Refused(LocalRefusal::Extend(why))) => {
+            assert_eq!(why, ExtendRefusal::NoSection(e));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
