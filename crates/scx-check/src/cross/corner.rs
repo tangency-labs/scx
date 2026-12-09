@@ -149,14 +149,22 @@
 //! pair's band along `E` was proved with both trims measured closer, the larger of those
 //! certified bounds, `band` module doc, "Measured edges", row `PF2436`): a point
 //! of both faces off that band would have to lie over both domains, which do not meet there.
-//! A point over the band is within `2 acc` of `E`'s projection in the plane, so within
-//! `acc + 2 acc g` of `E` in space, `g` the larger slope bound `sqrt(1 + |grad h|^2)`. The
-//! slope factor bounds the lift: for a face point `p = x + h(x) n` over the band, take the
-//! point `t = x' + h(x') n` of that face's own trim of `E` nearest over the plane, so
-//! `|x - x'| <= 2 acc`; the mean value theorem gives `|h(x) - h(x')| <= |grad h| |x - x'|`,
-//! so `|p - t| = sqrt(|x - x'|^2 + |h(x) - h(x')|^2) <= 2 acc sqrt(1 + |grad h|^2) <= 2 acc g`,
-//! and `t` lies within `acc` of `E`, hence `|p - E| <= acc + 2 acc g`. `E`
-//! bounds both faces, so it scores at most that, plus the vertex's edge-end gap. Then the
+//! A point `p = x + h(x) n` of both faces over the band is within `acc` of `E`'s projection
+//! in the plane: both trims' projections lie within `acc` of it, so past `acc` on either side
+//! a point is on the outer side of one face's trim, off that face's domain. Take `E(s)` over
+//! the projection's point `c` nearest `x` (`|x - c| <= acc`) and either face's trim point
+//! `t = x' + h(x') n` at the same parameter `s`, within `acc` of `E(s)` (the measured and
+//! recorded bounds both bound `|S(p(s)) - E(s)|` at each `s`): `|x' - c| <= acc`, so
+//! `|x - x'| <= 2 acc` and, by the mean value theorem, `|h(x) - h(x')| <= 2 acc G`, `G` that
+//! face's gradient bound `|grad h|` over the ball, while `h(x')` is within `acc` of `E(s)`'s
+//! height. So `|p - E(s)| <= acc sqrt(1 + (1 + 2 G)^2)`, and since `p` lies on both faces'
+//! graphs, `G` is the lesser of the two faces' bounds (row `PF2503`: rig 1207's bar top edge
+//! and boss arc rounded together, F7 and F10 on their smooth joint, whose trims are measured
+//! within 3.33e-6; the bound `acc (1 + 2 sqrt(1 + G^2))` with the larger face's `G` that this
+//! replaces is at least `3 acc`, past the allowance at both of the joint's ends, and at the
+//! pole end F10's gradient, whose normal turns 41 degrees about its pole, is read only to
+//! within 288). `E` bounds both faces, so it scores at most that, plus the vertex's edge-end
+//! gap. Then the
 //! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
 //! common point past the inner disc, and the ball's bound is the larger of the inner disc's
 //! and the band's; past the allowance, or with the sectors meeting outside `E`'s cone (the
@@ -848,7 +856,8 @@ struct Reach {
     in_bound: f64,
     /// How far, in radians, every direction set is widened (module doc, "Smear").
     smear: f64,
-    /// The larger slope bound `sqrt(1 + |grad h|^2)` of the two faces over the ball.
+    /// The lesser slope bound `sqrt(1 + |grad h|^2)` of the two faces over the ball: a point
+    /// of both faces lies on both graphs, so either face's bound holds for it.
     slope: f64,
     /// The vertex's edge-end gap.
     gap: f64,
@@ -861,15 +870,16 @@ struct Reach {
 
 /// The ball a shared edge `E` from the vertex decides (module doc, "A shared edge decides its
 /// own band"): every point of both faces in the ball lies over the band between their trims
-/// of `E`, so within `acc (1 + 2 g)` of `E`, `acc` its recorded tolerance as the body gives
+/// of `E`, so within `acc sqrt(1 + (1 + 2 G)^2)` of `E`, `G` the lesser of the two faces'
+/// gradient bounds `|grad h|` over the ball, `acc` its recorded tolerance as the body gives
 /// it (none recorded is an exact edge), where the faces' sectors, widened by the smear, share
 /// no bin of `cone` outside `E`'s own cone. `cone` holds every direction where nothing is
 /// read of the contact at the vertex, or the meeting cone where it is. `None` where no shared
 /// edge passes the vertex so or the bound is past the allowance.
 ///
 /// The ball is the largest whose slope bound fits (row `PF2343`): the whole ball on the slope
-/// enclosed over it (`m.slope`), else the least ball `m.least` on `centred`, the
-/// [`centred_slope`] of both faces there. About a vertex where a crease closes to a tangency
+/// enclosed over it (`m.slope`), else the least ball `m.least` on `centred`, the lesser
+/// [`centred_slope`] of the two faces there. About a vertex where a crease closes to a tangency
 /// the height's gradient vanishes at the vertex and grows with the distance from it, so the
 /// box's natural extension over the whole ball holds far more than the band can carry (the
 /// crown rim turn at a 40 degree gap: 1.077 against the 1.00093 its mitre's accuracy
@@ -894,10 +904,14 @@ fn edge_ball(
         .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
         .map(|b| measured.map_or(b, |t| t.min(b)))
         .filter(|b| b.is_finite())?;
+    // The band's bound from a slope bound `sqrt(1 + G^2)` (module doc, "A shared edge decides
+    // its own band"): within `acc` of `E` in the plane and `acc (1 + 2 G)` along `n`.
     let bound = |slope: f64| {
+        let g = (slope * slope - 1.0).max(0.0).sqrt();
+        let lift = 1.0 + 2.0 * g;
         let b = m
             .in_bound
-            .max((band * (1.0 + 2.0 * slope) + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+            .max((band * (1.0 + lift * lift).sqrt() + m.gap) * (1.0 + 16.0 * f64::EPSILON));
         (b <= m.allowed).then_some(b)
     };
     let (ca, sa, sb) = (
@@ -1030,7 +1044,8 @@ pub(super) fn local(
     let mut ccw = [true; 2];
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
-    let mut slope = 1.0_f64;
+    // The lesser slope bound of the two faces over the ball (`edge_ball`).
+    let mut slope = f64::INFINITY;
     // The pole face's linear part, over the ball: within `lean r` of its quadratic bound, and
     // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
@@ -1054,7 +1069,7 @@ pub(super) fn local(
             lean_lift = lean_lift.max(read.lean * reach_k + read.gap);
             let (gx, gy) = read.grad;
             let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
-            slope = slope.max(steep);
+            slope = slope.min(steep);
             if let (Some(c), Some(g), Some(l)) =
                 (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k))
             {
@@ -1091,7 +1106,7 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
-        slope = slope.max(steep);
+        slope = slope.min(steep);
         if let (Some(c), Some(g), Some(l)) = (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k)) {
             *c = up;
             *g = (gx, gy);
@@ -1110,7 +1125,7 @@ pub(super) fn local(
                     let off = (s.point(foot) - v).length();
                     centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
                 })
-                .try_fold(1.0_f64, |g, x| x.map(|x| g.max(x)))
+                .try_fold(f64::INFINITY, |g, x| x.map(|x| g.min(x)))
         })
     };
     let (Some(sec_a), Some(sec_b)) = (

@@ -179,11 +179,14 @@
 //! there, whose hole takes them out of the asks where the ball is proved (`corner` module
 //! doc, "Spheres": the ball at a pole is read on the sphere turned so the vertex is on its
 //! equator). A band proved so is taken only where no count proves one without such drops,
-//! and only where a face is a blend's procedural surface: without the band that pair is
-//! refused before anything is asked, while elsewhere the pair is asked whole as before
-//! (sphere against torus at the same balls: the whole ask decides it, the dropped runs'
-//! asks beside the joint do not). Decided at each count from the pieces before anything
-//! is asked, never after a refusal.
+//! and only where a face is a blend's procedural surface or the edge is a smooth joint:
+//! without the band a procedural pair is refused before anything is asked, and a pair whole
+//! along a smooth joint is asked across the joint itself, where the faces touch all along
+//! (row `PF2503`: rig 1207's F7 and F10, whose whole ask the intersector refuses at the
+//! joint's pole end; the dropped runs end at corner balls, which decide them). Elsewhere the
+//! pair is asked whole as before (sphere against torus at the same balls: the whole ask
+//! decides it, the dropped runs' asks beside the joint do not). Decided at each count from
+//! the pieces before anything is asked, never after a refusal.
 //!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
@@ -1086,8 +1089,9 @@ fn band_of(
     let mut first = None;
     // The first band proved only by dropping end pieces whose pairs fail (module doc,
     // "Failing ends"): taken where no count proves one without, and only where a face is
-    // procedural (`refused_unbanded`, above); elsewhere the pair is asked whole as before,
-    // which its dropped runs' asks may not decide.
+    // procedural (`refused_unbanded`, above) or the edge a smooth joint (row `PF2503`);
+    // elsewhere the pair is asked whole as before, which its dropped runs' asks may not
+    // decide.
     let mut failing = None;
     let mut taken = None;
     let mut n = FIRST_PIECES;
@@ -1108,7 +1112,7 @@ fn band_of(
         // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
         // `touching_flat` costs up to 2.4 s more at some radii (row PF2297).
         if let Verdict::Failing(tubes, stretches) = v {
-            if refused_unbanded {
+            if refused_unbanded || smooth {
                 failing.get_or_insert((n, tubes, stretches));
             }
         } else if let Verdict::Proved(tubes, stretches) = v {
@@ -1206,7 +1210,7 @@ fn band_of(
     // A graded cut drops for failing pairs only where the band first proved may (above).
     let finer = match graded_band {
         Verdict::Proved(t, st) => Some((t, st)),
-        Verdict::Failing(t, st) if refused_unbanded => Some((t, st)),
+        Verdict::Failing(t, st) if refused_unbanded || smooth => Some((t, st)),
         Verdict::Failing(..) | Verdict::Not => None,
     };
     if let Some((finer, finer_stretches)) = finer {

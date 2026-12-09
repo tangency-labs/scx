@@ -69563,3 +69563,42 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+
+## check-pole-read-3 slice 1 as built (12-06): PF2515 + PF2503, rig 1207 F7/F10 decided
+
+Beyond the pin (scx-check's corner balls have no pin counterpart; the pin's `Body::check(All)` on
+b16 reports 0 failures, and truth is clean: both kernels join F7/F10 within the G1 target). No
+ledger rows move.
+- PF2515 (from check-pole-read-2, squashed in): `PoleFactor::leaning_pole_factors` (a fan leaning
+  off its plane by micro-radians, carried in the residual) and `PoleFactor::reduced_about_corner`
+  (`m~ = ±R_t x W` with `R_t` expanded about the cell's corner on the collapsed side, exact where
+  the leaving directions stop turning). `corner::pole_read` meets the middle and corner forms and
+  reads every cell of F10's band at every reach up to 0.119. The pin's `smooth_pole_boundary`
+  gamma(64) rejects F10's pole, so the reader goes past the pin (12-09 PF2503 ruling: a certified
+  bound read from the net, no tolerance raised).
+- PF2503 band change (a): `band.rs` takes a band proved only by dropping failing end pieces also at
+  a smooth joint (`refused_unbanded || smooth`, both sites). The dropped runs end at the corner
+  balls at V10 and V12.
+- Why edge_ball declined edge 21 at both ends: its band bound `acc (1 + 2 g)`, `g` the larger
+  face's `sqrt(1 + |grad h|^2)`, is at least `3 acc`; with the trims measured within 3.33e-6 that is
+  0.999 of the 1e-5 allowance, so V12 missed by 0.3% (g 1.0063) and V10 by far (g 288: F10's
+  gradient read at its pole). F10's true normal turns 41 degrees about its pole within about 1e-4 mm
+  (point normals in the pole frame: gradient 0.88 along the end edge it shares with the face across
+  edge 26, falling to 0.02 at 2.7e-3 mm along edge 21), so even an exact reading of F10 gives
+  `g >= 1.33` there. The corner cells' bound of 225 comes from `m_0`'s `x` term (±0.011 against an
+  `n` part of 5e-5): `R_t`'s `n` slack, the zeroed lean coefficients bounded by `2 p residual / L`
+  (p = 10).
+- Fix (corner.rs `edge_ball`, module doc "A shared edge decides its own band"): a point of both
+  faces over the band is within `acc` of `E`'s projection in the plane (past that, it is outside one
+  face's trim) and within `acc (1 + 2 G)` of `E(s)`'s height, using a trim point at the same
+  parameter `s` (the measured and recorded bounds both bound `|S(p(s)) - E(s)|` at every `s`). So
+  the bound is `acc sqrt(1 + (1 + 2 G)^2)`, with `G` the lesser of the two faces' gradient bounds,
+  because the point lies on both graphs. The centred slope takes the lesser of the two faces too.
+  At V10 the lesser is F7's (slope 1.0054), and at V12 slope 1.0017: both balls are proved.
+- Test: `t_rig::rig_1207_together_corner_rims_are_decided` now expects no refusal and nothing
+  undecided (it expected the one F7/F10 refusal). Removed: none in this slice. The check-pole-read-2
+  part removed the two pole_factor tests "not read over boxes" on purpose, replacing them with "read
+  within its spread" and "read within the insertion bound".
+sampled: none. retries: none. slow-downs: see the slice report. The band change can take more
+dropped-run bands at smooth joints, which means more corner balls and asks there; the
+coordinator's case-cost run measures it. solidcore bugs: none. pin-shape: none.
