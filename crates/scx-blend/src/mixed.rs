@@ -44,6 +44,7 @@
 
 pub(crate) mod algebra;
 pub(crate) mod concave_nxn;
+pub(crate) mod convex_nxn;
 pub(crate) mod round;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
@@ -72,6 +73,7 @@ use crate::{BlendAsk, BlendFace, CornerKind, FaceEnd, FaceRail, Plan, PlanError,
 
 pub use algebra::MixedStep;
 pub use concave_nxn::ConcaveNxNStep;
+pub use convex_nxn::ConvexNxNStep;
 pub use three_two::{ThreeTwoPoint, ThreeTwoStep};
 
 /// One of the Mixed corner's vertices, as the module docs name them.
@@ -176,6 +178,11 @@ pub enum MixedError {
         /// The step and its cause.
         step: ConcaveNxNStep,
     },
+    /// The convex N x N corner's step refuses (row `PF2442`, [`convex_nxn`]).
+    ConvexNxN {
+        /// The step and its cause.
+        step: ConvexNxNStep,
+    },
 }
 
 impl MixedError {
@@ -195,6 +202,7 @@ impl MixedError {
             Self::Round { step } => step.name(),
             Self::ThreeTwo { step } => step.name(),
             Self::ConcaveNxN { step } => step.name(),
+            Self::ConvexNxN { step } => step.name(),
         }
     }
 
@@ -240,6 +248,9 @@ impl fmt::Display for MixedError {
             Self::Round { .. } => write!(f, "{name}: the rounded corner's step refuses"),
             Self::ThreeTwo { .. } => write!(f, "{name}: the 3x2 corner's step refuses"),
             Self::ConcaveNxN { .. } => write!(f, "{name}: the concave corner's step refuses"),
+            Self::ConvexNxN { .. } => {
+                write!(f, "{name}: the convex N x N corner's step refuses")
+            }
         }
     }
 }

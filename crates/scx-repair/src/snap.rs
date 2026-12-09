@@ -5,9 +5,12 @@
 //! ends moved onto its point and the reach they then need.
 //!
 //! **Items** ([`hold_gaps`](crate::hold_gaps), after its edges): each vertex the check's
-//! clearance finds, or leaves undecided, reaching an entity it does not bound
-//! ([`Finding::TubeNotClear`]), or wide past twice the ratio limit
-//! ([`Finding::WideVertex`]), in id order. These are the pin's vertices whose growth is
+//! vertex clearance ([`scx_check::vertex_clearance`], asked of a body with a vertex wider
+//! than the zone) finds, or leaves undecided, reaching an entity it does not bound
+//! ([`Finding::TubeNotClear`]) or within coincidence of another vertex by its own reach
+//! at or past the ratio limit, or the gaps find wide past twice the ratio limit
+//! ([`Finding::WideVertex`]), in id order; and each end vertex of an edge the edge pass
+//! would refuse on the ratio limit whose miss is that end's gap ([`ends_off`]). These are the pin's vertices whose growth is
 //! refused (`BallReachesOtherTopology`, `ExceedsRatioLimit`): scx records the grown reach
 //! already, where the pin would grow it (an imported record's ends are held by raising the
 //! vertex, `scx-import-sc`'s `Trust::Heal`), so the check finds what the pin's growth
@@ -72,15 +75,27 @@ use crate::hold::{WIDTH, measured, within};
 /// The vertices to snap: each the check finds not clear, or undecided, or wide, or within
 /// coincidence of another vertex by its own reach (the pin's ball reaching other topology);
 /// each with the vertices it was found within coincidence of, which the snap must clear.
-pub(crate) fn items(found: &Findings, body: &Brep) -> BTreeMap<VertexId, Vec<VertexId>> {
+pub(crate) fn items(
+    found: &Findings,
+    near: Option<&Findings>,
+    body: &Brep,
+) -> BTreeMap<VertexId, Vec<VertexId>> {
     let res = body.resolution();
+    let limit = res.zone().mm() * MAX_ACCURACY_RATIO;
+    // A vertex within coincidence of another by its own reach, that reach at or past the
+    // ratio limit: below it the pin's growth refuses nothing and no snap is asked.
     let wide = |v: VertexId, d: f64| {
         body.vertex(v).is_some_and(|x| {
-            reach(x.accuracy(), res) >= d && reach(x.accuracy(), res) > res.zone().mm()
+            let r = reach(x.accuracy(), res);
+            r >= d && r >= limit
         })
     };
     let mut out: BTreeMap<VertexId, Vec<VertexId>> = BTreeMap::new();
-    for f in &found.list {
+    for f in found
+        .list
+        .iter()
+        .chain(near.into_iter().flat_map(|n| &n.list))
+    {
         match *f {
             Finding::TubeNotClear {
                 entity: Entity::Vertex(v),
@@ -102,7 +117,11 @@ pub(crate) fn items(found: &Findings, body: &Brep) -> BTreeMap<VertexId, Vec<Ver
             _ => {}
         }
     }
-    for u in &found.undecided {
+    for u in found
+        .undecided
+        .iter()
+        .chain(near.into_iter().flat_map(|n| &n.undecided))
+    {
         match *u {
             Undecided::TubeNotClear {
                 entity: Entity::Vertex(v),
@@ -134,6 +153,8 @@ struct Snapped {
     interval: Extent1d,
     pcurves: Vec<(FaceId, Sense, Curve2, Option<Arc<Recorded>>)>,
     grown: Option<f64>,
+    /// What the snapped curve needs of its reach (mm), at least the zone.
+    need: f64,
 }
 
 /// What a kept snap leaves: the draft with it, the body it finishes to, the raises and the
@@ -142,8 +163,51 @@ pub(crate) struct Kept {
     pub(crate) draft: Draft,
     pub(crate) body: Brep,
     pub(crate) raised: Vec<Raise>,
-    pub(crate) edges: usize,
+    pub(crate) edges: Vec<EdgeId>,
     pub(crate) work: u64,
+}
+
+/// The vertices of edge `e` in `body` whose curve end stands off them past the zone and
+/// within `max_gap`, when the largest such end gap may be as large as `miss` (mm, the
+/// upper bound of a gap bracketed as [`hold_gaps`](crate::hold_gaps) brackets it): an edge
+/// whose off-face miss is that of an end off its vertex, which the snap answers before
+/// the edge is refused on the ratio limit (PF2476: the pin's edge pass refuses no such
+/// edge, its imported tolerance already covering the miss). Empty otherwise.
+pub(crate) fn ends_off(body: &Brep, e: EdgeId, miss: f64, max_gap: f64) -> Vec<VertexId> {
+    let zone = body.resolution().zone().mm();
+    let Some(edge) = body.edge(e) else {
+        return Vec::new();
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut widest = 0.0_f64;
+    for (v, at) in edge
+        .ends()
+        .into_iter()
+        .zip([interval.min(), interval.max()])
+    {
+        let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
+        let Ok(gap) = vertex_curve_gap(p, curve, at) else {
+            continue;
+        };
+        if gap.upper() > zone && gap.upper() <= max_gap {
+            widest = widest.max(gap.upper());
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    // `miss` is a bracket's upper bound, bracketed to `WIDTH` of `max_gap`: its lower bound
+    // within the end's gap.
+    if miss - WIDTH * max_gap <= widest {
+        out
+    } else {
+        Vec::new()
+    }
 }
 
 /// The unit interval a rebuilt line and its pcurves run over (the heal's).
@@ -213,10 +277,12 @@ fn snap_edge(
         }
         _ => return Err(kind),
     };
+    // The edge's reach becomes what the snapped curve needs (its gap from each face), as
+    // the vertex's does below: a reach recorded for the miss the snap removed is lowered.
     let need = faces.iter().map(|x| x.3).fold(0.0, f64::max);
     let re = reach(edge.accuracy(), res);
     let grown = (need > re).then_some(need);
-    let held = need.max(re);
+    let held = need.max(zone);
     if grown.is_some() && held >= limit {
         return Err(HoldCause::Limit {
             edge: e,
@@ -249,6 +315,7 @@ fn snap_edge(
         interval: over,
         pcurves,
         grown,
+        need: held,
     })
 }
 
@@ -262,20 +329,24 @@ fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
         interval: s.interval,
     };
     let mut raise = None;
-    if let Some(need) = s.grown {
-        let before = match g.accuracy.as_deref() {
-            Some(r) if r.acc.length().mm() > zone.mm() => r.acc,
-            _ => Accuracy::new(zone).ok_or(())?,
+    let before = match g.accuracy.as_deref() {
+        Some(r) if r.acc.length().mm() > zone.mm() => r.acc,
+        _ => Accuracy::new(zone).ok_or(())?,
+    };
+    if s.grown.is_some() && s.need > before.length().mm() {
+        let rec = measured(s.need).ok_or(())?;
+        raise = Some(Raise {
+            entity: Entity::Edge(s.edge),
+            before,
+            after: rec.acc,
+        });
+        g.accuracy = Some(rec);
+    } else if s.need < before.length().mm() {
+        g.accuracy = if s.need > zone.mm() {
+            Some(measured(s.need).ok_or(())?)
+        } else {
+            None
         };
-        if need > before.length().mm() {
-            let rec = measured(need).ok_or(())?;
-            raise = Some(Raise {
-                entity: Entity::Edge(s.edge),
-                before,
-                after: rec.acc,
-            });
-            g.accuracy = Some(rec);
-        }
     }
     for (f, sense, pc, bound) in &s.pcurves {
         let (edge, interval) = (s.edge, s.interval);
@@ -446,7 +517,7 @@ pub(crate) fn snap(
         draft: trial,
         body: out,
         raised,
-        edges: snapped.len(),
+        edges: snapped.iter().map(|s| s.edge).collect(),
         work,
     }))
 }

@@ -2705,3 +2705,11 @@ Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_f
 - solidcore: builds it (13440.951857702818 mm3, 22 faces) and SolidCraft's check on it passes.
 - scx: builds the same solid (the rig's volume to 1e-6); the Full check finds `FacesCross` (and `RadialOrder`), so SolidCraft would refuse the feature. As with crossing circle lofts (`loft-crosses-its-own-end`), the op builds what was asked and the caller's check judges it.
 - Evidence: scx-rig tests/ops.rs `a_ruled_loft_from_a_comb_to_a_circle_crosses_itself`; research 88, "check-loft-1 slice 1". Current pin.
+
+### `setback-least-on-traced-rounds`
+
+**The least setback the pin names at a planar G1 setback corner is read off its traced rounds, and can sit a thousandth above the one whose fill certifies on exact rounds (differs on purpose).** The 60 x 40 x 20 box, r5 rounds on the three edges at (60, 40, 20), one setback asked there of 5.000005 (just past where the rails cross, 5 along each edge). The pin (ba1011fe0d, #28330, probe) grows it on its model rounds to 5.935005935 (1.187 times), finds its fill on the real (traced) rounds not certified there, grows on those to the next thousandth and refuses naming 5.940941; asked 5.935005935 it refuses the same way.
+- The truth: at 5.935005935 the graph fill on the exact circular rounds is certified to bend one way (scx's certificate), and the body passes the check as a solid with its contract. Wherever both kernels build (5.9345, 5.940941, 8) their volumes agree to 1e-9 (47374.286104309, 47372.610212906, 47369.844384060), so the fills are the same; only the pin's certificate on its traced rounds is stricter at the edge of the grid.
+- scx: refuses 5.000005 naming 1.187 times it (5.935005935) and builds that setback. 5.5 names 5.9345 in both kernels.
+
+Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds`; research 88, "repin-setback-1 slice 1 as built".

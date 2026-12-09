@@ -487,14 +487,36 @@ fn extend_resolved_gated(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            Ok(gated(&pre.body, &rest, offsetting, cx)?.after(|done| {
+            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| {
                 let work = pre.report.work.saturating_add(done.report.work);
                 let changes = pre.changes.then(done.changes, &done.body, |o| o);
                 Done::new(done.body, changes, Report::empty(work))
             }))
         }
-        None => gated(body, asks, offsetting, cx),
+        None => banded(body, asks, offsetting, cx),
     }
+}
+
+/// [`gated`], where faces are offset and the rest kept, on the body less a band the move
+/// closes on the way, which does not move itself (the pin's eliminated band, #25602,
+/// [`crate::closes::without_band`]).
+fn banded(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    if !matches!(offsetting, Offsetting::Faces) {
+        return gated(body, asks, offsetting, cx);
+    }
+    let Some(cut) = crate::closes::without_band(body, asks, cx)? else {
+        return gated(body, asks, offsetting, cx);
+    };
+    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| {
+        let work = cut.report.work.saturating_add(done.report.work);
+        let changes = cut.changes.then(done.changes, &done.body, |o| o);
+        Done::new(done.body, changes, Report::empty(work))
+    }))
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
@@ -874,8 +896,6 @@ fn loops_hold(body: &Brep) -> Result<(), OffsetError> {
 
 /// [`gate`]'s second half: no two faces of the pairs `asked` names pass through each other.
 fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    let changes =
-        |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
     // pairs (a round's offset against a blend part's, about 50 s each).
@@ -906,19 +926,31 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
         scx_check::CheckError::Cancelled => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
     })?;
-    for finding in &found.list {
+    faces_verdict(&found.list, &found.undecided)
+}
+
+/// The gate's verdict on what the crossing search found: the first pair found crossing is a
+/// change of topology; with none found, the first pair left undecided is
+/// [`OffsetError::FacesUndecided`], naming the pair and why the search could not settle it
+/// (PF2490; it was [`OffsetError::Exhausted`] whatever the cause, though most causes spend no
+/// budget).
+fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), OffsetError> {
+    for finding in list {
         if let Finding::FacesCross { a, b, .. } = finding {
-            return Err(changes(vec![*a, *b]));
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: vec![*a, *b],
+                },
+            ));
         }
     }
-    if found
-        .undecided
-        .iter()
-        .any(|u| matches!(u, Undecided::FacesCross { .. }))
-    {
-        return Err(OffsetError::Exhausted);
+    match undecided.iter().find_map(|u| match u {
+        Undecided::FacesCross { a, b, why, .. } => Some((*a, *b, *why)),
+        _ => None,
+    }) {
+        Some((a, b, why)) => Err(OffsetError::FacesUndecided { a, b, why }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The pairs of faces of `body` that meet along an edge the offset met at stations
@@ -1303,5 +1335,45 @@ mod tests {
             tol,
         );
         assert_eq!(whole, WallContact::RunAlong);
+    }
+
+    #[test]
+    fn a_pair_left_undecided_is_named_not_exhausted() {
+        use scx_check::Why;
+        let (a, b) = (FaceId::from_raw(3), FaceId::from_raw(7));
+        let undecided = |why| Undecided::FacesCross {
+            a,
+            b,
+            depth: scx_surface::Bracket::new(0.0, f64::INFINITY).unwrap(),
+            allowed: Length::from_mm(1e-3),
+            why,
+        };
+        // Nothing found, nothing undecided: the gate passes.
+        assert_eq!(faces_verdict(&[], &[]), Ok(()));
+        // An undecided pair is refused with the pair and its cause, whichever the cause.
+        for why in [
+            Why::Exhausted,
+            Why::Tangent,
+            Why::AtAllowance,
+            Why::Enclosure,
+        ] {
+            assert_eq!(
+                faces_verdict(&[], &[undecided(why)]),
+                Err(OffsetError::FacesUndecided { a, b, why })
+            );
+        }
+        // Other undecided questions are not this gate's.
+        assert_eq!(
+            faces_verdict(
+                &[],
+                &[Undecided::ShellsTouch {
+                    a,
+                    b,
+                    allowed: Length::from_mm(1e-3),
+                    why: Why::Tangent
+                }]
+            ),
+            Ok(())
+        );
     }
 }

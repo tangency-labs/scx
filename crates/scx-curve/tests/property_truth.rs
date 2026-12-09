@@ -453,6 +453,47 @@ fn a_bad_range_or_tolerance_is_refused() {
     ));
 }
 
+/// A piece enclosure costs `ceil((p + 1)^2 / 16)` units at degree `p` (PF2125: a unit's time
+/// stays about the same at every degree). The S-cubic raised to degree 9 is the same curve, so
+/// it crosses the plane at the same points; its search pays 7 units a piece, a cubic's 1.
+#[test]
+fn a_high_degree_piece_costs_more_units_and_finds_the_same_zeros() {
+    let plane = Property::Plane {
+        origin: p(1.5, 0.0, 0.0),
+        normal: unit(1.0, 0.0, 0.0),
+    };
+    let Curve::Nurbs(n3) = s_cubic() else {
+        unreachable!()
+    };
+    let n9 = Curve::Nurbs(Arc::new(n3.elevate(6).unwrap()));
+    let n3 = Curve::Nurbs(n3);
+    let run = |c: &Curve| {
+        let mut b = Budget::new(1 << 20);
+        let zs = c
+            .property_zeros(ext(0.0, 1.0), plane, 1e-9, &mut b, &Stop::new())
+            .unwrap();
+        (at(&zs), b.used())
+    };
+    let ((z3, u3), (z9, u9)) = (run(&n3), run(&n9));
+    close(&z9, &z3, 1e-9);
+    assert!(u3 > 0 && u9 % 7 == 0, "{u3} {u9}");
+    assert!(
+        u9 >= 7 * u3 / 2,
+        "degree 9 pays about 7 units a piece: {u3} {u9}"
+    );
+    // six units do not pay for one degree-9 piece
+    assert!(matches!(
+        n9.property_zeros(
+            ext(0.0, 1.0),
+            plane,
+            1e-9,
+            &mut Budget::new(6),
+            &Stop::new()
+        ),
+        Err(PropertyError::Exhausted(_))
+    ));
+}
+
 #[test]
 fn a_circles_turn_about_its_axis_is_its_parameter_up_to_the_cut() {
     let (mut b, s) = (Budget::new(1 << 20), Stop::new());
