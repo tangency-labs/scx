@@ -68111,3 +68111,23 @@ none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. sol
 - **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
 - **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
 - Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## PF2495 as built (12-06, area-offset-fit-cert-2-1): a given certified record of the same pcurve is kept
+On a procedural offset, `offset_sheets` makes each edge's image as its rail: the certified fit of the offset's
+definition along the use's pcurve under the uv map, given to the fitting writer with its certified record (the pin's
+`offset_surface_rail`, row PF1107). The writer also found an exact form of the curve on the surface, the same line
+pcurve, and took that branch, which ignored the given record and searched the gap through the offset's net
+(`standing_off`). A bracket read through a net within its bound `b` is at least `2b` wide, and on the tight-corner
+patch's offset the reach is `1e-5 = 2b`, so the search can only decide a gap of nought: with slice 1's knots
+(offset-fit-cert slice 1) the -0.5 offset's edge 0 straddled at `[0, 2.0e-5]` and was refused `PastReach`.
+- Where the writer would search an exact form's gap (it stands off the surface, `Standing::Near`, and no edge record
+  or near-mode proof bounds it), an exact form equal bit for bit to a given pcurve whose record is certified keeps
+  that record; no search runs. Every other use is written as before (an exact form on the surface keeps no record).
+- Also found: `standing_off` asks a width of `fine + 2b` and `pcurve_edge_gap` widens it by `2b` again (PF960 then
+  PF1648), so a straddling bracket through a net may end `fine + 4b` wide. Asked `fine` alone, edge 0's bracket is
+  `[0, 1.012e-5]`: still past the reach, so it is not this fix; reported to the coordinator.
+- Test: `scx-brep pcurve::a_given_exact_form_keeps_its_certified_record` (an offset of a plane held by a net 0.3
+  zone off, its boundary rows as edges: the row given with a certified record keeps it, bit for bit; given with no
+  record or a measured one, the search's record as before; fails without the fix). The case itself is
+  `shell_tight_corner::tight_corner_face_offsets_in_both_directions` with slice 1's knots (it passes on main either way).
+- retries: none. slow-downs: none (a search is skipped where a record is kept). sampled: none. solidcore bugs: none.
