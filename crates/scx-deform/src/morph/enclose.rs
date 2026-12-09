@@ -799,4 +799,50 @@ mod tests {
         assert!(!serves_root(rim, &domain, at));
         assert!(!serves_root(off, &domain, at));
     }
+
+    /// The pin's `directional_projection_encloses_a_box_inside_the_domain` (#27527), its
+    /// enclosures: along `+z` onto a plane, a box well inside the domain is enclosed, point
+    /// and Jacobian, and inside the domain the clamp adds no slack at all.
+    #[test]
+    fn along_a_direction_a_box_inside_the_domain_has_no_slack() {
+        use super::super::{Reference, UvMatch, direction};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_surface::Plane;
+
+        let (Some(dom), Some(d)) = (
+            Extent2d::from_bounds(0.0, 0.0, 10.0, 10.0),
+            direction(Vec3::new(0.0, 0.0, 1.0)),
+        ) else {
+            unreachable!("finite bounds and direction")
+        };
+        let Some(frame) = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ) else {
+            unreachable!("orthogonal axes")
+        };
+        let plane = || Reference::new(Surface::Plane(Plane::new(frame)), dom, true);
+        let (Ok(base), Ok(control)) = (plane(), plane()) else {
+            unreachable!("a wide domain")
+        };
+        let along = Projection::Along {
+            direction: d,
+            within: Length::from_mm(1e-4),
+        };
+        let Ok(map) = SurfaceMorph::new(base, control, along, Carry::Translate, UvMatch::SAME, 1.0)
+        else {
+            unreachable!("a finite scale")
+        };
+        let cell = Vec3::new(Ivl::new(2.0, 3.0), Ivl::new(2.0, 3.0), Ivl::new(0.0, 1.0));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let point = map.enclose_point(cell, None, &mut budget, &stop);
+        assert!(matches!(point, Ok(Some(_))), "point enclosure {point:?}");
+        let jet = map.enclose_jet(cell, &mut None, &mut budget, &stop);
+        let Ok(Ok(jac)) = jet else {
+            panic!("jet enclosure {:?}", jet.map(Result::err))
+        };
+        assert_eq!(jac.slack, VZ, "no clamp, no slack");
+    }
 }
