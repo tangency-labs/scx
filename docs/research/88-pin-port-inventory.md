@@ -72123,3 +72123,31 @@ sampled: none. retries: none. slow-downs: one grid built per tube cut (O(boxes))
 851-fillet-arc-and-upright (noise level), every other measured case equal or cheaper.
 solidcore bugs: none. pin-shape: none (one more private box grid in the workspace; a shared uv box grid in
 scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done here).
+
+## SD146 cost slice 1 as built (12-06, area-sd146-cost-1-1, rebased as area-tess-grid-cost-2-1): one enclosure a grid box on a pole's line
+
+- Profile (frame pointers, display_of at 20 deg, `rounds_close_to_a_corner`): 51% of the op builds the two blend
+  faces' grids (`Grid::on`: 76 box bounds a face, all distinct: 21 span boxes, 30 for the turn's tightening, 5 cells,
+  20 quarters), 27% meshes them (`refine`; 13% of the op is 62 pole-corner limit normals, all distinct), 15% samples
+  the edges (58 curve enclosures, all distinct). No bound is asked twice: the gap to the pin is the cost of each
+  certified enclosure (about 430k instructions a box: second-partial hulls, a second-order box enclosure, and under
+  the angle a third-order one over the box grown to the pole), not repeated work.
+- Change: `bend_over` encloses a box that already reaches a pole's line once, to the third order, and reads its
+  second-order partials off that enclosure for the turn, where it enclosed it twice (second order for the box,
+  third for `pole_turn`'s grown box, the same box). `NurbsSurface::partials_over` chooses its sums by the box, never
+  by the order, so the partials read off are the second-order enclosure's bits.
+- Rebased (tess-grid-cost-2) onto SD12's split of `bend_over` (`seconds_over` for `m`, `bend_of` for the turn of
+  the halves `Grid::tight` keeps): the one enclosure is taken in `bend_of`, so both savings hold. Where the third
+  order has no enclosure, the pole's bound is left out and the second order enclosed alone, as on main.
+- Results: bit-identical. `format!("{:?}")` of `display_plan` and of `plan` (display_of and chord-only specs) on all
+  28 bodies in `crates/scx-tess/tests/data` hashed on main 9f04d5bd83 and on this branch: the same 56 hashes.
+- Cost (op only, instructions:u, one pinned core, best of 3, 5 reps minus 0, release; main 9f04d5bd83 -> branch):
+  corner 63.67M -> 58.10M (-8.7%), last row 31.74M -> 28.86M (-9.1%), both ends 260.96M -> 249.78M (-4.3%). SD12's
+  body (`every-hole-top-rim-r1-curvature#3`, display, op = whole minus read) 74.119G -> 74.119G (+0.0007%, noise:
+  it has no pole). Pin (12-09 remeasure, op only): corner 1.407M, last row 0.717M, both ends refused: about 41x
+  and 40x.
+- Tests: `grid::tests::second_partials_read_off_the_third_are_their_own_enclosures` (the corner round's net closed
+  to a point, and one cut by a knot, over eight boxes on and off the pole's line, across the knot, point and line
+  wide: orders to 2 read off the third-order enclosure have the second-order enclosure's bits). None removed.
+- retries: none. slow-downs: none (less work on every box on a pole's line; others unchanged). sampled: none.
+  solidcore bugs: none. pin-shape: none.
