@@ -8433,7 +8433,10 @@ fn a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face() {
     for (lift, uncertainty) in [(1e-3, 1e-5), (1e-2, 1e-4)] {
         let s = built(&cube_with_its_top_plane_lifted(lift, uncertainty));
         assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{lift}: {:?}", s.notes);
-        lifted_edges_raised(&s, lift, 4);
+        // The lift as the file's plane holds it: `10 + lift` rounded (exact: Sterbenz), 5.5e-16
+        // under 1e-3. The edges' gap is read to its last digits (PF2235), so the bar is the
+        // lift made, not asked.
+        lifted_edges_raised(&s, (10.0 + lift) - 10.0, 4);
         // The body lies between the edges and the plane: within the top's area times `lift`.
         assert!(
             (vol(&s) - 1000.0).abs() <= 100.0 * lift * (1.0 + 1e-9),
