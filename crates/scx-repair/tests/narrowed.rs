@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::Span;
@@ -268,16 +268,28 @@ fn a_short_edge_joined_onto_a_body_read_coarser_is_kept() {
     }
 }
 
-/// Without the narrowing, the plate's stated 0.005 reaches both ends of the short edge and
-/// the Boolean refuses the chain: the refusal this row removes.
+/// Without the narrowing, the plate's stated 0.005 on its edges and vertices no longer
+/// reaches the short edge through the plate's face: the face reads only the use bounds its
+/// edges' records do not hold (research 98 (a1e)), so the Boolean no longer refuses the
+/// chain as cut twice (`ChainCutTwice`, the pin's refusal this row removed by narrowing).
+/// The union is valid, keeps the short edge at the top and at the foot, and has the closed
+/// form's volume, as narrowed.
 #[test]
-fn kept_as_stated_the_plates_face_cuts_the_short_edge_twice() {
-    let r = union(&letter(), &plate(0.01), false);
-    assert!(
-        matches!(
-            r,
-            Err(BooleanError::Refused(BooleanRefusal::ChainCutTwice { .. }))
-        ),
-        "{r:?}"
-    );
+fn kept_as_stated_the_plates_face_no_longer_cuts_the_short_edge_twice() {
+    let want = 2000.0 + 5.0 * 85.0045;
+    let r = union(&letter(), &plate(0.01), false).unwrap();
+    let found = run(|cx| scx_check::check(&r, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    let at = |p: Point3, x: f64| (p.x - x).abs() < 1e-9 && (p.y - 15.0).abs() < 1e-9;
+    let short = r
+        .edges()
+        .filter(|e| {
+            let [s, t] = [e.start().point(), e.end().point()];
+            matches!(e.shape(), EdgeShape::Curve { .. })
+                && ((at(s, 9.9985) && at(t, 10.0015)) || (at(s, 10.0015) && at(t, 9.9985)))
+        })
+        .count();
+    assert_eq!(short, 2);
+    let v = volume(&r);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
 }

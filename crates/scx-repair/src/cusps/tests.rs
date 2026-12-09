@@ -177,13 +177,19 @@ fn a_sharp_fit_within_the_tolerance_is_passed_over_for_the_next() {
     assert_eq!(fits[first_on], (11, 1, true), "{fits:?}");
     assert_eq!(fits[first_on + 1], (15, 0, true), "{fits:?}");
 
+    // the candidate installed as the edge, as the refit's `accept` does before the sync
     let mut trial = body.edit();
+    trial.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+        curve: cand.clone(),
+        interval: ivl,
+    };
     let (mut traces, mut gauge) = (Budget::unlimited(), Budget::unlimited());
     let ok = synced(
         &mut trial,
         &body,
         (edge, &cand, ivl, tol),
         &[],
+        Document::default().resolution(),
         &mut traces,
         &mut gauge,
         &stop,

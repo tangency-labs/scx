@@ -419,17 +419,19 @@ fn split(d: &mut Draft, body: &Brep, e: EdgeId, params: &[f64]) -> Option<Vec<Ed
 /// ([`trim2d::lift_within`], the pin's `trim_same_parameter_gap_bound_within`), or whose
 /// trim is in `faulty` (failed a shape test before, the pin's `check_bspline`), is given the
 /// first fit of [`trim2d::candidates`] against the candidate (no failing parameter, as the
-/// pin's) that passes the trim shape tests ([`scx_check::trim_shape`], the pin's
-/// `check_bspline` in `validate_2d_uv_trim_candidate`) and whose lift is certified within the
-/// tolerance, in the pin's order: a fit with a sharp turn is passed over for the next.
-/// `false` where such a use has no NURBS pcurve or no fit passes: the candidate is refused, as
-/// the pin's `Ok(false)`. The pin also refuses a fit that jumps a period or runs a dog-leg at
-/// a pole before its gap; here those are the finish's refusals of the whole candidate.
+/// pin's) that passes the finish's checks of that one use under `res` (`Use::offered`: the
+/// pin's periodic jump and pole dog-leg reads), the trim shape tests
+/// ([`scx_check::trim_shape`], the pin's `check_bspline`), all in the pin's
+/// `validate_2d_uv_trim_candidate`, and whose lift is certified within the tolerance, in the
+/// pin's order: a fit that fails any of them is passed over for the next. `false` where such
+/// a use has no NURBS pcurve or no fit passes: the candidate is refused, as the pin's
+/// `Ok(false)`.
 fn synced(
     trial: &mut Draft,
     cur: &Brep,
     to: (EdgeId, &Curve, Extent1d, f64),
     faulty: &[(FaceId, EdgeId)],
+    res: scx_num::Resolution,
     traces: &mut Budget,
     gauge: &mut Budget,
     stop: &Stop,
@@ -467,6 +469,21 @@ fn synced(
             // certify of a sampled reading below the tolerance costs far more than a lift.
             let c = Arc::new(c);
             let pc = Curve2::Nurbs(Arc::clone(&c));
+            // The finish's checks of this one use with the fit in place, the candidate as the
+            // edge (the pin's `assert_no_periodic_jump` and `trim_clears_pole_dog_leg`): a fit
+            // the finish would refuse is passed over for the next, not left to refuse the
+            // whole candidate.
+            let held = trial
+                .face(face)
+                .and_then(|f| {
+                    f.loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .find(|x| x.record().edge == edge && x.sense() == sense)
+                })
+                .and_then(|x| x.offered(&pc, ivl, res));
+            if !matches!(held, Some(Ok(()))) {
+                return Ok(false);
+            }
             if !trim2d::lift_within(&surface, &pc, cand, ivl, tol, gauge, stop)? {
                 return Ok(false);
             }
@@ -892,6 +909,7 @@ fn heal_found(
                     &cur,
                     (cusp.edge, &cand, ivl, tol),
                     &before.trims,
+                    cx.doc.resolution(),
                     &mut traces,
                     &mut gauge,
                     cx.stop,

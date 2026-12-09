@@ -353,6 +353,27 @@ pub struct Planned {
     /// The leaves of each of `rolled` that runs to a free end (row `PF953`), where its rails
     /// leave their faces for the end faces' cut; none for the others.
     rolled_leaves: Vec<Vec<Leave>>,
+    /// Row `PF2402`: the runs whose rail crosses a split of its own support on the way to a
+    /// free end, the face across the same stored surface with the same side out. No piece
+    /// rolls on there: the run is built whole and its rail is split at the crossing.
+    split_crosses: Vec<SplitCross>,
+}
+
+/// Row `PF2402`: run `run`'s rail `rail` crosses the seam `seam`, a split of its support,
+/// at the spine's `t` on its way to the free end `end` (the edge's vertex `vertex` there),
+/// onto the face `onto` that holds the same stored surface as the support, with the same
+/// side out (the pin's support is the face set, so its rail only gains a vertex there).
+/// The run runs on whole to its end, its leave there read on `onto`; insert splits the
+/// rail's edge at the crossing and puts the part past it in `onto`'s loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SplitCross {
+    pub(crate) run: usize,
+    pub(crate) rail: usize,
+    pub(crate) end: usize,
+    pub(crate) t: f64,
+    pub(crate) vertex: VertexId,
+    pub(crate) seam: EdgeId,
+    pub(crate) onto: FaceId,
 }
 
 /// An end of a run at a smooth crossing ([`Planned::seam_ends`]): the join vertex, the
@@ -510,6 +531,22 @@ impl Planned {
                     && s.traced.is_some_and(|i| !self.rolled_leaves(i).is_empty())
             })
             .map(|s| s.boundary)
+            // row PF2402: a run's rail crossed the split on its way to the free end
+            .or_else(|| {
+                self.split_crosses
+                    .iter()
+                    .find(|c| c.vertex == v)
+                    .map(|c| c.seam)
+            })
+    }
+
+    /// Row `PF2402`: the crossing of a split of one surface on rail `rail` of the run of
+    /// `edge`, if the run's rail crosses one ([`SplitCross`]).
+    pub(crate) fn split_cross(&self, edge: EdgeId, rail: usize) -> Option<&SplitCross> {
+        let runs = self.trace()?.runs();
+        self.split_crosses
+            .iter()
+            .find(|c| c.rail == rail && runs.get(c.run).is_some_and(|r| r.edge() == edge))
     }
 
     /// The leaves of roll-on piece `i` of [`Self::rolled`] (row `PF953`), none where it does
@@ -766,6 +803,76 @@ fn chained_seams(
         from = piece + i;
     }
     seams
+}
+
+/// Row `PF2402` (ruled 12-09, option (a)): the smooth leave `l` of run `k` of `t`, whose
+/// piece `piece` was traced on to the run's free end ([`onto_ends`]), as a crossing of a
+/// split of one surface: the face the rail leaves and `l.onto()` hold equal stored surface
+/// records with the same side out (exact identity, not closeness), and the piece's rail
+/// leaves `l.onto()` at that end for the end faces' cut. The crossing and that leave, which
+/// the run takes for its own there; `None` elsewhere (a roll-on as before).
+fn split_cross(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    l: &Leave,
+    piece: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(SplitCross, Leave)>, TraceError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(None);
+    };
+    let Some(&from) = run.faces().get(l.rail()) else {
+        return Ok(None);
+    };
+    let (Some(a), Some(b)) = (body.face(from), body.face(l.onto())) else {
+        return Ok(None);
+    };
+    if a.surface() != b.surface() || a.record().sides != b.record().sides {
+        return Ok(None);
+    }
+    // the piece runs to a free end there: its rail leaves the face across for the cut
+    let free = piece
+        .ends()
+        .get(l.rail())
+        .and_then(|e| e.get(l.end()))
+        .is_some_and(|e| matches!(e, TraceEnd::Boundary { .. }));
+    if !free {
+        return Ok(None);
+    }
+    let got = crate::leave::leaves_read(body, piece, true, [false; 2], budget, stop)?;
+    if got.unsettled.is_some() {
+        return Ok(None);
+    }
+    let Some(on) = got
+        .read
+        .into_iter()
+        .find(|m| m.rail() == l.rail() && m.end() == l.end())
+    else {
+        return Ok(None);
+    };
+    let edge = body
+        .edge(run.edge())
+        .ok_or_else(|| TraceError::NoEdge { edge: run.edge() })?;
+    let vertex = if l.end() == 0 {
+        edge.start().id()
+    } else {
+        edge.end().id()
+    };
+    let [lo, hi] = l.t();
+    Ok(Some((
+        SplitCross {
+            run: k,
+            rail: l.rail(),
+            end: l.end(),
+            t: 0.5 * (lo + hi),
+            vertex,
+            seam: l.edge(),
+            onto: l.onto(),
+        },
+        on,
+    )))
 }
 
 /// The crossings of smooth seams read at the ends of run `k` of `t` that are in `open`, where
@@ -2179,6 +2286,7 @@ fn plan_body(
         let mut seams = Vec::new();
         let mut joined = Vec::new();
         let mut rolled = Vec::new();
+        let mut split_crosses = Vec::new();
         let traced_before = before
             .and_then(|b| b.chains.get(index))
             .filter(|b| b.chain == chain)
@@ -2599,6 +2707,21 @@ fn plan_body(
                         .iter()
                         .find(|(j, m, _)| *j == k && *m == l)
                         .map(|(.., p)| p.clone());
+                    // row PF2402: across a split of one surface to a free end, no roll-on
+                    if let Some(p) = &to_end
+                        && let Some(cross) = split_cross(body, &t, k, &l, p, budget, stop)
+                            .map_err(|cause| PlanError::trace(ask, cause))?
+                    {
+                        if let Some(ls) = left.get_mut(k) {
+                            for m in ls.iter_mut() {
+                                if *m == l {
+                                    *m = cross.1;
+                                }
+                            }
+                        }
+                        split_crosses.push(cross.0);
+                        continue;
+                    }
                     let made = roll_on(
                         body,
                         &t,
@@ -2680,6 +2803,7 @@ fn plan_body(
             rolled,
             past_end,
             rolled_leaves,
+            split_crosses,
         });
     }
 
@@ -4448,10 +4572,24 @@ fn joins_rolled_link(
         if j == k || !ends(body, other.edge())?.contains(&v) {
             continue;
         }
-        if rolled
-            .iter()
-            .any(|r| r.edge == other.edge() && r.off == from && r.onto == l.onto())
-        {
+        // row PF2363: or, this rail rolled over too, off the other piece of the surface this
+        // rail rolled off, the two meeting along a split at `v` (one kept along that
+        // surface's seam, as the pin keeps it): both rails rolled on meet across the split
+        let off_split = |off: FaceId| {
+            rolled
+                .iter()
+                .filter(|r| r.edge == run.edge() && r.onto == from)
+                .any(|own| {
+                    crate::split_support::splits_at(body, v).any(|e| {
+                        let mut fins = e.fins().map(|f| f.face);
+                        matches!((fins.next(), fins.next()), (Some(a), Some(b))
+                            if (a == own.off && b == off) || (a == off && b == own.off))
+                    })
+                })
+        };
+        if rolled.iter().any(|r| {
+            r.edge == other.edge() && (r.off == from || off_split(r.off)) && r.onto == l.onto()
+        }) {
             return Ok(true);
         }
     }

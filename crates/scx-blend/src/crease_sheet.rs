@@ -29,10 +29,14 @@
 //! that use. Nothing is sampled.
 //!
 //! **Inside** ([`CreaseSheet::inside`], step 2): the pin splits each sheet face by the
-//! body's faces it crosses and keeps the pieces in material. Here that is one cellular
-//! Boolean of the body and the sheet ([`combine`]) keeping no cell solid and only the
-//! sheet's pieces with the body's material on both sides: the merge cuts each sheet face
-//! where the body's faces cross it, certified as any Boolean's section is.
+//! body's faces it crosses, leaving out the faces that hold one of its rails (`held`, by
+//! `edge_on_surface`), and keeps the pieces whose inner point is in material. Here the faces
+//! that hold a rail are known from the trace (each piece's two supports), so the rest of
+//! the body's faces, as one sheet ([`Brep::without_faces`]), cut every face of the sheet in
+//! one pass ([`split_faces`], certified as any split's sections are). Each piece's inner
+//! point is classified against the body ([`scx_bodyq::classify_point`]); the pieces outside
+//! are dropped, and one on the body's boundary refuses, as the pin's
+//! `PieceOnBoundaryAwayFromCreases` does.
 //!
 //! **Refused** (`None`): more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
@@ -40,9 +44,10 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, Faces, Membership, Rule, combine};
+use scx_bodyq::PointClass;
+use scx_boolean::{BooleanError, Tool, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
@@ -129,33 +134,125 @@ impl CreaseSheet {
         &self.faces
     }
 
-    /// The sheet split by the faces of `body` it meets, the pieces inside `body` kept (the
-    /// pin's `trim_sheet_into`, step 2; module docs): a lamina, or `None` where the
-    /// Boolean is refused or keeps no piece, and for a concave chain's sheet.
+    /// The sheet split by the faces of `body` it crosses, the pieces inside `body` kept (the
+    /// pin's `trim_sheet_into`, step 2; module docs): a lamina (empty where no piece is in
+    /// material: [`Inside::bare_edge`] names a link that keeps none), or `None` where the
+    /// split is refused, a piece lies on the body's boundary, and for a concave chain's
+    /// sheet.
     ///
     /// # Errors
     ///
     /// A spent budget or a stop.
-    pub fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
+    pub fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Inside>, InsertError> {
         // a concave round's sheet lies in the void it fills (the pin keeps its pieces outside
         // the body); not taken here, as the crease trim takes no concave chain
         if self.bend != Bend::Convex {
             return Ok(None);
         }
-        let never = |_: Membership| false;
-        // a piece of the sheet with the body's material on both sides (whatever the merge
-        // names the sheet's sides); no face of the body has it on both
-        let within = |m: Membership, o: Membership| m.intersection(o).contains(0);
-        let rule = Rule {
-            solid: &never,
-            faces: Faces::Where(&within),
+        // the faces that hold a rail cut nothing: the sheet meets them only along it
+        let mut held: Vec<FaceId> = self.faces.iter().flat_map(|f| f.faces).collect();
+        held.sort_unstable();
+        held.dedup();
+        let Ok(walls) = body.without_faces(&held, cx.doc) else {
+            return Ok(None);
         };
-        match combine(body, &self.body, &rule, cx) {
-            Ok(done) if done.body.faces().len() > 0 => Ok(Some(done.body)),
-            Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
-            Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
-            Ok(_) | Err(_) => Ok(None),
+        let (pieces, changes) = match walls.faces().next() {
+            None => (self.body.clone(), Changes::default()),
+            Some(facing) => {
+                let asked: Vec<FaceId> = self.faces.iter().map(SheetFace::face).collect();
+                let tool = Tool::Sheet {
+                    sheet: &walls,
+                    facing: facing.id(),
+                };
+                match split_faces(&self.body, &asked, &[tool], cx) {
+                    Ok(done) => (done.body, done.changes),
+                    Err(BooleanError::Exhausted { limit }) => {
+                        return Err(Exhausted { limit }.into());
+                    }
+                    Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                }
+            }
+        };
+        // each piece kept where its inner point is in the body's material; one on its
+        // boundary is not decided (the pin refuses it, `PieceOnBoundaryAwayFromCreases`)
+        let mut budget = cx.budget();
+        let mut gone = Vec::new();
+        for f in pieces.faces() {
+            cx.stop.check()?;
+            let Some(p) = f.inner_point() else {
+                return Ok(None);
+            };
+            let class = match scx_bodyq::classify_point(body, p, &mut budget, cx.stop) {
+                Ok(c) => c,
+                Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                    return Err(Exhausted { limit }.into());
+                }
+                Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            match class {
+                PointClass::In(r) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {}
+                PointClass::In(_) => gone.push(f.id()),
+                // on the boundary (or a class not known here): not decided
+                _ => return Ok(None),
+            }
         }
+        // each kept piece with the sheet face it is of: a face cut keeps its id among its
+        // pieces, one not cut is its own piece
+        let mut of = Vec::new();
+        for (i, sf) in self.faces.iter().enumerate() {
+            let split = changes.faces.split_of(sf.face);
+            let all =
+                split.map_or_else(|| core::slice::from_ref(&sf.face), |s| s.pieces.as_slice());
+            of.extend(all.iter().filter(|p| !gone.contains(p)).map(|&p| (p, i)));
+        }
+        let body = if gone.is_empty() {
+            pieces
+        } else {
+            let Ok(kept) = pieces.without_faces(&gone, cx.doc) else {
+                return Ok(None);
+            };
+            kept
+        };
+        Ok(Some(Inside { body, of }))
+    }
+}
+
+/// The pieces of a [`CreaseSheet`] in the body's material ([`CreaseSheet::inside`]).
+#[derive(Debug, Clone)]
+pub struct Inside {
+    body: Brep,
+    /// Each kept piece with the index of the sheet face it is of.
+    of: Vec<(FaceId, usize)>,
+}
+
+impl Inside {
+    /// The kept pieces: a lamina.
+    #[must_use]
+    pub const fn body(&self) -> &Brep {
+        &self.body
+    }
+
+    /// Each kept piece, with the index (in [`CreaseSheet::faces`]) of the sheet face it was
+    /// cut from.
+    #[must_use]
+    pub fn pieces(&self) -> &[(FaceId, usize)] {
+        &self.of
+    }
+
+    /// The first of `sheet`'s chain edges whose round keeps no piece (the pin's
+    /// `trim_sheet_into`, step 3): the blend keeps no length of that edge, larger than the
+    /// faces allow (`CornersTakeWholeEdge`, `OverflowKeepsNothing`); `None` where every edge
+    /// keeps one.
+    #[must_use]
+    pub fn bare_edge(&self, sheet: &CreaseSheet) -> Option<EdgeId> {
+        sheet.faces.iter().map(SheetFace::edge).find(|&e| {
+            !self
+                .of
+                .iter()
+                .any(|&(_, i)| sheet.faces.get(i).is_some_and(|f| f.edge == e))
+        })
     }
 }
 
@@ -525,6 +622,39 @@ fn loop_order(uses: &[RegionUse], edges: &[RegionEdge]) -> Option<Vec<RegionUse>
 mod tests {
     use super::*;
     use scx_num::vector3d::Vec3;
+
+    /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
+    /// whose sheet faces keep no piece is named, the first in chain order; one piece of
+    /// any of its faces is enough.
+    #[test]
+    fn a_link_with_no_piece_kept_is_named_bare() {
+        let empty = scx_brep::Draft::new()
+            .finish(&scx_brep::Document::default())
+            .unwrap_or_else(|_| unreachable!("an empty body finishes"))
+            .0;
+        let (e0, e1) = (EdgeId::from_raw(3), EdgeId::from_raw(7));
+        let face = |k: u32, edge: EdgeId| SheetFace {
+            face: FaceId::from_raw(k),
+            edge,
+            faces: [FaceId::from_raw(20), FaceId::from_raw(21)],
+            over: [0.0, 1.0],
+            bound: 0.0,
+        };
+        let sheet = CreaseSheet {
+            body: empty.clone(),
+            faces: vec![face(0, e0), face(1, e1), face(2, e1)],
+            bend: Bend::Convex,
+        };
+        let inside = |of: Vec<(FaceId, usize)>| Inside {
+            body: empty.clone(),
+            of,
+        };
+        let f = FaceId::from_raw;
+        assert_eq!(inside(vec![]).bare_edge(&sheet), Some(e0));
+        assert_eq!(inside(vec![(f(0), 0)]).bare_edge(&sheet), Some(e1));
+        assert_eq!(inside(vec![(f(9), 2)]).bare_edge(&sheet), Some(e0));
+        assert_eq!(inside(vec![(f(0), 0), (f(9), 2)]).bare_edge(&sheet), None);
+    }
 
     #[test]
     fn a_loop_of_four_uses_is_put_head_to_tail() {

@@ -147,7 +147,7 @@
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5#8 unsupported - pin=refused blend_rails_cross
 20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1#5 built truth pin=built -
 20516-fillet-slot-floor-under-a-rim-round-r2-5#7 built - pin=built -
-20516-fillet-slot-floor-under-a-rim-round-r2-5#10 unsupported - pin=built BL16: blend_unrolled Concave
+20516-fillet-slot-floor-under-a-rim-round-r2-5#10 built truth pin=built -
 20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2#5 built truth pin=built -
 20980-fillet-capped-tube-foot-on-both-faces-r1#10 built sampled pin=built owed=SideFaceTurn
 20980-fillet-capped-tube-foot-on-front-face-r1#10 built - pin=built -
