@@ -24,8 +24,8 @@
 //!   edge further from a face's surface than its reach, a use's lift further from its edge
 //!   than its bound, an edge's end further from its vertex than the two reaches;
 //! - [`Finding::DegenerateEdge`]: an edge whose whole curve spans no more than its reach;
-//! - [`Finding::WideVertex`], [`Finding::WideEdge`]: under [`Scope::Full`], a vertex's
-//!   accuracy past twice and an edge's at or past
+//! - [`Finding::WideVertex`], [`Finding::WideEdge`]: under [`Scope::Full`] and
+//!   [`Scope::Feature`], a vertex's accuracy past twice and an edge's at or past
 //!   [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution (a
 //!   vertex from once to twice it is held by its clearance instead);
 //!
@@ -43,7 +43,7 @@
 //! straddles it, a search that ran out of its share of the budget (R6) and a procedural
 //! surface are listed in [`Findings::undecided`], never passed and never failed.
 //!
-//! and, under [`Scope::Full`], by face pairs ([`crate::cross`], `CF3`):
+//! and, under [`Scope::Full`] alone, by face pairs ([`crate::cross`], `CF3`):
 //!
 //! - [`Finding::FacesCross`]: two faces whose intersection runs into both further than
 //!   coincidence, by the closed forms on analytic pairs and by the general intersector's
@@ -53,7 +53,8 @@
 //! - [`Finding::ShellsTouch`]: two faces of shells apart meet (at a point, along a curve, or
 //!   crossing within coincidence) where no vertex or edge they share holds it (`PF1120`).
 //!
-//! and, under [`Scope::Full`], by the edges round each face ([`crate::loops`], `PF776`):
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges round each face
+//! ([`crate::loops`], `PF776`):
 //!
 //! - [`Finding::LoopsCross`]: two edges of a face cross away from a vertex they share, proved
 //!   deeper than the sum of their reaches;
@@ -88,14 +89,15 @@
 //!   inside another inner loop, at its sample point. Certified containment; a containment
 //!   the enclosures leave open passes, as the pin's unknown containment does.
 //!
-//! and, under [`Scope::Full`], by the shape of each NURBS UV trim on its face
-//! ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's `SmBSplineCurve::AssertValid`):
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the shape of each NURBS UV trim on
+//! its face ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's
+//! `SmBSplineCurve::AssertValid`):
 //!
 //! - [`Finding::TrimShape`]: the trim is slow or turns sharply where it is read, and the
 //!   certified bound on its image does not clear it. Sampled, as `basis` says.
 //!
-//! and, under [`Scope::Full`], by the shape of each edge's NURBS curve in space
-//! ([`crate::curves`], `PF1882`, the pin's `BSplineCurve::assert_valid_on_edge` on every
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the shape of each edge's NURBS curve
+//! in space ([`crate::curves`], `PF1882`, the pin's `BSplineCurve::assert_valid_on_edge` on every
 //! edge's curve):
 //!
 //! - [`Finding::CurveShape`]: a test of `scx_curve::ShapeCheck` is proved to fail.
@@ -155,6 +157,42 @@ pub enum Scope {
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`).
     Full,
+    /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
+    /// test of [`Scope::Full`] but the face pairs, so no [`Finding::FacesCross`] or
+    /// [`Finding::ShellsTouch`] is asked and no pair is left undecided
+    /// ([`Undecided::SsiRefused`], [`Undecided::FacesCross`], [`Undecided::FacesTangent`]).
+    ///
+    /// It matches or exceeds the pin's `CheckLevel::All` (`solidcore-ops` `check`, its
+    /// `AssertLevel::Level2`): the pin asks no face-pair question at any level (upstream's
+    /// coincident-topology report is commented out there), and every test it does ask has a
+    /// counterpart here, most of them certified where the pin samples: the gaps of edges and
+    /// vertices to their faces (its edge test 13 and vertex report 1, sampled at 20 points),
+    /// a face's own edges crossing (its face test 38: [`Finding::LoopsCross`],
+    /// [`Finding::EdgesOverlap`]), coincident vertices and edges (its face tests 32 to 34),
+    /// the radial order along the whole edge (its edgeuse tests 9, 10 and 27, at a sector),
+    /// and the surface, trim and curve shape tests. The ratio limit
+    /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) is held as under [`Scope::Full`].
+    ///
+    /// What it leaves to [`Scope::Full`]: whether two faces of the body cross, and whether
+    /// two shells touch. Those cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
+    /// census, PF2570: [`Scope::Full`] 42x to 1510x the pin's `All` on the loft-shell results,
+    /// this scope 0.2x to 16x), so a caller that must know them (an export, an explicit
+    /// validation, a test about crossing) asks [`Scope::Full`].
+    Feature,
+}
+
+impl Scope {
+    /// Whether the body is a result of our own operations, held to the ratio limit and to
+    /// the shape tests of its loops, trims and curves: [`Scope::Full`] and [`Scope::Feature`].
+    pub(crate) const fn own_result(self) -> bool {
+        matches!(self, Self::Full | Self::Feature)
+    }
+
+    /// Whether the face pairs are asked ([`Finding::FacesCross`], [`Finding::ShellsTouch`]):
+    /// [`Scope::Full`] alone.
+    pub(crate) const fn face_pairs(self) -> bool {
+        matches!(self, Self::Full)
+    }
 }
 
 /// A defect of a body, with the entity it is at. Distances are millimetres; a gap's
@@ -940,7 +978,8 @@ pub fn faces_cross_pairs(
 /// more, one unit per fin's normal enclosed over a piece. The loops' nesting
 /// charges one unit per containment it asks. Under [`Scope::Full`] the face
 /// pairs, then the faces' own edges, then the edges' NURBS curves share what is left in
-/// turn (the UV trims charge one unit per reading between the last two).
+/// turn (the UV trims charge one unit per reading between the last two); [`Scope::Feature`]
+/// skips the face pairs and runs the rest so.
 ///
 /// # Errors
 ///
@@ -1182,10 +1221,12 @@ pub fn check_proved(
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     let mut knees = Vec::new();
-    if scope == Scope::Full {
-        let crossed = cross::run(body, true, &mut budget, cx.stop)?;
-        list.extend(crossed.list);
-        undecided.extend(crossed.undecided);
+    if scope.own_result() {
+        if scope.face_pairs() {
+            let crossed = cross::run(body, true, &mut budget, cx.stop)?;
+            list.extend(crossed.list);
+            undecided.extend(crossed.undecided);
+        }
         let looped = loops::run(body, &mut budget, cx.stop)?;
         list.extend(looped.list);
         undecided.extend(looped.undecided);

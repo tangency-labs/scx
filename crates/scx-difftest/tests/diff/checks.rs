@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Every result the corpora build, checked as SolidCraft checks it (PF2058): SolidCraft
-//! refuses a feature whose result fails `scx_check::check` at `Scope::Full`, read by the
+//! refuses a feature whose result fails `scx_check::check` at `Scope::Feature`, read by the
 //! swap's rule ([`scx_rig::check::verdict`]: a definite finding fails; undecided, out of
 //! budget, or a non-manifold vertex alone passes with a warning). [`checked`] is the one site
 //! where a difftest result is checked: the rig's replay (`t_rig`) calls it for each case's
@@ -51,9 +51,11 @@ const KNOWN: &[Known] = &[
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).
+    // Its ShellsTouch at the same corner is a face-pair finding, which `Scope::Feature`
+    // (as the pin's `All`) does not ask (PF2573).
     Known {
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
-        kinds: "ShellsTouch,VerticesWithinCoincidence",
+        kinds: "VerticesWithinCoincidence",
         row: "PF2249",
     },
     Known {
@@ -63,10 +65,11 @@ const KNOWN: &[Known] = &[
     },
     // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
     // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
-    // pin refuses it (EmptyRefuted); ops do not check their operands.
+    // pin refuses it (EmptyRefuted); ops do not check their operands. Its FacesCross is a
+    // face-pair finding, not asked at `Scope::Feature` (PF2573).
     Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
-        kinds: "FacesCross,LoopsCross,RadialOrder",
+        kinds: "LoopsCross,RadialOrder",
         row: "PF2248",
     },
     Known {

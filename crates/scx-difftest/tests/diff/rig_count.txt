@@ -2330,7 +2330,7 @@ sweeps/2540-extrude-near-straight-spline-recognised-as-a-huge-cylinder built tru
 sweeps/2540-extrude-near-straight-spline-recognised-as-a-huge-cylinder#0 extrude built pin=built
 sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore built truth rig=pass
 sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6 boolean built pin=built
-sweeps/2570-loft-circle-to-a-non-star-shaped-comb check-fails #0 loft FacesCross,RadialOrder PF2124 rig=pass
+sweeps/2570-loft-circle-to-a-non-star-shaped-comb check-fails #0 loft RadialOrder PF2124 rig=pass
 sweeps/2570-loft-circle-to-a-non-star-shaped-comb#0 loft built pin=built
 sweeps/2667-revolve-half-disc-sphere built truth rig=pass
 sweeps/2667-revolve-half-disc-sphere#0 revolve built pin=built
