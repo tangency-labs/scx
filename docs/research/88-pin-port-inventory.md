@@ -72217,6 +72217,37 @@ scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done 
   wide: orders to 2 read off the third-order enclosure have the second-order enclosure's bits). None removed.
 - retries: none. slow-downs: none (less work on every box on a pole's line; others unchanged). sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2587 tess-grid-cost-2 slice 2 as built (12-06, area-tess-grid-cost-2-2): a face's triangle box bounds read once
+- Found by sd146-cost-1: on the round closed at both ends the refinement asked `Grid::bound`'s own-box bound 163
+  times for 69 distinct boxes (and `pole_turn` 324 times for 134), each a full `bend_over`: a cell's two triangles
+  share a box, and a triangle is asked again after a neighbour is split.
+- Change: `grid_face` reads its triangles through `Grid::on_face(surface)`, an `OnFace` that borrows the grid and
+  the face's surface for its whole life and keeps each own-box `Bend` (or its absence) by the box's four
+  coordinates' bits, in a `HashMap` under `scx_num::hash::FixedState` behind an uncontended `Mutex` (the bound is
+  an `&dyn Fn`; `RefCell` is not allowed, and a `BTreeMap` cost +0.27% on SD12's body). On one face the bound is a function of the box alone: the net is the grid's `read` or the
+  surface's own over the box (`net_of`), and scale, angle bound and poles are the grid's, so nothing else needs
+  keying, and the memo cannot see another face or outlive its surface. It is never keyed by a net's address (a
+  short-lived net's address can be reused; a draft so keyed was backed out). The cells' own bounds (`fine`'s
+  `OnceCell`s) were already read once.
+- Results: bit-identical. The same 56 hashes of `display_plan` and `plan` on all 28 scx-tess data bodies as main
+  9f04d5bd83 and slice 1.
+- Cost (op only, instructions:u, one pinned core, best of 3, 5 reps minus 0, release; main 9f04d5bd83 -> slice 1 ->
+  this slice): both ends 260.96M -> 249.78M -> 215.92M (-13.6% on slice 1, -17.3% on main); corner 63.67M ->
+  58.10M -> 58.11M and last row 31.74M -> 28.86M -> 28.87M (no box asked twice there; the lookup is noise); SD12's
+  body 74.1191G -> 74.1193G (+0.0003%, noise). Memory: one map entry (about 112 bytes) per distinct box a face asks,
+  freed with the face.
+- Counts (a local probe, never merged; one display tessellation of the both-ends round): own-box `bend_over`
+  asks 615 for 521 distinct boxes on main, 521 for 521 here; `pole_turn` 1234 for 953 distinct grown boxes on main,
+  1046 for 953 here. The repeats left are different boxes grown to the same box at the pole: of the 1046, 113 read
+  their own enclosure (slice 1) and 933 enclose a grown box, 853 distinct, so 80 enclosures repeat (corner round:
+  96 for 88; last row: 50 for 45; neither repeats an own-box bound). A memo of the grown box's third-order jet
+  would take those (left for a later slice: it spans `Grid::on` and the triangle bounds).
+- Tests: `grid::tests::a_boxs_bound_asked_again_is_the_bound_read_anew` (a round's band at the display angle,
+  quads small to large, each triangle asked twice and with its box's other triangle: the kept bound equals a fresh
+  read's to the bit; some boxes hold and some fail). None removed.
+- retries: none. slow-downs: none (work removed; a hash lookup per own-box ask). sampled: none. solidcore bugs: none.
+  pin-shape: none (the pin samples; no such bound).
 ## ssi-slot-certify-3 slice 0 as built (12-09): a node keeps its velocity limit cut (PF2137 with PF2568)
 
 **Case.** Gate 711: scx-ssi `slot_corner::the_other_corner_meets_the_same_way_whichever_square_the_survey_meets_first`
