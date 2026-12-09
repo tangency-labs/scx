@@ -72129,6 +72129,30 @@ sampled: none. retries: none. slow-downs: one grid built per tube cut (O(boxes))
 851-fillet-arc-and-upright (noise level), every other measured case equal or cheaper.
 solidcore bugs: none. pin-shape: none (one more private box grid in the workspace; a shared uv box grid in
 scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done here).
+## ssi-slot-certify-3 slice 0 as built (12-09): a node keeps its velocity limit cut (PF2137 with PF2568)
+
+**Case.** Gate 711: scx-ssi `slot_corner::the_other_corner_meets_the_same_way_whichever_square_the_survey_meets_first`
+and `a_touch_found_from_the_feet_beside_a_corner_is_that_corner` refused `Uncertified` at the
+slot pair's top corner (about (6.4289, -3.2144, 19.4167) and its mirror) once CF4-2 (PF2137)
+and SSC1-2/SSC2-0 (PF2568) met on main. Reverting CF4-2's scx-ssi change alone made both pass.
+
+**Cause.** CF4-2 gives a vertex its velocities back when a span it ends is cut, so `limit`
+decides the cut again for the shorter spans. At the corner node, a branch leaves along an arm
+that bends tightly within about 1e-4 of the node. With the node's full arm velocity back, a
+span from it found a pcurve extreme about 2e-5 into the bend, and the spans in the bend
+could not be proved within the resolution (a 100-degree turn over 8.6e-6).
+
+**Fix (scx-ssi march/certify.rs `limit`).** A node's cut gets no `Uncut` entry, so `reopen`
+never gives it back. Its velocities are the arm its branch leaves along, not read from the
+sides of its spans (`sided_vert` skips nodes too), and every span it ends is held by the
+node's bound. Ordinary vertices are unchanged, so PF2137 stands: blend bulge48.1 is still
+`built truth` and checks clean (the blend replay with its check settles).
+
+**Tests.** Added `certify::tests::a_node_s_velocity_limit_cut_is_kept_when_its_span_is_cut`:
+both ends cut, only the plain end gives its velocities back, the node keeps its cut. The two
+gate tests are the case against the pin's answer (PF2568). Removed: none.
+sampled: none. retries: none. slow-downs: none (fewer splits at nodes, if anything; not
+measured). solidcore bugs: none. pin-shape: none.
 
 ## blend-trace-cost-1 slice 1 (12-09, area-blend-trace-cost-1-1): SD293, the loose torus cut's refit skipped
 
