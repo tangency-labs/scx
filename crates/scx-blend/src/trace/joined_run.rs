@@ -44,7 +44,9 @@ impl JoinedRun {
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
-/// `to` (the module docs). `None` where the group is not one smooth spine
+/// `to`'s first (the module docs). The joined run may run on past that end ([`super::past_end`])
+/// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
+/// PF2544), as its own run may past its own end. `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
 /// spine joined already, or the march does not reach `to`: its faces are then built each on its
 /// own net, as before.
@@ -58,7 +60,7 @@ pub(crate) fn joined_run(
     first: &Run,
     end: usize,
     links: &[EdgeId],
-    to: impl Fn(&JoinedRun) -> Option<f64>,
+    to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
     budget: &mut Budget,
@@ -77,7 +79,7 @@ fn march_joined(
     first: &Run,
     end: usize,
     links: &[EdgeId],
-    to: impl Fn(&JoinedRun) -> Option<f64>,
+    to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
     budget: &mut Budget,
@@ -130,7 +132,7 @@ fn march_joined(
         run: first.clone(),
         maps,
     };
-    let Some(limit) = to(&out) else {
+    let Some((limit, past)) = to(&out) else {
         return Ok(None);
     };
     let dir = if end == 0 { -1.0 } else { 1.0 };
@@ -222,7 +224,11 @@ fn march_joined(
     .map_err(|cause| TraceError::Blend { cause })?;
     let mut lims = run.lims;
     if let Some(l) = lims.get_mut(end) {
-        *l = limit;
+        *l = if (past - limit) * dir > 0.0 {
+            past
+        } else {
+            limit
+        };
     }
     out.run = Run {
         blend,
