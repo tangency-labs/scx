@@ -940,10 +940,13 @@ fn a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball() {
 /// disks, the sphere's frame turned 15° from the first meridian. The pole vertex is written
 /// `hair` off the pole, away from the triangle (at 2 rad from the first meridian).
 fn octant_off_its_pole(hair: f64) -> Exchange {
-    octant_skewed(hair, 15.0)
+    octant_skewed(hair, 15.0, false)
 }
 
-fn octant_skewed(hair: f64, skew_deg: f64) -> Exchange {
+/// [`octant_off_its_pole`] in a sphere frame turned `skew_deg` from the first meridian; with
+/// `from_pole` the first meridian's edge and circle start at the pole (its interval then
+/// starts a hair before the pole), the second's still end there.
+fn octant_skewed(hair: f64, skew_deg: f64, from_pole: bool) -> Exchange {
     let r = 5.0_f64;
     let (c, z, u0) = ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let u1 = cross3(z, u0);
@@ -960,13 +963,19 @@ fn octant_skewed(hair: f64, skew_deg: f64) -> Exchange {
     let lz = w.line_edge((vc, c), (vp, pole), true);
     let eq = w.circle(c, z, u0, r);
     let a = w.add(format!("EDGE_CURVE('',#{v0},#{v1},#{eq},.T.)"));
-    let m0c = w.circle(c, cross3(u0, z), u0, r);
-    let m0 = w.add(format!("EDGE_CURVE('',#{v0},#{vp},#{m0c},.T.)"));
+    let m0 = if from_pole {
+        // from the pole down to e0: `cos t z + sin t u0`
+        let m0c = w.circle(c, u1, z, r);
+        w.add(format!("EDGE_CURVE('',#{vp},#{v0},#{m0c},.T.)"))
+    } else {
+        let m0c = w.circle(c, cross3(u0, z), u0, r);
+        w.add(format!("EDGE_CURVE('',#{v0},#{vp},#{m0c},.T.)"))
+    };
     let m1c = w.circle(c, cross3(u1, z), u1, r);
     let m1 = w.add(format!("EDGE_CURVE('',#{v1},#{vp},#{m1c},.T.)"));
     let sa = w.axis(c, z, xs);
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{sa},{})", real(r)));
-    let uses = [w.oe(a, true), w.oe(m1, true), w.oe(m0, false)];
+    let uses = [w.oe(a, true), w.oe(m1, true), w.oe(m0, from_pole)];
     let bx = w.bound(&uses, true, true);
     let triangle = w.face(&[bx], sphere, true);
     let pl = w.plane(c, neg(z), u0);
@@ -974,7 +983,7 @@ fn octant_skewed(hair: f64, skew_deg: f64) -> Exchange {
     let bx = w.bound(&uses, true, true);
     let base = w.face(&[bx], pl, true);
     let pl = w.plane(c, neg(u1), u0);
-    let uses = [w.oe(l0, true), w.oe(m0, true), w.oe(lz, false)];
+    let uses = [w.oe(l0, true), w.oe(m0, !from_pole), w.oe(lz, false)];
     let bx = w.bound(&uses, true, true);
     let side0 = w.face(&[bx], pl, true);
     let pl = w.plane(c, neg(u0), u1);
@@ -1028,6 +1037,31 @@ fn a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face() {
     // pin refuses it.
     let far = try_built(&octant_off_its_pole(1e-4));
     assert!(far.is_err(), "{:?}", far.map(|s| s.findings.list));
+}
+
+/// [`a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face`] with the first meridian
+/// written from the pole down, so its interval starts a hair before the pole: the read ends it
+/// at the pole from that side too, in any frame of the sphere.
+#[test]
+fn an_edge_from_a_vertex_a_hair_off_a_pole_starts_at_the_pole() {
+    let want = PI * 125.0 / 6.0;
+    let on_pole = counts(&built(&octant_skewed(0.0, 15.0, true)));
+    for (hair, skew) in [
+        (1e-11, 15.0),
+        (1e-8, 15.0),
+        (1e-6, 15.0),
+        (1e-9, 0.0),
+        (1e-9, 100.0),
+    ] {
+        let s = built(&octant_skewed(hair, skew, true));
+        assert_eq!(counts(&s), on_pole, "{hair:e} {skew}");
+        assert!(
+            (vol(&s) - want).abs() <= 1e-7 * want,
+            "{hair:e} {skew}: {} against {want}",
+            vol(&s)
+        );
+    }
+    assert!(try_built(&octant_skewed(1e-4, 15.0, true)).is_err());
 }
 
 /// A sphere bounded by two `VERTEX_LOOP`s at its poles: the read gives it a meridian from

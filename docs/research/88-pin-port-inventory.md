@@ -68046,5 +68046,6 @@ Pin ba1011fe0d #27264, #27616, #27027. Verified first by porting each pin test t
   `a_trim_ending_short_of_its_edge_inside_its_accuracy_keeps_a_cover_through_the_heal`, at the pin's resolution 1e-5,
   given back, and at 1e-7, every edge and vertex tightened past the ratio limit, the short use keeping its bound).
 Tests added: `scx-step/tests/tp_step.rs` `a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face` (fails on main),
+`an_edge_from_a_vertex_a_hair_off_a_pole_starts_at_the_pole` (the start-on-pole branch, test-only follow-up),
 the truths test above. Removed: none. sampled: none. retries: none. slow-downs: none (the crossing is computed once as
 before; two curve evaluations only where a crossing is found). solidcore bugs: none. pin-shape: none.
