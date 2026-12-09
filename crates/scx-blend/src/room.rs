@@ -189,7 +189,11 @@ fn apart(body: &Brep, a: Face<'_>, b: Face<'_>) -> bool {
             .iter()
             .flat_map(|p| p.to_array().map(f64::abs))
             .fold(1.0, f64::max);
-        let grown = acc(q).length().mm() + res.zone().mm() - 64.0 * f64::EPSILON * reach;
+        // `Face::bounding_box` grows by the face's rim (its accuracy, its edges' and their
+        // end vertices' records), not by the face's accuracy alone: taking back only the
+        // latter left a recorded rim edge's growth in the box (PF2329, research 98).
+        let rim = q.rim_accuracy().unwrap_or(Accuracy::ZERO);
+        let grown = rim.length().mm() + res.zone().mm() - 64.0 * f64::EPSILON * reach;
         lo + grown >= -allowed || hi - grown <= allowed
     };
     side(a, b) || side(b, a)
@@ -626,4 +630,69 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
         }
     }
     best
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+    use std::sync::Arc;
+
+    /// A 10 mm block with its least corner at `at`.
+    fn block(at: f64) -> Brep {
+        let frame = Frame::new(Point3::new(at, at, at), Vec3::Z, Vec3::X).unwrap();
+        made::block(&frame, [10.0; 3].map(Length::from_mm), &Document::default())
+            .unwrap()
+            .body
+    }
+
+    /// The face of `body` whose box is flat at `at` along `axis` (0, 1, 2 for x, y, z).
+    fn flat_at(body: &Brep, axis: usize, at: f64) -> Face<'_> {
+        let near = |v: f64| (v - at).abs() < 1e-2;
+        body.faces()
+            .find(|f| {
+                f.bounding_box().is_some_and(|b| {
+                    near(b.min().to_array()[axis]) && near(b.max().to_array()[axis])
+                })
+            })
+            .unwrap_or_else(|| panic!("face at {at} along {axis}"))
+    }
+
+    /// PF2329 (research 98): a face's box is grown by its rim's records, so the box taken
+    /// back to the face is less that growth, not less the face's own accuracy alone. The
+    /// top and the side y = 0 of a 10 mm block, their shared edge recorded 1e-3: each lies
+    /// on one side of the other's plane, as with no record; the side y = 5 of a block at
+    /// (5, 5, 5) crosses the top's plane and the top crosses its plane: not apart.
+    #[test]
+    fn a_rim_record_is_taken_back_off_the_face_box() {
+        let plain = block(0.0);
+        let (top, side) = (flat_at(&plain, 2, 10.0), flat_at(&plain, 1, 0.0));
+        assert!(apart(&plain, top, side), "no record");
+        let shared = top
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| e.uses().any(|u| u.face().id() == side.id()))
+            .unwrap();
+        let mut d = plain.edit();
+        d.edge_mut(shared.id()).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let (body, _) = d.finish(&Document::default()).unwrap();
+        let (top, side) = (flat_at(&body, 2, 10.0), flat_at(&body, 1, 0.0));
+        assert!(
+            side.rim_accuracy().is_some_and(|a| a.length().mm() >= 1e-3),
+            "the side's rim holds the record"
+        );
+        assert!(apart(&body, top, side), "the shared edge recorded 1e-3");
+        let moved = block(5.0);
+        assert!(
+            !apart(&body, top, flat_at(&moved, 1, 5.0)),
+            "faces across each other's planes"
+        );
+    }
 }

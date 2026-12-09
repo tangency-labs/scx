@@ -1651,19 +1651,35 @@ pub fn morph(
     finished(draft, cx, budget.used())
 }
 
-/// `bx`, the body's box, less the margin [`Brep::bounding_box`] grows it by (the largest
-/// face accuracy and the resolution zone): a box the body's points stay within, so a body
-/// flush with a reference domain's edge reads as inside it. The box itself where the margin
-/// would empty it.
+/// A box the body's points stay within: the union of its faces' boxes, each less the margin
+/// [`Face::bounding_box`](scx_brep::Face::bounding_box) grows it by (its rim's largest record,
+/// [`scx_brep::Face::rim_accuracy`], and the resolution zone), so a body flush with a
+/// reference domain's edge reads as inside it. Each face is taken back by its own margin: one
+/// body-wide margin left a recorded rim edge's growth in the box where it was the faces'
+/// accuracy (PF2329, research 98), and cut a face short where it was larger than that face's.
+/// `bx`, the body's box, where a face has no box; a face's own box where its margin would
+/// empty it.
 fn unpadded(body: &Brep, bx: Extent3d) -> Option<Extent3d> {
-    let acc = body
-        .faces()
-        .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
-        .fold(0.0, f64::max);
-    let m = acc + body.resolution().zone().mm();
-    let (lo, hi) = (bx.min(), bx.max());
-    // Each side less the margin and the few ulps its growth rounded by.
+    let zone = body.resolution().zone().mm();
+    let mut out: Option<Extent3d> = None;
+    for f in body.faces() {
+        let Some(b) = f.bounding_box() else {
+            return Some(bx);
+        };
+        let m = f.rim_accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let own = less(b, m);
+        out = Some(match out {
+            Some(o) => o.union(own),
+            None => own,
+        });
+    }
+    out.or(Some(bx))
+}
+
+/// `b` less `m` on each side, and the few ulps its growth rounded by; `b` itself where that
+/// would empty it.
+fn less(b: Extent3d, m: f64) -> Extent3d {
+    let (lo, hi) = (b.min(), b.max());
     let shrink = |a: f64, b: f64| {
         let m = m + 8.0 * f64::EPSILON * a.abs().max(b.abs());
         if b - a > 2.0 * m {
@@ -1676,7 +1692,7 @@ fn unpadded(body: &Brep, bx: Extent3d) -> Option<Extent3d> {
     let (x0, x1) = shrink(lo.x, hi.x);
     let (y0, y1) = shrink(lo.y, hi.y);
     let (z0, z1) = shrink(lo.z, hi.z);
-    Extent3d::from_corners(Point3::new(x0, y0, z0), Point3::new(x1, y1, z1)).or(Some(bx))
+    Extent3d::from_corners(Point3::new(x0, y0, z0), Point3::new(x1, y1, z1)).unwrap_or(b)
 }
 
 /// The largest distance at samples between `pc` lifted onto `s` and `c`, over `over`.
