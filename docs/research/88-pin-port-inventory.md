@@ -69058,6 +69058,18 @@ gains the pin row for w 1 h 1.5 r 3 and a Full check on it. None removed.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
+
+## boolean-pin-results-1 slice 2 as built (12-06, area-boolean-pin-results-1): PF2250, a closed section cut at a tangent dip's crossings
+
+- **Case.** pt-63673edb (pin test `a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair`, d = -1e-5): a y hole of r 0.9 whose axis misses an equal z hole's by 1e-5. scx built the pin's counts (8/21/14) but Full-check failed `LoopsCross` on the y hole's wall (witness y = -0.00424). In scx-boolean's own hair test only d = -1e-5 failed; -2e-5, -5e-6, 0, +1e-5, -1e-4 and 1e-3 were clean.
+- **Cause.** The y hole's seam line dips 1e-5 into the z hole's wall, within the reach. Stage 2 reads it as one tangent at y = 0 (SU6: a dip within the tolerance is one touch, a true reading: the seam stays within the reach across the dip). The two walls' section is a closed curve that crosses the seam at the dip's ends, y = +-0.00424, 8.5e-3 apart. No merged point lay on it, so stage 4 kept it whole, across the seam.
+- **Pin.** The pin intersects each face-face curve with the faces' boundary edges (`cc_insert_topology_intersections`): its body splits the seam at y = +-0.00424 (vertices 12, 13) and has two section edges between them.
+- **Change (scx-boolean `faceface`).** `dip_crossings`: for a closed section that no merged point cuts, each tangent merged point near it is read on every boundary edge through it ([`through`]). The edge's crossings with the other face's surface are found at the rounding's resolution (`zone / 1024`, where the dip's two ends are apart). Each crossing is kept only where all three hold: it lies on the section within the reach (`Cuts::at`); it has a certified foot on the edge; the edge's stretch from the tangent point to it is proved within the reach plus the point's gap of the other surface. The last two are `edge_end`'s PF1124 route, which makes the new merged point and the lying span. The section is cut at those points. Nothing is snapped to the tangent point, and SU6 is unchanged (ruled 12-09).
+- **Result.** The hair test is Full-clean at all 9 offsets. At d = -1e-5 the body has the pin's 8/21/14 and the volume is within 3e-5 of the closed form. pt-63673edb is Full-clean, and its KNOWN entry is removed.
+- **Tests.** scx-boolean `ops_cases::a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts` now also asserts the Full check is clean at every offset, plus 8/21/14 at d = -1e-5. Removed: the pt-63673edb KNOWN entry, on purpose (the case is clean).
+- **Cost.** `dip_crossings` runs only for a closed section with no cut and a tangent merged point near it, and does one curve-surface intersection per boundary edge through that point. scx-boolean's whole test binary, single-threaded on one pinned core (instructions:u), with the hair test left out (its content changed): before 5.61607e12, after 5.61579e12 (no change beyond noise).
+- Mapping: none (the pin's route is its curve-topology classifier; scx ports the effect at its stage-4 cut).
+- sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
 ## ssi-field-side-2 slice 1 as built (12-06, area-ssi-field-side-2-1): NURBS pairs in one operand order, turned back; closed-patch seam ends (PF2114)
 
 - **What.** From ssi-field-side-1's WIP, without option A and without Q1. (1) NURBS against NURBS
