@@ -331,3 +331,62 @@ fn the_budget_and_the_stop_end_the_check() {
     stop.set();
     assert!(check.run(&mut Budget::unlimited(), &stop).is_err());
 }
+
+/// PF2407: an 11-point planar cubic with a vertical control pair at `x = 10 (1/2 - 1e-6)`,
+/// over knots `1e-6` and `2e-7` apart about `1/2`, rising `1e-3` and back. Just past the knot
+/// `1/2 - 1e-6` its speed is `3.6e-3` and it inflects `2.2e-11` further on, so its radius
+/// crosses the tolerance (`1e-3`) twice `3e-15` apart there (closed forms of the hodographs
+/// in exact arithmetic). The basis form's second derivative over a piece one float wide was
+/// 900 wide there (its value 120), so the radius search halved that stretch at the floats'
+/// resolution and ran on for hours. With the derivatives centred it decides the curve in
+/// under `2^16` pieces: test 14 fails where the climb starts (`t = 0.49937`, where the radius
+/// first falls below the tolerance).
+#[test]
+fn a_vertical_pair_over_close_knots_is_decided_in_bounded_work() {
+    let (a, b) = (0.5 - 1e-6, 0.5 + 1e-6);
+    let c = curve(
+        3,
+        &[
+            0.,
+            0.,
+            0.,
+            0.,
+            0.25,
+            a,
+            0.5 - 2e-7,
+            0.5,
+            0.5 + 2e-7,
+            b,
+            0.75,
+            1.,
+            1.,
+            1.,
+            1.,
+        ],
+        &[
+            [0., 0., 0.],
+            [0.1, 0., 0.],
+            [2.5, 0., 0.],
+            [10. * a, 0., 0.],
+            [10. * a, 3e-4, 0.],
+            [5., 1e-3, 0.],
+            [10. * b, 3e-4, 0.],
+            [10. * b, 0., 0.],
+            [7.5, 0., 0.],
+            [9., 0., 0.],
+            [10., 0., 0.],
+        ],
+    );
+    let mut budget = Budget::new(1 << 16);
+    let all = ShapeCheck {
+        curve: c,
+        tangent_ends: [false; 2],
+        res: Resolution::DEFAULT,
+    }
+    .failures(&mut budget, &Stop::new())
+    .unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let (test, at) = all[0];
+    assert_eq!(test, ShapeTest::Radius);
+    assert!((at - 0.499_37).abs() < 1e-5, "{at}");
+}
