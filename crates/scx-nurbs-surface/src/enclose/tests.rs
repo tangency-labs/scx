@@ -530,9 +530,9 @@ fn pin_order<const N: usize>(
     let (pu, pv) = rest.split_at_mut(p + 1);
     let um = 0.5 * (u.lo + u.hi);
     let vm = 0.5 * (v.lo + v.hi);
-    ders_basis(s.knots(ParamAxis::U), ku, p, Ivl::from(um), nu, work);
+    ders_basis(s.knots(ParamAxis::U), ku, p, p, Ivl::from(um), nu, work);
     work.fill(IZ);
-    ders_basis(s.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
+    ders_basis(s.knots(ParamAxis::V), kv, q, q, Ivl::from(vm), nv, work);
     let st = D + 1;
     let rational = s.weighted_points().zip(s.weights());
     for i in 0..=p {
@@ -879,7 +879,7 @@ fn work_contents_never_reach_the_bases() {
                 let run = |fill: Ivl| {
                     let mut ders = vec![IZ; w * w];
                     let mut work = vec![fill; len];
-                    ders_basis(&knots, k, p, x, &mut ders, &mut work);
+                    ders_basis(&knots, k, p, p, x, &mut ders, &mut work);
                     ders
                 };
                 let zero = run(IZ);
@@ -889,6 +889,48 @@ fn work_contents_never_reach_the_bases() {
                         assert!(
                             a.lo.to_bits() == b.lo.to_bits() && a.hi.to_bits() == b.hi.to_bits(),
                             "p {p}, k {k}, x {x:?}: {a:?} against {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// SD296: `ders_basis` stopped at the order `n` gives rows `0..=n` the same bits as the
+/// whole A2.3 (`n = p`), and writes no row past `n`: every degree to 12 and every `n`, on
+/// clamped knots with repeated and uneven interior knots, at span ends and inside. So a
+/// point's enclosure, which reads only row 0, is the same bits as before the stop.
+#[test]
+fn bases_stopped_at_an_order_are_the_whole_bases_bits() {
+    let marker = Ivl::new(-3.5, 7.25);
+    for p in 0..=12_usize {
+        let mut knots = vec![0.0; p + 1];
+        knots.extend([0.125, 0.3, 0.3, 0.71, 0.9]);
+        knots.extend(vec![1.0; p + 1]);
+        let w = p + 1;
+        let len = w * w + 4 * w;
+        for k in p..knots.len() - p - 1 {
+            if knots[k] == knots[k + 1] {
+                continue;
+            }
+            for x in [knots[k], 0.5 * (knots[k] + knots[k + 1]), knots[k + 1]] {
+                let x = Ivl::from(x);
+                let run = |n: usize| {
+                    let mut ders = vec![marker; w * w];
+                    let mut work = vec![IZ; len];
+                    ders_basis(&knots, k, p, n, x, &mut ders, &mut work);
+                    ders
+                };
+                let whole = run(p);
+                for n in 0..p {
+                    let part = run(n);
+                    for (i, (a, b)) in whole.iter().zip(&part).enumerate() {
+                        let b_want = if i / w <= n { *a } else { marker };
+                        assert!(
+                            b.lo.to_bits() == b_want.lo.to_bits()
+                                && b.hi.to_bits() == b_want.hi.to_bits(),
+                            "p {p}, n {n}, k {k}, x {x:?}, entry {i}: {b:?} against {b_want:?}"
                         );
                     }
                 }
