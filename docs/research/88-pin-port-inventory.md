@@ -66641,6 +66641,32 @@ Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing comm
 - slow-downs: none; a cheaper follow wherever the parametrisations differ.
 - pin-shape: none.
 
+## check-undecided-11 slice 1 as built (12-09, area-check-undecided-11-1): squares whose feet lie past the field side's box drop (PF2419)
+
+scx-only; the pin has no band proof (it intersects each face pair whole), so no ledger row moves.
+- **Cause.** In rig `drafted-box-r36` #9 the last four undecided items (class B: faces 19/28, 21/30, 23/32, 25/34) are
+  a NURBS side band (the R36 round's copy beside its smooth joint) asked against a tilted cylinder's rest box. The band
+  runs tangent to the cylinder's implicit form along the joint, but only 1.49 mm past the cylinder's box in height. The
+  cylinder's pieces' boxes (axis-aligned, of a tilted surface) hold far more than the face and overlap the band, so no
+  square dropped; the trace took the tangency as valley floors, the floors did not chain (`valley::chains`), and
+  `field::traced` refused `Unresolved` (size 1e-5).
+- **Rule** (`FieldRules::drops`). A square also drops where the feet on the field side of every point of its certified
+  box lie past a side of the field side's extent by more than the tolerance (`past_side`, shared with
+  `Out::apart_over` of PF2311, which is `past_side` at margin 0). Only where the foot parameter is a point's offset
+  along a unit vector of the frame (a plane's `u`, `v`, a cylinder's height, `Surface::foot_over`), so no point of the
+  face is nearer a point than that offset past the side: every point of such a square is farther than the tolerance
+  from the face, as `boxes_apart` proves for a partner's box. Certified enclosures with the net's evaluation
+  rounding; no tolerance added, no retry. The answer keeps only points whose foot is inside the extent
+  (`Out::place`), so nothing the answer could hold is dropped.
+- **Result.** #9's Full check: 4 undecided -> 0 (warned -> clean). The whole r36 rig case 410.04e9 -> 408.63e9
+  instructions:u (main box, same host, -0.3%).
+- **Test.** `faces_cross_nurbs::the_r36_shells_bands_tangent_to_a_cylinders_form_past_its_box_are_decided`: the #9
+  result as main built it (record `tests/data/r36_shell_1mm.scxr`), Full check with no findings and nothing
+  undecided. It failed before (the four pairs). A synthetic NURBS cylinder tangent to a tilted cylinder's form past
+  its box was tried first and was already empty before the fix (its pieces' boxes came apart), so the real body is
+  the test.
+- **Not this.** `scx-offset` `shell_smooth_vertex` (the same box built by scx's makers) leaves 8 other pairs
+  undecided under Full at z = 49 with or without this rule: PF2436.
 ## sc-hangs-4 slice 2 as built (12-09, area-sc-hangs-4-3): a corner ball where a side band is cut short (PF2392)
 
 scx-only; the pin has no band or ball proof, so no ledger row moves.
