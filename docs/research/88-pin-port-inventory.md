@@ -68169,6 +68169,30 @@ and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## repin-net-hlr port slice 1 as built (12-06)
+
+face-net-read (PF2191, pin #26261; 4 rows, 92 pin loc). Verified first: scx had no read of a trimmed face's net and no
+periodic or unclamped refusal (an unclamped face read as `Trimmed`, its pcurves being on the knot domain, not the knot
+vector's ends).
+- `scx_local::cvs::surface_net(body, face, max_points)` (the pin's `face_surface_net`, `face_record_net`,
+  `face_spline`): a `SurfaceNet` with the face's NURBS surface (points, weights, knots, degrees and domain are the
+  surface's own), its ties, `clamped`, `periodic`, `trimmed` (why, as the edits name it: `Holes` or `Trimmed`) and
+  `same_sense` (from the face's regions; `None` for a sheet, whose sense is the natural one by definition, where the
+  pin reads its shell use). Refusals: `NoFace`, `NotNurbs` (the pin's `NotSpline`), `NetRefusal::TooLarge`. The pin's
+  `Unreadable` has no scx cause: a recorded NURBS surface is valid by construction.
+- `SurfaceNet::edit_refusal` (the pin's `FaceNet::edit_refusal`): trimmed, then periodic, then unclamped. The edits read
+  the same causes (`box_sides`, `knot_refusal`), so `face_net`, `move_face_cvs`, `move_face_net` and `rebuild_face` now
+  refuse a periodic or unclamped net by name (`NetUnsupported::Periodic`, `Unclamped`), and the box an untrimmed face
+  covers is the knot domain (`domain_box`, the pin's `knot_domain`), the same as the old knot-vector ends for a clamped
+  net.
+- `scx_nurbs::KnotVector::is_periodic` (the pin's `nurbs::knots::is_periodic`, with its slack and test).
+Tests: `scx-local/tests/net_edit.rs`: `a_sheets_surface_net_reports_its_knots_and_degrees` and
+`a_surface_net_reads_trimmed_faces_and_refuses_by_kind_and_size` (the pin's two #26261 tests),
+`scx-local` `cvs::tests::knots_that_are_periodic_or_unclamped_are_refused_by_name` (the pin's unclamped bicubic, on
+the surface: no scx maker builds a face on unclamped knots, since `iso` refuses them, so that read is reached by
+imports only); `scx-nurbs` `knots::tests::periodic_knots_repeat_their_spans_one_period_on` (ported). Removed: none.
+Cost: a read only; the edits add two knot-vector scans per net face (O(knots)). sampled: none. retries: none.
+slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## repin-group-next-3 slice 2 as built (12-06, area-repin-group-next-3-2): the smooth loop start of a loft (PF2203, pin #27055), verified
 
 - **What.** Ledger group `loft-smooth-start`: the pin's `sweep::loft_sections::nearest_place` (the place of a smooth closed section nearest the start of its neighbour, the first of equal ones, where `started_at` starts it) is already `scx_make::loft::section::nearest` with `SAME_NEAREST`, called from `Loops::started` and followed by `section::started_at` (PF2087, area-repin3-loft-8). The ledger note said "none" from a search made before PF2087 landed.
