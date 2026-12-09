@@ -4682,6 +4682,13 @@ fn blend_metered(
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
     }
+    // a convex blend that would take all of the part between its rails somewhere along its
+    // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
+    // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's
+    // comes in `create_fillet_brep` after its trace and corners refuse
+    if let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)? {
+        return Err(refused);
+    }
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {

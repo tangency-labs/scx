@@ -1,0 +1,937 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF1258`, the pin's `BandCutsThePart` (fork #21937, `refuse_blends_cutting_the_part`):
+//! a convex round or chamfer that would take all of the part between its rails somewhere
+//! along its edge, cutting the part into pieces (a chamfer through the bridge over a slot),
+//! is refused before the build as [`InsertError::TooLarge`], naming the largest size that
+//! keeps the part whole less the fit margin.
+//!
+//! **The sections.** At the middles of the pin's 32 equal steps of each asked convex edge
+//! ([`STEPS`]), the ball's section ([`crate::trace::contacts_at`]: its centre and its feet on
+//! the two faces' surfaces) keeps material behind it ([`Station::keeps`]) where its middle
+//! lies in the part or on its boundary, a body edge crosses the station's plane inside the
+//! region between the section and the centre, or the section crosses a face's surface inside
+//! the face. A section with none of these takes all of the part between its rails there.
+//!
+//! **The cut.** A run of such sections cuts the part only where sections either side of it
+//! along the edge keep material: a run that reaches an end of the edge blends that end away
+//! and leaves the part whole, unless the band runs on past that end along the one asked
+//! convex edge going on smoothly from it there, onto sections that keep material
+//! ([`kept_beyond`], #21937). At each section of a cutting run the size is halved until the
+//! section keeps material, then bisected 40 times ([`BISECTIONS`]); the least over the
+//! sections is the fit.
+//!
+//! **Basis.** Sampled, as the pin's ([`BAND_CUT_BASIS`]): a bridge narrower than a step is
+//! not seen. The judgement decides only between this refusal and the build; a section the
+//! method cannot read counts as keeping material, so the doubt never refuses a blend.
+//! The run-on chain's tangents agree within the pin's [`RUNS_ON`].
+
+#![allow(clippy::neg_cmp_op_on_partial_ord)] // `!(a > b)` is NaN-safe
+
+use scx_bodyq::PointClass;
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
+
+use crate::plan::FIT_MARGIN;
+use crate::trace::Contact;
+use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError};
+
+/// The pin's `STEPS`: the sections lie at the middles of this many equal steps of the edge.
+const STEPS: u32 = 32;
+
+/// The pin's `BISECTIONS` of the size at a cutting section, after the halving.
+const BISECTIONS: u32 = 40;
+
+/// The pin's `RUNS_ON`: the least cosine between an edge's direction into a vertex and the
+/// next edge's out of it for the band to run on (about half a degree).
+const RUNS_ON: f64 = 0.99996;
+
+/// The pin's `EFF_ZERO` share below which a section's rails are taken as together or
+/// opposite: no region to judge, kept.
+const EFF_ZERO: f64 = 1.0e-12;
+
+/// The basis of the cut judgement: the pin's 32 sections and its point classification
+/// (row `PF1258`; [`Owed::BandCutSections`]).
+pub const BAND_CUT_BASIS: Basis = Basis::Sampled {
+    owed: Owed::BandCutSections,
+};
+
+/// The refusal for a convex blend of `asks` that cuts the part in pieces, before the build:
+/// the least fit over the cutting edges (the pin's `refuse_blends_cutting_the_part`), `None`
+/// where none cuts. A section the pin finds none at (its `ball_section_at` answering
+/// none, a section not judged) is a decided outcome of the sampled check, not a retry: the
+/// judgement then owes [`Owed::BandCutSections`] on `cx`, as a refusal it makes does.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn cuts_the_part(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    // perf: 32 station solves and judgements per asked convex edge on every convex blend,
+    // as the pin's check (instructions:u, check on vs off, same binary, 12-09): fillets corpus
+    // +0.8%, blend-track +3.7%, pin tests within noise; per case up to 4-7x on small cases
+    // (blend-track 3374 second bore +1.2e11 to +1.8e11, pin test 54a25f72 4.5e7 -> 3.4e8).
+    // SD266; not yet tried: one solve per chain instead of per station, crossings
+    // against the edges near the band only.
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let mut j = Judge {
+        body,
+        asks,
+        tolerance,
+        stop: cx.stop,
+        unjudged: false,
+    };
+    let mut all: Vec<Sections> = Vec::new();
+    for (a, ask) in asks.iter().enumerate() {
+        for &e in &ask.edges {
+            if let Some(s) = j.sections(a, e, &mut budget)? {
+                all.push(s);
+            }
+        }
+    }
+    // the band's own sections only, judged across the tangent chain (ruled 12-09, PF1258)
+    let across: Vec<[Option<f64>; 2]> = all.iter().map(|s| kept_across(body, s, &all)).collect();
+    for (s, across) in all.iter_mut().zip(across) {
+        leave_foreign_unjudged(&mut s.stations, across);
+    }
+    let mut worst: Option<(EdgeId, f64)> = None;
+    for mut s in all {
+        let e = s.edge;
+        let mut beyond = [false; 2];
+        for (end, open) in s.open_ends().into_iter().enumerate() {
+            if open
+                && let Some(v) = end_vertex(body, e, end)
+                && let Some(kept) = beyond.get_mut(end)
+            {
+                *kept = j.kept_beyond(e, v, &mut budget)?;
+            }
+        }
+        if let Some(fits) = j.cut_of(&mut s, beyond, &mut budget)?
+            && worst.is_none_or(|(_, w)| fits < w)
+        {
+            worst = Some((e, fits));
+        }
+    }
+    // sampled (Owed::BandCutSections): the pin's 32 sections, each judged by its middle's
+    // class and its crossings. Proof owed: the band's region bounded in closed form along
+    // each span between stations and proved to meet the part's material or not, with the
+    // cutting size solved where the section first touches it. Pin method:
+    // solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached
+    if j.unjudged || worst.is_some() {
+        cx.scratch.owe(Owed::BandCutSections, None);
+    }
+    Ok(worst.map(|(e, fits)| {
+        let accuracy = body
+            .edge(e)
+            .map_or(0.0, |x| crate::chain::accuracy(body, x));
+        InsertError::too_large(e, (fits - FIT_MARGIN * accuracy).max(0.0))
+    }))
+}
+
+/// How many times farther from the edge's point than the band's sections either side of it a
+/// section's ball centre may lie and still be the band's own: the pin's `FOREIGN_REACH`
+/// (T-4812, measured there: the band's centres step at most 1.19 times between stations, the
+/// foreign solutions lay 4.9 and 5.1 times out).
+const FOREIGN_REACH: f64 = 2.0;
+
+/// The pin's `leave_foreign_sections_unjudged` (T-4812): a cutting section whose ball centre
+/// lies more than [`FOREIGN_REACH`] times as far from the edge as the centres of the nearest
+/// sections either side of it that keep material is another solution of the station's solve
+/// (a ball on the faces' far extensions), not the band's: it is left not judged. A run of
+/// them is judged against the band either side of the run; a real cut (a section through a
+/// bridge, as far out as its neighbours) keeps its verdict.
+///
+/// Not the pin's (ruled 12-09, PF1258): where no section of the edge keeps material on a
+/// side, the neighbour on that side is the kept section of the link the tangent chain runs
+/// on into at that end of the edge (`across`, [`kept_across`]), as the band runs on
+/// unbroken there. The pin leaves such a run unchecked, and on #21937 judges a cut from
+/// balls 3.3 to 3.6 off the round's edge, on the faces' far extensions
+/// (`docs/12-solidcore-bugs.md`, `band-cut-foreign-sections`).
+fn leave_foreign_unjudged(stations: &mut [Station], across: [Option<f64>; 2]) {
+    let states: Vec<Option<bool>> = stations.iter().map(|s| s.keeps).collect();
+    let reaches: Vec<f64> = stations.iter().map(|s| s.reach).collect();
+    for i in foreign(&states, &reaches, across) {
+        if let Some(s) = stations.get_mut(i) {
+            s.keeps = None;
+        }
+    }
+}
+
+/// The stations [`leave_foreign_unjudged`] leaves not judged, from each station's state
+/// (kept `Some(true)`, cut `Some(false)`, not judged `None`) and reach, and the reach of the
+/// kept section across the chain before the first station and after the last (`across`).
+fn foreign(states: &[Option<bool>], reaches: &[f64], across: [Option<f64>; 2]) -> Vec<usize> {
+    let kept = |i: usize| states.get(i) == Some(&Some(true));
+    let mut out = Vec::new();
+    for (i, (&state, &reach)) in states.iter().zip(reaches).enumerate() {
+        if state != Some(false) {
+            continue;
+        }
+        let before = (0..i)
+            .rev()
+            .find(|&j| kept(j))
+            .and_then(|j| reaches.get(j).copied())
+            .or(across[0]);
+        let after = (i + 1..states.len())
+            .find(|&j| kept(j))
+            .and_then(|j| reaches.get(j).copied())
+            .or(across[1]);
+        let near = match (before, after) {
+            (Some(a), Some(b)) => a.max(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => continue,
+        };
+        if near > 0.0 && reach > FOREIGN_REACH * near {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The reach of the kept section nearest each end of `s`'s edge (`[0]` its curve's start,
+/// `[1]` its end) on the link of its tangent chain that meets it there, among the sections
+/// judged in `all`; `None` where no link goes on there or it keeps nothing.
+fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] {
+    [0, 1].map(|end| {
+        let v = end_vertex(body, s.edge, end)?;
+        let at = body.vertex(v)?.point();
+        let link = all.iter().find(|o| {
+            o.edge != s.edge
+                && s.chain.contains(&o.edge)
+                && (end_vertex(body, o.edge, 0) == Some(v)
+                    || end_vertex(body, o.edge, 1) == Some(v))
+        })?;
+        link.stations
+            .iter()
+            .filter(|x| x.keeps == Some(true))
+            .filter_map(|x| x.plane.map(|(p, _)| (p.distance(at), x.reach)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, r)| r)
+    })
+}
+
+/// The vertex at the start (`0`) or end (`1`) of edge `e`'s curve.
+fn end_vertex(body: &Brep, e: EdgeId, end: usize) -> Option<VertexId> {
+    let edge = body.edge(e)?;
+    Some(if end == 0 { edge.start() } else { edge.end() }.id())
+}
+
+/// The size `ask` with its scale times `f`: a ball's radius or an equal chamfer's setback
+/// (the pin's constant ball); `None` for any other size.
+fn scaled(size: &Size, f: f64) -> Option<Size> {
+    match size {
+        Size::Radius(r) => Some(Size::Radius(Length::from_mm(r.mm() * f))),
+        Size::Chamfer(Chamfer::Equal(d)) => {
+            Some(Size::Chamfer(Chamfer::Equal(Length::from_mm(d.mm() * f))))
+        }
+        _ => None,
+    }
+}
+
+/// What a section is judged in: the body, the asks, the trace's tolerance and the stop.
+struct Judge<'a> {
+    body: &'a Brep,
+    asks: &'a [BlendAsk],
+    tolerance: Length,
+    stop: &'a Stop,
+    /// A section was not judged: the pin finds none there.
+    unjudged: bool,
+}
+
+/// One section along an edge, as [`Judge::sections`] read it.
+struct Station {
+    /// The edge's parameter.
+    t: f64,
+    /// The section's plane: the edge's point and unit tangent there.
+    plane: Option<(Point3, Vec3)>,
+    /// Where the body's edges cross the plane, once found.
+    crossings: Option<Vec<Point3>>,
+    /// Kept (`Some(true)`), cut (`Some(false)`), or not judged (`None`).
+    keeps: Option<bool>,
+    /// The distance from the edge's point to the ball's centre (0 where no section): which
+    /// section is the band's own ([`leave_foreign_unjudged`]).
+    reach: f64,
+}
+
+/// The sections of one asked edge (the pin's `BandSections`).
+struct Sections {
+    ask: usize,
+    edge: EdgeId,
+    /// The tangent chain of the ask's edges the edge lies on ([`Judge::chain_of`]).
+    chain: Vec<EdgeId>,
+    stations: Vec<Station>,
+}
+
+impl Sections {
+    fn state(&self, i: usize) -> Option<bool> {
+        self.stations.get(i).and_then(|s| s.keeps)
+    }
+
+    /// Whether a run of cutting sections reaches the edge's curve's start (`[0]`) or end
+    /// (`[1]`) with no section keeping material between it and that end.
+    fn open_ends(&self) -> [bool; 2] {
+        let n = self.stations.len();
+        let first = (0..n).find(|&i| self.state(i) == Some(false));
+        let last = (0..n).rev().find(|&i| self.state(i) == Some(false));
+        [
+            first.is_some_and(|f| !(0..f).any(|i| self.state(i) == Some(true))),
+            last.is_some_and(|l| !(l + 1..n).any(|i| self.state(i) == Some(true))),
+        ]
+    }
+
+    fn keeps_somewhere(&self) -> bool {
+        self.stations.iter().any(|s| s.keeps == Some(true))
+    }
+}
+
+impl Judge<'_> {
+    /// The sections of the blend of ask `a` on edge `e` (the pin's `band_sections`): `None`
+    /// for an edge that is not convex or a size that is not a constant ball.
+    fn sections(
+        &mut self,
+        a: usize,
+        e: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<Option<Sections>, InsertError> {
+        let Some(ask) = self.asks.get(a) else {
+            return Ok(None);
+        };
+        if scaled(&ask.size, 1.0).is_none() {
+            return Ok(None);
+        }
+        let EdgeShape::Curve { curve, interval } = self
+            .body
+            .edge(e)
+            .map(scx_brep::Edge::shape)
+            .ok_or(InsertError::Plan(PlanError::Read {
+                edge: e,
+                cause: TraceError::NoEdge { edge: e },
+            }))?
+        else {
+            return Ok(None);
+        };
+        match crate::plan::convex(self.body, e, ask.size.scale().mm(), budget, self.stop) {
+            Ok(true) => {}
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Ok(false) | Err(_) => return Ok(None),
+        }
+        let mut stations: Vec<Station> = (0..STEPS)
+            .map(|j| {
+                let t =
+                    interval.min() + interval.length() * (f64::from(j) + 0.5) / f64::from(STEPS);
+                let plane = curve
+                    .tangent_dir(t, scx_nurbs::Approach::Above)
+                    .map(|d| (curve.point(t), Vec3::from(d)));
+                Station {
+                    t,
+                    plane,
+                    crossings: None,
+                    keeps: None,
+                    reach: 0.0,
+                }
+            })
+            .collect();
+        let at: Vec<Option<f64>> = stations
+            .iter()
+            .map(|s| s.plane.is_some().then_some(s.t))
+            .collect();
+        let chain = self.chain_of(a, e);
+        let contacts = self.contacts(&chain, e, &ask.size, ask.section, &at, budget)?;
+        for (s, c) in stations.iter_mut().zip(contacts) {
+            if let (Some(c), Some((at, _))) = (c, s.plane) {
+                s.reach = at.distance(c.station.centre());
+                s.keeps = Some(self.keeps(s, &c, ask.section == Section::Chord, budget)?);
+            }
+        }
+        Ok(Some(Sections {
+            ask: a,
+            edge: e,
+            chain,
+            stations,
+        }))
+    }
+
+    /// The ball's sections of `size` on edge `e`, a link of the chain of `chain`, at the
+    /// edge parameters of `at` (`None` there for none).
+    fn contacts(
+        &mut self,
+        chain: &[EdgeId],
+        e: EdgeId,
+        size: &Size,
+        section: Section,
+        at: &[Option<f64>],
+        budget: &mut Budget,
+    ) -> Result<Vec<Option<Contact>>, InsertError> {
+        let asked: Vec<Option<f64>> = at.iter().filter_map(|t| t.map(Some)).collect();
+        let mut got = Vec::with_capacity(asked.len());
+        let read = crate::trace::contacts_along(
+            self.body,
+            chain,
+            e,
+            size,
+            section,
+            self.tolerance,
+            &asked,
+            budget,
+            self.stop,
+            |c| {
+                got.push(match c {
+                    crate::trace::At::Contact(c) => Some(*c),
+                    crate::trace::At::None | crate::trace::At::Unsolved => None,
+                });
+                true
+            },
+        )
+        .map_err(|cause| match cause {
+            TraceError::Exhausted(x) => InsertError::Exhausted(x),
+            TraceError::Stopped => InsertError::Stopped,
+            cause => InsertError::Plan(PlanError::Read { edge: e, cause }),
+        });
+        // a station the trace refuses is one the pin's `ball_section_at` finds none at:
+        // not judged, the sampled check's decided outcome (ruled 12-06, not a retry)
+        match read {
+            Ok(none) => self.unjudged |= none.is_some(),
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Err(_) => {
+                self.unjudged = true;
+                return Ok(vec![None; at.len()]);
+            }
+        }
+        let mut got = got.into_iter();
+        Ok(at
+            .iter()
+            .map(|t| t.and_then(|_| got.next().flatten()))
+            .collect())
+    }
+
+    /// Whether the part keeps material behind section `c` at station `s` (the pin's
+    /// `sm_KeepsMaterialBehind`): its middle in the part or on its boundary, a body edge
+    /// crossing the station's plane inside the region between the section and the ball's
+    /// centre, or the section crossing a face inside the face. Anything the method cannot
+    /// read keeps material, and the judgement then owes [`Owed::BandCutSections`] (the pin's
+    /// own: a read it cannot make keeps material, a decided outcome, not a retry).
+    fn keeps(
+        &mut self,
+        s: &mut Station,
+        c: &Contact,
+        chord: bool,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let centre = c.station.centre();
+        let [rail1, rail2] = c.station.feet();
+        let (a, b) = (rail1 - centre, rail2 - centre);
+        let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+        let det = aa * bb - ab * ab;
+        if !(det > EFF_ZERO * aa * bb) {
+            return Ok(true); // rails opposite or together: no region to judge
+        }
+        // the section as an exact curve (the chord, or the arc from the first rail to the
+        // second the short way), and its middle
+        let rho = aa.sqrt();
+        let e1 = a / rho;
+        let Some(e2) = (b - a * (ab / aa)).normalized().map(Vec3::from) else {
+            return Ok(true);
+        };
+        let phi = fmath::atan2(b.dot(e2), b.dot(e1));
+        let (section, over, middle) = if chord {
+            let Ok(line) = Line::through(rail1, rail2) else {
+                return Ok(true);
+            };
+            (
+                Curve::Line(line),
+                Extent1d::new(0.0, 1.0),
+                rail1 + (rail2 - rail1) * 0.5,
+            )
+        } else {
+            let circle = Frame::new(centre, e1.cross(e2), e1)
+                .and_then(|frame| Circle::new(frame, Length::from_mm(rho), Sense::Forward).ok());
+            let Some(circle) = circle else {
+                return Ok(true);
+            };
+            let middle =
+                centre + e1 * (rho * fmath::cos(0.5 * phi)) + e2 * (rho * fmath::sin(0.5 * phi));
+            (Curve::Circle(circle), Extent1d::new(0.0, phi), middle)
+        };
+        let Some(over) = over else {
+            return Ok(true);
+        };
+        match scx_bodyq::classify_point(self.body, middle, budget, self.stop) {
+            Ok(PointClass::In(r)) => {
+                if self.body.region(r).is_some_and(scx_brep::Region::is_solid) {
+                    return Ok(true);
+                }
+            }
+            Ok(_) => return Ok(true), // on the boundary
+            Err(err) => {
+                return match err.kind() {
+                    ErrorKind::Cancelled => Err(InsertError::Stopped),
+                    ErrorKind::Exhausted => Err(InsertError::Exhausted(Exhausted {
+                        limit: budget.limit(),
+                    })),
+                    _ => {
+                        self.unjudged = true;
+                        Ok(true)
+                    }
+                };
+            }
+        }
+        // the middle is outside the part: material is kept only where the section, or the
+        // region behind it, meets the part elsewhere
+        let r = aa.max(bb).sqrt();
+        let tol = 1.0e-9 * r;
+        let Some(crossings) = self.crossings(s, budget)? else {
+            self.unjudged = true;
+            return Ok(true);
+        };
+        for x in crossings.iter().map(|&p| p - centre) {
+            let (xa, xb) = (x.dot(a), x.dot(b));
+            let alpha = (xa * bb - xb * ab) / det;
+            let beta = (xb * aa - xa * ab) / det;
+            if alpha < -1.0e-12 || beta < -1.0e-12 {
+                continue;
+            }
+            let inside = if chord {
+                alpha + beta <= 1.0 + 1.0e-12
+            } else {
+                x.length() <= r + tol
+            };
+            if inside {
+                return Ok(true);
+            }
+        }
+        let ends = self.tolerance.mm();
+        // the section's box: the chord's ends, or the arc at eight equal turns grown by the
+        // sagitta between them
+        let pad = if chord {
+            ends
+        } else {
+            ends + rho * (1.0 - fmath::cos(phi / 16.0))
+        };
+        let along = (0..=8).map(|i| {
+            if chord {
+                rail1 + (rail2 - rail1) * (f64::from(i) / 8.0)
+            } else {
+                let w = phi * f64::from(i) / 8.0;
+                centre + e1 * (rho * fmath::cos(w)) + e2 * (rho * fmath::sin(w))
+            }
+        });
+        let Some(reach) = Extent3d::hull(along).and_then(|b| b.expanded(pad)) else {
+            return Ok(true);
+        };
+        for face in self.body.faces_meeting(reach) {
+            let Some(uv) = face.uv_box() else {
+                self.unjudged = true;
+                return Ok(true);
+            };
+            let hits = match intersect_curve(
+                &section,
+                &over,
+                face.surface(),
+                &uv.expanded(ends).unwrap_or(uv),
+                self.body.resolution(),
+                budget,
+                self.stop,
+            ) {
+                Ok(h) => h,
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => {
+                    self.unjudged = true;
+                    return Ok(true);
+                }
+            };
+            for hit in hits {
+                let CurveSurfaceHit::Point { uv, point, .. } = hit else {
+                    return Ok(true); // the section runs along the face's surface
+                };
+                if point.distance(rail1) <= ends || point.distance(rail2) <= ends {
+                    continue; // the section's own ends, on the blended faces
+                }
+                match crate::trace::side_on(face, uv, None) {
+                    Ok(UvSide::Outside) => {}
+                    _ => return Ok(true), // crosses the part's boundary inside a face
+                }
+            }
+        }
+        // no crossing, and its middle outside the part: wholly outside it
+        Ok(false)
+    }
+
+    /// Where the body's edges cross station `s`'s plane, found the first time asked (the
+    /// pin's `PlaneCrossings`); `None` where an intersection cannot be read.
+    fn crossings<'s>(
+        &self,
+        s: &'s mut Station,
+        budget: &mut Budget,
+    ) -> Result<Option<&'s [Point3]>, InsertError> {
+        if s.crossings.is_none() {
+            let Some((origin, normal)) = s.plane else {
+                return Ok(None);
+            };
+            let Some(found) = self.edges_crossing(origin, normal, budget)? else {
+                return Ok(None);
+            };
+            s.crossings = Some(found);
+        }
+        Ok(s.crossings.as_deref())
+    }
+
+    /// The points where the body's edges cross the plane through `origin` square to
+    /// `normal` (the pin's `sm_EdgesCrossingPlane`): both ends of a piece lying in it.
+    fn edges_crossing(
+        &self,
+        origin: Point3,
+        normal: Vec3,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<Point3>>, InsertError> {
+        let hint = if normal.x.abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let Some(frame) = Frame::new(origin, normal, hint) else {
+            return Ok(None);
+        };
+        let plane = Surface::Plane(Plane::new(frame));
+        let Some(size) = self.body.bounding_box().map(|b| 2.0 * b.max_length() + 1.0) else {
+            return Ok(Some(Vec::new()));
+        };
+        let Some(over) = Extent2d::from_bounds(-size, -size, size, size) else {
+            return Ok(None);
+        };
+        let near = self.tolerance.mm().max(1.0e-4);
+        let mut out = Vec::new();
+        for edge in self.body.edges() {
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            if let Some(b) = edge.bounding_box() {
+                let [lo, hi] = b.span_along(origin, normal);
+                if lo > near || hi < -near {
+                    continue;
+                }
+            }
+            let hits = match intersect_curve(
+                curve,
+                interval,
+                &plane,
+                &over,
+                self.body.resolution(),
+                budget,
+                self.stop,
+            ) {
+                Ok(h) => h,
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            for hit in hits {
+                match hit {
+                    CurveSurfaceHit::Point { point, .. } => out.push(point),
+                    CurveSurfaceHit::Overlap { t } => {
+                        out.push(curve.point(t.min()));
+                        out.push(curve.point(t.max()));
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The fit of the blend whose sections are `s` (the pin's `band_cut_of`): the largest
+    /// size keeping material at every section of a run that takes all of the part between
+    /// the rails with material kept on both sides of it along the edge, or `beyond` an end
+    /// (`[0]` the curve's start, `[1]` its end). `None` where no run cuts.
+    fn cut_of(
+        &mut self,
+        s: &mut Sections,
+        beyond: [bool; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, InsertError> {
+        let Some(ask) = self.asks.get(s.ask) else {
+            return Ok(None);
+        };
+        let (size, section, chord) = (&ask.size, ask.section, ask.section == Section::Chord);
+        let own = size.scale().mm();
+        let n = s.stations.len();
+        let mut cut: Option<f64> = None;
+        let mut j = 0;
+        while j < n {
+            if s.state(j) != Some(false) {
+                j += 1;
+                continue;
+            }
+            let first = j;
+            let mut last = j;
+            while last + 1 < n && s.state(last + 1) != Some(true) {
+                last += 1;
+            }
+            j = last + 1;
+            let before = beyond[0] || (0..first).any(|i| s.state(i) == Some(true));
+            let after = beyond[1] || (last + 1..n).any(|i| s.state(i) == Some(true));
+            if !before || !after {
+                continue;
+            }
+            for m in first..=last {
+                if s.state(m) != Some(false) {
+                    continue;
+                }
+                // the largest share of the size keeping material behind its section here
+                let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+                let mut f = 0.5;
+                while f > 1.0e-6 {
+                    if self.keeps_at(s, m, size, section, chord, f, budget)? {
+                        lo = f;
+                        break;
+                    }
+                    hi = f;
+                    f *= 0.5;
+                }
+                let mut i = 0;
+                while i < BISECTIONS && lo > 0.0 {
+                    let mid = 0.5 * (lo + hi);
+                    if self.keeps_at(s, m, size, section, chord, mid, budget)? {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                    i += 1;
+                }
+                let fits = lo * own;
+                if cut.is_none_or(|c| fits < c) {
+                    cut = Some(fits);
+                }
+            }
+        }
+        Ok(cut)
+    }
+
+    /// Whether the section of the size times `f` at station `m` of `s` is found and keeps
+    /// material (the pin's `keeps` at a trial radius).
+    #[allow(clippy::too_many_arguments)] // the station, the ask's size and section, the trial
+    fn keeps_at(
+        &mut self,
+        s: &mut Sections,
+        m: usize,
+        size: &Size,
+        section: Section,
+        chord: bool,
+        f: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let (Some(trial), Some(t)) = (scaled(size, f), s.stations.get(m).map(|x| x.t)) else {
+            return Ok(false);
+        };
+        let c = self.contacts(&s.chain, s.edge, &trial, section, &[Some(t)], budget)?;
+        let (Some(Some(c)), Some(station)) = (c.into_iter().next(), s.stations.get_mut(m)) else {
+            return Ok(false);
+        };
+        self.keeps(station, &c, chord, budget)
+    }
+
+    /// Whether the band of edge `e` runs on past its end at `at` onto material it keeps
+    /// (#21937, the pin's `band_kept_beyond`): along the chain of asked convex edges going
+    /// on smoothly from it there (one at each vertex; none where two do), the first whose
+    /// sections keep material somewhere. A chain that ends, closes or turns concave keeps
+    /// none.
+    fn kept_beyond(
+        &mut self,
+        e: EdgeId,
+        at: VertexId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let asked: Vec<(usize, EdgeId)> = self
+            .asks
+            .iter()
+            .enumerate()
+            .flat_map(|(a, ask)| ask.edges.iter().map(move |&x| (a, x)))
+            .collect();
+        let mut visited = vec![e];
+        let (mut edge, mut at) = (e, at);
+        for _ in 0..asked.len() {
+            let mut next = None;
+            for &(a, x) in &asked {
+                if visited.contains(&x) || !self.runs_on(edge, x, at) {
+                    continue;
+                }
+                if next.is_some() {
+                    return Ok(false);
+                }
+                next = Some((a, x));
+            }
+            let Some((a, x)) = next else {
+                return Ok(false);
+            };
+            let Some(sections) = self.sections(a, x, budget)? else {
+                return Ok(false); // not convex, or not a constant ball
+            };
+            if sections.keeps_somewhere() {
+                return Ok(true);
+            }
+            visited.push(x);
+            let Some(far) = self.body.edge(x).map(|x| {
+                if x.start().id() == at {
+                    x.end().id()
+                } else {
+                    x.start().id()
+                }
+            }) else {
+                return Ok(false);
+            };
+            (edge, at) = (x, far);
+        }
+        Ok(false)
+    }
+
+    /// The tangent chain of ask `a`'s edges that `e` lies on, in order (`e` alone where none
+    /// goes on from it): the blend's one solver along it, whose size the pin's band check
+    /// takes on every link (#21937). Walked with [`Judge::runs_on`], one edge at each
+    /// vertex (none where two do), stopping where it closes.
+    fn chain_of(&self, a: usize, e: EdgeId) -> Vec<EdgeId> {
+        let Some(ask) = self.asks.get(a) else {
+            return vec![e];
+        };
+        let mut chain = std::collections::VecDeque::from([e]);
+        for end in [1, 0] {
+            let (mut edge, mut at) = (e, end_vertex(self.body, e, end));
+            while let Some(v) = at {
+                let mut next = ask
+                    .edges
+                    .iter()
+                    .copied()
+                    .filter(|&x| !chain.contains(&x) && self.runs_on(edge, x, v));
+                let (Some(x), None) = (next.next(), next.next()) else {
+                    break;
+                };
+                if end == 1 {
+                    chain.push_back(x);
+                } else {
+                    chain.push_front(x);
+                }
+                at = self.body.edge(x).map(|x| {
+                    if x.start().id() == v {
+                        x.end().id()
+                    } else {
+                        x.start().id()
+                    }
+                });
+                edge = x;
+            }
+        }
+        chain.into()
+    }
+
+    /// Whether edge `to` goes on smoothly from edge `from` at vertex `at` (the pin's
+    /// `runs_on_smoothly`): `from`'s direction into `at` and `to`'s out of it agree within
+    /// [`RUNS_ON`].
+    fn runs_on(&self, from: EdgeId, to: EdgeId, at: VertexId) -> bool {
+        if from == to {
+            return false;
+        }
+        match (
+            crate::runout::leaving(self.body, from, at),
+            crate::runout::leaving(self.body, to, at),
+        ) {
+            (Some(a), Some(b)) => -a.dot(b) >= RUNS_ON,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::foreign;
+
+    /// The pin's states as `Option<bool>`: 0 kept, 1 cut, 2 not judged.
+    fn states(s: &[u8]) -> Vec<Option<bool>> {
+        s.iter()
+            .map(|&x| match x {
+                0 => Some(true),
+                1 => Some(false),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The pin's `a_section_far_past_both_neighbours_is_not_judged_a_cut` (T-4812's sliver
+    /// rim, rounded 2 along a round 10; the reaches measured there): the section at station 26
+    /// solved to a ball 31.8 out, wholly outside the part, is not the band's: not judged.
+    #[test]
+    fn a_section_far_past_both_neighbours_is_not_judged_a_cut() {
+        let mut reaches = vec![
+            4.81, 4.87, 4.94, 5.03, 5.12, 5.21, 5.27, 5.29, 5.30, 5.28, 5.21, 5.10, 5.00, 4.94,
+            4.95, 5.05, 5.27, 5.66, 6.41, 6.05, 6.33, 6.59, 7.12, 6.78, 7.47, 6.49, 6.27, 5.86,
+            5.57, 6.27, 5.27, 4.75,
+        ];
+        reaches[26] = 31.78;
+        let mut s = vec![0_u8; 32];
+        s[26] = 1;
+        assert_eq!(foreign(&states(&s), &reaches, [None; 2]), vec![26]);
+    }
+
+    /// The pin's `foreign_sections_side_by_side_are_judged_against_the_band_around_them`.
+    #[test]
+    fn foreign_sections_side_by_side_are_judged_against_the_band_around_them() {
+        let mut reaches = vec![5.0; 8];
+        reaches[3] = 30.0;
+        reaches[4] = 29.0;
+        let s = states(&[0, 0, 0, 1, 1, 0, 0, 0]);
+        assert_eq!(foreign(&s, &reaches, [None; 2]), vec![3, 4]);
+    }
+
+    /// The pin's `a_cutting_run_as_far_out_as_its_neighbours_stays_a_cut`: a run through a
+    /// bridge as far out as its neighbours, one under twice as far, and a run with no section
+    /// kept to judge against all stay cuts.
+    #[test]
+    fn a_cutting_run_as_far_out_as_its_neighbours_stays_a_cut() {
+        assert!(foreign(&states(&[0, 0, 1, 1, 1, 0, 0, 1]), &[12.7; 8], [None; 2]).is_empty());
+        let mut reaches = vec![5.0; 6];
+        reaches[2] = 9.9;
+        assert!(foreign(&states(&[0, 0, 1, 0, 0, 0]), &reaches, [None; 2]).is_empty());
+        assert!(foreign(&states(&[1; 4]), &[5.0, 50.0, 5.0, 5.0], [None; 2]).is_empty());
+    }
+
+    /// Not the pin's (ruled 12-09, PF1258; #21937's round edge, reaches as the pin solves
+    /// them): an edge with no kept section, its last six sections cut by balls 3.3 to 3.6 off
+    /// it, whose tangent chain runs on at its end into a link kept at reach 1.25. Judged
+    /// against that link they are foreign: none stays a cut. With no link kept beyond, they
+    /// stay cuts (the pin's rule alone).
+    #[test]
+    fn a_run_with_no_kept_section_is_judged_against_the_kept_link_across_the_chain() {
+        let mut s = vec![2_u8; 32];
+        let mut reaches = vec![0.0; 32];
+        for (i, r) in (26..32).zip([3.31, 3.36, 3.42, 3.47, 3.53, 3.58]) {
+            s[i] = 1;
+            reaches[i] = r;
+        }
+        let st = states(&s);
+        assert_eq!(
+            foreign(&st, &reaches, [None, Some(1.25)]),
+            (26..32).collect::<Vec<_>>()
+        );
+        assert!(foreign(&st, &reaches, [None; 2]).is_empty());
+        // a cut as far out as the link across: the band's own, kept a cut
+        let near: Vec<f64> = reaches
+            .iter()
+            .map(|&r| if r > 0.0 { 1.3 } else { 0.0 })
+            .collect();
+        assert!(foreign(&st, &near, [None, Some(1.25)]).is_empty());
+    }
+}
