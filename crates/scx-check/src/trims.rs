@@ -368,7 +368,6 @@ pub(crate) fn run_on(
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
-        let surface = face.surface();
         for lp in face.loops() {
             for u in lp.uses() {
                 let UseGeom::Pcurve {
@@ -378,54 +377,74 @@ pub(crate) fn run_on(
                 else {
                     continue;
                 };
-                let edge = u.edge().id();
-                if only.is_some_and(|o| !o.contains(&edge)) {
+                if only.is_some_and(|o| !o.contains(&u.edge().id())) {
                     continue;
                 }
                 stop.check().map_err(|_| CheckError::Cancelled)?;
-                let tangent = |end| tangent_end(u, trim, *interval, end);
-                // the least true knee passed over on this trim (PF2147)
-                let mut least_knee: Option<Knee> = None;
-                let knee = |t: f64, side: Approach| {
-                    let Ok([[pu, pv], d1, d2]) = trim.derivs::<3>(t, side) else {
-                        return false;
-                    };
-                    let Some(r) = knee::image_radius(surface, [pu, pv], d1, d2) else {
-                        return false;
-                    };
-                    let Some(radius) = knee::true_knee(u.edge(), t, r) else {
-                        return false;
-                    };
-                    if least_knee.is_none_or(|k| r < k.reading) {
-                        least_knee = Some(Knee {
-                            edge,
-                            face: Some(face.id()),
-                            at: t,
-                            reading: r,
-                            radius,
-                        });
-                    }
-                    true
-                };
-                let found = faults(trim, surface, tangent, knee, budget)?;
-                if !found.iter().any(|f| f.kind == TrimFault::Sharp) {
-                    knees.extend(least_knee);
-                }
-                out.extend(found.into_iter().map(|f| Finding::TrimShape {
-                    face: face.id(),
-                    edge,
-                    fault: f.kind,
-                    at: f.at,
-                    value: f.value,
-                    tol: f.tol,
-                    basis: Basis::Sampled {
-                        owed: Owed::TrimShape,
-                    },
-                }));
+                out.extend(on_use(u, trim, *interval, knees, budget)?);
             }
         }
     }
     Ok(out)
+}
+
+/// Tests 11 and 13 on `trim` read as the pcurve of the use `u` over the edge's `interval`
+/// (`trim` may be `u`'s own pcurve or one offered in its place): the zero-speed ends' edge
+/// condition ([`tangent_end`]) and the true knees ([`crate::knee`]) are read from `u`'s edge
+/// and faces as they stand. The least true knee passed over is pushed to `knees` where the
+/// trim has no [`TrimFault::Sharp`].
+pub(crate) fn on_use(
+    u: Use<'_>,
+    trim: &NurbsCurve<2>,
+    interval: Extent1d,
+    knees: &mut Vec<Knee>,
+    budget: &mut Budget,
+) -> Result<Vec<Finding>, CheckError> {
+    let face = u.face();
+    let surface = face.surface();
+    let edge = u.edge().id();
+    let tangent = |end| tangent_end(u, trim, interval, end);
+    // the least true knee passed over on this trim (PF2147)
+    let mut least_knee: Option<Knee> = None;
+    let knee = |t: f64, side: Approach| {
+        let Ok([[pu, pv], d1, d2]) = trim.derivs::<3>(t, side) else {
+            return false;
+        };
+        let Some(r) = knee::image_radius(surface, [pu, pv], d1, d2) else {
+            return false;
+        };
+        let Some(radius) = knee::true_knee(u.edge(), t, r) else {
+            return false;
+        };
+        if least_knee.is_none_or(|k| r < k.reading) {
+            least_knee = Some(Knee {
+                edge,
+                face: Some(face.id()),
+                at: t,
+                reading: r,
+                radius,
+            });
+        }
+        true
+    };
+    let found = faults(trim, surface, tangent, knee, budget)?;
+    if !found.iter().any(|f| f.kind == TrimFault::Sharp) {
+        knees.extend(least_knee);
+    }
+    Ok(found
+        .into_iter()
+        .map(|f| Finding::TrimShape {
+            face: face.id(),
+            edge,
+            fault: f.kind,
+            at: f.at,
+            value: f.value,
+            tol: f.tol,
+            basis: Basis::Sampled {
+                owed: Owed::TrimShape,
+            },
+        })
+        .collect())
 }
 
 #[cfg(test)]
