@@ -79,6 +79,7 @@ use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod onto_seam;
 mod passes;
+mod pieces;
 mod reach;
 pub(crate) use reach::Reach;
 mod seam;
@@ -245,6 +246,11 @@ pub struct Assembled {
     /// its check finds two of its edges or vertices within coincidence, its edges no longer
     /// apart at the accuracies its gaps give them (row PF2063).
     pub kept_past: Option<BuildError>,
+    /// Each solid shell of the source written in pieces that touch along a line and built as
+    /// a lump each (row PF2514): its key and a face of each piece. The build joins the
+    /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
+    /// links them.
+    pub pieces: Vec<(u64, Vec<FaceId>)>,
 }
 
 /// An edge as the build holds it.
@@ -327,6 +333,9 @@ pub struct Assembler<'a> {
     /// The first edge kept within the allowance though past the body's size
     /// ([`Assembled::kept_past`]).
     kept_past: Option<BuildError>,
+    /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
+    /// a face of each piece.
+    split: Vec<(u64, Vec<usize>)>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -394,6 +403,7 @@ impl<'a> Assembler<'a> {
             proofs: Vec::new(),
             held: None,
             kept_past: None,
+            split: Vec::new(),
         }
     }
 
@@ -948,6 +958,7 @@ impl<'a> Assembler<'a> {
         self.split_at_poles()?;
         self.seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
+        self.pieces();
         let shells = self.shells()?;
         self.write_faces(
             &shells,
@@ -985,6 +996,17 @@ impl<'a> Assembler<'a> {
             vertices: self.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
             proofs: self.proofs,
             kept_past: self.kept_past,
+            pieces: self
+                .split
+                .iter()
+                .map(|(shell, firsts)| {
+                    let ids = firsts
+                        .iter()
+                        .filter_map(|&fi| self.faces.get(fi).and_then(|f| f.id))
+                        .collect();
+                    (*shell, ids)
+                })
+                .collect(),
         };
         Ok((body, parts))
     }
