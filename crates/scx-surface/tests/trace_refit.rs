@@ -21,6 +21,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::trace_refit::{
     Member, TraceMember, TraceRefit, TraceRefitError, collapse_short_runs, collapse_trace,
+    refit_trace,
 };
 
 /// `S(u, v) = (2 u, 3 v, u v / 2)` over the unit square: the bilinear patch on its corners.
@@ -305,8 +306,9 @@ fn a_family_the_collapse_does_not_take_is_refused_or_left() {
 
 /// The image speed bound a uv member's bound turns through: a plane's (unit axes) is
 /// `sqrt 2` rounded up over any box; the saddle's holds its true partials
-/// `|S_u| = |(2, 0, v / 2)|`, `|S_v| = |(0, 3, u / 2)|` at the box's far corner, and a
-/// surface with no certified partials here (a cylinder) gives none.
+/// `|S_u| = |(2, 0, v / 2)|`, `|S_v| = |(0, 3, u / 2)|` at the box's far corner, and an
+/// analytic surface's (a cylinder, through its exact net) bounds every chord over the box:
+/// `|S(p) - S(q)| <= L |p - q|`, what the bound is used for.
 #[test]
 fn the_image_speed_bounds_the_surface_partials_over_the_box() {
     use scx_num::frame::Frame;
@@ -327,5 +329,87 @@ fn the_image_speed_bounds_the_surface_partials_over_the_box() {
         )
         .unwrap(),
     );
-    assert_eq!(image_speed(&cyl, [[0.0, 1.0], [0.0, 1.0]]), None);
+    let (bu, bv) = ([0.2, 2.9], [-1.0, 0.5]);
+    let l = image_speed(&cyl, [bu, bv]).unwrap();
+    let at = |i: usize, j: usize| {
+        scx_num::vector2d::Point2::new(
+            bu[0] + (bu[1] - bu[0]) * i as f64 / 8.0,
+            bv[0] + (bv[1] - bv[0]) * j as f64 / 8.0,
+        )
+    };
+    for (i, j, k, m) in [
+        (0, 0, 8, 8),
+        (0, 8, 8, 0),
+        (3, 4, 4, 4),
+        (0, 0, 1, 0),
+        (8, 3, 7, 3),
+    ] {
+        let (p, q) = (at(i, j), at(k, m));
+        let chord = cyl.point(p).distance(cyl.point(q));
+        assert!(chord <= l * p.distance(q), "{chord} > {l} |p - q|");
+    }
+    assert!(l.is_finite(), "{l}");
+}
+
+/// Pin `a_trace_with_tiny_steps_is_refitted_compact_within_its_budget_and_keeps_its_ends`: the
+/// trace refitted on one knot vector with fewer than a third of its control points, no span
+/// under the floor, its ends the source's to the bit, each member within its bound (the uv one
+/// by its image) at every parameter and every station.
+#[test]
+fn a_trace_with_tiny_steps_is_refitted_compact_within_its_budget_and_keeps_its_ends() {
+    let s = saddle();
+    let (c3, c2) = trace();
+    let (budget, floor) = (1e-4, 1e-3);
+    let members = [TraceMember::Space(&c3), TraceMember::OnSurface(&c2, &s)];
+    let fit = refit_trace(&members, budget, floor)
+        .unwrap()
+        .expect("a compact refit");
+    assert!(
+        fit.after < fit.before / 3,
+        "{} -> {}",
+        fit.before,
+        fit.after
+    );
+    assert!(fit.bounds.iter().all(|b| *b <= budget), "{:?}", fit.bounds);
+    let (f3, f2) = (space(&fit.curves[0]), uv(&fit.curves[1]));
+    assert_eq!(f3.knots(), f2.knots());
+    let b = breaks(f3.knots());
+    assert!(b.windows(2).all(|w| w[1] - w[0] >= floor), "{b:?}");
+    assert_eq!(f3.points().first(), c3.points().first());
+    assert_eq!(f3.points().last(), c3.points().last());
+    assert_eq!(f2.points().first(), c2.points().first());
+    assert_eq!(f2.points().last(), c2.points().last());
+    let mut samples = even(0.0, 1.0);
+    samples.extend(breaks(c3.knots()));
+    within(&fit, &c3, &c2, &samples);
+}
+
+/// Pin `a_member_off_any_proved_surface_or_off_the_family_is_left_as_it_is`: members on
+/// different knots, or a budget under rounding, leave the family as it is; hostile numbers
+/// are refused.
+#[test]
+fn a_member_off_the_family_or_past_rounding_is_left_as_it_is() {
+    let s = saddle();
+    let (c3, c2) = trace();
+    let line = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        None,
+    )
+    .unwrap()
+    .elevate(2)
+    .unwrap();
+    let apart = [TraceMember::Space(&c3), TraceMember::Space(&line)];
+    assert_eq!(refit_trace(&apart, 1e-4, 0.0), Ok(None));
+    let tiny = [TraceMember::OnSurface(&c2, &s)];
+    assert_eq!(refit_trace(&tiny, 1e-300, 0.0), Ok(None));
+    let one = [TraceMember::Space(&c3)];
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(refit_trace(&one, bad, 0.0), Err(TraceRefitError::Budget));
+        assert_eq!(
+            refit_trace(&one, 1e-4, -bad.abs() - 1.0),
+            Err(TraceRefitError::Floor)
+        );
+    }
+    assert_eq!(refit_trace(&[], 1e-4, 0.0), Err(TraceRefitError::NoMembers));
 }

@@ -42,7 +42,7 @@ mod to_next;
 
 pub use cut::{CutCause, Order, Quantity};
 pub use error::{Cause, Caused, FeatureError, Stage, StepName};
-pub use exit::{Featured, exit, exit_since};
+pub use exit::{Featured, contacts_of, exit, exit_since};
 pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
 pub use hole::{Depth, Hole, Shape, hole};
