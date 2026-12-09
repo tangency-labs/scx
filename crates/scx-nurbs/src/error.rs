@@ -142,8 +142,9 @@ pub enum NurbsError {
         /// The highest order supported.
         max: usize,
     },
-    /// Degree elevation, a product or a derivative curve needs end knots of multiplicity
-    /// `degree + 1`.
+    /// Degree elevation, a product, a derivative curve or joint removal
+    /// ([`NurbsCurve::without_smooth_joints`](crate::NurbsCurve::without_smooth_joints)) needs
+    /// end knots of multiplicity `degree + 1`.
     Unclamped,
     /// A curve's space is not within the space it is to be written in
     /// ([`NurbsCurve::embed`](crate::NurbsCurve::embed)): another domain, a lower degree,

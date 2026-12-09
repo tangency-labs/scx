@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -132,6 +132,33 @@ pub(crate) fn station_meet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Stations>, OffsetError> {
+    let start = interval.min();
+    station_meet_from(
+        [sa, sb],
+        bound,
+        (curve, interval),
+        (from, start, back),
+        to,
+        res,
+        budget,
+        stop,
+    )
+}
+
+/// [`station_meet`] from `from`, the meet at the parameter `start` of the source crease (its
+/// start or a point inside it, row `PF2468`): the stations run from there both ways, back
+/// past the crease's start by `back` and on to `to`.
+#[allow(clippy::too_many_arguments)]
+fn station_meet_from(
+    [sa, sb]: [&Surface; 2],
+    bound: f64,
+    (curve, interval): (&Curve, Extent1d),
+    (from, start_t, back): (Point3, f64, f64),
+    to: Far,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Stations>, OffsetError> {
     let within = res.approx().mm();
     let foot = |s: &Surface, p: Point3, budget: &mut Budget| {
         s.invert(p, None, None, budget, stop)
@@ -183,7 +210,7 @@ pub(crate) fn station_meet(
         let gb = warm(sb, [near[2], near[3]], budget)?;
         Some([ga.x, ga.y, gb.x, gb.y])
     };
-    let Some(crease0) = feet(curve.point(lo), start, budget) else {
+    let Some(crease0) = feet(curve.point(start_t), start, budget) else {
         return Ok(None);
     };
     let mut n: usize = 2;
@@ -194,11 +221,11 @@ pub(crate) fn station_meet(
         // ones check its spans
         let steps = 2 * n;
         let ahead: Vec<f64> = (1..=steps)
-            .map(|k| lo + (last_t - lo) * (k as f64) / (steps as f64))
+            .map(|k| start_t + (last_t - start_t) * (k as f64) / (steps as f64))
             .collect();
-        let behind: Vec<f64> = if back > 0.0 {
+        let behind: Vec<f64> = if first_t < start_t {
             (1..=steps)
-                .map(|k| lo + (first_t - lo) * (k as f64) / (steps as f64))
+                .map(|k| start_t + (first_t - start_t) * (k as f64) / (steps as f64))
                 .collect()
         } else {
             Vec::new()
@@ -251,7 +278,7 @@ pub(crate) fn station_meet(
         let points: Vec<(f64, Point3)> = behind
             .into_iter()
             .rev()
-            .chain(std::iter::once((lo, from)))
+            .chain(std::iter::once((start_t, from)))
             .chain(ahead)
             .collect();
         let fit: Vec<[f64; 3]> = points
@@ -398,11 +425,45 @@ pub(crate) fn creases(
             }
             continue;
         }
-        // exactly one end where the moves agree: there the offsets touch, and the meet runs
-        // on through that point to the faces round the vertex
+        let past = || {
+            margins
+                .get(&fa)
+                .copied()
+                .unwrap_or(0.0)
+                .min(margins.get(&fb).copied().unwrap_or(0.0))
+        };
+        // the moves agree at neither end: where the crease turns from concave to convex at one
+        // point inside it, proved the only one, the faces are tangent there and their offsets
+        // touch; the meet is solved from that point both ways, on past both ends (row PF2468)
         if agree_lo.is_none() && agree_hi.is_none() {
+            let Some(t0) = interior_touch((curve, *interval), [(oa, pa), (ob, pb)], budget)? else {
+                continue;
+            };
+            let Some((a, _)) = agreed(moves(t0, Approach::Above)) else {
+                continue;
+            };
+            let past = past();
+            let made = station_meet_from(
+                [xa, xb],
+                bound,
+                (curve, *interval),
+                (curve.point(t0) + a, t0, past),
+                Far::Past(past),
+                res,
+                budget,
+                stop,
+            )?
+            .ok_or_else(|| {
+                OffsetError::Unsupported(crate::error::OffsetUnsupported::Join {
+                    edge: Some(edge.id()),
+                    why: crate::error::JoinWhy::Crease,
+                })
+            })?;
+            out.insert(edge.id(), made);
             continue;
         }
+        // exactly one end where the moves agree: there the offsets touch, and the meet runs
+        // on through that point to the faces round the vertex
         let [va, vb] = edge.ends();
         // A touch end whose vertex goes to its image ([`crate::smooth::vertex_images`], row
         // `PF6`: every face there moves alike, so every offset passes through the image) is
@@ -418,11 +479,7 @@ pub(crate) fn creases(
         let (Some(pa0), Some(pb0)) = (point(va), point(vb)) else {
             continue;
         };
-        let past = margins
-            .get(&fa)
-            .copied()
-            .unwrap_or(0.0)
-            .min(margins.get(&fb).copied().unwrap_or(0.0));
+        let past = past();
         let meet = (curve, *interval);
         // the meet starts at an end where the moves agree: the start, or the end with the
         // crease run the other way (and its meet turned back)
@@ -469,6 +526,176 @@ pub(crate) fn creases(
         out.insert(edge.id(), made);
     }
     Ok(out)
+}
+
+/// The one point inside the crease `(curve, interval)` between the faces on `[(surface,
+/// pcurve); 2]` where they are tangent (row PF2468): where the crease is concave at one end
+/// and convex at the other, its parameter, found up front from the geometry.
+///
+/// The signed turn `(n_a x n_b) . T` of the faces' normals about the crease's tangent changes
+/// sign between the ends, so the normals are parallel at some point inside: bisected to
+/// rounding. That it is the only such point is proved by intervals, the crease cut in halves
+/// (a refinement by a stated test, not a retry): on each part either the normals' cross
+/// product is enclosed away from zero (no touch there), or `k = (N_a x N_b) . e`, `N` the
+/// surfaces' unnormalized normals `S_u x S_v` and `e` the tangent at the bisected point, has a
+/// derivative enclosed away from zero. The parts of the second kind must be one run, their
+/// derivatives of one sign: `k` is monotone over it, so its one zero is the one touch.
+///
+/// `None` where the turn does not change sign, a surface is not a NURBS surface, a pcurve is
+/// not affine (a line, or a NURBS line of two points), or the proof fails before the parts
+/// reach rounding.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]: one unit a part.
+fn interior_touch(
+    (curve, interval): (&Curve, Extent1d),
+    faces: [(&Surface, &scx_curve::Curve2); 2],
+    budget: &mut Budget,
+) -> Result<Option<f64>, OffsetError> {
+    use scx_num::interval::Ivl;
+    use scx_nurbs_surface::About;
+    let side = [Approach::Above; 2];
+    // the signed turn at `t`, read on the faces' surfaces
+    let turn = |t: f64| -> Option<f64> {
+        let [na, nb] = faces.map(|(s, pc)| s.normal(pc.point(t), side).map(UnitVec3::as_vec));
+        let d = *curve.jet::<1>(t, Approach::Above).d.first()?;
+        Some(na?.cross(nb?).dot(d))
+    };
+    let (mut lo, mut hi) = (interval.min(), interval.max());
+    let (Some(at_lo), Some(at_hi)) = (turn(lo), turn(hi)) else {
+        return Ok(None);
+    };
+    if at_lo * at_hi >= 0.0 || (at_lo * at_hi).is_nan() {
+        return Ok(None);
+    }
+    loop {
+        let mid = 0.5 * (lo + hi);
+        if !(lo < mid && mid < hi) {
+            break;
+        }
+        let Some(m) = turn(mid) else {
+            return Ok(None);
+        };
+        if m == 0.0 {
+            (lo, hi) = (mid, mid);
+            break;
+        }
+        if (m < 0.0) == (at_lo < 0.0) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t0 = 0.5 * (lo + hi);
+    let Some(e) = curve
+        .jet::<1>(t0, Approach::Above)
+        .d
+        .first()
+        .and_then(|d| d.normalized())
+    else {
+        return Ok(None);
+    };
+    let e = [e.x, e.y, e.z].map(Ivl::from);
+    // each face's surface and its pcurve as `p + v t`, in intervals
+    let mut affine = Vec::with_capacity(2);
+    for (s, pc) in faces {
+        let Surface::Nurbs(net) = s else {
+            return Ok(None);
+        };
+        let (p, v) = match pc {
+            scx_curve::Curve2::Line(l) => {
+                let (o, d) = (l.origin(), l.direction());
+                (
+                    [Ivl::from(o.x), Ivl::from(o.y)],
+                    [Ivl::from(d.x), Ivl::from(d.y)],
+                )
+            }
+            scx_curve::Curve2::Nurbs(n)
+                if n.degree() == 1 && n.points().len() == 2 && n.weights().is_none() =>
+            {
+                let (k0, k1) = (n.domain().min(), n.domain().max());
+                let [[ax, ay], [bx, by]] = *n.points() else {
+                    return Ok(None);
+                };
+                let span = Ivl::from(k1) - Ivl::from(k0);
+                let ends = [(ax, bx), (ay, by)];
+                let v = ends.map(|(a, b)| (Ivl::from(b) - Ivl::from(a)) / span);
+                let [vx, vy] = v;
+                let p = [(ends[0].0, vx), (ends[1].0, vy)]
+                    .map(|(a, v)| Ivl::from(a) - v * Ivl::from(k0));
+                (p, v)
+            }
+            _ => return Ok(None),
+        };
+        affine.push((net, p, v));
+    }
+    let cross = |a: [Ivl; 3], b: [Ivl; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let add = |a: [Ivl; 3], b: [Ivl; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let scale = |a: [Ivl; 3], k: Ivl| [a[0] * k, a[1] * k, a[2] * k];
+    let zero_in = |x: Ivl| x.lo <= 0.0 && 0.0 <= x.hi;
+    // each surface's unnormalized normal over the part `t`, and its derivative along the crease
+    let normals = |t: Ivl| -> Option<[([Ivl; 3], [Ivl; 3]); 2]> {
+        let mut out = [([Ivl::from(0.0); 3], [Ivl::from(0.0); 3]); 2];
+        for (slot, (net, p, v)) in out.iter_mut().zip(&affine) {
+            // the pcurve lies on the face, inside its surface's domain: the rounding outward of
+            // its enclosure is cut back there
+            let on = |axis: scx_nurbs_surface::ParamAxis, x: Ivl| match net.param_domain(axis) {
+                scx_num::domain::ParamDomain::Bounded(d) => {
+                    Ivl::new(x.lo.max(d.min()), x.hi.min(d.max()))
+                }
+                _ => x,
+            };
+            let uv = [
+                on(scx_nurbs_surface::ParamAxis::U, p[0] + v[0] * t),
+                on(scx_nurbs_surface::ParamAxis::V, p[1] + v[1] * t),
+            ];
+            let j = net.partials_over::<2>(uv, 0, About::Middle).ok()?;
+            let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+            let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+            let du = add(scale(suu, v[0]), scale(suv, v[1]));
+            let dv = add(scale(suv, v[0]), scale(svv, v[1]));
+            *slot = (cross(su, sv), add(cross(du, sv), cross(su, dv)));
+        }
+        Some(out)
+    };
+    // the parts where `k` is monotone, with the sign of its derivative
+    let mut monotone: Vec<(f64, f64, bool)> = Vec::new();
+    let mut parts = vec![(interval.min(), interval.max())];
+    while let Some((a, b)) = parts.pop() {
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        let Some([(na, da), (nb, db)]) = normals(Ivl::new(a, b)) else {
+            return Ok(None);
+        };
+        if !cross(na, nb).into_iter().all(zero_in) {
+            continue;
+        }
+        let dk = dot(add(cross(da, nb), cross(na, db)), e);
+        if !zero_in(dk) {
+            monotone.push((a, b, dk.lo > 0.0));
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if !(a < mid && mid < b) {
+            return Ok(None);
+        }
+        parts.push((a, mid));
+        parts.push((mid, b));
+    }
+    monotone.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let one_run = monotone
+        .windows(2)
+        .all(|w| matches!(w, [x, y] if x.1 == y.0 && x.2 == y.2));
+    let holds =
+        monotone.first().is_some_and(|f| f.0 <= t0) && monotone.last().is_some_and(|l| t0 <= l.1);
+    Ok((one_run && holds).then_some(t0))
 }
 
 /// What [`smooth_image`] makes of an edge whose faces' moves agree at both ends.

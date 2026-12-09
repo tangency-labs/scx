@@ -86,7 +86,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve, bezier};
 
 use crate::cubic::{Undecided, dot, point_sized, polygon_box, within, within_strict};
-use crate::property::charge;
+use crate::property::{charge_units, piece_units};
 use crate::{Curve, Property, PropertyError, Zero};
 
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
@@ -1070,7 +1070,7 @@ impl Run<'_> {
     /// that meet joined: `over` cut at the curve's `breaks`, and a piece proved where the
     /// first derivative's enclosure over it ([`Curve::enclose_derivs_over`], the hodograph's
     /// hull) along its own middle direction is at least `tol` (`|C'| >= u . C'` for a unit
-    /// `u`). One unit of the budget a piece.
+    /// `u`). [`piece_units`] of the budget a piece.
     fn slow_pieces(
         &self,
         over: Extent1d,
@@ -1084,9 +1084,10 @@ impl Run<'_> {
         cuts.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
         cuts.push(hi);
         let mut out: Vec<(f64, f64)> = Vec::new();
+        let units = piece_units(self.curve);
         for w in cuts.windows(2) {
             let [x, y] = *w else { continue };
-            charge(budget, stop)?;
+            charge_units(budget, stop, units)?;
             if self.fast_over(x, y, tol) {
                 continue;
             }

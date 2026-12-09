@@ -37,6 +37,7 @@
 //! | `crv_tool::p1::Curve::remove_knot_max_err`, `remove_knot_max_err_of`; `crv_tool::p2::span_maxima`, `min_max_or_default`, `combine_bounds` (the estimates) | the certified bound above |
 //! | `REMOVAL_PARAM_TOL`, `WEIGHT_MIN`/`WEIGHT_MAX` limits | none: a knot is a knot exactly, and a removal whose weights are not positive is not made |
 //! | the cancel token (`remove_knots_deriv_constraints_cancellable`) | none: each removal is one bounded step |
+//! | `crv_reduce::without_smooth_joints` (#27859); its `stretch`, `sliced`, `control_range`, `same_outside`, `moved_by` | [`NurbsCurve::without_smooth_joints`]; each removal bounded on the spans it changes, as above |
 
 use scx_num::certified::gamma;
 
@@ -188,6 +189,59 @@ impl<const D: usize> NurbsCurve<D> {
                 }
             }
         }
+    }
+
+    /// The curve with the copies of its joints that it runs through smoothly taken out (the
+    /// pin's `crv_reduce::without_smooth_joints`, #27859): a joint is an interior knot held at
+    /// least `p` times (a projected curve's or a joined run's rational pieces meet there), and
+    /// at each joint in parameter order its copies are removed one at a time while every span
+    /// of this curve stays within `tolerance` of where it was. Other knots are not touched (see
+    /// [`NurbsCurve::remove_knots`] for every removable knot).
+    ///
+    /// Each removal is certified on the spans it changes and added to them, as in
+    /// [`NurbsCurve::remove_knots`] (module docs): so each point stays within `tolerance`.
+    /// The first removal at a joint that would take a span past `tolerance`, or that cannot be
+    /// made (a weight that is not positive, a point that is not finite) or bounded, ends that
+    /// joint's removals; it is not an error. A curve that turns a corner at a joint keeps
+    /// every copy there.
+    ///
+    /// The pin certifies each removal on the stretch between the joints on either side (the
+    /// curve cut there exactly, `stretch`, `sliced`, `control_range`, `same_outside`,
+    /// `moved_by`); here the bound is over the spans the removal's equations reach
+    /// ([`deviation::distance_within`]), which lie inside that stretch, so the same removals
+    /// pass with a bound no larger.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsError::Tolerance`] for a `tolerance` that is negative or not finite;
+    /// [`NurbsError::Unclamped`] for a curve whose end knots are not held `p + 1` times.
+    pub fn without_smooth_joints(&self, tolerance: f64) -> Result<KnotRemoval<D>> {
+        if !(tolerance.is_finite() && tolerance >= 0.0) {
+            return Err(NurbsError::Tolerance { value: tolerance });
+        }
+        let kv = self.knot_vector();
+        if !kv.is_clamped() {
+            return Err(NurbsError::Unclamped);
+        }
+        let p = kv.degree();
+        let (lo, hi) = kv.ends();
+        let joints: Vec<f64> = kv
+            .breakpoints()
+            .filter(|&(k, m)| k > lo && k < hi && m >= p)
+            .map(|(k, _)| k)
+            .collect();
+        let mut spans = Spans::new(self, tolerance);
+        for u in joints {
+            for _ in 0..p {
+                let Some(step) = spans.step(u) else {
+                    break;
+                };
+                if !spans.accept(step) {
+                    break;
+                }
+            }
+        }
+        Ok(spans.finish())
     }
 
     /// One copy of the interior knot `u` removed, uncertified.

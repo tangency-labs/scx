@@ -3416,8 +3416,29 @@ fn ring(
     if work.foot_on(&first, p)?.foot().distance > work.tol {
         return Err(refuse());
     }
+    // A second spoke at another turn of the new edge (a countersink's cone turned against its
+    // well, whose seams meet the ring at other angles, #25602): each cycle's vertex goes to
+    // where its own spoke reaches the other neighbour, and the new edge is cut there into two
+    // arcs, as the pin's `band_pairs` splits each side at the angles of the other's vertices.
+    let second = match spokes.get(1) {
+        Some((_, c, v, i)) if !traced => {
+            let far = work.surface_of(nth(&b, 1 - i)?.face)?.clone();
+            let Some(q) = work.hit(c, &far, old(*v)?, &corners)? else {
+                return Err(refuse());
+            };
+            if work.foot_on(&first, q)?.foot().distance > work.tol {
+                return Err(refuse());
+            }
+            (q.distance(p) > work.tol).then_some(q)
+        }
+        _ => None,
+    };
     let keep = b[0].from.min(b[1].from);
-    let moved: BTreeMap<VertexId, Point3> = b.iter().map(|x| (x.from, p)).collect();
+    let moved: BTreeMap<VertexId, Point3> = match second {
+        // Two spokes, one at each cycle's vertex, pushed in the cycles' order.
+        Some(q) => [(b[0].from, p), (b[1].from, q)].into_iter().collect(),
+        None => b.iter().map(|x| (x.from, p)).collect(),
+    };
     let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
     let prior = placed(plan);
     let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
@@ -3479,6 +3500,18 @@ fn ring(
         .map(|x| x.face)
         .collect();
     let added = ring_added(work, (faces, &sides), (&curve, ivl), grown)?;
+    if let Some(q) = second {
+        let tq = curve.invert(q, None)?.foot().at;
+        let cut = [(b[0], rest[0], s0, p), (b[1], rest[1], s1, q)];
+        ring_split(plan, (&curve, ivl), tq, cut).ok_or_else(refuse)?;
+        for x in b {
+            plan.touched.insert(x.face);
+            if let Some(w) = work.wide.get(&x.face) {
+                plan.wide.insert(x.face, w.clone());
+            }
+        }
+        return Ok(added);
+    }
     for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
@@ -3501,6 +3534,53 @@ fn ring(
             .push((Ins::New(idx), sense));
     }
     Ok(added)
+}
+
+/// A ring closed to `curve` (over one turn `ivl` from the first cycle's point) cut at its
+/// two cycles' points ([`ring`], a second spoke at another turn): each cycle `(x, rest,
+/// sense, at)` keeps its own vertex, moved to `at`, the rest of its rail merged into it; the
+/// new edge is two arcs, from the first point to the second and back, and each side's loop
+/// takes both from its own vertex, the way its rail ran.
+/// `None` (nothing planned) where the second point's parameter `tq` does not cut the turn.
+fn ring_split(
+    plan: &mut Plan,
+    (curve, ivl): (&Curve, Extent1d),
+    tq: f64,
+    cycles: [(Bound, &[Bound], Sense, Point3); 2],
+) -> Option<()> {
+    let [(x0, _, _, p), (x1, _, _, q)] = cycles;
+    let (t0, t1) = (ivl.min(), ivl.max());
+    let period = t1 - t0;
+    // The second point's parameter within the turn from the first.
+    let tq = tq - ((tq - t0) / period).floor() * period;
+    (tq > t0 && tq < t1).then_some(())?;
+    let (a, b) = (Extent1d::new(t0, tq)?, Extent1d::new(tq, t1)?);
+    let ia = plan.edges.len();
+    plan.edges.push((curve.clone(), a, [x0.from, x1.from]));
+    plan.edges.push((curve.clone(), b, [x1.from, x0.from]));
+    plan.points.insert(x0.from, p);
+    plan.points.insert(x1.from, q);
+    for (k, (x, rest, sense, _)) in cycles.into_iter().enumerate() {
+        for y in rest {
+            if y.from != x.from {
+                plan.merges.insert(y.from, x.from);
+            }
+        }
+        // From its own vertex along the turn: the first cycle's runs the first arc first
+        // forward, the second's the second arc; run backward, the other one first.
+        let order = match (k, sense) {
+            (0, Sense::Forward) | (1, Sense::Reversed) => [ia, ia + 1],
+            _ => [ia + 1, ia],
+        };
+        let ed = plan.edits.entry((x.face, x.lp)).or_default();
+        ed.out.insert(x.pos);
+        ed.out.extend(rest.iter().map(|y| y.pos));
+        let new = ed.new.entry(x.pos).or_default();
+        for i in order {
+            new.push((Ins::New(i), sense));
+        }
+    }
+    Some(())
 }
 
 /// What a ring adds (`ring`, [`ring_chain`], [`ring_fuse`]): the box of the closed edge
