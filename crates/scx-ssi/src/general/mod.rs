@@ -76,7 +76,7 @@ pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use sampled::{Taken, refit, sampled_deviation};
 pub use traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Away, Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Touch, Traced,
 };
 pub use zeros::{
