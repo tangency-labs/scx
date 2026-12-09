@@ -66890,6 +66890,36 @@ The 12-09 ruling said to check the end rule (a chamfer ending on a face oblique 
 - Mapping: none (scx's own certificate; the pin reads the order at 0.456 of each edge). No ledger row moves.
 - sampled: none. retries: none (each try of `x` is decided from enclosures; a failed try halves toward the end, an adaptive search by a stated bound, not a retry after a refusal). solidcore bugs: none. pin-shape: none.
 
+## repin-fillet-gaps-21 slice 1 as built (12-06: PF2434, the grazing rule where a dip is proved off the face)
+
+Branch `area-repin-fillet-gaps21-1`. Not a port: scx's own grazing rule (rulings 12-08 and 12-09 on grazing touches)
+made to hold at every depth a dip is read at.
+
+- **Cause, corrected.** Row PF2434 named `first_exit`'s `UvSide::Outside` arm. On the notched slab of `tests/grazing.rs`
+  the exit came from the closed form instead: the cap rail is a line on planes, so `closed::crossings` intersects it
+  with the notch's wall and took the first crossing as the rail's end. Below the resolution (`d <= 3e-6`) the crossing
+  reads as a touch, the closed form steps aside and the general trace holds the feet; from `1e-5` it reads as a
+  crossing and was cut there. `first_exit`'s arm had the same gap on the general trace (a unit test shows it).
+- **Closed form** (`closed::left_past_tolerance`): a crossing out of the face is the rail's end only where the rail
+  is certified past the tolerance before a later hit brings it back: the rail's point halfway to that hit is farther
+  than the tolerance, the run's bound and the edge's accuracy from every boundary edge's curve. Otherwise the closed
+  form steps aside (`Ok(None)`) and the general trace decides the edge. A rail with no later hit leaves for good, as
+  before.
+- **General trace** (`Tracer::first_exit`): a cell proved outside the face is an exit only where the foot at its end
+  is past the tolerance (`held_on_face`); a held one is halved as a near cell is, and held at the cell depth.
+- Tests: + `grazing::a_dip_whose_cells_are_off_the_face_but_within_the_tolerance_is_a_touch` (dips `TOL/10`, `TOL/5`,
+  `TOL/2`: the rail runs on to `x = 10`; failed before at `x = 7 - sqrt(4d - d^2)`); + scx-blend unit
+  `trace::tests::a_cell_off_the_face_within_the_tolerance_is_held` (a slot `d` past a floor rail, tolerance `1e-4`,
+  the search's cell over it proved outside: dips `5e-6` to `9e-5` give no exit, `3e-4` and `1e-3` exit at the slot's
+  side within the tolerance; fails with the old arm). The old test's doc no longer names the gap. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3; main f462917c1 -> branch): `grazing::a_dip_past_the_tolerance_...`
+  4.234M -> 4.237M (+0.07%), `a_dip_within_the_tolerance_is_a_touch` 35.825M -> 35.825M; `roll_on::` (11 tests)
+  749.43G -> 749.42G; trace unit tests of the exit bracket unchanged. A dip within the tolerance that the closed form
+  cut before now runs the general trace (35M against the closed form's 4M on the slab): a wrong end made right.
+- t_rig (bless run, whole corpus) unchanged by this branch (one line moved, `shell/report-shell-drafted-box-r36-...`,
+  and moves the same on main's binary: not this branch's).
+- sampled: none. retries: none. slow-downs: a within-tolerance dip the closed form cut now takes the general trace
+  (declared above; no corpus case found on it). solidcore bugs: none. pin-shape: none.
 ## blend-roll-strip-4 slice 1 as built (12-09, area-blend-roll-strip-4-1): a split along a closed wall's seam stays where the seam runs on past it, so each piece rolls over onto its own face beyond (PF2363)
 
 - **Case.** blend-track's `20516-fillet-slot-floor-under-a-rim-round-r2-5#10`: a slot whose wall is two cylinder faces split along the cylinders' seam, its rim rounded first (the rim round's faces split on the same line), then the slot floor rounded r2.5. scx took the wall's split out before the blend (`own_splits`: two faces on one surface) and joined the floor's two arc edges into one. The joined arc's rolled side then had two faces beyond (the rim round's two faces), no single face held the ball's stations (`tangent_roll::carried`), and the plan fell to the crease trim, refused `BL16: blend_unrolled Concave`.

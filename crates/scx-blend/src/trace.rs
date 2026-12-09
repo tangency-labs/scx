@@ -7278,10 +7278,17 @@ impl<'a> Tracer<'a> {
                 track.on_face(to);
                 Ok(None)
             }
-            UvSide::Outside => {
+            // a cell proved off the face is an exit only where its foot at `to` is past the
+            // tolerance of the face's boundary (row PF2434, the grazing rule): a foot within
+            // it is held, and the cell is read as a near one is, down to the cell depth
+            UvSide::Outside if end.t() != to || !self.held_on_face(j, &end, budget, stop)? => {
                 let (out, at) = track.out_to(to, end);
                 self.bracket(j, a, b, track.inside, out, at, budget)
                     .map(Some)
+            }
+            UvSide::Outside if depth == 0 => {
+                track.hold(to, end);
+                Ok(None)
             }
             UvSide::Near if depth == 0 => {
                 if end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside {
@@ -7297,7 +7304,7 @@ impl<'a> Tracer<'a> {
                     Ok(None)
                 }
             }
-            UvSide::Near => {
+            UvSide::Near | UvSide::Outside => {
                 let m = 0.5 * (from + to);
                 let sm = self.station_at(a, b, m, budget)?;
                 let ends = [a, b];
@@ -8029,6 +8036,11 @@ mod tests {
 
     /// A prism on `outline`, and its face whose parameters are the outline's plane's.
     fn floor(outline: &[[f64; 2]]) -> (Brep, FaceId) {
+        floor_from(outline, 0.0)
+    }
+
+    /// [`floor`], the prism from `z = lo` to `lo + 1`.
+    fn floor_from(outline: &[[f64; 2]], lo: f64) -> (Brep, FaceId) {
         use scx_num::frame::Frame;
         use scx_planar::{Region, Segment};
         let doc = scx_brep::Document::default();
@@ -8042,7 +8054,7 @@ mod tests {
             .map(|i| Segment::line(p(i), p(i + 1)))
             .collect();
         let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let span = scx_make::Span::new(Length::from_mm(lo), Length::from_mm(lo + 1.0));
         let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
             .unwrap()
             .body;
@@ -8203,6 +8215,63 @@ mod tests {
                 assert!(got[1] == 9.0 && got[0] > 9.0 - 1e-14, "{got:?}");
                 assert!(budget.used() <= 65);
             }
+        }
+    }
+
+    /// The grazing rule where the exit search's cells are proved off the face (row `PF2434`):
+    /// a slot cut into the floor's far side `d` past the rail (at `y = 0.9`, the tracer's
+    /// tolerance `1e-4`) over `x` in `[0.45, 0.85]`, wide enough that the search's cell over
+    /// `[0.5, 0.7]` is proved outside. Within the tolerance the rail's feet are held and it comes back on: no exit.
+    /// Past it the rail leaves at the slot's near side.
+    #[test]
+    fn a_cell_off_the_face_within_the_tolerance_is_held() {
+        let (blend, seed) = cornered(false);
+        let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+        let stop = Stop::default();
+        let exit = |d: f64| {
+            let y = 0.9 - d;
+            // the prism's top at `z = 0`, where the floor's rail runs: its edges are where the
+            // feet are read against them
+            let (body, face) = floor_from(
+                &[
+                    [0.0, 0.0],
+                    [2.0, 0.0],
+                    [2.0, 2.0],
+                    [0.85, 2.0],
+                    [0.85, y],
+                    [0.45, y],
+                    [0.45, 2.0],
+                    [0.0, 2.0],
+                ],
+                -1.0,
+            );
+            let mut t = bare(&body, face, blend.clone());
+            t.tol = 1e-4;
+            // the run's edge: the floor's side along `y = 0`
+            let y0 = |p: Point3| p.z == 0.0 && p.y == 0.0;
+            t.edge = body
+                .edges()
+                .find(|e| y0(e.start().point()) && y0(e.end().point()))
+                .unwrap()
+                .id();
+            let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
+                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+            let span = t.span(&a, &b).unwrap();
+            // the slot's cell, proved off the face
+            let cell = t.blend.rail_cells(&a, &b, [0.5, 0.7]).unwrap()[0];
+            assert_eq!(t.cell_side(0, cell).unwrap(), UvSide::Outside, "{d}");
+            let mut budget = Budget::unlimited();
+            t.exit(0, &a, &b, &span, 1.0, &mut budget, &stop).unwrap()
+        };
+        for d in [5e-6, 2e-5, 5e-5, 9e-5] {
+            assert!(exit(d).is_none(), "a dip of {d} is a touch");
+        }
+        for d in [3e-4, 1e-3] {
+            let (got, _) = exit(d).expect("left");
+            assert!(
+                got[0] <= 0.45 && 0.45 <= got[1] && got[1] - got[0] <= 1e-4,
+                "{d}: {got:?}"
+            );
         }
     }
 
