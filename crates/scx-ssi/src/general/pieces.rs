@@ -90,7 +90,7 @@ pub struct Piece {
 /// A cell of a surface's Bézier form over its extent with its certified box, before its
 /// slabs are worked out ([`Candidates::cells`]).
 #[derive(Clone, Copy, Debug)]
-struct Cell {
+struct CellBox {
     uv: Extent2d,
     bbox: Extent3d,
     /// As [`Piece::cell`].
@@ -225,7 +225,7 @@ impl<'s> Candidates<'s> {
         ) else {
             return Err(whole_pair(a, ae, b, be));
         };
-        let boxes = |cs: &[Cell]| cs.iter().map(|c| c.bbox).collect::<Vec<_>>();
+        let boxes = |cs: &[CellBox]| cs.iter().map(|c| c.bbox).collect::<Vec<_>>();
         let (ba, bb) = (boxes(&ca), boxes(&cb));
         let reach = ba
             .iter()
@@ -794,7 +794,7 @@ impl Candidates<'_> {
         extent: &Extent2d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Vec<Cell>>, SsiError> {
+    ) -> Result<Option<Vec<CellBox>>, SsiError> {
         let Some(&s) = self.surfaces.get(side) else {
             return Ok(None);
         };
@@ -846,7 +846,7 @@ impl Candidates<'_> {
                 let Some(bbox) = hull.and_then(Hull::bbox).or_else(|| s.box_over(uv)) else {
                     return Ok(None);
                 };
-                out.push(Cell { uv, bbox, cell });
+                out.push(CellBox { uv, bbox, cell });
             }
         }
         Ok(Some(out))
@@ -857,7 +857,7 @@ impl Candidates<'_> {
     fn piece_of_cell(
         &self,
         side: usize,
-        cells: &[Cell],
+        cells: &[CellBox],
         done: &mut [Option<Piece>],
         k: usize,
     ) -> Option<Piece> {

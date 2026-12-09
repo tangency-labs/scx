@@ -67354,3 +67354,16 @@ still proves the node.
   1e-5 of the pin's, 41 samples a branch on both surfaces within 1e-5). Removed: none.
 - sampled: none. retries: none (slice 1's one knot-mode pass, now asked on the nearest inner side). solidcore bugs:
   none. pin-shape: none. Ledger: no row moves.
+
+## check-budget-1 slice 1 as built (12-09, area-check-budget-1): a survey cell costs one unit (PF2125)
+
+- **How the pin bounds its check.** It has no work budget. `assert_valid::brep::sub_topology` (solidcore `topology/brep/validation/assert_valid/brep.rs`) runs a fixed set of sampled tests per entity, and polls only the caller's cancellation, once per entity (solidcore#3247). Its work is bounded by those fixed sample counts. scx's certified searches have no such count. scx bounds them the scx way: a budget from `Cx`, an equal share of what is left for each part, and the stop polled. Shares charge `min(used, share)`, so the total never passes the limit. "No check ran out at 2^24" is therefore not a leak in the shares. The time was in work charged nothing, or work whose unit is dear.
+- **Measured** (one core of an idle build host, the rig case's result body checked alone at each budget; secs / units used / verdict):
+  - every-hole-top-rim-r1-curvature#3. Main: 2^16 84 s / 33,117 / FacesCross(0,7) Exhausted; 2^24 91 s / 33,980 / clean. The >12 min on the slow list does not reproduce alone (that survey ran 24-way loaded). The cost is scx-ssi `Candidates::new`. Face 0's small plane windows (111 of them) were each asked against all 640 cells of face 7, a 3x7 net with 1925 u-knots. Every cell's box and slabs were enclosed with no unit charged: about 71k enclosures, about 2.5 ms per counted unit.
+  - cov-patch-g1-fills-a-240-deg-window-in-a-cylinder#1: about 11.6 us a unit at every budget. 2^24 ends Exhausted in 195 s (main) and 187 s (branch). Unchanged; it is bounded.
+  - g4-blend-curve-meets-planes#0: 56 us a unit (degree-9 edges 12 and 13, the test-14 radius search). 2^20 takes 58 s, so 2^24 is about 940 s; both edges are Exhausted at every budget. This is slice 2 (coordinator ruling (a)).
+- **Change.** `Candidates::new` charges one unit per cell, before its box is enclosed, and polls the stop. A cell's slabs (`piece_in`: `along_form` and `range_along`, about 65% of a cell's time) are worked out only once the box tree pairs it, then kept. Unpaired cells cost only their box. Answers are bit-identical: the same pairs in the same order, and every paired piece is built exactly as before.
+- **After** (same host, frame-pointer build). every-hole: 2^16 4.2 s / 34,403 / Exhausted, as on main; 2^24 36.6 s / 97,443 / clean, as on main (91 s on main). No verdict moves; units now count the cells.
+- pin -> scx: no pin function moves. `sub_topology`'s per-entity cancellation is replaced by `Cx`'s budget and stop, already in scx.
+- Tests: `scx-ssi apart::near_touching_analytic_spheres_are_cleared_at_the_cells` changes its count from 1 to 1 + 8 + 8 units (one unit per cell, eight cells per sphere); it still proves the pair with no halving. None removed.
+- sampled: none. retries: none. slow-downs: none measured (the check case is 2.5x faster; one budget charge per cell). Corpora not measured: case-cost runs per gate batch. solidcore bugs: none. pin-shape: none.
