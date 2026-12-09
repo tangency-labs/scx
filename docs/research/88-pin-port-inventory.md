@@ -69078,3 +69078,58 @@ Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_
 - **Tests.** `march::each_closed_curve_is_one_branch` gains the Rim-Rim arm. None removed.
 - **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+### ssi-node-gap-1 slice 1 as built (12-06, area-ssi-node-gap-1-1): PF2516 node group with no crossings
+
+**What.** `scx_ssi::general::zeros::Cell::node_arcs` dropped a node group whose squares read no
+crossing on any edge. With the analytic plane `z = 0` against the saddle
+`z = (x^2 - 4 y^2) / 40` (a knot of `u` at 0.5025, beside the node), the field path splits to two
+stacked level-25 node squares with the node inside their edges, 6e-8 from either side. There `g`
+is about 1e-16, below the cell's rounding (about 1.8e-14). Every edge read `Some(0)`, the group
+was dropped, and the four branches were linked as two turning arcs (nodes 0, branches 2). The
+march path (bilinear flat) was right; the field path was wrong on main.
+
+**Change.** A group with no crossings is dropped only where every member's field is proved clear
+of the exact zeros (`field::signed_past` at the rules' exact bound; strictly signed for rules with
+no weight power). That proof holds for the gaps of +-3e-7 and +-6e-7, whose hyperbola lies 1.7e-3
+or more away. Otherwise the group's crossings are read one ring out (`Cell::ring`). The ring is the
+graph squares that touch a member and hold arcs. A touching square larger than the group's smallest
+square is split first (through `Assembled::Failed`), so the ring is no wider than the group's
+squares. Crossings seen once among the group and its ring are the outer crossings. They are joined
+to the node by chords bounded by the grown box's diagonal, and that box is judged by the group's own
+tolerance test. The ring's own arcs, read inside the rounding, are dropped with the ports only they
+ended at (`drop_ring_arcs`). The ring is refused where no touching square holds arcs, or where a
+square is already another group's. This follows the pin's route: `trace2d::crossing` sizes its box
+about the saddle so that `g` on the box's edges stands clear of the rounding (100 sqrt(clear/|H|)),
+and its branches leave by the roots on those edges. scx's grid cannot hold a free box, because ports
+are shared grid segments, so the ring of grid squares is that box.
+
+A group touching the cell's edge keeps the old drop. Its ring is cut by the edge, and its branches
+belong to the next cell or to a floor that joins the crossing there (PF2415). 26766's wall crossing
+(`node_join::field_path_crossings_are_bounded_away_from_their_proved_node`) lost its away bound when
+such a group was read through a one-sided ring. That residual is not refused. It is stated here and
+in the hand-back: the row's "or refuse" is not applied on the cell edge, because 26766 would go from
+built to refused.
+
+**Mapping.** `solidcore_ssi::patches::trace2d::crossing -> scx_ssi::general::zeros::Cell::node_arcs + Cell::ring`
+(replaced, as before; the box sized clear of the rounding is now the ring).
+
+**Tests.** `march::the_field_path_reads_a_gap_as_the_exact_hyperbola` is new. It runs the plane
+against `gap_saddle` and checks against closed form (PF2114 Q2 ruling). At gap 0 there is one crossing
+node within 1e-6 of the origin, and four branches, one per quadrant, along `x = +-2 y`. At +-3e-7 and
++-6e-7 there are no nodes, and the two hyperbola branches run rim to rim on their own sides, past the
+vertex (`|y| >= sqrt(10 gap)` or `|x| >= 2 sqrt(-10 gap)`), with every sample within 4e-6 of
+`x^2 - 4 y^2 + 40 gap = 0` and of the plane. It fails on main at gap 0. In
+`march::branches_a_gap_apart_meet_at_one_node`, the march path, the saddle builder moved to
+`gap_saddle`/`GAPS` and the doc names the ruling (the single node is the march's tolerant reading).
+Its assertions are unchanged. No test was removed. All 539 scx-ssi tests pass (release nextest).
+
+**Cost.** The op alone (instructions:u, one P-core, best of 3, minus the empty binary), main ->
+branch: gap 0 548.9M -> 476.1M (-13%; main's answer was wrong); 3e-7 441.77M -> 441.64M;
+-3e-7 481.55M -> 481.33M; 6e-7 467.80M -> 467.72M; -6e-7 450.84M -> 450.63M (all within noise).
+The ring is read only for a group with no crossings that is not proved clear and is off the cell
+edge. Every other group pays one `Range` per graph square, plus the clear proof where `seen` is empty.
+
+sampled: none. retries: none (the ring split goes through the existing Failed re-assembly, which is
+the ordinary split of squares that do not fit, decided before reading; not a retry after a refusal).
+slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
