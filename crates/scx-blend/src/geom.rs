@@ -1723,7 +1723,8 @@ struct Ready {
     /// `extend_after` at a corner that is no blend of several rounds): an End cut by one end
     /// face or on its plane (row `BL7n-a`, every such end, row `PF1008`), and an End cut by
     /// a chain of end faces that holds a face a rail ran past its end face onto (row
-    /// `PF953`), whose cut crosses the edge between them past where the rails leave.
+    /// `PF953`), whose cut crosses the edge between them past where the rails leave, or
+    /// whose shared edges all lie past the rails' common end station (row `PF2359`).
     ahead: [bool; 2],
     /// Per rail and end, the proof owed where its crossing read a refusal as the pin reads it
     /// ([`crate::runout::crossing`], RD18): the end's vertex records it, as
@@ -2601,7 +2602,24 @@ fn ready(
             Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..)) => {
                 return matches!(kind, Some(CornerKind::End(_)));
             }
-            Some(&EndAt::Cuts(v, _)) => v,
+            Some(EndAt::Cuts(v, chain)) => {
+                // the rails end at one station and the end faces' shared edges all lie past
+                // it along the spine (row PF2359): their crossing with the round is on its
+                // continuation, which the pin's trace runs on to past the end, so the net is
+                // built over it. Rails that end apart (a skew end face) already hold the
+                // chain's crossing between their ends, on the net over the run
+                let (ta, tb) = if end == 0 { (r00, r10) } else { (r01, r11) };
+                let spine = blend.spine();
+                let one_station = spine.point(ta).distance(spine.point(tb)) <= tol;
+                let t = if end == 0 { along.min() } else { along.max() };
+                if matches!(kind, Some(CornerKind::End(_)))
+                    && one_station
+                    && chain_past(body, spine, t, end, chain)
+                {
+                    return true;
+                }
+                *v
+            }
             _ => return false,
         };
         let round = plan
@@ -2820,6 +2838,54 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
         }
     }
     span.unwrap_or(wide)
+}
+
+/// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
+/// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
+/// at `t` (the rails' farthest end there) on the end's side, by a segment's ends, a NURBS
+/// curve's control points (its hull), else its box's corners over its own interval. The
+/// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
+/// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
+/// where an edge has no curve or the spine no direction at `t`.
+fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain) -> bool {
+    let (side, sign) = if end == 0 {
+        (Approach::Above, -1.0)
+    } else {
+        (Approach::Below, 1.0)
+    };
+    let Some(d) = spine.tangent_dir(t, side) else {
+        return false;
+    };
+    let (p, out) = (spine.point(t), d.as_vec() * sign);
+    let past = |q: Point3| (q - p).dot(out) > 0.0;
+    chain.edges().iter().all(|&x| {
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            body.edge(x).map(scx_brep::Edge::shape)
+        else {
+            return false;
+        };
+        match curve {
+            // a segment lies past the plane where both its ends do
+            Curve::Line(_) => [interval.min(), interval.max()]
+                .into_iter()
+                .all(|t| past(curve.point(t))),
+            // a NURBS curve with positive weights lies in its control points' hull
+            Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => n
+                .points()
+                .iter()
+                .all(|&[x, y, z]| past(Point3::new(x, y, z))),
+            _ => {
+                let b = curve.enclose_over(interval.min(), interval.max());
+                [b.x.lo, b.x.hi].into_iter().all(|cx| {
+                    [b.y.lo, b.y.hi].into_iter().all(|cy| {
+                        [b.z.lo, b.z.hi]
+                            .into_iter()
+                            .all(|cz| past(Point3::new(cx, cy, cz)))
+                    })
+                })
+            }
+        }
+    })
 }
 
 /// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
@@ -4259,12 +4325,19 @@ impl Ctx<'_> {
             }
         }
         if best.iter().any(Option::is_none) {
-            let grown =
+            let mut grown =
                 re.expanded_vec(Vec2::new(0.0, re.size().y))
                     .ok_or(GeomError::Crossing {
                         edge: e,
                         other: chain.head.1,
                     })?;
+            // and along the spine toward the end, as far as the end chain's edges reach past
+            // the rails' ends (row `PF2359`)
+            if let Some(u) = Self::toward_chain(surface, rails, end, &along) {
+                let x = grown.x_interval();
+                let x = Extent1d::new(x.min().min(u), x.max().max(u)).ok_or(general)?;
+                grown = grown.with_x_interval(x);
+            }
             let ext = scx_surface::extend(surface, grown);
             continued = ext
                 .map_err(|_| GeomError::Crossing {
@@ -4394,6 +4467,55 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// The `u` to which [`Ctx::round_cuts`]'s grown search runs on along the spine past the
+    /// rails' end `end`, toward the end chain `along` (row `PF2359`), for a plane round (a
+    /// chamfer between planes; its chart is affine and its `u` runs along the spine, its
+    /// rails the lines `v = const`). The search box ends a pad past the rails' ends, so where
+    /// the chain's shared edges lie farther along the spine, their crossing with the plane is
+    /// outside the box however wide it grows across: the octahedron's upper chamfer
+    /// `x + z = 8` ends on the equator chamfers `x ± y = 8` and crosses their ridge at
+    /// `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine. The reach is the chain's
+    /// own: the `u` of the corners of the edges' boxes (each edge over its own interval), the
+    /// farthest toward the end. `None` where none lies past the rails' ends, and for a round
+    /// of another kind: a net is run on past such an end before it is built ([`ready`]'s
+    /// `ahead`, the pin's trace past the end), so its own domain holds the crossing.
+    fn toward_chain(
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        end: usize,
+        along: &[Crossed],
+    ) -> Option<f64> {
+        let Surface::Plane(pl) = surface else {
+            return None;
+        };
+        let at = |r: &FaceRail, k: usize| {
+            let o = r.over();
+            if k == 0 { o.min() } else { o.max() }
+        };
+        // the rails' `u` at this end and at the other: which side of `u` is the end's
+        let [[o0, e0], [o1, e1]] = rails
+            .each_ref()
+            .map(|r| [1 - end, end].map(|k| r.on_blend().point(at(r, k)).x));
+        if e0 + e1 == o0 + o1 {
+            return None;
+        }
+        let high = e0 + e1 > o0 + o1;
+        let (o, x) = (pl.frame().origin(), *pl.frame().x());
+        let mut far: Option<f64> = None;
+        for a in along {
+            let b = a.curve.enclose_over(a.interval.min(), a.interval.max());
+            for cx in [b.x.lo, b.x.hi] {
+                for cy in [b.y.lo, b.y.hi] {
+                    for cz in [b.z.lo, b.z.hi] {
+                        let u = (Point3::new(cx, cy, cz) - o).dot(x);
+                        far = Some(far.map_or(u, |m| if high { m.max(u) } else { m.min(u) }));
+                    }
+                }
+            }
+        }
+        far.filter(|&u| if high { u > e0.max(e1) } else { u < e0.min(e1) })
     }
 
     /// Crossing `p` of the end faces' shared edge `a` (between `faces`) with the round

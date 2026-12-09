@@ -614,3 +614,78 @@ fn two_holes_side_by_side_are_their_axes_gap_less_their_radii() {
         assert!(spent.used() < most, "{} units at {width}", spent.used());
     }
 }
+
+/// A hole of radius 3 through a plate 50 by 30, its axis 12, 38, 17 and 13 from the four
+/// sides: the wall's gap to each side face is that distance less 3, along a whole line
+/// (the axis is parallel to the side). It is bracketed at once from the tube about the
+/// axis against the side's plane and the side's straight edges (PF2425), where the axial
+/// bound has nothing (the plane is not square to the axis) or only the edge's chord, and
+/// boxes and ranges close only in second order as cells shrink along that line; before, a
+/// width of 1e-13 of the plate's size never ended. The plate is turned off the world axes,
+/// so no box is exact along a side.
+#[test]
+fn a_hole_to_each_side_of_its_plate_is_its_axis_height_less_its_radius() {
+    let p = Point2::new;
+    let rect = vec![
+        Segment::line(p(0.0, 0.0), p(50.0, 0.0)),
+        Segment::line(p(50.0, 0.0), p(50.0, 30.0)),
+        Segment::line(p(50.0, 30.0), p(0.0, 30.0)),
+        Segment::line(p(0.0, 30.0), p(0.0, 0.0)),
+    ];
+    let holes = vec![vec![Segment::circle(p(12.0, 17.0), 3.0, Sense::Forward)]];
+    let region = Region::new(rect, holes, doc().resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(-4.25, 9.5, 2.75),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(0.8, 0.0, 0.6),
+    )
+    .unwrap();
+    let plate = extrude(&region, &frame, Span::new(mm(0.0), mm(6.0)), &doc())
+        .unwrap()
+        .body;
+    let wall: Vec<_> = plate
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(wall.len(), 1);
+    // the sides: planes whose normal is square to the extrusion
+    let sides: Vec<_> = plate
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), scx_surface::Surface::Plane(k)
+                if k.frame().z().as_vec().dot(frame.z().as_vec()).abs() < 1e-12)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 4);
+    let size = 58.6;
+    let mut found = Vec::new();
+    for side in sides {
+        for (width, most) in [
+            (1e-13 * size, 1_000),
+            (doc().resolution().zone().mm(), 1_000),
+        ] {
+            let mut spent = Budget::new(1_000_000);
+            let near = faces_contact(
+                &plate,
+                &wall,
+                &plate,
+                &[side],
+                Aim::Width(width),
+                &mut spent,
+                &Stop::new(),
+            )
+            .unwrap();
+            let exact = [9.0, 35.0, 14.0, 10.0]
+                .into_iter()
+                .find(|g| near.gap.lower() <= *g && *g <= near.gap.upper());
+            assert!(exact.is_some() && near.gap.width() <= width, "{near:?}");
+            assert!(spent.used() < most, "{} units at {width}", spent.used());
+            found.extend(exact);
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.dedup();
+    assert_eq!(found, [9.0, 10.0, 14.0, 35.0]);
+}

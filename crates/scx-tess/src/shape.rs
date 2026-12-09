@@ -203,8 +203,16 @@ pub(crate) fn points(
                 }
                 near
             } else {
-                let mid = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
-                let near = dist2(cc, mid) < 0.25 * dist2(*p, *q) || crosses(g, cc, *p, *q);
+                // A boundary segment's diametral ball, in space (the pin's `encroaches`): the
+                // angle is read there, and the scaled `uv` is not isometric where the lattice is
+                // drawn at an aspect (PF1805): a long thin triangle on a segment short in space
+                // but long in `uv` has its circumcentre inside the segment's circle there, and the
+                // segment was cut, every cut round, without the triangle ever shaping (PF2395).
+                let (Some(&pi), Some(&pj)) = (s.at.get(i as usize), s.at.get(j as usize)) else {
+                    return Err(CdtError::Lost);
+                };
+                let p3 = *at.get_or_insert_with(|| surface.point(uv));
+                let near = (p3 - pi).dot(p3 - pj) < 0.0 || crosses(g, cc, *p, *q);
                 if near && s.creases.iter().any(|c| *c == [i, j] || *c == [j, i]) {
                     // A crease's side is no edge's: halved in the face.
                     if !long_enough(s, i, j, zone)? {

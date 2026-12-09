@@ -68,7 +68,10 @@
 //! either end of the stretch is asked with the rest of the box ([`Band::beyond`]). Before,
 //! such a band was not taken and the pair was asked whole, the general intersector running
 //! along the smooth joint's rim (rig `report-fillet-curvature-three-edges-at-bar-corner`:
-//! a wall against a round, 8 to 12 s a pair).
+//! a wall against a round, 8 to 12 s a pair). Where the pieces' reach is cut short of the
+//! box's end ([`proved`], row `PF1629`), the stretch stops at the farthest image of a piece's
+//! end, not at the pieces' enclosures, which overshoot the pcurve's end in interval rounding
+//! and left the end piece's slack past the allowance at every count (row `PF2420`).
 //!
 //! **Tubes** (row `PF1603`). At a smooth joint whose pcurve on a face runs through that
 //! face's box rather than along a side (a round's foot on a plane), the face's band is a
@@ -1290,12 +1293,54 @@ fn proved(
                 && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
         };
         let (cut_lo, cut_hi) = (falls_short(low - a0), falls_short(a1 - high));
-        if cut_lo || cut_hi {
+        // At a cut end the band stops at the farthest image of a cut point, not at the
+        // pieces' enclosures, which overshoot the pcurve's own end by about a piece's length
+        // in interval rounding (row `PF2420`: rig r36 #9's smooth joints, the overshoot past
+        // the start vertex's image 1.9 pieces' worth at every count, so the end piece's slack
+        // kept it past the allowance at every count). Every point of the band between the
+        // farthest images is reached by the pcurve, which is continuous, so the pieces'
+        // reaches, each taken with its own ends' images and then cut to that stretch, still
+        // cover it; the strip past it is asked with the rest, as above. Decided from the
+        // enclosures before anything is asked.
+        let (low, high) = if cut_lo || cut_hi {
+            let images: Vec<Ivl> = (0..=n).map(|k| along_of(cut(k), cut(k))).collect();
+            for (k, r) in reach.iter_mut().enumerate() {
+                for i in [k, k + 1] {
+                    if let Some(x) = images.get(i) {
+                        if cut_lo {
+                            r.0 = r.0.min(x.lo);
+                        }
+                        if cut_hi {
+                            r.1 = r.1.max(x.hi);
+                        }
+                    }
+                }
+            }
+            let (lo, hi) = images
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x.lo), b.max(x.hi))
+                });
+            for r in &mut reach {
+                if cut_lo {
+                    r.0 = r.0.max(lo);
+                }
+                if cut_hi {
+                    r.1 = r.1.min(hi);
+                }
+            }
+            let (low, high) = (
+                if cut_lo { lo } else { low },
+                if cut_hi { hi } else { high },
+            );
             *stretch = Some((
                 if cut_lo { low } else { low.min(a0) },
                 if cut_hi { high } else { high.max(a1) },
             ));
-        }
+            (low, high)
+        } else {
+            (low, high)
+        };
         for r in &mut reach {
             if r.0 == low && !cut_lo {
                 r.0 = r.0.min(a0);
@@ -2103,5 +2148,106 @@ mod tests {
         assert_eq!(band.within(bx).map(|e| sides(&e)), Some(sides(&w)));
         let rest: Vec<_> = band.beyond(bx).iter().map(sides).collect();
         assert_eq!(rest, [(0.0, 0.0, 1.5, 9.0), (1.5, 0.0, 2.0, 1.0)]);
+    }
+
+    /// Side bands along an arc of a cylinder's rim that stops short of both ends of the faces'
+    /// boxes (row PF2420, rig r36 #9's smooth joints): the band is cut to the edge's stretch,
+    /// and the stretch ends at the arc's end images, not at the pieces' enclosures, which
+    /// overshoot an end by about a piece's length in the arc parameter's interval rounding.
+    /// The end pieces then carry no slack past the end, so the bands are proved with nothing
+    /// dropped; cut at the enclosures, the end pieces' slack kept them past the allowance at
+    /// every count.
+    #[test]
+    fn a_band_cut_short_of_its_box_stops_at_the_edges_end_images() {
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let allowed = 1e-5;
+        let frame = Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
+            Vec3::Y,
+            Vec3::Z,
+        )
+        .unwrap_or_else(|| unreachable!());
+        let cylinder = scx_surface::Cylinder::new(frame, Length::from_mm(14.0), Sense::Forward)
+            .unwrap_or_else(|_| unreachable!());
+        let arcs = cylinder.arcs();
+        let surface = Surface::Cylinder(cylinder);
+        let surfaces = [surface.clone(), surface];
+        let edge = Curve::Circle(
+            Circle::new(frame, Length::from_mm(14.0), Sense::Forward)
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        // The edge's pcurve through the cylinder's chart, as the r36 joints' are: its
+        // enclosures are the chart's inverse of the circle's, wider than the arc's own.
+        let chart = surfaces[0].chart().unwrap_or_else(|| unreachable!());
+        let over = Extent1d::new(0.0, 2.5).unwrap_or_else(|| unreachable!());
+        let ends = [
+            chart.inverse(edge.point(0.0)),
+            chart.inverse(edge.point(2.5)),
+        ];
+        let pcurve = Curve2::OnChart(std::sync::Arc::new(
+            OnChart::new(edge.clone(), chart, over, ends).unwrap_or_else(|_| unreachable!()),
+        ));
+        let span = (0.5, 2.0);
+        let (u0, u1) = (arcs.parameter(span.0), arcs.parameter(span.1));
+        // The faces' boxes run on past both ends of the arc, by a millimetre or so.
+        let (b0, b1) = (arcs.parameter(0.4), arcs.parameter(2.1));
+        let side = |k: usize| {
+            let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
+            let bx = Extent2d::from_bounds(b0, lo, b1, hi).unwrap_or_else(|| unreachable!());
+            let band = Band {
+                across: 1,
+                high: k == 0,
+                side: 0.0,
+                width: 0.05,
+                along: None,
+            };
+            Side {
+                acc: 0.0,
+                ends: (&[], bx),
+                kind: Kind::Side {
+                    surface: &surfaces[k],
+                    pcurve: &pcurve,
+                    band,
+                    uv: band.whole(bx).unwrap_or_else(|| unreachable!()),
+                    off: 0.0,
+                    speeds: OnceCell::new(),
+                },
+            }
+        };
+        let sides = [side(0), side(1)];
+        let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
+        // The end piece's enclosure overshoots the end's image by more than the allowance
+        // over the speed along, at the finest count too.
+        let h = (span.1 - span.0) / f64::from(u32::try_from(MAX_PIECES).unwrap_or(u32::MAX));
+        let first = pcurve.enclose_over(span.0, span.0 + h);
+        assert!(u0 - first.x.lo > allowed, "{} {u0}", first.x.lo);
+        let proved_at = counts.into_iter().find_map(|n| {
+            match proved(
+                &edge,
+                None,
+                span,
+                false,
+                &sides,
+                Cut::even(n),
+                allowed,
+                &mut Budget::unlimited(),
+            ) {
+                Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),
+                _ => None,
+            }
+        });
+        assert!(proved_at.is_some(), "not proved at any count");
+        let (tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
+        assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+        for st in stretches {
+            let (lo, hi) = st.unwrap_or_else(|| unreachable!());
+            assert!(
+                (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
+                "{lo} {hi} {u0} {u1}"
+            );
+        }
     }
 }
