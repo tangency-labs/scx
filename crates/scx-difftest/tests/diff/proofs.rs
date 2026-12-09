@@ -38,21 +38,14 @@ pub fn proofs() -> Proofs {
 /// under Defer only, and fails on one that no longer lands worse, so a fix shows (the KNOWN
 /// lists' rule). Under Prove the list is not read.
 pub const DEFER_KNOWN: &[(&str, &str, &str)] = &[
-    // built (sampled SideFaceTurn) -> refused blend_mitre
-    (
-        "fillets_bt",
-        "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8",
-        "PF2539",
-    ),
-    // built truth -> worse
+    // a value within its deferred bound: the same topology and decisions as under Prove, the
+    // volume off the truth (rel 1e-9) by the deferred net's sampled fit (rel 1.4e-9); a
+    // check of Defer values against the body's Deferred estimate is row PF2545
     (
         "fillets_bt",
         "20516-fillet-slot-floor-under-a-rim-round-r2-5#10",
         "PF2539",
     ),
-    // built (sampled RibTrace) -> refused blend_corner_solve
-    ("fillets_pin_tests", "pt-0157961e8bbe9232#0", "PF2539"),
-    ("fillets_pin_tests", "pt-62d2bfdbe5ba0d1b#0", "PF2539"),
 ];
 
 /// The open row of a case in [`DEFER_KNOWN`], under [`Proofs::Defer`] only.

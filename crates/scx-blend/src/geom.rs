@@ -1133,8 +1133,7 @@ pub fn faces(
         chain,
         tolerance,
         fit,
-        &[],
-        Proofs::Prove,
+        NetPlan::PROVED,
         budget,
         stop,
     )
@@ -1269,12 +1268,51 @@ fn least_over_end(
     Ok(least)
 }
 
+/// How the nets of a blend's runs are built: the caller's [`Proofs`], and the runs whose
+/// nets are fitted otherwise whatever it asks.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NetPlan<'a> {
+    /// The runs at a mitre of two net rounds (`turn::round_mitre`, row `BL61b`): their nets
+    /// are the pin's sampled fit.
+    pub(crate) mitred: &'a [EdgeId],
+    /// The runs at a turn mitre whose solve reads their nets as surfaces (`corner::mitre`:
+    /// the nets' general intersection and its certificate, the rails' feet on a shared
+    /// support against the zone): their nets are proved under any proofs (row PF2539), as
+    /// that solve decides on the net itself, and a sampled net (within the allowance but
+    /// not as near as a certified one) has turned its decisions (`blend_mitre`,
+    /// `blend_corner_solve`, a marched rib in place of the intersector's).
+    pub(crate) turned: &'a [EdgeId],
+    /// The caller's proofs, for every other run.
+    pub(crate) proofs: Proofs,
+}
+
+impl NetPlan<'_> {
+    /// Every net proved and fitted to the allowance: for callers that read the faces'
+    /// bounds to decide.
+    pub(crate) const PROVED: NetPlan<'static> = NetPlan {
+        mitred: &[],
+        turned: &[],
+        proofs: Proofs::Prove,
+    };
+
+    /// How the net of the run of `edge` is fitted, and under which proofs.
+    fn of(&self, edge: EdgeId) -> (NetBy, Proofs) {
+        if self.mitred.contains(&edge) {
+            (NetBy::MitreSampled, self.proofs)
+        } else if self.turned.contains(&edge) {
+            (NetBy::Fit, Proofs::Prove)
+        } else {
+            (NetBy::Fit, self.proofs)
+        }
+    }
+}
+
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
-/// faces costs no march past its seams. A run of an edge in `mitred` ends at a mitre of two
-/// net rounds (`turn::round_mitre`, row `BL61b`): its net is the pin's sampled fit. Under
-/// [`Proofs::Defer`] a net the pin certifies is its sampled fit too, recorded as deferred
-/// ([`Ctx::closing_net`], row PF2482).
+/// faces costs no march past its seams. Each run's net is fitted as `nets` says
+/// ([`NetPlan::of`]): under [`Proofs::Defer`] a net the pin certifies is its sampled fit too,
+/// recorded as deferred ([`Ctx::closing_net`], row PF2482), but for a run whose net a turn
+/// mitre's solve reads (row PF2539).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chain_faces(
     body: &Brep,
@@ -1282,8 +1320,7 @@ pub(crate) fn chain_faces(
     chain: usize,
     tolerance: Length,
     fit: NetFit,
-    mitred: &[EdgeId],
-    proofs: Proofs,
+    nets: NetPlan<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<BlendFace>, Vec<Blend>), GeomError> {
@@ -1321,11 +1358,7 @@ pub(crate) fn chain_faces(
         ready_all.push((run, r, leaves));
     }
     for (run, r, leaves) in ready_all {
-        let net = if mitred.contains(&run.edge()) {
-            NetBy::MitreSampled
-        } else {
-            NetBy::Fit
-        };
+        let (net, proofs) = nets.of(run.edge());
         let mut face = build(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
         for l in leaves {
             if let (Some(owed), Some(slot)) = (
@@ -7771,5 +7804,32 @@ mod tests {
         let (d, key) = got.nearest.unwrap();
         assert_eq!(key, 1);
         assert!((d - core::f64::consts::SQRT_2).abs() < 1e-12, "{d}");
+    }
+
+    /// Row PF2539: under [`Proofs::Defer`] a run whose net a turn mitre's solve reads is
+    /// proved and fitted to the allowance; a run at a mitre of two net rounds keeps the pin's
+    /// sampled fit under the caller's proofs; any other run takes the caller's proofs. Under
+    /// Prove nothing is deferred.
+    #[test]
+    fn a_turn_mitre_s_nets_are_proved_under_defer() {
+        use super::{NetBy, NetPlan};
+        use scx_brep::EdgeId;
+        use scx_num::cert::Proofs;
+        let (round, turn, other) = (
+            EdgeId::from_raw(1),
+            EdgeId::from_raw(2),
+            EdgeId::from_raw(3),
+        );
+        for proofs in [Proofs::Prove, Proofs::Defer] {
+            let nets = NetPlan {
+                mitred: &[round],
+                turned: &[turn],
+                proofs,
+            };
+            assert_eq!(nets.of(round), (NetBy::MitreSampled, proofs));
+            assert_eq!(nets.of(turn), (NetBy::Fit, Proofs::Prove));
+            assert_eq!(nets.of(other), (NetBy::Fit, proofs));
+        }
+        assert_eq!(NetPlan::PROVED.of(other), (NetBy::Fit, Proofs::Prove));
     }
 }
