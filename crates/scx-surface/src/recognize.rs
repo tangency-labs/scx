@@ -72,6 +72,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -123,6 +124,10 @@ pub struct Recognized {
     /// A proved upper bound of the distance from every point of the given surface, over
     /// the extent it was recognised over, to [`Recognized::surface`].
     pub deviation: Length,
+    /// What the proof of the surface's side left unread ([`Owed::SingularPiece`],
+    /// [`Owed::UnreadSpan`]): empty unless a stated exception of [`agree`] applied. Each
+    /// is a piece or span of the extent whose sign against the given normals is not proved.
+    pub owed: Vec<Owed>,
 }
 
 /// A kind's sizes as a file writes them, including those the kind refuses.
@@ -172,6 +177,7 @@ pub fn recognize_written(
     let exact = |surface| Recognized {
         surface,
         deviation: Length::ZERO,
+        owed: Vec::new(),
     };
     match *written {
         Written::Cone {
@@ -198,6 +204,7 @@ pub fn recognize_written(
                 return Ok(Recognized {
                     surface: Surface::Sphere(sphere),
                     deviation: major,
+                    owed: Vec::new(),
                 });
             }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
@@ -241,6 +248,7 @@ pub fn recognize(
         _ => Ok(Some(Recognized {
             surface: restricted,
             deviation: Length::ZERO,
+            owed: Vec::new(),
         })),
     }
 }
@@ -406,6 +414,7 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
             return Recognized {
                 surface: Surface::Plane(Plane::new(frame)),
                 deviation: Length::from_mm(plane_dev),
+                owed: Vec::new(),
             };
         }
     }
@@ -421,11 +430,13 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
         return Recognized {
             surface: Surface::Cylinder(cyl),
             deviation: Length::from_mm(cyl_dev),
+            owed: Vec::new(),
         };
     }
     Recognized {
         surface: Surface::Cone(*c),
         deviation: Length::ZERO,
+        owed: Vec::new(),
     }
 }
 
@@ -550,7 +561,7 @@ pub fn recognize_revolution(
         return None;
     }
     // a leaf read with no budget of its own: the sign proof is bounded by its splits
-    let surface = oriented(
+    let (surface, owed) = oriented(
         built,
         &local,
         surface,
@@ -562,6 +573,7 @@ pub fn recognize_revolution(
     Some(Recognized {
         surface,
         deviation: Length::from_mm(deviation),
+        owed,
     })
 }
 
@@ -659,7 +671,7 @@ fn nurbs(
             {
                 // a candidate whose normals are not proved to take one side is refused
                 // (row `PF2065`), as one the certificate does not prove
-                let Some(surface) = oriented(
+                let Some((surface, owed)) = oriented(
                     built.surface,
                     &built.placed.local,
                     whole,
@@ -673,6 +685,7 @@ fn nurbs(
                 return Ok(Some(Recognized {
                     surface,
                     deviation: Length::from_mm(deviation),
+                    owed,
                 }));
             }
             if refined {
@@ -1297,7 +1310,7 @@ fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
     })
 }
 
-/// `built`'s surface, reversed where the given surface's normals oppose its own over the
+/// `built`'s surface (with what the proof left unread), reversed where the given surface's normals oppose its own over the
 /// whole of `over`; `None` where they are not proved to take one side ([`agree`]).
 fn oriented(
     built: Surface,
@@ -1306,22 +1319,25 @@ fn oriented(
     over: &Extent2d,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, SurfaceError> {
+) -> Result<Option<(Surface, Vec<Owed>)>, SurfaceError> {
     let Some(forward) = agree::Forward::of(&built, local) else {
         return Ok(None);
     };
-    Ok(match agree::opposed(given, over, forward, budget, stop)? {
-        None => None,
-        Some(false) => Some(built),
-        Some(true) => match built {
-            // The plane's normal is its frame's z: the frame turned over, x kept.
-            Surface::Plane(k) => {
-                let f = k.frame();
-                Frame::new(f.origin(), f.z().as_vec() * -1.0, f.x().as_vec())
-                    .map(|f| Surface::Plane(Plane::new(f)))
-            }
-            other => Some(other.reversed(ParamAxis::U).0),
-        },
+    let Some(side) = agree::opposed(given, over, forward, budget, stop)? else {
+        return Ok(None);
+    };
+    let owed = side.owed;
+    if !side.opposed {
+        return Ok(Some((built, owed)));
+    }
+    Ok(match built {
+        // The plane's normal is its frame's z: the frame turned over, x kept.
+        Surface::Plane(k) => {
+            let f = k.frame();
+            Frame::new(f.origin(), f.z().as_vec() * -1.0, f.x().as_vec())
+                .map(|f| (Surface::Plane(Plane::new(f)), owed))
+        }
+        other => Some((other.reversed(ParamAxis::U).0, owed)),
     })
 }
 

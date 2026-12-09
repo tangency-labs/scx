@@ -15,15 +15,17 @@
 //! the other sign, or one still undecided when it can be split no more, refuses it. No
 //! angle is bounded: only the sign is proved.
 //!
-//! One exception, stated: a piece of the last split whose forward box comes no farther from
+//! Two exceptions, stated, each an unproved site that owes a tag. The first is
+//! [`Owed::SingularPiece`]: a piece of the last split whose forward box comes no farther from
 //! the zero vector than it is wide is not counted. Its points reach as near the kind's own
 //! singular set (a cone's apex, the axis a nearly horn torus touches, a sphere's centre),
 //! where the kind has no normal, as the piece is wide, and no box of them separates the
 //! directions around it; the sign there is not proved.
 //! Such a piece is `1 / 4^8` of its knot span at most and never arises for a plane, whose
-//! normal is one vector. A knot span no wider than the rounding of its parameter range (a
-//! face's box rounded outward past a net's end) is a line of the parameter plane, not a
-//! piece, and is not read: its enclosures are not finite.
+//! normal is one vector. The second is [`Owed::UnreadSpan`]: a knot span no wider than the
+//! rounding of its parameter range (a face's box rounded outward past a net's end) is a line
+//! of the parameter plane, not a piece, and is not read while a wider span exists on its
+//! axis: its enclosures are not finite.
 //!
 //! On a piece along a side of the extent that is one point exactly ([`Surface::collapse`] at
 //! reach 0: a pole, where `S_u x S_v` vanishes), the normal's direction is read from the
@@ -33,6 +35,7 @@
 //! `S_u x S_uv`'s.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -114,9 +117,18 @@ impl Forward {
     }
 }
 
-/// Whether the given surface's normals over `over` oppose `forward` (`Some(true)`), agree
-/// with it (`Some(false)`), or are not proved to take one side (`None`): module docs. One
-/// unit of `budget` per piece.
+/// The side the given surface's normals take against the recognised kind's, and what the
+/// proof left unread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Side {
+    /// Whether the given normals oppose the kind's forward normal.
+    pub(super) opposed: bool,
+    /// [`Owed::SingularPiece`] and [`Owed::UnreadSpan`], each where its exception applied.
+    pub(super) owed: Vec<Owed>,
+}
+
+/// The [`Side`] of the given surface's normals over `over` against `forward`, or `None`
+/// where they are not proved to take one side: module docs. One unit of `budget` per piece.
 ///
 /// # Errors
 ///
@@ -128,7 +140,7 @@ pub(super) fn opposed(
     forward: Forward,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<bool>, SurfaceError> {
+) -> Result<Option<Side>, SurfaceError> {
     let (lo, hi) = (over.min(), over.max());
     if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
         return Ok(None);
@@ -141,23 +153,31 @@ pub(super) fn opposed(
     };
     // a knot span no wider than the rounding of its parameter range is a line of the
     // parameter plane, not a piece (a face's box rounded outward past a net's end: the
-    // restricted net's sliver span there has no finite enclosure)
+    // restricted net's sliver span there has no finite enclosure); it owes
+    // `Owed::UnreadSpan` (module docs)
     let wide = |c: &[f64; 2], lo: f64, hi: f64| c[1] - c[0] > f64::EPSILON * lo.abs().max(hi.abs());
     let mut stack: Vec<(Extent2d, usize)> = Vec::new();
     let us = cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U)));
     let vs = cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V)));
-    let keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| {
+    let mut unread = false;
+    let mut keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| {
         let wides: Vec<[f64; 2]> = cs.iter().copied().filter(|c| wide(c, lo, hi)).collect();
-        if wides.is_empty() { cs } else { wides }
+        if wides.is_empty() {
+            return cs;
+        }
+        unread |= wides.len() < cs.len();
+        wides
     };
-    for x in keep(us, lo.x, hi.x) {
-        for y in keep(vs.clone(), lo.y, hi.y) {
+    let (xs, ys) = (keep(us, lo.x, hi.x), keep(vs, lo.y, hi.y));
+    for x in xs {
+        for y in &ys {
             if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
                 stack.push((r, 0));
             }
         }
     }
     let mut side: Option<bool> = None;
+    let mut singular = false;
     while let Some((r, depth)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
@@ -168,15 +188,19 @@ pub(super) fn opposed(
                 }
                 side = Some(neg);
             }
-            // the kind's own singular set (module docs): not counted, stated
-            Piece::Singular if depth >= ANGLE_SPLITS => {}
+            // the kind's own singular set, not counted: owes `Owed::SingularPiece` (module docs)
+            Piece::Singular if depth >= ANGLE_SPLITS => singular = true,
             Piece::Undecided if depth >= ANGLE_SPLITS => return Ok(None),
             Piece::Singular | Piece::Undecided => {
                 stack.extend(quarters(r).into_iter().map(|q| (q, depth + 1)));
             }
         }
     }
-    Ok(side)
+    let owed = [(unread, Owed::UnreadSpan), (singular, Owed::SingularPiece)]
+        .into_iter()
+        .filter_map(|(applied, kind)| applied.then_some(kind))
+        .collect();
+    Ok(side.map(|opposed| Side { opposed, owed }))
 }
 
 /// The sides of the extent that are one point exactly: `v` low and high (the iso-line along

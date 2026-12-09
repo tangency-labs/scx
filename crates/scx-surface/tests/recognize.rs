@@ -1316,3 +1316,31 @@ fn a_band_shorter_than_the_accuracy_is_not_the_plane_across_it() {
         assert_normals_agree("band", &s, &over, &r);
     }
 }
+
+/// The stated exceptions of the side proof are recorded on the result (rows `PF2065`,
+/// `Owed::SingularPiece`): a band's plane, whose normal is one vector, owes nothing; a cone
+/// recognised at its own apex owes the piece it could not sign.
+#[test]
+fn the_side_proofs_unread_pieces_are_recorded() {
+    use scx_num::cert::Owed;
+    let (s, over) = band(
+        [(0.0, 0.0), (0.05, 0.0), (0.05, 0.06), (0.0, 0.06)],
+        0.0,
+        0.02,
+    );
+    let r = rec(&s, &over, 0.01).unwrap();
+    assert_eq!(r.owed, Vec::<Owed>::new(), "{:?}", r.surface);
+    let (c, s0) = (0.877_582_561_890_370_8, 0.479_425_538_604_206_9);
+    let drill = frame(
+        [30.0, -73.991_393_809_724_5, -25.0],
+        [0.0, -1.0, 0.0],
+        [c, 0.0, -s0],
+    );
+    let apex =
+        Surface::Cone(Cone::new(drill, mm(0.0), 1.029_744_258_676_658, Sense::Forward).unwrap());
+    for angles in [(0.0, 0.4), (0.3, 0.7), (0.0, 1.0)] {
+        let (n, over) = nurbs(apex.to_nurbs(&ext(angles, (0.0, 5.0))).unwrap());
+        let r = rec(&n, &over, 1e-6).unwrap_or_else(|| panic!("{angles:?}: not recognised"));
+        assert_eq!(r.owed, [Owed::SingularPiece], "{angles:?}");
+    }
+}
