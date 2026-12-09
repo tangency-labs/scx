@@ -67584,6 +67584,12 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+## repin-ssi-seeds-1 slice 1 as built (12-06): PF2180 ssi-c0-stall and PF2187 ssi-boundary-quadratic-seed verified, no kernel change
+
+- **Verify first.** Both groups' pin tests were run in scx form on main. PF2187 (`redundant_quadratic_grid_seed`, #3171) was already ported by ledger-ssi-24 slice 3; its tests (`general::tests::rim_seed`, both) pass on main. PF2180's `corner_at_stall`, `turn_corner_at_stall` and `drop_unturned_corner` were settled by PF2261 (ledger-ssi-24 slice 1); this slice settles the four `knot_lines` helpers left `not-ported`.
+- **#18488 (`KnotLines::of_trace`).** The pin gives a surface of extrusion the C0 lines of its B-spline base. scx's general method takes no procedural operand (`SsiError::Procedural` at once; callers read the exact net), and an extrusion's net has the generator's knots in `u`: the pin's lines. The pin's `a_corner_on_a_degree_1_knot_line_stays_one_curve` (V profile `(-1,0) -> (0,1) -> (1,0)` swept 2 along z, cut by `z = 1 + 0.3x + 0.2y`) and the goldens' `a_curve_across_profile_corners_is_one_component` (polyline with two corners, `z = 0.5 + x/4`) are ported as `general::tests::extrusion_corner`, both orders: one open branch end to end, every point within 1e-6 of the true polyline, a curve knot at the corner with the pcurve on `u = 1`, `v = 0.6`. Both pass on main. A tried change giving `March::knot_lines` the procedural extrusion's net was dropped: no procedural surface reaches the march.
+- **Mapping.** `KnotLine::put_on` -> duplicate of `scx_ssi::general::march::set_coord` (with `Fix::Edge`); `KnotLine::jumps_at` -> duplicate of `March::jumps`; `KnotLines::of_trace` -> replaced (an extrusion operand is its exact NURBS net); `KnotLines::ahead_within_zero` -> replaced by `March::crease_between` (the corner is decided before the step, so there is no stall to look beside).
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
 ## ssi-node-1 port slice 1 as built (12-06, area-ssi-node-1-2): a crossing touching a knot line at a knot (PF2456)
 
 - Case: the PF1955 spline prism, r4 with three r1 rounds, shelled by 2 (Extend). The extended rebuild's ring of the r4

@@ -603,6 +603,7 @@ mod algebraic;
 mod apart;
 mod corner_graze;
 mod curve_kind;
+mod extrusion_corner;
 mod field;
 mod interior;
 mod knot_fork;
