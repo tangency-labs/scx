@@ -1070,7 +1070,7 @@ mod tests {
             .unwrap();
             let made = torus(&frame, Length::from_mm(6.0), Length::from_mm(2.0), &doc).unwrap();
             let mut d = made.body.edit();
-            let ids: Vec<_> = made.body.faces().map(|f| f.id()).collect();
+            let ids: Vec<_> = made.body.faces().map(scx_brep::Face::id).collect();
             for id in ids {
                 let f = d.face_mut(id).unwrap();
                 let Surface::Torus(t) = &f.surface else {

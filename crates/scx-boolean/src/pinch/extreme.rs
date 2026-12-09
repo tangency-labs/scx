@@ -38,6 +38,8 @@
 //! or edges, a maximum attained only by control points not passed through, a neighbouring
 //! face as high).
 
+use std::cmp::Ordering;
+
 use scx_brep::{Brep, Face, FaceSide, ShellId, UvSide};
 use scx_mass::Sign;
 use scx_num::budget::Budget;
@@ -95,9 +97,9 @@ pub(crate) fn extreme(
                         continue;
                     }
                     let reach = match g.surface() {
-                        Surface::Nurbs(m) => Net::of(m, g).map(|other| {
-                            (other.len(), other.reach(n))
-                        }),
+                        Surface::Nurbs(m) => {
+                            Net::of(m, g).map(|other| (other.len(), other.reach(n)))
+                        }
                         _ => None,
                     };
                     below = match reach {
@@ -211,9 +213,10 @@ impl<'s> Net<'s> {
 
     /// An interval holding `n . P` at `(i, j)`.
     fn level(&self, n: Dir, (i, j): (usize, usize)) -> Ivl {
-        self.along(n, i, j).map_or(Ivl::new(f64::INFINITY, f64::INFINITY), |(x, w)| {
-            Ivl::from(x) / Ivl::from(w)
-        })
+        self.along(n, i, j)
+            .map_or(Ivl::new(f64::INFINITY, f64::INFINITY), |(x, w)| {
+                Ivl::from(x) / Ivl::from(w)
+            })
     }
 
     /// How far the control points reach along `n`: the surface reaches no further.
@@ -237,7 +240,12 @@ impl<'s> Net<'s> {
         for &(i, u) in &us {
             for &(j, v) in &vs {
                 let star = (i, j);
-                if !(self.level(n, star).lo >= top - slack) {
+                // A NaN level is no point: only a comparable one at the top passes.
+                let lo = self.level(n, star).lo;
+                if !matches!(
+                    lo.partial_cmp(&(top - slack)),
+                    Some(Ordering::Greater | Ordering::Equal)
+                ) {
                     continue;
                 }
                 let Some(normal) = self.normal_sign(n, star) else {
