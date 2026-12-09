@@ -387,6 +387,13 @@ pub enum CornerRoute {
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
     /// `crate::mixed::concave_nxn`).
     ConcaveNxN,
+    /// Three blends of one convexity along lines between planes, every edge at the vertex
+    /// blended, a chord or a chamfer among ball rounds, so no ball meets them all (row
+    /// `PF2442`): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
+    /// convexity whichever it is; `fillet_corner::topology::make_convex_nxn_corner_topology`
+    /// and `create_corner_patch_default_with`'s three-sided patch), one face between the
+    /// three rails' crossings ([`crate::mixed::convex_nxn`]).
+    ConvexNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
     TurnRefused(SweptRefusal),
@@ -584,6 +591,20 @@ pub fn classify(
         if chords > 0 && chords == blended.len() {
             // chords and chamfers alone: plane faces, a corner of their own
             chord_corner(body, plan, asks, corner, opts)
+        } else if chords > 0
+            && event == CornerEvent::Ball
+            && corner.others().is_empty()
+            && blended.iter().all(|&e| {
+                plane_round(body, e)
+                    && (ball_round(plan, asks, e)
+                        || ask(e).is_some_and(|a| a.section == Section::Chord))
+            })
+            && !blended.iter().any(|&e| opts.asked(e, v).is_some())
+        {
+            // a chord or chamfer among ball rounds of one convexity along lines between
+            // planes, every edge there blended (row `PF2442`): the pin's convex N x N corner,
+            // its three-sided patch between the rails' crossings
+            CornerRoute::ConvexNxN
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially
             via(event, SetbackWhy::Section)
@@ -4102,7 +4123,9 @@ pub enum SetbackError {
         /// The edge.
         edge: EdgeId,
     },
-    /// The asked setback is shorter than the least.
+    /// The asked setback does not reach past the least, where the rails of the rounds beside
+    /// one of the corner's edges cross it: one at the crossing (to a millionth of it,
+    /// `past_crossing`) leaves the rails crossing at their ends (the pin's `RailsCross`).
     TooShort {
         /// The edge.
         edge: EdgeId,
@@ -4167,7 +4190,8 @@ impl fmt::Display for SetbackError {
             Self::NoSize { .. } => write!(f, "the edge has no planned size"),
             Self::TooShort { least, .. } => write!(
                 f,
-                "the setback asked along the edge is under the least, {} mm",
+                "the setback asked along the edge must be more than {} mm: the rounds' rails \
+                 cross there",
                 least.mm()
             ),
             Self::TooLong { largest, .. } => write!(
@@ -4287,7 +4311,10 @@ pub fn setbacks(
         let r = mine.radius;
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
-            Some(d) if !(d.mm() >= least * (1.0 - 1e-12)) => {
+            // a setback at the crossing leaves the rails crossing at their ends, with no
+            // corner region between them: it must reach past it (the pin's `past_crossing`,
+            // #28329), to the rounding of the crossing's closed form, as before
+            Some(d) if !(d.mm() >= past_crossing(least) * (1.0 - 1e-12)) => {
                 return Err(SetbackError::TooShort {
                     edge: e,
                     least: Length::from_mm(least),
@@ -4464,6 +4491,15 @@ struct Clearing {
     least: f64,
     /// On each face, the unit direction into it square to `e`.
     into: [Vec3; 2],
+}
+
+/// The least setback that reaches past rails crossing `least` along an edge from its corner:
+/// a millionth of `least` past it (of a unit, below one). A setback at the crossing leaves
+/// the rails crossing at their ends, with no corner region between them, and the crossing is
+/// known only to the rails' accuracy (the pin's `blend_setback::past_crossing` and its
+/// millionth, #28329).
+fn past_crossing(least: f64) -> f64 {
+    least + 1.0e-6 * least.abs().max(1.0)
 }
 
 /// The least setback of round `e` at its end `v`, where `blended` are the rounds there

@@ -539,6 +539,40 @@ fn a_tilted_chains_sweep_walls_are_asked_as_their_nets() {
     }
 }
 
+/// PF2461 (check-walls-4): round the quarter turn the tilted chain's walls are fitted within
+/// about `2.4e-6` and `5e-6` of their definitions (`3.6e-6` and `5e-6` facing back), so the
+/// nets' pads alone leave no band along the crease the walls share (each side's accuracy on
+/// its net holds twice its pad), and the ask along it ended unresolved by the chain's corner
+/// (`SsiRefused`, `Unresolved` near `y = 3.96` and `y = -3.98`). The bands there read the walls'
+/// definitions, whose points are the faces' (scx-check `band` module doc, "Procedural
+/// definitions"): no pair is refused. The crease's radial order at its start, left
+/// `Enclosure` while a path sweep's normal had no enclosure, is decided on the walls'
+/// definitions' partials (PF2477, check-walls-5: scx-surface `Surface::normal_over`).
+#[test]
+fn a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    for back in [false, true] {
+        let (body, _) = swept_procedural(&bent, &tilted(back), &[quarter()]);
+        let pads: Vec<f64> = body
+            .faces()
+            .filter_map(|f| match f.surface() {
+                scx_surface::Surface::Procedural(p) => Some(p.bound()),
+                _ => None,
+            })
+            .collect();
+        let [a, b] = <[f64; 2]>::try_from(pads).unwrap();
+        // twice each pad, and the smaller once more, past the allowance
+        assert!(2.0 * (a + b + a.min(b)) >= 1e-5, "back {back}: {a:e} {b:e}");
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{found:?}");
+        assert!(
+            found.undecided.is_empty(),
+            "back {back}: {:?}",
+            found.undecided
+        );
+    }
+}
+
 /// KC-18 item 2 with KC-2: a chain drawn part way along the path, its plane crossing it, is
 /// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
 /// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to

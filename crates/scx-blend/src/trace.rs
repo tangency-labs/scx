@@ -6587,8 +6587,15 @@ impl<'a> Tracer<'a> {
                                 (Some(x), _) => Some(x),
                                 // held at the leg's limit, never read back on the face: no
                                 // touch that returned, so the rail crossed (where the leg ends,
-                                // at a join or a vertex, the march's own reading decides)
-                                (None, Some(h)) if t1 == limit && knot.t() == t1 => {
+                                // at a join or a vertex, the march's own reading decides). On
+                                // a closed edge the limit at its own vertex is no end: the rail
+                                // runs on across it into the other leg, from the same foot, so
+                                // a foot held there is a touch (row PF2463)
+                                (None, Some(h))
+                                    if t1 == limit
+                                        && knot.t() == t1
+                                        && !here.runs_on_round(join) =>
+                                {
                                     if h.spans < leg.spans.len()
                                         && let Some(r) = rewound.get_mut(j)
                                     {
@@ -7358,6 +7365,16 @@ impl<'a> Tracer<'a> {
                 self.first_exit(j, ends, [m, to], end, depth - 1, track, budget, stop)
             }
         }
+    }
+
+    /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at
+    /// its own vertex (joined there to nothing, or to itself), so both legs end at that one
+    /// vertex and the rail runs on across it from one leg into the other (row PF2463).
+    fn runs_on_round(&self, join: Option<VertexId>) -> bool {
+        self.body.edge(self.edge).is_some_and(|e| {
+            let v = e.start().id();
+            v == e.end().id() && join.is_none_or(|j| j == v)
+        })
     }
 
     /// Whether the foot of rail `j` at `end`, read outside its face, is still on it: within the

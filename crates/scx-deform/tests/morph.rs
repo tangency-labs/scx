@@ -448,7 +448,7 @@ fn directional_identity(x: f64) -> (SurfaceMorph, Brep) {
         Reference::of_face(&b, bf).unwrap(),
         Reference::of_face(&b2, bf2).unwrap(),
         along,
-        Carry::NormalToNormal,
+        Carry::Translate,
         1.0,
     );
     let frame = Frame::new(
@@ -483,6 +483,79 @@ fn directional_identity_needs_the_body_over_the_base() {
     assert_eq!(
         run(&past, &same, Faces::All, 1e-2).err(),
         Some(MorphError::Refused(MorphRefusal::Miss))
+    );
+}
+
+/// The pin's `directional_projection_encloses_a_box_inside_the_domain` (#27527): along `+z`
+/// from a plane onto itself, a box inside the domain is the identity image, its volume kept
+/// to the closed form and its exact planes kept.
+#[test]
+fn directional_projection_keeps_a_block_inside_the_domain() {
+    let d = square(0.0, 10.0);
+    let along = Projection::Along {
+        direction: direction(Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+        within: mm(1e-4),
+    };
+    let m = map(
+        reference(xy(), d),
+        reference(xy(), d),
+        along,
+        Carry::Translate,
+        1.0,
+    );
+    let frame = Frame::new(
+        Point3::new(2.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = made::block(&frame, [6.0, 6.0, 1.0].map(mm), &Document::default())
+        .unwrap()
+        .body;
+    let out = run(&b, &m, Faces::All, 1e-4).unwrap();
+    assert!(kinds(&out).iter().all(|k| *k == "plane"));
+    assert_eq!(points(&out), points(&b));
+    assert!((vol(&out) - 36.0).abs() <= 1e-9, "volume {}", vol(&out));
+}
+
+/// The pin's `oblique_direction_normal_to_normal_on_one_plane_is_not_the_identity`
+/// (#27527): along `d = (1, 0, 1)/sqrt 2` onto `z = 0` and back up the normal,
+/// `(x, y, z)` goes to `(x - z, y, sqrt 2 z)`, a shear that scales volumes by `sqrt 2`; an
+/// identical base and control are not the identity under it.
+#[test]
+fn oblique_normal_to_normal_on_one_plane_is_not_the_identity() {
+    let d = square(0.0, 10.0);
+    let along = Projection::Along {
+        direction: direction(Vec3::new(1.0, 0.0, 1.0)).unwrap(),
+        within: mm(1e-4),
+    };
+    let m = map(
+        reference(xy(), d),
+        reference(xy(), d),
+        along,
+        Carry::NormalToNormal,
+        1.0,
+    );
+    let root2 = core::f64::consts::SQRT_2;
+    near(
+        at(&m, Point3::new(5.0, 5.0, 1.0)).unwrap(),
+        Point3::new(4.0, 5.0, root2),
+        1e-9,
+    );
+    let frame = Frame::new(
+        Point3::new(4.0, 4.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = made::block(&frame, [2.0, 2.0, 1.0].map(mm), &Document::default())
+        .unwrap()
+        .body;
+    let out = run(&b, &m, Faces::All, 1e-4).unwrap();
+    assert!(
+        (vol(&out) - 4.0 * root2).abs() <= 1e-6,
+        "volume {}",
+        vol(&out)
     );
 }
 
