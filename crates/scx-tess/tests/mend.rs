@@ -739,7 +739,7 @@ fn holes_that_touch_at_a_vertex_are_no_body() {
 /// boolean and kept as a record. Its band is a face of a cylinder, its boundary in the
 /// face's pcurves, and the mesh is whole at each chord: closed, outward, unfolded, with the
 /// volume `pi 10^2 0.04` (the plane gap is odd in x, so its mean over the disc is 0.04).
-/// A body that does refuse on a curved face is what this row still waits for.
+/// One whose chords do cross on a curved face is the test after it (TG153).
 #[test]
 fn edges_of_a_curved_face_closer_than_their_chords_sag_mesh_whole() {
     let b = read(include_str!("data/thin_slab_on_a_cylinder.txt"));
@@ -753,4 +753,33 @@ fn edges_of_a_curved_face_closer_than_their_chords_sag_mesh_whole() {
         let m = mesh(&b, &s).unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
         sound(&m, chord, area, volume);
     }
+}
+
+/// Row `TG153` (bodyq 12): the pin's `untangle` on a curved face. A cylinder of radius 10
+/// between two planes `z = 0.3 x` and `z = 0.5 x + 2.003` is 0.003 thick at `x = -10` (the
+/// middle of its wall, away from the seam), closer than the chords of the two ellipse edges
+/// sag. The edges are sampled apart, so at these chords the band's boundary crosses itself in
+/// its (u, v) and the face is refused; the mend cuts both chords on their curves at the
+/// crossing (the curves are proved apart) and the mesh is whole: closed, outward, unfolded,
+/// within the chord, with the volume `pi 10^2 2.003` (the planes' difference is odd in x, so
+/// its mean over the disc is the constant). Counted by instrumenting `boundary::found` (not
+/// kept): at 0.03, 0.05, 0.07, 0.1 and 0.15 the band's mend cuts, 4 or 8 at a time; at the
+/// other chords the chords do not cross and nothing is mended. A plan holds the same mesh.
+#[test]
+fn a_near_miss_on_a_curved_face_is_cut_where_the_chords_cross_and_the_mesh_is_whole() {
+    let b = read(include_str!("data/slab_pinched_on_a_cylinder.txt"));
+    let (area, volume) = measure(&b);
+    close_to(volume, core::f64::consts::PI * 100.0 * 2.003, 1e-9);
+    for chord in [0.03, 0.05, 0.07, 0.1, 0.15] {
+        let s = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let m = mesh(&b, &s).unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
+        sound(&m, chord, area, volume);
+        let (p, stats) = plan(&b, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(stats.unmeshed.is_empty(), "chord {chord}: {stats:?}");
+        assert_eq!(p, m, "chord {chord}");
+    }
+}
+
+fn close_to(a: f64, b: f64, rel: f64) {
+    assert!((a - b).abs() <= rel * b.abs(), "{a} vs {b}");
 }
