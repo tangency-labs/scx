@@ -210,6 +210,7 @@ mod setback;
 mod setback_fill;
 mod setback_insert;
 mod setback_overlap;
+mod shallow_ellipse_boss;
 mod sharp_lip_chamfer;
 mod sheet_tube;
 mod short_edge_mitre;
