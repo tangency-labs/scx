@@ -741,13 +741,9 @@ rows! {
     bossfoot_1in_1out_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.5], Z), split(BOSS, [0.0, 0.0, 18.0], Z)], &[];
 
     // two and three strips inside the band
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
     #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_2strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.0], Z)], &[];
@@ -757,17 +753,11 @@ rows! {
     cylrim_3strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
     #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_3strips_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_round: LBlock, Round, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_chamfer: LBlock, Chamfer, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
     #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_2strips_cyl_round: BossFoot, Round, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 12.0], Z)], &[];

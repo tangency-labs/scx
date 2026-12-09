@@ -626,26 +626,69 @@ fn tools_on_one_stretch_make_one_edge_of_both() {
     assert_eq!(cuts.len(), 2);
 }
 
+/// PF2456: two tools whose cuts of a face share part of a stretch are merged as the pin's
+/// `merge_curves_on_surface` merges a later curve onto the edge an earlier one made: each cut
+/// is parted where the other ends inside it, and the shared stretch is one edge made by both.
 #[test]
-fn tools_sharing_part_of_a_stretch_are_refused() {
-    // The strip's cut of the top runs from y = 0 to 5 along the plane x = 5's, which runs
-    // on to y = 10: neither is the other's stretch whole.
+fn tools_sharing_part_of_a_stretch_share_one_edge() {
+    // The strip's cut of the top runs from y = 0 to 5 along the plane x = 5's, which runs on
+    // to y = 10; the inner strip's from y = 2 to 5, both its ends inside the plane's.
+    const INNER: [[f64; 3]; 4] = [
+        [5.0, 2.0, -1.0],
+        [5.0, 5.0, -1.0],
+        [5.0, 5.0, 11.0],
+        [5.0, 2.0, 11.0],
+    ];
     let doc = Document::default();
     let body = cuboid([0.0; 3], [10.0; 3], doc);
     let top = face_at(&body, 2, 10.0);
-    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
-    let tool = Tool::Sheet {
-        sheet: &strip,
-        facing: sf[0],
-    };
     let x5 = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
-    assert_eq!(
-        cut(&body, &[top], &[Tool::Surface(&x5), tool]).unwrap_err(),
-        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolsOverlap {
-            tools: [0, 1],
-            face: top
-        }))
-    );
+    for (poly, spans) in [
+        (&STRIP, [[0.0, 5.0], [5.0, 10.0]].as_slice()),
+        (&INNER, &[[0.0, 2.0], [2.0, 5.0], [5.0, 10.0]]),
+    ] {
+        // The shared stretch is the piece before y = 5.
+        let shared = spans.len() - 2;
+        let (strip, sf) = sheet(&[(poly, [1.0, 0.0, 0.0])], doc);
+        let tool = Tool::Sheet {
+            sheet: &strip,
+            facing: sf[0],
+        };
+        // Either order: the plane first, or the strip.
+        for (tools, plane_op) in [
+            ([Tool::Surface(&x5), tool], 1),
+            ([tool, Tool::Surface(&x5)], 2),
+        ] {
+            let done = cut(&body, &[top], &tools).unwrap();
+            covers(&body, &[top], &done);
+            same(&piece_areas(&done, top), &[50.0, 50.0]);
+            let mut cuts: Vec<(f64, f64, Vec<u32>)> = made(&done)
+                .into_iter()
+                .filter(|&(e, _)| (mid_of(&done, e).z - 10.0).abs() < 1e-9)
+                .map(|(e, mut t)| {
+                    t.sort_unstable();
+                    let edge = done.body.edge(e).unwrap();
+                    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                        panic!("a cut is a curve");
+                    };
+                    let (p, q) = (curve.point(interval.min()).y, curve.point(interval.max()).y);
+                    (p.min(q), p.max(q), t)
+                })
+                .collect();
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(cuts.len(), spans.len(), "{cuts:?}");
+            for (n, (c, s)) in cuts.iter().zip(spans).enumerate() {
+                close(c.0, s[0]);
+                close(c.1, s[1]);
+                let by = if n == shared {
+                    vec![1, 2]
+                } else {
+                    vec![plane_op]
+                };
+                assert_eq!(c.2, by, "{cuts:?}");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -767,6 +810,48 @@ fn a_top_face_by_a_nurbs_patch() {
             ..
         }))
     ));
+}
+
+/// PF2456: a NURBS tool whose cut of the top runs along the plane x = 5's from y = 3 to 7
+/// and leaves it at both ends (a degree-1 patch through (2, -5), (5, 3), (5, 7), (8, 15)):
+/// neither cut ends inside the other, so both are parted where the curves part, and the
+/// shared stretch is one edge made by both. The two triangles between the cuts are
+/// (3.875, 0), (5, 0), (5, 3) and (5, 7), (5, 10), (6.125, 10), each 1.6875.
+#[test]
+fn a_nurbs_cut_running_along_a_plane_s_for_a_stretch() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let u = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+    let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut rows = Vec::new();
+    for [x, y] in [[2.0, -5.0], [5.0, 3.0], [5.0, 7.0], [8.0, 15.0]] {
+        rows.extend([[x, y, -5.0], [x, y, 15.0]]);
+    }
+    let net = scx_nurbs_surface::Net::new(4, 2, rows).unwrap();
+    let bent = Surface::Nurbs(std::sync::Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap(),
+    ));
+    let x5 = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    for tools in [
+        [Tool::Surface(&x5), Tool::Surface(&bent)],
+        [Tool::Surface(&bent), Tool::Surface(&x5)],
+    ] {
+        let done = cut(&body, &[top], &tools).unwrap();
+        covers(&body, &[top], &done);
+        same(
+            &piece_areas(&done, top),
+            want(&mut [1.6875, 1.6875, 48.3125, 48.3125]),
+        );
+        let both: Vec<_> = made(&done)
+            .into_iter()
+            .filter(|(_, t)| t.len() == 2)
+            .collect();
+        assert_eq!(both.len(), 1, "{both:?}");
+        let m = mid_of(&done, both[0].0);
+        close(m.x, 5.0);
+        close(m.y, 5.0);
+    }
 }
 
 #[test]
