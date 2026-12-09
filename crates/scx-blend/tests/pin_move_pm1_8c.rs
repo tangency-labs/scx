@@ -610,11 +610,43 @@ fn a_smooth_end_across_a_sloped_step_builds() {
             let case = format!("mirror_x {mirror_x} r {r}");
             let made = round(&part, vec![e1], r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
-            assert_eq!(made.faces().len(), 11, "{case}");
+            // the pin's counts: faces, edges, vertices
+            let counts = [
+                made.faces().len(),
+                made.edges().len(),
+                made.vertices().len(),
+            ];
+            assert_eq!(counts, [11, 26, 17], "{case}");
             let taken = before - vol(&made);
             // both volumes are asked to 1e-12 of the part's
             let off = (taken - step_spandrel(r)).abs();
             assert!(off <= 2e-12 * before, "{case}: {taken}");
+            // row PF2525: the round's cap and the cheek's side share the plane through the
+            // step corner; the cap ends at the web's front (y >= 0) and the side at the
+            // round's section (y <= 0), so the two never cover one sheet twice
+            let x_end = if mirror_x { 4.0 } else { 16.0 };
+            let mut on_end: Vec<[f64; 2]> = Vec::new();
+            for f in made.faces() {
+                let ys: Vec<Point3> = f
+                    .uses()
+                    .flat_map(|u| {
+                        let [a, b] = made.edge(u.record().edge).unwrap().ends();
+                        [a, b].map(|v| made.vertex(v).unwrap().point())
+                    })
+                    .collect();
+                if ys.iter().all(|p| (p.x - x_end).abs() <= 1e-9) {
+                    let lo = ys.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                    let hi = ys.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+                    on_end.push([lo, hi]);
+                }
+            }
+            on_end.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let [side, cap] = on_end.as_slice() else {
+                panic!("{case}: {on_end:?}");
+            };
+            assert!(side[1] <= 1e-9 && cap[0] >= -1e-9, "{case}: {on_end:?}");
+            let full = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+            assert!(full.is_clean(), "{case}: {full:?}");
         }
     }
 }
