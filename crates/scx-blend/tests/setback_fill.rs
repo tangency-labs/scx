@@ -15,8 +15,8 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, Corner, FillError, FillMade, HoleError, PlanarFillRefusal,
-    ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackFill,
-    Size, g1_scale, plan, scaled_options, setback_fill,
+    ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackError,
+    SetbackFill, Size, g1_scale, plan, scaled_options, setback_fill,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -264,8 +264,8 @@ fn the_fill_of_unequal_rounds_is_g1_and_repeats() {
 /// The scale search with the fill building as its predicate: for equal rounds it holds at the
 /// grid's first scale (proved least by being first); for radii 1, 2 and 3 the least scale
 /// found is past it and not claimed least, the fill there built and the one a thousandth
-/// below not; with x's setback at its least the hole is pinched at scale 1, and the same
-/// holds of what is found.
+/// below not; with x's setback at its least it does not reach past its rails' crossing and is
+/// refused before any scale is tried (the pin's `RailsCross`, #28329).
 #[test]
 fn the_g1_scale_search_takes_the_fill_unchanged() {
     let body = block();
@@ -309,7 +309,9 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
     );
     let unequal = search(&BlendOptions::default());
     eprintln!("g1 scale of radii 1, 2, 3: {unequal:?}");
-    let pinched = BlendOptions {
+    // x's setback at its least (3) does not reach past its rails' crossing: refused before
+    // any scale is tried (the pin's `RailsCross`, #28329)
+    let at_least = BlendOptions {
         setbacks: vec![SetBack {
             edge: x,
             vertex: None,
@@ -317,24 +319,24 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
         }],
         ..BlendOptions::default()
     };
-    let found = search(&pinched);
-    eprintln!("g1 scale from the least: {found:?}");
-    let g1_at = |k: f64| {
-        let at = scaled_options(&body, &plan, &asks, corner, &pinched, k).unwrap();
-        match setback_fill(
-            &body,
-            &plan,
-            &asks,
-            corner,
-            &at,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        ) {
-            Ok(f) => f.is_g1(),
-            Err(FillError::Hole(HoleError::Pinched { .. }) | FillError::Planar(_)) => false,
-            Err(e) => panic!("{e:?}"),
-        }
-    };
+    let err = g1_scale(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &at_least,
+        ScaleGrid::THOUSANDTHS,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            FillError::Hole(HoleError::Setback(SetbackError::TooShort { edge, .. })) if edge == x
+        ),
+        "{err:?}"
+    );
     let g1_default = |k: f64| {
         let at = scaled_options(&body, &plan, &asks, corner, &BlendOptions::default(), k).unwrap();
         match setback_fill(
@@ -363,21 +365,6 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
     assert!(index > 1000);
     assert!(g1_default(scale));
     assert!(!g1_default(ScaleGrid::THOUSANDTHS.scale(index - 1)));
-    match found.found {
-        ScaleFound::At {
-            index,
-            scale,
-            claim,
-        } => {
-            assert_eq!(claim, ScaleClaim::Unproven(ScaleWhy::NotMonotone));
-            assert!(index > 1000);
-            assert!(g1_at(scale));
-            assert!(!g1_at(ScaleGrid::THOUSANDTHS.scale(index - 1)));
-        }
-        ScaleFound::Nowhere { claim } => {
-            assert_eq!(claim, ScaleClaim::Unproven(ScaleWhy::NotMonotone));
-        }
-    }
 }
 
 /// Row `BL14g`'s chord: a chamfer (distances 1 on the top face, 2 on `y = 10`) along x

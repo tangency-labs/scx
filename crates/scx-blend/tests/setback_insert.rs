@@ -23,9 +23,9 @@
 use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, InsertError, ScaleFound,
-    ScaleGrid, SetBack, SetbackWhy, Size, TooShortWhy, blend_with, g1_scale, plan, setback_fill,
-    setback_hole,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, HoleError, InsertError,
+    ScaleFound, ScaleGrid, SetBack, SetbackError, SetbackWhy, Size, TooShortWhy, blend_with,
+    g1_scale, plan, setback_fill, setback_hole,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -289,10 +289,9 @@ fn what_the_fill_does_not_take_stays_refused_by_name() {
 /// the default options, and checks it against the bounds above with each edge's section
 /// area `area` in place of `r² (1 − π/4)` and the hole's setbacks ([`setback_hole`]) grown
 /// ([`grown`]); the n-sided patch's every side's gap proved; twice, bit equal.
-fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
+fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
     let body = block();
     let edges = corner_edges(&body);
-    let opts = BlendOptions::default();
     let doc = Document::default();
     let planned = plan(
         &body,
@@ -307,8 +306,8 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let hole = setback_hole(&body, &planned, asks, corner, &opts).unwrap();
-    let k = grown(&body, asks, &opts);
+    let hole = setback_hole(&body, &planned, asks, corner, opts).unwrap();
+    let k = grown(&body, asks, opts);
     let s = edges.map(|e| {
         hole.setbacks
             .iter()
@@ -318,7 +317,7 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
             .mm()
             * k
     });
-    let a = run(&body, asks, &opts).unwrap();
+    let a = run(&body, asks, opts).unwrap();
     let out = &a.done.body;
     sound(out);
     assert_eq!(out.faces().len(), 15, "{area:?}");
@@ -342,7 +341,7 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
     let lower = upper - s[0] * s[1] * s[2];
     let v = vol(out);
     assert!(lower < v && v < upper, "{area:?}: {lower} < {v} < {upper}");
-    let b = run(&body, asks, &opts).unwrap();
+    let b = run(&body, asks, opts).unwrap();
     assert_eq!(
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
@@ -352,6 +351,9 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
 
 /// Row `BL14g`'s chord: a chamfer of distances `d₁` (on the top face) and `d₂` along x
 /// meeting rounds of radius 1 along y and z takes the triangle `d₁ d₂ / 2` off its run.
+/// Unasked, that corner is the pin's convex N x N patch (row `PF2442`,
+/// `chamfer_corner::chamfer_corners_off_the_closed_forms_are_routed_by_name`); the setback
+/// fill is the one asked, so each edge asks the setback the fill would choose.
 #[test]
 fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
     let body = block();
@@ -373,7 +375,34 @@ fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
             ask(vec![y], 1.0),
             ask(vec![z], 1.0),
         ];
-        corner_filled(&asks, [0.5 * d[0] * d[1], round, round]);
+        let body = block();
+        let planned = plan(
+            &body,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let corner = planned
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        let hole = setback_hole(&body, &planned, &asks, corner, &BlendOptions::default()).unwrap();
+        let opts = BlendOptions {
+            setbacks: hole
+                .setbacks
+                .iter()
+                .map(|s| SetBack {
+                    edge: s.edge,
+                    vertex: None,
+                    distance: s.chosen,
+                })
+                .collect(),
+            ..BlendOptions::default()
+        };
+        corner_filled(&asks, [0.5 * d[0] * d[1], round, round], &opts);
     }
 }
 
@@ -390,7 +419,11 @@ fn chord_width_rounds_at_a_block_corner_are_filled() {
     };
     let area = |w: f64| 0.5 * w * w * (1.0 - FRAC_PI_4);
     let asks = [width(x, 2.0), width(y, 3.0), width(z, 4.0)];
-    corner_filled(&asks, [area(2.0), area(3.0), area(4.0)]);
+    corner_filled(
+        &asks,
+        [area(2.0), area(3.0), area(4.0)],
+        &BlendOptions::default(),
+    );
 }
 
 /// Setbacks asked at the rule's own for rounds 1, 2 and 3 (3.25, 3.5 and 4.5, which the rule
@@ -489,4 +522,98 @@ fn a_setback_where_its_round_only_ends_is_refused() {
     sound(&b.done.body);
     let want = 1000.0 - (1.0 - FRAC_PI_4) * 10.0;
     assert!((vol(&b.done.body) - want).abs() < 1e-9 * want);
+}
+
+/// The pin app's r5 box corner (`a_setback_not_past_the_radius_is_refused_naming_the_least`,
+/// #28329 and #28330): the 60 x 40 x 20 box, r5 rounds on the three edges at `(60, 40, 20)`.
+///
+/// - A setback asked at 2 or 5 does not reach past where the rounds' rails cross, 5 along
+///   each edge (at the crossing they would cross at their ends): refused naming the crossing,
+///   before any fill (the pin's `RailsCross`).
+/// - Just past it (5.000005) and at 5.5 it is refused as too short for the graph fill to bend
+///   one way, naming the scale of it that builds, at most twice the one asked
+///   (`SetbackTooShort` `ConvexFill`); asked at the setback it names, the corner builds.
+///   5.5 names 5.9345, as the pin. 5.000005 names 5.935005935, where the pin names 5.940941:
+///   its traced rounds' fill is not certified at 5.935005935 (docs/12
+///   `setback-least-on-traced-rounds`); scx's exact rounds' fill is.
+/// - The bodies the pin builds (at 5.9345 and 5.940941) match its volumes (probed at
+///   ba1011fe0d) to 1e-9.
+#[test]
+fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = made::block(&frame, [mm(60.0), mm(40.0), mm(20.0)], &Document::default())
+        .unwrap()
+        .body;
+    let edges = [
+        p(30.0, 40.0, 20.0),
+        p(60.0, 20.0, 20.0),
+        p(60.0, 40.0, 10.0),
+    ]
+    .map(|q| edge_at(&body, q));
+    let asks = [ask(edges.to_vec(), 5.0)];
+    let at = |d: f64| BlendOptions {
+        setbacks: edges
+            .map(|edge| SetBack {
+                edge,
+                vertex: None,
+                distance: mm(d),
+            })
+            .to_vec(),
+        ..BlendOptions::default()
+    };
+    for asked in [2.0, 5.0] {
+        let err = run(&body, &asks, &at(asked)).unwrap_err();
+        let InsertError::Fill {
+            cause: FillError::Hole(HoleError::Setback(SetbackError::TooShort { least, .. })),
+            ..
+        } = err
+        else {
+            panic!("setback {asked}: {err:?}")
+        };
+        assert!(
+            (least.mm() - 5.0).abs() < 1e-9,
+            "setback {asked}: {least:?}"
+        );
+        assert_eq!(err.kind(), ErrorKind::Refused);
+    }
+    // the pin refuses 5.935005935 (no figure); at 5.9345 it builds this volume
+    for (asked, scale, pin) in [
+        (5.000_005, 1.187, None),
+        (5.5, 1.079, Some(47_374.286_104_309)),
+    ] {
+        let err = run(&body, &asks, &at(asked)).unwrap_err();
+        let InsertError::Fill {
+            cause:
+                FillError::SetbackTooShort {
+                    builds: Some(builds),
+                    why: TooShortWhy::ConvexFill,
+                },
+            ..
+        } = err
+        else {
+            panic!("setback {asked}: {err:?}")
+        };
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert_eq!(builds, scale, "setback {asked}");
+        let made = run(&body, &asks, &at(builds * asked)).unwrap();
+        sound(&made.done.body);
+        assert_eq!(made.fills.len(), 1);
+        if let Some(pin) = pin {
+            let v = vol(&made.done.body);
+            assert!(
+                (v - pin).abs() < 1e-9 * pin,
+                "setback {asked}: {v} vs {pin}"
+            );
+        }
+    }
+    // the setback the pin names for 5.000005 builds too, to its volume
+    let made = run(&body, &asks, &at(5.940_941)).unwrap();
+    sound(&made.done.body);
+    let v = vol(&made.done.body);
+    assert!((v - 47_372.610_212_906).abs() < 1e-9 * v, "{v}");
 }

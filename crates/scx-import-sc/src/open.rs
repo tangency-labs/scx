@@ -396,8 +396,16 @@ fn settle(
     raised: &mut Vec<Raise>,
     reversed: &mut Vec<ShellId>,
 ) -> Result<Brep, FinishCause> {
-    // Each target raised, its raise's index in `raised`, its gap and how often.
-    let mut done: Vec<(Off, usize, f64, u32)> = Vec::new();
+    // Each target raised, its raise's index in `raised`, its gap and how often: a vertex the
+    // build raised for a curve end off it (`raise_ends`) is one raised already.
+    let mut done: Vec<(Off, usize, f64, u32)> = raised
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r.entity {
+            Entity::Vertex(v) => Some((Off::Vertex(v), i, r.after.length().mm(), 1)),
+            _ => None,
+        })
+        .collect();
     loop {
         let u = match draft.finish(&doc) {
             Ok((body, _)) => return Ok(body),

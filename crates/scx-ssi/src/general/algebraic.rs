@@ -312,6 +312,7 @@ fn form_traced(
                     && l.mm() > br.certificate.curve.to_surfaces().mm()
                 {
                     br.certificate.curve = CurveBound::ToSurfaces(*l);
+                    br.certificate.away = None;
                 }
             }
             Ok(Some(t))
