@@ -67152,6 +67152,12 @@ Ledger: `has_degenerate_control_point_row` note. sampled: none (the clearing is 
 - **Cost.** No kernel code changed: no op cost moves. Test time: the three tests run in 0.05 s together.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's refusal of the tight-ended riser is a missing proof, not a wrong answer). pin-shape: none.
+## blend-roll-refusal-1 port slice 1 as built (12-09, PF1258): the band cut check
+
+- The pin's `BandCutsThePart` (the cut half of `refuse_blends_cutting_the_part`) is now in `scx_blend::band_cut`. It runs in `insert::blend_metered` after the trace and before the build (where the pin's comes, after its trace and corner refusals): 32 sections per asked convex edge, the chain's one ball, kept or cut by the middle's class and plane crossings, `leave_foreign_sections_unjudged`, the #21937 `beyond` flags along the asked chain, and halving with 40 bisections for the fit. The ported WIP of area-pf18-3 and area-pf19-1 was rebased onto the `At` trace and `contacts_along`. The break-through half stays `room::room`.
+- Not the pin's (ruled 12-09): a cutting run with no kept section on its own edge is judged for foreign reach against the kept section of the chain link across that end. On 21937#2 the pin's only cuts are balls 3.3 to 3.6 off edge 25, on the faces' far extensions (bug:band-cut-foreign-sections). scx finds no section there, so it refuses later by name (NotLine), not TooLarge 0.9597791.
+- Sampled: Owed::BandCutSections (146), proof owed in its doc.
+- Tests: the pin's three `leave_foreign_sections_unjudged` unit tests, one chain-across unit test, and the four wr696 bridged-block cases (tests/band_cut.rs).
 ## check-walls-3 slice 1 as built (12-06, area-check-walls-3-1): drafted walls fitted within a tenth of the zone (PF2460, part 1)
 
 - **Why.** scx-taper fitted each `DraftWall` net at `res.approx()` (half the zone); its certified bound came out at about 4.99e-6, so with check-walls-2's nets (`acc + 2·pad`) a wall's accuracy on its net reached the 1e-5 allowance and the full check refused every pair it is in before asking anything.
