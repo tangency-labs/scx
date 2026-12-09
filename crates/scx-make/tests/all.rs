@@ -145,5 +145,6 @@ mod tangent_chain;
 mod thread_on_shank;
 mod torus_profiles;
 mod tp_kernel_d;
+mod utah_teapot;
 mod vertex_on_spline_rim;
 mod wedge;
