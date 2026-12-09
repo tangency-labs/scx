@@ -73,7 +73,7 @@ fn arch() -> Surface {
 #[test]
 fn the_arch_floor_excludes_a_near_target_and_its_foot_is_the_closed_form() {
     let s = arch();
-    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let p = Point3::new(0.5, 0.5, -10.0);
     let exact = 100.25_f64.sqrt();
     let tol = 1e-6;
@@ -122,7 +122,7 @@ fn a_patch_with_a_point_within_the_target_has_a_foot_no_farther() {
         3,
         points,
     );
-    let dom = Extent2d::from_bounds(u0, 0.0, u1, 1.0);
+    let dom = Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap();
     let p = Point3::new(1.9758618749156707, 1.5474606483386255, 1.8929611293797999);
     let tol = 2.1396832703821572e-6;
     let target = 1.847;
