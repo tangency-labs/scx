@@ -66177,6 +66177,29 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
   21687 360,042,330 -> 360,052,780 (+10,450, +0.003%; whole rig case incl. its check).
 - sampled: none. retries: none. slow-downs: one pass over each face's uses per lies_on call
   (+0.003% on 21687). pin-shape: none. solidcore bugs: none.
+
+### face-accuracy-5 slice 2 as built (12-09, PF2329 S3: scx-boolean met, trim pick, net place)
+
+- `scx_boolean::imprint::met` (a draft edge's coincidence with the other operand's face, read
+  by the loop writer's off-surface record and `build`'s plane runs), `trim::picked_regions`
+  (the ambiguous-pick coincidence of the two nearest regions' faces) and `faceface::place`'s
+  early Outside on a NURBS face (a sample past the net's rim) read `Face::rim_accuracy`, the
+  whole rim's largest record. Each now reads `geom::accuracy_near` (slice 1) at the place it
+  tests: met over the edge's enclosure grown by its own record and its ends' gap (an edge that
+  cannot be boxed reads the whole rim, as before); the pick at each face's own picked foot;
+  place at the sample. A sample in a vertex's ball or by a recorded edge still reads that
+  record (the Near branch's end test is unchanged).
+- Tests (each fails on the old reader, checked): `imprint::met_tests::an_edge_meets_a_face_by_the_rim_records_near_it`,
+  `trim::pick_tests::a_pick_reads_rim_records_only_where_its_feet_are`,
+  `faceface::place_tests::a_sample_off_a_net_reads_rim_records_only_near_them` (unit blocks,
+  a far top edge recorded 1e-3; the NURBS case writes the top as its NURBS image). Removed: none.
+- Corpus: scx-boolean's test program passes (870); booleans corpus and pin-test gates pass, no
+  line better or worse; t_rig `booleans/` (170 cases) the same as blessed.
+- Cost (instructions:u, one pinned core, one run): `booleans_corpus_progress` 2,946.634G ->
+  2,946.404G (-0.008%, noise).
+- sampled: none. retries: none. slow-downs: none measured (met boxes one edge per off-surface
+  record; place and pick one pass over a face's uses per read). pin-shape: none. solidcore
+  bugs: none.
 ## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
 
 Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
