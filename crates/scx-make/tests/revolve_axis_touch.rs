@@ -31,7 +31,7 @@ use scx_make::{Turn, Wall, block, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -198,4 +198,55 @@ fn a_box_through_the_pole_meets_the_split_walls() {
         "{cut} + {common} against {a}"
     );
     assert!(common > 0.0 && common < b);
+}
+
+/// A whole circle touching the axis sweeps the same horn torus wherever its seam lies (the
+/// pin's `full_tangent_circle_revolve_is_independent_of_profile_seam`, solidcore#27744 from
+/// SolidCraft#24225; scx seams a whole touching circle at the touch, so its one wall has the
+/// pole on its boundary). Circles of radius 10 about `(c, 15.91)`: touching the axis on
+/// either side, a hair off it (within the resolution, so touching) and 0.01 off it (a ring
+/// torus); seams along the radius either way and along the axis. Truth: Pappus,
+/// `2 pi^2 |c| r^2`.
+#[test]
+fn a_whole_circle_touching_the_axis_sweeps_one_torus_whatever_its_seam() {
+    let r = 10.0;
+    let up = UnitVec2::Y;
+    let (right, left) = (UnitVec2::X, UnitVec2::X.perp().perp());
+    for (c, seam) in [
+        (-10.0, right),
+        (10.01, right),
+        (10.0, left),
+        (10.0, right),
+        (10.0, up),
+        (10.000_000_000_1, right),
+    ] {
+        let what = format!("centre {c}, seam {seam:?}");
+        let circle = Segment::circle_from(Point2::new(c, 15.91), r, seam, Sense::Forward);
+        let region = Region::new(vec![circle], vec![], Document::default().resolution()).unwrap();
+        let m = revolve(
+            &region,
+            &frame(),
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let doc = Document::default();
+        scx_check::contract(&m.body, &mut PlainCx::new().cx(&doc), Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+        let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.undecided.is_empty(), "{what}: {found:?}");
+        for f in &found.list {
+            assert!(
+                matches!(f, Finding::VertexNotManifold { pieces: 2, .. }),
+                "{what}: {found:?}"
+            );
+        }
+        assert_eq!(m.body.regions().len(), 2, "{what}: one solid and the void");
+        let v = volume(&m.body);
+        let truth = 2.0 * PI * PI * c.abs() * r * r;
+        assert!(
+            (v - truth).abs() <= 1e-9 * truth,
+            "{what}: {v} against {truth}"
+        );
+    }
 }

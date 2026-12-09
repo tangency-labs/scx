@@ -191,7 +191,13 @@
 //! and tube that the intersector cannot resolve (row `PF2307`, `touching_flat` r14/r15). So the
 //! ball is sized up front to hold the certified image of the uv hull of the foot and the
 //! runs' pcurve enclosures (`corner::reach_toward`), and the hole then grows each side the
-//! runs lie beyond on its own (`corner::hole`). The search's balls
+//! runs lie beyond on its own (`corner::hole`). That square keeps its width across the run,
+//! so where the ball is sized by the run's reach alone its corner across the run's far end
+//! leaves the ball first and the square stops short of the kept tube, a column of the face
+//! 0.025 wide on the shelled box's top beside its corner patches, where the faces touch along
+//! the joint (row `PF2458`). So the runs' own hull with the foot, as narrow across as their
+//! enclosures and within the reach the ball was sized to, is taken out of the asks beside the
+//! square where its image lies in the ball (`corner::run_hole`). The search's balls
 //! ("Shared corners") reach as far too (row `PF1983`): a branch the asks still traced in the
 //! run, beside the hole, is decided by the ball that sized it. At other vertices of
 //! a shared edge the bands decide what lies near the joint, and no ball is proved. A blend
@@ -1029,11 +1035,28 @@ fn pair(
             ) else {
                 continue;
             };
+            // Each face's hole and, where a tube dropped a run at the vertex, the run's own
+            // hull beside it (`corner::run_hole`, row PF2458): the square about the foot stops
+            // where its far corner across the run leaves the ball, short of the kept tube.
+            // A face with the square alone is cut by it as before ([`corner::less`]).
+            let holes = [(a, 0, ea, ha), (b, 1, eb, hb)].map(|(f, j, uv, h)| {
+                let run = towards
+                    .get(j)
+                    .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
+                let mut hs = vec![h];
+                hs.extend(run);
+                hs
+            });
+            let less = |bx: Extent2d, hs: &[Extent2d]| match hs {
+                [h] => corner::less(bx, *h),
+                _ => corner::less_all(bx, hs),
+            };
+            let [holes_a, holes_b] = holes;
             asked = asked
                 .iter()
                 .flat_map(|&(x, y)| {
-                    let ys = corner::less(y, hb);
-                    corner::less(x, ha)
+                    let ys = less(y, &holes_b);
+                    less(x, &holes_a)
                         .into_iter()
                         .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
                 })

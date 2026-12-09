@@ -389,7 +389,16 @@ fn lone(
             }
             (rows, Some(sites))
         };
-        let surface = across_one(&rows, &across.work, &v_at, u0)?;
+        // A side the curve across leaves uncrossed, where every section ends at one point, is
+        // that point, as in a loft (#27655, solidcraft#17053: two sections that meet at one
+        // end and the curve across their other ends). Left so, `V - T` carries the curve's sag
+        // along the patch to it, and sections met only to rounding leave a side that long.
+        let surface = met_ends(
+            across_one(&rows, &across.work, &v_at, u0)?,
+            &strands,
+            [u0 != 0.0, u0 != 1.0],
+            zone,
+        )?;
         let mut bounds = Vec::with_capacity(m + 1);
         reached = SpanBound::Bounded(Length::from_mm(0.0));
         for (k, (c, &v)) in strands.iter().zip(&v_at).enumerate() {
@@ -930,7 +939,12 @@ pub(super) fn loft_curves_within(
     let q = CROSS_DEGREE.min(strands.len() - 1);
     let skin =
         interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
-    let surface = met_ends(skin_surface(&skin)?, &strands, doc.resolution().zone().mm())?;
+    let surface = met_ends(
+        skin_surface(&skin)?,
+        &strands,
+        [true; 2],
+        doc.resolution().zone().mm(),
+    )?;
     loft_face_of(surface, &strands, &v_at, cx, budget, stop)
 }
 
@@ -945,17 +959,23 @@ pub(super) fn loft_curves_within(
 /// rounding left it: the surface turns through an angle along it, its normal there is not the
 /// patch's, and no offset of the face is regular. The ends meet within the zone of the first
 /// (the side the face's vertex stands for); the curves' bounds from the surface are taken
-/// after, so they carry the move.
+/// after, so they carry the move. Only the sides `free` names (the start, the end) are looked
+/// at: one crossed by a curve across stays as the curve takes it.
 pub(super) fn met_ends(
     surface: NurbsSurface<3>,
     strands: &[Strand],
+    free: [bool; 2],
     zone: f64,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let net = surface.points();
     let (nu, nv) = (net.nrows(), net.ncols());
     let mut points = net.points().to_vec();
     let mut moved = false;
-    for (s, row) in [(0.0, 0), (1.0, nu.saturating_sub(1))] {
+    for ((s, row), _) in [(0.0, 0), (1.0, nu.saturating_sub(1))]
+        .into_iter()
+        .zip(free)
+        .filter(|(_, f)| *f)
+    {
         let ends: Vec<Point3> = strands
             .iter()
             .map(|c| c.point(s))
