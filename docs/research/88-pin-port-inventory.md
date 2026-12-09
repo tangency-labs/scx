@@ -67584,6 +67584,20 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+### repin-curves port slice 2 as built (12-06, PF2183 closed-spline-interp)
+
+**Verify first.** scx had no counterpart. `fit::interpolate_closed` is the pin's `approx_closed_conditions`, a different method: an open fit on averaged knots, with both ends given the derivatives of a local fit about the seam. The pin's `closed_curve` (#3184) is the periodic spline through the loop: the inner knots are the inner parameters, and the first `p - 1` derivatives are unknowns held equal at the two ends. For example, the pin test's nine points on a circle give different curves under the two methods. The pin test had nothing to run against.
+
+**Built.** `scx_nurbs::fit::interpolate_periodic(data, t, degree) -> Result<Spline<N>, FitError>` (new `fit/periodic.rs`), whole, on the pin's route. It has value rows at the inner parameters and end-derivative difference rows (eq. 3.8, scaled by the mean step to the k). The seam control points go to the right-hand side, and the system is solved by dense elimination with partial pivoting. New typed refusals: `FitError::EvenDegree` and `FitError::TooManyPoints`. Pin constants are named at the site: `MAX_PERIODIC_POINTS` (1023) and the pivot floor 1e-14 (`FitError::Singular`).
+
+| pin | scx |
+|---|---|
+| `cad_nurbs::interpolation::closed_curve` | `fit::interpolate_periodic` (whole) |
+| `solidcore::geom::spline_interpolation::closed_curve` | duplicate (the kernel's error-mapping wrapper) |
+
+**Tests** (scx-nurbs `tests/fit_periodic.rs`): `a_closed_fit_continues_itself_across_its_seam` (the pin's, both scales), `degree_one_is_the_polygon_and_degree_five_runs_on` (added: degree 1 gives back the polygon; degree 5 matches four derivatives at the seam), and `refusals_are_typed` (the pin's three refusals plus degree 0, too many points, not finite, not increasing).
+
+sampled: none. retries: none. slow-downs: none (new op; no existing caller). solidcore bugs: none. pin-shape: the dense `O(m^3)` solve is the pin's. A cyclic banded solve (the value rows are banded, and only the `p - 1` end rows reach across) would take `O(m p^2)` and lift the 1023-point cap. Deferred: no caller is near the cap.
 ### repin-curves port slice 1 as built (12-06, PF2181 project-rational-joints)
 
 **Verify first.** scx had no counterpart: `NurbsCurve::remove_knots` takes out every removable knot (least move first), while the pin's `crv_reduce::without_smooth_joints` (#27859) takes out only copies of joints (interior knots held at least `p` times), joint by joint in parameter order. SolidCraft calls it on projected and intersected curve pieces, on a ruled strip's free edge and on joined Bezier pieces (the kernel adapter's `without_smooth_joints` and `join_bezier_pieces`). The pin test `smooth_joints_come_out_and_a_corner_stays` had nothing to run against in scx.
