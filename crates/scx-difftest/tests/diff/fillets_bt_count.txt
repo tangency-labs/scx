@@ -22,13 +22,13 @@
 13706-chamfer-cylinder-rim-to-the-apex-d5#3 built truth pin=built -
 13706-chamfer-octahedron-all-edges-in-one-call-d2-449#5 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#5 built - pin=built -
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 unsupported - pin=built BL16: blend_unrolled Partway
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 unsupported - pin=built BL16: blend_unrolled Partway
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#14 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#17 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#20 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 unsupported - pin=built BL16: blend_unrolled Partway
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 unsupported - pin=built BL16: blend_unrolled Partway
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 unsupported - pin=built geom_crossing
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#29 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 unsupported - pin=built geom_crossing
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 unsupported - pin=built geom_crossing

@@ -267,6 +267,7 @@ fillets_bt:17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 PF212
 fillets_bt:20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 PF2126: 10 s (12-08 blend-track stand-ins)
 fillets_bt:3366-shell-of-a-tapered-vase-with-a-3-mm-chamfered-rim-wall-2#3 PF2126: 11 s (12-08 blend-track stand-ins)
 fillets_bt:3374-fillet-second-bore-intersection-edge-after-the-first-r2#12 PF2126: 14 s (12-08 blend-track stand-ins)
+fillets_bt:3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 PF2126: 14 s (12-09 blend-station-3)
 fillets_bt:431-fillet-sloped-roof-rounded-block-top-loop-r12#6 PF2126: 15 s (12-08 blend-track stand-ins)
 fillets_pin_tests:pt-03563bbd57602ba1#0 PF2125: not done in 60 s (12-08 survey)
 fillets_pin_tests:pt-03f7d800b1b08368#0 PF2125: 91 s (12-08 pin_tests re-capture)
