@@ -71771,6 +71771,44 @@ Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base 
 - tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
 - sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
 
+## PF2562 as built (12-06, area-torus-box-1): a torus piece's side read about the axis turned to it
+
+**What.** `scx_surface::recognize::agree::opposed` (the side proof of PF2065 and PF2537) left
+a thin tube on a large core unsigned: on rig booleans/23062's half torus (major 500, minor
+0.5) a piece's box about the world axes is as wide as its arc, so the field `|r| w - R r`
+over it held zero until the last split and every piece ended `Singular` (Owed 180), about
+half a million pieces per face (SD287, SD290). A torus piece the first boxes leave unsigned is
+now read a second time (`turned_torus`): a frame turned to the piece about the axis (`e1`
+towards its middle, `e2 = z x e1`, `z`), the rows of `q = M w` enclosed by
+`Surface::along_form` (each row is linear in the point, so any vectors do), `|r|^2 = q^T (M
+M^T)^{-1} q - (2 - |z|^2) h^2` with the inverse held by `I - E` and the Neumann tail
+`|E|^2 / (1 - |E|)` (`E = M M^T - I`, rounding small, refused past 0.5), and the field as
+`(|r| - R) w + R h z`. Its distance from the core is then as wide as the piece's sagitta,
+not its arc. The given normal is met there with the piece's tight jet's `S_u x S_v`
+(`Surface::jet1_over`, Taylor met with Bernstein, PF1554): the plain Taylor normal over such
+a piece holds zero in every component. Every box is met with the first one, so a piece's sign
+is only ever added; the singular test still reads the first box, so no piece the first box
+called singular becomes undecided. A torus piece is split by its sagitta: halved across one
+side alone while its knot cell's bound on `|S_uu| du^2` (or `|S_vv| dv^2`), quartered at each
+halving, is more than four times the other's, else quartered; each side is halved
+`ANGLE_SPLITS` times at most, so the last pieces are the same as before. Other kinds are
+unchanged (first boxes, quarters).
+
+**Tests.** scx-surface recognize: `a_thin_tube_on_a_large_core_takes_its_side_in_few_pieces`
+(the torus 500/0.5 over a half turn of the core and the whole tube, its exact rational form:
+the kind's side and the turned kind's, nothing owed; 22,960 pieces where main took 541,460
+and owed `SingularPiece`). None removed.
+
+**Cost** (instructions:u, one pinned core, server main 67d6cc694 vs branch, difftest binary):
+rig booleans/23062-notch-through-thin-round-on-large-half-torus 582.4G -> 218.3G (main before
+IO2-1: 268.8G); `rig_corpus_progress` whole run 9889.7G -> 9354.3G (-5.4%; main before IO2-1:
+9725.7G); `booleans_corpus_progress` whole run 3017.9G -> 3014.4G (-0.1%). Every count file
+unchanged (all three runs pass their gates). The turned read costs a range and a tight jet on
+each torus piece the first boxes leave unsigned only; other kinds do no new work.
+
+sampled: none (no new site; the turned box is a certified enclosure; on the test torus
+nothing is owed where main owed `SingularPiece`). retries: none. slow-downs: none (see cost). solidcore bugs: none.
+pin-shape: none. Mapping: none (scx's own proof; no pin function moves; ledger unchanged).
 ## check-side-band-1 slice 2 as built (12-06, PF2564 class A)
 
 Ruled 12-09: a slanted side beside a provable side band gets a tube as wide as its certified offset from the side (`off`, no chosen factor), and rig 16806 must keep its verdict. In `band::laid_along`, when exactly one side is slanted (pcurve offset plus accuracy at least the allowance) and the other is a side band, the slanted side becomes a `Tube` with `reach = off`. Pairs where both sides are floored keep the crease's reach, as before.

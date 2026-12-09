@@ -1425,3 +1425,27 @@ fn a_strip_square_to_a_cylinder_takes_no_side() {
     let side = normals_oppose(&cyl, &strip, &over, &mut Budget::unlimited(), &Stop::new());
     assert_eq!(side.unwrap(), None);
 }
+
+/// Row `PF2562`: a thin tube on a large core (major 500, minor 0.5, the shape of rig
+/// booleans/23062's half torus), as its exact rational form over a half turn of the core and
+/// the whole tube, takes the torus's side with nothing left unread, in few pieces: each
+/// piece's field is read about the axis turned to the piece, so its box is as wide as the
+/// sagitta, not the arc (about the world axes even 256 pieces along the core are wider than
+/// the tube, and every piece ended singular at the last split).
+#[test]
+fn a_thin_tube_on_a_large_core_takes_its_side_in_few_pieces() {
+    let s = Surface::Torus(Torus::new(tilted(), mm(500.0), mm(0.5), Sense::Forward).unwrap());
+    let over = ext((0.0, 0.5), (0.0, 1.0));
+    let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+    let t = other_side(&s);
+    for (e, opposed) in [(&s, false), (&t, true)] {
+        let mut budget = Budget::unlimited();
+        let side = normals_oppose(e, &n, &over_n, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(side.opposed, opposed);
+        // 22,960 pieces as built; main took 541,460, each ending singular
+        assert!(budget.used() < 50_000, "{} pieces", budget.used());
+        assert!(side.owed.is_empty(), "{:?}", side.owed);
+    }
+}

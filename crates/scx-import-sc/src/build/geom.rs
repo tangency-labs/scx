@@ -852,8 +852,6 @@ fn form_opposes(
     .unwrap_or(d);
     let form = Surface::Nurbs(std::sync::Arc::new(n));
     let over = to_poles(over, d, poles);
-    // perf: the side proof splits a thin tube's pieces to depth 8 along its core (rows
-    // `SD287`, `SD290`; fix `PF2562`): rig booleans/23062-notch 2.17x, the whole rig +4.2%
     scx_surface::normals_oppose(exact, &form, &over, budget, stop).map_err(B::Surface)
 }
 
