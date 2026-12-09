@@ -68169,6 +68169,27 @@ and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## check-perf-696 slice 1 as built (12-09, PF2494): a knot whose foot lies past its follow piece
+A full check of one captured body ran 179M work units, about 18 minutes, and left one face pair undecided,
+`Exhausted`. The traced branch of the pair has about 75,000
+knots, 85% of them in the first 5% of its parameter, where it crawls into the vertex at the end of the shared edge. There
+its points step back and forth along the edge by its own miss (about 2.5e-6, under the allowance of 2.6e-5), so the
+feet of neighbouring knots on the edge run back and forth too. `Follow::pieces` cut each knot piece at the knot's foot
+and, where the foot lay outside the piece, at the linear guess instead: that end lay off the edge, the next knot was cut
+from it, its end lay further off, and from about 2.6e-5 on every later knot piece was halved to `FOLLOW_SPLITS` and left
+a run; the budget ran out before the runs reached the certified distance.
+- `cross::Follow::pieces`: a knot whose foot lies at or past an end of the piece becomes that end's `s` (the piece keeps
+  its `t` and loses the part of its `s` beyond the knot). Any `s(t)` bounds the distance and need not be continuous at a
+  node, so the bound is as sound as before; the knot end lies as near the edge as the edge's nearest point in the piece.
+  No new tolerance, no retry; the linear guess is no longer a cut.
+- The captured body: the pair is decided (the branch follows the shared edge, nothing left to score), the check `Solid` with no
+  findings and nothing undecided. Pair alone: 109,460 work, 1.0 s. Full check: 141,608 work, 2.5 s, 17.24G
+  instructions:u (one pinned core, the record read included; before: see the slice report).
+- Test: `cross::tests::a_knot_dense_curve_stepping_back_is_bounded_at_its_knots` (a line and a 512-span copy of it that
+  steps back by half the allowance at every other knot: bounded within two units a span with nothing left; before, out of
+  budget). The body itself is a private capture and is not committed.
+sampled: none. retries: none. slow-downs: none (no work added: the changed branch replaces a cut). solidcore bugs: none
+(scx-only follow bound). pin-shape: none.
 ## PF2200 draft-spline-plate as built (12-06, area-repin-group-next-2-2)
 
 Pin ba1011fe0d `solidcore_ops::offset::complete_uv_trims` (#26774, 17 loc): before a draft, every face with an edge
