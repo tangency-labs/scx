@@ -73,8 +73,10 @@ use super::dual::D1;
 use super::path::profile_breaks;
 use super::series::Ser;
 use super::{Fold, Generator, ProceduralError, Profile};
+use crate::approximate::BoxJet;
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use scx_curve::Curve;
+use scx_num::jet::SurfaceJet;
 
 /// The pieces the fold check bisects the generator's range into before the wall is kept
 /// with [`Fold::Undecided`]. The check is one-dimensional and its centred form converges
@@ -550,6 +552,36 @@ impl SurfaceFn<3> for Source<'_> {
         let p = self.wall.eval(u, v, lo + (hi - lo) / 2.0, Approach::Above);
         [p.x, p.y, p.z]
     }
+
+    /// The default enclosures with every partial of order two or more in `v` exactly zero:
+    /// the definition `G(u) + v (k + t n(u))`, placed by an affine map, is affine in `v` at
+    /// every `u`. Run on intervals, the jets need not show it: where the box's `n(u)` is the
+    /// whole line (a wide first box), its `v` coefficients are too, the fit's `v` share is
+    /// infinite and the search halved `v` as well as `u` (row `PF2052`).
+    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+        affine_in_v(&BoxJet::partials(
+            &self.eval(BoxJet::<4>::variable(u, 0), BoxJet::<4>::variable(v, 1)),
+        ))
+    }
+
+    /// As [`Source::partials_over`], at the point.
+    fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
+        affine_in_v(&BoxJet::partials(&self.eval(
+            BoxJet::<3>::variable(Ivl::from(u), 0),
+            BoxJet::<3>::variable(Ivl::from(v), 1),
+        )))
+    }
+}
+
+/// `j` with its partials `(i, k)`, `k >= 2`, exactly zero: those of a function affine in `v`.
+fn affine_in_v<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> SurfaceJet<[Ivl; 3], N> {
+    SurfaceJet::from_fn(|i, k| {
+        if k >= 2 {
+            [Ivl::from(0.0); 3]
+        } else {
+            j.get(i, k).unwrap_or([Ivl::whole(); 3])
+        }
+    })
 }
 
 /// The fitted net of `wall`, its certified bound and why the search stopped (module docs).
