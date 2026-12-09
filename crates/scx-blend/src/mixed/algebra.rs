@@ -727,6 +727,12 @@ pub fn compose(srf: &Srf, pc: &Crv) -> Result<Crv> {
             }
         }
     }
+    // `refine` walks its breaks in order and skips one at or before the last it cut: a piece
+    // crossing several breaks (a side on `T` running down `u` across three of the image's
+    // knots, row `PF2527`) must hand them sorted, or all but the first are lost and a piece
+    // runs on across a break, read in one patch past its edge (the pin hands them in the
+    // order its levels are scanned: docs/12 `mx-compose-unsorted-cuts`)
+    cuts.sort_by(f64::total_cmp);
     let pc = refine(pc, &cuts)?;
     let mut out = Crv {
         brk: pc.brk.clone(),
@@ -1623,6 +1629,35 @@ mod tests {
         let (x, res) = solve(&[vec![1.0, 1.0]], &[2.0]).unwrap();
         assert!((x[0] - 1.0).abs() < 1e-14 && (x[1] - 1.0).abs() < 1e-14);
         assert!(res < 1e-14);
+    }
+
+    /// Row `PF2527` (docs/12 `mx-compose-unsorted-cuts`): a side running down `u` across two
+    /// patch breaks is cut at both, so every piece is read in its own patch. On a zigzag
+    /// (degree 1 in `u`, a kink at each break) a piece read past its patch's edge leaves the
+    /// surface by the zigzag's turn.
+    #[test]
+    fn compose_cuts_a_side_at_every_break_it_crosses() {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for (i, z) in [0.0, 1.0, 0.0, 1.0].into_iter().enumerate() {
+            for y in [0.0, 1.0] {
+                points.push([i as f64, y, z]);
+            }
+        }
+        let n = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap();
+        let srf = srf_from_nurbs(&n).unwrap();
+        // from (2.9, 0.5) down to (0.1, 0.5): the breaks u = 2 and u = 1 in that order
+        let pc = line([2.9, 0.5, 0.0], [0.1, 0.5, 0.0]);
+        let c = compose(&srf, &pc).unwrap();
+        for i in 0..=20 {
+            let t = f64::from(i) / 20.0;
+            let uv = [2.9 - 2.8 * t, 0.5];
+            let want = n.point(uv, [scx_nurbs::Approach::Above; 2]).unwrap();
+            let got = project(eval(&c, t).unwrap());
+            let gap = got.distance(Point3::new(want[0], want[1], want[2]));
+            assert!(gap < 1e-14, "t {t}: {gap:e}");
+        }
     }
 
     #[test]

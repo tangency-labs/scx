@@ -6114,17 +6114,32 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
     );
 }
 
-/// Row `PF2527` (open): `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
-/// rounded 1.0 or 1.5. The pin builds 880.391891145413 / 851.580071611985 (44 faces, valid;
-/// probe at ba1011fe0d); scx refuses before the corner, in the rail trace (`RailOff`, reach
-/// 5.2e-6 / 6.9e-6). This assertion flips to the pin's volumes when the row is fixed.
+/// Row `PF2527`: `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
+/// rounded 1.0 or 1.5. scx refused at a rail (`RailOff`: the net's row, on `T` within 1e-13,
+/// is parametrised up to 8.6e-6 apart from the traced rail; its pcurve is now fitted by
+/// inversion), then at 1.5 at the corner (`SideLeavesTangentPlane`: the side on `T` crossed
+/// three of the window image's knots and `compose` kept one cut, docs/12
+/// `mx-compose-unsorted-cuts`). Both build solids, G1 at the corner (3.4e-11 / 9.0e-11 rad).
+/// scx's own volumes are asserted. The pin builds 880.391891145404 and 851.851713991602 (44
+/// faces, valid; probe at ba1011fe0d). Split by six boxes about `T`'s corners, both bodies
+/// agree within 7e-11 in every box but the `K` x `T` corner's, which holds the whole gap. That
+/// corner's fill has no unique truth, and the pin's kinks against its neighbour by 4.4e-4 /
+/// 2.7e-4 rad (docs/12 `concave-nxn-fitted-t-fill-seam`).
 #[test]
-fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail() {
+fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
     let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
     let side = twisted_wall(0.1);
-    for r in [1.0, 1.5] {
-        let e =
-            curved_side(&blk, &side, r, r).expect_err("PF2527 builds: assert the pin's volumes");
-        assert!(e.contains("RailOff"), "PT67h sweep {r}: {e}");
+    for (r, scx) in [(1.0, 880.408_893_623_753), (1.5, 851.633_091_183_988)] {
+        let done =
+            curved_side(&blk, &side, r, r).unwrap_or_else(|e| panic!("PT67h sweep {r}: {e}"));
+        clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, 1e-9);
+        let near =
+            |p: Point3| p.x > 2.0 && (-1.0..3.5).contains(&p.y) && (-2.0..2.0).contains(&p.z);
+        let worst =
+            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+        assert!(
+            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
+            "PT67h sweep {r}: seam angle {worst:.3e}"
+        );
     }
 }

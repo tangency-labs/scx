@@ -69912,8 +69912,10 @@ pin's seam is catalogued in docs/12 as `concave-nxn-fitted-t-fill-seam`.
 - None removed.
 
 sampled: none. retries: none. slow-downs: +6.1% on the twisted-sweep corner op (perf
-comment at `WINDOW_ALONG`). solidcore bugs: `concave-nxn-fitted-t-fill-seam`. pin-shape:
-none. Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial (PF2526 note).
+comment at `WINDOW_ALONG`), row SD280. solidcore bugs: `concave-nxn-fitted-t-fill-seam`.
+pin-shape: none. Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial (PF2526
+note). The two Sampled `TrimShape` findings (face 13, edge 75) the Full check gives on the
+twisted-sweep bodies are row PF2536.
 ## bool-pin-gaps-5 slice 1 as built (PF2244)
 
 **Case.** pt-a67902b3 (pin `a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`,
