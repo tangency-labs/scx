@@ -68521,6 +68521,36 @@ measured. solidcore bugs: none. pin-shape: none.
 - **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
 - **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
 - Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
+## check-undecided-18 slice 1 as built (12-09, area-check-undecided-18-1): corner holes grown over the ball's proved cells (PF2331), a smooth joint's dropped run taken with the tube's width (PF2493)
+
+- **Case (PF2331).** `pt-11f84741` and `pt-3b8a208c` (t_fillets `a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies`): the strip face against its round, Unresolved about 0.76 r from the shared vertex. `corner::hole` stops each side where its image's box first leaves the ball, and a uv box cannot cover the ball's disc on a face, so the ball's part beside the hole stayed in the asks, cut by box sides across the near-tangent joint.
+- **Rule (PF2331).** `corner::spent` quarters the part of the face's box that can reach the ball (`ball_box`) up to `BALL_CELL_HALVINGS` (4, a method constant: how finely, never whether) and keeps the cells whose certified image lies in the ball (`max_distance` with its rounding bound), skipping cells inside the hole and dropping cells whose box lies past the ball. `corner::grown` grows the hole side by side over those cells, one box: a side moves outward over the cells' sides (the stops) while the strip it adds is covered by the cells and the hole, in four side orders, keeping the largest. The asks stay boxes less one hole (at most four a face, `corner::less`), so no sliver and no border is put on the joint. Certified (each cell's image proved in the ball), no tolerance.
+- **Case (PF2493).** With PF2331 alone, scx-blend `split_invariance::named_size_round_4_5` refused faces 11/12 and 11/13 (Unresolved, an AlongRim stall of the unsplit face-12 column piece u [0.2593, 0.2634], image box x [15.66, 20.01] y [22.56, 23.77] z [10.00, 14.34], and its mirror at y [16.23, 17.44]). The ask from face 11 there, u [0.04555, 0.04919] by v [0.25, 0.26702], is the strip between the corner hole and the kept tube along the tangent shared edge, beside the tube's dropped end run at V14 (52, 23.775, 10) and V15 (52, 16.225, 10). The faces stay within the allowance of each other across it; any growth of either hole moved its border onto the touch. Without growth the same ask passed only by where its border fell.
+- **Rule (PF2493, option 2, decided up front).** At a smooth joint a tube's dropped run's box is the hull of its pcurve enclosure and the kept tube's first box at that end (`band::run_with_end`). `corner::reach_toward` then sizes the ball to the strip and `corner::run_hole` takes it out of the asks; nothing is re-asked. A crease's run keeps its pcurve alone (the faces part at first order there). Option 1 (stop growth at the run) was not landed: it makes a passing test worse. Option 3 stays refused.
+- **Unresolved's place.** Asked to make Unresolved report where the intersector failed: in this case the stall is on the unsplit piece pair, so its box is the only place the intersector holds; the reported `at` (the box's middle) also feeds the intersector's own decisions (`crosses_at`, `touch_end`, the node hook), so it was left as is (no intersector change).
+- **Results.** Both pt cases Solid, nothing undecided. split_invariance 132/132; touching_flat, scx-check, t_rig (less the corpus progress) green: 427 tests.
+- **Tests.** + scx-check `cross::corner::tests::a_hole_grows_over_the_ball_s_proved_cells_as_one_box`, `a_grown_hole_is_the_largest_box_its_cells_cover`, `cross::band::tests::a_smooth_joints_dropped_run_holds_the_tubes_width_at_its_end`. t_fillets `a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies` now asserts nothing undecided (on purpose: it pinned the pair open). None removed.
+- **Cost** (instructions:u, whole test, one pinned core, two runs each, spread under 0.01%; main ad3854d30 -> branch):
+
+  | test | main | branch | |
+  |---|---|---|---|
+  | t_fillets pt chain round (decided now) | 54.694e9 | 50.864e9 | -7.0% |
+  | split_invariance named_size_round_6 | 11.059e9 | 10.776e9 | -2.6% |
+  | split_invariance named_size_round_9 | 16.916e9 | 16.945e9 | +0.17% |
+  | split_invariance foot_at_9 | 25.235e9 | 25.482e9 | +0.98% |
+  | touching_flat cone rim small radii | 1196.95e9 | 1193.96e9 | -0.25% |
+  | t_rig rig_1207_together_corner_rims | 63.038e9 | 63.131e9 | +0.15% |
+  | faces_cross_nurbs thickened loft sheet | 218.097e9 | 217.884e9 | -0.10% |
+
+  The cells cost up to 256 image enclosures per face per corner pair; the wider run holes take asks out where they apply.
+- Mapping: none (scx's own certificate). No ledger row moves.
+- sampled: none. retries: none (the cells and the wider run are decided from the geometry before anything is asked). slow-downs: up to +0.98% (foot_at_9) on unchanged cases; others faster. solidcore bugs: none. pin-shape: none.
+## split-corner-1 slice 1 as built (12-06, area-split-corner-1-1): PF2355 checked, the chamfer rows point at PF2509
+
+- **Checked on main.** PF2355's gap row, `corner3_slant_top_round`, and the strip rounds (`corner3_strip_top_round`, `corner3_strip_front_round`) already build Full-clean at the closed form. That came in with PF2400 (split-gaps-5 slice 1 above), so this slice moves no code.
+- **The equal chamfers** (`corner3_strip_top_chamfer`, `corner3_strip_front_chamfer`, `corner3_slant_top_chamfer`) still refuse TooLarge 1.99. Cause: `own_splits::out` keeps the splits for an equal chamfer unless they lie on a cone ruling (12-07 blend-51). The pin keeps them too, because its chamfer path never calls `without_splits_with_ends`. `corners_take` therefore sees the split's short piece of the corner's edge and reads it as taken whole. The pin fails all three as well (BlendFailed on the strips, TooLarge 2.21 on the slant). They are parity, recorded and accepted (coordinator, 12-09).
+- **Follow-up.** Taking out same-plane splits for equal chamfers too (a choice past the pin, as blend-51 made for cone rulings) is PF2509, tier L. The ignore reasons now name PF2509.
+- Tests: no test added or removed; only three ignore reasons changed. sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals fall short of truth, but scx refuses the same cases). pin-shape: none.
 ## split-cyl-1 slice 1 as built (12-09, area-split-cyl-1-1): the rim split at its rail is split-invariant (PF2353)
 
 - **What.** The split-invariance suite (PF2350, recipes after the blend-track split suite by @dudedagger42) holds `cylrim_at_rail_round` and `cylrim_at_rail_chamfer`: the cylinder of radius 15, height 20, its side split by the plane z = 17 (where the rail of the size-3 rim blend runs), the top rim rounded or chamfered 3. They were ignored as PF2353 gaps (AtSeam; the pin builds both, 4 faces, the unsplit volume). On main ad3854d3 both build the unsplit body: the closed-form volume to 1e-9, the unsplit area, Full-clean. The ignores are lifted; no code changes.
@@ -68592,6 +68622,15 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
   with the same face counts.
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
+## ssi-contact-6 slice 1 as built (12-06, area-ssi-contact-6-1): the field path's crossings bounded away from a proved node (PF2498, PF2491 op side)
+
+- **What.** scx-ssi `general::field`: a crossing run the field path writes as its dense cubic (an end at a crossing node, `Proof::Cubic`) now carries `Certificate::away`, as the march's `certify` does. The node is first proved a common tangency of crossing kind (`touch_end` at the node's point, size 0, the trace's floor; once per node), reach `e`. From each node end, the spans whose own bound (vertex bounds + cubic deviation + chain sag + rounding, as `branch` bounds every span) passes the caller's aim are the node's run: a ball about the proved node holds them (radius: farthest vertex + deviation, rounded up) and they are bounded by `e + radius` (the march's bound by a node). The rest keep their own bound (`Away::within`); the branch's whole bound is the larger of the two where that is tighter than before. No vertex is added: the trace's vertices already run to within `1e-7` of the node, so no split is needed (the field path has no corrector floor there); the cost is one `touch_end` per crossing node and a pass over each node-ended run.
+- On 26766's section (`node_join::pair`, the replacement's ask, aim `1.25e-6`): each crossing's whole bound `2.54e-4` -> `9.78e-5` / `1.82e-4`, within `1.19e-6` / `9.5e-7`, balls `8.8e-5` / `1.72e-4` about the proved node (`1.9e-6` from the pin's node), `e = 1e-5`.
+- scx-local `replace`: the op records a vertex inside a node ball from the branch's `Away` (`NodeRun`, `NodeRunPastLimit`, from ssi-contact-5's wip, with no second ask: `marched_through` and `crossings_box` are not ported).
+- **26766#2.** Builds on main and on this branch (rig: built, check warned). The one undecided item on both is f3 x f5 `SsiRefused Unresolved` at a square of size `1.96e-4`, `0.5` mm from the node (90.9515, 31.9098, 36.1803), not the node run. The op's raise does not fire on 26766.
+- Tests: scx-ssi `node_join::field_path_crossings_are_bounded_away_from_their_proved_node` (the balls at the proved node, within the aim, the curve outside the balls checked against both surfaces at 401 samples); scx-local `node_run_tests::a_vertex_inside_a_node_ball_covers_the_node_run`. Removed: none.
+- Cost (instructions:u, one pinned core): scx-ssi lib tests 1,468,972,362,656 -> 1,468,849,827,268 (-0.008%, noise); 26766 rig case 269.29e9 -> 269.32e9 (+0.01%).
+- sampled: none. retries: none. slow-downs: none measured over noise (one `touch_end` per crossing node). solidcore bugs: none. pin-shape: none.
 
 
 ## repin-setback-2 port slice 1 as built (12-09, PF2488): curved-corner least setbacks checked against the pin
@@ -68643,3 +68682,28 @@ sampled: none. retries: none. slow-downs: none (408 budget units on the plate, i
 - **PF2257 (STEP bodies with two edge copies).** Copies written alike (one curve over one interval between the same two `VERTEX_POINT`s) were already one edge as they are read (PF1070, `Assembler::add_edge`, radial order by wedges). Copies on two spellings of the line (another `LINE` origin, or any curve within coincidence) stayed two 2-fin edges. `scx_step::build::finished` now runs `join_touching` once on every built body before the import check (`joined_touching`): the absorbed edge's and vertices' file entities are listed against the kept ones in `Built::edges`/`vertices`, each pair is noted `Note::CopiesJoined { edges }`, and a join past a copy's reach is a `Raise` with the new `GapKind::CopyToCopy`. Test: `scx-step tests/analytic.rs` `a_solid_written_with_two_copies_of_its_touch_line_is_one_edge_of_four_fins` (#26967's wall and plate as one closed shell, copies alike and respelled: 12 faces, 23 edges, 14 vertices, one four-fin edge, import and Full check clean, volume 200; main gave 24 edges on the respelled file). A shell whose two sides have their own `VERTEX_POINT`s at the line's ends is refused at assembly (`ShellNotConnected`) before any join, on main and here; not changed.
 - **Mapping.** `solidcore::boolean::api_brep::glue_self_touching_edges -> scx_stitch::touch::join_touching` (replaced; now called by `scx_import_sc::open` and `scx_step::build::joined_touching`); `glue_copies_sharing_ends` (replaced, tangent test added).
 - **Pin tests.** None new for this slice: the pin's #26967 tests are in open.rs (PF2176). `curved_pockets_touching_along_a_vertical_spline_edge_cut_after_round_trip` (#20422) needs the pin's record round trip to write the copies; listed in coord/test-gaps.md.
+## boolean-pin-results-1 slice 1 as built (12-06, area-boolean-pin-results-1)
+
+**Rows.** PF2248 (the eight 17118 wedge joins). These pin_tests cases are on the check's slow
+list (`checks_slow.txt`), so their `KNOWN` entries were never read in a default run and had
+gone stale: with `SCX_CHECKS_SLOW=1` each now reads warned (undecided items only, no finding)
+and `pin_tests_booleans_progress` asks for its entry to be taken off. The fixes came with the
+scx-check work merged since the re-capture (12-08); no scx-boolean change here.
+
+**Cases.** pt-0a779220, 3a0081ac, 6ca2424b, 8f99631b, b3ba3cc3, dc102e43, e3b8ba4b, fb7205c3
+(each `built pin=built`). Their checks still take 86-127 s each, so they stay slow-listed (PF2126).
+**Inherited and input-defect entries (ruled 12-09).** pt-83948e54 (PF2249): operand b0, the pin
+test's two cubes written with two vertices at the corner where they touch, already holds the same
+VerticesWithinCoincidence and nine ShellsTouch findings. The union leaves that corner as the pin
+does (12/24/16, volume 3). The KNOWN entry stays with that note, and PF2249 is closed this way;
+look_from for the Boolean suites is PF2505. pt-f2061158 (PF2248): #15700's folded cavity. Operand 0
+fails FacesCross four times and RadialOrder twice at the fold, and operand 1 fails FacesCross twice.
+The result's findings sit on the same fold and the same tool pair. The pin refuses it
+(EmptyRefuted). It is recorded as an input defect, KNOWN is kept, and there is no refusal on an
+operand check.
+
+**Tests.** The eight `checks::KNOWN` entries are removed on purpose: each case reads clean of
+findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. None added.
+
+sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
+Mapping: none.
