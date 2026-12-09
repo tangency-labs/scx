@@ -729,3 +729,54 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
         );
     }
 }
+
+/// Row PF2559 (blend-ribtrace-1): the round of `arc_wedge`'s ruling alone, ending at the
+/// arc's start (7.5, 5) where the torus face meets the cone tangentially, at the pin's
+/// volumes (pin ba1011fe0d, `blend` with every SolidCraft fix) within 1e-9 relative, Solid
+/// under the full check. The rail on the cone ends on the seam with the torus face within
+/// the march's reach, its foot just short of the face's uv box, and the marched rib was
+/// refused there (`RibTrace` `Uncertified`, the general intersector's loose piece standing).
+/// At r 1.3 the pin's body fails its own check only on a near-cusp in one of its 2D B-spline
+/// pcurves (`SmBSplineCurve` test 13, offset 1.13e-4 against 1.17e-4); scx's passes, at the
+/// pin's volume.
+#[test]
+fn the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume() {
+    let doc = Document::default();
+    let (body, edges) = arc_wedge(doc);
+    let volume = |b: &Brep| {
+        scx_mass::volume(
+            b,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let before = volume(&body);
+    for (r, pin) in [
+        (1.1, 97.913_501_682_191),
+        (1.2, 97.355_522_748_269),
+        (1.3, 96.711_670_316_587),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges[..1].to_vec(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "r {r}: {report:?}");
+        let v = volume(&done);
+        assert!(
+            (v - pin).abs() < 1e-9 * before,
+            "r {r}: {v} against the pin's {pin}"
+        );
+    }
+}
