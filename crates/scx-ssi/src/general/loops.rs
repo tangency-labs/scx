@@ -202,6 +202,19 @@
 //! signs brackets the root until the bracket's feet lie inside the pieces (the seed) or miss
 //! them. One root inside is the seed; none decides the box empty; two (around a touch past
 //! the pieces) keep the refusal.
+//!
+//! # Floor boxes at a bound
+//!
+//! A floor box that is no touch but reaches a bound of the edge's pair is read against that
+//! bound by its certified image (row PF2397, 12-09 ruling). Beside a side where the other
+//! surface nearly collapses (a chamfer narrowing to a crease's top vertex: `|S_v|` 0.006
+//! against `|S_u|` 45) a box narrow in space is wide in parameter, so Krawczyk cannot
+//! isolate the root there, and whether it lies inside or just past the bound is not decided
+//! in parameter, though it is in space. When the hull of the box's images on both surfaces
+//! and of the bound's own image is no wider than the edge's reach, `sqrt(tol size)` (the
+//! touch's), the root is decided at the bound: the seed is the box with that coordinate set
+//! to the bound. Wider, the refusal stands. No allowance is added: the reach is the edge's
+//! own.
 
 use core::convert::Infallible;
 
@@ -1300,8 +1313,12 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+                // A floor box is a touch (module docs, "Edge touches"), else read against the
+                // bound it reaches ("Floor boxes at a bound").
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
-                    sys.touch(x, &start, floor, [tol, size], budget, stop)
+                    Ok(sys
+                        .touch(x, &start, floor, [tol, size], budget, stop)?
+                        .or_else(|| sys.at_bound(x, &start, (tol * size).sqrt())))
                 };
                 for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
@@ -1596,6 +1613,11 @@ fn before(a: &Extent3d, b: &Extent3d) -> bool {
         .map(|(x, y)| x.total_cmp(&y))
         .find(|o| o.is_ne())
         .is_some_and(core::cmp::Ordering::is_lt)
+}
+
+/// The componentwise hull of two boxes.
+fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z))
 }
 
 /// Whether two points are within `tol` of each other (the distance rounded up).
@@ -2048,6 +2070,43 @@ impl Iso<'_> {
         Ok(Some(ProvedRoot { root, region: near }))
     }
 
+    /// A floor box `x` that reaches a bound of `start`, read against it by its certified
+    /// image (module docs, "Floor boxes at a bound"): the root it may hold is decided at the
+    /// bound when the hull of the box's images on both surfaces and of the bound's own image
+    /// is no wider than `reach`, the edge's reach. The root is then `x` with each coordinate
+    /// that reaches a bound set to that bound. `None` where `x` reaches no bound, the images
+    /// cannot be enclosed, or the hull is wider.
+    fn at_bound(&self, x: &[Ivl; 3], start: &[Ivl; 3], reach: f64) -> Option<ProvedRoot<3>> {
+        let mut root = *x;
+        let mut any = false;
+        for (r, (w, s)) in root.iter_mut().zip(x.iter().zip(start)) {
+            let b = if w.lo <= s.lo {
+                s.lo
+            } else if w.hi >= s.hi {
+                s.hi
+            } else {
+                continue;
+            };
+            *r = Ivl::from(b);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let image = |y: &[Ivl; 3]| -> Option<Vec3<Ivl>> {
+            let c = self.curve_jet(y[0])?;
+            let o = self.other.jet1(y[1], y[2])?;
+            Some(hull3(c.p, o.p))
+        };
+        let all = hull3(image(x)?, image(&root)?);
+        let wide = [all.x, all.y, all.z]
+            .iter()
+            .map(|w| w.hi - w.lo)
+            .fold(0.0_f64, f64::max);
+        (wide.is_finite() && round_up(wide * 3.0_f64.sqrt()) <= reach)
+            .then_some(ProvedRoot { root, region: *x })
+    }
+
     /// The root of the line on the other surface between the touch `touch` (of
     /// [`Iso::touch`]'s solve) and the line's parameter `far` (an end of the touch's box),
     /// placed against `start` (module docs, "Edge touches").
@@ -2462,6 +2521,42 @@ mod tests {
         // past the piece, so the edge's solve drops the box and keeps no seed.
         let r = touch_past(2e-4).unwrap();
         assert!(r.root[1].hi < 0.5 + 2e-4, "{r:?}");
+    }
+
+    #[test]
+    fn a_floor_box_at_a_bound_is_decided_there_by_its_image() {
+        // PF2397 (12-09 ruling): the flat sheet's middle line crosses the arch at its middle
+        // (0, 0, -0.3). A floor box about it that reaches the arch piece's low `u` bound is
+        // decided at that bound when its image is within the edge's reach; wider, or one
+        // reaching no bound, is not.
+        let (line, arch) = (flat(-0.3), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let w = 1e-6;
+        let x = [
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let start = [
+            Ivl::new(0.0, 1.0),
+            Ivl::new(0.5 - w, 1.0),
+            Ivl::new(0.0, 1.0),
+        ];
+        let r = sys.at_bound(&x, &start, 1e-3).unwrap();
+        assert_eq!(r.root[1], Ivl::from(0.5 - w), "{r:?}");
+        assert_eq!(r.root[0], x[0]);
+        assert_eq!(r.region, x);
+        // the image (about 4e-6 across) is wider than a reach of 1e-6
+        assert!(sys.at_bound(&x, &start, 1e-6).is_none());
+        // a box inside the pieces reaches no bound
+        let inside = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
+        assert!(sys.at_bound(&x, &inside, 1e-3).is_none());
     }
 
     #[test]
