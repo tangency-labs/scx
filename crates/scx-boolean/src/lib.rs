@@ -51,6 +51,7 @@ mod contact;
 pub mod curve_sweep;
 mod error;
 mod faceface;
+mod foot_along;
 mod geom;
 mod given;
 mod guard;
