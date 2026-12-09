@@ -68746,3 +68746,10 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+### chain-closed-1 slice 1 as built (12-06, area-chain-closed-1): PF2209 closed rim vs split rim
+
+- **What.** The behaviour came in with repin-blend-3 slice 1 (RBL3-1): `scx_bodyq::tangent_edge_chain` reads a closed edge through a chain vertex both ways. This slice checks the decision against the pin and adds the split-rim test. Pin: ops `tangent::edge_walk` asks kernel `query::edge_turn::turn_at`, whose `leaving` is `None` for a closed edge, so the pin's walk never enters a closed edge; on SolidCraft #26813 it reaches the rim only because the pin's Boolean splits it at the touch point. Decision (most concretely correct wins): the closed edge through V is valid topology and the same point set, so the chain takes it whole; the answer is the pin's chain with the rim whole in place of its two pieces, and the pin's own 4-edge answer when the rim is split. Swap-time note added (the edge list differs from the pin's: 3 edges against 4).
+- **Mapping.** `solidcore_ops::tangent::edge_walk -> scx_bodyq::tangent_edge_chain` (whole, unchanged by this slice).
+- **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
+- **Cost.** Test-only; no kernel change.
+- sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
