@@ -70548,3 +70548,18 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
   proofs). The dual-mode gate: 20980#8, pt-0157961e8bbe9232#0 and pt-62d2bfdbe5ba0d1b#0 off
   `DEFER_KNOWN` (each now lands as its count file records under Defer). Removed: none.
 - Mapping: none (scx's own fast mode; no pin function ported); no ledger row moves.
+- **Cost** (instructions:u, op only: scx-check's `gaps` and `check_proved` emptied by fast-mode-5's
+  measurement kit, never committed; one pinned P-core, one host; base = main at 88f6b5995b, head =
+  this branch):
+
+  | test | Prove (head) | Defer base | Defer head | Defer vs Prove, base -> head |
+  |---|---|---|---|---|
+  | fillets_corpus_progress | 1897.60G (base 1897.52G) | 1150.33G | 1156.24G (+0.51%) | -39.4% -> -39.1% |
+  | pin_tests_fillets_progress | 12082.81G | 6019.05G | 6331.23G (+5.19%) | -50.2% -> -47.6% |
+  | bt_fillets_progress | 2610.77G | 1693.57G | 1740.95G (+2.80%) | -35.1% -> -33.3% |
+
+  Part of the Defer rise is the two pin tests and 20980#8 now building as under Prove (they refused
+  early on base); the rest is the turn mitres' nets proved. Prove is unchanged (noise, +0.004%).
+  Booleans are not reached (the change is inside the blend's net plan); not measured.
+- sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
+  the Defer gain (table). solidcore bugs: none. pin-shape: none.
