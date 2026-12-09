@@ -74,18 +74,14 @@ const KNOWN: &[Known] = &[
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
     },
-    // #17595's corner joined with the slab at shift 0 (PF2240 opens it): the Boolean's cut
-    // edge near the shallow crossing carries accuracy 3.4e-2, past 1000 zones; the pin's own
-    // limit is 1000 times the body's zone (4.06e-4). Same volume as the pin.
+    // #17595's corner joined with the slab 0.05 out: the corner's face 6 and the slab wall
+    // lie within the face's accuracy (9.13e-3) of each other beside the section's top vertex,
+    // and the wall's top edge is read as running inside face 6 (depth [9.137e-3, 2.76e-2]).
+    // Same volume as the pin; the pin's own result fails the check too (WideVertex 0.114).
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-949aefc8f5dea092#0",
-        kinds: "WideEdge",
-        row: "PF2532",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-a57b99b2c6cc43cc#0",
-        kinds: "WideEdge",
-        row: "PF2532",
+        case: "booleans_pin_tests:pin_tests/pt-d759922ea1cfd510#0",
+        kinds: "FacesCross",
+        row: "PF2547",
     },
     Known {
         case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",

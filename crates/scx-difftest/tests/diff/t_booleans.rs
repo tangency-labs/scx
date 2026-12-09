@@ -963,10 +963,6 @@ pub fn record() {
 
 /// The record of the pin's landings on the pin tests' captured calls ([`pt_calls`]).
 const PT_PIN_RECORD: &str = "booleans_pin_tests_pin.txt";
-// PF2530: pt-d759922ea1cfd510#0 and pt-e734f14c221903ea#0 (the #17595 corner and the slab 0.05
-// out) are recorded unsupported `nurbs`, which the pin builds: imprint's name for a
-// Defect(Trace) on the corner's face 6 beside its NURBS edge 14, to be built or refused by its
-// real name.
 const PT_COUNT_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/diff/booleans_pin_tests_count.txt"

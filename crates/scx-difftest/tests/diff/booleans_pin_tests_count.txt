@@ -1123,7 +1123,7 @@ pin_tests/pt-d6ba979ee35a2554#0 built pin=built -
 pin_tests/pt-d702e5423e90adb1#0 built pin=built -
 pin_tests/pt-d719f2649c82256c#0 built pin=built -
 pin_tests/pt-d742b1ec7ee7c82e#0 built pin=built -
-pin_tests/pt-d759922ea1cfd510#0 unsupported pin=built nurbs
+pin_tests/pt-d759922ea1cfd510#0 built pin=built -
 pin_tests/pt-d76a343339ba04f5#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-d78588cc5208f803#0 built pin=built -
 pin_tests/pt-d79023ca88b32a90#0 built pin=built -
@@ -1200,7 +1200,7 @@ pin_tests/pt-e67fd527f7e2ba1f#0 built pin=built -
 pin_tests/pt-e6c2a27278fea8bd#0 built pin=built -
 pin_tests/pt-e6f4360a7bc9c8c8#0 built pin=built -
 pin_tests/pt-e6f60fbbf5fed093#0 built pin=built owed=NurbsEdgeFoot
-pin_tests/pt-e734f14c221903ea#0 unsupported pin=built nurbs
+pin_tests/pt-e734f14c221903ea#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e74d4e1b74f8977a#0 built pin=built -
 pin_tests/pt-e751d810366c7e39#0 built pin=built -
 pin_tests/pt-e761295312c5a9d7#0 refused pin=built thinner_than_resolution

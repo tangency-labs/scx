@@ -70633,3 +70633,62 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
   Booleans are not reached (the change is inside the blend's net plan); not measured.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
+## bool-open-pcurve-4 slice 1 as built (12-06, area-bool-open-pcurve-4-1): PF2530 + PF2532, the pin's capture distance holds a crossing
+
+**Pin probe (pt-d759922e, union; pt-e734f14c, intersect; the #17595 corner and the slab 0.05
+out).** The pin builds [10, 21, 14] / [10, 23, 15] at volume 792.4106925 / 13.1901954. Face 6's
+section end is *not* held at v3: the pin makes one vertex on e18 0.1366 from v3 (record
+tolerance 0.228), joining face 6's end (0.137 along) and face 8's start (0.193 along) by
+`is_same_edge_face_crossing`. v3 stays its own vertex. Why not at v3: every proto-vertex lookup
+(`find_proto_vertex_within`, `crossing_region`) is gated by `proto_vertex_contains_point`, the
+capture distance, which `intersect_insert_relate` sets to min(max(0.01, 2000 approx), max(half
+the nearest vertex pair of either operand, approx)). Here the nearest pair is 0.1406 (corner
+b0), so the pin's capture is 0.0703; scx's (zone 1e-5) is 0.01.
+
+**What changed.** scx's oblique cut (faceface `sections`) already is `crossing_region`: the
+reach along the curve is d / sine. It had no cap, so point 0 (holding v3, tangent through e3)
+held face 6's end 0.137 away. `Operands::capture` ports the pin's capture distance (its
+constants named as upstream's [B669]; nearest pair by the pin's x-sorted sweep), computed once
+per Boolean on first use (`Index::capture`). An oblique cut, and `spread_end`'s proved dip
+end, now hold a place only within max(capture, reach + gap). The WIP's `in_anchor_ball` is
+gone; there is no other narrowing. Face 6's end then gets its own point on e18 (`edge_end`,
+PF1124), and so does face 8's start (0.057 is past the capture): two vertices, with e18's 0.057
+stretch kept between them lying on the slab wall B. Every accuracy stays tight (v16 1.57e-3,
+the F6 x B section 6.4e-7; e23 keeps e18's stated 9.13e-3).
+
+**Against the pin.** One vertex more than the pin on both cases (15 / 16): the pin's single
+wide vertex (0.228) on e18 is two tight vertices here, ruled 12-09 (PF2532). Volumes the pin's.
+`is_same_edge_face_crossing` is not ported for this hold on purpose: it is the one-vertex
+merge the ruling replaced.
+`spread_end` takes the same cap: its point is tangent (a dip), and the pin's band hold
+(`find_proto_vertex_holding` by `is_same_edge_face_crossing`, not capture-gated) asks the edge
+to cross the face (sine at least COINCIDENT_TANGENT_SINE) at both ends, which a tangent end
+never does; so the pin holds a dip end only by the capture-gated radius. Where the capture is
+below reach + gap the cap leaves spread_end nothing beyond reach + gap to hold, as in the pin.
+The sweep, like the pin's, compares every pair at one x (no box tree): small vertex counts.
+
+**Results.** Booleans pin tests: pt-d759922e unsupported -> built (pin=built, no differs);
+pt-e734f14c unsupported -> built (owed NurbsEdgeFoot). No other line of the count file moved
+(full bless); booleans corpus unchanged. Check: e734f14c, 949aefc8 and a57b99b2 pass Full
+(warned: PcurveOffEdge at allowance); 949aefc8 and a57b99b2 come off checks::KNOWN (PF2532).
+050b126a stays built and Full-clean (its section end 1.15e-3 off v19 is within the capture).
+d759922e fails Full FacesCross F11 (corner face 6) x F16 (slab wall B), depth [9.137e-3,
+2.76e-2] against allowed 9.134e-3, beside the section's top vertex where face 6 lies within its
+accuracy of B: listed in checks::KNOWN under PF2547. The pin's own result fails scx's check
+too (WideVertex 0.114 > 0.02).
+
+**Tests.** scx-boolean `geom::tests::the_capture_distance_is_the_pins` (0.01 for two unit
+cubes; 0.002 with a 0.004 cube on either side). Case outcomes in the count file and KNOWN.
+None removed.
+
+sampled: none. retries: none. slow-downs: one sort and sweep of both operands' vertices per
+Boolean, only when a cut asks for the capture (`// perf:` on `Operands::capture`).
+Op-only instructions (difftest call without check, volume or area; base main vs head; the
+empty run, 172.6M, taken off): 949aefc8 260.8M -> 315.4M (+21%) and a57b99b2 262.5M -> 318.1M
+(+21%), the second point on e18 (its edge_end span proof and one more vertex and edge through
+imprint); 050b126a 1302.7M -> 1302.7M; d759922e 246.9M (refused) -> 360.0M and e734f14c
+246.9M (refused) -> 364.0M (now built).
+solidcore bugs: none. pin-shape: none.
+Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::sections oblique cut
++ spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
+scx_boolean::geom::Operands::capture.
