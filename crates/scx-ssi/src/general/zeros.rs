@@ -3421,6 +3421,19 @@ pub(super) fn link(
                     .collect();
                 if through.len() == 1 {
                     found = through;
+                } else if grazes(i, pi) {
+                    // The port's own cell is the one grazed: the curve passes the corner
+                    // from the cell across this edge, on the segment the two share over a
+                    // length, to the cell across the other edge, never to the one across
+                    // the corner (PF2456).
+                    let across: Vec<usize> = found
+                        .iter()
+                        .copied()
+                        .filter(|&j| info(j).is_some_and(|(_, (_, _, s))| shares(s)))
+                        .collect();
+                    if across.len() == 1 {
+                        found = across;
+                    }
                 }
             }
             // Two pieces sharing an edge see a crossing on it at the same bits, over the same

@@ -1302,6 +1302,68 @@ fn a_cone_whose_apex_vertex_is_a_little_off_its_apex_is_its_cone() {
     }
 }
 
+/// A drill point (the pin's
+/// `a_drill_point_whose_apex_vertex_is_written_a_rounding_off_its_apex_reads_valid`, #27307,
+/// from NIST `nist_ftc_10_asme1_ap242-e2.stp` #1825: radius 0.61475 at its frame's origin, half
+/// angle 1.0297442575), its rim closed by a disk and its seam a line from the rim to the apex
+/// vertex, in a file of uncertainty 0.005. The file writes that vertex 6.8e-11 mm past the apex;
+/// the same point a hair short of it is checked too. The pin's form ended a rounding short of or
+/// past the apex and its check refused the cone; here the face is the cone itself, so the point
+/// reads with no findings, faces out, and its volume is the cone's to the rim.
+#[test]
+fn a_drill_point_whose_apex_vertex_is_written_a_rounding_off_its_apex_reads_valid() {
+    let (r, angle, origin_y) = (0.61475, 1.029_744_257_5_f64, 14.630_620_934_5);
+    let apex = origin_y - r / fmath::tan(angle);
+    for apex_y in [14.261_241_867_9, 14.261_241_868_2] {
+        let mut w = W::default();
+        let (p, top) = (
+            [58.329_499_999_6, 15.000_000_000_7, -20.0],
+            [57.1, apex_y, -20.0],
+        );
+        let (v, tip) = (w.vertex(p), w.vertex(top));
+        let k = w.circle(
+            [57.1, p[1], -20.0],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            p[0] - 57.1,
+        );
+        let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+        let seam = w.line_edge((v, p), (tip, top), true);
+        // The cone widens up +y from its apex to the rim at y = 15.
+        let a = w.axis([57.1, origin_y, -20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let cone = w.add(format!(
+            "CONICAL_SURFACE('',#{a},{},{})",
+            real(r),
+            real(angle)
+        ));
+        let uses = [w.oe(rim, true), w.oe(seam, true), w.oe(seam, false)];
+        let outer = w.bound(&uses, true, true);
+        let side = w.face(&[outer], cone, true);
+        let o = w.oe(rim, false);
+        let disk_bound = w.bound(&[o], true, true);
+        let plane = w.plane([57.1, p[1], -20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let disk = w.face(&[disk_bound], plane, false);
+        let shell = closed_shell(&mut w, &[side, disk]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('drill point',#{shell})"));
+        let ex = w.file_in(&[solid], 0.005, false);
+        let b = try_built(&ex).unwrap_or_else(|e| panic!("{apex_y}: {e} ({})", e.name()));
+        assert!(
+            b.findings.list.is_empty(),
+            "{apex_y}: {:?}",
+            b.findings.list
+        );
+        let [regions, shells, faces, _, vertices] = counts(&b);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2], "{apex_y}");
+        let (rr, hh) = (p[0] - 57.1, p[1] - apex);
+        let want = PI * rr * rr * hh / 3.0;
+        let got = vol(&b);
+        assert!(
+            (got - want).abs() < 1e-6 * want,
+            "{apex_y} (apex {apex}): {got} vs {want}"
+        );
+    }
+}
+
 /// [`cylinder`] with each rim circle from its vertex to a second `VERTEX_POINT` at the same
 /// point, as OpenCascade's booleans can write a hole's rim (solidcraft#18784). With `seam_first`
 /// the seam runs from the bottom rim's second vertex, so the build meets it in the side face
@@ -7303,6 +7365,180 @@ fn an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause() {
             .contains("an edge with no curve that only one face uses"),
         "{e}"
     );
+}
+
+/// A cone frustum (bottom radius 20, top radius 10, height 10, in a file stating 1e-6 mm) whose
+/// rims are each two half circles (the pin's `half_rim_frustum`, #26237). The halves of the top
+/// rim named in `curveless` (0: from +x to -x, 1: back) are written with no curve (`$`); the
+/// top is the plane through z = 10 with normal `top_normal`. With the file, the top rim's
+/// `EDGE_CURVE`s.
+fn half_rim_frustum(curveless: &[usize], top_normal: V) -> (Exchange, [u64; 2]) {
+    let (big, small, h) = (20.0, 10.0, 10.0);
+    let mut w = W::default();
+    let vb = [w.vertex([big, 0.0, 0.0]), w.vertex([-big, 0.0, 0.0])];
+    let vt = [w.vertex([small, 0.0, h]), w.vertex([-small, 0.0, h])];
+    let cb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], big);
+    let ct = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], small);
+    let b1 = w.add(format!("EDGE_CURVE('',#{},#{},#{cb},.T.)", vb[0], vb[1]));
+    let b2 = w.add(format!("EDGE_CURVE('',#{},#{},#{cb},.T.)", vb[1], vb[0]));
+    let top = |k: usize| {
+        if curveless.contains(&k) {
+            "$".to_string()
+        } else {
+            format!("#{ct}")
+        }
+    };
+    let t1 = w.add(format!(
+        "EDGE_CURVE('',#{},#{},{},.T.)",
+        vt[0],
+        vt[1],
+        top(0)
+    ));
+    let t2 = w.add(format!(
+        "EDGE_CURVE('',#{},#{},{},.T.)",
+        vt[1],
+        vt[0],
+        top(1)
+    ));
+    let (o, d) = (w.pt([big, 0.0, 0.0]), w.dir([small - big, 0.0, h]));
+    let v = w.add(format!("VECTOR('',#{d},1.)"));
+    let l = w.add(format!("LINE('',#{o},#{v})"));
+    let seam = w.add(format!("EDGE_CURVE('',#{},#{},#{l},.T.)", vb[0], vt[0]));
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let bottom = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let lid = w.plane([0.0, 0.0, h], top_normal, [1.0, 0.0, 0.0]);
+    let axis = w.axis([0.0, 0.0, h], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let cone = w.add(format!(
+        "CONICAL_SURFACE('',#{axis},{},{})",
+        real(small),
+        real(fmath::atan((big - small) / h))
+    ));
+    let faces = [
+        face(&mut w, &[(b2, false), (b1, false)], bottom),
+        face(&mut w, &[(t1, true), (t2, true)], lid),
+        face(
+            &mut w,
+            &[
+                (b1, true),
+                (b2, true),
+                (seam, true),
+                (t2, false),
+                (t1, false),
+                (seam, false),
+            ],
+            cone,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('frustum',#{shell})"));
+    (w.file_in(&[solid], 1e-6, false), [t1, t2])
+}
+
+/// A cone frustum ([`half_rim_frustum`]) whose rims are each two half circles, one half of the
+/// top rim written with no curve (the pin's
+/// `a_half_rim_with_no_curve_between_opposite_vertices_is_the_half_its_loops_leave`, #26237).
+/// The half rim's two vertices lie at the ends of a diameter, so both halves of the circle where
+/// the cone meets the top plane join them: only the loops say which half is meant, the other
+/// half being the top's other edge. The frustum reads closed with 3 faces, each top half on its
+/// own side of the diameter on the exact circle, and the volume pi h (R^2 + R r + r^2) / 3 =
+/// 7000 pi / 3, whichever half has no curve.
+#[test]
+fn a_half_rim_with_no_curve_between_opposite_vertices_is_the_half_its_loops_leave() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let (big, small, h) = (20.0, 10.0, 10.0);
+    let volume = PI * h * (big * big + big * small + small * small) / 3.0;
+    for curveless in [None, Some(0), Some(1)] {
+        let (ex, tops) = half_rim_frustum(curveless.as_slice(), [0.0, 0.0, 1.0]);
+        let b = try_built(&ex).unwrap_or_else(|e| panic!("{curveless:?}: {e} ({})", e.name()));
+        assert!(
+            b.findings.list.is_empty(),
+            "{curveless:?}: {:?}",
+            b.findings.list
+        );
+        let rebuilt = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::CurveFromFaces { .. }))
+            .count();
+        assert_eq!(
+            rebuilt,
+            usize::from(curveless.is_some()),
+            "{curveless:?}: {:?}",
+            b.notes
+        );
+        assert_eq!(counts(&b), [2, 2, 3, 5, 4], "{curveless:?}");
+        let mut sides = Vec::new();
+        for entity in tops {
+            let (_, e) = b.edges.iter().find(|(k, _)| *k == entity).unwrap();
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } = b.body.edge(*e).unwrap().shape()
+            else {
+                panic!("{curveless:?}: top edge #{entity} is no circle");
+            };
+            let f = c.frame();
+            let o = f.origin();
+            assert!((c.radius().mm() - small).abs() <= 1e-12, "{curveless:?}");
+            assert!(fmath::hypot(o.x, o.y) <= 1e-12 && (o.z - h).abs() <= 1e-12);
+            assert!(f.z().as_vec().z.abs() >= 1.0 - 1e-15, "{curveless:?}");
+            sides.push(c.point(interval.mid()).y);
+        }
+        sides.sort_by(f64::total_cmp);
+        assert!(
+            matches!(sides.as_slice(), [a, b] if *a < -small + 1e-9 && *b > small - 1e-9),
+            "{curveless:?}: {sides:?}"
+        );
+        let v = vol(&b);
+        assert!(
+            (v - volume).abs() < 1e-6 * volume,
+            "{curveless:?}: volume {v} vs {volume}"
+        );
+    }
+}
+
+/// Loops that do not prove which half of a closed intersection an edge with no curve is are
+/// no evidence (the pin's `a_closed_intersection_refuses_unproved_loop_coverage`, #26237). With
+/// both halves of the top rim written with no curve, neither gives the other: the half falls
+/// to the tangent's lean (the pin's trace, owed as its retry, RD87), which the opposite
+/// vertices leave undecided, and the edge is refused as one whose faces do not meet along it.
+/// With the top plane tilted by 1e-3 the other half's circle has its ends on the top but its
+/// middle 0.01 mm off it: it proves nothing, and the body is not built (the pin refuses it at
+/// the trace; here the cone face waits).
+#[test]
+fn a_closed_intersection_refuses_unproved_loop_coverage() {
+    let (ex, _) = half_rim_frustum(&[0, 1], [0.0, 0.0, 1.0]);
+    let e = try_built(&ex).map(|b| b.notes).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Curveless {
+                cause: scx_step::Curveless::Apart {
+                    why: scx_step::Apart::EitherWay,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string()
+            .contains("an edge with no curve whose faces do not meet along it"),
+        "{e}"
+    );
+    // Tilted, the other half proves nothing and the lean takes the shorter arc, the other
+    // half's own side: the cone's loop then runs that side twice and the body is not built.
+    let tilted = [0.0, 1e-3, 1.0];
+    let e = try_built(&half_rim_frustum(&[0], tilted).0)
+        .map(|b| b.notes)
+        .unwrap_err();
+    assert!(matches!(e, BuildError::Pending { .. }), "{e:?}");
 }
 
 /// A 40 x 30 x 10 mm block with a pocket `depth` deep over x 10..30, y 10..20, its corners

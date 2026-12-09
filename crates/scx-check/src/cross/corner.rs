@@ -2091,6 +2091,21 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
     )
 }
 
+/// Whether `hull` is degenerate within the face's box `uv`: its width across an axis is lost
+/// when added to the box's own (zero at the face's scale), so it encloses no area of the
+/// face. A run along an iso line is enclosed so (a cylinder's arc at `v = 0`, its box
+/// `v` in +-2e-300): taken out of the asks it is not a hole, only borders on the run itself,
+/// along the shared edge where the faces meet, and the intersector refuses there
+/// (`faces_cross_shared`).
+fn encloses_no_area(hull: Extent2d, uv: Extent2d) -> bool {
+    let lost = |lo: f64, hi: f64, box_lo: f64, box_hi: f64| {
+        let span = box_hi - box_lo;
+        span + (hi - lo) <= span
+    };
+    lost(hull.x_min(), hull.x_max(), uv.x_min(), uv.x_max())
+        || lost(hull.y_min(), hull.y_max(), uv.y_min(), uv.y_max())
+}
+
 /// The least uv box holding the foot of `vertex` on face `f` and the dropped end runs
 /// `toward` of the tubes there ([`toward_hull`], row `PF2458`), where its certified image lies
 /// in the ball (`at`, `r`); `None` where there is no run, or the image leaves the ball.
@@ -2102,7 +2117,8 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
 /// touch along the joint and the intersector refuses). The hull is the run itself, as narrow
 /// across as the run's enclosure, so its image lies within the reach the ball was sized to.
 /// Taken out of the asks beside the square, by the same proof: every point of the face with
-/// its parameters in it lies in the ball. Sizing only: no answer is re-asked.
+/// its parameters in it lies in the ball. Sizing only: no answer is re-asked. `None` too where
+/// the hull is degenerate ([`encloses_no_area`]): it holds none of the face.
 // perf: one image enclosure per face at a vertex where a tube dropped a run (row PF2458).
 pub(super) fn run_hole(
     f: Face<'_>,
@@ -2114,6 +2130,9 @@ pub(super) fn run_hole(
     toward: &[Extent2d],
 ) -> Option<Extent2d> {
     let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    if encloses_no_area(hull, uv) {
+        return None;
+    }
     within(s, hull, at, r).then_some(hull)
 }
 
@@ -2861,6 +2880,22 @@ mod tests {
         assert!(reach_toward(q0, q0.surface(), uv, middle, at, &[]).is_none());
     }
 
+    /// The cylinder's run along its arc at `v = 0` against a plane (`faces_cross_shared`): the
+    /// run's hull is `v` in +-2e-300 in the face's box `[0, 2.77] x [-1, 2]`, zero width at
+    /// the face's scale, so it encloses no area and is no hole; a hull as wide as one rounding
+    /// of the box's span, or more, does.
+    #[test]
+    fn a_cylinder_s_iso_line_run_encloses_no_area() {
+        let uv = Extent2d::from_bounds(-4.662936703425658e-15, -1.0, 2.7742782929936918, 2.0)
+            .unwrap_or_else(|| unreachable!());
+        let hull = |w: f64| {
+            Extent2d::from_bounds(0.0, -w, 0.13710995181985844, w).unwrap_or_else(|| unreachable!())
+        };
+        assert!(encloses_no_area(hull(2.0000000000000004e-300), uv));
+        assert!(!encloses_no_area(hull(3.0 * f64::EPSILON), uv));
+        assert!(!encloses_no_area(hull(0.0224661335810558), uv));
+    }
+
     /// A dropped run out to the ball's own reach (row PF2458, the shelled box's top against its
     /// corner patches): the ball sized by the run alone ([`reach_toward`]), the square hole
     /// grown toward the run stops short of it, since its corner across the run's far end
@@ -2945,6 +2980,10 @@ mod tests {
                 && f.x <= hull.x_max(),
             "{hull:?} does not hold the foot and {run:?}"
         );
+        // A run along an iso line, zero width at the face's scale: no hull.
+        let thin = Extent2d::from_bounds(run.x_min(), f.y - 1e-300, run.x_max(), f.y + 1e-300)
+            .unwrap_or_else(|| panic!("a thin run's box"));
+        assert_eq!(run_hole(q0, q0.surface(), uv, middle, at, r, &[thin]), None);
         let Some(img) = q0.surface().box_over(hull) else {
             panic!("a plane's box is enclosed")
         };

@@ -127,6 +127,11 @@
 //! where the test ran, after one more split, whose halves it may close on) or the
 //! resolution stops splitting it, or within twice the node's error, where a gap between the
 //! surfaces within the coincidence leaves no point of the curve to split at.
+//! Where the caller gives an aim, a span beside a node whose bound by the node is past it is
+//! split on until the resolution or the corrector stops it, and the bound of the spans with
+//! no node end is kept with balls about the nodes that hold the others
+//! ([`Away`](super::Away), row PF2451): a crossing is then bounded tightly up to a ball
+//! about its node of a few resolutions.
 //! One unit of the budget is charged per span tested and per vertex solved. The
 //! [`Certificate`] holds the greatest bounds, plus the rounding of the points' size.
 //!

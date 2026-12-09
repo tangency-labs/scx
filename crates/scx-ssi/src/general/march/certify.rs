@@ -7,7 +7,7 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
-use super::super::traced::CurveBound;
+use super::super::traced::{Away, CurveBound};
 use super::{
     Approach, Arc, Certificate, Corr, Fix, Hermite, Ivl, Length, March, OnSurface, Point2, Point3,
     SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, set_coord, solve4, span_length, up,
@@ -113,6 +113,37 @@ fn piece(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<([usize; 2], [[f64; 2]; 2]
     let (su, cu) = one(ParamAxis::U, u)?;
     let (sv, cv) = one(ParamAxis::V, v)?;
     Some(([su, sv], [cu, cv]))
+}
+
+/// The bound of a branch's proved spans `spans` (between vertices `vs`) away from the nodes it
+/// meets (row PF2451, [`Away`]): the greatest bound of the spans with no node end, plus
+/// `round`, and about each node a span ends at a ball that holds that span (its Hermite's
+/// Bézier points, which hull it, measured from the node, rounded up and `round` added).
+/// `None` where no span ends at a node, more than two do, or a span is unproved.
+fn away(vs: &[Vert], spans: &[Span], round: f64) -> Option<Away> {
+    let mut within = 0.0_f64;
+    let mut balls: Vec<(Point3, Length)> = Vec::new();
+    for (s, w) in spans.iter().zip(vs.windows(2)) {
+        let (p, [a, b]) = (s.proved?, [*w.first()?, w.get(1)?.arriving()]);
+        let Some(n) = [a, b].into_iter().find(|v| v.node.is_some()) else {
+            within = within.max(p.dist);
+            continue;
+        };
+        let c = Hermite::new(a.p, a.t, b.p, b.t);
+        let far = c.b.iter().fold(0.0_f64, |r, q| r.max((*q - n.p).length()));
+        let r = up(up(far * (1.0 + 4.0 * f64::EPSILON)) + round);
+        match balls.iter_mut().find(|(at, _)| *at == n.p) {
+            Some(ball) => ball.1 = Length::from_mm(ball.1.mm().max(r)),
+            None => balls.push((n.p, Length::from_mm(r))),
+        }
+    }
+    let ([first, rest @ ..], true) = (balls.as_slice(), balls.len() <= 2) else {
+        return None;
+    };
+    Some(Away {
+        within: Length::from_mm(up(within + round)),
+        balls: [Some(*first), rest.first().copied()],
+    })
 }
 
 fn iv(x: f64) -> Ivl {
@@ -447,6 +478,7 @@ impl March<'_, '_> {
             },
         );
         let [oa, ob] = on;
+        let away = away(&vs, &spans, round).filter(|a| a.within.mm() < up(dist + round));
         Ok((
             vs,
             Certificate {
@@ -455,6 +487,7 @@ impl March<'_, '_> {
                     OnSurface::Within(Length::from_mm(up(oa + round))),
                     OnSurface::Within(Length::from_mm(up(ob + round))),
                 ],
+                away,
             },
         ))
     }
@@ -891,6 +924,23 @@ impl March<'_, '_> {
             .iter()
             .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
         let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist });
+        // A span beside a node whose bound by the node is past the caller's aim is split on
+        // past `NODE_DEPTH` (row PF2451): its half away from the node may close the test, and
+        // the half beside it is bounded by its own, shorter reach. It stops where the
+        // resolution or the corrector stops the split (`Self::certify`), keeping its bound by
+        // the node. Only the node-side spans pay it (`Away`).
+        // perf: about log2(reach / resolution) more splits per node end where an aim is
+        // given (26766's gate ask f3 x f5: 7 per node end).
+        if late
+            && (a.node.is_some() || b.node.is_some())
+            && self.aim.is_some_and(|aim| dist > aim)
+            && conceded.is_some()
+        {
+            return Verdict::Split {
+                conceded,
+                stuck: false,
+            };
+        }
         if late
             && (k.is_some() || direct <= near || (stuck && !retry))
             && let Some(p) = conceded
