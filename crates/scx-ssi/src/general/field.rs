@@ -185,9 +185,9 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
-    StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp,
-    link, off_pole, off_rim, range, rim, strict_sign,
+    ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, Remade, RimSpan, Rules, Screen,
+    Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal,
+    lerp, link, off_pole, off_rim, range, rim, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -245,6 +245,22 @@ pub(super) struct Bounds {
     /// `L (shift + delta)`: how far `g` of the exact surfaces may be from the computed one's
     /// zero, in units of `W^k`.
     pub(super) exact: f64,
+    /// `L`, the gradient bound over the piece's widened box, and the form's `shift` there,
+    /// with the piece net's `delta`: [`Self::exact_over`] bounds a net made again over part
+    /// of the piece by them.
+    l: f64,
+    shift: f64,
+    delta: f64,
+}
+
+impl Bounds {
+    /// [`Self::exact`] for a net made again over part of the piece, whose own bound is
+    /// `delta` (row PF2450): `L (shift + delta)` with the piece's `L` and `shift` (bounds
+    /// over a box holding the part) and the larger of the two nets' `delta`, so never below
+    /// the piece's own.
+    pub(super) fn exact_over(&self, delta: f64) -> f64 {
+        up(self.l * up(self.shift + self.delta.max(delta)))
+    }
 }
 
 /// The bounds over a piece with box `bbox` of `net` (module docs). The gradient's bounds are
@@ -265,6 +281,9 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> O
             0.0
         },
         exact: up(l * up(shift + delta)),
+        l,
+        shift,
+        delta,
     })
 }
 
@@ -468,8 +487,9 @@ impl Rules for FieldRules<'_> {
 
     /// The field over the square's own net about its middle ([`Implicit::field_about`]):
     /// the same surfaces' field, its rounding of the square's size. The net is the
-    /// surface's over the square, within its own `delta` of it, as a piece's is.
-    fn about(&self, cell: &Cell<'_, Self>, q: &Square) -> Option<(Bounded, Bounded)> {
+    /// surface's over the square, within its own `delta` of it, as a piece's is; its exact
+    /// band is [`Bounds::exact_over`] that `delta` (row PF2450).
+    fn about(&self, cell: &Cell<'_, Self>, q: &Square) -> Option<Remade> {
         if !self.plain {
             return None;
         }
@@ -479,7 +499,8 @@ impl Rules for FieldRules<'_> {
         let p = net.h.each_ref().map(|h| h.eval(0.5, 0.5) / w);
         let g = self.form.field_about(&net, p)?;
         let wk = net.weight_power(self.form.degree())?;
-        Some((g, wk))
+        let exact = self.b.exact_over(net.delta);
+        Some(Remade { g, wk, exact })
     }
 }
 
@@ -4071,6 +4092,8 @@ pub(super) fn traced(
     let mut floors = Vec::new();
     // The squares the cells' traces proved a saddle about them (row PF2415).
     let mut abouts: Vec<Extent2d> = Vec::new();
+    // A cell read a square on a remade field within its exact band (Owed::BandNode, PF2450).
+    let mut banded = false;
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
@@ -4225,6 +4248,7 @@ pub(super) fn traced(
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
+        banded |= o.banded;
     }
     // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
     // floors, follows a crossing. Its arcs link with the others' by place.
@@ -4273,6 +4297,7 @@ pub(super) fn traced(
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
         abouts.extend(o.abouts);
+        banded |= o.banded;
     }
     let mut chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
     if !spans.is_empty() {
@@ -4382,8 +4407,12 @@ pub(super) fn traced(
         unresolved_at(ns.point(at), tol)
     })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
+    // Owed::BandNode (row PF2450): a square read on a remade field inside its exact band
+    // makes the answer Sampled (the exact surfaces' branch count at the node is owed). A later
+    // `Owed::ScxRetry` takes the one slot: the retry is declared over the sampling.
     let mut traced = Traced {
         touches: found,
+        owed: banded.then_some(Owed::BandNode),
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();

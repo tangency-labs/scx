@@ -42,7 +42,9 @@ pub struct Traced {
     /// cubic after the march's proof of it refused or missed the bar (row PF1216, scx's own
     /// fallback; the pin has no twin). The branches stand on their certificates either way;
     /// [`Owed::BoundaryPlaneMeetings`] or [`Owed::MeetingOverlapSampled`] where the boundary
-    /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`).
+    /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
+    /// [`Owed::BandNode`] where a node square was read on a field made again about it that
+    /// lies within its exact band (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
 }
@@ -83,6 +85,59 @@ impl Traced {
             && self.touches.is_empty()
             && self.coincident.is_empty()
     }
+
+    /// The same answer for the operands the other way round, as the march writes it when it
+    /// runs them swapped (`march::assemble`): each branch reversed on the mirrored knots
+    /// `T - t`, its pcurves and their bounds swapped, its ends reversed and their rims
+    /// swapped; every node's, touch's and region's uv swapped. `None` where a pcurve is not
+    /// a B-spline (a chart inverse on an analytic side), which has no such mirror here: only
+    /// an answer over two NURBS patches is turned ([`super::traced_here`]).
+    pub(super) fn turned(self) -> Option<Self> {
+        let branches = self
+            .branches
+            .into_iter()
+            .map(Branch::turned)
+            .collect::<Option<Vec<_>>>()?;
+        let swap = |[a, b]: [Point2; 2]| [b, a];
+        Some(Self {
+            branches,
+            nodes: self
+                .nodes
+                .into_iter()
+                .map(|n| Node {
+                    uv: swap(n.uv),
+                    ..n
+                })
+                .collect(),
+            touches: self
+                .touches
+                .into_iter()
+                .map(|t| Touch {
+                    uv: swap(t.uv),
+                    ..t
+                })
+                .collect(),
+            coincident: self
+                .coincident
+                .into_iter()
+                .map(SharedRegion::turned)
+                .collect(),
+            owed: self.owed,
+        })
+    }
+}
+
+/// `c` reversed on the mirrored knots `T - t` (its domain `[0, T]` kept), its control points
+/// and weights reversed: the march's own reversal (`march::assemble`), bit for bit.
+fn mirrored<const D: usize>(c: &NurbsCurve<D>) -> Option<NurbsCurve<D>> {
+    let k = c.knots();
+    let (lo, hi) = (*k.first()?, *k.last()?);
+    let knots = k.iter().rev().map(|x| hi - (x - lo)).collect();
+    let mut points = c.points().to_vec();
+    points.reverse();
+    let weights = c.weights().map(|w| w.iter().rev().copied().collect());
+    let kv = scx_nurbs::KnotVector::new(c.degree(), knots).ok()?;
+    NurbsCurve::new(kv, points, weights).ok()
 }
 
 /// One curve of a traced intersection: a 3D B-spline and a pcurve on each surface, all on
@@ -195,6 +250,38 @@ pub struct Touch {
 }
 
 impl Branch {
+    /// The branch for the operands the other way round ([`Traced::turned`]).
+    fn turned(self) -> Option<Self> {
+        let flip = |p: &Curve2| match p {
+            Curve2::Nurbs(n) => mirrored(n).map(|m| Curve2::Nurbs(Arc::new(m))),
+            _ => None,
+        };
+        let [pa, pb] = &self.pcurves;
+        let pcurves = [flip(pb)?, flip(pa)?];
+        let turn = |e: End| match e {
+            End::Rim(Rim::A) => End::Rim(Rim::B),
+            End::Rim(Rim::B) => End::Rim(Rim::A),
+            other => other,
+        };
+        let ends = match self.ends {
+            Ends::Closed => Ends::Closed,
+            Ends::Open { start, end } => Ends::Open {
+                start: turn(end),
+                end: turn(start),
+            },
+        };
+        let [a, b] = self.certificate.on_surface;
+        Some(Self {
+            curve: Arc::new(mirrored(&self.curve)?),
+            pcurves,
+            ends,
+            certificate: Certificate {
+                on_surface: [b, a],
+                ..self.certificate
+            },
+        })
+    }
+
     /// How the surfaces meet along it: what its certificate claims.
     #[must_use]
     pub const fn contact(&self) -> Contact {

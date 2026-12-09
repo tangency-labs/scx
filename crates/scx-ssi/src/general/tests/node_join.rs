@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -123,6 +124,9 @@ fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
 #[test]
 fn a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node() {
     let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
+    // The node's square is read on its field made again about it, within its exact band
+    // (row PF2450): the answer is Sampled, owing the branch count at the node.
+    assert_eq!(t.owed, Some(Owed::BandNode));
     assert_eq!(
         t.branches.len(),
         3,
@@ -242,6 +246,10 @@ fn crossings_at_a_tangent_node_are_bounded_tightly_away_from_it() {
         &stop,
     )
     .unwrap_or_else(|e| panic!("refused: {e:?}"));
+    // Remade fields within their exact band are met on the way (row PF2450), but only in
+    // traces that halt, whose pieces are answered otherwise (their floors): no kept cell
+    // read one, so nothing is owed.
+    assert_eq!(t.owed, None);
     assert_eq!(t.nodes.len(), 1);
     assert_eq!(t.branches.len(), 2);
     let Some(n) = t.nodes.first() else {

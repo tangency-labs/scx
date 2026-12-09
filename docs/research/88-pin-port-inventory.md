@@ -68898,6 +68898,87 @@ than an scx-idiom estimate type; see the report.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
 
+## PF2504 as built (12-06, area-brep-widen-1-1): a net's bound widens a gap's width once
+`standing_off` (scx-brep `pcurve.rs`), on a procedural surface read through its net (not exactly its net, gap not
+read by its definition, `2b` past `fine = zone/64`), asked `pcurve_edge_gap` for the width `fine + 2b` (PF960), and
+`pcurve_edge_gap` widens a width aim by `2b` again on the net path (`Aim::widened`, PF1648), so a straddling bracket
+could end `fine + 4b` wide. The widening that holds is PF1648's: it sits with the padding (each piece's bracket less
+and plus the net's bound) inside `pcurve_edge_gap`, which every caller shares, and its doc promises at most the width
+plus `2b`. PF960's predates it and became the duplicate. No other caller of `pcurve_edge_gap` adds the bound.
+- `standing_off` now asks `fine` (the `Aim::Decide` straddle width, and the re-search's `Aim::Width`), and re-searches
+  only a bracket wider than a search to `fine` ends at through the net (`fine + 2b`, rounded as `Aim::widened`
+  rounds). The bound stays certified: every bracket is still the net's gap less and plus the bound.
+- Reach, by a local probe printing both answers at each call: no case of the offset, blend, fillets, pcurve, taper,
+  rig, step, defeature, Booleans or cadir difftest groups reaches the branch (0 calls), nor any scx-offset or
+  scx-surface test run. Only `scx-brep pcurve::a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach` does: its
+  straddling gap past the zone goes from `[3.611e-5, 4.606e-5]` (9.95e-6 wide, past `fine + 2b` = 8.16e-6) to
+  `[3.611e-5, 4.414e-5]` (8.03e-6). Results only tighter; no case moves landing.
+- Test: that test now also bounds the refused bracket's width by `fine + 2b` and its recorded top by
+  `gap + fine + 2b` (was `gap + 2b + zone/32`); it fails with the old double widening.
+- Cost: on that test the straddling re-search reads 1025 points instead of 257 (three calls), the whole test
+  110.35M -> 354.39M instructions:u (one pinned core, three runs each, spread under 0.01%). The first, deciding search
+  is unchanged (257 and 5 points). No corpus case reaches it. Declared as a slow-down; no pin comparison (the pin has
+  no such search: scx's net bound is its own certification).
+- retries: none (the existing re-search for a bracket straddling the reach stays, asked narrower). sampled: none.
+  solidcore bugs: none. pin-shape: none.
+## split-cyl-1 slice 2 as built (12-09, area-split-cyl-1-2): a chord lens beside a chamfered rim is taken out and put back (PF2357)
+
+- **Case.** The split-invariance suite (PF2350, recipes after the blend-track split suite by @dudedagger42): `cylrim_chord_chamfer`, the cylinder of radius 15, height 20, its top split by the plane x = 13.5 (a chord wholly inside the size-3 band), both rim pieces chamfered 3. On main it was refused `Trim` at the chord's vertex: the chord never reaches a rail's end, and `own_splits` takes such splits out for rounds only. The pin builds it: the unsplit volume, 6 faces (3 chamfer faces, the side, the bottom, one top).
+- **What (ruled 12-09, route (b)).** A lens trigger in `split_back::ahead`, after the PF2374 one: a face beside an asked edge whose one loop is that edge plus one split of its surface (not asked, not along its seam) that ends at the edge's two ends (`lens_split`). The split is merged out on a copy (`split_support::merged`, no edges joined), the copy is blended once, and the split's curve is imprinted back (`blend_put_back`). The chord lies wholly in the band, so the imprint misses and nothing is put back. Decided from topology before the blend; no retry.
+- **Result.** The unsplit volume (closed form to 1e-9), the unsplit area, Full-clean. 6 faces, as the pin's: the top is one face, and the chamfer is three faces, cut at the rim's two vertices (they stay) and at the side's seam. The unsplit body's chamfer is one face (4 faces in all). A chord across the top (x = 5, past the band) is put back outside the band, so the top is two faces (7 in all; the pin refuses that chamfer).
+- **Parity row moved.** `cylrim_two_chords_chamfer` is still refused (parity; the pin gives TooLarge 0.99). Once the outer lens is taken out it is refused `Trim` at the second chord, not `Unrolled Blocked`.
+- **Cost** (instructions:u, op only: the blend minus the run without it, min of 5, one host; main 927e9d3b3 -> branch): cylrim_chord_chamfer 94.46M (refused) -> 64.63M (built); the pin's op 8.39G (another host of the same kind, plus about 0.45G on a second core); cylrim_two_chords_chamfer 133.89M -> 150.67M (+12.5%, refused both: it runs the merge and blend before refusing); cylrim_none_chamfer 23.108M -> 23.108M.
+- Tests: `split_invariance::a_chord_in_the_chamfer_band_is_not_put_back` (closed-form volume; 2 planes, 6 faces), `split_invariance::a_chord_across_the_top_is_put_back_outside_the_chamfer_band` (closed-form volume; 3 planes, 7 faces); `cylrim_chord_chamfer` un-ignored. Removed: none.
+- Mapping: none (scx's own route, no pin function ported); no ledger row moves.
+- sampled: none. retries: none (the trigger is chosen from topology before the blend; the imprint's Misses is PF2374's "nothing to put back", not a second try). slow-downs: cylrim_two_chords_chamfer op +12.5% (refused both); corpus not measured (batch case-cost). solidcore bugs: none. pin-shape: none.
+
+## ssi-zeros-band-1 slice 1 as built (12-09, area-ssi-zeros-band-1): the remade field's exact band (PF2450)
+`Cell::about` in scx-ssi zeros (the PF2043 path, widened by PF2415) reads a proved saddle square on its field made
+again about the square. That field's rounding is the square's size. But the exact band, how far the exact surfaces'
+field may be from the computed one, comes from the nets' `delta` and the form's shift, and no remaking shrinks it.
+Before, the band was not checked: where the remade field lies inside it everywhere, its signs were read as
+certified (ruling PF2444 (c)).
+- The band is built in. `Rules::about` returns the remade field with its band, `Bounds::exact_over(delta)`:
+  `L (shift + max(delta_piece, delta_remade))`, with the piece's gradient bound `L` and shift (both hold over the
+  part). It is never below the piece's own `exact`. `Cell::about` tests it with `field::within`, the same
+  whole-square rule as the EdgeOn test.
+- Ruled 12-09 (b): a square read on a remade field inside its band keeps its answer and is Sampled.
+  `Class::About` carries the flag, `CellOut::banded` carries it out of a kept cell, and the traced answer owes
+  `Owed::BandNode` (177; proof owed: the exact surfaces' branch count at the node; pin method
+  `SurfaceIntersector::compute_singularity_point`). Only a cell whose trace answers its piece passes the flag
+  on. A trace that halts and is answered by its floors does not. A later `Owed::ScxRetry` takes the answer's one
+  owed slot.
+- (a) strict refusal was measured and rejected. It refuses Viviani's node again (`Unresolved` at (2, 0, 0)) and
+  26766's PF2415 node (`node_join::a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node`), and drops the away
+  bound of `node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`. Both paths (edge_on and
+  node-size) cause it. At a tangent crossing node the field always lies inside the band.
+- Probe on scx-ssi (369 tests, side-channel, not committed): 183 about() candidates. 33 of them were inside the band
+  and used before, in 4 tests. Owed now: Viviani (`the_field_path_answers_the_sm0_nodes`) and the 26766 pair.
+  The tori, the tight-crossings pair and the saddle/plane test owe nothing (no kept cell read a banded square).
+- Tests: `field::a_remade_nets_exact_band_is_never_below_the_pieces` (new). The three node tests and
+  `tangent::the_march_ends_at_a_proved_crossing_node_without_making_another` now assert the owed record.
+- Counts: difftest (all suites, blessed on the branch and on main): no count line moves. Two
+  fillets_pin_tests lines (pt-0157961e8bbe9232, pt-62d2bfdbe5ba0d1b, setback -> built sampled) move the same way
+  on main and are not from this slice. Rig lines are unchanged (they carry no owed). The probe saw 104 banded
+  squares that were used before across difftest, in unnamed worker threads. No count line carries `band_node`.
+- Cost (the test alone, instructions:u, one pinned core, best of 3, main -> branch): sm0 nodes 73.785G -> 73.786G;
+  26766 node 11.943G -> 11.951G (+0.06%); tight crossings 5.1536G -> 5.1535G; saddle plane 18.036G -> 18.039G
+  (+0.02%). The added work is one `within` per about() candidate.
+- retries: none. slow-downs: none over noise (figures above). sampled: zeros.rs `Cell::about` (`Owed::BandNode`),
+  Viviani and the 26766 pair. solidcore bugs: none. pin-shape: none.
+### PF2514 as built (12-06, step-split-ends-1 slice 1, area-step-split-ends-1)
+
+- **Case.** #26967's wall and plate as one `CLOSED_SHELL` whose two sides keep their own `VERTEX_POINT`s at the ends of the touch line and their own copy of it (split ends), the copy written alike or on a respelled `LINE`. On main it is refused at assembly, `ShellNotConnected`, before `joined_touching` runs.
+- **Pin (ba1011fe0d, probe of `read_solids` and the kernel build).** One record of 16 vertices, 24 edges, 12 faces and one shell. `Body::from_record` untrusted refuses ("the healer changed the record's topology"); trusted, it builds the shell in pieces and its check fails the `SmShell` tests. The healed build (`to_kernel_body`, untrusted) makes the vertices one: 12 faces, 24 edges (the two copies kept between shared ends), 14 vertices, check clean, volume 200. The pin's Booleans then glue the copies (`glue_self_touching_edges`).
+- **scx.** `scx_step::assemble::pieces` (new): before the shells are made, each solid outer shell whose faces form more than one piece joined at shared vertices (the finish's own rule) is split into a plan shell per piece, each built as a lump of its own (the shape `Assembler::shells` gives two outer shells). The split is decided up front, only where every piece lies within coincidence of another at a vertex (`coincidence_reach_3d` of the vertices' accuracies, the rounding of copies at the largest coordinate: the join's rule), so pieces apart refuse at the finish as before, at its cost. The build's existing `joined_touching` then joins the copies (one edge of four fins, outside shells linked), and the new `build::linked` refuses a split shell whose pieces the join did not link (one more shell than pieces), `ShellNotConnected` as before. `Assembled::pieces` carries each split shell's key and a face of each piece.
+- **Result.** Both spellings: 3 regions, 3 shells, 12 faces, 23 edges, 14 vertices, one four-fin edge, `Note::CopiesJoined` once, the 16 vertex entities naming 14 vertices, import and Full check clean, volume 200 (closed form 100 + 100; the pin's healed volume 200). The pin keeps two 2-fin copies (24 edges); scx's spelling of a self-touch is one edge of four fins (PF2257).
+- **Negatives.** Two boxes in one shell 2 mm apart: not split, refused `ShellNotConnected` (the pin builds it with its check failing: docs/12 `step-shell-in-pieces-built`). Two boxes meeting only at a corner, each with its own vertex there: split, nothing to join, refused by `linked`, as on main. The pin's healed read would make that corner one vertex; scx keeps vertices that merely touch apart (join_touching step 3), as before.
+- **Cost.** scx-step test programs, instructions:u on one core, main a3c0c88fca vs branch: analytic 38.941G -> 38.999G (+0.15%, the two new tests), tp_step 256.83G -> 256.76G, tp_kernel 23.421G -> 23.425G, nurbs 3.470G -> 3.461G (this program varies 3.47-3.69G run to run), relations, write, the rest within 0.1%. Each solid shell pays one union-find over its faces' vertices (`// perf:` at `parts_of`). The new test (both spellings, each built, Full-checked and measured) 43.41M, against 42.86M for the shared-ends test; the pin's read and healed build alone 56.3M per file.
+- **Mapping.** `solidcore::...::heal` vertex merge at split ends (the healed `to_kernel_body`) -> `scx_step::assemble::pieces` + `scx_stitch::join_touching` (replaced: pieces built as lumps, copies joined; vertices that merely touch are not merged). No ledger key moved.
+- **Tests.** `scx-step tests/analytic.rs`: `a_shell_in_pieces_touching_along_a_line_with_split_ends_is_one_edge_of_four_fins`, `a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected`; `pinched` takes `shared` (the PF2257 test passes `true`). None removed. The pin has no STEP test of this shape.
+
+sampled: none. retries: none (the split is decided up front; `linked` only refuses). slow-downs: one union-find per solid shell, within noise on the scx-step programs. solidcore bugs: `step-shell-in-pieces-built`. pin-shape: none.
+
 ## blend-seams-10 slice 1 as built (12-06, area-blend-seams-10-1): PF2489, 18823's chain planned across seams
 
 - **Found.** On the trace across seams (blend-seams-9 slice 1), 18823's slope link (its faces the slope and the wall) is
@@ -68989,3 +69070,77 @@ Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_
 - **Cost.** `dip_crossings` runs only for a closed section with no cut and a tangent merged point near it, and does one curve-surface intersection per boundary edge through that point. scx-boolean's whole test binary, single-threaded on one pinned core (instructions:u), with the hair test left out (its content changed): before 5.61607e12, after 5.61579e12 (no change beyond noise).
 - Mapping: none (the pin's route is its curve-topology classifier; scx ports the effect at its stage-4 cut).
 - sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
+## ssi-field-side-2 slice 1 as built (12-06, area-ssi-field-side-2-1): NURBS pairs in one operand order, turned back; closed-patch seam ends (PF2114)
+
+- **What.** From ssi-field-side-1's WIP, without option A and without Q1. (1) NURBS against NURBS
+  is traced in one operand order (canonical `key`) also when the field path answers, and a
+  swapped answer is turned back (`Traced::turned`, `Branch::turned`: pcurves swapped, curve and
+  pcurves reversed on mirrored knots `hi - (k - lo)`, ends reversed with rims A<->B, certificate
+  sides swapped). No pair of two NURBS sides reaches the field path until option A lands, so (1)
+  changes no answer yet; it is the precondition for option A's same-bits test. (2) Q3 (ruled
+  12-09): `march::each_closed_curve_is_one_branch` accepts a Rim-Rim branch whose ends meet
+  within ON on a closed patch's two seam rims (the analytic nets' form).
+- **Q1 held (ruled 12-09, option (c)).** `at_corner` pushing a touch moved 18 booleans-corpus
+  cases (ladder/06-threads 001 002 003 005 006 008 016; threads/1250 1395 1995 2193 2209 2406
+  2822 3311 4149 4191 4726) from truth+pin to sampled `NurbsEdgeFoot`, same volumes: the Boolean
+  places the corner touch through a foot on a curved NURBS edge. The 11 crease-trim 18823 cases
+  and the fillets corpus did not move (instructions:u 94.181e9 vs 94.188e9, noise). Q1 lands with
+  PF2522 (the Boolean places such a touch certified).
+- **Mapping.** none.
+- **Tests.** `march::each_closed_curve_is_one_branch` gains the Rim-Rim arm. None removed.
+- **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails-6 port slice 1 as built (12-09, PF1664 close-out; PF2526, PF2527 found)
+
+**Gap.** On main, PF1664's own cases and its later rows all build: cylinder, sphere,
+net-round, NURBS and procedural T (PF2059, PF1987, PF2045). What was left was the T kinds no
+case reached: a sweep, in-volume or offset T, and the PT67h fill on a procedural T. Ruling
+12-09 (b) amended asked what the pin's `calc_rail_rail_interpolation_with_solvers` does on
+each.
+
+**Pin probe (ba1011fe0d).** The pin reads T through `with_nurb`.
+- Offset T: the pin's offset of a B-spline face is a B-spline, so the pin's T is NURBS and it
+  builds.
+- In-volume, curve-bounded and Step T: `with_nurb` gives None, and the pin refuses
+  `MateFaceSurfaceNotBSpline`. scx builds these through `Procedural::fit_over`, so here scx
+  goes beyond the pin.
+- Sweep T: the pin's T is a B-spline, and it builds.
+
+**What scx does.**
+- Offset T, bulge 0.8, d 0.5: K 0.3 and K 1.0 build, within 1e-5 of the pin (4.2e-6 and
+  5.9e-6) and clean under the Full check. The pin's own check finds its K 0.3 body invalid.
+- Twisted sweep T, twist 0.1:
+  - K 1.0 builds, at 899.330444751867. The pin's 899.349563507793 fails the pin's own check
+    (2.1e-5 over), so the test asserts scx's own value.
+  - K 0.3: the pin builds 898.330385663955 (valid). scx refuses at the corner's twist system,
+    `TwistsIncompatible`, residual 3.37e-7 against the bar 1e-8 x scale = 6.97e-8. This is
+    PF2526.
+- PT67h on the sweep, every edge 1.0 or 1.5: the pin builds 880.391891145413 /
+  851.580071611985 (44 faces, valid). scx refuses before the corner, in the rail trace
+  (`RailOff`, reach 5.2e-6 / 6.9e-6). This is PF2527.
+
+**What was tried for PF2526.**
+- At the corner, B's and A's normals agree with T's definition to 7e-14.
+- Option (a), accepted conditionally: refit B's round from its blend definition over the
+  corner's knot window (`Blend::to_nurbs`, within 5e-12; the face net was 9.7e-10), with the
+  gap recorded as the edge's standoff. It left the residual unchanged at 3.37e-7. The cause
+  is not the round's net accuracy, so the change was reverted under the ruling's fallback
+  (c). The next step for PF2526 is the twist system itself (`exact_fill` equations, the
+  sweep T's chart second derivatives).
+
+**Tests (scx-difftest t_blend_replay, added).**
+- `a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume`
+- `a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1`
+- `pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_is_refused`
+- `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail`
+
+The last two assert the refusals and flip to the pin's volumes when their rows are fixed.
+None removed.
+
+**Cost.** No kernel code changed, so there is no added work.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's own check
+rejects its offset K 0.3 and sweep K 1.0 bodies; noted, not catalogued). pin-shape: none.
+Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial. Left: PF2526, PF2527, and
+Hermite / eased G2 / 4x2 non-Mate as before.
