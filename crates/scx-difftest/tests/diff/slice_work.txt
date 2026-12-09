@@ -33,7 +33,7 @@ edge-contact-union 167
 disjoint-union 19
 box-cavity 21
 block-minus-itself 397
-cylinder-minus-itself 199
+cylinder-minus-itself 255
 plate-4 1144
 plate-12 37944
 gear-60 33718

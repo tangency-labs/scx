@@ -700,10 +700,31 @@ fn end_near(
 /// corner apart where the pair stage read the faces apart, kept corners 1.0000125e-5 apart off
 /// their ends where the pairs read the faces coincident (c9bc/dbdf case 2), and is gone.
 fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
+    let (end, far) = own_end(ops, side, c)?;
+    if far > 0.0
+        && let Some((w, far_w)) = own_end(ops, side.other(), c)
+        && far_w <= far
+        && w.point().distance(end.point())
+            > ops.coincidence(recorded(w.accuracy()), recorded(end.accuracy()))
+    {
+        // The other member is at its vertex no farther off than this one is from its end,
+        // and the two vertices are two places ([`apart`]): this member is on its edge, beside
+        // the other vertex, not at its own end (PF2239).
+        return None;
+    }
+    Some(end.id())
+}
+
+/// The vertex of `side` contact `c`'s member there stands at, read alone: its own (no distance
+/// off), or an end of its edge within coincidence of it ([`end_near`]) with its distance.
+fn own_end<'b>(ops: Operands<'b>, side: Side, c: &Contact) -> Option<(scx_brep::Vertex<'b>, f64)> {
     let m = member(c, side);
     match m.on {
-        On::Vertex(v) => Some(v),
-        On::Edge { edge, .. } => end_near(ops, side, edge, m.point).map(scx_brep::Vertex::id),
+        On::Vertex(v) => Some((ops.of(side).vertex(v)?, 0.0)),
+        On::Edge { edge, .. } => {
+            let end = end_near(ops, side, edge, m.point)?;
+            Some((end, m.point.distance(end.point())))
+        }
         On::Face { .. } => None,
     }
 }
@@ -869,10 +890,73 @@ fn split_chains(
                 continue 'next;
             }
         }
+        if let Some(parts) = apart(ops, touched, contacts, &g) {
+            let anchors: Vec<Point3> = parts.iter().map(|(_, at)| *at).collect();
+            let parts: Vec<Vec<usize>> = parts.into_iter().map(|(p, _)| p).collect();
+            for side in Side::BOTH {
+                cut_twice(ops, contacts, side, &parts, &anchors)?;
+            }
+            todo.extend(parts.into_iter().rev());
+            continue;
+        }
         out.push(g);
     }
     out.sort_by_key(|g| g.first().copied());
     Ok(out)
+}
+
+/// The two parts of the component `group` where it holds one vertex of each side, `va` of `a`
+/// and `vb` of `b`, farther apart than their coincidence, and no contact holds the two as one
+/// place (a vertex-vertex contact: one found within reach, or [`coincident_corners`]'):
+/// two vertices farther apart than the larger reach are two places, as the pin's proto
+/// vertices are (`find_proto_vertex_within`), however the component's contacts chain between
+/// them (PF2239: a sphere's rim vertex and a bore's seam vertex 1.01e-5 apart, the rim vertex
+/// on the bore's cap and the seam vertex on the sphere's meridian, their midpoints within
+/// reach). Each part comes with its vertex's point: the contacts read as `va` (step 1's
+/// [`as_vertex`]) in the first, those read as `vb` in the second, any other with the vertex
+/// nearer its midpoint. `None` where the component is one place.
+// perf: per merged component, one normalise per side and two vertex reads per contact.
+fn apart(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    group: &[usize],
+) -> Option<[(Vec<usize>, Point3); 2]> {
+    let of = || group.iter().filter_map(|&i| contacts.get(i));
+    let [va, vb] = Side::BOTH.map(|side| {
+        let ms = normalise(ops, touched, side, of());
+        let mut vs = ms.iter().filter_map(|m| match m.on {
+            On::Vertex(v) => Some(v),
+            _ => None,
+        });
+        match (vs.next(), vs.next()) {
+            (Some(v), None) => Some(v),
+            _ => None,
+        }
+    });
+    let (xa, xb) = (ops.a.vertex(va?)?, ops.b.vertex(vb?)?);
+    let (pa, pb) = (xa.point(), xb.point());
+    if pa.distance(pb) <= ops.coincidence(recorded(xa.accuracy()), recorded(xb.accuracy())) {
+        return None;
+    }
+    let read = |c: &Contact| [as_vertex(ops, Side::A, c), as_vertex(ops, Side::B, c)];
+    if of().any(|c| read(c) == [va, vb]) {
+        return None;
+    }
+    let mut parts = [(Vec::new(), pa), (Vec::new(), pb)];
+    for &i in group {
+        let c = contacts.get(i)?;
+        let at = match read(c) {
+            [a, _] if a == va => 0,
+            [_, b] if b == vb => 1,
+            _ => usize::from(c.mid().distance(pb) < c.mid().distance(pa)),
+        };
+        parts.get_mut(at)?.0.push(i);
+    }
+    if parts.iter().any(|(p, _)| p.is_empty()) {
+        return None;
+    }
+    Some(parts)
 }
 
 /// The order of two points: by their members' keys, `a`'s then `b`'s, then position.
