@@ -822,7 +822,14 @@ impl March<'_, '_> {
                 }
                 for (i, (v, g)) in vs.iter_mut().zip(f).enumerate() {
                     if g < 1.0 {
-                        if v.limited.is_none() {
+                        // A node's cut is kept (no entry, nothing to give back): its
+                        // velocities are the arm its branch leaves along, not read from the
+                        // sides of its spans, and every span it ends is held by the node's
+                        // bound. Given back, a corner node's full velocity across a tight
+                        // bend of its arm put a turn vertex within the bend, where the spans
+                        // then could not be proved within the resolution (the slot pair's
+                        // top corner, row PF2137 with PF2568).
+                        if v.limited.is_none() && v.node.is_none() {
                             v.limited = CutAt::at(uncut.len());
                             uncut.push(Uncut {
                                 vel: v.vel,
@@ -2044,6 +2051,51 @@ mod tests {
             assert!(v.limited.is_none());
             assert!(!unlimit(v, &uncut), "given back once");
         }
+    }
+
+    #[test]
+    fn a_node_s_velocity_limit_cut_is_kept_when_its_span_is_cut() {
+        // PF2137 with PF2568: as above, both ends' velocities made 50 times too long, but the
+        // first end a node. `limit` cuts both; only the plain end has its uncut velocities
+        // kept to give back, and the node keeps its cut.
+        let (a, se, b, re) = ball_and_roof();
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let pts = ridge_points(&a, &se, 0.0);
+        let m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            1e-7,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let mut vs = verts(&m, &pts[..2]);
+        for v in &mut vs {
+            v.vel = v.vel.map(|w| w * 50.0);
+        }
+        vs[0].node = Some(1e-7);
+        let long = vs.clone();
+        let span = Span {
+            depth: 0,
+            knots: false,
+            turns: false,
+            stuck: false,
+            proved: None,
+        };
+        let mut uncut = Vec::new();
+        let cut = m.limit(&mut vs, &[span], false, &mut uncut);
+        assert!(cut.contains(&0) && cut.contains(&1), "{cut:?}");
+        assert!(vs[0].limited.is_none());
+        assert!(vs[1].limited.is_some());
+        let node_cut = vs[0].vel;
+        assert_ne!(node_cut, long[0].vel);
+        assert!(!unlimit(&mut vs[0], &uncut));
+        assert_eq!(vs[0].vel, node_cut);
+        assert!(unlimit(&mut vs[1], &uncut));
+        assert_eq!(vs[1].vel, long[1].vel);
     }
 
     #[test]
