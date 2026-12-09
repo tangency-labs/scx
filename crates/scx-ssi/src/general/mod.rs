@@ -44,6 +44,7 @@ mod algebraic;
 pub mod axial;
 mod closed_walk;
 mod coincide;
+mod compact;
 mod field;
 mod flat;
 mod implicit;
@@ -249,12 +250,18 @@ fn moved(
         }
         Err(e) => Err(e),
     };
-    match local {
-        Some((l, la, lb)) => {
-            let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-            Ok((l.traced(t)?, owed))
-        }
-        None => here(a, b),
+    // Each branch's runs of short spans collapsed where it is finished, before any consumer
+    // writes it (PF2150, `compact`).
+    let bar = within.mm().min(res.approx().mm());
+    if let Some((l, la, lb)) = local {
+        let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
+        Ok((
+            l.traced(compact::compacted(t, [&la, &lb], bar, budget, stop))?,
+            owed,
+        ))
+    } else {
+        let (t, owed) = here(a, b)?;
+        Ok((compact::compacted(t, [a, b], bar, budget, stop), owed))
     }
 }
 
