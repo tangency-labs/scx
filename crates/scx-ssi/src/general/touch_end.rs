@@ -129,7 +129,19 @@ pub(crate) fn touch_end(
     let (Some(fa), Some(fb)) = (foot(a, ae)?, foot(b, be)?) else {
         return Ok(None);
     };
-    Ok(contact_at([a, b], [ae, be], at, size, res, [fa, fb]))
+    let found = contact_at([a, b], [ae, be], at, size, res, [fa, fb]);
+    // A touch whose reach holds a crease corner pair of both nets is that corner, proved at
+    // the corner itself as above (row PF2568): which square of the survey meets it first
+    // does not change the end.
+    // perf: a scan of both nets' crease knots per touch found from the feet.
+    if let Some((t, _)) = &found
+        && let Some(c) = corner::corner_pair([a, b], [ae, be], t.point, t.err, res)
+        && let Some(k) = corner::Corner::new([a, b], c)
+        && let Some(end) = corner_at([a, b], k.point, res, res, c)
+    {
+        return Ok(Some(end));
+    }
+    Ok(found)
 }
 
 /// [`touch_end`] from the feet of `at` on the two surfaces.
