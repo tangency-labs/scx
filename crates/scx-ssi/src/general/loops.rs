@@ -120,7 +120,7 @@
 //! square to the pieces' sides first, with the ranges of the pieces' own control points (row
 //! `PF965`). Faces that leave a bent edge have no one such direction and go on (row `PF945`).
 //!
-//! So a pair no valley was found in is first halved at most [`APART_NODES`] times, each part
+//! So a pair is first halved at most [`APART_NODES`] times, before the valley search, each part
 //! dropped once [`Candidates::apart`] proves it or the pieces' ranges along the direction
 //! between them within their common tangent plane are further apart than the tolerance; the
 //! piece halved is the one whose range along that direction its uv halves narrow most. A
@@ -958,6 +958,13 @@ impl<'s> Survey<'s> {
         if self.found.apart_square(p) {
             return Ok(Ok(None));
         }
+        // Apart by halving first (module docs, "Apart before the solve", row PF700): a pair
+        // proved apart has no intersection, whatever critical points the solve would find,
+        // and no valley either: a valley is two points of the pieces within the coincidence,
+        // which no part proved apart (by more than the coincidence) can hold.
+        if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
+            return Ok(Ok(None));
+        }
         if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
             return Ok(Ok(Some(Loops::Critical {
                 across,
@@ -972,11 +979,6 @@ impl<'s> Survey<'s> {
             ivl_v(&p.b.uv),
         ];
         let floor = self.found.floor();
-        // Apart by halving first (module docs, "Apart before the solve", row PF700): a pair
-        // proved apart has no intersection, whatever critical points the solve would find.
-        if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
-            return Ok(Ok(None));
-        }
         // The trial solve (module docs, "Apart before the solve"); a caller's budget below the
         // trial's is the trial's limit, so running out there is the caller's.
         let mut trial = Budget::new(TRIAL.min(budget.remaining()));
