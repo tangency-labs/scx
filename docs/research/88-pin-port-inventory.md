@@ -68898,6 +68898,15 @@ than an scx-idiom estimate type; see the report.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
 
+## mate-sheet-nurbs-1 port slice 1 as built (12-06)
+
+PF1896's route (the pin's `mate_lamina_edge_to_surface` on NURBS and procedural sheets) was already in main from ledger-surface-5 slices 1 and 2; ledger-surface-7 judged the multi-face and not-whole-box branch not needed. This slice is test-only and closes the last coord test-gaps line of the row.
+
+- `scx-local` tests/mate.rs `a_nurbs_sheet_s_side_cut_back_or_past_its_extension`, on the parabola sheet `y = x²`:
+  - its side `x = 1` onto `x = 0.8` is cut back along the parabola, area `arc(0, 0.8)`;
+  - onto `x = 1.3` (the pin's probe `ls5mate`) it is refused `NoSection`, the pin's `NoMatingCurve`. The extension is `1.5 · 0.3` along the tangent `(1, 2) / √5`, which ends at `x ≈ 1.201`. For any `c > 1` the reach is `1 + 1.5 (c − 1) / √5 < c`.
+- Parity kept on purpose: sizing the extension from each neighbour's run to the mating surface would build these. That goes beyond the pin, so it is filed as a tier-L row.
+- sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
 
 ## blend-nurbs-roll-1 port slice 1 as built (12-06, area-blend-nurbs-roll-1): PF1986, w 1 h 1.5 r 3
 
