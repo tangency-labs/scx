@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_forms_model::CageError;
 use scx_num::budget::Exhausted;
 use scx_num::error::{ErrorKind, NumError};
 use scx_num::regularized::RegularizedError;
@@ -119,6 +120,16 @@ impl std::error::Error for FormsError {
             Self::Fit(e) => Some(e),
             Self::Interpolation(e) => Some(e),
             _ => None,
+        }
+    }
+}
+
+impl From<CageError> for FormsError {
+    fn from(e: CageError) -> Self {
+        match e {
+            CageError::Invalid { op, why } => Self::Invalid { op, why },
+            CageError::TooLarge { op } => Self::TooLarge { op },
+            CageError::Num(e) => Self::Num(e),
         }
     }
 }

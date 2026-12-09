@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_cage.rs` (pin 08ddd4cd09), which has no upstream.
 // Changes: controls are `Point3` and directions `Vec3`; the pin's `InvalidInput { operation:
-// "form cage", .. }` is `FormsError::Invalid { op: "cage", .. }` with the pin's reasons, and
-// its face and sample caps on a pipe are `FormsError::TooLarge`; `det::sin`/`cos` are
+// "form cage", .. }` is `CageError::Invalid { op: "cage", .. }` with the pin's reasons, and
+// its face and sample caps on a pipe are `CageError::TooLarge`; `det::sin`/`cos` are
 // `scx_num::fmath`; `affine_fit::frame` is `scx_num::affine_fit::frame`; the box grid's lattice
 // counts are converted once (`i32::try_from`) instead of cast. The pin's `transport` (in
-// `form_pipe::sweep`) is `crate::pipe::sweep::transport`.
+// `form_pipe::sweep`) is [`transport`] here, which scx-forms' pipe sweep shares; the pin's ops
+// `fit_cubic_tensor` stays in scx-forms (it builds a NURBS surface).
 //! Control-cage coordinates and topology for subdivision primitive families. All sampling
 //! counts are bounded before constructing coordinates or faces.
 //!
@@ -18,6 +19,7 @@
 //! | `pipe_section`, `box_grid`, `cylinder`, `sphere`, `torus`, `tube`, `pipe` | private, same names |
 //! | `offset_controls`, `ruled_strip` | [`offset_controls`], [`ruled_strip`] |
 //! | `extrusion`, `projection` | [`extrusion`], [`projection`] |
+//! | `form_pipe::sweep::transport` | [`transport`] |
 
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -25,9 +27,8 @@ use std::f64::consts::{PI, TAU};
 use scx_num::affine_fit;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{Net, NurbsSurface};
 
-use crate::error::{FormsError, Result, invalid};
+use crate::error::{CageError, Result, invalid};
 
 pub mod extrusion;
 pub mod projection;
@@ -42,7 +43,7 @@ pub const MAX_FACES: usize = 30_000;
 
 /// The largest coordinate an authored or moved control may have, in mm (the pin's
 /// `100_000.0`).
-pub(crate) const COORDINATE_LIMIT: f64 = 100_000.0;
+pub const COORDINATE_LIMIT: f64 = 100_000.0;
 
 /// Primitive control-cage topology.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,12 +75,12 @@ pub struct CageGeometry {
     pub faces: Vec<Vec<usize>>,
 }
 
-pub(crate) const fn bad(why: &'static str) -> FormsError {
+pub(crate) const fn bad(why: &'static str) -> CageError {
     invalid("cage", why)
 }
 
-const fn too_large() -> FormsError {
-    FormsError::TooLarge { op: "cage" }
+const fn too_large() -> CageError {
+    CageError::TooLarge { op: "cage" }
 }
 
 pub(crate) fn finite(v: Vec3) -> bool {
@@ -88,7 +89,7 @@ pub(crate) fn finite(v: Vec3) -> bool {
 
 /// `v / |v|`, or `None` for a vector not finite or too short (the pin's `unit` and
 /// `VecExt::normalized`, one implementation with [`crate::curves::segment_direction`]).
-pub(crate) use crate::curves::segment_direction as unit;
+pub(crate) use crate::segment_direction as unit;
 
 fn perpendicular(v: Vec3) -> Result<Vec3> {
     let axis = if v.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
@@ -485,7 +486,7 @@ fn pipe(
         };
         // Projection loses the transported direction when u meets the next tangent; the
         // existing minimal rotation stays continuous there.
-        u = crate::pipe::sweep::transport(u, previous, tangent)?;
+        u = transport(u, previous, tangent)?;
         previous = tangent;
         frames.push((u, tangent.cross(u)));
     }
@@ -614,30 +615,27 @@ pub fn ruled_strip(seam: &[[f64; 4]], delta: Vec3) -> Result<Vec<[f64; 4]>> {
     Ok(controls)
 }
 
-/// The fewest and most parameters per axis of a cubic tensor fit (the pin's `4..=65`).
-const TENSOR_PARAMETERS: core::ops::RangeInclusive<usize> = 4..=65;
+/// The pin's slack on a reversal: tangents whose dot is below `-1 + 1e-10` turn back.
+const REVERSAL: f64 = 1e-10;
 
-/// The cubic surface through a complete square grid of samples, the same parameters on both
-/// axes (the pin's ops `fit_cubic_tensor` and `spline_interpolation::cubic_tensor`, whose
-/// averaged knots are [`scx_nurbs_surface::fit::interpolate`]'s). `samples` are in net
-/// order, row `i` the `u` index (the pin's V-fast order).
+/// Carry `u` from tangent `a` to tangent `b` by the least rotation taking `a` to `b`, then
+/// make it unit and perpendicular to `b` (the pin's `form_pipe::sweep::transport`, shared by
+/// the primitive pipe here and scx-forms' pipe sweep).
 ///
 /// # Errors
 ///
-/// [`FormsError::Invalid`] for an incomplete grid or one of more than 65 or fewer than 4
-/// parameters a side, [`FormsError::Interpolation`] where the fit refuses the parameters.
-pub fn fit_cubic_tensor(samples: &[Point3], parameters: &[f64]) -> Result<NurbsSurface<3>> {
-    let n = parameters.len();
-    if !TENSOR_PARAMETERS.contains(&n) || n.checked_mul(n) != Some(samples.len()) {
-        return Err(bad("a cubic tensor fit requires a complete bounded grid"));
+/// [`CageError::Invalid`] (op `pipe`) for a reversal (`a . b` near `-1`) or a carried
+/// direction that loses its perpendicular part.
+pub fn transport(u: Vec3, a: Vec3, b: Vec3) -> Result<Vec3> {
+    let bad = |why| invalid("pipe", why);
+    let dot = a.dot(b).clamp(-1.0, 1.0);
+    if dot < -1.0 + REVERSAL {
+        return Err(bad("pipe path reverses direction"));
     }
-    let grid = Net::new(n, n, samples.iter().map(|p| p.to_array()).collect())?;
-    Ok(scx_nurbs_surface::fit::interpolate(
-        &grid,
-        parameters,
-        parameters,
-        (3, 3),
-    )?)
+    let axis = a.cross(b);
+    let rotated = u + axis.cross(u) + axis.cross(axis.cross(u)) / (1.0 + dot);
+    unit(rotated - b * rotated.dot(b))
+        .ok_or_else(|| bad("pipe frame lost a perpendicular direction"))
 }
 
 #[cfg(test)]

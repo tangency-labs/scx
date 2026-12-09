@@ -2292,6 +2292,7 @@ pub(crate) fn contacts_at(
         at,
         budget,
         stop,
+        &closed::Rims::new(body),
         each,
     )
 }
@@ -2300,8 +2301,10 @@ pub(crate) fn contacts_at(
 /// them): the ball's wedge, offsets and size are the chain's, as the trace measures them,
 /// so a chamfer's offsets on a link between curved faces are its planar anchor's (the pin's
 /// one solver radius along a tangent chain, #21937). `e` alone where `edges` make no chain
-/// holding it.
-#[allow(clippy::too_many_arguments)] // `contacts_at`'s, and the chain
+/// holding it. The stations read the body's faces through the caller's `rims`, which keep
+/// what one station reads for the next (a still ball read by its face's curvature, row
+/// `PF2412`).
+#[allow(clippy::too_many_arguments)] // `contacts_at`'s, the chain and the rims
 pub(crate) fn contacts_along(
     body: &Brep,
     edges: &[EdgeId],
@@ -2312,6 +2315,7 @@ pub(crate) fn contacts_along(
     at: &[Option<f64>],
     budget: &mut Budget,
     stop: &Stop,
+    rims: &closed::Rims<'_>,
     mut each: impl FnMut(At) -> bool,
 ) -> Result<Option<Owed>, TraceError> {
     let along = Chain::new(body, edges).ok().and_then(|c| {
@@ -2326,7 +2330,6 @@ pub(crate) fn contacts_along(
         }
         return Ok(None);
     };
-    let rims = closed::Rims::new(body);
     let first = FirstAsk {
         body,
         chain: &chain,
@@ -2334,7 +2337,7 @@ pub(crate) fn contacts_along(
         section,
         tolerance,
         neighbours: false,
-        rims: &rims,
+        rims,
         stop,
         link,
     };
@@ -2911,12 +2914,14 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
 /// domain's middle (`scx_nurbs::fit` reads `0.5 a + 0.5 b` where the trace reads
 /// `0.5 (a + b)`), so an edge fitted over its own interval often has a knot one unit off its
 /// middle. Started on the middle, the march's first span runs to that knot ([`Tracer::up_to_a_break`]):
-/// a span one unit long, whose cubic's control points coincide (a rail trim with no speed), and
-/// whose bound, at the proof's rounding, sizes the next steps to grow from it by doubling,
-/// about 45 spans of creep (the twisted sweep's corner bodies, edge 75 on face 13: the Full
-/// check's `TrimShape` Slow and Sharp findings). Started on the knot, the march reads the
-/// spine from each side there as at any knot it reaches ([`Tracer::march`]); the edge's
-/// reading at the middle is the same point to rounding.
+/// a span one unit long, whose cubic's control points coincide: a rail trim with no speed
+/// there (the twisted sweep's corner bodies, edge 75 on face 13: the Full check's `TrimShape`
+/// Slow finding). The steps after a span cut short no longer grow from its bound ([`after_cut`],
+/// row `PF2552`), so the creep that also followed it (about 45 spans doubling from it, the
+/// `TrimShape` Sharp finding) is gone without this; the span itself is not, and with the
+/// march started on the middle the Slow finding stays (measured on both bodies). Started on
+/// the knot, the march reads the spine from each side there as at any knot it reaches
+/// ([`Tracer::march`]); the edge's reading at the middle is the same point to rounding.
 fn middle_on_knot(spine: &Spine, tm: f64) -> f64 {
     let r = 2.0 * f64::EPSILON * tm.abs();
     spine
@@ -5233,6 +5238,24 @@ fn grow(aim: f64, Last { took, asked, bound }: Last) -> f64 {
     }
 }
 
+/// What sizes the step after a span `cut` short at a break, where `before` sized the step
+/// that was cut (row `PF2552`). A span's bound is at least the proof's rounding, however short
+/// the span, so a span the break cut to a sliver says only that the next may be its length
+/// times a modest factor: grown from it, the steps after double up from the sliver
+/// ([`grow`]'s cap), each a certified station, about 45 spans of creep from a span one unit
+/// in the last place long (the twisted sweep's rail on its corner, row `PF2536`). Each bound
+/// caps the fourth-order term from above, so the one that allows the longer step is the
+/// better evidence: `before`, unless the cut span allows more. On a leg's first span nothing
+/// came before: the next is sized as a first span is, by the step rule at its knot alone.
+fn after_cut(aim: f64, before: Option<Last>, cut: Last) -> Option<Last> {
+    let before = before?;
+    Some(if grow(aim, cut) > grow(aim, before) {
+        cut
+    } else {
+        before
+    })
+}
+
 /// The last span a march made: its length, the length the step rules asked for where a break
 /// cut it short, and its certified bound.
 #[derive(Clone, Copy, Debug)]
@@ -6941,8 +6964,14 @@ impl<'a> Tracer<'a> {
                 }
             }
             // where an exit cuts the span, what it says of the next step is still the whole
-            // span's: the other rail goes on over the rest of it
-            h_prev = Some(Last::of(&span, asked, cut_short && knot.t() == t1));
+            // span's: the other rail goes on over the rest of it. A span cut short at a break
+            // sizes the next step only where it allows a longer one than the span before
+            // ([`after_cut`], row PF2552)
+            h_prev = if cut_short && knot.t() == t1 {
+                after_cut(AIM * here.tol, h_prev, Last::of(&span, asked, true))
+            } else {
+                Some(Last::of(&span, asked, false))
+            };
             if let Some((j, bracket, st)) = first {
                 budget.charge(1)?;
                 // an exit bracketed in an earlier span cuts the leg there
@@ -8873,6 +8902,72 @@ mod tests {
             assert!(steps < 500, "no end by {}", cur.t());
         }
         assert!(cur.t() > 1.0, "{} after {steps}", cur.t());
+    }
+
+    /// Row `PF2552`: a leg whose first span is cut short at a knot of the spine, its start a
+    /// few units in the last place short of the knot, sizes the steps after it as a leg's
+    /// first span does, from the step rule at the knot, not from the sliver's bound (the
+    /// proof's rounding, whatever its length), which let the steps grow from it only by
+    /// doubling: about 40 creeping spans to the knot's step. The march on from the knot
+    /// itself is the measure: the leg from just short of it takes at most the sliver more.
+    #[test]
+    fn a_first_span_cut_short_at_a_knot_does_not_seed_the_next_step() {
+        use scx_curve::Line2;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_surface::Plane;
+        let mm = Length::from_mm;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let body = scx_testkit::bodies::made::cylinder(
+            &Frame::WORLD,
+            mm(1.0),
+            mm(1.0),
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body;
+        let face = body.faces().next().unwrap().id();
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let floor = Surface::Plane(Plane::new(Frame::WORLD));
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
+        ));
+        // a straight spine in two pieces, its knot at 1
+        let points = vec![[0.0, 0.1, 0.1], [1.0, 0.1, 0.1], [2.0, 0.1, 0.1]];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let blend = Blend::new(
+            [on(floor), on(wall)],
+            spine,
+            DefSize::Constant(mm(0.1)),
+            Section::Circle,
+        )
+        .unwrap();
+        let t = bare(&body, face, blend);
+        assert!(t.blend.at_spine_knot(1.0));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let leg = |t0: f64, budget: &mut Budget| {
+            let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
+            let st = t.blend.station_from(t0, seed).unwrap();
+            let k0 = t.rail_knot(&st, Approach::Below).unwrap();
+            t.march(&k0, 1.0, 2.0, None, budget, &stop).unwrap()
+        };
+        let whole = leg(1.0, &mut budget).spans.len();
+        for ulps in [3.0, 10.0] {
+            // a unit in the last place just under 1 is half the epsilon
+            let t0 = 1.0 - ulps * 0.5 * f64::EPSILON;
+            let got = leg(t0, &mut budget);
+            assert_eq!(got.spans[0].t()[1], 1.0, "{ulps}");
+            assert!(
+                got.spans.len() <= whole + 1,
+                "{ulps} ulps: {} spans, {whole} from the knot",
+                got.spans.len()
+            );
+        }
     }
 
     /// Two equal pipes `R = 8` joined in a tee, the main about `z` and the branch about `x`,

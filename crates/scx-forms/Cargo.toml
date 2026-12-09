@@ -13,6 +13,8 @@ publish.workspace = true
 # Guide curves take scx's analytic curves and their exact NURBS forms (the pin's
 # `geometry::Curve` and `form::curve`).
 scx-curve = { path = "../scx-curve" }
+# The cage and its subdivision (PF2556), re-exported as `cage` and `subdivision`.
+scx-forms-model = { path = "../scx-forms-model" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
