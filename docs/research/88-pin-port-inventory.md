@@ -69432,3 +69432,42 @@ the wall of a step face flush with the cap: the side face ends at the section ar
   any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
+## check-fails-2 slice 1 as built (12-06, area-cfails2-1): a wide edge remade as a piece of one operand edge is inherited (PF2140)
+
+**Case.** fillets_pin_tests pt-a0537c98ef42b37e#0 is the pin test
+`a_chamfer_past_a_bevelled_foot_s_corner_facet_builds_at_an_imported_tolerance` at the part
+tolerance 0.02. Every operand edge states accuracy 0.01, which is the ratio limit at the
+default resolution (1000 zones). So the operand already holds 21 WideEdge findings. The pin
+passes its check(All) because its limit is 1000 times the body tolerance. scx reads the
+result less what it inherits (`scx_rig::check::inherited`). That waived 12 untouched edges
+and 4 trimmed ones, and left two, edges 23 and 26. The chamfer rebuilds faces 3, 5, 6 and 8
+under new ids, so operand edges 13 and 20, which lie between rebuilt faces, come back as new
+edges with origins exactly `[Edge(13)]` and `[Edge(20)]`. Each is the operand edge's curve
+value over a sub-range of its interval, at the same stated 0.01. The op widens nothing, and
+the body is no worse than its input.
+
+**Fix (scx-rig, the exemption).** The trim route (`trimmed_from`, which replaces
+`same_trimmed`) now also takes a new edge whose origins are exactly one operand edge. A new
+edge's `Origin::Edge` is always a piece (scx-brep changes.rs). The finding is matched against
+the operand's WideEdge on that edge, with an accuracy no wider, and each operand finding
+still waives only one result finding. Merges, splits, refits, other origins and wider
+accuracies are still kept and still fail. This is the 12-08 ruling's "pure trim of one
+operand edge" applied to an edge the op renumbered. No kernel code changed.
+
+**Tests.** Added `a_wide_edge_made_as_a_piece_of_one_operand_edge_is_inherited_from_it`
+(scx-rig). It checks that:
+- a split piece is inherited from its operand edge;
+- a wider piece is kept, with its rise recorded;
+- one operand finding waives only one of two pieces;
+- an edge whose origins are an edge and a face is kept;
+- a piece whose curve belongs to another operand edge is kept.
+
+Removed on purpose: the checks::KNOWN entry for pt-a0537c98ef42b37e (PF2140). The case now
+reads clean (12 inherited untouched, 6 by trim).
+
+**Cost.** One origins lookup and one curve comparison per result WideEdge that is not
+untouched. No check is added: the operand check already ran for these results.
+
+sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
+measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
+pin-shape: none.
