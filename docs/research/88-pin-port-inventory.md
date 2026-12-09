@@ -66062,3 +66062,84 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - **Mapping.** `trace_refit::refit_trace -> scx_surface::trace_refit::refit_trace` (partial: offsets, extensions, creases, the clamping charge and the half-budget second fit left); `fit_family -> refit_family` (partial, same); `corners -> corners` (whole); `inside -> inside` (whole); `uv_budget` (partial); `surface_bound -> image_speed` (partial, analytic surfaces now); `nurbs::crv_fit::shared::fit_shared_knots_spaced -> scx_nurbs::fit::fit_shared_knots_spaced` (whole); `topology::edgeuse::p3::compact_refused_trim` (not ported: no consumer).
 - **Tests.** Ported the pin's `a_trace_with_tiny_steps_is_refitted_compact_within_its_budget_and_keeps_its_ends` and `a_member_off_any_proved_surface_or_off_the_family_is_left_as_it_is` (as `a_member_off_the_family_or_past_rounding_is_left_as_it_is`; the offset half is not ported); the image speed test now bounds a cylinder's chords through its net. Removed: none.
 - **Cost.** No caller: no op changes. sampled: none. retries: none (the fitter's knot search is its adaptive refinement, as before). slow-downs: none. solidcore bugs: none. pin-shape: none.
+## check-undecided-8 slice 1 as built (12-09, area-check-undecided-8-1): a blend face's hulls are its net's (SD249 cause, part)
+
+- **Why the cut asks lost decisions** (check-undecided-7's near-cells patch, re-run on the elbow halves with traces). Two causes, neither the scorer reading the ask's extents:
+  1. A cut ask on the vanishing end's last knot cell of the round (spine span about 6.5e-4) finds the round within the coincidence of the tube's rest over the whole cell, a shared region with width, which the whole-box ask never reports. The pair then goes to the coincident scoring (module doc, "Coincident surfaces"): every unshared edge of each face is scored against the other face's `sd`. The tube's end circles, 27 to 33 mm off the round, have their foot on the round at its vanishing tip (side Near), so only the PF2399 distance floor can prove them off; it was `None`, and those pieces were cut to a point: `Precision`, depth up to 27.6 (inner) and 33.2 (outer).
+  2. The floor was `None` because `scx_surface::hull` padded a procedural surface's net by `Procedural::bound()`, a blend's gap to the rolling-ball surface it stands for: infinite where the net is unproven (the vanishing ends, PF2401), so every hull, patch and floor of the face failed. A blend face is exactly its net (research 74 §89; `Procedural::net_over` and `curve_surface_gap` already read it with no pad), so its hulls carry none.
+- **Built.** `Procedural::net_pad` (0 for a surface that is exactly its net, else the bound), read by `net_over` and by all four readers in `hull.rs` (`hulls`, `hulls_over`, `bezier_patches`, `bezier_patches_over`, so `distance_floor` too). Finite-bound blends now get hulls tighter by their bound; unproven ones get hulls at all. Other readers: scx-bodyq `pick` and `rise`, scx-offset `thin`'s floor, `nurbs_hits`.
+- **The cut, retried on top** (not kept, not in the tree): the 27-33 mm pieces now settle; left on every layout's inner and outer are two `FacesCross { why: Precision }` per ask (0/14 and 12/14, or 0/15 and 12/15), depth bracket `[0, 1.0000000125e-5]` against an allowance of `1.0000000107e-5`: the other half's joint ellipse, about 1e-5 from the vertex where the round vanishes, scored against the round in the coincident mode. There the shared-corner bound (distance to the vertex plus its gap) and the foot's distance both reach the allowance at the same point, so the piece cannot be cut below it. That is the PF2399 at-allowance case (a boundary rising off the other face over its own edge) at a vanishing tip, not an extent read; the cut is held until the coincident scoring scores a foot's depth in the face (PF2399's follow-up) or a vanishing-tip rule exists. Undecided counts with the cut: 2 on every inner and outer, 5 on every both (main: 0, 0 and 1-3). Timings with the cut were not a gain on this loaded host (the coincident scoring of every boundary edge costs more than the asks saved).
+- **Result of this slice alone** (elbow halves, all 4 layouts x 3 asks, Full check): undecided counts unchanged from main (10 in all: together both 1, tangent points both 2, apart outer 2, apart both 3, revolved both 2).
+- Tests: scx-surface `blend::net::tests::a_blend_faces_hulls_and_floor_are_its_nets_unproven_or_not` (an unproven net, bound none, and a certified one: the face's hulls over a box and whole, its patches and its distance floor equal the net's bit for bit; fails on main, where the unproven face has none). Removed: none.
+- sampled: none. retries: none. slow-downs: none (no work added; hulls built as before with a smaller pad). solidcore bugs: none (the pin's check has no such floor). pin-shape: none.
+## pinched-profiles-1 slice 1 as built (12-06, area-pinched1-1): PF1155 truths on the pinched prism
+
+PF1155's build (find_profiles to a region pinched at a touch, prism with one four-fin edge per touch line) was already on main under PF1656's route (A) (12-06 ruling: `Region::with_pinches`, not the separate type of the 12-05 ruling) and profiles-pf75 slice 1 (#24571, all 12 variants at the pin's volume). This slice adds the truths the PF1155 plan asked for that no test held, on a 40 x 20 rectangle less two r 5 discs each touching a short side from inside, read by `find_profiles` and extruded 10 (closed form `10 (800 - 50 pi)`):
+- scx-make `pinched_prism_truth::a_pinched_prism_is_proved_with_radial_contacts_and_refused_without`: the edges of more than two fins are exactly the two touch lines, four fins each; `contract(Contacts::Radial)` proves the body and its volume enclosure holds the closed form; `Contacts::Refused` refuses `NonManifoldEdge` at a touch edge. Both senses.
+- `..._is_the_rectangles_prism_less_the_discs_prisms`: the rectangle's prism less the two discs' prisms through `scx_boolean` (BO31's tangent bore) has the closed-form volume, its four-fin edges on the same two lines, and the prism's face, edge and vertex counts.
+- `..._a_point_in_a_cusp_..._is_classified_past_the_zone`: ten zones in from each side, `classify_point` puts material at twice the circle's offset from the touch line and void at half of it, both sides; the touch line is on the four-fin edge.
+- `..._meshes_to_its_volume_with_only_the_touch_lines_pinched`: at chords 0.01, 0.1, 1 the mesh has one vertex at each end of each touch line, no violation but those sides pinched (testkit `pinched_violations`), and its volume within `chord x area` of the closed form.
+- scx-step `write::a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`: one disc touching a side; written as two `EDGE_CURVE`s on the touch line (the pin's form, each used twice), read back joined into the edge of four uses (PF1070) with the body's faces, edges, vertices and the closed-form volume, nothing turned or found. Both senses.
+
+All passed on first run: no kernel change. PF1155 point 4 (one touch predicate): the planar side is `pinch::touches_to_rounding` (closed form to rounding, a gap above rounding refused `Pinched`), the 3D side `scx-boolean` guard's flush reading (PF506b) and `ThinnerThanResolution`; same rule, two geometries, no shared function possible across 2D segments and 3D surfaces. Point 5 (later rows): sweeps of pinched profiles built (PF1946, PF1961), screw built (`profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes`), revolve refused on purpose (docs/12 `pinched-profile-turned-loses-its-holes`). Point 2's API: `Profile.region` stays `Region`; a pinched one carries `pinches()`, and ops that cannot hold one call `unpinched()` and refuse `PlanarError::Pinched` by name.
+- retries: none. slow-downs: none added (tests only). sampled: none. solidcore bugs: none new. pin-shape: none.
+
+## pinched-profiles-1 slice 2 as built (12-06, area-pinched1-2): PF1253, Boolean feature exits read their contacts from the body
+
+**Cause.** Every Boolean feature in scx-prismatic (cut, pocket, hole, extrude cut, up to next, pattern) proved its result under `Contacts::Refused`, so a result whose material meets itself along a line refused `(contract): non_manifold_edge`: a pocket or cut-through of a pinched profile (PF1155) whose island touches the wall, and a hole tangent to a side from inside (BO31's tangent bore, the pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`). The pin builds each, with two coincident edges on the line.
+
+**Built.** `scx_prismatic::contacts_of(&Brep)`: `Contacts::Radial` where the result has an edge of more than two fins, else `Contacts::Refused`. It is chosen up front from the result's topology (one pass over its edges), never after a refusal, and so decided by the body, not the input type (PF1155 ruling 3). `cut::subtract` (cut, pocket, hole, extrude cut), `extrude_to_next` and `pattern` exit through it. On a body with no such edge the verdict is `Refused`'s and the kept proof stays `Refused`, so the next edit's `contract_since` still proves only what it touched.
+
+**Audit (BO31c, unchanged here).** What later operations do with such a body: offset, shell, thin wall, terms and regions refuse `Boolean.Unsupported.NonManifold` (`scx_boolean::manifold`). Local replace and delete refuse `NonManifold { edge }`. Blends refuse `NotTwoFaces`. The STEP reader joins the writer's two edges (PF1070). Booleans, mass, classify and tessellation take the body (PF1155 slice 1 tests). So after such a cut, a fillet or a shell refuses by name, where the pin carries on with its hidden contact.
+
+**Tests.** scx-prismatic `contacts`, 3 new. Each checks the closed-form volume and exactly one four-fin edge on the touch line:
+- `a_pocket_of_a_pinched_profile_leaves_its_island_touching_the_wall`;
+- `a_cut_through_of_a_pinched_profile_leaves_its_pillar_touching_the_wall`;
+- `a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`.
+All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests are unchanged. No other crate depends on scx-prismatic, and no difftest or rig case reaches it.
+
+- retries: none.
+- slow-downs: one pass over the result's edges per Boolean feature exit. Measured `instructions:u` on one core, best of 3, whole test: cuts `a_pocket_removes_its_profile_times_its_depth` 299,027,647 -> 299,032,456 (+0.002%), `a_pocket_leaves_its_islands_standing` 26,778,378 -> 26,781,318 (+0.011%). A body with a contact pays a full contract (its base proof was `Refused`).
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+
+## perf-mem-1 slice 2 as built (12-08, area-perf-mem-2): node-square groups without listing their pairs (PF2340)
+
+- **Found.** The fillets pin-test program's growth (lane OOMs 12-08) was on branches, not main: `pt-93fc87e4bfd7c7e7` on closing-piece-1's intermediate tip a265e87ff reached 2.85G by 32 s and was OOM-killed under a 6G cap. There `Trace::node_arcs` -> `box_groups` -> `BoxTree::self_pairs` listed the pairs of 107,264 node squares that nearly all meet (about n^2 / 2 pairs). Measured on one thread, release: current main 3901fb2d0 (with CP1-1's final tip) 31MB, 2.97 s; CP1-1's parent bfe147b99 23MB, 3.92 s; the whole program on main, 8 workers, 1.82G peak, 383 s.
+- **What.** `BoxTree::groups(tol)` (scx-algo): the connected parts of the self-join, the same groups as a union over every pair `self_pairs` lists, with nothing listed. Each pair found joins its groups at once, and a pair of nodes whose items are all in one group already is not descended (`joined`, kept once true; a node found not joined is not read again until two groups join). Memory is linear in the boxes. `scx-ssi` `box_groups` is now `BoxTree::new(boxes).groups(tol)`.
+- **Cost** (instructions:u, one pinned core, best of 2, main 3901fb2d0 -> branch): scx-ssi lib tests 1,423.33G -> 1,423.51G; ssi `corpus` 2.691G -> 2.691G; `survey` 105.86G -> 105.89G; `tangent` 225.35G -> 225.23G; `march` 135.87G -> 135.88G; `quadrics` 59.74G -> 59.74G; scx-blend lib 2,538.88G -> 2,538.88G; scx-blend `all` 48,040.9G -> 48,040.4G (all within 0.03%, every test passing). On 100,000 scattered boxes (3,903 groups) 40 ms against 42 ms for the union over listed pairs.
+- Tests: scx-algo `box_tree::tests::groups_match_a_union_over_the_pairs` (the box sets of the tree's tests, tolerances 0, 0.05, 0.5, and with a NaN box), `groups_of_a_dense_cluster_without_listing_its_pairs` (20,000 mutually meeting boxes, about 2e8 pairs, one group; 20,000 apart, 20,000 groups), `groups_of_many_chains`. The existing `zeros::tests::box_groups_are_the_every_pair_groups` still holds. Removed: none.
+- Mapping: none (scx's own). No ledger row moves.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
+
+Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
+row `PF1288`, each re-probed at ba1011fe0d (probe `brails3-pinprobe`, `prepare_per_edge_constant_radius`):
+
+- **Eased G2 (`g2_rail_rail_curve`, #1376): not needed.** `set_corner_ease` and `set_set_back_fill` have no non-test
+  caller. The ease needs a setback (`session/ease.rs`), and `make_concave_nxn_corner_topology` hands every setback corner
+  to the convex N x N, so a concave N x N corner never eases.
+- **4x2 non-`Mate`: not ported.** Only `make_4x2_concave_corner_topology` makes a rail-rail edge with an end that is not a
+  `Mate`, and the Nx2/4x2 corner classes are not ported by ruling.
+- **`Linear` (chamfer `K`): new row `PF2421`.** On a plane `T` the pin refuses (docs/12 `concave-nxn-chamfer-k-refuses`).
+  On a curved `T` it builds: the line is drawn in `T`'s (u, v) and lifted, so it bends. With `curved_step`'s body and `K`
+  chamfered 0.3 it gives 878.373593549770 (side radius 20) and 852.830596508967 (radius 8). With only the three corner
+  edges blended (A, B 0.5) it gives 883.940473675201, and on the sphere of radius 20 866.929949898401. scx refuses
+  up front (`ChamferK`). Ruled 12-09, option (b): the tangent interpolant on `T`, `K`'s flat strip and the exact G1 fill,
+  because the pin's side crosses the rails at the mates and leaves a crease (docs/12, same entry). WIP on
+  `area-blend-rails-3-2-wip` (`chamfer_patch`, the up-front refusal lifted). There `curved_step` with a chamfered `K`
+  refuses at another vertex first (`Unrolled ... Corner { vertex 0 }`, not yet read), and the plane `T` refuses
+  `concave_nxn_patch` `SideLeavesTangentPlane`. The plane needs its own code, so it keeps the up-front refusal.
+- **Cubic Hermite on `T`: still no built case.** The interpolant takes the Hermite where a mate lies within a tenth of
+  the chord of the rails' tangent-line meeting, which needs `A` much smaller than `B`. The pin builds A 0.1, B 2, K 0.05
+  (only those three edges blended) on the plane notch `[-5, 5]^3` less `[0, 6]^3` (870.715356365052), on the cylinder
+  side of radius 20 and 8 (880.719247150380, 854.370573169510) and on the sphere of radius 20 (863.087092697789). In scx
+  the notch builds by another corner route, not the concave N x N: the rails on `T` meet an arc about `V` and there is no
+  rail-rail side. It builds 870.742943367315, 3.2e-5 over the pin. The curved bodies refuse at a far end (`Corner ...
+  End(AtSmooth)`). With the other edges rounded too the pin refuses (`BuildSetBackFill`). This is reported to the
+  coordinator as possible gaps; the test-gaps line stays.
+
+sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: `concave-nxn-chamfer-k-refuses`
+narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.

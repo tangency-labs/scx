@@ -160,8 +160,10 @@ pub enum ConcaveNxNStep {
     /// line between the mates (`calc_rail_rail_interpolation`'s `create_line_segment`), and
     /// its concave N x N corner then tests the line's side at the corner vertex
     /// (`test_rail_rail_interpolation_curve`), whose unitize of the line's zero curvature
-    /// refuses: the pin refuses every such corner (row `PF1288`; docs/12
-    /// `concave-nxn-chamfer-k-refuses`). Decided up front from the asks.
+    /// refuses: the pin refuses every such corner on a plane `T` (row `PF1288`; docs/12
+    /// `concave-nxn-chamfer-k-refuses`). On a curved `T` the pin's line is drawn in `T`'s
+    /// parameters and lifted, so it bends and the pin builds; scx does not build it yet (row
+    /// `PF2421`). Decided up front from the asks.
     ChamferK {
         /// `K`'s edge.
         edge: EdgeId,

@@ -29,6 +29,7 @@ scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 scx-teeth = { path = "../scx-teeth" }
+scx-tess = { path = "../scx-tess" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["bodies", "relations"] }
 
