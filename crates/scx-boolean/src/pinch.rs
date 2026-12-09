@@ -55,6 +55,8 @@ use scx_surface::Surface;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::recorded;
 
+mod extreme;
+
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
 const TIED: f64 = 1e-9;
 
@@ -259,8 +261,9 @@ const fn nesting() -> BooleanError {
 /// pairs of shells on the two sides of one set of faces: the second's sign is the first's
 /// turned over. `known` holds the signs already settled (a set that is an operand shell
 /// whole); the rest are read off a face whose plane supports the shell ([`supported`]),
-/// then off their connected sets of faces ([`by_component`]), and only where neither
-/// settles one is the signed volume measured.
+/// then off their connected sets of faces ([`by_component`]), then off a certified extreme
+/// point of a NURBS face ([`extreme::extreme`]), and only where none settles one is the signed
+/// volume measured.
 pub(crate) fn nest(
     draft: &mut Draft,
     shells: &[ShellId],
@@ -295,10 +298,13 @@ pub(crate) fn nest(
         pending = by_component(&body, &pending, &mirror, &mut sign, budget)?;
     }
     for s in pending {
-        sign.insert(
-            s,
-            volume_sign(&body, s, &mut Scratch::new(), budget, stop).map_err(mass)?,
-        );
+        // A certified extreme point first (SD13): exact, so it only decides; the volume's
+        // enclosure where it gives none.
+        let v = match extreme::extreme(&body, s, budget)? {
+            Some(v) => v,
+            None => volume_sign(&body, s, &mut Scratch::new(), budget, stop).map_err(mass)?,
+        };
+        sign.insert(s, v);
     }
     for (&v, &m) in &mirror {
         let turned = match sign.get(&m).copied().ok_or_else(defect)? {
@@ -981,9 +987,9 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::Vec3;
-    use scx_testkit::bodies::made::block;
+    use scx_testkit::bodies::made::{block, torus};
 
-    use super::reach;
+    use super::{Extent2d, Scratch, Sign, Surface, reach};
 
     /// Research 98 (PF2329 S3): a face reaches past a plane by its own accuracy, and by an
     /// edge's record only at that edge. The unit block's top, its edge on y = 0 recorded
@@ -1046,5 +1052,69 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got, Some((true, true)));
+    }
+
+    /// The solid torus R 6, r 2 with its face written as its exact NURBS image, in the same
+    /// uv: its shells' signs, read off a certified extreme point (SD13), are the measured
+    /// volume's (the solid's shell positive, the outside's negative). The net's tilted copy
+    /// leaves no extreme on an axis passed through, and gives no answer.
+    #[test]
+    fn a_whole_nurbs_torus_is_signed_by_an_extreme_point() {
+        let doc = Document::default();
+        let net = |tilt: Vec3| {
+            let frame = Frame::new(
+                scx_num::vector3d::Point3::new(1.0, -2.0, 0.5),
+                tilt,
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let made = torus(&frame, Length::from_mm(6.0), Length::from_mm(2.0), &doc).unwrap();
+            let mut d = made.body.edit();
+            let ids: Vec<_> = made.body.faces().map(scx_brep::Face::id).collect();
+            for id in ids {
+                let f = d.face_mut(id).unwrap();
+                let Surface::Torus(t) = &f.surface else {
+                    continue;
+                };
+                let dom = f.surface.domain();
+                let span = |p: &scx_num::domain::ParamDomain| match *p {
+                    scx_num::domain::ParamDomain::Periodic { period, base, .. } => {
+                        (base, base + period)
+                    }
+                    scx_num::domain::ParamDomain::Bounded(e) => (e.min(), e.max()),
+                    _ => unreachable!(),
+                };
+                let ((u0, u1), (v0, v1)) = (span(&dom.u), span(&dom.v));
+                let over = Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+                f.surface = Surface::Nurbs(Arc::new(t.to_nurbs(&over).unwrap()));
+            }
+            d.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let body = net(Vec3::new(0.0, 0.0, 1.0));
+        let mut budget = Budget::unlimited();
+        let mut signs = Vec::new();
+        for sh in body.shells() {
+            let got = super::extreme::extreme(&body, sh.id(), &mut budget).unwrap();
+            let want = scx_mass::volume_sign(
+                &body,
+                sh.id(),
+                &mut Scratch::new(),
+                &mut budget,
+                &scx_num::budget::Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(got, Some(want), "{:?}", sh.id());
+            signs.push(want);
+        }
+        signs.sort_by_key(|s| matches!(s, Sign::Negative));
+        assert_eq!(signs, [Sign::Positive, Sign::Negative]);
+        // Tilted off every axis: no control point passed through is highest along one.
+        let body = net(Vec3::new(0.3, 0.4, 1.0));
+        for sh in body.shells() {
+            assert_eq!(
+                super::extreme::extreme(&body, sh.id(), &mut budget).unwrap(),
+                None
+            );
+        }
     }
 }

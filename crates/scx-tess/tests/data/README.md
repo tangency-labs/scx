@@ -51,3 +51,7 @@ to 20 (PF1786).
 `lofted_tube_rounded_corners.txt` (`tests/nurbs.rs`) is SolidCraft's
 `perf_loft_tube_union_cylinder` tube as scx builds it: a ruled loft through six
 rounded-rectangle sections, its rounded corners NURBS faces bent one way (PF1782).
+
+`slab_pinched_on_a_cylinder.txt` (`tests/mend.rs`) is a cylinder of radius 10 cut by the planes
+`z = 0.3 x` and `z = 0.5 x + 2.003`, as scx's own `cylinder` and `block` subtract them: 0.003
+thick at `x = -10`, so the band's two ellipse edges run closer than their chords sag.

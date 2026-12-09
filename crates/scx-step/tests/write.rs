@@ -1457,3 +1457,169 @@ fn bad_colours_and_faces_are_refused() {
     assert_eq!(cause.name(), "step_write_not_its_face");
     assert!(matches!(cause, BodyCause::NotItsFace { .. }));
 }
+
+/// A planar region `[x0, x1] x [y0, y1]` of four lines.
+fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> scx_planar::Region {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let l = Segment::line;
+    Region::new(
+        vec![
+            l(p(x0, y0), p(x1, y0)),
+            l(p(x1, y0), p(x1, y1)),
+            l(p(x1, y1), p(x0, y1)),
+            l(p(x0, y1), p(x0, y0)),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
+/// How many times each `EDGE_CURVE` is used by the faces of `shell` (a closed or open shell):
+/// the file's own entity graph.
+fn shell_edge_uses(ex: &Exchange, shell: u64) -> std::collections::BTreeMap<u64, usize> {
+    let mut uses = std::collections::BTreeMap::new();
+    for f in get(ex, shell).params()[1].as_list().unwrap() {
+        for b in get(ex, rid(f)).params()[1].as_list().unwrap() {
+            let lp = get(ex, rid(&get(ex, rid(b)).params()[1]));
+            for oe in lp.params()[1].as_list().unwrap() {
+                *uses.entry(rid(&get(ex, rid(oe)).params()[3])).or_default() += 1;
+            }
+        }
+    }
+    uses
+}
+
+/// The two vertex points of an `EDGE_CURVE`, ordered.
+fn edge_ends(ex: &Exchange, edge: u64) -> [V; 2] {
+    let p = get(ex, edge).params();
+    let mut ends = [vertex(ex, rid(&p[1])), vertex(ex, rid(&p[2]))];
+    ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ends
+}
+
+/// The file of `body`, which holds `solids` solids of volume `each` and one
+/// `SHELL_BASED_SURFACE_MODEL` of one `OPEN_SHELL` of one face: every edge of every solid's
+/// shell has exactly two uses in that shell, and the sheet's face is on the solids' edges where
+/// it meets them. Returns the file and the sheet shell.
+fn solids_and_a_sheet(body: &Brep, name: &str, each: Option<&[f64]>) -> (Exchange, u64) {
+    let w = written(body, name);
+    let ex = w.exchange;
+    let ids = solids(&ex);
+    if let Some(each) = each {
+        // Planar solids: the file's own signed volumes.
+        assert_eq!(ids.len(), each.len());
+        let mut volumes: Vec<f64> = ids.iter().map(|&s| solid_volume(&ex, s)).collect();
+        volumes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (v, want) in volumes.iter().zip(each) {
+            close(*v, *want, 1e-9);
+        }
+    }
+    for &s in &ids {
+        let uses = shell_edge_uses(&ex, rid(&get(&ex, s).params()[1]));
+        assert!(uses.values().all(|&n| n == 2), "{uses:?}");
+    }
+    let models: Vec<u64> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "SHELL_BASED_SURFACE_MODEL")
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(models.len(), 1);
+    let shells = get(&ex, models[0]).params()[1].as_list().unwrap().to_vec();
+    assert_eq!(shells.len(), 1);
+    let shell = rid(&shells[0]);
+    assert_eq!(get(&ex, shell).name(), "OPEN_SHELL");
+    assert_eq!(get(&ex, shell).params()[1].as_list().unwrap().len(), 1);
+    (ex, shell)
+}
+
+#[test]
+fn a_sheet_on_an_edge_of_two_solids_is_written_beside_them_and_each_solid_whole() {
+    // PT1002 (the tangent-hole cases) `sector`: two unit blocks that meet along the line
+    // (1, 1, z), 0 <= z <= 1, and a unit sheet that leaves the same line into the gap beside
+    // both. The line has five uses: four solid, one sheet. Truth: two solids of volume 1, the
+    // sheet's area 1; the solids' wedges are two manifold edges as without the sheet, and the
+    // sheet's face lies on the line's endpoints.
+    let a = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let b = block([1.0, 1.0, 0.0], [1.0, 1.0, 1.0]);
+    let two = run(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    // The sheet: along world z from the line, toward +x -y (into the empty quadrant).
+    let f = frame([1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let sheet = scx_make::sheet(
+        &[rectangle(0.0, 0.0, 1.0, 1.0)],
+        &f,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    for (x, y) in [(&two, &sheet), (&sheet, &two)] {
+        let body = run(|cx| boolean(x, y, BooleanOp::Union, cx)).unwrap().body;
+        let radial: Vec<usize> = body
+            .edges()
+            .map(|e| e.fins().len())
+            .filter(|&n| n > 2)
+            .collect();
+        assert_eq!(radial, [5]);
+        let (ex, shell) = solids_and_a_sheet(&body, "touch", Some(&[1.0, 1.0]));
+        // The sheet's four edges: one is the line, a solid edge on the same two vertices.
+        let uses = shell_edge_uses(&ex, shell);
+        assert_eq!(uses.len(), 4);
+        let line = [[1.0, 1.0, 0.0], [1.0, 1.0, 1.0]];
+        let on_line: Vec<u64> = uses
+            .keys()
+            .copied()
+            .filter(|&e| edge_ends(&ex, e) == line)
+            .collect();
+        assert_eq!(on_line.len(), 1);
+        let solid_edges = solids(&ex)
+            .iter()
+            .flat_map(|&s| shell_edge_uses(&ex, rid(&get(&ex, s).params()[1])).into_keys())
+            .filter(|&e| edge_ends(&ex, e) == line)
+            .count();
+        assert_eq!(solid_edges, 2);
+    }
+}
+
+#[test]
+fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
+    // PT1002: a 31 x 29 x 10 block less the r 5 bore tangent to its x = 0 side (the pin's
+    // `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`), united with a 10 x
+    // 10 sheet on the plane y = 14.5 across the bore, from the tangent line. The tangent line
+    // has five uses (four solid, one sheet) and the sheet's other edges lie in the void. Truth:
+    // the closed form 31 x 29 x 10 - 10 pi 25 for the solid; the sheet is one face.
+    let solid = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
+    let f = frame([0.0, 14.5, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let sheet = scx_make::sheet(
+        &[rectangle(0.0, -10.0, 10.0, 0.0)],
+        &f,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    for (x, y) in [(&solid, &sheet), (&sheet, &solid)] {
+        let body = run(|cx| boolean(x, y, BooleanOp::Union, cx)).unwrap().body;
+        assert!(body.edges().any(|e| e.fins().len() == 5));
+        let (ex, shell) = solids_and_a_sheet(&body, "tangent", None);
+        // The bore is curved: the volume is read back, the solid whole beside its sheet.
+        let (_, imp) = read_back(&written(&body, "tangent").text);
+        assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+        let volume: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
+        close(volume, 31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0, 1e-7);
+        // The line x = 0, y = 14.5 is the sheet's edge and two edges of the solid.
+        let line = [[0.0, 14.5, 0.0], [0.0, 14.5, 10.0]];
+        let sheet_edge = shell_edge_uses(&ex, shell)
+            .into_keys()
+            .filter(|&e| edge_ends(&ex, e) == line)
+            .count();
+        assert_eq!(sheet_edge, 1);
+        let solid_edges = shell_edge_uses(&ex, rid(&get(&ex, solids(&ex)[0]).params()[1]))
+            .into_keys()
+            .filter(|&e| edge_ends(&ex, e) == line)
+            .count();
+        assert_eq!(solid_edges, 2);
+    }
+}
