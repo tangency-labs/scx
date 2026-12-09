@@ -207,6 +207,13 @@ pub fn imprint_curves(
     let Surface::Plane(plane) = view.surface() else {
         return uv::imprint_uv(body, view, curves, cx);
     };
+    // A spline lying on the plane has no line or arc atoms to cross here: the curves go to
+    // the uv route, as the pin's `merge_curves_on_surface` reads every face in its uv (a
+    // round's rail on a planar wall, row PF101).
+    if curves.iter().any(|c| matches!(c.curve(), Curve::Nurbs(_))) {
+        let clipped = clipped_lines(view, curves);
+        return uv::imprint_uv(body, view, &clipped, cx);
+    }
     let frame = *plane.frame();
     let mut budget = cx.budget();
     let stop = cx.stop;
