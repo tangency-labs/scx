@@ -143,7 +143,9 @@ fn made_of(out: &Brep, face: FaceId) -> Made {
     let bound = match &surface {
         Surface::Procedural(p) => match p.proof() {
             NetProof::Certified { bound } => bound,
-            other @ NetProof::Unproven { .. } => panic!("the net is certified: {other:?}"),
+            other @ (NetProof::Unproven { .. } | NetProof::Deferred { .. }) => {
+                panic!("the net is certified: {other:?}")
+            }
         },
         _ => 0.0,
     };

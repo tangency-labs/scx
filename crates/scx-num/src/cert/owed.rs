@@ -104,4 +104,5 @@ owed_kinds! {
     SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent";
     BandCutSections = 146, "band_cut_sections", "solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached";
     BandNode = 177, "band_node", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::compute_singularity_point";
+    BlendNet = 176, "blend_net", "solidcore::blend::fillet_section::section::sampled_span_error";
 }

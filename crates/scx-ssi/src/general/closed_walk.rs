@@ -5,12 +5,13 @@
 //! each walked span by span until the span's bounds ([`Walk::span`]) meet the bar, then clipped
 //! to both extents ([`clip`]) and made a certified branch ([`branch`]): a cubic through the
 //! vertices, its tangent there the normals' cross product (C1 wherever the normals give one;
-//! along its chord at a node or on a contact curve; a polyline for a form that gives no
-//! normals, [`Walk::normals`]), each span within [`bulge`] of its
-//! chord (PF2292: a polyline's every vertex is a corner, and near a knee of the curve tighter
-//! than the bar's spans they turned past Full's one degree), and pcurves through the
-//! vertices' uv, the chords' on each surface. Each form's
-//! module docs give its form and its bounds (`tube`: a ring torus and a cylinder).
+//! along its chord at a node or on a contact curve, [`Walk::normals`]), each span within
+//! [`bulge`] of its chord (PF2292: a polyline's every vertex is a corner, and near a knee of
+//! the curve tighter than the bar's spans they turned past Full's one degree; PF2246: a
+//! polyline's sag put its crossings with a third surface past coincidence of the true
+//! curve's), and pcurves through the vertices' uv, the chords' on each surface. Each form's
+//! module docs give its form and its bounds (`tube`: a ring torus and a cylinder;
+//! `ring_pair`: two ring tori of one size).
 
 use std::sync::Arc;
 
@@ -127,9 +128,8 @@ pub(super) trait Walk {
     /// The bounds of the span from `a` to `b`.
     fn span(&self, a: &Pt, b: &Pt) -> Bounds;
     /// The two surfaces' normals at `a` (any length, sign free), the walk's first surface
-    /// first: their cross product is the curve's tangent off a node. `None` for a form whose
-    /// branches stay polylines (chords, no bulge).
-    fn normals(&self, a: &Pt) -> Option<[Vec3; 2]>;
+    /// first: their cross product is the curve's tangent off a node.
+    fn normals(&self, a: &Pt) -> [Vec3; 2];
     /// The bar every span meets.
     fn bar(&self) -> f64;
     /// The angle a stretch's `delta`s are measured from.
@@ -168,14 +168,11 @@ pub(super) trait Walk {
             let q = self.at(self.base() + s.side * nx, s.way);
             let d = q.p - last.p;
             let b = self.span(&last, &q);
-            let b = match (self.normals(&last), self.normals(&q)) {
-                (Some(_), Some(_)) => b.lifted(bulge(
-                    [tangent(self, &last, d), tangent(self, &q, d)],
-                    &last,
-                    &q,
-                )),
-                _ => b,
-            };
+            let b = b.lifted(bulge(
+                [tangent(self, &last, d), tangent(self, &q, d)],
+                &last,
+                &q,
+            ));
             if self.ok(&b) {
                 if out.len() >= MAX_WALK_VERTICES {
                     return Err(Unwalked::Overrun(SsiError::Stalled {
@@ -214,13 +211,7 @@ impl Bounds {
 /// rounding (a node, where the normals are parallel). Any direction makes a valid span ([`bulge`] bounds what it costs);
 /// this one makes it close to the curve.
 pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
-    let Some([na, nb]) = cx.normals(a) else {
-        return if along.length() > 0.0 {
-            along / along.length()
-        } else {
-            along
-        };
-    };
+    let [na, nb] = cx.normals(a);
     let t = na.cross(nb);
     let (lt, la) = (t.length(), along.length());
     // the normals' rounding, each within a few units of the point's size: a cross product
@@ -626,18 +617,13 @@ pub(super) fn branch(
             _ => None,
         })
         .collect();
-    // a form with no normals keeps its polyline ([`Walk::normals`])
-    let cubic = vs.iter().all(|v| cx.normals(&v.pt).is_some());
     let mut on = [0.0_f64; 2];
     let mut to = 0.0_f64;
     for (w, [t0, t1]) in vs.windows(2).zip(&tans) {
         let [a, b] = w else { continue };
-        let bd = cx.span(&a.pt, &b.pt);
-        let bd = if cubic {
-            bd.lifted(bulge([*t0, *t1], &a.pt, &b.pt))
-        } else {
-            bd
-        };
+        let bd = cx
+            .span(&a.pt, &b.pt)
+            .lifted(bulge([*t0, *t1], &a.pt, &b.pt));
         on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
         to = to.max(bd.to);
     }
@@ -680,13 +666,7 @@ pub(super) fn branch(
     let ckv = KnotVector::new(3, cknots).map_err(|_| Unmet)?;
     let pt: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[0].to_array()).collect();
     let pk: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[1].to_array()).collect();
-    let curve = if cubic {
-        NurbsCurve::new(ckv, p3, None)
-    } else {
-        let p1: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
-        NurbsCurve::new(kv.clone(), p1, None)
-    }
-    .map_err(|_| Unmet)?;
+    let curve = NurbsCurve::new(ckv, p3, None).map_err(|_| Unmet)?;
     let ct = NurbsCurve::new(kv.clone(), pt, None).map_err(|_| Unmet)?;
     let ck = NurbsCurve::new(kv, pk, None).map_err(|_| Unmet)?;
     let (pa, pb, oa, ob) = if swap {

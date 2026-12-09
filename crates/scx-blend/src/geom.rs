@@ -83,7 +83,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -1124,7 +1124,20 @@ pub fn faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<BlendFace>, GeomError> {
-    chain_faces(body, plan, chain, tolerance, fit, &[], budget, stop).map(|(faces, _)| faces)
+    // its callers (a crease ring, the ends past a face) read the faces' bounds to decide, so
+    // the nets are proved (research 99 §3)
+    chain_faces(
+        body,
+        plan,
+        chain,
+        tolerance,
+        fit,
+        &[],
+        Proofs::Prove,
+        budget,
+        stop,
+    )
+    .map(|(faces, _)| faces)
 }
 
 /// The pin's `end_passing_over_end_face` (SolidCraft #19454), asked only after chain `chain`
@@ -1258,7 +1271,9 @@ fn least_over_end(
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
 /// faces costs no march past its seams. A run of an edge in `mitred` ends at a mitre of two
-/// net rounds (`turn::round_mitre`, row `BL61b`): its net is the pin's sampled fit.
+/// net rounds (`turn::round_mitre`, row `BL61b`): its net is the pin's sampled fit. Under
+/// [`Proofs::Defer`] a net the pin certifies is its sampled fit too, recorded as deferred
+/// ([`Ctx::closing_net`], row PF2482).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chain_faces(
     body: &Brep,
@@ -1267,6 +1282,7 @@ pub(crate) fn chain_faces(
     tolerance: Length,
     fit: NetFit,
     mitred: &[EdgeId],
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<BlendFace>, Vec<Blend>), GeomError> {
@@ -1309,7 +1325,7 @@ pub(crate) fn chain_faces(
         } else {
             NetBy::Fit
         };
-        let mut face = build(body, run, r, tol, fit, net, res, budget, stop)?;
+        let mut face = build(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
         for l in leaves {
             if let (Some(owed), Some(slot)) = (
                 l.owed,
@@ -1769,7 +1785,18 @@ fn face(
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
     let r = ready(body, plan, run, leaves, seams, tol, res, budget, stop)?;
-    build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
+    build(
+        body,
+        run,
+        r,
+        tol,
+        fit,
+        NetBy::Fit,
+        Proofs::Prove,
+        res,
+        budget,
+        stop,
+    )
 }
 
 /// Row `PT17`: the face of `run` with rail `j` over `overs[j]`, each end cut by the plane
@@ -1814,6 +1841,7 @@ pub(crate) fn square_ended(
         tol,
         NetFit::Exact,
         NetBy::Fit,
+        Proofs::Prove,
         res,
         budget,
         stop,
@@ -2682,12 +2710,13 @@ fn build(
     tol: f64,
     fit: NetFit,
     net: NetBy,
+    proofs: Proofs,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
     let (turned, owed) = (r.turned, r.owed);
-    let mut face = build_face(body, run, r, tol, fit, net, res, budget, stop)?;
+    let mut face = build_face(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
     face.turned = turned;
     for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
         for (slot, owed) in slots.iter_mut().zip(owed) {
@@ -2708,6 +2737,7 @@ fn build_face(
     tol: f64,
     fit: NetFit,
     net: NetBy,
+    proofs: Proofs,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -2732,6 +2762,7 @@ fn build_face(
         tol,
         fit,
         net,
+        proofs,
         res,
         stop,
     };
@@ -2961,6 +2992,9 @@ struct Ctx<'a> {
     tol: f64,
     fit: NetFit,
     net: NetBy,
+    /// Whether the net's span certificates run ([`Proofs::Prove`]) or are deferred
+    /// ([`Ctx::closing_net`]).
+    proofs: Proofs,
     res: Resolution,
     stop: &'a Stop,
 }
@@ -5542,14 +5576,19 @@ impl Ctx<'_> {
     }
 
     /// The blend's net over `along`, run on over the run's closing pieces (research 80
-    /// `BL52d`): built over the spans, then closed. With it, what it owes where it is the
-    /// pin's sampled fit ([`Self::sampled_net`], chosen before the net is built).
+    /// `BL52d`): built over the spans, then closed. With it, the basis its bounds are recorded
+    /// with where they are not certified: the pin's sampled fit as parity debt
+    /// ([`Self::sampled_net`], chosen before the net is built, [`Basis::Sampled`]), or under
+    /// [`Proofs::Defer`] the same sampled fit in place of the certified net at the caller's
+    /// choice ([`Blend::to_nurbs_deferred`], research 99 §9.1a option (b), row PF2482):
+    /// [`Basis::Deferred`] naming the span certificates skipped, unless the net built is an
+    /// exact one (a revolved or walled round), which proves nothing by refinement.
     fn closing_net(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(BlendNet, Option<Owed>), NetError> {
+    ) -> Result<(BlendNet, Option<Basis>), NetError> {
         let closes: Vec<_> = self.run.closes().into_iter().flatten().collect();
         let open = closes.iter().try_fold(along, |a, c| {
             let [t0, t1] = c.t();
@@ -5561,10 +5600,10 @@ impl Ctx<'_> {
         });
         let open = open.ok_or(NetError::Refused)?;
         let owed = self.sampled_net();
-        let build = if owed.is_some() {
-            Blend::to_nurbs_sampled
-        } else {
-            Blend::to_nurbs_across
+        let build = match (owed, self.proofs) {
+            (Some(_), _) => Blend::to_nurbs_sampled,
+            (None, Proofs::Prove) => Blend::to_nurbs_across,
+            (None, Proofs::Defer) => Blend::to_nurbs_deferred,
         };
         let net = build(
             self.blend,
@@ -5580,7 +5619,11 @@ impl Ctx<'_> {
         } else {
             net.closed(&closes)?
         };
-        Ok((net, owed))
+        let basis = match owed {
+            Some(owed) => Some(Basis::Sampled { owed }),
+            None => net.deferred().map(|(_, basis)| basis),
+        };
+        Ok((net, basis))
     }
 
     /// Where the net is the pin's sampled fit whatever its proof would give, the proof it
@@ -5693,10 +5736,12 @@ impl Ctx<'_> {
             .ok_or(refused)?;
         let section = Rib { over, ..section };
         // the lens: the end link's net over its run, cut round its tip
+        // the lens's net is cut to decide the end, so it is proved (research 99 §3)
         let on = Ctx {
             run: link,
             blend: link.blend(),
             crossed: [false; 2],
+            proofs: Proofs::Prove,
             ..*self
         };
         let (Some(first), Some(last)) = (link.spans().first(), link.spans().last()) else {
@@ -5827,8 +5872,11 @@ impl Ctx<'_> {
         let net_bound = kept_bound(&net, wide, along, None);
         // far out a net whose certificate stops at the bisection floor is kept with its
         // sampled distance, the rails' bounds then sampled (row `MR1z`, `Owed::FarNetSpan`)
-        let (net_bound, sampled) = match (net.sampled().zip(owed), net_bound) {
-            (Some((s, owed)), _) => (Some(s), Some(Basis::Sampled { owed })),
+        // a deferred net (row PF2482) is kept with its sampled distance as the sampled one is,
+        // the rails' bounds then deferred
+        let stated = net.sampled().or_else(|| net.deferred().map(|(s, _)| s));
+        let (net_bound, sampled) = match (stated.zip(owed), net_bound) {
+            (Some((s, basis)), _) => (Some(s), Some(basis)),
             (None, Some(b)) => (Some(b), None),
             (None, None) => net.far_sampled().map_or((None, None), |s| {
                 (
