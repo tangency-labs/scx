@@ -69432,6 +69432,61 @@ the wall of a step face flush with the cap: the side face ends at the section ar
   any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
+
+
+## bool-open-pcurve-1 port slice 1 as built (12-06, area-bool-open-pcurve-1): PF2240, a record's trim held to the pin's Edge test 13 tube
+
+**Cause.** The imported #17595 corner (record tolerance 8.1e-4 for the body and its edges)
+has a rational spline face 8 whose own trim of spline edge 13 stands 4.5e-4 to 5.4e-4 off
+the edge's curve. scx held a given trim to the edge's reach plus the document's zone
+(4.06e-4 + 1e-5), so the open refused it as written. The pin keeps the trim unmeasured and
+holds the edge to its tube, every point of the curve within the edge's tolerance plus the
+face's (its validity doc 5.2, Edge test 13). The face's tolerance is the one its import gives
+it (`own_tolerances` in its record conversion): the least of its loops' edges' and vertex
+loops' vertices' zone tolerances and the body's. Here that is 4.06e-4, so the tube is 8.1e-4.
+
+**Fix.** `scx_import_sc::build::face_tolerance` is the pin's face rule over the record (a
+diameter; its half is stated as `build::stated` states an edge's). A face with one written
+past the zone is written by `Draft::fitted_loops_in_face`, which holds a given trim to the
+edge's reach plus that tolerance instead of plus the zone (`given_bound`). The use's bound is
+still the certified gap (Basis::Certified), so the body is held to what was measured, and
+nothing is raised: `report.raised` stays empty. A face whose tolerance is within the zone is
+written as before. No constant is added; the tolerance is the record's.
+
+**Reach.** Only a trim whose certified gap's lower end lies between the old tube and the new
+one is searched or decided differently; every trim that opened before takes the same searches
+and bound, and every trim still refused reports the same bracket (the count file's numbers are
+unchanged for the 4 still refused). So no other suite changes; the booleans pin-test count file
+is the only one with open refusals.
+
+**Naming.** `OpenError`'s message names the record entity by position (`Site`'s new
+`Display`: `face 8`, `edge 13`, `use 2 of loop 0 of face 8`), not only its kind ("a face").
+
+**Results** (booleans pin tests, a_join_whose_wall_crosses_a_loose_spline_edge_at_a_shallow_angle_keeps_the_tool):
+pt-0d678faf, 58114a79, 585c9b1b, bce1ee38, 949aefc8, a57b99b2 go from input (open refused) to
+built, volumes the pin's (no differs line), no owed; 0d678faf, 58114a79, 585c9b1b and bce1ee38
+Full-clean, 949aefc8 and a57b99b2 (shift 0) fail WideEdge on the Boolean's cut edge 38
+(accuracy 3.4e-2, past 1000 zones; the pin's limit is 1000 body zones, 0.4), listed in
+checks::KNOWN under PF2532. pt-d759922e and e734f14c
+(the slab 0.05 out, body f59353d4) now open and then refuse in the Boolean,
+`Unsupported(Nurbs { operand 0, at e14, site Imprint })`, which is imprint's name for
+`Defect(Trace { operand 0, face 6 })` beside a NURBS edge: row PF2530. The three
+a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool calls (edge e1, 3.8e-3 off,
+past its tube of 2.8e-3 + 4.06e-4) and pt-8bd54e39 (pin refused too) still refuse at the open,
+now naming face 0 / face 64.
+
+**Cost.** Refused cases: unchanged searches (same brackets). The six built: the open is the
+one before plus the given trims' gap search, which ran before too (it refused after it).
+Op-only against the pin not measured (no pin-test cost tool at this pin).
+
+**Tests.** scx-import-sc `open::a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written`:
+a trim bowed 1e-4 at tolerance 1.6e-4 opens with a certified bound; bowed 2e-4 it is refused
+at face 0 and the message says `face 0`; one edge of the face at the zone takes the face down
+and the 1e-4 trim is refused. None removed.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: pin solidcore_convert::brep::own_tolerances -> scx_import_sc::build::face_tolerance
+(the face part; edges and vertices keep their stated accuracy, no body tolerance, as before).
 ## check-fails-2 slice 1 as built (12-06, area-cfails2-1): a wide edge remade as a piece of one operand edge is inherited (PF2140)
 
 **Case.** fillets_pin_tests pt-a0537c98ef42b37e#0 is the pin test
