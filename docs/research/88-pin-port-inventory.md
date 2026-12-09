@@ -68622,6 +68622,15 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
   with the same face counts.
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
+## ssi-contact-6 slice 1 as built (12-06, area-ssi-contact-6-1): the field path's crossings bounded away from a proved node (PF2498, PF2491 op side)
+
+- **What.** scx-ssi `general::field`: a crossing run the field path writes as its dense cubic (an end at a crossing node, `Proof::Cubic`) now carries `Certificate::away`, as the march's `certify` does. The node is first proved a common tangency of crossing kind (`touch_end` at the node's point, size 0, the trace's floor; once per node), reach `e`. From each node end, the spans whose own bound (vertex bounds + cubic deviation + chain sag + rounding, as `branch` bounds every span) passes the caller's aim are the node's run: a ball about the proved node holds them (radius: farthest vertex + deviation, rounded up) and they are bounded by `e + radius` (the march's bound by a node). The rest keep their own bound (`Away::within`); the branch's whole bound is the larger of the two where that is tighter than before. No vertex is added: the trace's vertices already run to within `1e-7` of the node, so no split is needed (the field path has no corrector floor there); the cost is one `touch_end` per crossing node and a pass over each node-ended run.
+- On 26766's section (`node_join::pair`, the replacement's ask, aim `1.25e-6`): each crossing's whole bound `2.54e-4` -> `9.78e-5` / `1.82e-4`, within `1.19e-6` / `9.5e-7`, balls `8.8e-5` / `1.72e-4` about the proved node (`1.9e-6` from the pin's node), `e = 1e-5`.
+- scx-local `replace`: the op records a vertex inside a node ball from the branch's `Away` (`NodeRun`, `NodeRunPastLimit`, from ssi-contact-5's wip, with no second ask: `marched_through` and `crossings_box` are not ported).
+- **26766#2.** Builds on main and on this branch (rig: built, check warned). The one undecided item on both is f3 x f5 `SsiRefused Unresolved` at a square of size `1.96e-4`, `0.5` mm from the node (90.9515, 31.9098, 36.1803), not the node run. The op's raise does not fire on 26766.
+- Tests: scx-ssi `node_join::field_path_crossings_are_bounded_away_from_their_proved_node` (the balls at the proved node, within the aim, the curve outside the balls checked against both surfaces at 401 samples); scx-local `node_run_tests::a_vertex_inside_a_node_ball_covers_the_node_run`. Removed: none.
+- Cost (instructions:u, one pinned core): scx-ssi lib tests 1,468,972,362,656 -> 1,468,849,827,268 (-0.008%, noise); 26766 rig case 269.29e9 -> 269.32e9 (+0.01%).
+- sampled: none. retries: none. slow-downs: none measured over noise (one `touch_end` per crossing node). solidcore bugs: none. pin-shape: none.
 
 
 ## repin-setback-2 port slice 1 as built (12-09, PF2488): curved-corner least setbacks checked against the pin
