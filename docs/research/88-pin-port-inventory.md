@@ -66055,6 +66055,27 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: none (three reads per edge). solidcore bugs: none.
   pin-shape: none.
 
+## blend-seams-3 slice 1 as built (12-06, area-blend-seams-3-1): PF101's sheet as one lamina of a piece per pair of supports
+
+- **Instruction counts per step** (side-channel counter around each step of `crease_trim`, instructions:u on one pinned core, release, the 10 apart rows of 18823 through `t_fillets`, main 189bcc95f; one run each, the steps repeat to within 2% across rows). Row s1p65-top5p1-d0p4:
+  | step | instructions |
+  | --- | --- |
+  | `plan_past` (the plan traced past its face, before `crease_trim`) | 1.452G |
+  | `started` (first stations and seam sections) | 42.2M |
+  | end planes | 0.01M |
+  | `cuts_into` | 0.96M |
+  | `sheet` (stations refined, 2 rounds, 57 stations; lofts 32.2M of it) | 194.0M |
+  | slab and `loft ∩ slab` | 198.6M |
+  | the probe face | 5.5M |
+  | `B \ W` | 687.2M |
+  | the record and finish | 0.5M |
+  The trim itself is about 1.13G on every apart row (1.10-1.16G), of which the two Booleans are 0.88G; `plan_past` is 1.40-1.45G on every row. The pin's whole op is 0.81G. So the port's steps 2-6 can at best remove the 0.88G of Booleans and the 0.24G of the stations, sheet and loft: the plan traced past the face (1.45G) is the larger share and is not touched by `trim_sheet_into`'s port. That cost is in the trace past the face (`trace_past`) and is the next thing to look at for the 10x.
+- **Built.** `scx_blend::crease_sheet` (pin `trim_sheet_into` step 1: the round's sheet on the supports continued and swapped across seams, `Recovery::split_rail`). `trace::pieces` marches a run as `chords_and_seams` does. Each support swap (`Rolling::swap`) now hands back its seam section's parameter and the blend and faces past it, so a run is split into pieces, one per pair of supports, from a seam section or the run's reach (`span`) to the next. A swap whose seam section does not solve refuses: where the piece would end is unknown. Each piece is its blend's certified net (`Blend::to_nurbs`, `NetFit::Exact`, within the tolerance), turned to agree with its first support's normal at the piece's middle (`geom::facing`, the rule `geom`'s `oriented` now calls). The pieces are written in chain order as one lamina (`region_writer::open_sheet`; `open_face` is its one-face case). Each face is bounded by its two rails (the net's `v` sides) and its two end sections. Neighbours share a section: the earlier piece's iso line is the edge. The later piece uses it with its own end line as the pcurve, proved within the tolerance by `pcurve_edge_gap` (`geom::on_surfaces`, generalised from two surfaces to any number, `Claim::CurveOnSurfaces`). The two chain ends are the runs' reach, past the end faces, for the creases to cut.
+- **On 18823 s1p65-top5p1** (the chain alone): five faces, one on the groove's link, one on the round's, and three on the slope's. The slope's link run (span 3.60 to 6.75, the run blend-seams-2 probed as the third run) is split at 3.80660 and 4.81441 (blend-seams-2 read 3.807 and 4.814). Run on past the slope, its foot steps across the seams onto the round and then the groove beside the wall. Net bounds are 8.8e-14 to 2.2e-6.
+- **Not yet on a route:** `crease_trim` still subtracts `B \ W`; no count line moves. Its own cost: the test's sheet call, body build included, runs in about 0.16 s debug.
+- Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports` checks the piece count, the slope link's three pieces meeting at shared parameters with the wall kept and the other support changed, every net within the tolerance, every corner on a support of its face within the bound, and neighbours sharing one edge each. Also `crease_sheet::tests::a_loop_of_four_uses_is_put_head_to_tail`. None removed.
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::crease_sheet` (partial: step 1 only; left: split by the creases and keep in material, take-off and extensions, sew and reroute).
+- sampled: none. retries: none. slow-downs: none on any route (new code not called by any route yet). solidcore bugs: none. pin-shape: none.
 ## repin-trace-refit-1 slice 2 as built (12-06, area-repin-trace-refit-2): a traced family refitted compact (PF2150, #28389)
 
 - **What.** `scx_nurbs::fit::fit_shared_knots_spaced` (the pin's knot floor: no source knot added closer than `min_span` to a knot of the fit or an end; `fit_shared_knots` is it with 0), and `scx_surface::trace_refit::refit_trace` (the pin's `refit_trace`, `fit_family`, `corners`, `inside`): the 3D curve and the uv curves fitted as one family (uv lifted to height 0, so one call gives one knot vector), ends and end derivatives kept, corners (a first-derivative jump over the pin's `CORNER_JUMP`) held, each uv member within `min(g, budget / L)` in uv, `g` the pin's `GROW_SHARE` of its extent and `L` the image speed over its control box grown by `g` and cut to the surface's domain; then the fit's runs under the floor collapsed (slice 1). `image_speed` now bounds an analytic or procedural surface through its exact net over the box (`Surface::to_nurbs`, same parameters).
