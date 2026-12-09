@@ -138,7 +138,7 @@ pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
     Finding, Findings, Scope, ShapeOpen, Spent, TrimFault, Undecided, Why, check, check_proved,
     edge_gaps, faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps,
-    loops_cross, shapes, trim_shape, tube_clearance,
+    loops_cross, shapes, trim_shape, tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};

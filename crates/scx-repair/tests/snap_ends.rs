@@ -32,7 +32,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_repair::{HoldCause, OnItemFailure, RepairCause, RepairError, hold_gaps};
-use scx_surface::{Plane, Surface, pcurve_of};
+use scx_surface::{Plane, Surface, pcurve_of, pcurve_of_projection};
 
 fn recorded(mm: f64) -> Option<Arc<Recorded>> {
     Some(Arc::new(Recorded {
@@ -58,6 +58,15 @@ fn newell(pts: &[Point3]) -> Vec3 {
 /// Edge (lower, higher) whose end at `at` stands at `to` instead.
 type Pulls = BTreeMap<((usize, usize), usize), Point3>;
 
+/// The body's options past its points and rings: the pulled ends, each vertex's measured
+/// accuracy (as a heal or a stitch raises it) and each edge's.
+#[derive(Default)]
+struct Raised {
+    pulls: Pulls,
+    vacc: BTreeMap<usize, f64>,
+    eacc: BTreeMap<(usize, usize), f64>,
+}
+
 /// One solid bounded by `rings` (each counter-clockwise seen from outside) on lines over
 /// the unit interval, with exact pcurves; each line end in `pulls` stands where it says, and
 /// each vertex in `vacc` carries that measured accuracy (as a heal or a stitch raises it).
@@ -67,6 +76,18 @@ fn polyhedron(
     pulls: &Pulls,
     vacc: &BTreeMap<usize, f64>,
 ) -> Brep {
+    let r = Raised {
+        pulls: pulls.clone(),
+        vacc: vacc.clone(),
+        eacc: BTreeMap::new(),
+    };
+    polyhedron_raised(pts, rings, &r)
+}
+
+/// [`polyhedron`] with edges recorded too: a line pulled off a face's plane gets its
+/// projection's pcurve there, its bound the measured miss at its farther end.
+fn polyhedron_raised(pts: &[Point3], rings: &[Vec<usize>], r: &Raised) -> Brep {
+    let (pulls, vacc) = (&r.pulls, &r.vacc);
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let solid = d.add_region(true).unwrap();
@@ -90,13 +111,14 @@ fn polyhedron(
                 let p = pulls.get(&(key, key.0)).copied().unwrap_or(pts[key.0]);
                 let q = pulls.get(&(key, key.1)).copied().unwrap_or(pts[key.1]);
                 let curve = Curve::Line(Line::new(p, q - p).unwrap());
-                let g = EdgeGeom::new(
+                let mut g = EdgeGeom::new(
                     EdgeShape::Curve {
                         curve: curve.clone(),
                         interval: unit,
                     },
                     [vs[key.0], vs[key.1]],
                 );
+                g.accuracy = r.eacc.get(&key).copied().and_then(recorded);
                 (d.add_edge(g).unwrap(), curve)
             });
         }
@@ -115,15 +137,37 @@ fn polyhedron(
             } else {
                 Sense::Reversed
             };
-            let c2 = pcurve_of(curve, &surface, unit, Document::default().resolution()).unwrap();
-            uses.push(EdgeUse::new(
+            let res = Document::default().resolution();
+            let (c2, bound) = match pcurve_of(curve, &surface, unit, res) {
+                Ok(c2) => (c2, None),
+                Err(_) => {
+                    let n = newell(&rp);
+                    let n = n / n.length();
+                    let miss = [0.0, 1.0]
+                        .map(|t| (curve.point(t) - rp[0]).dot(n).abs())
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    let c2 = pcurve_of_projection(
+                        curve,
+                        &surface,
+                        unit,
+                        res,
+                        Length::from_mm(2.0 * miss),
+                    )
+                    .unwrap();
+                    (c2, recorded(miss))
+                }
+            };
+            let mut u = EdgeUse::new(
                 *id,
                 sense,
                 UseGeom::Pcurve {
                     curve: c2,
                     interval: unit,
                 },
-            ));
+            );
+            u.bound = bound;
+            uses.push(u);
         }
         d.add_face(FaceRecord::new(
             surface,
@@ -216,6 +260,15 @@ fn worst_end(b: &Brep, v: VertexId) -> f64 {
     worst
 }
 
+/// The largest distance of a pulled end at point `i` from it: the vertex's exact gap.
+fn gap(pts: &[Point3], pulls: &Pulls, i: usize) -> f64 {
+    pulls
+        .iter()
+        .filter(|((_, at), _)| *at == i)
+        .map(|(_, q)| (*q - pts[i]).length())
+        .fold(0.0, f64::max)
+}
+
 /// The vertex with record index `i` (the draft adds vertices first, in order).
 fn vertex(b: &Brep, i: usize) -> VertexId {
     b.vertices().nth(i).unwrap().id()
@@ -232,7 +285,10 @@ fn ends_off_a_vertex_whose_ball_reaches_the_slot_wall_are_snapped() {
     let mut pulls = Pulls::new();
     pulls.insert(((6, 14), 14), Point3::new(5.0, 10.0, 9.98));
     pulls.insert(((13, 14), 14), Point3::new(5.0, 9.98, 10.0));
-    let vacc = BTreeMap::from([(14, 0.02 + 1e-12)]);
+    // The corner raised to the exact gap, as the heal measures it when the record is opened
+    // (0.0199999999999996: under the check's wide-vertex bar, so only its clearance finds
+    // it, PF2476).
+    let vacc = BTreeMap::from([(14, gap(&pts, &pulls, 14))]);
     let b = polyhedron(&pts, &rings, &pulls, &vacc);
     let v = vertex(&b, 14);
     assert!(!clean(&check(&b)));
@@ -259,7 +315,7 @@ fn an_end_past_the_gap_is_not_snapped_and_is_reported() {
     let (pts, rings) = u_channel(2.0);
     let mut pulls = Pulls::new();
     pulls.insert(((0, 1), 0), Point3::new(0.35, 0.0, 0.0));
-    let vacc = BTreeMap::from([(0, 0.35 + 1e-12)]);
+    let vacc = BTreeMap::from([(0, gap(&pts, &pulls, 0))]);
     let b = polyhedron(&pts, &rings, &pulls, &vacc);
     let v = vertex(&b, 0);
     assert!(!clean(&check(&b)));
@@ -295,7 +351,7 @@ fn an_end_pulled_along_its_line_is_snapped_back() {
     let (pts, rings) = u_channel(2.0);
     let mut pulls = Pulls::new();
     pulls.insert(((0, 1), 0), Point3::new(0.35, 0.0, 0.0));
-    let vacc = BTreeMap::from([(0, 0.35 + 1e-12)]);
+    let vacc = BTreeMap::from([(0, gap(&pts, &pulls, 0))]);
     let b = polyhedron(&pts, &rings, &pulls, &vacc);
     let v = vertex(&b, 0);
     let done = hold(&b, 0.5, OnItemFailure::Stop).unwrap();
@@ -320,5 +376,58 @@ fn a_wide_vertex_with_no_end_off_is_reported() {
             .any(|s| matches!(s.cause, HoldCause::NoEndOff { vertex } if vertex == v)),
         "{:?}",
         done.report.skipped
+    );
+}
+
+/// The #25631 box with its first edge's start pulled sideways, 0.05 mm below the bottom
+/// face's plane (still on the front face's), the vertex raised to the exact gap and the
+/// edge's use on the bottom face given its projection: the edge's miss from the bottom face
+/// is that end's gap, past the ratio limit. The pin snaps the end and needs no edge raise;
+/// so does the hold (PF2476): the edge is not refused on the limit before the snap answers
+/// it, and the block's own edge comes back, the vertex and edge at the zone.
+#[test]
+fn an_end_pulled_sideways_off_a_face_is_snapped_not_refused_on_the_limit() {
+    for eacc in [None, Some(0.05)] {
+        let (pts, rings) = u_channel(2.0);
+        let mut r = Raised::default();
+        r.pulls.insert(((0, 1), 0), Point3::new(0.0, 0.0, -0.05));
+        r.vacc.insert(0, gap(&pts, &r.pulls, 0));
+        if let Some(a) = eacc {
+            r.eacc.insert((0, 1), a);
+        }
+        let b = polyhedron_raised(&pts, &rings, &r);
+        let v = vertex(&b, 0);
+        assert!(!clean(&check(&b)));
+
+        let done = hold(&b, 0.1, OnItemFailure::Stop).unwrap();
+        assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+        assert!(done.report.raised.is_empty(), "{:?}", done.report.raised);
+        let healed = &done.body;
+        assert!(healed.vertex(v).unwrap().accuracy().is_none());
+        assert!(healed.edges().all(|e| e.accuracy().is_none()));
+        assert!(worst_end(healed, v) <= healed.resolution().zone().mm());
+        let after = check(healed);
+        assert!(clean(&after), "{eacc:?}: {after:#?}");
+    }
+}
+
+/// The same end pulled 0.35 mm sideways, past `max_gap` = 0.1: still refused as too far,
+/// not snapped.
+#[test]
+fn an_end_pulled_sideways_past_the_gap_is_refused_too_far() {
+    let (pts, rings) = u_channel(2.0);
+    let mut r = Raised::default();
+    r.pulls.insert(((0, 1), 0), Point3::new(0.0, 0.0, -0.35));
+    r.vacc.insert(0, gap(&pts, &r.pulls, 0));
+    let b = polyhedron_raised(&pts, &rings, &r);
+    let e = hold(&b, 0.1, OnItemFailure::Stop).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            RepairError::Cause(RepairCause::Hold(
+                HoldCause::TooFar { .. } | HoldCause::EndTooFar { .. }
+            ))
+        ),
+        "{e:?}"
     );
 }

@@ -649,7 +649,9 @@ fn near_touching_analytic_spheres_are_cleared_at_the_cells() {
         )
         .unwrap();
         assert!(t.is_empty(), "2^-{k}");
-        assert_eq!(budget.used(), 1, "2^-{k}: the cells alone prove it");
+        // One unit for the construction and one per cell, eight a sphere (PF2125), and no
+        // pair left to halve.
+        assert_eq!(budget.used(), 1 + 8 + 8, "2^-{k}: the cells alone prove it");
     }
 }
 
