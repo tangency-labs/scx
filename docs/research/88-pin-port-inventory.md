@@ -66143,3 +66143,11 @@ row `PF1288`, each re-probed at ba1011fe0d (probe `brails3-pinprobe`, `prepare_p
 
 sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: `concave-nxn-chamfer-k-refuses`
 narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.
+
+## trace-refit-2 (PF2428) as built (12-09): the rest of the refit family not needed
+
+The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller outside its tests: the trim writer's `topology::edgeuse::p3::compact_refused_trim`. No offset or extension code in the pin calls it. scx writes no dropped trim, so that caller is not needed (its ledger row says so), and the Branch hook was shown not to help PF2251 (PF2422). Coordinator ruling 12-09: the rest of the family is not port work, because nothing can reach it.
+- Not needed (24 ledger keys): `refit_trace_or_skip`, `shortest_span`, `refit_round_spans`, `clamps_past`, `charged`, `CreaseSide::holds`, `keeps_sides`, `split_speed`, `slice`, `same_ends` and `join` in `intersect::trace_refit`; `c0_lines_inside` and `MoveBound::{of_refit, of_offset_extension, offset_domain, speed_over, speed_over_or_why, speed_over_across_knots, unproved_knot_lines, knot_line_jump}` in `boundary_moves`. The half-budget second fit in `refit_trace_or_skip` is not needed either, so there is no RD row and no PinRetry.
+- `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
+- Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
+- No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
