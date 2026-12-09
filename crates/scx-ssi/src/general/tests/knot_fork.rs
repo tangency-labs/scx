@@ -14,7 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cylinder, Surface};
 
-use super::super::{End, Ends, Traced, intersect};
+use super::super::{Branch, End, Ends, Traced, intersect};
 use super::node_join::wall;
 use crate::SsiError;
 use crate::analytic::Contact;
@@ -23,6 +23,8 @@ use crate::analytic::Contact;
 /// answer (its `global_surface_intersect`, cylinder first): the node, the tangent's rim end
 /// and the crossings' rim ends.
 struct Case {
+    /// The cylinder's frame: its origin and the first two axes `Frame::from_axes` takes.
+    frame: [[f64; 3]; 3],
     r: f64,
     ae: [f64; 4],
     wall: &'static str,
@@ -32,7 +34,11 @@ struct Case {
     crossing_ends: [[f64; 3]; 2],
 }
 
+/// The cylinder about the line `z = 92, x = 92` along `-y`, its seam at `x = 92 + r`.
+const NEAR: [[f64; 3]; 3] = [[92.0, 0.0, 92.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]];
+
 const SIX: Case = Case {
+    frame: NEAR,
     r: 2.0,
     ae: [
         0.0,
@@ -56,6 +62,7 @@ const SIX: Case = Case {
 };
 
 const TWO: Case = Case {
+    frame: NEAR,
     r: 6.0,
     ae: [
         0.0,
@@ -78,12 +85,40 @@ const TWO: Case = Case {
     ],
 };
 
-/// The cylinder about the line `z = 92, x = 92` along `-y`, its seam at `x = 92 + r`.
-fn frame() -> Frame {
+/// The 2 thick shell's far pair (its edge 22): the tube's other round, r 6 about the line
+/// `z = 8, x = 8` along `-y`, against the flare's other wall, its knot line `u = 8` with the
+/// ruled part past it. The pin's answer adds a crossing from its seam node at
+/// (2, -80.385, 8) to the rim; `crossing_ends` are the two rim ends.
+const TWO_FAR: Case = Case {
+    frame: [[8.0, 0.0, 8.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+    r: 6.0,
+    ae: [
+        0.0,
+        -2_777.628_128_524_449_5,
+        37.699_111_843_077_52,
+        2_927.628_128_524_45,
+    ],
+    wall: include_str!("pf2444_flare_two_far.txt"),
+    be: [
+        6.752_512_626_584_711,
+        -0.037_139_067_635_410_36,
+        8.247_487_373_415_29,
+        1.037_139_067_635_410_4,
+    ],
+    node: [8.000_003_710_2, -79.999_986_992_6, 2.0],
+    tangent_end: [8.0, -87.0, 2.0],
+    crossing_ends: [
+        [8.512_832_073_5, -77.470_482_421_2, 2.021_956_568_9],
+        [2.693_400_335_4, -78.651_663_968_6, 10.8],
+    ],
+};
+
+fn frame(c: &Case) -> Frame {
+    let [o, x, y] = c.frame;
     Frame::from_axes(
-        Point3::new(92.0, 0.0, 92.0),
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, -1.0, 0.0),
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(x[0], x[1], x[2]),
+        Vec3::new(y[0], y[1], y[2]),
     )
     .unwrap_or_else(|e| panic!("frame: {e:?}"))
 }
@@ -95,7 +130,7 @@ fn extent(e: [f64; 4]) -> Extent2d {
 /// The pair as the shell's replace asks it: the cylinder over its face's box, the wall over
 /// its face's grown by the extension.
 fn pair(c: &Case) -> Result<Traced, SsiError> {
-    let cyl = Cylinder::new(frame(), Length::from_mm(c.r), Sense::Forward)
+    let cyl = Cylinder::new(frame(c), Length::from_mm(c.r), Sense::Forward)
         .unwrap_or_else(|e| panic!("cylinder: {e:?}"));
     let a = Surface::Cylinder(cyl);
     let b = wall(c.wall);
@@ -137,9 +172,6 @@ fn answers_as_the_pin(c: &Case) {
     };
     let node = [n.point.x, n.point.y, n.point.z];
     assert!(dist(node, c.node) <= 1e-5, "node {node:?}");
-    let frame = frame();
-    let b = wall(c.wall);
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut crossing_ends = Vec::new();
     let mut tangents = 0;
     for br in &t.branches {
@@ -163,30 +195,7 @@ fn answers_as_the_pin(c: &Case) {
                 assert!(dist(rim, c.tangent_end) <= 1e-5, "tangent end {rim:?}");
             }
         }
-        // Denser by the node, where the crossings run along the fork's floor.
-        for i in 0..=40 {
-            let w = f64::from(i) / 40.0;
-            let s = d.min() + (d.max() - d.min()) * w * w;
-            let s = if rim == p1 {
-                s
-            } else {
-                d.max() - (s - d.min())
-            };
-            let p = at(s, Approach::Above);
-            let q = Point3::new(p[0], p[1], p[2]);
-            let l = frame.to_local(q);
-            let off = (scx_num::fmath::hypot(l.x, l.y) - c.r).abs();
-            assert!(off <= 1e-5, "{p:?} {off} off the cylinder");
-            let foot = b
-                .invert(q, None, None, &mut budget, &stop)
-                .unwrap_or_else(|e| panic!("{e:?}"))
-                .into_foot();
-            assert!(
-                foot.distance <= 1e-5,
-                "{p:?} {} off the wall",
-                foot.distance
-            );
-        }
+        on_both(c, br, rim == p1);
     }
     assert_eq!(tangents, 1);
     assert_eq!(crossing_ends.len(), 2);
@@ -202,17 +211,49 @@ fn answers_as_the_pin(c: &Case) {
     }
 }
 
+/// Samples of branch `br`, denser by its node end (its end, or its start where `from_start`
+/// is false), each within 1e-5 of the cylinder and of the wall.
+fn on_both(c: &Case, br: &Branch, from_start: bool) {
+    let frame = frame(c);
+    let b = wall(c.wall);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let d = br.curve.domain();
+    let at = |s: f64, side| br.curve.point(s, side).unwrap_or_else(|e| panic!("{e:?}"));
+    // Denser by the node, where the crossings run along the fork's floor.
+    for i in 0..=40 {
+        let w = f64::from(i) / 40.0;
+        let s = d.min() + (d.max() - d.min()) * w * w;
+        let s = if from_start {
+            s
+        } else {
+            d.max() - (s - d.min())
+        };
+        let p = at(s, Approach::Above);
+        let q = Point3::new(p[0], p[1], p[2]);
+        let l = frame.to_local(q);
+        let off = (scx_num::fmath::hypot(l.x, l.y) - c.r).abs();
+        assert!(off <= 1e-5, "{p:?} {off} off the cylinder");
+        let foot = b
+            .invert(q, None, None, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .into_foot();
+        assert!(
+            foot.distance <= 1e-5,
+            "{p:?} {} off the wall",
+            foot.distance
+        );
+    }
+}
+
 /// Row PF2444, shelled 6 (the round's cylinder r 2): the trace of the wall's first piece past
 /// the knot line answers it as a floor from `u = 3` to `u = 3.001953125`, which meets the
 /// ruled part's tangent floor on the knot line and whose far end meets no floor; the
 /// crossings, traced from the next piece, end loose on that far line within the floor's
 /// square. The field is strictly convex across the knot line there, so the floors' common end
 /// on it is the one critical point of the field along it: the node. The crossings run along
-/// the floor to it (Crossing, Crossing, Tangent, the pin's). Along the floor the branches lie
-/// off the pin's (exact) crossing curves by up to 1.1e-2 mm, at the floor's far end, falling to
-/// none at the node: the surfaces are within their coincidence over all of that (each branch
-/// is checked on both below), so the exact crossings there are not told apart from the
-/// tangency. Main refused `Unresolved`.
+/// the floor to it, over the field's zero on each one's side of each of the floor's vertices
+/// (Crossing, Crossing, Tangent, the pin's): within 1.1e-6 mm of the pin's exact crossing
+/// curves. The floor itself lies up to 1.1e-2 mm off them. Main refused `Unresolved`.
 #[test]
 fn a_crossing_pair_forking_on_a_knot_line_meets_the_tangent_at_one_node_six_thick() {
     answers_as_the_pin(&SIX);
@@ -221,10 +262,73 @@ fn a_crossing_pair_forking_on_a_knot_line_meets_the_tangent_at_one_node_six_thic
 /// Row PF2444, shelled 2 (r 6): the first piece past the knot line stalls within the exact
 /// bound on the knot line (two crossings 4.5e-6 apart on it); its valley squares along the
 /// knot line are split on instead of being left to the trace as crossings, and its floor
-/// forks as in the 6 thick case. The branches lie off the pin's crossing curves by up to
-/// 2.2e-2 mm at the floor's far end, falling to none at the node, all within both surfaces'
-/// coincidence. Main refused `Unresolved`.
+/// forks as in the 6 thick case. The crossings lie within 2.2e-6 mm of the pin's crossing
+/// curves (the floor lies up to 2.2e-2 mm off them, and 5.4e-6 off the cylinder, past the
+/// replacement's 5e-6). Main refused `Unresolved`.
 #[test]
 fn a_crossing_pair_forking_on_a_knot_line_meets_the_tangent_at_one_node_two_thick() {
     answers_as_the_pin(&TWO);
+}
+
+/// Row PF2444 slice 2, shelled 2, the far pair (edge 22, [`TWO_FAR`]): the crossings stall
+/// within the exact bound 1.1e-6 short of the knot line `u = 8` in `u`, inside the face's
+/// cell, not on it. The knot side asked is the cell's nearest one that is no rim; the floors
+/// fork there as in the near pair, and the node is proved the same way. The pin's answer:
+/// the tangent from (8, -87, 2) and two crossings at the node, and a crossing from the
+/// cylinder's seam node to the rim. The truth's node is (8, -80, 2) (the tangent generator
+/// `x = 8, z = 2` meets the knot line `y = -80`); the pin's lies 1.4e-5 from it.
+/// Main refused `Unresolved`.
+#[test]
+fn a_crossing_pair_stalling_beside_a_knot_line_meets_the_tangent_at_one_node() {
+    let c = &TWO_FAR;
+    let t = pair(c).unwrap_or_else(|e| panic!("refused: {e:?}"));
+    assert_eq!(t.branches.len(), 4);
+    assert_eq!(t.nodes.len(), 2);
+    assert!(t.touches.is_empty());
+    // The knot node: its closed form, and the pin's within its own deviation.
+    let truth = [8.0, -80.0, 2.0];
+    let k = t
+        .nodes
+        .iter()
+        .position(|n| dist([n.point.x, n.point.y, n.point.z], truth) <= 1e-5)
+        .unwrap_or_else(|| panic!("no node at {truth:?}: {:?}", t.nodes));
+    assert!(dist(truth, c.node) <= 2e-5);
+    let mut tangents = 0;
+    let mut rims = Vec::new();
+    let mut at_knot = 0;
+    for br in &t.branches {
+        let Ends::Open { start, end } = br.ends else {
+            panic!("a closed branch")
+        };
+        let d = br.curve.domain();
+        let at = |s: f64, side| br.curve.point(s, side).unwrap_or_else(|e| panic!("{e:?}"));
+        let (p0, p1) = (at(d.min(), Approach::Above), at(d.max(), Approach::Below));
+        for (e, p) in [(start, p0), (end, p1)] {
+            match e {
+                End::Node(n) if n == k => {
+                    at_knot += 1;
+                    assert!(dist(p, truth) <= 1e-5, "{p:?} off the node");
+                }
+                End::Rim(_) => rims.push((br.contact(), p)),
+                End::Node(_) => {}
+            }
+        }
+        if br.contact() == Contact::Tangent {
+            tangents += 1;
+        }
+        on_both(c, br, matches!(end, End::Node(n) if n == k));
+    }
+    assert_eq!(tangents, 1);
+    assert_eq!(at_knot, 3);
+    for (contact, want) in [
+        (Contact::Tangent, c.tangent_end),
+        (Contact::Transversal, c.crossing_ends[0]),
+        (Contact::Transversal, c.crossing_ends[1]),
+    ] {
+        assert!(
+            rims.iter()
+                .any(|&(k, p)| k == contact && dist(p, want) <= 1e-5),
+            "no {contact:?} rim end at {want:?}: {rims:?}"
+        );
+    }
 }

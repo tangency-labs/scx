@@ -67284,3 +67284,29 @@ pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes 
 - tests: + scx-ssi `corner_rim::{wall_answers_the_corner_by_its_rim, fillet_answers_the_corner_by_its_rim}` (the corner patch of degree (10, 5) against the wall and the fillet; truth by their closed forms; both refused `Unresolved` on main); + scx-difftest `t_rig::rig_1207_together_corner_rims_are_decided` (one pair refused, F7/F10). Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 - Also moved: scx-difftest `t_fillets::a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse`, case `pt-1706c53358de6b42` (30 degrees R 1.7): the Full check's two legs-against-seam-round pairs, refused before (row PF2335), are now decided by the rim contact; the body stays Solid with no findings and the pin's volume, so the expected undecided count goes 2 -> 0.
+## ssi-contact-3 slice 2 as built (12-09, area-ssi-contact-3-2): the knot side nearest a stall (PF2444)
+
+`offset_tube_flare` two_thick after slice 1 refused `Unresolved` at its far pair (edge 22: the tube's other round, r 6
+about `x = 8, z = 8`, against the flare's other wall, knot line `u = 8`, ruled past it): its crossings stall `EdgeOn`
+1.1e-6 short of the knot line in `u`, inside the face's cell, so no stalled square lies on the knot side. Ruled 12-09:
+the route may take a stall within reach of a knot side, since the trigger only chooses the question and `knot_fork`
+still proves the node.
+- `zeros::Cell::knot_side` names the cell's side nearest the stalled square that is no rim (before: only a side the
+  square lay on). Nothing else changes: `valley::piece`'s knot mode, `valley::fork` and the node's proof are slice 1's.
+- The pin's answer (order 1): the tangent from (8,-87,2) and two crossings at the node, and a crossing from the
+  cylinder's seam node (2,-80.385,8) to the rim; scx gives the same four branches and two nodes. The knot node is at
+  the closed form's (8,-80,2) (the tangent generator `x = 8, z = 2` meets `y = -80`); the pin's lies 1.4e-5 from it.
+- Test docs of slice 1 corrected: its crossings lie within 2.2e-6 mm of the pin's (the floor, not followed, lies up to
+  2.2e-2 mm off them).
+- Op level (PF2409's stack): all three `offset_tube_flare` tests pass; two_thick builds the pin's volume (34.7 s, dev
+  profile).
+- Route census over the whole scx-ssi program (530 tests): the knot mode of `valley::piece` is now also asked in
+  `apart::touching_and_crossing_pairs_are_never_dropped` (4x), besides slice 1's two (6x); it gives no floors in any of
+  them, so their stalls stand as before. The fork acts only in the three `knot_fork` tests.
+- Cost (instructions:u, one pinned core, dev profile, best of 2): scx-ssi `general::` 1309.38G -> 1309.41G (+0.002%);
+  the far pair 19.04G (refused) -> 18.57G (answered).
+- Tests: + `knot_fork::a_crossing_pair_stalling_beside_a_knot_line_meets_the_tangent_at_one_node` (the dumped pair
+  `pf2444_flare_two_far.txt`: four branches, two nodes, the knot node within 1e-5 of the closed form, rim ends within
+  1e-5 of the pin's, 41 samples a branch on both surfaces within 1e-5). Removed: none.
+- sampled: none. retries: none (slice 1's one knot-mode pass, now asked on the nearest inner side). solidcore bugs:
+  none. pin-shape: none. Ledger: no row moves.
