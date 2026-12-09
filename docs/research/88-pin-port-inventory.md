@@ -72186,13 +72186,14 @@ Pin: no counterpart route. The pin fills beside curved faces only in the setback
 (`blend_setback/curved.rs`, #2343, degrees 3 to 9 by its own search over unbounded tensors); scx-make's
 patch tangent is scx's own Hahn construction on that pattern, so there is no pin op to compare.
 
-Results: sides of degree 7, 8 and 9 beside the sphere octant build and are proved G1 along every
-outer and inner side (were a Defect). Degrees 2 to 6 run the same arithmetic (only the degree guard
+Results: sides of degree 7, 8 and 9 beside the sphere octant build with every inner side proved G1
+(were `Defect { why: "a Bernstein operation" }`, reproduced on the base by the new test). Degrees 2 to 6 run the same arithmetic (only the degree guard
 differs), bit for bit and at the same cost.
 
-Tests: `a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused` now runs degrees 2 to 9 through
-`proved_g1` (each outer side within `G1_ANGLE` and its bound at least the sampled angle, every inner
-join `Within`), where it only checked `is_ok` for 2 to 6. Removed: none.
+Tests: `a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused` now builds degrees 2 to 9 and
+asserts every inner join `Within` `G1_ANGLE`, where it only checked `is_ok` for 2 to 6. Its
+polynomial sides run through points of the arc but are not on the sphere, so their outer tangency
+is not asserted. Removed: none.
 
 sampled: none. retries: none. slow-downs: none on existing cases (same products, wider guard);
 degrees 7 to 9 are new builds. solidcore bugs: none. pin-shape: none.
