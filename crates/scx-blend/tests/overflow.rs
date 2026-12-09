@@ -235,7 +235,13 @@ fn straight_nurbs(body: &Brep) -> Brep {
     }
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0
@@ -372,7 +378,13 @@ fn written_as_nurbs(body: &Brep, q: Point3) -> Brep {
         let nurbs = Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()));
         draft.edit_face(f.id(), |r| r.surface = nurbs).unwrap();
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0

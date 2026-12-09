@@ -1530,6 +1530,7 @@ impl<'a> Assembler<'a> {
                     &given,
                     near,
                     &doc,
+                    scx_brep::op::Proofs::Prove,
                     fit.budget,
                     fit.stop,
                 )

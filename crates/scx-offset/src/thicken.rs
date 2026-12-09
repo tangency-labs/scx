@@ -2106,7 +2106,7 @@ impl Layer {
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work).
             let fitted = draft
-                .write_pcurves_fitting(f, cx.doc, budget, cx.stop)
+                .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
             held_fits(&fitted, |e| e)?;
         }
@@ -2181,7 +2181,15 @@ impl Layer {
             loops.push(uses);
         }
         let (records, fitted) = draft
-            .fitted_loops(surface, &loops, &given, cx.doc, budget, cx.stop)
+            .fitted_loops(
+                surface,
+                &loops,
+                &given,
+                cx.doc,
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )
             .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
         held_fits(&fitted, |n| {
             face.loops()
@@ -2344,7 +2352,15 @@ fn build(
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work, and is written as `exact_loops` writes it).
             let (records, fitted) = draft
-                .fitted_loops(&surface, &loops, &[], cx.doc, budget, cx.stop)
+                .fitted_loops(
+                    &surface,
+                    &loops,
+                    &[],
+                    cx.doc,
+                    cx.settings.proofs,
+                    budget,
+                    cx.stop,
+                )
                 .map_err(pcurve)?;
             held_fits(&fitted, |n| {
                 ne.iter()

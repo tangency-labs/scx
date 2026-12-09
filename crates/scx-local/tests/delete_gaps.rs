@@ -757,7 +757,7 @@ fn with_nurbs_side_from(b: &Brep, h: f64, turn_in_v: bool, u0: f64) -> Brep {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut d = b.edit();
     d.face_mut(id).unwrap().surface = Surface::Nurbs(n);
-    d.write_pcurves_fitting(id, &doc, &mut budget, &stop)
+    d.write_pcurves_fitting(id, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
         .unwrap();
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }

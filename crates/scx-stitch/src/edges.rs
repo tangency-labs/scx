@@ -1082,7 +1082,7 @@ impl Build<'_> {
                 // the fitting writer fits one (BR9), its certified gap the bound.
                 Err(PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. }) => {
                     self.draft
-                        .write_pcurves_fitting(f, &doc, budget, stop)
+                        .write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, budget, stop)
                         .map_err(|cause| match cause {
                             PcurveWriteError::Fit {
                                 cause: FitCause::Stopped,

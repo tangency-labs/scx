@@ -157,7 +157,13 @@ fn lofted(b: Basin, bulge: [f64; 4]) -> Brep {
     let doc = Document::default();
     for f in walls {
         draft
-            .write_pcurves_fitting(f, &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0

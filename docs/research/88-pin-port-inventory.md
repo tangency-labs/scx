@@ -69234,3 +69234,47 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 rejects its offset K 0.3 and sweep K 1.0 bodies; noted, not catalogued). pin-shape: none.
 Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial. Left: PF2526, PF2527, and
 Hermite / eased G2 / 4x2 non-Mate as before.
+## fast-mode-4 port slice 1 as built (12-06): fitted pcurve gaps deferred under Proofs::Defer (PF2481, F2b)
+
+Design: coord handoff of fast-mode-3 and research 99 (refinement-only, never a decision; the sampled
+rule (b) as ruled for PF2492). The pin's Certify Geometry off mode samples a trim's distance from its
+edge curve (`sampled_trim_gap`) and leaves a tolerance of twice the largest distance seen
+(`sampled_trim_raise_distance`, #27716, the factor #25181 takes); scx does the same in its pcurve fit
+only when the caller asks for `Proofs::Defer`.
+- `scx_surface::fit_pcurve`: `PcurveAim::proofs` (`with_proofs`, default Prove). In the span
+  certificate `EdgeGap::certify`, under Defer a span whose largest distance seen at its 16 samples
+  (`EdgeGap::seen`, the same-parameter distance less rounding, never less than the pin's nearest-point
+  one) is `s`, with `2 s` within the aim, states `2 s` and skips `pcurve_edge_gap`; a span seen nearer
+  the aim is proved as under Prove. Rounds seen past the aim, the stall test and the off-surface
+  refusals are unchanged, so no span is halved that Prove would not halve on its samples alone.
+  `FittedPcurve::deferred` says some span of the search was stated (said of the whole search: a fit
+  whose last round proved every span may still be marked, never the other way).
+- `scx_brep` fitting writer: `Draft::fitted_loops`, `fitted_loops_proved`, `fitted_loops_alone` and
+  `write_pcurves_fitting` take `proofs: Proofs` (after `doc`), carried by `Fitter` into the aim. A
+  deferred fit records the use's bound `Basis::Deferred { owed: Owed::PcurveEdgeGap }` (Owed 179, doc
+  `cert/owed/PcurveEdgeGap.md`), `FittedUse::deferred`, and gives no `UseProof`, so the check proves the
+  use itself (gaps.rs trusts only Certified). Raises are decided as under Prove.
+- Threading: the Draft carries no per-call settings, so `Proofs` is an argument (one route). Callers
+  holding a `Cx` pass `cx.settings.proofs`: scx-offset thicken (3) and open_lens, scx-local crossing,
+  crossing/itself, delete, replace, extend, scx-make sweep_drum and spline_body, scx-repair snap,
+  scx-stitch touch. Callers with no `Cx` in reach pass `Proofs::Prove` and still prove under Defer:
+  scx-boolean imprint (2) and build (2), scx-offset sheets (2), scx-stitch edges, scx-repair patch,
+  scx-step assemble, scx-import-sc build; tests pass Prove. Not switched either: the direct
+  `fit_pcurve`/`spline_pcurve` callers (scx-blend insert, turn, mixed, tight, cone_wall; scx-boolean
+  imprint_curves; scx-ssi rims; scx-deform), which record their own bounds.
+Ledger: `edgeuse::p3::sampled_trim_raise_distance` -> partial (target `Draft::fitted_loops`),
+`edgeuse::p3::sampled_trim_gap` -> partial (target `EdgeGap::certify`); `sampled_other_trims_gap`
+stays not-needed (it only lets the pin lower a raise; scx never lowers a recorded accuracy).
+Tests: scx-surface `a_fit_under_defer_states_twice_what_it_saw_and_skips_the_proof` (helix on a
+cylinder: deferred, less budget than Prove, and by truth each span's certified gap and the distance from
+the closed-form helix within the aim, each stated bound at least what 2000 samples see); scx-brep
+`a_fit_under_defer_records_its_gap_deferred_and_proves_nothing` (Deferred record, no UseProof,
+`op::deferred` lists the edge, the body finishes and passes the dense judge). Removed: none.
+Gates: under Prove the code path is the same as main's (the deferral test reads a flag that is false;
+the basis and proof branches take main's arms), and CI's progress and rig tests pass unchanged on
+5fa8b97f5; record hashes were not compared separately. Under Defer, cost and outcomes: see the slice
+report (instructions:u, one pinned core per run, the writer's Proofs forced to Defer at every caller
+for the measurement only).
+sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
+Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
+use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.

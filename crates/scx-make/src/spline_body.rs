@@ -546,7 +546,15 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
             })
             .collect();
         let (records, _fitted) = draft
-            .fitted_loops(&surface, &loops, &given, &doc, &mut budget, cx.stop)
+            .fitted_loops(
+                &surface,
+                &loops,
+                &given,
+                &doc,
+                cx.settings.proofs,
+                &mut budget,
+                cx.stop,
+            )
             .map_err(pcurve)?;
         let Side { out, inside, .. } = piece
             .get(i)

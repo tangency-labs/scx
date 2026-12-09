@@ -259,7 +259,13 @@ fn nurbs_cliff_shoulder() -> Brep {
     draft.face_mut(side).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(patch));
     let doc = Document::default();
     draft
-        .write_pcurves_fitting(side, &doc, &mut Budget::unlimited(), &Stop::new())
+        .write_pcurves_fitting(
+            side,
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
         .unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
@@ -330,7 +336,13 @@ fn nurbs_rim_shoulder() -> Brep {
     }
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0

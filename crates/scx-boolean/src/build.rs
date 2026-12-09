@@ -210,10 +210,15 @@ fn slit(
     let mut written = match m.draft.exact_loops(&surface, &loops, &doc) {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
-            match m
-                .draft
-                .fitted_loops(&surface, &loops, &[], &doc, budget, stop)
-            {
+            match m.draft.fitted_loops(
+                &surface,
+                &loops,
+                &[],
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                budget,
+                stop,
+            ) {
                 Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
                 // A fit's budget running out is the Boolean's, and a stop its cancel.
                 Err(PcurveWriteError::Fit {
@@ -1516,10 +1521,15 @@ fn spliced(
                     }
                 }
             }
-            got = match m
-                .draft
-                .fitted_loops(&surface, &seqs, &given, &doc, budget, stop)
-            {
+            got = match m.draft.fitted_loops(
+                &surface,
+                &seqs,
+                &given,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                budget,
+                stop,
+            ) {
                 Ok((loops, fit)) => {
                     crate::imprint::certified(&fit, operand, survivor)?;
                     Ok(loops)

@@ -1583,7 +1583,15 @@ impl Build<'_> {
                         budget,
                         stop,
                         |d, doc, budget| {
-                            d.fitted_loops(view.surface(), &seq, &given, doc, budget, stop)
+                            d.fitted_loops(
+                                view.surface(),
+                                &seq,
+                                &given,
+                                doc,
+                                scx_brep::op::Proofs::Prove,
+                                budget,
+                                stop,
+                            )
                         },
                     )
                     .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
@@ -1745,7 +1753,15 @@ impl Build<'_> {
         // cycles (BO24).
         let (alone, fitted) =
             self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
-                d.fitted_loops_alone(surface, &seqs, given, doc, budget, stop)
+                d.fitted_loops_alone(
+                    surface,
+                    &seqs,
+                    given,
+                    doc,
+                    scx_brep::op::Proofs::Prove,
+                    budget,
+                    stop,
+                )
             })?;
         certified(&fitted, operand, f)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or

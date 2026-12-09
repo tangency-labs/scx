@@ -1237,7 +1237,7 @@ fn replace_core(
     for f in &faces {
         if needs_fit(body, *f, &plan.edges, &wide) {
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, &mut budget, cx.stop)
+                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),
