@@ -644,7 +644,7 @@ fn a_wall_drawn_at_an_aspect_is_shaped_in_bounded_work() {
     for u in &stats.unshaped {
         assert!(u.angle > 0.0 && u.angle < MESH_MIN_ANGLE, "{u:?}");
     }
-    // About 7e5 units; on the cuts in `uv` it ran past 2e7.
+    // On the cuts in `uv` it ran past 2e7.
     assert!(budget.used() < 2_000_000, "{}", budget.used());
     assert_eq!(planned(&body, &s).0, mesh);
 }

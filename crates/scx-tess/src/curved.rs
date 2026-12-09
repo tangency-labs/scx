@@ -61,7 +61,8 @@ use crate::spec::{Ask, SpecAsk as _, TessSpec};
 const FIELD_SAMPLES: u32 = 8;
 
 /// How many times a face is triangulated again with the centroids of its failing triangles
-/// before the failure is a defect: in each pass, the first and each after a shaping round.
+/// before the failure is a defect (once shaping has begun, the face ends at its last
+/// triangulation held to the chord, named unshaped).
 const ROUNDS: usize = 32;
 
 /// The relative room a triangle's bound has over the chord: the rounding of the bound's own
@@ -1760,6 +1761,9 @@ pub(crate) fn gather(
     Ok(chord)
 }
 
+/// A triangulation held to the chord: its triangles, its worst bound and its leaning triangles.
+type Clean = (Vec<[u32; 3]>, f64, Vec<[u32; 3]>);
+
 /// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
 /// of every triangle `bound` fails until all pass, then, when `s` is shaped, the points of
 /// [`crate::shape`] until every triangle holds the angle or its rounds end, and writes the
@@ -1806,6 +1810,11 @@ pub(crate) fn refine(
     let mut shaped = 0;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
+    // The last triangulation held to the chord before a shaping round, its worst bound and its
+    // leaning triangles: where the chord's rounds run out on a shaping round's points, the face
+    // ends there, named unshaped (the pin's shaping ends at its point budget, `Points`), rather
+    // than a defect (PF2395).
+    let mut clean: Option<Clean> = None;
     let mut cuts: Vec<[u32; 2]> = Vec::new();
     let mut boundary: Option<Vec<[u32; 2]>>;
     // Read only of a face with a pole ([`along_ruling`]).
@@ -1943,6 +1952,12 @@ pub(crate) fn refine(
                 }
                 round += 1;
                 if round > ROUNDS {
+                    if let Some(c) = clean.take() {
+                        (tris, worst, leaning) = c;
+                        shaping = None;
+                        s.limit(crate::ShapeLimit::Points);
+                        break;
+                    }
                     return Err(defect(TessDefect::Refinement {
                         face: face_index(id),
                     }));
@@ -1958,6 +1973,12 @@ pub(crate) fn refine(
             }
             round += 1;
             if round > ROUNDS {
+                if let Some(c) = clean.take() {
+                    (tris, worst, leaning) = c;
+                    shaping = None;
+                    s.limit(crate::ShapeLimit::Points);
+                    break;
+                }
                 return Err(defect(TessDefect::Refinement {
                     face: face_index(id),
                 }));
@@ -1979,15 +2000,12 @@ pub(crate) fn refine(
         }
         if let Some(min) = shaping {
             if shaped < crate::shape::ROUNDS {
+                // perf: a copy of the triangles a shaping round (PF2395).
+                clean = Some((tris.clone(), worst, leaning.clone()));
                 if shape_round(s, &tris, min, scale, zone, s.tol, surface, budget)
                     .map_err(failed)?
                 {
-                    // The shaping points make a new triangulation, held to the chord again in
-                    // rounds of its own: counted with the rounds before, a face whose shaping
-                    // takes many rounds of a few centroids each was a defect however each pass
-                    // ended (PF2395). Bounded still: at most `shape::ROUNDS` passes.
                     shaped += 1;
-                    round = 0;
                     continue;
                 }
             } else {
