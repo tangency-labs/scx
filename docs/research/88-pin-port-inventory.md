@@ -71466,3 +71466,15 @@ once first. The moved unit tests move with their code (none removed).
 - sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
+
+
+## blend-ribtrace-1 slice 1 (12-09, area-blend-ribtrace-1-1): PF2559, the single ruling round's end rib on the tangent torus
+
+Row PF2559: `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded r 1.1, 1.2 and 1.3, refused `Geom RibTrace Uncertified` on the torus face at the end vertex (7.5, 5). The pin (ba1011fe0d, every SolidCraft fix) builds all three: 97.913501682191 and 97.355522748269 valid, and 96.711670316587, which fails its check only on a near-cusp in one 2D B-spline pcurve (test 13; `bug:cone-wall-round-curves-fail-check`).
+
+- Cause: the end is cut by two faces (`round_cuts`, `OnFace::Within`). On the torus face the general intersector's piece is loose, so `cut_between` marches the rib, which succeeds (gap 3.6e-6 at r 1.1). The round is a net, so the marched pcurve must lie in the face's uv box (row `BL7s`). Its first vertex is the cone rail's end on the cone/torus seam. That foot sits 2.7e-8 (r 1.1) to 9.4e-8 (r 1.2) in v short of the box, past `in_face_box`'s 1e-9 slack. So the march was dropped and the loose piece's refusal stood. At r 1.0 and 0.5 the foot fell on the torus side.
+- Fix (`geom.rs` `in_face_box`): a vertex off the box passes where its point is within `reach` in space of the point at the box's nearest uv. Here `reach = self.tol + self.run.bound()`, the plan's tolerance plus the run's recorded bound, both carried from the trace, with no factor (coordinator ruling 12-09: not `vertex_reach`'s 4x, which belongs to vertex merging). Measured: the first vertex is 5.2e-7, 1.8e-6 and 1.7e-6 mm off the box, against reaches of 1.00e-5, 9.9e-6 and 9.8e-6. A vertex off a bounded surface's domain is never taken as near. No other vertex is outside the box.
+- Results: 97.913501682326, 97.355522748302, 96.711670316632, all Solid under `Scope::Full`, within 1.4e-12 relative of the pin's. Truth over pin at 1.3: scx's body is clean where the pin's fails its own pcurve check.
+- Mapping: none. `in_face_box` is scx's own (BL7s), and no pin function moves. Ledger unchanged.
+- Cost: SD293 (docs/13). The general intersector's loose trace, which main already paid before refusing, is 1.4 s of 1.9 s at r 1.1. Branch op over the pin: 11.2x (1.1), 16.2x (1.2), 3.4x (1.3). Main refused all three at 20.5e9, 31.5e9 and 4.3e9 instructions. `in_face_box`'s added work is two surface points per vertex off the box, on the refused path only.
+- tests: `cone_wall::the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume` (new: r 1.1, 1.2, 1.3, Full-check Solid, the pin's volumes within 1e-9). Removed: none. sampled: no new site; the marched rib was already Sampled, `Owed::RibTrace`. retries: none new (the march after a loose certified cut is the existing RD63 route). slow-downs: SD293. pin-shape: none.
