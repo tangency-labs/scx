@@ -28,7 +28,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceSide, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{Bound, MakeError, Refusal, Unsupported, face, nurbs_sheet};
+use scx_make::{Bound, MakeError, Refusal, Unsupported, face, nurbs_sheet, nurbs_sheet_on_plane};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -711,4 +711,236 @@ fn a_bspline_sheet_is_the_whole_surface_or_its_trim() {
         matches!(r, Err(MakeError::Refused(Refusal::UvBox { .. }))),
         "{r:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// A planar net's sheet on its plane, and the oblique trims' work (row KS-49: SolidCraft's
+// `tspline.rs` `nurbs_region_sheet_with_planar_support` and `nurbs_region_sheet_with_budget`,
+// with their tests).
+
+/// Clean under the Full check, and a sheet.
+#[track_caller]
+fn is_full_clean_sheet(body: &Brep) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+    assert_eq!(found.class, Class::Sheet);
+}
+
+/// A rational biquadratic net in the plane `z = 5 + 0.2 x + 0.75 y`, its interior controls
+/// off the middle and its weights `1 + 0.15 (i + j)` (the SolidCraft test's net), on `u` in
+/// `[2, 5]` and `v` in `[-3, 7]`.
+fn planar_rational() -> NurbsSurface<3> {
+    let k = |a: f64, b: f64| KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..3 {
+        for j in 0..3 {
+            let (x, y) = ([0.0, 0.1, 1.0][i], [0.0, 0.7, 1.0][j]);
+            points.push([10.0 * x, 4.0 * y, 5.0 + 2.0 * x + 3.0 * y]);
+            weights.push(1.0 + 0.15 * f64::from(u8::try_from(i + j).unwrap()));
+        }
+    }
+    NurbsSurface::new(
+        k(2.0, 5.0),
+        k(-3.0, 7.0),
+        Net::new(3, 3, points).unwrap(),
+        Some(Net::new(3, 3, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// The diamond through the middles of the planar net's domain sides: four oblique trims.
+fn diamond() -> Bound {
+    Bound::Region(region(
+        vec![
+            line([3.5, -3.0], [5.0, 2.0]),
+            line([5.0, 2.0], [3.5, 7.0]),
+            line([3.5, 7.0], [2.0, 2.0]),
+            line([2.0, 2.0], [3.5, -3.0]),
+        ],
+        vec![],
+    ))
+}
+
+/// A planar rational net's sheet on its plane, over the whole domain and inside an oblique
+/// diamond: a plane face whose pcurves are its edges' rational curves projected into the
+/// plane, lifting onto them within 1e-10, the front the net's, the area the net face's, and
+/// Full-clean. The net's own sheet keeps the net's map from uv (SolidCraft's
+/// `generic_planar_tensor_and_trimmed_sheets_keep_their_original_uv_map` and
+/// `fitted_planar_tensor_sheets_use_regular_supports_with_exact_rational_trims`).
+#[test]
+fn a_planar_nets_sheet_on_its_plane_is_a_plane_face_with_its_edges_projected() {
+    let n = planar_rational();
+    let normal = |s: &Surface, uv: Point2| s.normal(uv, [scx_nurbs::Approach::Above; 2]).unwrap();
+    assert!(
+        scx_nurbs_surface::planar_chart::PlanarTensor::of(&n, [[2.0, 5.0], [-3.0, 7.0]]).is_some()
+    );
+    let net_surface = Surface::Nurbs(Arc::new(n.clone()));
+    for trim in [None, Some(diamond())] {
+        let on_plane =
+            nurbs_sheet_on_plane(n.clone(), trim.as_ref(), &mut PlainCx::new().cx(&doc())).unwrap();
+        let on_net = nurbs_sheet(n.clone(), trim.as_ref(), &mut PlainCx::new().cx(&doc())).unwrap();
+        let face = on_plane.body.faces().next().unwrap();
+        let Surface::Plane(plane) = face.surface() else {
+            panic!("a plane face");
+        };
+        // The front: the net's normal at the middle of the domain.
+        let up = normal(&net_surface, Point2::new(3.5, 2.0)).as_vec();
+        assert!(plane.frame().z().as_vec().dot(up) > 1.0 - 1e-12);
+        for u in face.uses() {
+            let (UseGeom::Pcurve { curve, interval }, EdgeShape::Curve { curve: c3, .. }) =
+                (u.geom(), u.edge().shape())
+            else {
+                panic!("an edge with a curve and a pcurve");
+            };
+            let (scx_curve::Curve2::Nurbs(pc), Curve::Nurbs(e)) = (curve, c3) else {
+                panic!("a NURBS edge and pcurve");
+            };
+            assert!(
+                pc.weights().is_some() && e.weights().is_some(),
+                "rational, as the net"
+            );
+            for i in 0..=16 {
+                let t = interval.min() + interval.length() * f64::from(i) / 16.0;
+                let d = face.surface().point(curve.point(t)).distance(c3.point(t));
+                assert!(d < 1e-10, "pcurve {d} off its edge at {t}");
+            }
+        }
+        assert!(rel(area_of(&on_plane.body), area_of(&on_net.body)) < 1e-10);
+        is_full_clean_sheet(&on_plane.body);
+    }
+    // The net's own sheet over a box keeps the net's uv.
+    let m = nurbs_sheet(
+        n.clone(),
+        Some(&bx(2.5, 4.5, -1.0, 6.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let face = m.body.faces().next().unwrap();
+    assert!(matches!(face.surface(), Surface::Nurbs(_)));
+    for uv in [[2.6, -0.7], [3.1, 2.4], [4.3, 5.8]] {
+        let uv = Point2::new(uv[0], uv[1]);
+        assert!(face.surface().point(uv).distance(net_surface.point(uv)) < 1e-11);
+    }
+}
+
+/// A bicubic net on the unit square, flat but for its four interior controls at `z = bump`,
+/// moved by `shift` along x.
+fn bumped(bump: f64, shift: f64) -> NurbsSurface<3> {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let inner = (1..3).contains(&i) && (1..3).contains(&j);
+            let (x, y) = (
+                f64::from(u8::try_from(i).unwrap()),
+                f64::from(u8::try_from(j).unwrap()),
+            );
+            points.push([shift + x, y, if inner { bump } else { 0.0 }]);
+        }
+    }
+    NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+}
+
+/// A net off a plane is never flattened: a raised interior (unit, and with the corner
+/// tangents parallel), a hair of 1e-8, and the hair far along the plane (1e9) all keep the
+/// net itself, its points the net's (SolidCraft's
+/// `planar_only_regions_preserve_one_face_and_a_nonplanar_singular_chart`,
+/// `planar_support_never_flattens_a_nonplanar_tensor_interior` and
+/// `planar_support_keeps_curvature_when_translated_far_along_the_plane`). The centre of a
+/// hair net stands at `(3/8 + 3/8)^2 bump = 0.5625 bump` (the interior Bernstein weights at
+/// the middle).
+#[test]
+fn a_net_off_its_plane_keeps_its_net() {
+    let mut parallel = bumped(1.0, 0.0);
+    // The corner's two tangents parallel: control (1, 0) moved onto (0, 1).
+    let mut pts: Vec<[f64; 3]> = parallel.points().points().to_vec();
+    pts[4] = pts[1];
+    parallel = NurbsSurface::new(
+        parallel
+            .knot_vector(scx_nurbs_surface::ParamAxis::U)
+            .clone(),
+        parallel
+            .knot_vector(scx_nurbs_surface::ParamAxis::V)
+            .clone(),
+        Net::new(4, 4, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    for (n, centre) in [
+        (parallel, None),
+        (bumped(1e-8, 0.0), Some(0.5625e-8)),
+        (bumped(1e-8, 1e9), Some(0.5625e-8)),
+    ] {
+        let m = nurbs_sheet_on_plane(
+            n.clone(),
+            Some(&bx(0.0, 1.0, 0.0, 1.0)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let face = m.body.faces().next().unwrap();
+        assert!(
+            matches!(face.surface(), Surface::Nurbs(_)),
+            "kept on its net"
+        );
+        let own = Surface::Nurbs(Arc::new(n));
+        for uv in [[0.1, 0.2], [0.5, 0.5], [0.8, 0.7]] {
+            let uv = Point2::new(uv[0], uv[1]);
+            assert!(face.surface().point(uv).distance(own.point(uv)) < 1e-12);
+        }
+        if let Some(z) = centre {
+            let c = face.surface().point(Point2::new(0.5, 0.5)).z;
+            assert!((c - z).abs() < 1e-20, "centre {c} vs {z}");
+        }
+    }
+}
+
+/// A sheet's oblique trims share the caller's budget: each of the triangle's three slanted
+/// sides fits in it alone, the three together do not, and the sheet then answers the
+/// budget's kind, not a refusal; with the budget unlimited it is made (SolidCraft's
+/// `oblique_trim_edges_share_the_region_extraction_budget`, its 3000 units).
+#[test]
+fn a_sheets_oblique_trims_share_the_callers_budget() {
+    let k = || KnotVector::new(4, vec![0.0; 5].into_iter().chain(vec![1.0; 5]).collect()).unwrap();
+    let mut points = Vec::new();
+    for i in 0..5 {
+        for j in 0..5 {
+            points.push([
+                f64::from(u8::try_from(i).unwrap()),
+                f64::from(u8::try_from(j).unwrap()),
+                0.0,
+            ]);
+        }
+    }
+    let n = NurbsSurface::new(k(), k(), Net::new(5, 5, points).unwrap(), None).unwrap();
+    let (a, b, c) = ([0.1, 0.2], [0.8, 0.3], [0.2, 0.9]);
+    let mut used = 0;
+    for (s, e) in [(a, b), (b, c), (c, a)] {
+        let mut alone = Budget::unlimited();
+        scx_nurbs_surface::parameter_line::extract(&n, s, e, &mut alone).unwrap();
+        used += alone.used();
+        assert!(alone.used() > 0);
+    }
+    let limit = used - 1;
+    let tri = Bound::Region(region(vec![line(a, b), line(b, c), line(c, a)], vec![]));
+    for on_plane in [false, true] {
+        let make = |budget: u64| {
+            let (mut plain, d) = (PlainCx::with_budget(budget), doc());
+            let cx = &mut plain.cx(&d);
+            if on_plane {
+                nurbs_sheet_on_plane(n.clone(), Some(&tri), cx)
+            } else {
+                nurbs_sheet(n.clone(), Some(&tri), cx)
+            }
+        };
+        let e = refused(make(limit));
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e}");
+        assert_eq!(e.name(), "oblique_trim");
+        is_full_clean_sheet(&make(used).unwrap().body);
+    }
 }

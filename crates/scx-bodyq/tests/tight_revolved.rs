@@ -62,6 +62,7 @@ fn revolved_sheet(
         &net,
         box_loops(&over).unwrap(),
         true,
+        &mut Budget::unlimited(),
         Document::default(),
     )
     .unwrap()
@@ -250,9 +251,16 @@ fn screwed_sheet(
     // The screw's own net (within its bound of the definition: no exact NURBS image).
     let net = p.net_over(&over).unwrap().0.as_ref().clone();
     let s = Surface::Procedural(Arc::new(p));
-    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
-        .unwrap()
-        .0
+    iso_sheet(
+        &s,
+        &net,
+        box_loops(&over).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        doc,
+    )
+    .unwrap()
+    .0
 }
 
 /// A coil: the circle of radius 2 about `(20, 0, 0)` in `y = 0` screwed three turns about z
@@ -331,9 +339,16 @@ fn ruled_sheet(def: impl Into<scx_surface::Definition>) -> Brep {
     let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
     let net = p.net_over(&over).unwrap().0.clone();
     let s = Surface::Procedural(Arc::new(p));
-    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
-        .unwrap()
-        .0
+    iso_sheet(
+        &s,
+        &net,
+        box_loops(&over).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        doc,
+    )
+    .unwrap()
+    .0
 }
 
 /// The S-shaped cubic `(0, 0, 0), (10, -8, 0), (20, 8, 0), (30, 0, 0)` over `[0, 1]`: its `y`
@@ -470,9 +485,16 @@ fn line_swept(
     let over = Extent2d::from_bounds(us.0, 0.0, us.1, 1.0).unwrap();
     let net = p.net_over(&over).unwrap().0.clone();
     let s = Surface::Procedural(Arc::new(p));
-    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
-        .unwrap()
-        .0
+    iso_sheet(
+        &s,
+        &net,
+        box_loops(&over).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        doc,
+    )
+    .unwrap()
+    .0
 }
 
 /// PF1689 (twist): lines carried by a motion that places the profile affinely are ruled

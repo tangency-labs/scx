@@ -26,6 +26,7 @@
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.
 
+mod alongside;
 mod edges;
 mod error;
 mod merge;
@@ -39,6 +40,7 @@ mod sliver;
 mod stitch;
 mod touch;
 
+pub use alongside::{Run, alongside};
 pub use error::{
     EdgePending, NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
     StitchUnsupported,

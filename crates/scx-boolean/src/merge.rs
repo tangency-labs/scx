@@ -208,6 +208,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
             body,
             changes,
             cells: made,
+            ..
         } = build(
             ops,
             met.imprinted,
@@ -409,7 +410,11 @@ impl Fold<'_> {
         })?;
         let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
         Ok((
-            Done::new(built.body, changes, Report::empty(budget.used())),
+            Done::new(
+                built.body,
+                changes,
+                Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+            ),
             built.cells,
         ))
     }

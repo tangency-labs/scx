@@ -241,6 +241,43 @@ jobs:
       - name: Run the rig cases
         run: cargo nextest run -p scx-difftest -E 'test(=t_rig::rig_corpus_progress)'
 
+  # Fast mode's dual-mode gate (row PF2484, research 99): the corpus progress tests, rig's
+  # included, with their operations under `Proofs::Defer` (`SCX_DIFFTEST_PROOFS=defer`,
+  # tests/diff/proofs.rs) against the count files blessed under Prove. A pass means the same
+  # outcomes, topology, verdicts and refusals, each value within its closed form's tolerance;
+  # any difference is a named row. Apart from the main gate: it runs on main, to show drift,
+  # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
+  # build disk and never writes it; its wall time is about the rig job's.
+  fast:
+    needs: gate
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-difftest-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: 'false'
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target
+      - name: Run the progress tests under Proofs::Defer
+        env:
+          SCX_DIFFTEST_PROOFS: defer
+        run: cargo nextest run -p scx-difftest -E 'test(/_progress$/)'
+
   # On main and the gate branches: it keeps the bench crate from rotting, and a gate catches a
   # break before main does. It runs beside the tests (about 2.5 minutes), so a gate waits no longer.
   bench-compile:

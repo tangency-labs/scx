@@ -937,7 +937,7 @@ fn rolling_face(
     ));
     let nurbs = procedural.net().clone();
     let surface = Surface::Procedural(Arc::new(procedural));
-    let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, *cx.doc)?;
+    let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, &mut cx.budget(), *cx.doc)?;
     Ok((made, proof))
 }
 

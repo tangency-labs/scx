@@ -1668,6 +1668,67 @@ fn sampled_knot(
     })
 }
 
+/// Rails that meet at an end of the run (the pin's WR-594,
+/// `CircularCrossSectionFsg::create_surface_from_curves_of_balls`,
+/// `fillet_standard_solver/p1.rs`): where the end row's feet (its first and last control
+/// points) are two copies of one point, each solved on its own support, every control point
+/// of the row is moved to the feet's midpoint, keeping its weight, so the end collapses
+/// exactly and no near pole is left (PF2122: a cone round's cusp row spread 2.5e-12, which
+/// the check reads as a side nearly singular). The moved row is the stored data, which the
+/// span's certificate holds against the exact sections (step 4), so the move is proved
+/// within the allowance, not assumed. `ends` says which of the first and last knots is an
+/// end of the run.
+///
+/// The pin joins feet within its approximation tolerance, safe there because its edges are
+/// made from the rails it moves. Here the edges and vertices are made apart from the net, so
+/// a row moved by up to half the tolerance would leave the vertex its rails end on (PF2122's
+/// first build: a chamfer's run end at 1.8e-6 left 14283's bore edges with an internal pole).
+/// The feet are joined only where they differ by no more than the rounding of their point
+/// ([`MEET_ROUNDING`]), and not where they already agree to the effective zero
+/// ([`MEET_ZERO`]): such a row is a point as the check reads a side, and moving it gains
+/// nothing while it moves the rails' ends off the feet the trims meet (an elbow's
+/// chamfer that vanishes at its tangent points, at 1.9e-15, lost its trim when it moved).
+fn meet_at_ends(knots: &mut [Knot], tolerance: f64, ends: [bool; 2]) {
+    let n = knots.len();
+    for (i, at) in [(0, ends[0]), (n.wrapping_sub(1), ends[1])] {
+        if let (true, Some(k)) = (at, knots.get_mut(i)) {
+            meet_at_end(&mut k.q, tolerance);
+        }
+    }
+}
+
+/// Feet nearer than this already make one point, as the check reads a nearly singular side
+/// (its effective zero, `1e-12`, the pin's): left as solved ([`meet_at_ends`]).
+const MEET_ZERO: f64 = 1e-12;
+
+/// The rounding of a point's two copies, per unit of `1 + |p|` (the march's own allowance
+/// for a point on a knot line, `1024 eps`): feet within it of each other are joined
+/// ([`meet_at_ends`]).
+const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
+
+/// [`meet_at_ends`] on one row of homogeneous control points.
+fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
+    let point = |h: &Hom<f64>| {
+        let [x, y, z, w] = *h;
+        Point3::new(x / w, y / w, z / w)
+    };
+    let (Some(a), Some(b)) = (q.first().map(point), q.last().map(point)) else {
+        return;
+    };
+    let m = a.midpoint(b) - Point3::ORIGIN;
+    let gap = a.distance(b);
+    let rounding = MEET_ROUNDING * (1.0 + m.length());
+    // the pin's test, `end1.distance(end2) < approx_tol_3d`, within the rounding of the
+    // point; a NaN refutes it
+    if !(gap > MEET_ZERO && gap <= rounding && gap < tolerance) {
+        return;
+    }
+    for h in q.iter_mut() {
+        let [.., w] = *h;
+        *h = hom(m, w);
+    }
+}
+
 /// The stored Bézier coefficients of the span `a..b`, per control point down `v`: the one
 /// rule the net is built by and the certificate reads.
 fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
@@ -2397,10 +2458,11 @@ impl Blend {
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
         }
-        let knots = cuts
+        let mut knots = cuts
             .iter()
             .map(|&t| knot(self, layout, t, &mut memo, how))
             .collect::<Result<Vec<_>, _>>()?;
+        meet_at_ends(&mut knots, tolerance, [true, true]);
         let pieces = Open::between(&knots).collect();
         finish(
             self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
@@ -2503,6 +2565,7 @@ impl Blend {
             {
                 first.q.clone_from(last);
             }
+            meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
             let mut spans = decide(
                 b, *run, tolerance, fit, layout, pieces, budget, stop, &mut memo, how,
@@ -4100,6 +4163,10 @@ impl BlendNet {
                 before = t;
                 ks.push(closing_knot(&self.blend, self.layout, c, t)?);
             }
+            // the piece's own end is the run's new end, where the rails meet (WR-594)
+            if let Some(end) = ks.last_mut() {
+                meet_at_end(&mut end.q, self.tolerance);
+            }
             let degree = self.degree();
             let mut spans: Vec<Laid> = ks
                 .windows(2)
@@ -4244,6 +4311,13 @@ impl BlendNet {
         }
         if t1 > last {
             fresh(last.max(t0), t1, &mut pieces, &mut memo)?;
+        }
+        // the new run's ends meet as a build's do (a kept span's row already did)
+        if let Some(Piece::Open(p)) = pieces.first_mut() {
+            meet_at_end(&mut p.lo.q, self.tolerance);
+        }
+        if let Some(Piece::Open(p)) = pieces.last_mut() {
+            meet_at_end(&mut p.hi.q, self.tolerance);
         }
         let done = decide(
             blend,
