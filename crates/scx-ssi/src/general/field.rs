@@ -178,8 +178,9 @@ use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
+use super::touch_end::{Contact as NodeContact, TouchEnd, touch_end};
 use super::traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Away, Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Touch, Traced,
 };
 use super::valley::{self, Margins};
@@ -3135,6 +3136,7 @@ fn branch(
     closed: bool,
     chain: &Chain,
     claim: fn(Length) -> CurveBound,
+    nodes: [Option<TouchEnd>; 2],
 ) -> Result<Option<Branch>, SsiError> {
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
@@ -3230,6 +3232,12 @@ fn branch(
     let Some((cubic, dist, on_n, on_f)) = built else {
         return Ok(None);
     };
+    // Beside a proved crossing node, the spans the node bounds more tightly than their
+    // vertices do (row PF2498, [`away_from_nodes`]).
+    let (dist, away) = match away_from_nodes(&vs, nodes, cubic.dev3, chain.sag, round, out.bar) {
+        Some((away, whole)) if whole < dist => (whole, Some(away)),
+        _ => (dist, None),
+    };
     let kv = KnotVector::new(3, cubic.knots).map_err(bad)?;
     let curve = NurbsCurve::new(kv.clone(), cubic.p3, None).map_err(bad)?;
     let cn = NurbsCurve::new(kv.clone(), cubic.pn, None).map_err(bad)?;
@@ -3253,9 +3261,88 @@ fn branch(
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),
             ],
-            away: None,
+            away,
         },
     }))
+}
+
+/// A crossing branch's bound away from the crossing nodes it ends at (row PF2498, as the
+/// march's `certify` gives its own: [`Away`]). The trace's vertices beside a node where the
+/// two surfaces are tangent carry wide distance bounds (the field's gradient vanishes at
+/// the node, so a column root's bound grows as the node nears: on 26766's offset wall,
+/// `2.5e-4` within `1e-6` of it, `1e-9` at `0.1`). Where the node `t` is proved a common
+/// tangency of crossing kind ([`touch_end`], reach `t.err` to the intersection), every
+/// point of a span within `far` of `t.point` lies within `t.err + far` of the intersection,
+/// the node itself (the march's bound by a node). From each node end, the spans whose own
+/// bound (their vertices' bounds, the cubic's distance from its chord `dev`, the chain's
+/// sag `sag` and the rounding `round`, as [`branch`] bounds every span) passes the caller's
+/// aim `aim` are the node's run, the span at the node always among them: a ball about the
+/// node holds them (radius their farthest vertex from it plus `dev`, rounded up), and they
+/// are bounded by the node. The rest keep their own bound, [`Away::within`]. The branch's
+/// whole bound is then the larger of that and the node's bound over the ball. `None` where
+/// no end is at a proved node, or the node runs leave no span between them.
+///
+/// The vertices are the trace's own: none is added, so this costs a pass over the run per
+/// node end.
+fn away_from_nodes(
+    vs: &[Placed],
+    nodes: [Option<TouchEnd>; 2],
+    dev: f64,
+    sag: f64,
+    round: f64,
+    aim: f64,
+) -> Option<(Away, f64)> {
+    let spans = vs.len().checked_sub(1).filter(|&s| s > 0)?;
+    let own = |i: usize| -> Option<f64> {
+        let (a, b) = (vs.get(i)?, vs.get(i + 1)?);
+        Some(up(up(a.err.max(b.err) + dev) + sag + 2.0 * round))
+    };
+    let mut balls = [None, None];
+    let mut whole = 0.0_f64;
+    let mut taken = [0_usize; 2];
+    for (side, node) in nodes.iter().enumerate() {
+        let Some(t) = node else { continue };
+        let mut far = 0.0_f64;
+        let mut k = 0;
+        while k < spans {
+            let i = if side == 0 { k } else { spans - 1 - k };
+            if k > 0 && own(i)? <= aim {
+                break;
+            }
+            let (a, b) = (vs.get(i)?, vs.get(i + 1)?);
+            far = far
+                .max((a.p - t.point).length())
+                .max((b.p - t.point).length());
+            k += 1;
+        }
+        let r = up(up(far + dev) + round);
+        whole = whole.max(up(t.err + r));
+        if let Some(slot) = balls.get_mut(side) {
+            *slot = Some((t.point, Length::from_mm(r)));
+        }
+        if let Some(slot) = taken.get_mut(side) {
+            *slot = k;
+        }
+    }
+    let [first, last] = taken;
+    if balls.iter().all(Option::is_none) || first + last >= spans {
+        return None;
+    }
+    let mut within = 0.0_f64;
+    for i in first..spans - last {
+        within = within.max(own(i)?);
+    }
+    let balls = match balls {
+        [None, b] => [b, None],
+        b => b,
+    };
+    Some((
+        Away {
+            within: Length::from_mm(within),
+            balls,
+        },
+        whole.max(within),
+    ))
 }
 
 /// The touches of the critical cells (module docs, "Critical cells"): the cells whose boxes
@@ -4319,6 +4406,8 @@ pub(super) fn traced(
             }
         }
     }
+    // Each crossing node proved a common tangency, once for the branches it ends (PF2498).
+    let mut proved_nodes: BTreeMap<usize, Option<TouchEnd>> = BTreeMap::new();
     // Each seam node's point, solved once for the arcs on both its sides.
     let mut seam_at: BTreeMap<usize, Option<SeamPoint>> = BTreeMap::new();
     for (k, chain) in chains.iter().enumerate() {
@@ -4374,7 +4463,35 @@ pub(super) fn traced(
             // there the same way, so the arcs either side of a seam node meet.
             let vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
-            if let Some(b) = branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)? {
+            // The crossing nodes the run ends at, proved once each (row PF2498).
+            let mut nodes = [None, None];
+            if !refused {
+                for (slot, end) in nodes.iter_mut().zip(ends) {
+                    let End::Node(n) = end else { continue };
+                    let Some(node) = traced.nodes.get(n).filter(|x| x.kind == NodeKind::Crossing)
+                    else {
+                        continue;
+                    };
+                    let point = node.point;
+                    *slot = if let Some(t) = proved_nodes.get(&n) {
+                        *t
+                    } else {
+                        let t = touch_end([sa, sb], [ea, eb], point, 0.0, out.floor, budget, stop)?
+                            .and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t));
+                        proved_nodes.insert(n, t);
+                        t
+                    };
+                }
+            }
+            if let Some(b) = branch(
+                &out,
+                vs,
+                ends,
+                closed,
+                chain,
+                CurveBound::ToIntersection,
+                nodes,
+            )? {
                 if refused {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
                     // proof of this run refused (a vertex it could not solve, `Uncertified`)
@@ -4405,8 +4522,16 @@ pub(super) fn traced(
             let built = match prepared(&out, run, cuts, closed) {
                 Some((vs, ends)) => {
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
-                    branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
-                        .map(|b| (b, hull))
+                    branch(
+                        &out,
+                        vs,
+                        ends,
+                        closed,
+                        chain,
+                        CurveBound::ToSurfaces,
+                        [None; 2],
+                    )?
+                    .map(|b| (b, hull))
                 }
                 None => None,
             };

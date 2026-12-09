@@ -1640,6 +1640,16 @@ pub enum NetProof {
         /// Why the fit's search stopped.
         ended: Ended,
     },
+    /// Built under [`scx_num::Proofs::Defer`] (research 99 §9.2, row PF2482): the
+    /// refinement-only proof was skipped at the caller's choice, and `estimate` is the
+    /// construction's own sampled distance, not a bound. A reader that needs a proved bound
+    /// takes it as it takes [`NetProof::Unproven`]; one that records it records `basis`.
+    Deferred {
+        /// The construction's estimate (not a bound).
+        estimate: f64,
+        /// [`Basis::Deferred`], naming the proof skipped.
+        basis: Basis,
+    },
 }
 
 /// A closed-form view of a revolution or extrusion whose generator is a line or conic: its
@@ -1849,8 +1859,15 @@ impl Procedural {
     /// closed form or an in-volume fit (which refuses past its aim); a path sweep's or an
     /// offset's fit may stop past it ([`NetProof::Unproven`]). An offset's fold check is
     /// [`Offset::proof`]'s, not this.
+    /// A blend net built under [`scx_num::Proofs::Defer`] is [`NetProof::Deferred`], with its
+    /// largest sampled distance ([`crate::blend::BlendNet::deferred`]).
     #[must_use]
-    pub const fn proof(&self) -> NetProof {
+    pub fn proof(&self) -> NetProof {
+        if let Definition::Blend(b) = &self.def
+            && let Some((estimate, basis)) = b.base().deferred()
+        {
+            return NetProof::Deferred { estimate, basis };
+        }
         match self.ended {
             Ended::Within => NetProof::Certified { bound: self.bound },
             ended => NetProof::Unproven {
@@ -1864,14 +1881,16 @@ impl Procedural {
     /// (or `u` columns) and the face is this surface, evaluated by its definition: the
     /// pcurve's image runs within the net's bound of the row ([`Claim::PcurveOnSurface`],
     /// certified where the fit came within its aim, else [`Basis::Unproven`] with the
-    /// certificate reached; [`Self::proof`]). `None` for a bound that is not finite, which
+    /// certificate reached, or [`Basis::Deferred`] with the estimate of a net built under
+    /// [`scx_num::Proofs::Defer`]; [`Self::proof`]). `None` for a bound that is not finite, which
     /// no record can carry; the caller refuses the edge. 01 §2.1: `None` on a use claims
     /// the form exact, so a row's uses must carry this (PF2371, PF2389).
     #[must_use]
     pub fn row_record(&self) -> Option<Recorded> {
-        let (bound, proved) = match self.proof() {
-            NetProof::Certified { bound } => (bound, true),
-            NetProof::Unproven { bound, .. } => (bound, false),
+        let (bound, proved, deferred) = match self.proof() {
+            NetProof::Certified { bound } => (bound, true, None),
+            NetProof::Unproven { bound, .. } => (bound, false, None),
+            NetProof::Deferred { estimate, basis } => (estimate, false, Some(basis)),
         };
         let acc = Accuracy::new(Length::from_mm(bound))?;
         let cert = Cert {
@@ -1882,10 +1901,10 @@ impl Procedural {
         };
         Some(Recorded {
             acc,
-            basis: if proved {
-                Basis::Certified(cert)
-            } else {
-                Basis::Unproven(cert)
+            basis: match deferred {
+                Some(basis) => basis,
+                None if proved => Basis::Certified(cert),
+                None => Basis::Unproven(cert),
             },
         })
     }
