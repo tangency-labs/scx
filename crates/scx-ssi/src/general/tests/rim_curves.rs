@@ -333,7 +333,8 @@ fn a_plain_crossing_is_marched_from_its_starts() {
 /// A sheet at `z = 1` whose `y` runs from -1 to 1 over two quadratic spans, so that the line
 /// `y = 0` where it crosses the wall is its knot line `v = 1`, from corner to corner of both
 /// (booleans/3604, a swept tool's face through a box's wall). Every piece of the sheet ends on
-/// the curve, so the survey refuses it; the step marches it from the corners.
+/// the curve, so the survey refuses it; the step marches it from the corners. The sheet is
+/// flat, so `intersect` traces it against its proved plane up front (row PF2114).
 fn along_knot(f: &Frame) -> [Patch; 2] {
     let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
     let ku = KnotVector::new(1, vec![2.0, 2.0, 8.0, 8.0]).unwrap();
@@ -367,12 +368,11 @@ fn a_crossing_along_a_knot_line_is_marched_from_the_corners() {
     for f in frames() {
         let [a, b] = along_knot(&f);
         let (proved, sampled) = both(&a, &b);
-        assert!(proved.is_err(), "{proved:?}");
-        // The sheet is flat: its proved plane (row PF2068) answers before the sides' step,
-        // owing nothing (before, a fitted form: `FittedForm`): the line where it crosses the
-        // wall, from corner to corner.
+        // The sheet is flat: its proved plane (row PF2068) is the field side up front (row
+        // PF2114), owing nothing: the line where it crosses the wall, from corner to corner.
         let (t, owed) = sampled.unwrap();
         assert_eq!(owed, None);
+        assert_eq!(proved.as_ref().ok(), Some(&t));
         let [br] = t.branches.as_slice() else {
             panic!("{t:?}");
         };
@@ -419,48 +419,40 @@ fn a_proved_answer_is_kept() {
     }
 }
 
-/// Where `intersect` refuses and a side is flat (a NURBS sheet whose control points lie on a
-/// plane), the pair is traced against that plane, proved (row PF2068), first and owes nothing
-/// (before, a fitted form owing `FittedForm`): the shared side as one
-/// curve from corner to corner, and for the saddle the answer `intersect` gives for the same
-/// geometry with an analytic floor (the field path's: no touch where the saddle's side rests
-/// on the floor). The sides' step, after it, answers each with one curve or touch.
+/// Where a side is flat (a NURBS sheet whose control points lie on a plane), the pair is
+/// traced against that plane, proved (row PF2068), up front (row PF2114; before, `intersect`
+/// refused and the sampled call took the plane): the shared side as one
+/// curve from corner to corner, and for the saddle its one touch at the origin, where the
+/// saddle's side rests on the floor ([`a_touch_alone`]; a corner clip within the coincidence
+/// is a touch, PF2114 Q1). The same geometry with an analytic floor answers no touch there
+/// (row PF2531). The sides' step, after it, answers each with one
+/// curve or touch.
 #[test]
 fn a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane() {
     for f in frames() {
         let [a, b] = beside(&f, [0.0, 0.0, 8.0]);
         let (proved, sampled) = both(&a, &b);
-        assert!(proved.is_err(), "{proved:?}");
         let (t, owed) = sampled.unwrap();
         assert_eq!(owed, None);
+        // The flat side's plane is the field side up front (row PF2114): `intersect`
+        // gives the same answer.
+        assert_eq!(proved.as_ref().ok(), Some(&t));
         let [br] = t.branches.as_slice() else {
             panic!("{t:?}");
         };
         ends_at(br, place(&f, [0.0; 3]), place(&f, [10.0, 0.0, 0.0]), TOL);
         let [s, fl] = saddle(&f, 2.0, 1.0);
         let (proved, sampled) = both(&s, &fl);
-        assert!(proved.is_err(), "{proved:?}");
         let (t, owed) = sampled.unwrap();
         assert_eq!(owed, None);
-        let plane = Surface::Plane(Plane::new(f));
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let within = res().approx();
-        let analytic = intersect(
-            &s.0,
-            &s.1,
-            &plane,
-            &fl.1,
-            ACC,
-            res(),
-            within,
-            &mut budget,
-            &stop,
-        )
-        .unwrap();
-        assert_eq!(
-            (t.branches.len(), t.touches.len()),
-            (analytic.branches.len(), analytic.touches.len())
-        );
+        // The flat side's plane is the field side up front (row PF2114): `intersect`
+        // gives the same answer.
+        assert_eq!(proved.as_ref().ok(), Some(&t));
+        assert!(t.branches.is_empty(), "{t:?}");
+        let [p] = &t.touches[..] else {
+            panic!("{t:?}");
+        };
+        assert!(near(p.point, place(&f, [0.0; 3]), 2.0 * TOL.sqrt()));
         for [p, q] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
             let t = ask(&p, &q).unwrap();
             assert_eq!(t.branches.len() + t.touches.len(), 1);
@@ -470,8 +462,8 @@ fn a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane() {
 
 /// A trough that touches the floor along a line inside both has no answer from the sides: they
 /// only say where that line starts. The call's answer is traced against the floor's proved
-/// plane (row PF2068; before, a fitted form owing `FittedForm`), before the tangent curve
-/// pass (tests/tangent.rs): the line `y = 0` from rim to rim, owing nothing.
+/// plane up front (rows PF2068, PF2114; before, `intersect` refused): the line `y = 0` from
+/// rim to rim, owing nothing.
 #[test]
 fn the_sides_have_no_answer_for_a_line_inside_both() {
     let f = &frames()[0];
@@ -485,9 +477,11 @@ fn the_sides_have_no_answer_for_a_line_inside_both() {
     let fl = floor(f, [-3.0, 3.0], [-3.0, 3.0], 0.0);
     assert!(ask(&trough, &fl).is_none());
     let (proved, sampled) = both(&trough, &fl);
-    assert!(proved.is_err(), "{proved:?}");
     let (t, owed) = sampled.unwrap();
     assert_eq!(owed, None);
+    // The flat side's plane is the field side up front (row PF2114): `intersect`
+    // gives the same answer.
+    assert_eq!(proved.as_ref().ok(), Some(&t));
     let [br] = t.branches.as_slice() else {
         panic!("{t:?}");
     };

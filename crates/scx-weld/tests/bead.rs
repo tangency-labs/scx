@@ -2217,6 +2217,140 @@ fn shaped_ends_read_only_the_bead_s_two_faces() {
     }
 }
 
+// ---- either side of the stem of a T of sheets (#24127, TG104) -----------------------------
+
+/// A flat T of sheets on the z axis: the left flange (the plane y = 0 over x from -10 to 0),
+/// the right flange (y = 0 over x from 0 to 10) and the stem (x = 0 over y from 0 to 10),
+/// each `LENGTH` long. A stitch does not build an edge of three fins, so the sheets are the
+/// three faces kept of a square block in the first quadrant and one in the third, touching
+/// only along the z axis (as `blocks_on_a_line`), every other face taken away. Returns the
+/// body, the joint edge and the left flange, right flange and stem faces.
+fn flat_tee_of_sheets() -> (Brep, EdgeId, [FaceId; 3]) {
+    let doc = Document::default();
+    let prism = |corners: [Point2; 4]| {
+        let outer = (0..4)
+            .map(|i| line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::ZERO, mm(LENGTH)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let first = prism([p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)]);
+    let third = prism([p(0.0, 0.0), p(0.0, -10.0), p(-10.0, -10.0), p(-10.0, 0.0)]);
+    let both = scx_boolean::boolean(
+        &first,
+        &third,
+        scx_boolean::BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let joint = edge_at(&both, 0.0, 0.0);
+    assert_eq!(both.edge(joint).unwrap().uses().len(), 4);
+    // the plane face through the z axis with `axis` its normal that reaches out to `far`
+    let flat = |axis: Vec3, far: Point3| {
+        both.faces()
+            .find(|f| {
+                let Surface::Plane(pl) = f.surface() else {
+                    return false;
+                };
+                (Point3::ORIGIN - pl.frame().origin())
+                    .dot(pl.frame().z().as_vec())
+                    .abs()
+                    < 1e-9
+                    && pl.frame().z().as_vec().dot(axis).abs() > 1.0 - 1e-9
+                    && f.uses().any(|u| {
+                        let q = u.start().point();
+                        (q.x - far.x).abs() < 1e-9 && (q.y - far.y).abs() < 1e-9
+                    })
+            })
+            .unwrap()
+            .id()
+    };
+    let left = flat(Vec3::Y, Point3::new(-10.0, 0.0, 0.0));
+    let right = flat(Vec3::Y, Point3::new(10.0, 0.0, 0.0));
+    let stem = flat(Vec3::X, Point3::new(0.0, 10.0, 0.0));
+    let others: Vec<FaceId> = both
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| ![left, right, stem].contains(f))
+        .collect();
+    let t = scx_local::remove_faces(&both, &others, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(t.faces().count(), 3);
+    (t, joint, [left, right, stem])
+}
+
+/// The pin's `beads_on_a_t_of_sheets_take_either_side_of_the_stem` (#24127), on the T made by
+/// a union of two blocks' sheets (a stitch leaves its three sheets along one line open, so
+/// the pin's stitched T has no scx maker). Either side of the stem builds with the stem and
+/// that side's flange named, in either order, flat and convex: the right angle between them,
+/// the section's area (legs 5: a right triangle of 12.5, a convex crown adding its segment)
+/// along the edge, every vertex on that side of the stem. No pair is refused as naming no two
+/// faces, and the two flanges (a straight angle, the pin's tangent edge) as no inside corner.
+#[test]
+fn beads_on_a_t_of_sheets_take_either_side_of_the_stem() {
+    let (t, joint, [left, right, stem]) = flat_tee_of_sheets();
+    for (pair, sx) in [
+        ([left, stem], -1.0),
+        ([stem, left], -1.0),
+        ([right, stem], 1.0),
+        ([stem, right], 1.0),
+    ] {
+        for (crown, area) in [
+            (Crown::Flat, 12.5),
+            (Crown::Convex(mm(1.0)), 12.5 + segment_area(1.0)),
+        ] {
+            let what = format!("{pair:?}, {crown:?}");
+            let j = Joint {
+                edge: joint,
+                legs: legs(5.0, 5.0),
+                along: Some(pair[0]),
+                across: Some(pair[1]),
+            };
+            let b = run(&t, j, crown).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_solid(&b.done.body);
+            let (got, want) = (volume(&b.done.body), area * LENGTH);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{what}: {got} against {want}"
+            );
+            assert!(
+                all_vertices(&b.done.body, |q| q.x * sx >= -1e-9 && q.y >= -1e-9),
+                "{what}: off its corner"
+            );
+        }
+    }
+    let named = |along, across| Joint {
+        edge: joint,
+        legs: legs(5.0, 5.0),
+        along,
+        across,
+    };
+    assert!(matches!(
+        run(&t, named(None, None), Crown::Flat),
+        Err(BeadError::Refused(BeadRefusal::NotTwoFaces { .. }))
+    ));
+    for pair in [[left, right], [right, left]] {
+        let got = run(&t, named(Some(pair[0]), Some(pair[1])), Crown::Flat);
+        assert!(
+            matches!(
+                got,
+                Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
+            ),
+            "{pair:?}: {got:?}"
+        );
+    }
+}
+
 /// A bead sized by its throat (ops `bead::Size::Throat`, the pin's `equal_legs_for_throat`
 /// at the angle `pair_angle` reads): on solid corners of 60, 90 and 120 degrees the legs are
 /// `a / cos(α / 2)` and the bead is the triangle of those legs along the edge, its throat the

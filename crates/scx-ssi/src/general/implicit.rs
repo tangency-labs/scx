@@ -188,9 +188,9 @@ impl Implicit {
     /// side's pole from its period, which a NURBS patch has not: `algebraic::wraps`), and
     /// where the control points span no plane.
     ///
-    /// Taken at the sampled call's form step (`algebraic::trace`), whose answer on it owes
-    /// nothing; [`intersect`](super::intersect) does not take it up front yet (row PF2114: the
-    /// field path over a NURBS side still misses what the march finds on some pairs).
+    /// Taken up front as the field side's form for a pair of NURBS patches
+    /// ([`field_side`](super::field::field_side), row PF2114), whose answer on it owes
+    /// nothing.
     pub(crate) fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
         let Surface::Nurbs(_) = s else {
             return None;

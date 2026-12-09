@@ -298,7 +298,7 @@ fn a_touch_against_a_fitted_form_lies_on_both_patches() {
             &stop,
         )
         .unwrap();
-        let Some((t, _)) = got else { continue };
+        let Some(t) = got else { continue };
         for touch in &t.touches {
             for (surface, extent) in [(s, se), (o, oe)] {
                 let inv = surface

@@ -98,11 +98,16 @@ fn components(
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
     let mut sets = Sets((0..contacts.len()).collect());
-    // Shared vertices.
+    // Shared vertices, each member read as step 1 reads it ([`as_vertex`]): a contact on an
+    // edge within coincidence of its end is on that vertex, and a vertex holds every point
+    // within its own reach, however far the contacts' midpoints stand apart (the pin's
+    // proto vertex holding its vertex's ball, `find_or_create_proto_vertex_crossing`;
+    // PF2244: a seam vertex 1e-5 off a bar's edge, its drop on the edge and the seam's
+    // crossing of the face beside it, midpoints 1.12e-5 apart).
     let mut first: BTreeMap<(Side, VertexId), usize> = BTreeMap::new();
     for (i, c) in contacts.iter().enumerate() {
-        for (side, m) in Side::BOTH.into_iter().zip(c.members) {
-            if let On::Vertex(v) = m.on {
+        for side in Side::BOTH {
+            if let Some(v) = as_vertex(ops, side, c) {
                 match first.get(&(side, v)) {
                     Some(&j) => sets.join(i, j),
                     None => {

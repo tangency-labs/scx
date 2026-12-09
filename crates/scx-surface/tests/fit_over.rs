@@ -212,3 +212,44 @@ fn a_window_past_the_net_is_refused() {
         })
     ));
 }
+
+/// Row `PF2526`: a sweep's window image holds the definition's second derivatives too (a
+/// corner patch's twists read them, scx-blend `algebra::twists`, within `1e-8` of the
+/// corner's size): of degree five along the motion, the image's `S_uu`, `S_uv` and `S_vv` on
+/// a 5 x 5 grid of the window are within `1e-8` of the size `1 + |S|` of the definition's
+/// (the definition's own jet, [`Procedural::jet`]). A cubic image within the same aim was off
+/// the definition's `S_uu` by up to `6.6e-6` on the twisted sweep of the row.
+#[test]
+fn a_sweeps_window_image_holds_its_second_derivatives() {
+    let s = path_sweep();
+    for (window, at) in [
+        (boxed(2.0, 0.2, 2.4, 0.6), "on the line"),
+        (boxed(12.0, 0.2, 12.4, 0.6), "on the bend"),
+    ] {
+        fits(&s, window, at);
+        let (net, _) = s.fit_over(&window, AIM).unwrap();
+        let image = Surface::Nurbs(Arc::new(net));
+        let (lo, hi) = (window.min(), window.max());
+        let mut worst: f64 = 0.0;
+        for i in 0..=4 {
+            for j in 0..=4 {
+                let uv = Point2::new(
+                    lo.x + (hi.x - lo.x) * f64::from(i) / 4.0,
+                    lo.y + (hi.y - lo.y) * f64::from(j) / 4.0,
+                );
+                let want = s.jet::<2>(uv, [Approach::Above; 2]);
+                let got = image.jet::<2>(uv, [Approach::Above; 2]);
+                let size = 1.0 + want.get(0, 0).unwrap().length();
+                for (a, b) in [(2, 0), (1, 1), (0, 2)] {
+                    let d = (want.get(a, b).unwrap() - got.get(a, b).unwrap()).length() / size;
+                    worst = worst.max(d);
+                }
+            }
+        }
+        eprintln!("{at}: second derivatives within {worst:e} of the size");
+        assert!(
+            worst <= 1e-8,
+            "{at}: second derivatives off by {worst:e} of the size"
+        );
+    }
+}
