@@ -67413,6 +67413,28 @@ the ellipse four quarter conics joined into one closed wall), rounded at r 0.3, 
   from the trim (`None if closed && seam`). It already failed before FA6-2 (0a62063442): row PF2471, slice 2.
 - sampled: none. retries: none. slow-downs: one edge lookup per held foot at a leg's limit (not measured on its own).
   solidcore bugs: none. pin-shape: none.
+
+## boss-seam-1 slice 2 as built (12-06: PF2471, a closed rail's end read an ulp past its seam's end)
+
+Branch `area-boss-seam-1-2`, on slice 1. The boss of slice 1 with each quarter's ends computed as `(4 cos t, 2 sin t)` at
+quarter turns (off the axes by rounding, about 1e-16, the last quarter ending an ulp short of where the first starts, as
+a sketch draws them), drawn counter-clockwise with the plate as the Union's first operand, was refused at r 0.3,
+`InsertError::AtSeam` ("a closed edge's rail on the face meets its seam with no crossing found"). Older than PF2463: it
+already failed at 0a62063442.
+
+- Cause. `Insert` trims a closed rail at its corner: an edge of the corner on the rail's face is skipped when the rail's
+  start lies on it within reach (`meets`). The wall rail at r equal to the height starts where the wall's seam meets its
+  top rim, read at z `2.3000000000000003`, an ulp above the seam's top end; the seam line's inversion is then `Outside`
+  its interval, and `foot_on` reads an outside foot as no foot, so the rail did not meet its own seam, and no crossing
+  strictly inside the run could be found.
+- Fix. `meets` measures the distance to the edge as `Curve::foot_within` gives it (an outside foot is the nearer end's,
+  row PF1492's idiom), so a rail end within reach of the seam's end vertex is on the seam. `foot_on`'s other callers are
+  unchanged.
+- Test: `a_round_as_high_as_an_ellipse_boss_drawn_by_angle_builds_round_its_foot`, the slice 1 checks (four
+  orientations, r 0.3 and 0.29, Full-clean, Solid, volume to the closed form within the recorded accuracy times the
+  area) on the boss drawn by angle. Removed: none.
+- sampled: none. retries: none. slow-downs: two curve evaluations when a rail end's foot is outside the edge's interval.
+  solidcore bugs: none. pin-shape: none.
 ## bench-nurbs-1 slice 1 as built (12-06, area-bench-nurbs-1): the teapot's handle touch on a NURBS rim (PF2453, BB8)
 - **Census (brep-bench, main 56c521dcb).** `nurbs/drum-in-a-nurbs-sleeve` V 1237.7875055143786, A 697.4335690969342 (394π, 222π); `nurbs/flat-bspline-slabs-united` V 700, A 610 exact: both pass, untouched. `integration/utah-teapot` refused `edge foot` (`Owed::NurbsEdgeFoot`). Bisect: first bad 5b0409988 (PF1818, past_end reads every run of the field path); its first parent 7a038e963 built.
 - **Cause.** PF1818 (kept) clips the handle-vs-body section at the handle's rim, 6.6e-5 along it from the tangent touch at (-2, 0, 0.9), where the body's z = 0.9 ring (a cubic NURBS edge) lies within 1e-8. `spread_end` proved the dip (gap bracket about 4.2e-9 inside the coincidence 1e-5), but `EdgeFoot::certified` refused the foot on the curved NURBS edge, and the piece's other end is the tangent point itself, so a TouchSpread refusal followed.

@@ -49,8 +49,11 @@ fn mm(x: f64) -> Length {
 }
 
 /// The plate with the boss joined on it; the ellipse drawn counter-clockwise from (4, 0), or
-/// clockwise for `reversed`, and the boss the Boolean's first operand for `boss_first`.
-fn bossed(reversed: bool, boss_first: bool) -> Brep {
+/// clockwise for `reversed`, and the boss the Boolean's first operand for `boss_first`. With
+/// `by_angle` each quarter's ends are the ellipse's points `(A cos t, B sin t)` at its
+/// quarter turns, read off the axes by rounding (about `1e-16`), the last ending at `2π`, an
+/// ulp short of where the first starts, as a sketch draws them (row `PF2471`).
+fn bossed(reversed: bool, boss_first: bool, by_angle: bool) -> Brep {
     let res = Document::default().resolution();
     let p = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]
         .map(|[x, y]| Point2::new(x, y));
@@ -69,9 +72,15 @@ fn bossed(reversed: bool, boss_first: bool) -> Brep {
     .body;
     // the quarter from corner `i` to `i + 1`, its apex the corners' sum (an affine square's)
     let corners = [[A, 0.0], [0.0, B], [-A, 0.0], [0.0, -B]].map(|[x, y]| Point2::new(x, y));
-    let mut quarters: Vec<Segment> = (0..4)
+    let at = |t: f64| Point2::new(A * fmath::cos(t), B * fmath::sin(t));
+    let mut quarters: Vec<Segment> = (0..4_u32)
         .map(|i| {
-            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let t = 0.5 * PI * f64::from(i);
+            let (a, b) = if by_angle {
+                (at(t), at(t + 0.5 * PI))
+            } else {
+                (corners[i as usize], corners[(i as usize + 1) % 4])
+            };
             let apex = Point2::new(a.x + b.x, a.y + b.y);
             let (s, e) = if reversed { (b, a) } else { (a, b) };
             Segment::conic(s, apex, e, FRAC_1_SQRT_2).unwrap()
@@ -175,12 +184,11 @@ fn reach(b: &Brep) -> f64 {
     acc * boundary
 }
 
-/// At the boss's height and just under it the foot's round builds, Full-clean, to its closed
-/// form, for either sense of the drawn ellipse and either order of the join.
-#[test]
-fn a_round_as_high_as_a_shallow_ellipse_boss_builds_round_its_foot() {
+/// The foot's round at the boss's height and just under it builds, Full-clean, to its
+/// closed form, for either sense of the drawn ellipse and either order of the join.
+fn rounds_build(by_angle: bool) {
     for (reversed, boss_first) in [(false, false), (true, false), (false, true), (true, true)] {
-        let body = bossed(reversed, boss_first);
+        let body = bossed(reversed, boss_first, by_angle);
         let e = foot(&body);
         for r in [HEIGHT, 0.29] {
             let case = format!("reversed {reversed}, boss first {boss_first}, r {r}");
@@ -208,4 +216,18 @@ fn a_round_as_high_as_a_shallow_ellipse_boss_builds_round_its_foot() {
             );
         }
     }
+}
+
+/// The ellipse drawn from its four axis points (row `PF2463`).
+#[test]
+fn a_round_as_high_as_a_shallow_ellipse_boss_builds_round_its_foot() {
+    rounds_build(false);
+}
+
+/// The ellipse drawn from its points at quarter turns, an ulp off the axes: the round's rail
+/// on the wall starts and ends where the wall's seam meets its top, read an ulp past the
+/// seam's end, and is on the seam there (row `PF2471`).
+#[test]
+fn a_round_as_high_as_an_ellipse_boss_drawn_by_angle_builds_round_its_foot() {
+    rounds_build(true);
 }
