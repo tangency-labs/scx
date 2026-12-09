@@ -212,6 +212,160 @@ fn a_touch_alone() {
     );
 }
 
+/// The same saddle against an analytic floor (row PF2531): the field path finds the touch where
+/// the side rests on the floor, proved, in both orders. Before, its rim was a graph square's
+/// edge whose double root has no crossing, and the answer was a certified empty.
+#[test]
+fn a_touch_alone_on_an_analytic_floor() {
+    for f in frames() {
+        let [s, fl] = saddle(&f, 2.0, 1.0);
+        let plane = Surface::Plane(Plane::new(f));
+        let within = res().approx();
+        for swap in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let t = if swap {
+                intersect(
+                    &plane,
+                    &fl.1,
+                    &s.0,
+                    &s.1,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            } else {
+                intersect(
+                    &s.0,
+                    &s.1,
+                    &plane,
+                    &fl.1,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            }
+            .unwrap();
+            assert!(t.branches.is_empty() && t.nodes.is_empty(), "{t:?}");
+            let [p] = &t.touches[..] else {
+                panic!("{t:?}");
+            };
+            assert!(
+                near(p.point, place(&f, [0.0; 3]), 2.0 * TOL.sqrt()),
+                "{p:?}"
+            );
+        }
+    }
+}
+
+/// The saddle resting on a cylinder of radius 2 whose top line runs along `x` through the
+/// origin (row PF2531, another analytic field side): the cylinder's top `z = sqrt(4 - y^2) -
+/// 2` is below the saddle's side `z = y^2` but at the origin, and below its inside, so one
+/// touch there, in both orders.
+#[test]
+fn a_touch_alone_on_a_cylinder() {
+    for f in frames() {
+        let [s, _] = saddle(&f, 2.0, 1.0);
+        let axis = Frame::new(place(&f, [0.0, 0.0, -2.0]), *f.x(), *f.z()).unwrap();
+        let tube = Surface::Cylinder(Cylinder::new(axis, mm(2.0), Sense::Forward).unwrap());
+        let te = Extent2d::from_bounds(-1.0, -3.0, 1.0, 3.0).unwrap();
+        let within = res().approx();
+        for swap in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let t = if swap {
+                intersect(
+                    &tube,
+                    &te,
+                    &s.0,
+                    &s.1,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            } else {
+                intersect(
+                    &s.0,
+                    &s.1,
+                    &tube,
+                    &te,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            }
+            .unwrap();
+            assert!(t.branches.is_empty() && t.nodes.is_empty(), "{t:?}");
+            let [p] = &t.touches[..] else {
+                panic!("{t:?}");
+            };
+            assert!(
+                near(p.point, place(&f, [0.0; 3]), 2.0 * TOL.sqrt()),
+                "{p:?}"
+            );
+        }
+    }
+}
+
+/// A sheet `z = x + y (2 - y) / 2` over `0..1` in `x` and `y` whose corner rests on an
+/// analytic floor (row PF2531): one touch at that corner, in both orders.
+#[test]
+fn a_corner_resting_on_an_analytic_floor_is_a_touch() {
+    for f in frames() {
+        let sheet = patch(&f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+            let y = [0.0, 0.5, 0.5][j];
+            [
+                line([0.0, 1.0], i),
+                line([0.0, 1.0], j),
+                line([0.0, 1.0], i) + y,
+            ]
+        });
+        let fl = floor(&f, [-3.0, 5.0], [-4.0, 4.0], 0.0);
+        let plane = Surface::Plane(Plane::new(f));
+        let within = res().approx();
+        for swap in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let t = if swap {
+                intersect(
+                    &plane,
+                    &fl.1,
+                    &sheet.0,
+                    &sheet.1,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            } else {
+                intersect(
+                    &sheet.0,
+                    &sheet.1,
+                    &plane,
+                    &fl.1,
+                    ACC,
+                    res(),
+                    within,
+                    &mut budget,
+                    &stop,
+                )
+            }
+            .unwrap();
+            assert!(t.branches.is_empty() && t.nodes.is_empty(), "{t:?}");
+            let [p] = &t.touches[..] else {
+                panic!("{t:?}");
+            };
+            assert!(near(p.point, place(&f, [0.0; 3]), TOL), "{p:?}");
+        }
+    }
+}
+
 /// The same with a crossing farther in: the search after the touch still finds it.
 #[test]
 fn a_crossing_beside_a_touch_is_found() {
@@ -424,8 +578,8 @@ fn a_proved_answer_is_kept() {
 /// refused and the sampled call took the plane): the shared side as one
 /// curve from corner to corner, and for the saddle its one touch at the origin, where the
 /// saddle's side rests on the floor ([`a_touch_alone`]; a corner clip within the coincidence
-/// is a touch, PF2114 Q1). The same geometry with an analytic floor answers no touch there
-/// (row PF2531). The sides' step, after it, answers each with one
+/// is a touch, PF2114 Q1). The same geometry with an analytic floor answers the same one touch,
+/// through the field path (row PF2531). The sides' step, after it, answers each with one
 /// curve or touch.
 #[test]
 fn a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane() {
@@ -453,6 +607,23 @@ fn a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane() {
             panic!("{t:?}");
         };
         assert!(near(p.point, place(&f, [0.0; 3]), 2.0 * TOL.sqrt()));
+        // The same geometry with an analytic floor: one touch, through the field path (row PF2531).
+        let plane = Surface::Plane(Plane::new(f));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let within = res().approx();
+        let analytic = intersect(
+            &s.0,
+            &s.1,
+            &plane,
+            &fl.1,
+            ACC,
+            res(),
+            within,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert_eq!((analytic.branches.len(), analytic.touches.len()), (0, 1));
         for [p, q] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
             let t = ask(&p, &q).unwrap();
             assert_eq!(t.branches.len() + t.touches.len(), 1);
