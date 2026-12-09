@@ -2674,3 +2674,11 @@ Evidence: scx-blend tests/stepped_chamfers.rs `the_up_and_cove_edges_by_one_are_
 - scx: builds it to the closed form to 1e-12, Class::Solid. With the hole's corners rounded too (the grown corners tangent to that wall) both refuse `WallsTouch`.
 
 Evidence: scx-offset tests/offset_drop.rs `a_triangle_hole_grown_onto_the_inset_wall_splits_the_cavity`.
+
+### `chamfer-middle-by-parameterisation`
+
+**A chamfer on a curved open edge takes its offsets from the wedge at the middle of the edge's parameter interval, and the kernels parameterise the edge differently, so their chamfers differ (on purpose, ruled 12-09 (a)).** The sloped boss of the pin's `blend.rs` `open_sloped_boss_end_refusals_name_the_interior_peak_that_fits` (cylinder R 3, top on `z = 8 + y/sqrt3`, slot x in [s0, s1]): the rim edge from the top's high point (90 degrees round the axis) to the slot wall, chamfered 1 (s0 1.5) and 0.832458 (s0 2). Both kernels turn the distances into fixed offsets `r = d tan(a/2)` at that middle's wedge `a`, and build the chord between the feet of the point `r` off both faces, ended square at the vertex and cut by the wall. scx's edge is an exact ellipse by angle, so its middle is at 195.000 degrees (200.905). The pin's rational spline puts its middle at 194.468 (200.073). The offsets are 1.138987 against 1.133799, and the volume taken off is 0.86% apart: scx 7.277431082911 / 5.828722738987, the pin 7.215678070072 / 5.751469937374.
+- The truth: no geometric one (the definition depends on the parameterisation in both kernels; an arc-length middle would give 7.070773). An oracle of the definition (divergence theorem, error bound under 1e-12) meets each kernel at its own middle: the pin to 3e-13, scx to 1.6e-10 (scx's chamfer is a fitted net). Reading the wedge at a parameterisation-free point in scx is refused (ruling 12-09).
+- scx: as above, held to the oracle at its middle.
+
+Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_fixed_offsets_volume`; row PF1377, research 88 "blend-oracles-3 slice 1 as built".

@@ -145,13 +145,14 @@ impl<S: Stage> Face<'_, S> {
 
 impl Face<'_, Finished> {
     /// The face's accuracy: the largest recorded pcurve bound of its uses (how far a
-    /// boundary curve's image on the surface lies from the edge's curve), which may be
+    /// boundary curve's image on the surface lies from the edge's curve) that its edge's own
+    /// record does not already hold, which may be
     /// inside the body's resolution; `None` when none is recorded. An edge's or vertex's
     /// own record does not enter: a test at the boundary reads that entity's record
     /// (research 98). Derived on each read, in time linear in its uses.
     #[must_use]
     pub fn accuracy(self) -> Option<Accuracy> {
-        face_accuracy(self.rec)
+        face_accuracy(self.at.t, self.rec)
     }
 
     /// The largest record of the face's rim: its accuracy, its edges' and their end
@@ -209,10 +210,27 @@ fn worse(a: Option<Accuracy>, r: Option<&Recorded>) -> Option<Accuracy> {
 /// own records (an edge's miss, where its faces fail to meet or where it ends off its
 /// vertex, stays on the edge; research 98, PF2329). A reader at the boundary reads that
 /// edge's or vertex's record.
-pub(crate) fn face_accuracy(rec: &FaceRecord) -> Option<Accuracy> {
+///
+/// A use's bound that its edge's record already holds (the record at least as wide) is
+/// skipped (research 98 (a1e)): the use's image on the surface then lies inside the edge's
+/// own tube, so a reader at that edge reaches it through the edge's record, and the face
+/// away from that edge is not loosened by it (a chamfer's 4e-5 pcurves on the wall above
+/// it, PF2329 step (a1e)).
+pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
     rec.loops
         .iter()
         .flat_map(|l| &l.uses)
+        .filter(|u| {
+            let held = t
+                .edges
+                .get(u.edge)
+                .and_then(|g| g.accuracy.as_deref())
+                .map(|r| r.acc);
+            match (held, u.bound.as_deref()) {
+                (Some(e), Some(b)) => e < b.acc,
+                _ => true,
+            }
+        })
         .fold(None, |acc, u| worse(acc, u.bound.as_deref()))
 }
 
@@ -224,7 +242,7 @@ fn margin(acc: Option<Accuracy>, resolution: Resolution) -> f64 {
 /// The largest record of the face's rim: its uses' bounds (its accuracy), its edges' and
 /// their end vertices' records. Read only to grow the face's box.
 fn rim_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
-    let mut acc = face_accuracy(rec);
+    let mut acc = face_accuracy(t, rec);
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
         if let Some(g) = t.edges.get(u.edge) {
             acc = worse(acc, g.accuracy.as_deref());

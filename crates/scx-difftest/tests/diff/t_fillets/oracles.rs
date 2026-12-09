@@ -35,12 +35,18 @@
 //! as its rounds or chamfers alone would, the part two of them would take taken once, so they
 //! meet at a ridge. The volume of that is worked out here: each blend alone, by Pappus along
 //! its mitred band, less the overlap counted twice (a quadrature split at every kink).
+//!
+//! **The sloped boss's chamfer** (`blend.rs`, the open boss): both kernels chamfer it at fixed
+//! offsets set by the wedge at the edge's parameter middle, and differ only by where that
+//! middle falls on their curves (scx's ellipse by angle, the pin's rational spline): the
+//! volume is worked out here for given offsets by the divergence theorem.
 
 use std::f64::consts::PI;
 
 use scx_num::fmath::{self, hypot, powi};
 
 use super::{BUDGET, Cx, Document, NoTrace, Scratch, Settings, Stop};
+use scx_brep::EdgeShape;
 use scx_brep::op::PlainCx;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -276,7 +282,6 @@ fn ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume() {
 
 /// Edge `at` of `b`, found by walking each edge's curve (a body built here has no case key).
 fn edge_through(b: &scx_brep::Brep, at: Point3) -> scx_brep::EdgeId {
-    use scx_brep::EdgeShape;
     b.edges()
         .find(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => (0..=400).any(|i| {
@@ -391,4 +396,234 @@ fn rim_chamfer_ending_on_a_wall_meets_the_cone_cut_by_it() {
     );
     let got = chamfered_off(&b, Point3::new(-r, 0.0, h), d);
     near("d-rim", "removed", got, want);
+}
+
+/// Gauss-Legendre (20 points) on `[a, b]`, split in halves until a piece's rule and its halves'
+/// agree within that piece's share of `tol`: the integral and the sum of those disagreements,
+/// a bound on the error for `f` analytic on `[a, b]` (the rule's error on a half is far
+/// below its disagreement with the whole). A piece still split at depth 40 gives an infinite
+/// bound.
+fn adaptive_bounded(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64) -> (f64, f64) {
+    fn rule(f: &dyn Fn(f64) -> f64, a: f64, b: f64, gl: &[(f64, f64)]) -> f64 {
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        gl.iter().map(|&(t, w)| w * f(m + h * t)).sum::<f64>() * h
+    }
+    fn go(
+        f: &dyn Fn(f64) -> f64,
+        (a, b): (f64, f64),
+        whole: f64,
+        tol: f64,
+        gl: &[(f64, f64)],
+        depth: u32,
+    ) -> (f64, f64) {
+        let m = 0.5 * (a + b);
+        let (l, r) = (rule(f, a, m, gl), rule(f, m, b, gl));
+        let gap = (whole - (l + r)).abs();
+        if gap <= tol {
+            return (l + r, gap);
+        }
+        if depth >= 40 {
+            return (l + r, f64::INFINITY);
+        }
+        let (vl, el) = go(f, (a, m), l, 0.5 * tol, gl, depth + 1);
+        let (vr, er) = go(f, (m, b), r, 0.5 * tol, gl, depth + 1);
+        (vl + vr, el + er)
+    }
+    let gl = super::rollover::gauss_legendre(20);
+    go(f, (a, b), rule(f, a, b, &gl), tol, &gl, 0)
+}
+
+/// The sloped boss of the pin's `open_sloped_boss_end_refusals_name_the_interior_peak_that_fits`
+/// (`blend.rs`): the cylinder `R = 3` about z, its top cut on the plane `z = 8 + K y`,
+/// `K = 1/sqrt3` (30 degrees), and a slot `x` in `[s0, s1]` down to `z = 4`. The rim is an
+/// ellipse over the circle; the edge chamfered (picked at `(-3, 0, 8)`) is its piece from the
+/// vertex at the top's high point, angle `pi/2` round the axis, to the slot's wall `x = s0`
+/// at `2 pi - acos(s0 / R)` (the rim's piece from that wall to the high point is another
+/// edge, left as it is).
+const BOSS_R: f64 = 3.0;
+
+/// The top's slope `K` and the length `N = sqrt(1 + K^2)` of its normal `(0, -K, 1)`.
+fn boss_top() -> (f64, f64) {
+    let k = 1.0 / 3.0_f64.sqrt();
+    (k, hypot(1.0, k))
+}
+
+/// The chamfer's two feet at angle `phi` round the axis, and their derivatives in `phi`, for
+/// offsets `r` off both faces (the definition both kernels document: a chamfer of distances
+/// becomes fixed offsets, the straight chord between the feet of the point that stands `r`
+/// off each face). That point runs on the cylinder `R - r` and the plane `r` under the top,
+/// `S = ((R - r) c, (R - r) s, 8 + K (R - r) s - r N)`; its foot on the cylinder is `S`
+/// pushed `r` out along the radius, on the top `S + r n`, `n = (0, -K, 1) / N`.
+fn boss_feet(phi: f64, r: f64) -> [[f64; 3]; 4] {
+    let (k, n) = boss_top();
+    let (s, c) = (fmath::sin(phi), fmath::cos(phi));
+    let rho = BOSS_R - r;
+    let z = 8.0 + k * rho * s - r * n;
+    [
+        [BOSS_R * c, BOSS_R * s, z],
+        [rho * c, rho * s - r * k / n, z + r / n],
+        [-BOSS_R * s, BOSS_R * c, k * rho * c],
+        [-rho * s, rho * c, k * rho * c],
+    ]
+}
+
+/// The flux of the field `(x - s0, 0, 0)` through the chamfer's ruling at `phi`, per unit
+/// `phi`: `integral (x - s0) (S_phi x S_u)_x du` over `S = F1 + u (F2 - F1)`, `u` in `[0, 1]`
+/// cut to the part with `x <= s0` (the slot's wall cuts the chamfer). Both factors are linear
+/// in `u`, so the integral over `u` is exact.
+fn boss_ruling_flux(phi: f64, r: f64, s0: f64) -> f64 {
+    let [f1, f2, g1, g2] = boss_feet(phi, r);
+    let w = [f2[0] - f1[0], f2[1] - f1[1], f2[2] - f1[2]];
+    let c0 = g1[1] * w[2] - g1[2] * w[1];
+    let c1 = (g2[1] - g1[1]) * w[2] - (g2[2] - g1[2]) * w[1];
+    let (x0, x1) = (f1[0] - s0, w[0]);
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    if x1 > 0.0 {
+        hi = hi.min(-x0 / x1);
+    } else if x1 < 0.0 {
+        lo = lo.max(-x0 / x1);
+    } else if x0 > 0.0 {
+        return 0.0;
+    }
+    if hi <= lo {
+        return 0.0;
+    }
+    let f = |u: f64| x0 * c0 * u + 0.5 * (x0 * c1 + x1 * c0) * u * u + x1 * c1 * powi(u, 3) / 3.0;
+    f(hi) - f(lo)
+}
+
+/// Where `g` changes sign in `[a, b]`, by bisection to the last bit.
+fn sign_change(g: &dyn Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
+    let below = g(a) <= 0.0;
+    loop {
+        let m = 0.5 * (a + b);
+        if m <= a || m >= b {
+            return m;
+        }
+        if (g(m) <= 0.0) == below {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+}
+
+/// What the chamfer of offsets `r` takes off the boss whose slot wall is `x = s0`, the edge
+/// from the vertex at angle `start` to the wall, and a bound on the quadrature's error. By the
+/// divergence theorem with the field `(x - s0, 0, 0)` (divergence 1), which vanishes on the
+/// slot's wall and has no flux through the top (its normal has no x part): the flux through
+/// the cylinder's strip between the edge and the chamfer's rail on it, less that through the
+/// chamfer (whose outward side faces the part kept), plus that through the end cap at `start`.
+/// The chamfer ends square to the edge at the vertex, as both kernels end it where the rim
+/// runs on unchamfered: its ruling there lies in the plane `x = R cos(start)` with the vertex,
+/// so the cap is the triangle of the vertex and the ruling's feet. At the wall the chamfer is
+/// continued along its spine and cut by the wall (ruled 12-09, checked on the box and the
+/// cone above): its rulings past the edge's end still reach `x < s0` by their top foot until
+/// that foot crosses the wall. Each integrand is analytic between those crossings.
+fn boss_chamfer_removed(s0: f64, r: f64, start: f64) -> (f64, f64) {
+    let (k, n) = boss_top();
+    let end = 2.0 * PI - fmath::acos(s0 / BOSS_R);
+    let tol = 1e-13;
+    // the cylinder's strip: the edge at height 8 + K R s, the rail K r s + r N under it
+    let strip = |th: f64| {
+        let (s, c) = (fmath::sin(th), fmath::cos(th));
+        (BOSS_R * c - s0) * c * BOSS_R * r * (k * s + n)
+    };
+    let (cylinder, e0) = adaptive_bounded(&strip, start, end, tol);
+    let past = sign_change(&|p| boss_feet(p, r)[1][0] - s0, end, 2.0 * PI);
+    let flux = |p: f64| boss_ruling_flux(p, r, s0);
+    let (on_edge, e1) = adaptive_bounded(&flux, start, end, tol);
+    let (beyond, e2) = adaptive_bounded(&flux, end, past, tol);
+    let [f1, f2, ..] = boss_feet(start, r);
+    let (s, c) = (fmath::sin(start), fmath::cos(start));
+    let v = [BOSS_R * c, BOSS_R * s, 8.0 + k * BOSS_R * s];
+    let (a, b) = (
+        [f1[0] - v[0], f1[1] - v[1], f1[2] - v[2]],
+        [f2[0] - v[0], f2[1] - v[1], f2[2] - v[2]],
+    );
+    let area = 0.5
+        * hypot(
+            hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2]),
+            a[0] * b[1] - a[1] * b[0],
+        );
+    // the cap's outward normal is +x: the edge runs from it into x < R cos(start)
+    let cap = (v[0] - s0) * area;
+    (cylinder - on_edge - beyond + cap, e0 + e1 + e2)
+}
+
+/// The angle round the axis of `p`, in `[0, 2 pi)`.
+fn round_axis(p: Point3) -> f64 {
+    fmath::atan2(p.y, p.x).rem_euclid(2.0 * PI)
+}
+
+/// The chamfer's offsets for setbacks `d` on the boss's edge `e` of `b` (the one picked at
+/// `(-3, 0, 8)`), and the angle of the edge's vertex on the top's high point. Both kernels turn
+/// a chamfer's distances into offsets once, at the wedge where the edge's interval has its
+/// middle (an open chain's rule, the pin's `prepare_sized_offsets`, scx's `measure_chain`), and
+/// keep those offsets all along: `r = d / tan(b/2)`, `b` the angle between the faces' outward
+/// normals there, `cos b = (cos t, sin t, 0) . (0, -K, 1) / N = -K sin t / N` at angle `t`.
+/// The middle is read off the edge's own curve: where it falls depends on how that curve is
+/// parameterised (module docs).
+fn boss_offsets(b: &scx_brep::Brep, e: scx_brep::EdgeId, d: f64) -> Option<(f64, f64)> {
+    let (k, n) = boss_top();
+    let EdgeShape::Curve { curve, interval } = b.edge(e)?.shape() else {
+        return None;
+    };
+    let mid = round_axis(curve.point(interval.evaluate(0.5)));
+    let normals = fmath::acos(-k * fmath::sin(mid) / n);
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    let high = if ends[0].y > ends[1].y {
+        ends[0]
+    } else {
+        ends[1]
+    };
+    Some((d / fmath::tan(0.5 * normals), round_axis(high)))
+}
+
+/// Row PF1377: the sloped boss's edge chamfered 1 (`pt-93c8cb20ea20bcd1`, the slot at
+/// `s0 = 1.5`). The truth is [`boss_chamfer_removed`] at the offsets [`boss_offsets`] reads
+/// off the recorded edge, the quadrature's bound under `1e-12`.
+///
+/// scx parameterises the edge by its angle round the axis, so its middle is at 195 degrees
+/// (the arc runs from 90 to 300): offsets 1.138986997618, 7.277431081769 taken off. The pin's
+/// edge is a rational spline whose parameter's middle lies at 194.468 degrees (the faces'
+/// normals 82.823974564848 degrees apart there, read by a probe on ba1011fe0d, 12-09):
+/// offsets 1.133799069024 and the definition gives 7.215678070074, the pin's 7.215678070072
+/// (to 3e-13). So both kernels build the same chamfer of fixed offsets, ended the same way,
+/// and differ only by where the edge's middle is: the wedge, read 0.53 degrees apart, gives
+/// offsets 0.46% apart and 0.86% of the volume. The 12-09 oracle (7.693592) chamfered the
+/// rim's whole arc from the wall round to the wall at offsets equal to the size; the edge
+/// stops at the top's high point, and its wedge at either middle is not square.
+#[test]
+fn sloped_boss_chamfer_takes_off_its_fixed_offsets_volume() {
+    let (key, s0, d) = ("pt-93c8cb20ea20bcd1", 1.5, 1.0);
+    let cs = super::pt_calls();
+    let c = cs.iter().find(|c| c.case == key && c.index == 0).unwrap();
+    let o = super::open(&c.record).unwrap();
+    let (asks, _) = super::asks(c, &o).map_err(|l| l.why()).unwrap();
+    let (r, start) = boss_offsets(&o.body, asks[0].edges[0], d).unwrap();
+    assert!(
+        (start - 0.5 * PI).abs() < 1e-12,
+        "{key}: the edge starts at {start}"
+    );
+    let (want, bound) = boss_chamfer_removed(s0, r, start);
+    assert!(bound < 1e-12, "{key}: quadrature bound {bound}");
+    // the pin's middle: its faces' normals 82.823974564848 degrees apart (probe)
+    let pin_r = d / fmath::tan(0.5 * 82.823_974_564_848_f64.to_radians());
+    let (pin_want, _) = boss_chamfer_removed(s0, pin_r, start);
+    near(
+        key,
+        "the pin's removed (probe)",
+        7.215_678_070_072,
+        pin_want,
+    );
+    // scx's chamfer is a fitted net: its rail on the cylinder lies within 4e-11 of the
+    // offset and 2.3e-10 of the cylinder (sampled, 12-09), and the volume within 1.6e-10
+    // relative; held to 1e-9 (the pin's exact chamfer meets its middle's to 3e-13 above)
+    let (before, after) = blended(key);
+    let got = before - after;
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "{key}: removed {got:.12} against {want:.12}"
+    );
 }

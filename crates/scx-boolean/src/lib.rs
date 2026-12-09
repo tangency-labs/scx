@@ -65,6 +65,7 @@ mod nary;
 mod pairs;
 mod pinch;
 mod planar;
+mod planes;
 mod points;
 mod quadric;
 mod reading;

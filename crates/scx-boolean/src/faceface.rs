@@ -1734,16 +1734,25 @@ fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
                         .is_some_and(|face| touches(Of { side: other, face }, &p.on))
                 });
                 on_one_face
-                    && qs.iter().any(|b| {
-                        let On::Edge { edge, .. } = *b else {
-                            return false;
-                        };
-                        let ends = ops.of(side).edge(edge).map(Edge::ends);
-                        ps.iter().any(|a| match *a {
-                            On::Vertex(v) => ends.is_some_and(|ends| ends.contains(&v)),
-                            On::Edge { edge: e, .. } => line && e == edge,
-                            On::Face { .. } => false,
-                        })
+                    && qs.iter().any(|b| match *b {
+                        On::Edge { edge, .. } => {
+                            let ends = ops.of(side).edge(edge).map(Edge::ends);
+                            ps.iter().any(|a| match *a {
+                                On::Vertex(v) => ends.is_some_and(|ends| ends.contains(&v)),
+                                On::Edge { edge: e, .. } => line && e == edge,
+                                On::Face { .. } => false,
+                            })
+                        }
+                        // PF2435: q at an end vertex of p's edge (the edge's own end, where
+                        // the curve meets it)
+                        On::Vertex(v) => ps.iter().any(|a| match *a {
+                            On::Edge { edge: e, .. } => ops
+                                .of(side)
+                                .edge(e)
+                                .is_some_and(|ed| ed.ends().contains(&v)),
+                            On::Vertex(_) | On::Face { .. } => false,
+                        }),
+                        On::Face { .. } => false,
                     })
             })
 }
@@ -3250,8 +3259,18 @@ fn pairs(
         // so the curves found and their reach keep it (BO32).
         // The faces' accuracies where they meet: a wider vertex only where it lies on the
         // other face (PF1745).
-        let [pa_acc, pb_acc] =
-            crate::contact::pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
+        // PF2435: two planar faces proved to part past the band of their own accuracies
+        // are two planes, read at that band: a wider rim record holding one face near the
+        // other's edge does not make them one surface (the pin's `planes_part`).
+        let [pa_acc, pb_acc] = {
+            let pair =
+                crate::contact::pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
+            if crate::planes::parted(ops, [face_a, face_b], [&ua, &ub], pair)? {
+                [face_a.accuracy(), face_b.accuracy()]
+            } else {
+                pair
+            }
+        };
         let acc = [
             pa_acc.unwrap_or(Accuracy::ZERO),
             pb_acc.unwrap_or(Accuracy::ZERO),
