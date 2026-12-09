@@ -1317,12 +1317,17 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
-                // A floor box is a touch (module docs, "Edge touches"), else read against the
-                // bound it reaches ("Floor boxes at a bound").
+                // A floor box is a touch (module docs, "Edge touches"), else, where the line
+                // crosses the other surface over it, read against the bound it reaches
+                // ("Floor boxes at a bound").
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
                     Ok(sys
                         .touch(x, &start, floor, [tol, size], budget, stop)?
-                        .or_else(|| sys.at_bound(x, &start, (tol * size).sqrt())))
+                        .or_else(|| {
+                            sys.transversal(x)
+                                .then(|| sys.at_bound(x, &start, (tol * size).sqrt()))
+                                .flatten()
+                        }))
                 };
                 for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
@@ -1995,20 +2000,10 @@ impl Iso<'_> {
         // lie in it. It runs past `start` on both surfaces' own continuations (module docs,
         // "Edge touches", row PF2397): a touch just past a piece's side is decided there, and
         // `start`'s bounds then read which of its two roots lie inside.
-        let (Some(cx), Some(ox)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+        let reach = (tol * size).sqrt();
+        let Some(near) = self.reach_box(x, reach) else {
             return Ok(None);
         };
-        let reach = (tol * size).sqrt();
-        let ct = if self.along_u { cx.su } else { cx.sv };
-        let mut near = *x;
-        for (w, len) in near.iter_mut().zip([ct, ox.su, ox.sv]) {
-            let r = 0.5 * reach / len.norm().hi;
-            if !(r.is_finite() && r > 0.0) {
-                return Ok(None);
-            }
-            let m = w.mid();
-            *w = Ivl::new(m - r, m + r).hull(*w);
-        }
         let (Some(c), Some(o)) = (self.curve_jet(near[0]), self.other.jet1(near[1], near[2]))
         else {
             return Ok(None);
@@ -2110,20 +2105,20 @@ impl Iso<'_> {
         if !any {
             return None;
         }
-        // The surfaces cross over `x` (their normals proved apart), as a touch's must: where
-        // they may be tangent, the root may be a touch or node of the pair, the critical
-        // solve's and the node judge's, and a crossing's seed there would march into it.
-        let (c, o) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
-        if c.su
-            .cross(c.sv)
-            .cross(o.su.cross(o.sv))
-            .norm()
-            .lo
-            .partial_cmp(&0.0)
-            != Some(core::cmp::Ordering::Greater)
+        // The surfaces cross over the reach about `x` (their normals proved apart there), as
+        // a touch's must: where they may be tangent, the root may be a touch or node of the
+        // pair, the critical solve's and the node judge's, and a crossing's seed there would
+        // march into it. Over the whole reach, not `x` alone: the bound's point lies within
+        // it, and a pair nearly tangent within it has its normals proved apart over a box as
+        // narrow as `x` all the same (two equal tubes crossing at right angles: a seed 1e-9
+        // from their tangency marched into it and stalled).
+        if !self
+            .reach_box(x, reach)
+            .is_some_and(|near| self.crosses(&near))
         {
             return None;
         }
+        let (c, o) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
         let image = |y: &[Ivl; 3]| -> Option<Vec3<Ivl>> {
             let c = self.curve_jet(y[0])?;
             let o = self.other.jet1(y[1], y[2])?;
@@ -2136,6 +2131,50 @@ impl Iso<'_> {
             .fold(0.0_f64, f64::max);
         (wide.is_finite() && round_up(wide * 3.0_f64.sqrt()) <= reach)
             .then_some(ProvedRoot { root, region: *x })
+    }
+
+    /// The box about `x`'s middle whose sides reach `reach` in space on both surfaces
+    /// (each side at most `reach / 2` from the middle, by the partials' bounds over `x`),
+    /// hulled with `x`: not clipped to the pieces, it runs on both surfaces' own
+    /// continuations. `None` where the partials are not bounded away from 0 and infinity.
+    fn reach_box(&self, x: &[Ivl; 3], reach: f64) -> Option<[Ivl; 3]> {
+        let (cx, ox) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
+        let ct = if self.along_u { cx.su } else { cx.sv };
+        let mut near = *x;
+        for (w, len) in near.iter_mut().zip([ct, ox.su, ox.sv]) {
+            let r = 0.5 * reach / len.norm().hi;
+            if !(r.is_finite() && r > 0.0) {
+                return None;
+            }
+            let m = w.mid();
+            *w = Ivl::new(m - r, m + r).hull(*w);
+        }
+        Some(near)
+    }
+
+    /// Whether the line crosses the other surface over all of `x`: its tangent is proved off
+    /// the other's tangent plane (`|t . N_o|` above 0), so the system's Jacobian is
+    /// nonsingular there and a root it holds is a point, not a stretch along which the line
+    /// lies in the surface. A floor box at a bound is read there only so (module docs,
+    /// "Floor boxes at a bound"): a run of floor boxes along a bound the line follows within
+    /// the coincidence (pin test 0145b3fe: 89,007 of them, each seeded) is the coincident
+    /// stretch's, not a root's.
+    fn transversal(&self, x: &[Ivl; 3]) -> bool {
+        let (Some(c), Some(o)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+            return false;
+        };
+        let t = if self.along_u { c.su } else { c.sv };
+        let d = t.dot(o.su.cross(o.sv));
+        d.lo > 0.0 || d.hi < 0.0
+    }
+
+    /// Whether the two surfaces' normals are proved apart over all of `x` (the line's
+    /// surface over `x[0]`, the other over `x[1] x x[2]`): they cross there, nowhere tangent.
+    fn crosses(&self, x: &[Ivl; 3]) -> bool {
+        let (Some(c), Some(o)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+            return false;
+        };
+        c.su.cross(c.sv).cross(o.su.cross(o.sv)).norm().lo > 0.0
     }
 
     /// The root of the line on the other surface between the touch `touch` (of
@@ -2588,6 +2627,37 @@ mod tests {
         // past the piece, so the edge's solve drops the box and keeps no seed.
         let r = touch_past(2e-4).unwrap();
         assert!(r.root[1].hi < 0.5 + 2e-4, "{r:?}");
+    }
+
+    #[test]
+    fn a_floor_box_is_read_at_a_bound_only_where_the_line_crosses() {
+        // OE2-1's CI (pin tests 0145b3fe, 6a51543d, abc02c36): a line following a bound within
+        // the coincidence left a run of floor boxes along it, each read at the bound as a root.
+        // The flat sheet's middle line at z = -0.27 crosses the arch at x = sqrt(0.1) (u =
+        // (1 + x) / 2); the arch's own middle line lies in the arch, so its floor boxes are a
+        // stretch's, not a root's.
+        let (line, arch) = (flat(-0.27), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (w, u) = (1e-6, 0.5 * (1.0 + 0.1_f64.sqrt()));
+        let x = [
+            Ivl::new(u - w, u + w),
+            Ivl::new(u - w, u + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let crossing = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        assert!(crossing.transversal(&x));
+        let lying = Iso::new(
+            Patch::new(&arch, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        assert!(!lying.transversal(&x));
     }
 
     #[test]
