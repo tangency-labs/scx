@@ -1438,6 +1438,9 @@ struct PoleRead {
 /// is not read (no reading, `|P|` not kept from zero), the `λ` bound passes 1, or `m~ . n`
 /// is not of one sign over every cell (review conditions 4, 5).
 fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
+    // perf: on setback3 (two pole corners, each read twice: sizing, then the ball) this adds
+    // about 562M instructions to the Full check, against a pin build and check of 0.13 s in
+    // all (88, "split-gaps-6 slice 1"); the cells and runs are read afresh each time.
     // The pole `A`, and how far the surface evaluated from the net's stored homogeneous
     // points lies from the one the factor is of ([`PoleFactor::stored_gap`]): a rest of a cell
     // is proved past `reach` of `A` with that added.

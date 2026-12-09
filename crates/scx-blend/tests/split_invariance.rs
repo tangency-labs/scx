@@ -1156,7 +1156,6 @@ fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
     }
 }
 
-
 /// Row `PF2377`: the setback corner (rounds 4, 4 and 3 at a box corner), Full-clean since its
 /// collapsed patch is read by its pole factor (PF2382), has the pin's volume and area (the
 /// pin, probed with this suite's recipe at ba1011fe0d: 23729.728536208, 5043.442619, valid).
@@ -1164,14 +1163,14 @@ fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
 fn setback3_has_the_pin_s_volume_and_area() {
     let body = split_body(Base::Setback3, &[]);
     let edges = picked_sized(&body, SB_E, SB_SIZES, size_of(Base::Setback3));
-    let Outcome::Built { volume, area } = outcome(blended(
-        &body,
-        &edges,
-        Kind::Round,
-        toward(Base::Setback3),
-    )) else {
+    let Outcome::Built { volume, area } =
+        outcome(blended(&body, &edges, Kind::Round, toward(Base::Setback3)))
+    else {
         panic!("setback3 not built");
     };
-    assert!((volume - 23_729.728_536_208).abs() <= 1e-9 * volume, "{volume}");
+    assert!(
+        (volume - 23_729.728_536_208).abs() <= 1e-9 * volume,
+        "{volume}"
+    );
     assert!((area - 5_043.442_619).abs() <= 1e-6, "{area}");
 }
