@@ -67167,3 +67167,89 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - **Verdicts** (the same 20 tests, with check-walls-2 slice 1): `SsiRefused`/`Procedural` 350 -> 0; what remains is 5 `SsiRefused`/`Unresolved`, in `a_kink_just_past_the_zone_closes_its_gap_by_one_plane` and `a_kink_past_the_band_closes_by_tangent_planes_or_a_round_cone`; no findings either way; `RadialOrder` unchanged (326). The part 2 prototype gives the same verdicts.
 - tests: + scx-taper `general::a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone` (the ellipse at two drafts and the mixed profile's cubic, plain and tilted frames: every DraftWall face certified within `0.1 * zone`). None removed.
 - sampled: none. retries: none. slow-downs: drafted walls' fit, scx-taper general build 4.98 -> 8.12 s (1.63x); the Full check 0.38 -> 6.68 s (17.5x), because the walls' pairs are now asked, not refused (wall-clock as above; instruction counts not measured). solidcore bugs: none. pin-shape: none.
+## check-undecided-14 slice 1 as built (12-09, area-check-undecided-14-1): corner balls over the bisector, floored creases tubed (PF1541)
+
+scx-only; the pin has no band or ball proof, so no ledger row moves.
+- **Cause.** Rig 15513's three thickened loft sheets (`out`, `in`, `bent`) left 8 undecided under Full. Two causes.
+  - Every corner ball at the walls' box corners was `Open`: the ball's plane was the first face's tangent plane, and the
+    second face meets it square there, so it is no graph over it. The walk of faces 5/10 (`out`) then started at the
+    shared vertex, stepped 0.04 mm to face 5's box corner and stalled with no seed there.
+  - The middle crease's side bands (faces 3/4) are floored: both pcurves lie 0.018 mm off their boxes' sides (mm
+    across) at an allowance of 1e-5, so every pair of pieces fails at every count, and PF1811's tube for slanted sides
+    was only taken where a face had a narrow end or was procedural.
+- **Rule (a), `corner`.** The ball's plane is the bisector of the two normals at the feet (the second's taken the way
+  nearer the first's). Sizing and frame only: the graph tests (`height_hessian_over`) and bounds are proved in it as
+  before. Each face now leans from the plane at its foot; the lesser of the two heights' gradients there (`tilt`,
+  enclosed from a point jet) is added to the inner disc's rise: `(1 + tilt) x + hmag x^2 / 2 + e + gap`. `meet_reach`
+  reads the difference of the two gradients. `widest` still reads the first face's tangent plane (unchanged).
+  Where a face is still no graph the ball stays `Open` as before (no new named reason).
+- **Rule (b), `band`.** Where both sides of an edge are floored (the certified offset at the speed across plus the
+  accuracy reaches the allowance, `slanted`), both pcurves get tubes. `Images::of` now links these tubes as it does side
+  bands (a tube's pieces are its pcurve's images moved across); other tubes are not linked (linking every tube pair
+  left `split_invariance::dprism_none_round` with an undecided dropped run). At a smooth joint, finer counts up to `MAX_FINER` are
+  tried while a dropped run reaches past the ball its corner sizes (`corner::ball_size`), the finest proved taken; not
+  where the faces part within the rim's least ball (16806's walls, whose balls are 5.8e-4 mm: refining them there cost
+  3x for nothing) and not at a crease. No constant, no tolerance, no retry.
+- **Result (probe, unlimited budget, Full).** `out` 4 -> 1, `in` 2 -> 2 (5/10 decided, 3/4 now at the vertex end),
+  `bent` 2 -> 1: 8 -> 4. Left: `out`/`in` faces 4/5 and `bent` 2/3, whose images lie further apart than the allowance
+  less their accuracies (7.5e-6 and 1.07e-5 each against 1e-5), so no band links them (the record's accuracy floor);
+  `in` 3/4 at the vertex end of the refined run.
+- **Cost (one host, instructions:u).** Rig 15513 (three checks) 942.4e9 -> 995.8e9 (+5.7%); rig 16806 159.2e9 ->
+  158.2e9 (its four stalls unchanged); scx-blend `elbow` tests (11) 5554.10e9 -> 5554.80e9 (+0.01%), all pass;
+  scx-check integration suite 492.9e9 (base, new test failing) -> 476.5e9.
+- **Tests.** `faces_cross_nurbs::a_thickened_loft_sheet_leaves_only_its_unlinked_crease` (record
+  `tests/data/thicken_15513_out.scxr`, the `out` body as main built it): no findings, only 4/5 undecided; fails before
+  (3/4, 4/5, 4/7-side walk, 5/10). `corner` unit test `meet_reach` extended: two planes tilted by `a` over their
+  bisector reach `beat / (2 tan(a/2))`. None removed.
+- sampled: none. retries: none. slow-downs: tubes at doubly floored edges and finer counts at smooth ones (above);
+  one more normal and two point jets per ball. solidcore bugs: none. pin-shape: none.
+- **With PF2436's refit (check-undecided-12 slice 2).** The refit measures both images again where the accuracies leave no
+  band, before the sides are laid, so `slanted` reads the refit accuracies. On 15513's middle crease it brings them to
+  3.3e-6 and 3.4e-6: the least bound falls just under the allowance, and without a link a tube's bound (both accuracies
+  and its own) stays past it. So floored tubes are linked through their images wherever the images' gap is under the two
+  accuracies together, refit or not; other tubes are linked only where no band is left, as before.
+## ssi-contact-3 slice 1 as built (12-09, area-ssi-contact-3-1): a crossing pair forking on a knot line beside a tangency (PF2444, PF2445)
+
+`offset_tube_flare` shelled 6 (round cylinder r 2) and 2 (r 6) on PF2409's stack: the flare's offset wall continued ruled
+past its face (`u < 3`) runs tangent to the cylinder along a generator up to the knot line `u = 3`, and two crossings leave
+the tangency's end on the face's side so nearly side by side that the field is within its exact bound between them. The
+pin answers Crossing, Crossing, Tangent at one node ((94,-80,92) and (98,-80,92)); scx refused `Unresolved` (6: the
+crossings' piece answered as a floor whose far end met no floor; 2: the first piece past the knot line stalled `EdgeOn`
+on it, two crossings 4.5e-6 apart there). Ruled 12-09 (rulings.md): the floor route, on a stall on a knot line only.
+- `zeros::StallAt::knot`: the side of the cell, no rim, a stalled square lies on. `field::trace_or_floors`: a piece whose
+  floors are refused after a stall `EdgeOn` on a knot side asks `valley::piece` again in knot mode: its valley squares
+  on that side are split on where they would be left to the trace as crossings (to `MAX_DEPTH`).
+- `valley::fork`: a non-sliver floor whose near end meets exactly one other floor on a knot line and whose far end
+  (same axis, off the rim) meets none but holds exactly two loose crossing ends in its square's edge; `None` if more than
+  one floor is one. Asked only where `valley::chains` refused the floors.
+- `field::knot_fork`: the node is proved, not assumed: the field over the floor's piece between the knot line and its
+  far line has its second partial across strictly signed (`strict_sign`), so along the knot line it has one critical
+  point over the stretch both floors' squares share, and both floors' certified meets (`FloorEnd::reach`) must lie in it.
+  That point is the node (`KnotNode`), and `valley::chains` is asked again with it as a node test.
+- `field::crossing_roots`: each crossing runs from its loose end to the node over the fork floor's vertices moved,
+  along their lines across the floor, to the field's zero on the crossing's side (one per line by the convexity; signs
+  certified at the bisection's ends; the knot-line vertex, the node, and any vertex where the signs are not certified
+  stay the floor's). The floor itself lies up to the coincidence off the surfaces (5.4e-6 in the 2 thick case against
+  the replacement's 5e-6 bar), the zeros by their rounding.
+- `field::on_seam_sides`: the tangent lies on the cylinder's seam (its `u` in length, period = the face's width), and its
+  feet fell either side by their rounding: 533 seam-cut branches for the pin's one. For a fork's chains only, each run
+  of vertices on the seam within their bounds takes the side of its neighbour off it.
+Result (pin probe at ba1011fe0d, order 1): both cases Crossing, Crossing, Tangent at one node, node and rim ends within
+1e-5 of the pin's; every branch certified on both surfaces (on_surface at most 1.25e-6 on the crossings, against the replacement's 5e-6), `owed` None; the
+crossings lie off the pin's exact crossings by at most 2.2e-6 mm (by the node). Route census over the whole scx-ssi
+program (529 tests): the knot retry of `valley::piece` runs in `crossing_nodes_are_traced_through` (4x) and
+`the_field_path_answers_the_sm0_nodes` (2x) and gives no floors there (the stall stands, as before); `valley::fork` is
+asked in 5 other tests and finds none; the fork and the seam sides act only in the two new tests.
+Op level (on PF2409's stack): `offset_tube_flare` six_thick now builds and passes (its whole test 429 s in the dev
+profile); two_thick gets past this pair (edge 10) and refuses `Unresolved` at edge 22, the mirrored pair at
+(8,-80,2) (cylinder r 6 about x through (8,0,8), wall knot `u = 8`, ruled past it): there the crossings stall `EdgeOn`
+1.1e-6 short of the knot line inside the face's cell, not on it, so this slice's route (a stall on a knot line only) is
+not taken. Left for the next slice.
+Cost (instructions:u, one pinned core, dev profile, best of 2): scx-ssi `general::` tests 1309.42G -> 1309.38G (no
+change); the six pair 12.03G (refused) -> 15.86G (answered); the two pair 0.145G (refused) -> 4.37G (answered). The
+floor's chords are cut to the crossing's spacing because it is cheaper: uncut, 18.33G and 6.66G.
+Tests: `general::tests::knot_fork` (the two dumped pairs, `pf2444_flare_{six,two}.txt`, against the pin's three curves:
+node and rim ends within 1e-5, 41 samples a branch on both surfaces within 1e-5). Removed: none.
+sampled: none. retries: none (the knot mode of `valley::piece` runs once, only where the plain pass refused after an
+`EdgeOn` stall on a knot side; it is a different question on the same piece, declared here). solidcore bugs: none.
+pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes from its marcher).
