@@ -249,12 +249,41 @@ fn splits_at(
         if cones && !(cone(&a) && cone(&b)) {
             return None;
         }
+        // an edge along the seam of either face's closed surface is no split the pin takes
+        // out (its `is_topological`, cheap test 4: an iso-line of a closed direction on the
+        // domain's boundary): the vertex is a corner of the solid (row PF2363). Kept here where
+        // the seam runs on at its far end between two other faces, so each piece keeps a face
+        // of its own beyond it, as in the pin; elsewhere it is taken out as before (a choice
+        // past the pin: one face beyond both pieces, the twin a turned seam gives, #26811)
+        if [a.id(), b.id()]
+            .into_iter()
+            .any(|f| crate::split_back::on_seam_of(body, e, f))
+            && runs_on(body, e, v, [a.id(), b.id()])
+        {
+            return None;
+        }
         if !covers.one(body, a, b, cx) {
             return None;
         }
         out.push(e.id());
     }
     Some(out)
+}
+
+/// Whether split `e` (between faces `pieces`), at its end away from `v`, meets two or more
+/// faces other than its pieces: the split's line runs on between them. Reads only.
+fn runs_on(body: &Brep, e: scx_brep::Edge<'_>, v: VertexId, pieces: [FaceId; 2]) -> bool {
+    let Some(w) = e.ends().into_iter().find(|&w| w != v) else {
+        return false;
+    };
+    let Some(vertex) = body.vertex(w) else {
+        return false;
+    };
+    let mut others = BTreeSet::new();
+    for x in vertex.edges() {
+        others.extend(x.fins().map(|f| f.face).filter(|f| !pieces.contains(f)));
+    }
+    others.len() >= 2
 }
 
 /// The spline faces proved to lie on the analytic surface of the face beside them, each with
