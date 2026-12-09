@@ -72689,3 +72689,67 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
+
+## PF2592 sweep-corner-arc-1 slice 1 as built (12-06, area-sweep-corner-arc-1-1): a merge asks two planes' coincidence both ways
+
+SolidCraft's `sweep` design (a handle: an 8 x 5 rectangle along a line, a three-point arc
+through `(8.787, 51.213)` and a line) refused in `scx_make::sweep` with "the runs of a sweep
+through a corner next to an arc piece were not cut and united: ... the pcurve writer refused a
+traced loop". The rounded through-point puts the arc's centre 6.9e-4 mm off `(30, 30)`, so the
+arc meets each line 2.3e-5 rad off its tangent. The section turned across that moves 1.1e-4 mm,
+past the zone, so the joint is a corner (`Path::reaching`), and the cornered route (module
+`sweep::cornered`) cuts and unites the runs. SolidCraft on the pin reads runs at its 1e-3 rad
+`smooth_runs` rule and sweeps the whole path through SMLib, which treats the joint as smooth.
+scx keeps the corner and builds it exactly.
+
+Cause: the union (`MergeFaces::AcrossOperandEdges`) met the arc run's exit lead wall (a plane,
+0.008 mm long) next to the last run's 30 mm wall (a plane 2.3e-5 rad from it) across their
+shared edge on the mitre. `build::coincide` asked the closed form whether the two surfaces
+coincide over their uv boxes. For two planes, `section::plane_plane` tests only the first
+face's box corners against the second plane, so the short face's box passed (within 2e-7 mm).
+The faces merged onto the short face's plane, and the long face's far edge stood 6.9e-4 mm off
+it: `PcurveWriteError::OffSurface`, reported as `BooleanDefect::Loops`. Fix: for two planes,
+`coincide` asks the closed form both ways, so the faces merge only when each box lies on the
+other plane. The closed form itself is unchanged.
+
+Two other placements were tried and dropped:
+- Asking both ways for every surface kind. CI failed scx-blend
+  `a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones`: the cone-cone closed form, with
+  the ring's shorter tab cone first, answers a transversal circle for two copies of one cone
+  (`rho = 14 - z / 5`, half angles 9e-16 apart), so the ring and tab walls stopped merging.
+  That order asymmetry is a separate cone-pair defect (suggested row in the report).
+- Making `section::plane_plane` itself require both boxes. scx-boolean
+  `a_wedge_a_millionth_steep_is_refused_not_emptied` then came back empty instead of
+  `ThinnerThanResolution`: the thin-lens guard reads the closed form's coincidence over the
+  first box. Changing the closed form is a wider question than this row.
+
+Mapping: none (an scx Boolean defect, not a pin function). Ledger rows moved: none.
+
+Tests (scx-make `sweep_corner_near_tangent`):
+- `a_rectangle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`: the handle builds
+  and checks Full-clean. Volume `40 L` and area `26 L + 80` to 1e-9 (L the path's length; the
+  centroid is on the path, the mitre's departure is third order in the half corner).
+- `tops_a_hair_apart_in_angle_stay_two_faces_in_a_union`: a 30 mm block and a 0.008 mm slab
+  whose top is turned 2.3e-5 rad about the shared edge, united both ways round. The result
+  has 7 faces (the tops apart, the other sides merged), checks Full-clean, and has the
+  closed-form volume.
+
+Removed: none.
+
+sampled: none. retries: none. slow-downs: one more closed form per pair of plane faces met
+across an edge, asked only when the first finds them coincident (cached per pair; `// perf:`
+at the site); measured below. solidcore bugs: none. pin-shape:
+none.
+
+Cost (instructions:u, one pinned core, best of 3, whole test as written: op + check + mass):
+
+| test | main | branch |
+|---|---|---|
+| sweep_corner_faces a_square_round_a_corner_into_an_arc_names_its_corner_faces | 51.226e6 | 51.273e6 (+0.09%) |
+| sweep_corner_faces a_circle_round_a_corner_into_an_arc_names_its_corner_faces | 991.744e6 | 991.744e6 |
+| sweep_corner_faces a_circle_round_a_corner_in_its_plane_checks_clean | 55.220e9 | 55.220e9 |
+| handle sweep (new) | 44.8e6 (refuses) | 121.5e6 (built, Full check and mass included) |
+| block and slab union (new) | 24.9e6 (refuses) | 31.0e6 (built) |
+
+The pin's op for the handle was not measured: on the pin it is SolidCraft's app sweep
+(`kernel-solidcore` `smooth_runs` then SMLib), and building that takes a SolidCraft build.
