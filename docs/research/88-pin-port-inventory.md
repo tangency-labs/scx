@@ -71876,6 +71876,37 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
   (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
   pin-shape: none (scx's own search; the pin's fit is sampled).
+## sweep-fit-cost-1 slice 1 as built (12-09): SD55, a chain off the path's square on its walls by kind
+
+SD55 (tier P). A plain open chain not square to a smooth open path at its start (tilted, or off the start and
+carried from where it lies) went to the procedural walls (`along::build`, PF1046): each wall a path sweep whose
+certified net fit was the whole op, 225.8M instructions round the quarter bend on main (370.8M when SD55 was filed)
+against the app's 5.13M. kc-make7 had already taught the walls by kind (`walls::Plan`) to sweep a tilted chain along
+any path of lines and arcs: each arc piece's wall the exact revolution of the segment's form, each line's the section
+moved along it, as the pin's `sweep_along_segments` builds them. `sweep_open` now sends the smooth open path there too.
+The procedural branch for plain chains is removed (a helix piece is refused `HelixPiece` by the walls as it was by
+`along::build`), with `along::holds`, which only chose between the two. Regions' oblique plain profiles still take the
+procedural walls (PF1046), unchanged.
+
+- Mapping: `sweep_along_segments (an open chain, smooth path) -> scx_make::sweep_open + sweep::walls` (whole). No pin
+  ledger key.
+- Outcomes: the same faces (two walls round the quarter, one sheet), now exact revolutions in place of path-sweep
+  fits within 5e-6; areas to 1e-10 of the closed-form truths and the app's, as before
+  (`a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies`, unchanged). The whole scx-make test program
+  passes.
+- Fit enclosure (the brief's expected route), measured and not taken: an order-4 Taylor form (`partials_over_deep`)
+  for path sweeps took SD55 -31% but SD25 +11%; separable jets (motion in `u` times profile in `v`) doubled both. SD25's
+  fits stop at 38x4 knots either way: its refinement is driven by the fit error, not the proof. SD25 stays open.
+- Tests: `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_exact_revolutions` (was
+  `..._are_banded_on_their_definitions`): both ways, every wall a `Revolution`, the Full check silent. Its pad
+  assertion is removed on purpose (the walls are no longer fits); PF2461's band on definitions keeps a driver in the
+  new `sweep_along::a_tilted_square_s_procedural_walls_are_banded_on_their_definitions` (a square tilted 0.1 round the
+  bend: four path-sweep walls whose neighbours' pads leave no band, the Full check silent).
+- Found: the crease between an open chain's procedural walls under a twist, an end scale or an upright direction is
+  left undecided (`SsiRefused`, `Procedural`) by the check: PF2580, already on main.
+
+**Cost.** Op alone, instructions:u, one pinned core, best of 3: round the quarter bend 225.8M -> 0.40M (app 5.13M).
+sampled: none. retries: none. slow-downs: none (less work on every case moved). solidcore bugs: none. pin-shape: none.
 
 ### planar-point-eval port slice 1 as built (12-06, area-planar-point-eval-1-1): PF1618 / SD85, a plain point evaluator
 
