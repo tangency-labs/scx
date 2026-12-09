@@ -8,6 +8,7 @@
 
 use core::fmt;
 
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 use crate::error::{MeshError, MeshRefusal};
@@ -50,28 +51,43 @@ impl fmt::Display for TriangleId {
 
 /// Indexed triangles, manifold: each edge used once or twice (twice opposite ways), each
 /// vertex's triangles one fan. A triangle's corners run counter-clockwise about its
-/// normal. Closed or not: [`TriMesh::check_closed`] says.
+/// normal. Closed or not: [`TriMesh::check_closed`] says. Its [`TriMesh::accuracy`] is how
+/// far each coordinate of a position may lie from the value it stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriMesh {
     positions: Vec<Point3>,
     triangles: Vec<[VertexId; 3]>,
+    /// The rounding the positions were stored with (0: exact).
+    accuracy: Length,
     /// The first edge one triangle alone uses, in edge order, as that triangle runs it.
     open: Option<[VertexId; 2]>,
 }
 
 impl TriMesh {
     /// The mesh of `positions` and `triangles`, checked manifold. The caller gives indices
-    /// into `positions` and no triangle with a repeated vertex.
+    /// into `positions` and no triangle with a repeated vertex, and the `accuracy` the
+    /// positions carry (0 for exact ones, at least 0 and finite).
     pub(crate) fn checked(
         positions: Vec<Point3>,
         triangles: Vec<[VertexId; 3]>,
+        accuracy: Length,
     ) -> Result<Self, MeshError> {
         let open = check(&triangles)?;
         Ok(Self {
             positions,
             triangles,
+            accuracy,
             open,
         })
+    }
+
+    /// How far each coordinate of a position may lie from the value it stands for: 0 for
+    /// a mesh welded from exact points, the format's rounding for one read from a file
+    /// that rounded them ([`crate::stl::Facets::weld`]). Recognition widens its cap and
+    /// axis tests by it; at 0 they are exact as before.
+    #[must_use]
+    pub const fn accuracy(&self) -> Length {
+        self.accuracy
     }
 
     /// The vertices' positions, by [`VertexId::index`].

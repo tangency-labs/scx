@@ -60,8 +60,19 @@ pub enum Weld {
 /// [`MeshRefusal::NonManifoldVertex`]. An open mesh is accepted; [`TriMesh::check_closed`]
 /// tells it.
 pub fn weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError> {
-    let (positions, triangles) = indexed(soup, how, *doc)?;
-    TriMesh::checked(positions, triangles)
+    weld_at(soup, Length::ZERO, how, *doc)
+}
+
+/// [`weld`] of a soup whose coordinates carry `accuracy` (see [`TriMesh::accuracy`]):
+/// a vertex takes one of its corners' points exactly, so the mesh carries it too.
+pub(crate) fn weld_at(
+    soup: &[[Point3; 3]],
+    accuracy: Length,
+    how: Weld,
+    doc: Document,
+) -> Result<TriMesh, MeshError> {
+    let (positions, triangles) = indexed(soup, how, doc)?;
+    TriMesh::checked(positions, triangles, accuracy)
 }
 
 /// The vertices and triangles [`weld`] finds, before the manifold check: the work of `weld`
