@@ -71907,3 +71907,32 @@ procedural walls (PF1046), unchanged.
 
 **Cost.** Op alone, instructions:u, one pinned core, best of 3: round the quarter bend 225.8M -> 0.40M (app 5.13M).
 sampled: none. retries: none. slow-downs: none (less work on every case moved). solidcore bugs: none. pin-shape: none.
+
+### planar-point-eval port slice 1 as built (12-06, area-planar-point-eval-1-1): PF1618 / SD85, a plain point evaluator
+
+- New `scx_planar::SegmentPoints` (`segment_point.rs`), made by `Segment::points()`: the segment's parameter (the one
+  of `Segment::point_at`) read once, then `point(s)` and `derivative(s)` in plain floating point, ends exact at 0 and
+  1. Line `a + d s`; arc, circle and ellipse arc `c + A cos φ + B sin φ`, `φ = φ0 + sweep s` (the arc's radius the
+  two ends' mean, as the interval parameter's hull middle); cubic, held conic and Bezier by de Casteljau on the
+  homogeneous points with the pin's step `a + (b - a) t`, the derivative `(N' - P D') / D` from the last level.
+- Pin -> scx: `prism::profile::Seg2::point_at -> scx_planar::SegmentPoints::point (whole)`; ledger key moved
+  replaced -> ported. `Segment::point_at`/`derivative_at` keep the certified interval middle for every other caller.
+- Used in: `SegMeasure::at` (scx-sheetmetal; its `// perf:` SD85 note removed) and the cone chart's `Proof`
+  (prepared once per segment for `reach` and `follow`'s points and derivatives). Both read the point through
+  `hermite::Rates::slack` (64 ulps of the segment's size), the bound the pin's plain point is held to; the plain
+  points lie within that of the interval enclosure on every test segment (see test).
+- Bits: not identical to `point_at` (a plain evaluation cannot reproduce an interval middle). Over the test's 11
+  segments x 65 parameters, 69% of coordinates are bit-equal, 22% differ by 1 ulp, 4% by 2; the large ulp counts
+  (up to 1024) are coordinates near 0, where an ulp is far below the segment's size. Every point and derivative
+  lies within 64 eps x size of the interval enclosure (the test's bar, `Rates::slack`'s).
+  No sheet-metal result moves: scx-sheetmetal's tests and the difftest sheet groups pass unchanged.
+- Cost (instructions:u, one pinned core, best of 3, main 19f00b78 -> branch): chart test program 51.67M -> 29.04M
+  (-44%); seg 64.72M -> 63.97M, its `ends_splits_and_reverses_are_exact` 1.77M -> 1.02M (process floor ~0.71M). seg's
+  remaining cost is `lengths_contain_their_closed_forms` (61.7M): `Segment::part` reads its ends by `point_at` for
+  every halving. Moving `part`'s ends to the plain point measured 61.7M -> 39.0M on that test, but `part` is used
+  kernel-wide and its contract is "ends at `point_at`'s points"; not taken here (follow-up row).
+- Tests: `segment_point::tests::plain_points_lie_on_the_interval_enclosure_within_rounding` (line, two arcs, cubic,
+  two circles, hyperbola, ellipse arc, held/ellipse conic, degree-5 Bezier; points and derivatives against
+  `Param`'s enclosures), `plain_ends_are_the_segments_own`. None removed.
+- retries: none. slow-downs: none (the change removes work). sampled: none. solidcore bugs: none.
+  pin-shape: none (the pin's own plain evaluation, prepared once instead of per call).
