@@ -66,9 +66,12 @@ const QUARTER_SLACK: f64 = 1e-12;
 /// wall's net stood half the full check's allowance from its definition, and nothing read on
 /// it could settle a pair (row `PF2460`). solidcore's taper rules its walls to offsets fitted
 /// within a thousandth of the zone (`primitive_creation/p2/taper.rs`, `taper`); the
-/// certified fit at that aim costs about 7x the build (88 "check-walls-3 slice 1"), so a
-/// polynomial generator is to take the pin's route there instead (its offset row certified
-/// in one dimension, the wall ruled to it), row `PF2460` part 2.
+/// certified fit at that aim costs about 7x the build (88 "check-walls-3 slice 1"). The
+/// pin's route for a polynomial generator (its offset row certified in one dimension, the
+/// wall ruled to it) is row `PF2460` part 2.
+// perf: the walls' pairs, which the full check refused before asking anything, are now
+// asked: scx-taper general's Full checks 0.38 -> 6.68 s, its builds 4.98 -> 8.12 s
+// (docs/research/88 "check-walls-3 slice 1").
 const WALL_FIT: f64 = 0.1;
 
 /// An edge and the sense a loop runs along it.
