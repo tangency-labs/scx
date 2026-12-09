@@ -1563,6 +1563,7 @@ fn widened(mut t: Traced, pad: f64) -> Traced {
         if let CurveBound::ToIntersection(d) = b.certificate.curve {
             b.certificate.curve = CurveBound::ToIntersection(up(d));
         }
+        b.certificate.away = b.certificate.away.map(|a| a.map(up));
         b.certificate.on_surface = b.certificate.on_surface.map(|o| match o {
             OnSurface::Exact => OnSurface::Within(up(Length::ZERO)),
             OnSurface::Within(r) => OnSurface::Within(up(r)),
