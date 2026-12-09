@@ -71876,3 +71876,29 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
   (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
   pin-shape: none (scx's own search; the pin's fit is sampled).
+## check-feature-1 slice 1 as built (12-06, area-check-feature-1-1): PF2573, scx_check Scope::Feature
+
+Ruled 12-09 (`PF2570 CHECK SCOPE`): SolidCraft's per-feature check (the pin's `check(All)`, `AssertLevel::Level2`) costs what the pin's does, Full on request.
+
+- What it does: `scx_check::Scope::Feature` runs every test of `Scope::Full` but `cross::run` (FacesCross, ShellsTouch, and their undecided pairs: SsiRefused, FacesCross, FacesTangent). It keeps the ratio limit (WideVertex, WideEdge), LoopsCross/EdgesOverlap, TrimShape, CurveShape and every scope's certified gaps, clearance, tubes, radial order, surface health and loop nesting. `Scope::own_result()` (Full, Feature) and `Scope::face_pairs()` (Full) replace the `== Scope::Full` tests in `findings`, `gaps` and `tube`. The scope's doc says what it proves, what it leaves to Full, and why it matches or exceeds the pin's All: the pin asks no face-pair question at any level, and samples (edge test 13, vertex report 1, face test 38) what scx certifies.
+- Callers: `scx_rig::check::verdict` and `verdict_from` (SolidCraft's rule, used by the rig replay and every difftest result check) now check at Feature. Tests that assert a clean result after an op keep `Scope::Full` (they are about correctness, crossing included). `scx-rig` `a_ruled_loft_from_a_comb_to_a_circle_crosses_itself` asks Full for its FacesCross itself and the verdict for its RadialOrder.
+- Gate lists: `checks::KNOWN` pt-83948e54 -> `VerticesWithinCoincidence` (ShellsTouch dropped), pt-f2061158 -> `LoopsCross,RadialOrder` (FacesCross dropped), pt-d759922e removed (its only finding was PF2547's false FacesCross; now warned). `t_rig` `CHECK_ROWS` loft -> `RadialOrder` (PF2124), `rig_count.txt` 2570 line likewise. Verified locally with the slow lists on (`SCX_CHECKS_SLOW=1`): every KNOWN line holds as written.
+- Mapping: pin `solidcore_ops::check::Body::check_scoped` level All and `assert_valid::CheckLevel::code` -> `scx_check::Scope::Feature` (ledger notes appended; states unchanged).
+- Cost (instructions:u, one pinned core, check = stage minus op; Full and Feature on this tip, the pin's All cold from the 12-09 check-scope note, same pin):
+
+| case | Feature G | Full G | pin All G | Feature/pin | Full/pin | Full/Feature |
+|---|---|---|---|---|---|---|
+| r3669 | 0.229 | 3.24 | 0.077 | 3.0x | 42x | 14x |
+| duct | 0.008 | 0.016 | 0.035 | 0.24x | 0.45x | 2x |
+| p1212 | 1.120 | 22.98 | 0.212 | 5.3x | 108x | 21x |
+| star14 | 1.003 | 34.50 | 0.232 | 4.3x | 149x | 34x |
+| r16806 | 2.817 | 52.32 | 0.270 | 10.4x | 194x | 19x |
+| l3495 | 3.555 | 77.81 | 0.222 | 16.0x | 351x | 22x |
+| rail | 2.260 | 164.85 | 1.255 | 1.8x | 131x | 73x |
+| p1224 | 1.153 | 682.71 | 0.451 | 2.6x | 1514x | 592x |
+| notch | 6.168 | 737.14 | 1.285 | 4.8x | 574x | 120x |
+
+  No finding and nothing undecided under Feature on any of the nine. The remaining 0.24x-16x over the pin is `gaps::run` (certified gaps where the pin samples 20 points); carrying the op's gap proofs is the way down, not dropping tests.
+- Slow lists (`checks_slow.txt`, 396 pin-test lines): with Feature and `SCX_CHECKS_SLOW=1`, booleans_pin_tests checks all 1295 bodies in 1053 s (2 threads, loaded host; 53 still at 10 s or more), 1175 clean, 117 warned, 3 fail (the KNOWN three); fillets_pin_tests 1520 bodies in 505 s (8 at 10 s or more), 1511 clean, 7 warned, 2 fail: the KNOWN pt-5cba2cbe and **pt-641ebe9be4ffa493#0** (`CurveShape:InnerPoles,CurveShape:Radius,TrimShape:Sharp`, 101 s), slow-listed so never checked on main; not a face-pair kind, so not from this change. Pruning the slow lists of bodies now under 10 s is a follow-up.
+- tests: added `faces_cross::feature_asks_everything_but_the_face_pairs` (the poking cavity: Full 4 FacesCross, Feature clean; with a floor edge 0.2 wide Feature fails on that WideEdge alone, Full's list less its crossings; the ShellsTouch-only cavity clean under Feature) and `faces_cross::feature_and_full_agree_where_no_faces_cross` (five testkit kinds clean under both; a block with a wide edge fails both identically). Changed: `a_ruled_loft_from_a_comb_to_a_circle_crosses_itself` (Full for the crossing). Removed: none.
+- sampled: none. retries: none. slow-downs: none; the per-feature check costs 1/2 to 1/592 of Full on the loft-shell cases. solidcore bugs: none. pin-shape: none.
