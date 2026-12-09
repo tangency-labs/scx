@@ -70958,3 +70958,45 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 `circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
+## trace-first-span-1 slice 1 as built (12-06, area-trace-first-span-1-1): PF2552, a span cut short does not seed the next step
+
+**Cause.** `Tracer::march` sized each step after the first by `grow` from the last span's
+certified bound: `took * (aim / bound)^(1/4)`, at most twice `took`. A span's bound never falls
+below the proof's rounding, however short the span. So a span cut short at a break (a spine
+knot, a formula line) a few units in the last place long gave the next step only a few ulps
+times a modest factor, and every later step could only double from there: the CTS1-1 creep.
+CTS1-1's `middle_on_knot` stopped the one case it met (a middle within two ulps of a knot);
+a knot 3 or more ulps off the middle, or any other short first span, still crept.
+
+**Fix.** `trace::after_cut`: after a span cut short at a break, the next step is sized by the
+span before it (the one that sized the cut step), unless the cut span allows a longer one.
+Each bound caps the fourth-order term from above, so the evidence that allows the longer step
+is the tighter one. On a leg's first span nothing came before, so the next step is sized as a
+first span is (no `Last`): by the step rule at its knot alone, and `knot_aimed` treats it as a
+first span (cut by the aim). Every span is still proved by the same certified test; only the
+step size changes. No bar, tolerance or retry.
+
+**middle_on_knot stays (measured).** With `after_cut` and the march started at the plain
+middle, both twisted-sweep corner bodies (K 0.3, K 1) lose the Sharp finding (the creep) but
+keep `TrimShape Slow` at t 6.005783779986975, speed 0 (the one-ulp span itself: its cubic's
+control points coincide). So the snap is still needed for the sliver; it is no longer what
+stops the creep. Its doc says so. A start a few ulps further off a knot still leaves a sliver
+of a few ulps (no creep now); whether those also read Slow is untested (no case found).
+
+**Results.** blend_replay, fillets corpus, fillets pin tests and bt fillets count files: no
+row moves (run blessed, then compared). pt-3b55f1bc13b899e2#0 and pt-9c4050fffb0588f5#0 read
+built certified on both main and the branch (the count file still says sampled RibTrace;
+better outcomes don't fail it, so main's file is stale there; left for a bless).
+
+**Cost** (instructions:u, one pinned core, best of 3, whole test program run filtered to the
+case, debug test profile): twisted sweep K 0.3: main 226.956e9, branch 226.940e9 (-0.007%);
+K 1: main 279.668e9, branch 279.659e9 (-0.003%); pt-3b55f1bc13b899e2: main 72.9436e9,
+branch 72.9439e9 (+0.0005%). Noise. `after_cut` adds two `grow` calls per cut-short span.
+
+**Tests.** Added `trace::tests::a_first_span_cut_short_at_a_knot_does_not_seed_the_next_step`:
+a straight two-piece spine between two planes, marched from 3 and 10 ulps short of its knot;
+on main 46 spans where the march from the knot takes 2 (fails), on the branch at most one
+more. None removed.
+
+Mapping: no pin function moved (scx's own step control; the pin's sampled trace has no such
+bound). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
