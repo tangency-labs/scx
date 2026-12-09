@@ -69994,3 +69994,41 @@ fallback shape after a solve, per ruling 12-09 PF2521; not tagged, see the repor
 measured (the two cases -0.10% and -0.12%); added work: one Gauss-Newton solve per knot cut within
 the resolution of a lined vertex, and a spread scan of the two end pieces per NURBS `tangent_cone`
 (a handful of points). solidcore bugs: none. pin-shape: none.
+
+## certify-rim-corner-3 slice 1 as built (12-06, area-certify-rim-corner-2-1): PF2521, a re-solve falls through only on a decided answer
+
+Continues certify-rim-corner-2 slice 1 (same branch, rebased on main). Ruling 12-09 (PF2521 knot-arm
+fallthrough, as amended): in certify.rs's Knot arm the re-solve of a lined vertex on a second knot line
+may fall through to slice 1's handling only on a decided answer; a solve that did not converge refuses
+by name. `on_both_lines` now returns `Result<Join, SsiError>`:
+- `Join::Both(vertex)`: the gap left meets the corrector's bar for a solved vertex (as before).
+- `Join::Apart` (falls through to slice 1's arms, PF2507's `beside` bar first): decided only (a) by
+  structure: the cut is on the vertex's own line family (two lines of one family never meet), or the
+  vertex is already on two lines (a third leaves one free coordinate for three equations); or (b) by a
+  converged solve with the gap past the bar. Converged means the last step taken was at the rounding of
+  the parameters (`4 eps (max |param| + 1)`, the corrector's stop), or the gap's gradient along both free
+  coordinates is within its rounding (`|c_i . d| <= |c_i| 16 eps reach`, the corrector's floor): the
+  nearest points of the two lines.
+- `Err(SsiError::Uncertified { at: v.p })`: any other end (a singular or diverging Gauss-Newton step, a
+  step off the surfaces, a failed evaluation, no normal or frame at the vertex). Before, all of these
+  returned `None` and fell through.
+
+Tests: `certify::tests::a_second_knot_line_joins_only_on_a_decided_answer` (ball and plane, the lines'
+crossing 0.47 d off the ball: d 1e-9 joins, 1e-7 (past the bar, inside the resolution: PF2507's band)
+and 1e-5 fall through as converged; the cut's own family falls through), and
+`certify::tests::a_second_knot_line_solve_that_stops_short_refuses` (two planes whose knot lines both
+run along y: the system is singular at a start whose points differ along y, so the solve stops short
+and refuses `ssi_uncertified` at the vertex). PF2507's test is unchanged and passes. Removed: none.
+
+Results (local, branch tip on main 21623a3f): t_rig (full), fillets pin tests, fillets corpus and
+booleans pin tests land as their count files. A side-channel count (prints, not committed) over those four
+runs: 763 re-solves joined (`Both`), 1 converged fall-through (booleans pin tests, gap 5.0e-6 at res 1e-5,
+past the bar, gradient within its rounding), 0 structural fall-throughs, 0 refusals: no case reaches the new
+refusal. Cost (instructions:u, one pinned core, best of 3, the filtered fillets pin-test run including the
+harness; no op-only split): pt-062092aada2c187e 41,425,647,266 (main) -> 41,379,999,340 (-0.11%),
+pt-bac8e6ead49a6121 41,434,462,742 -> 41,390,950,086 (-0.10%).
+
+sampled: none. retries: none (the fall-through after a converged solve is a decided answer, ruling 12-09 as
+amended; an unconverged solve now refuses instead of falling through). slow-downs: none measured (-0.10%,
+-0.11%); added work: one gradient check after a solve that ends past the bar (two dot products).
+solidcore bugs: none. pin-shape: none.
