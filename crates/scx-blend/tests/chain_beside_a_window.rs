@@ -507,3 +507,86 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
         assert!(solid(&c), "{c:?}");
     }
 }
+
+/// Row `PF101`, where the kept sheet's boundary lies (the pin's `trim_sheet_into`, step 4's
+/// "the target faces it lies on", and its bound of the chain's open ends): the sheet is cut
+/// at the chain's end at the slot's back corner by the back wall's plane continued, so that
+/// end lies past the wall in the material; every other free edge lies on the faces of the
+/// part named, a crease on the face that cut it and a rail on its support.
+#[test]
+fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let edges = vec![
+        edge(&b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(&b, p, q),
+        edge(&b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
+        section: Section::Chord,
+    };
+    let tol = Document::default().resolution().approx();
+    let inside = with_cx(|cx| {
+        let sheet = scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx)
+            .unwrap()
+            .expect("the sheet");
+        sheet.inside(&b, cx).unwrap().expect("pieces inside")
+    });
+    let kept = inside.body();
+    let free = kept.edges().filter(|e| e.fins().count() == 1).count();
+    assert_eq!(inside.on().len(), free);
+    let off = |f: scx_brep::FaceId, x: Point3| {
+        let surf = b.face(f).unwrap().surface();
+        let inv = surf
+            .invert(x, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        (surf.point(inv.foot().at) - x).length()
+    };
+    let mut past = 0;
+    for (e, lies) in inside.on() {
+        let x = kept.edge(*e).unwrap();
+        let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
+            panic!("a collapsed edge");
+        };
+        // its ends and middle on each named face's surface
+        let at = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+        match lies {
+            scx_blend::Lies::On(faces) => {
+                assert!(!faces.is_empty());
+                for &f in faces {
+                    for x in at {
+                        assert!(off(f, x) <= tol.mm(), "{e:?} {f:?} {x:?}: {}", off(f, x));
+                    }
+                }
+            }
+            scx_blend::Lies::Past(f) => {
+                past += 1;
+                // the back wall: the plane y = BACK's, through the slot's back corner
+                let scx_surface::Surface::Plane(pl) = b.face(*f).unwrap().surface() else {
+                    panic!("the back wall is a plane");
+                };
+                let z: Vec3 = *pl.frame().z();
+                assert!(z.cross(Vec3::new(0.0, 1.0, 0.0)).length() < 1e-9, "{z:?}");
+                assert!((pl.frame().origin().y - BACK[1]).abs() < 1e-9);
+                for x in at {
+                    assert!(off(*f, x) <= tol.mm(), "{x:?}");
+                }
+                // past the wall, in the material beside the slot
+                let c =
+                    scx_bodyq::classify_point(&b, at[1], &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                assert!(
+                    matches!(c, scx_bodyq::PointClass::In(r) if r != scx_brep::RegionId::OUTSIDE),
+                    "{c:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(past, 1);
+}
