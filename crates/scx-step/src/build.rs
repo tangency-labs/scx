@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId, VertexId};
+use scx_brep::{Brep, Document, EdgeId, Entity, VertexId};
 use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -37,7 +37,9 @@ use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::skeleton::{boolean, get, reference, refs, wrong};
-use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
+use crate::{
+    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, SolidOrSheet, StepError, read,
+};
 
 mod curveless;
 mod slivers;
@@ -481,6 +483,7 @@ fn finished(
     cx: &mut Cx<'_>,
     work: &mut Budget,
 ) -> Result<Built> {
+    let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
@@ -517,6 +520,86 @@ fn finished(
         stitch,
         surfaces: None,
     })
+}
+
+/// `body` with its copies of one line where it touches itself joined into one edge of four
+/// fins ([`scx_stitch::join_touching`], all or nothing), the import's form of a self-touch
+/// a file wrote with an `EDGE_CURVE` for each side (row PF2257; the pin glues them in every
+/// Boolean, `glue_self_touching_edges`). The join is made once, where the body is built, as
+/// `scx_import_sc` makes it where a record is opened, so the body given is finished. Each
+/// file entity of an absorbed edge or vertex is listed against the one kept, and each joined
+/// pair is noted ([`Note::CopiesJoined`]).
+fn joined_touching(
+    body: Brep,
+    parts: &mut Assembled,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Brep> {
+    // perf: every built body pays join_touching's vertex sweep (about 2,000 instructions a
+    // vertex, as on opening a record); bodies with nothing to join stop there, untouched.
+    let touching = cx
+        .metered(work, |cx| scx_stitch::join_touching(&body, cx))
+        .map_err(BuildError::Stitch)?;
+    let Some(t) = touching else {
+        return Ok(body);
+    };
+    let edge_into: BTreeMap<EdgeId, EdgeId> = t
+        .done
+        .changes
+        .edges
+        .merged
+        .iter()
+        .flat_map(|m| m.absorbed.iter().map(move |&a| (a, m.survivor)))
+        .collect();
+    let vertex_into: BTreeMap<VertexId, VertexId> = t
+        .done
+        .changes
+        .vertices
+        .merged
+        .iter()
+        .flat_map(|m| m.absorbed.iter().map(move |&a| (a, m.survivor)))
+        .collect();
+    let entity_of = |id: EdgeId| parts.edges.iter().find(|e| e.1 == id).map(|e| e.0);
+    for &(kept, copy) in &t.joined {
+        if let (Some(kept), Some(copy)) = (entity_of(kept), entity_of(copy)) {
+            parts.notes.push(Note::CopiesJoined {
+                edges: [kept, copy],
+            });
+        }
+    }
+    for e in &mut parts.edges {
+        e.1 = edge_into.get(&e.1).copied().unwrap_or(e.1);
+    }
+    for v in &mut parts.vertices {
+        v.1 = vertex_into.get(&v.1).copied().unwrap_or(v.1);
+    }
+    // A join that moved past a copy's reach raised it: each file entity of the one kept.
+    for r in &t.done.report.raised {
+        let entities: Vec<u64> = match r.entity {
+            Entity::Edge(id) => parts
+                .edges
+                .iter()
+                .filter(|e| e.1 == id)
+                .map(|e| e.0)
+                .collect(),
+            Entity::Vertex(id) => parts
+                .vertices
+                .iter()
+                .filter(|v| v.1 == id)
+                .map(|v| v.0)
+                .collect(),
+            _ => Vec::new(),
+        };
+        parts
+            .raised
+            .extend(entities.into_iter().map(|entity| Raise {
+                entity,
+                gap: GapKind::CopyToCopy,
+                before: r.before.length().mm(),
+                after: r.after.length().mm(),
+            }));
+    }
+    Ok(t.done.body)
 }
 
 /// The body's allowance as [`Assembler::allowance`].
