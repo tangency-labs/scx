@@ -1,0 +1,17 @@
+# Written for solidcorex.
+[package]
+name = "scx-forms-model"
+description = "solidcorex: a Forms control cage as plain data (points, faces, creases, corners, pins, seams, symmetry), its primitive cages and edits, Catmull-Clark refinement and limit stencils, on scx-num only, so an application can share the cage without linking the kernel"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Base crates only (PF2556): no NURBS, surfaces or topology. scx-forms re-exports every type
+# here, so `scx_forms::cage` and `scx_forms::subdivision` paths are unchanged.
+[dependencies]
+scx-num = { path = "../scx-num" }
+
+[lints]
+workspace = true

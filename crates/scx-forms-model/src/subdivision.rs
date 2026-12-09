@@ -3,7 +3,7 @@
 // 08ddd4cd09), which has no upstream.
 // Changes: positions are `Point3` (the stencils sum their coordinates as `Vec3`s, in the pin's
 // order) and directions `Vec3`; the pin's `bad` is `crate::error::invalid`, and its budget
-// refusals are `FormsError::TooLarge`; a mirror axis is an `Axis` (the pin's index, `None`
+// refusals are `CageError::TooLarge`; a mirror axis is an `Axis` (the pin's index, `None`
 // past 2).
 //! Coordinate stencils used by an editable Catmull–Clark cage.
 
@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::vector3d::{Axis, Point3, Vec3};
 
-use crate::curves::segment_direction;
-use crate::error::{FormsError, Result, invalid};
+use crate::error::{CageError, Result, invalid};
+use crate::segment_direction;
 
 const OP: &str = "subdivision";
 const TRIM_OP: &str = "subdivision::trim_wall";
@@ -32,8 +32,9 @@ pub struct StepEdge {
 pub const MAX_STEP_POINTS: usize = 600_000;
 /// Maximum number of source faces in one evaluation step.
 pub const MAX_STEP_FACES: usize = 500_000;
-/// The permanent sharpness of a crease that never decays (the pin's ten).
-const PERMANENT: f64 = 10.0;
+/// The sharpness of a crease or corner that never decays (the pin's ten): the limit surface
+/// keeps it sharp at every level.
+pub const PERMANENT: f64 = 10.0;
 /// The most edges at one vertex (the pin's valence 65) and faces in its fan (64).
 const MAX_VALENCE: usize = 65;
 const MAX_FAN: usize = 64;
@@ -52,12 +53,12 @@ const CONVERGED: f64 = 1e-12;
 ///
 /// # Errors
 ///
-/// [`FormsError::TooLarge`] for no point or more than [`MAX_STEP_POINTS`];
-/// [`FormsError::Invalid`] for a point or a centre not finite.
+/// [`CageError::TooLarge`] for no point or more than [`MAX_STEP_POINTS`];
+/// [`CageError::Invalid`] for a point or a centre not finite.
 pub fn centroid(points: impl ExactSizeIterator<Item = Point3>) -> Result<Point3> {
     let count = points.len();
     if !(1..=MAX_STEP_POINTS).contains(&count) {
-        return Err(FormsError::TooLarge {
+        return Err(CageError::TooLarge {
             op: "subdivision::centroid",
         });
     }
@@ -115,7 +116,7 @@ fn validate_step_incidence(
                 .ok_or_else(|| bad("invalid subdivision endpoint"))?;
             *degree += 1;
             if *degree > MAX_VALENCE {
-                return Err(FormsError::TooLarge { op: OP });
+                return Err(CageError::TooLarge { op: OP });
             }
         }
     }
@@ -230,8 +231,8 @@ fn bad_edge(edge: &StepEdge, points: usize, faces: usize) -> bool {
 ///
 /// # Errors
 ///
-/// [`FormsError::TooLarge`] past [`MAX_STEP_POINTS`] outputs, [`MAX_STEP_FACES`] faces or a
-/// vertex valence of 65; [`FormsError::Invalid`] for an incidence that breaks the contract
+/// [`CageError::TooLarge`] past [`MAX_STEP_POINTS`] outputs, [`MAX_STEP_FACES`] faces or a
+/// vertex valence of 65; [`CageError::Invalid`] for an incidence that breaks the contract
 /// (faces of 3 to 32 vertices, one or two faces per edge, consistent winding, connected
 /// vertex fans) or a coordinate not finite.
 #[expect(clippy::too_many_lines, reason = "the pin's one stencil pass")]
@@ -247,9 +248,9 @@ pub fn step_points(
         .len()
         .checked_add(edges.len())
         .and_then(|n| n.checked_add(faces.len()))
-        .ok_or(FormsError::TooLarge { op: OP })?;
+        .ok_or(CageError::TooLarge { op: OP })?;
     if size > MAX_STEP_POINTS || faces.len() > MAX_STEP_FACES {
-        return Err(FormsError::TooLarge { op: OP });
+        return Err(CageError::TooLarge { op: OP });
     }
     if points.is_empty()
         || faces.is_empty()
@@ -412,11 +413,11 @@ pub fn step_points(
 ///
 /// # Errors
 ///
-/// [`FormsError::TooLarge`] past the step's limits, [`FormsError::Invalid`] for a point not
+/// [`CageError::TooLarge`] past the step's limits, [`CageError::Invalid`] for a point not
 /// finite or a triangle naming a missing point.
 pub fn vertex_normals(points: &[Point3], triangles: &[[u32; 3]]) -> Result<Vec<Vec3>> {
     if points.len() > MAX_STEP_POINTS || triangles.len() > 2 * MAX_STEP_FACES {
-        return Err(FormsError::TooLarge {
+        return Err(CageError::TooLarge {
             op: "subdivision::vertex_normals",
         });
     }
@@ -526,7 +527,7 @@ pub struct TrimWallGeometry {
 ///
 /// # Errors
 ///
-/// [`FormsError::Invalid`] for a displacement not finite, shorter than `1e-9` or past
+/// [`CageError::Invalid`] for a displacement not finite, shorter than `1e-9` or past
 /// 200000 mm in a coordinate.
 pub fn validate_trim_wall_delta(delta: Vec3) -> Result<()> {
     if !delta.is_finite()
@@ -556,7 +557,7 @@ pub fn move_trim_wall(delta: Vec3, offset: Vec3) -> Result<Vec3> {
 ///
 /// # Errors
 ///
-/// As [`validate_trim_wall_delta`]; [`FormsError::Invalid`] for fewer than two or more than
+/// As [`validate_trim_wall_delta`]; [`CageError::Invalid`] for fewer than two or more than
 /// a million stations, a position past 100000 mm, or a displacement along the seam.
 pub fn trim_wall(base: &[Point3], controls: [Point3; 2], delta: Vec3) -> Result<TrimWallGeometry> {
     let bad = |why| invalid(TRIM_OP, why);
