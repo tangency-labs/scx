@@ -228,3 +228,296 @@ pub fn collapse_run<const D: usize>(
         hull,
     })
 }
+
+/// `a x + y`, coordinate by coordinate.
+fn axpy<const D: usize>(a: f64, x: &[f64; D], y: &[f64; D]) -> [f64; D] {
+    let mut out = *y;
+    for (o, &v) in out.iter_mut().zip(x) {
+        *o += a * v;
+    }
+    out
+}
+
+/// A curve with one window refitted smooth ([`smooth_window`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SmoothedWindow<const D: usize> {
+    /// The curve, on the source's domain, its ends the source's to the bit.
+    pub curve: NurbsCurve<D>,
+    /// A certified bound, in the curve's own coordinates, of how far it is from the source at
+    /// every parameter, every rounding counted ([`crate::deviation::distance_within`]).
+    pub moved: f64,
+    /// The parameters over which it may differ from the source: the window and the spans
+    /// the knot insertions at its ends recompute. Outside them it is the source to the bit.
+    pub over: [f64; 2],
+    /// The box of the source's and the curve's control points over `over`, `[lo, hi]` per
+    /// coordinate: both curves lie in it there.
+    pub hull: [[f64; 2]; D],
+}
+
+/// The clamped polynomial curve `c` with its window `[s, e]` replaced by one smooth piece: the
+/// Bezier of `c`'s degree `p` through `C(s)` and `C(e)` (PF2478, 12-09 ruling). At an end
+/// inside the domain its first derivative is `c`'s from the piece kept (from below at `s`,
+/// from above at `e`), so the curve is `C^1` there (the derivatives agree to rounding; the
+/// end is held `p` times). At a domain end it is free: the derivative a parabola through both
+/// points with the other end's derivative has there, the least curvature that end allows (a
+/// trace's end direction inside a run of spans under its floor is not one the march
+/// determined: it ends in a node or a rim the march halved into). The inner control points
+/// lie on the segment between the second and the second-to-last. Every C0 joint and short
+/// span inside the window is gone. The bound is the certified distance to the source over
+/// [`SmoothedWindow::over`].
+///
+/// `None` where `c` is rational with a weight other than 1, not clamped, of degree under 3
+/// (no Bezier meets two tangents), `[s, e]` is not inside its domain and in order or is the
+/// whole domain, or a step fails to evaluate or bound.
+#[must_use]
+pub fn smooth_window<const D: usize>(
+    c: &NurbsCurve<D>,
+    [s, e]: [f64; 2],
+) -> Option<SmoothedWindow<D>> {
+    use crate::Approach;
+    if c.weights().is_some_and(|w| w.iter().any(|&x| x != 1.0)) {
+        return None;
+    }
+    let kv = c.knot_vector();
+    let p = c.degree();
+    if !kv.is_clamped() || p < 3 {
+        return None;
+    }
+    let knots = c.knots();
+    let (&lo, &hi) = (knots.first()?, knots.last()?);
+    if !(lo <= s && s < e && e <= hi) {
+        return None;
+    }
+    // (a polynomial curve: the weights, all 1, are dropped)
+    let src = NurbsCurve::new(kv.clone(), c.points().to_vec(), None).ok()?;
+    // both ends at the domain's: the whole curve, not a window
+    if s == lo && e == hi {
+        return None;
+    }
+    let mut r = src.clone();
+    for x in [s, e] {
+        if x > lo && x < hi {
+            let times = p.saturating_sub(r.knot_vector().multiplicity(x));
+            r = r.insert_knot(x, times).ok()?;
+        }
+    }
+    let (rk, rp) = (r.knots(), r.points());
+    let last = rp.len().checked_sub(1)?;
+    let at = |x: f64| -> Option<usize> {
+        if x == lo {
+            Some(0)
+        } else if x == hi {
+            Some(last)
+        } else {
+            rk.iter().position(|&q| q == x)?.checked_sub(1)
+        }
+    };
+    let (js, je) = (at(s)?, at(e)?);
+    // the Bezier: its ends the source's points at s and e after the insertions (shared with
+    // the pieces kept, and at a domain end the source's end to the bit), its legs along the
+    // derivatives
+    #[allow(clippy::cast_precision_loss)]
+    let pf = p as f64;
+    let h = e - s;
+    let (start, end) = (*rp.get(js)?, *rp.get(je)?);
+    // a kept end's derivative from the piece kept; a domain end's free: the one a parabola
+    // through both points with the other end's derivative has there (its least curvature)
+    let kept = |x: f64, side: Approach| -> Option<[f64; D]> {
+        let [_, d] = src.derivs::<2>(x, side).ok()?;
+        Some(d)
+    };
+    let free = |d: [f64; D]| -> [f64; D] {
+        axpy(-1.0, &d, &axpy(-1.0, &start, &end).map(|x| 2.0 * x / h))
+    };
+    let (d0, d1) = if s == lo {
+        let d1 = kept(e, Approach::Above)?;
+        (free(d1), d1)
+    } else if e == hi {
+        let d0 = kept(s, Approach::Below)?;
+        (d0, free(d0))
+    } else {
+        (kept(s, Approach::Below)?, kept(e, Approach::Above)?)
+    };
+    if !d0.iter().chain(&d1).all(|x| x.is_finite()) {
+        return None;
+    }
+    let q1 = axpy(h / pf, &d0, &start);
+    let q2 = axpy(-h / pf, &d1, &end);
+    let mut bez = Vec::with_capacity(p + 1);
+    bez.push(start);
+    for k in 1..p {
+        // (k = 1 and k = p - 1 the legs; between them on the segment)
+        #[allow(clippy::cast_precision_loss)]
+        let w = (k - 1) as f64 / (p - 2) as f64;
+        bez.push(axpy(w, &axpy(-1.0, &q1, &q2), &q1));
+    }
+    bez.push(end);
+    let mut pts = rp.get(..js)?.to_vec();
+    pts.extend_from_slice(&bez);
+    pts.extend_from_slice(rp.get(je + 1..)?);
+    let mut new_knots: Vec<f64> = rk.iter().copied().filter(|&q| q <= s).collect();
+    new_knots.extend(rk.iter().copied().filter(|&q| q >= e));
+    let curve = NurbsCurve::new(KnotVector::new(p, new_knots).ok()?, pts, None).ok()?;
+    // where the curves may differ: the window and the p spans either side whose points the
+    // insertions recompute
+    let breaks: Vec<f64> = knots
+        .iter()
+        .copied()
+        .fold(Vec::new(), |mut v: Vec<f64>, k| {
+            if v.last() != Some(&k) {
+                v.push(k);
+            }
+            v
+        });
+    // (an end already held p times, or the domain's, is inserted nowhere: the points before
+    // it are copied as they are)
+    let held = |x: f64| x == lo || x == hi || kv.multiplicity(x) >= p;
+    let below = if held(s) {
+        Some(s)
+    } else {
+        breaks.iter().rev().filter(|&&k| k < s).nth(p - 1).copied()
+    };
+    let above = if held(e) {
+        Some(e)
+    } else {
+        breaks.iter().filter(|&&k| k > e).nth(p - 1).copied()
+    };
+    let over = [below.unwrap_or(lo), above.unwrap_or(hi)];
+    let moved = crate::deviation::distance_within(&src, &curve, over).ok()?;
+    if !moved.is_finite() {
+        return None;
+    }
+    // the box: the source's control points whose basis meets `over`, and the curve's
+    let mut hull = [[f64::INFINITY, f64::NEG_INFINITY]; D];
+    let mut grow = |c: &NurbsCurve<D>| -> Option<()> {
+        let ks = c.knots();
+        let first = ks.iter().position(|&q| q > over[0])?.saturating_sub(p + 1);
+        let n = c.points().len();
+        let end = ks
+            .iter()
+            .rposition(|&q| q < over[1])
+            .map_or(n, |i| (i + 1).min(n));
+        for q in c.points().get(first..end)? {
+            for (b, &x) in hull.iter_mut().zip(q) {
+                b[0] = b[0].min(x);
+                b[1] = b[1].max(x);
+            }
+        }
+        Some(())
+    };
+    grow(&src)?;
+    grow(&curve)?;
+    Some(SmoothedWindow {
+        curve,
+        moved,
+        over,
+        hull,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::float_cmp, clippy::indexing_slicing)]
+
+    use super::smooth_window;
+    use crate::{Approach, KnotVector, NurbsCurve};
+
+    /// Two straight cubic pieces meeting in a right-angled corner at `t = 0.5`, cut at
+    /// `0.25` and `0.75` (C0 there, straight on).
+    fn corner() -> NurbsCurve<2> {
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]
+                .map(|s| [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s])
+        };
+        let mut pts = Vec::new();
+        for (a, b) in [
+            ([0.0, 0.0], [0.5, 0.0]),
+            ([0.5, 0.0], [1.0, 0.0]),
+            ([1.0, 0.0], [1.0, 0.5]),
+            ([1.0, 0.5], [1.0, 1.0]),
+        ] {
+            let l = line(a, b);
+            if pts.is_empty() {
+                pts.push(l[0]);
+            }
+            pts.extend_from_slice(&l[1..]);
+        }
+        let mut k = vec![0.0; 4];
+        for x in [0.25, 0.5, 0.75] {
+            k.extend([x; 3]);
+        }
+        k.extend([1.0; 4]);
+        NurbsCurve::new(KnotVector::new(3, k).unwrap(), pts, None).unwrap()
+    }
+
+    fn turn(c: &NurbsCurve<2>, k: f64) -> f64 {
+        let [_, l] = c.derivs::<2>(k, Approach::Below).unwrap();
+        let [_, r] = c.derivs::<2>(k, Approach::Above).unwrap();
+        scx_num::fmath::atan2(l[0] * r[1] - l[1] * r[0], l[0] * r[0] + l[1] * r[1]).abs()
+    }
+
+    /// Row PF2478: a corner's window is one smooth piece between the kept pieces' derivatives
+    /// (C1 at both ends, no corner left), the curve within its certified bound of the source
+    /// everywhere and the source's to the bit outside [`super::SmoothedWindow::over`]; at the
+    /// domain's end the window's end is free and its end point kept to the bit; the whole
+    /// domain, a degree under 3 and a rational weight are refused.
+    #[test]
+    fn a_corner_s_window_is_one_smooth_piece_within_its_bound() {
+        let c = corner();
+        assert!(turn(&c, 0.5) > 1.5);
+        let w = smooth_window(&c, [0.25, 0.75]).unwrap();
+        for k in [0.25, 0.75] {
+            assert!(turn(&w.curve, k) < 1e-12, "{k}");
+        }
+        assert!(!w.curve.knots().contains(&0.5));
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let (p, q) = (
+                w.curve
+                    .point(t, Approach::Above)
+                    .or_else(|_| w.curve.point(t, Approach::Below))
+                    .unwrap(),
+                c.point(t, Approach::Above)
+                    .or_else(|_| c.point(t, Approach::Below))
+                    .unwrap(),
+            );
+            let d = scx_num::fmath::hypot(p[0] - q[0], p[1] - q[1]);
+            assert!(d <= w.moved, "{t}: {d} > {}", w.moved);
+            if t < w.over[0] || t > w.over[1] {
+                assert_eq!(p, q, "{t}");
+            }
+        }
+        // (the right-angled corner cut by a cubic over half the curve: a few tenths)
+        assert!(w.moved > 0.05 && w.moved < 0.5, "{}", w.moved);
+        // both curves lie in the box over `over` (to the evaluation's rounding)
+        assert_eq!(w.over, [0.25, 0.75]);
+        for i in 0..=100 {
+            let t = 0.25 + 0.5 * f64::from(i) / 100.0;
+            for q in [
+                w.curve.point(t, Approach::Below).unwrap(),
+                c.point(t, Approach::Below).unwrap(),
+            ] {
+                assert!(
+                    w.hull
+                        .iter()
+                        .zip(q)
+                        .all(|(h, x)| h[0] - 1e-12 <= x && x <= h[1] + 1e-12),
+                    "{t} {q:?} {:?}",
+                    w.hull
+                );
+            }
+        }
+        let e = smooth_window(&c, [0.5, 1.0]).unwrap();
+        assert!(turn(&e.curve, 0.5) < 1e-12);
+        assert_eq!(e.curve.points().last(), c.points().last());
+        assert_eq!(smooth_window(&c, [0.0, 1.0]), None);
+        let quad = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0]],
+            None,
+        )
+        .unwrap();
+        assert_eq!(smooth_window(&quad, [0.25, 0.75]), None);
+    }
+}

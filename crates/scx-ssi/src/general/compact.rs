@@ -1,31 +1,34 @@
 // Written for solidcorex. Apache-2.0.
-//! A finished branch's runs of short spans collapsed (PF2150 slice 2, the pin's
-//! `topology::edgeuse::p3::compact_refused_trim` and `intersect::trace_refit::collapse_trace`,
-//! #28389, at the place scx writes a traced family; coordinator ruling (A) of 12-06).
+//! A finished branch's runs of short spans refitted smooth (PF2150, PF2478; coordinator
+//! rulings of 12-09: the compaction hook where a Branch finishes, with a smooth refit in place
+//! of the pin's collapse, `intersect::trace_refit::collapse_trace`, #28389).
 //!
-//! A march that halves its steps into a vertex or a rim leaves runs of spans a few millionths
-//! of the curve's domain long at its ends. Their control legs read in the body check as a
-//! radius under its floor (`CurveShape::Radius`) and, in a pcurve, as a sharp turn
-//! (`TrimShape::Sharp`), though the curve is smooth (`booleans_pin_tests` pt-ecf33cd2, PF2251).
-//! The pin collapses such runs where the check refuses a trim it has just dropped; scx has no
-//! dropped trim, and collapses them once where a branch is finished, before any consumer
-//! writes it, on a structural trigger: a span under [`SHORT_SHARE`] of the domain.
+//! A march that halves its steps into a node or a rim leaves runs of spans far shorter than
+//! the edge's accuracy, where the ill-conditioned crossing direction turns the curve by
+//! degrees over nanometres (26766#2: twenty-odd C0 joints of up to 4.7 degrees in the last
+//! 6.4e-6 mm before a tangent node, the end tangent 23 degrees off the incoming one). Their
+//! joints read in the body check as kinks (`CurveShape::Kink`), their legs as a radius under
+//! the floor (`CurveShape::Radius`, `TrimShape::Sharp`, PF2251). A collapse turns a run into
+//! one C0 joint and keeps its turn; here each run and its neighbourhood becomes one smooth
+//! piece, once, where a branch is finished, before any consumer writes it, on a structural
+//! trigger: a span under [`SHORT_SHARE`] of the domain and shorter in space than the bar.
 //!
-//! **What moves.** The 3D curve and both pcurves together ([`scx_surface::trace_refit`]), each
-//! run into one C0 joint, every member within its certified collapse bound of its source: `e`
-//! in space for the 3D curve, `e_a`, `e_b` for the pcurves' images through their surfaces'
-//! partials. Both ends of every member are kept to the bit, so the branch's [`Ends`](super::traced::Ends),
-//! nodes and seams are unchanged.
+//! **What moves.** The 3D curve and both pcurves together
+//! ([`scx_surface::trace_refit::smooth_trace`]), each window one Bezier piece: `C^1` to the
+//! pieces kept at an inner end, free at the domain's end (a direction inside the run is not
+//! one the march determined), every member within its certified distance of its source (`e`
+//! in space for the 3D curve) and within the bar. The ends' points of every member are kept to
+//! the bit, so the branch's [`Ends`](super::traced::Ends), nodes and seams are unchanged.
 //!
-//! **The certificate.** The curve moved by at most `e` anywhere: its bound grows by `e`, the
-//! claim kept (as `scx_boolean`'s moved end control point does, PF2118). A pcurve's residual
-//! `|S(p~) - c~| <= |S(p~) - S(p)| + |S(p) - c| + |c - c~| <= e_x + r + e`. Each member is
-//! held within half the room the branch's bar leaves above its largest bound, so that every
-//! bound stays within the bar.
+//! **The certificate.** None of it is carried over: each pcurve's image against the curve and
+//! the curve against each surface are proved again on the new curves by the certified gap
+//! searches, within the bar, or the branch is left as traced. A crossing's claim is of the
+//! intersection, which no gap search proves: the true point the old curve was within `d` of is
+//! within `d + e` of the new one (the triangle inequality), never less than the re-proved gap.
 //!
 //! A branch is left as it is where a pcurve is not a B-spline on the 3D curve's knots (a
-//! closed-form chart inverse, a fitted side), a member is rational, or no run can be collapsed
-//! within the room.
+//! closed-form chart inverse, a fitted side), a member is rational, no window is refitted
+//! within the bar, or a re-proof does not end within it.
 
 use std::sync::Arc;
 
@@ -34,7 +37,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs::short_runs::{short_run, up};
-use scx_surface::trace_refit::{Member, TraceMember, collapse_trace, refit_trace};
+use scx_surface::trace_refit::{Member, TraceMember, smooth_trace};
 use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
 
 use super::traced::{Branch, Certificate, CurveBound, OnSurface, Traced};
@@ -114,16 +117,14 @@ fn compact(
         return None;
     };
     let cert = br.certificate;
+    // A branch whose pcurves' claims are already past the bar (a tangent contact's loose
+    // residual) is left as traced: its re-proof against the bar would not end within it.
     let r = |o: OnSurface| match o {
         OnSurface::Within(w) => w.mm(),
         OnSurface::Exact => 0.0,
     };
-    // The room is what the pcurves' bounds leave under the bar: the curve's bound is proved
-    // again below, and a crossing's claim near a tangent node may already be past the bar
-    // (its balls), which the collapse does not change.
     let held = r(cert.on_surface[0]).max(r(cert.on_surface[1]));
-    let room = (bar - held) / 2.0;
-    if room.is_nan() || room <= 0.0 {
+    if held.is_nan() || held > bar {
         return None;
     }
     let members = [
@@ -131,12 +132,10 @@ fn compact(
         TraceMember::OnSurface(pa, a),
         TraceMember::OnSurface(pb, b),
     ];
-    // the runs collapsed as they are, and where none can be within the room, the family
-    // refitted compact and its runs collapsed (the pin's order)
-    let out = match collapse_trace(&members, room, min_span).ok()? {
-        Some(out) => out,
-        None => refit_trace(&members, room, min_span).ok()??,
-    };
+    // Each run and its neighbourhood refitted smooth (12-09 ruling: a collapse keeps the run's
+    // turn as one C0 joint), every member moved at most the bar; the bounds that matter are
+    // proved again below on the smoothed curves, whatever the move.
+    let out = smooth_trace(&members, bar, min_span).ok()??;
     let [
         Member::Space(c),
         Member::OnSurface(ua),
@@ -157,6 +156,9 @@ fn compact(
     // pcurve's image against the curve, and the curve against each surface, by the certified
     // gap search to the bar's near width. A search that does not end within the bar leaves the
     // branch as traced (proved as it is).
+    // perf: the four searches run over the whole domain, not only the refitted windows; with
+    // the hook's scan and the refit this adds about 0.34% to the rig corpus's instructions and
+    // 0.72% to the booleans pin tests' (12-09), the booleans corpus unchanged.
     let over = dom;
     let proved = |gap: Result<Bracket, GapError>| -> Option<f64> {
         let g = gap.ok()?.upper();
@@ -191,7 +193,13 @@ fn compact(
     let (curve_bound, away) = match cert.curve {
         CurveBound::ToIntersection(d) => (
             CurveBound::ToIntersection(grown(d)),
-            cert.away.map(|w| w.map(grown)),
+            cert.away.map(|w| {
+                if in_balls(c, &out.over, &w.balls) {
+                    w
+                } else {
+                    w.map(grown)
+                }
+            }),
         ),
         CurveBound::ToSurfaces(_) => (CurveBound::ToSurfaces(Length::from_mm(to_surfaces)), None),
     };
@@ -211,6 +219,44 @@ fn compact(
         pcurves,
         ends: br.ends,
         certificate,
+    })
+}
+
+/// Whether `c`, over each of the parameter ranges `over`, lies in one of `balls`: every control
+/// point whose basis meets the range is within the ball's radius of its centre (the curve
+/// there is in the points' hull, and a ball is convex). Then a point of `c` outside every
+/// ball is outside `over`, where `c` is its source to the bit, and an [`Away`](super::traced::Away)
+/// claim of the source holds of it unchanged.
+fn in_balls(
+    c: &NurbsCurve<3>,
+    over: &[[f64; 2]],
+    balls: &[Option<(scx_num::vector3d::Point3, Length)>; 2],
+) -> bool {
+    let (ks, pts, p) = (c.knots(), c.points(), c.degree());
+    over.iter().all(|&[lo, hi]| {
+        let first = ks
+            .iter()
+            .position(|&q| q > lo)
+            .map_or(pts.len(), |i| i.saturating_sub(p + 1));
+        let end = ks
+            .iter()
+            .rposition(|&q| q < hi)
+            .map_or(pts.len(), |i| (i + 1).min(pts.len()));
+        let Some(near) = pts.get(first..end) else {
+            return false;
+        };
+        balls.iter().flatten().any(|&(o, rad)| {
+            near.iter().all(|q| {
+                let d = [q[0] - o.x, q[1] - o.y, q[2] - o.z];
+                // (each difference's rounding: a unit in the last place of the larger term)
+                let size = q
+                    .iter()
+                    .chain(&[o.x, o.y, o.z])
+                    .fold(0.0_f64, |m, x| m.max(x.abs()));
+                let norm = scx_num::fmath::hypot(scx_num::fmath::hypot(d[0], d[1]), d[2]);
+                up(norm + 4.0 * f64::EPSILON * size) <= rad.mm()
+            })
+        })
     })
 }
 
