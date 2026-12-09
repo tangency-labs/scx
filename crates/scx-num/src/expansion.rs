@@ -13,6 +13,7 @@
 
 use crate::eft;
 use crate::fmath::dd;
+use crate::interval::Ivl;
 
 /// `m * 2^e`, with `1 <= |m| < 2`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +191,19 @@ impl Expansion {
         self.approx().div(den.approx()).round()
     }
 
+    /// An interval holding the value: the double nearest it (read once from the double-double,
+    /// [`Expansion::quotient`]'s read, within half a unit in its last place and a few units
+    /// of `2^-104` of the value), moved outward one unit each way ([`Ivl::outward_ulp`]).
+    /// Exactly zero for zero; the whole line beyond the doubles' range.
+    #[must_use]
+    pub fn enclosure(&self) -> Ivl {
+        if self.sign() == 0 {
+            return Ivl::from(0.0);
+        }
+        let v = self.approx().round();
+        Ivl::outward_ulp(v, v)
+    }
+
     /// The value as a double-double with an exponent, within a few units of `2^-104` of
     /// it (the terms are nonoverlapping, so the sum does not cancel).
     pub(crate) fn approx(&self) -> Approx {
@@ -290,6 +304,26 @@ mod tests {
     fn value(e: &Expansion) -> (f64, f64) {
         let a = e.approx();
         (a.round(), dd::scale(a.lo, a.e))
+    }
+
+    /// The enclosure holds the exact value where the nearest double alone would not: 1 +
+    /// 2^-60 reads as 1, and its enclosure still holds it above 1; a cancelled difference
+    /// (`(1 + 2^-52)^2 - 1`, `2^-51 + 2^-104`) is held to its own scale, not 1's; zero is
+    /// exactly zero; a value past the doubles' range is not finite.
+    #[test]
+    fn the_enclosure_holds_the_exact_value() {
+        let one_up = Expansion::of(1.0).add(&Expansion::of(p2(-60)));
+        let e = one_up.enclosure();
+        assert!(e.lo <= 1.0 && 1.0 < e.hi, "{e:?}");
+        let x = Expansion::of(1.0 + p2(-52));
+        let d = x.mul(&x).sub(&Expansion::of(1.0)).enclosure();
+        let want = p2(-51) + p2(-104);
+        assert!(d.lo <= want && want <= d.hi, "{d:?}");
+        assert!(d.hi - d.lo <= 4.0 * p2(-51) * f64::EPSILON, "{d:?}");
+        let z = Expansion::of(3.0).sub(&Expansion::of(3.0)).enclosure();
+        assert_eq!((z.lo, z.hi), (0.0, 0.0));
+        let big = Expansion::of(f64::MAX).mul(&Expansion::of(4.0)).enclosure();
+        assert!(!big.is_finite(), "{big:?}");
     }
 
     #[test]

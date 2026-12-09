@@ -279,6 +279,67 @@ fn the_field_about_a_point_is_within_its_bound_of_the_exact_rationals() {
     }
 }
 
+/// A plane's field along each edge of a net, summed exactly (row PF1858,
+/// [`Implicit::plane_edge`]): no less than the exact coefficients there (`scx_testkit::rat`)
+/// and within a few units in the last place of the largest; 0 to underflow along an edge
+/// that lies in the plane; `None` for the other kinds.
+#[test]
+fn a_planes_field_along_an_edge_is_bounded_exactly() {
+    let (forms, nets) = forms_and_nets();
+    for (ns, ne) in &nets {
+        let net = Net::of(ns, ne).unwrap();
+        let (du, dv) = net.w.degrees();
+        for (fs, f, _, shape) in &forms {
+            let form = Implicit::of(fs).unwrap();
+            if !matches!(shape, Shape::Plane) {
+                assert_eq!(form.plane_edge(&net, 0), None);
+                continue;
+            }
+            let o = f.origin();
+            let z = *f.z();
+            for k in 0..4 {
+                let at: Vec<(usize, usize)> = match k {
+                    0 => (0..=dv).map(|j| (0, j)).collect(),
+                    1 => (0..=dv).map(|j| (du, j)).collect(),
+                    2 => (0..=du).map(|i| (i, 0)).collect(),
+                    _ => (0..=du).map(|i| (i, dv)).collect(),
+                };
+                let mut most = rat(0.0);
+                for (i, j) in at {
+                    let x = i * (dv + 1) + j;
+                    let w = rat(net.w.coefficients()[x]);
+                    let c = |h: &Bernstein2, o: f64| &rat(h.coefficients()[x]) - &(&rat(o) * &w);
+                    let lz = &(&(&rat(z.x) * &c(&net.h[0], o.x))
+                        + &(&rat(z.y) * &c(&net.h[1], o.y)))
+                        + &(&rat(z.z) * &c(&net.h[2], o.z));
+                    let a = lz.abs();
+                    if a > most {
+                        most = a;
+                    }
+                }
+                let got = form.plane_edge(&net, k).unwrap();
+                assert!(rat(got) >= most, "{k}: {got} {}", most.to_f64());
+                assert!(got <= most.to_f64() * (1.0 + 1e-14) + 1e-300, "{k}: {got}");
+            }
+        }
+    }
+    // A net whose edge `v = 0` lies on the plane `z = 0`: exactly 0 there, rounded up.
+    let form = Implicit::of(&Surface::Plane(Plane::new(frame(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    ))))
+    .unwrap();
+    let leaning = Surface::Plane(Plane::new(frame(
+        [0.5, 0.0, 0.0],
+        [0.0, 0.6, 0.8],
+        [1.0, 0.0, 0.0],
+    )));
+    let net = Net::of(&leaning, &rect(-1.0, 0.0, 2.0, 3.0)).unwrap();
+    assert!(form.plane_edge(&net, 2).unwrap() <= 2.0 * f64::MIN_POSITIVE);
+    assert!(form.plane_edge(&net, 3).unwrap() > 1.0);
+}
+
 /// About a point of the patch, over a small net there, the field's bound is of the net's
 /// own size: for a sphere tangent to a cylinder (Viviani's node, research 73 §26.2 decision
 /// 7) the plain field's rounding is of the form's size (`r^2`), about the node it is

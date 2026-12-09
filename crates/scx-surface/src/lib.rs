@@ -154,6 +154,7 @@ mod swept_quadric;
 mod tangent_field;
 mod to_nurbs;
 mod torus;
+pub mod trace_refit;
 mod trim_image;
 mod trough;
 mod volume_map;

@@ -187,6 +187,15 @@ They are converted once there and never snapped.
 - **Alternative:** keep `uv_domain` as the surface's and add a `trim_box`. Rejected, because two
   fields with confusable names is the current problem.
 
+6. **A blend's joined spine (row PF2406, 12-08).** Where a smooth chain's spines are joined, as the
+   pin's one spine of a smooth edge sequence, the spine is a `Spine`: the link's own curve on its own
+   parameter, and each piece past a joint its own exact curve on its own parameter, read through an
+   affine map `u = at + scale (t - joint)` (the pin's C1 rescale). No piece is converted to a NURBS
+   form, so a circle or an ellipse keeps its angle. The points either side of a joint may stand apart
+   by the two edges' accuracy, recorded on the joint as its gap; an enclosure across a joint is
+   widened by it. Readers of a curve's own form (a line's or circle's closed forms, a NURBS curve's
+   points) read `Spine::single` and take no closed form on a joined spine.
+
 ## 4. Orientation
 
 **READ**

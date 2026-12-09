@@ -616,6 +616,45 @@ fn a_blend_face_round_trips_as_its_net() {
     }
 }
 
+/// A blend face whose spine is joined (row PF2406): the square round's line spine run on at
+/// `t = 10` along a second line at half its speed, so the piece's scale is 2. Its face is
+/// the `blend_spined` kind (format version 14), the pieces read back to the bit; the blend
+/// alone has no record (its pieces belong to the face).
+#[test]
+fn a_blend_face_on_a_joined_spine_round_trips_with_its_pieces() {
+    let one = square(Size::Constant(mm(1.0)), Section::Circle);
+    let next =
+        Curve::Line(Line::new(Point3::new(10.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)).unwrap());
+    let spine = scx_surface::blend::Spine::from(one.spine().own().clone())
+        .joined(true, 10.0, next, 0.0, true, 1e-9)
+        .unwrap();
+    assert_eq!(spine.after()[0].scale, 2.0);
+    let joined = Blend::new(one.supports().clone(), spine, one.size(), one.section()).unwrap();
+    let e = joined.put(&mut Writer::new()).unwrap_err();
+    assert!(format!("{e:?}").contains("blend_spine"), "{e:?}");
+    let along = Extent1d::new(0.0, 5.0).unwrap();
+    let net = joined
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let s = face_of(net, &Affine::IDENTITY);
+    face_round_trips(&s);
+    assert!(txt(&s).contains("blend_spined"));
+    let back: Surface = from_bin(&bin(&s)).unwrap();
+    let Surface::Procedural(p) = back else {
+        unreachable!()
+    };
+    let Definition::Blend(b) = p.definition() else {
+        unreachable!()
+    };
+    assert_eq!(b.base().blend(), &joined);
+}
+
 /// `s` through both encodings: the face read is the face written to the bit, and writes the
 /// same record again.
 fn face_round_trips(s: &Surface) {

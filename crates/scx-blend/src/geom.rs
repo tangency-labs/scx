@@ -100,7 +100,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
-    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, StationError, Support,
+    Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, Spine, StationError, Support,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -1824,10 +1824,20 @@ pub(crate) fn square_ended(
 /// else the window's middle. A run that ended within rounding of the knot would put the knot
 /// in its net (row PF766); the pin's surface is skinned through the traced sections and has
 /// no knot of the spine's.
-fn leaves_at(spine: &Curve, own: f64, [a, b]: [f64; 2]) -> f64 {
-    match spine {
-        Curve::Nurbs(n) if a <= own && own <= b && n.knots().contains(&own) => own,
-        _ => 0.5 * (a + b),
+fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2]) -> f64 {
+    // a joined spine (row `PF2406`): its joints and pieces' knots, and its ends
+    let knot = match spine.single() {
+        Some(Curve::Nurbs(n)) => n.knots().contains(&own),
+        Some(_) => false,
+        None => {
+            spine.ends().contains(&Some(own))
+                || spine.breaks(own.next_down(), own.next_up()).contains(&own)
+        }
+    };
+    if a <= own && own <= b && knot {
+        own
+    } else {
+        0.5 * (a + b)
     }
 }
 
@@ -5774,7 +5784,9 @@ impl Ctx<'_> {
                 // row at `v` is the same circle by the arcs parameter), and its pcurve the
                 // line at `v` seen through the arcs map
                 let on = surface.point(Point2::new(leader.u(t), v));
-                let curve = crate::closed::rigid(self.blend.spine(), on, t).ok_or(orient)?;
+                let curve = (self.blend.spine().single())
+                    .and_then(|s| crate::closed::rigid(s, on, t))
+                    .ok_or(orient)?;
                 let line = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, v, 0.0)
                     .map_err(|_| orient)?;
                 (curve, 0.0, Curve2::AngleLine(line))
@@ -5783,8 +5795,9 @@ impl Ctx<'_> {
                 // On an extruded wall the rail is the spine moved: its exact copy, the
                 // net's row within `copied` of it (row PF1126)
                 let copy = extrusion.filter(|x| x.wall() == i).and_then(|x| {
+                    // an extruded wall's round has a single spine ([`Blend::extrusion_round`])
                     wall_copy(
-                        self.blend.spine(),
+                        self.blend.spine().own(),
                         &row,
                         over,
                         x.normal(),
@@ -6034,7 +6047,9 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
             (curve.point(t) - at(t)).length() <= reach
         })
     };
-    if let Some(curve) = crate::closed::rigid(run.blend().spine(), foot, t0)
+    // a closed form reads a single spine's own curve (row `PF2406`)
+    let single = run.blend().spine().single();
+    if let Some(curve) = single.and_then(|s| crate::closed::rigid(s, foot, t0))
         && holds(&curve)
     {
         return Some(curve);
@@ -6042,7 +6057,7 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     // a still ball's lune between two cylinders (pin #26424): the rail on support 1 is the
     // great-circle spine's mirror image ([`crate::closed::mirrored`])
     if run.closed().is_some_and(|c| c.still.is_some())
-        && let Some(curve) = crate::closed::mirrored(run.blend().spine(), foot, t0)
+        && let Some(curve) = single.and_then(|s| crate::closed::mirrored(s, foot, t0))
         && holds(&curve)
     {
         return Some(curve);
@@ -6055,19 +6070,16 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
         && !(run.rolls_on(0) || run.rolls_on(1))
     {
         let f = torus.frame();
-        if let Some(curve) = crate::closed::coaxial(
-            run.blend().spine(),
-            (f.origin(), f.z().as_vec()),
-            foot,
-            (over, tol),
-        ) && holds(&curve)
+        if let Some(curve) = single.and_then(|s| {
+            crate::closed::coaxial(s, (f.origin(), f.z().as_vec()), foot, (over, tol))
+        }) && holds(&curve)
         {
             return Some(curve);
         }
     }
     // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
     // cone's ruling, the line through the run's end feet at the spine's rate
-    if !law_varies(run.blend()) || !matches!(run.blend().spine(), Curve::Line(_)) {
+    if !law_varies(run.blend()) || !matches!(single, Some(Curve::Line(_))) {
         return None;
     }
     let (a, b) = (at(over.min()), at(over.max()));
@@ -7433,10 +7445,27 @@ mod tests {
         let spine = Curve::Nurbs(std::sync::Arc::new(curve));
         let held = [16.389607926717684, 16.38960792672027];
         assert_ne!(0.5 * (held[0] + held[1]), end);
-        assert_eq!(leaves_at(&spine, end, held), end);
-        assert_eq!(leaves_at(&spine, 0.0, [-1.2685e-12, 1.2643e-12]), 0.0);
+        assert_eq!(
+            leaves_at(&scx_surface::blend::Spine::from(spine.clone()), end, held),
+            end
+        );
+        assert_eq!(
+            leaves_at(
+                &scx_surface::blend::Spine::from(spine.clone()),
+                0.0,
+                [-1.2685e-12, 1.2643e-12]
+            ),
+            0.0
+        );
         // the window's own bounds are held, what is a step outside them is not
-        assert_eq!(leaves_at(&spine, end, [end, end + 1e-12]), end);
+        assert_eq!(
+            leaves_at(
+                &scx_surface::blend::Spine::from(spine.clone()),
+                end,
+                [end, end + 1e-12]
+            ),
+            end
+        );
         let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
         for (own, w) in [
             (end, [end.next_up(), end + 3e-12]),
@@ -7446,11 +7475,14 @@ mod tests {
             (12.0, [12.0 - 1e-12, 12.0 + 3e-12]),
             (end, [5.0 - 1e-12, 5.0 + 3e-12]),
         ] {
-            assert_eq!(leaves_at(&spine, own, w).to_bits(), middle(w).to_bits());
+            assert_eq!(
+                leaves_at(&scx_surface::blend::Spine::from(spine.clone()), own, w).to_bits(),
+                middle(w).to_bits()
+            );
         }
         let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
         assert_eq!(
-            leaves_at(&line, end, held).to_bits(),
+            leaves_at(&scx_surface::blend::Spine::from(line.clone()), end, held).to_bits(),
             middle(held).to_bits()
         );
     }

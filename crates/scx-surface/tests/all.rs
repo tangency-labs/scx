@@ -59,6 +59,7 @@ mod tangent_field;
 mod tangent_side;
 mod tp_src_e_nurbs;
 mod tp_src_e_volume;
+mod trace_refit;
 mod truth;
 mod validity_truth;
 mod vertex_meet;

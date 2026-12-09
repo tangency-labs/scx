@@ -599,7 +599,9 @@ pub(crate) fn run(
         None => ask,
     };
     let blend = ask.blend;
-    let spine = blend.spine();
+    let Some(spine) = blend.spine().single() else {
+        return Ok(None);
+    };
     let res = ask.body.resolution();
     let Some(reach) = Extent1d::new(ask.lims[0], ask.lims[1]) else {
         return Ok(None);
@@ -967,7 +969,9 @@ fn ball(
         (DefSize::ChordWidth(_), Section::Circle) => None,
         _ => return Ok(None),
     };
-    let spine = blend.spine();
+    let Some(spine) = blend.spine().single() else {
+        return Ok(None);
+    };
     let exact = blend.exact();
     let Some((centre, r)) = centre_of(spine, exact, asked) else {
         return Ok(None);
@@ -1078,7 +1082,9 @@ fn dome(
     stop: &Stop,
 ) -> Result<Option<Shape>, TraceError> {
     let blend = ask.blend;
-    let spine = blend.spine();
+    let Some(spine) = blend.spine().single() else {
+        return Ok(None);
+    };
     let (Some(ExactRound::Sphere(k)), [s0, s1]) = (blend.exact(), blend.supports()) else {
         return Ok(None);
     };
@@ -1180,7 +1186,9 @@ fn apex(
     stop: &Stop,
 ) -> Result<Option<Shape>, TraceError> {
     let blend = ask.blend;
-    let spine = blend.spine();
+    let Some(spine) = blend.spine().single() else {
+        return Ok(None);
+    };
     if !matches!(spine, Curve::Circle(_)) {
         return Ok(None);
     }
@@ -1289,10 +1297,9 @@ fn chord(
     stop: &Stop,
 ) -> Result<Option<Shape>, TraceError> {
     let blend = ask.blend;
-    let Curve::Circle(spine_circle) = blend.spine() else {
+    let Some(spine @ Curve::Circle(spine_circle)) = blend.spine().single() else {
         return Ok(None);
     };
-    let spine = blend.spine();
     let f = spine_circle.frame();
     let (o, z) = (f.origin(), f.z().as_vec());
     let reach = 1.0 + spine_circle.radius().mm();
@@ -1981,7 +1988,7 @@ fn onto_rim(
     budget.charge(1)?;
     let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
     let q = inv.foot().point;
-    let Some(moved) = rigid(ask.blend.spine(), q, ask.tm) else {
+    let Some(moved) = ask.blend.spine().single().and_then(|s| rigid(s, q, ask.tm)) else {
         return Ok(None);
     };
     if let Some(r) = rails.get_mut(j) {

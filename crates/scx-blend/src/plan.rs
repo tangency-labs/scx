@@ -4580,9 +4580,11 @@ fn beyond_the_end(
 /// past `v` and meets `x` there (the equal chamfer after an earlier one at its far corner: pin
 /// #3184's top edge built alone), or it meets `x` before the end's station (an L prism's top
 /// edge after its inner neighbour's chamfer: that chamfer is the end face, and the rail on the
-/// wall leaves at the chamfer's lower corner). Not at the station itself: there a rail
-/// through `w` may run along the face beyond's edge, the tie row `PF1007` reads as an
-/// overflow. Topology and the leave's bracket only.
+/// wall leaves at the chamfer's lower corner). At the station itself only where the end
+/// face is a plane holding the end's whole section ([`holds_section`], row `PF2359`):
+/// elsewhere a rail through `w` there may run along the face beyond's edge, the tie row
+/// `PF1007` reads as an overflow. Topology and the leave's bracket, and at the station the
+/// certified station's closed-form distances.
 pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) -> Option<FaceId> {
     let (Some(w), Some(&face)) = (l.vertex(), run.faces().get(l.rail())) else {
         return None;
@@ -4597,9 +4599,10 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     } else {
         interval.max()
     };
-    if w == v || (lo.min(hi) <= station && station <= lo.max(hi)) {
+    if w == v {
         return None;
     }
+    let at_station = lo.min(hi) <= station && station <= lo.max(hi);
     let at = body.vertex(v)?;
     let x = at.edges().find(|x| {
         let ends = [x.start().id(), x.end().id()];
@@ -4607,7 +4610,95 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     })?;
     let mut across = x.fins().map(|f| f.face).filter(|&f| f != face);
     let beyond = across.next()?;
-    across.next().is_none().then_some(beyond)
+    if across.next().is_some() {
+        return None;
+    }
+    // row PF2359: at the station itself the end face ends the rail there only where its
+    // plane holds the end's whole section
+    if at_station
+        && !(exits_at_corner(body, run.edge(), face, x.id(), w, v)
+            && holds_section(body, run, beyond, station, crate::chain::accuracy(body, x)))
+    {
+        return None;
+    }
+    Some(beyond)
+}
+
+/// Row `PF2359`: whether a rail on the plane face `face`, running past the end station of
+/// `edge` at its end vertex `v` through the face's corner `w` (edge `x` joining `w` to `v`),
+/// leaves the face there: the face's two edges at `w` bound its sector at `w`, and the
+/// direction past the station (the edge's own, laid in the face's plane: a straight edge's
+/// rail on a plane runs along it) lies in the other sector from the direction the rail came
+/// in by. A corner the face turns round (13706's octahedron, the chamfered face's corner on
+/// the earlier chamfer) is left; a reflex one the rail passes through stays inside the face
+/// (row `PF1007`'s leaning wall's foot, the front face running on up the wall), the tie's
+/// overflow. A direction along either edge decides nothing (no exit). Closed form.
+fn exits_at_corner(
+    body: &Brep,
+    edge: EdgeId,
+    face: FaceId,
+    x: EdgeId,
+    w: VertexId,
+    v: VertexId,
+) -> bool {
+    let Some(Surface::Plane(p)) = body.face(face).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    let mut others = body.face(face).into_iter().flat_map(|f| {
+        f.uses()
+            .map(|u| u.record().edge)
+            .filter(|&y| y != x && body.edge(y).is_some_and(|e| e.ends().contains(&w)))
+            .collect::<Vec<_>>()
+    });
+    let (Some(y), None) = (others.next(), others.next()) else {
+        return false;
+    };
+    let leave = |e: EdgeId, at: VertexId| crate::runout::leaving(body, e, at);
+    let (Some(a), Some(b), Some(into)) = (leave(x, w), leave(y, w), leave(edge, v)) else {
+        return false;
+    };
+    let n: Vec3 = p.frame().z().into();
+    let flat = |u: Vec3| u - n * n.dot(u);
+    let e1 = flat(a);
+    let e2 = n.cross(e1);
+    let turn = |u: Vec3| {
+        let u = flat(u);
+        let t = fmath::atan2(u.dot(e2), u.dot(e1));
+        if t < 0.0 {
+            t + core::f64::consts::TAU
+        } else {
+            t
+        }
+    };
+    // past the station the edge runs on away from its run; the rail came in the other way
+    let (tb, past, came) = (turn(b), turn(-into), turn(into));
+    let off = |t: f64| t > 0.0 && t != tb && t < core::f64::consts::TAU;
+    off(past) && off(came) && (past < tb) != (came < tb)
+}
+
+/// Row `PF2359` (13706's octahedron chamfered edge after edge, mitred): whether the plane of
+/// face `g` holds the section of `run` at its edge's end station `t`: both feet within the
+/// station's bound, the run's bound there and `reach` (the edge's accuracy), and, for any
+/// section but the chord between the feet, the ball's centre too, since every other section
+/// lies in the plane of the feet and the centre. There a rail through the end face's corner
+/// `w` at the station ends on that face with the whole end: the end face is the section's
+/// own plane, a mitre made by an earlier chamfer square to this edge, and nothing of the
+/// round reaches past it. Elsewhere (a section leaning out of the end face, the leaning
+/// wall's foot of row `PF1007`) the rail through `w` stays the tie's overflow. Closed form
+/// on the certified station; a station not solved is no such end.
+fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool {
+    let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    let blend = run.blend();
+    let Ok(s) = blend.station_in(t, &mut scx_surface::blend::StationCache::new()) else {
+        return false;
+    };
+    let n: Vec3 = p.frame().z().into();
+    let o = p.frame().origin();
+    let within = s.bound() + run.bound_at(t) + reach;
+    let on = |q: Point3| n.dot(q - o).abs() <= within;
+    s.feet().into_iter().all(on) && (matches!(blend.section(), Section::Chord) || on(s.centre()))
 }
 
 /// Whether a loop of `face` passes through `v`.

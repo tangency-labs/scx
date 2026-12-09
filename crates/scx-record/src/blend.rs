@@ -2,7 +2,10 @@
 //! The blend definition's record (research 80, BL20): [`Blend`] written as its data and read
 //! back through [`Blend::new`], so a stored round is the round that was built, to the bit.
 //!
-//! The record is the two supports, the spine, the size and the section, in that order.
+//! The record is the two supports, the spine, the size and the section, in that order. The
+//! spine is its own curve: a joined spine's pieces ([`Spine`], row `PF2406`) are written by
+//! the face kind that holds it (`blend_spined`, format version 14, [`put_pieces`]), and a
+//! joined blend alone has no record.
 //! A support is its surface, its side and its rail. Nothing derived is stored: the exact
 //! class ([`Blend::exact`]), the offset and the stations are all computed from the
 //! definition, so none can disagree with it.
@@ -31,8 +34,9 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    Blend, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit, NetJoint,
-    NetParts, PartsCause, Rho, Section, Side, Size, SmoothOrder, SpanClaim, Support, Undecided,
+    Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit,
+    NetJoint, NetParts, PartsCause, Piece, Rho, Section, Side, Size, SmoothOrder, SpanClaim, Spine,
+    Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -272,12 +276,10 @@ impl Record for Section {
 /// [`Blend::new`], whose refusal is the cause ([`ReadCause::Blend`]).
 impl Record for Blend {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
-        let [a, b] = self.supports();
-        a.put(w)?;
-        b.put(w)?;
-        self.spine().put(w)?;
-        self.size().put(w)?;
-        self.section().put(w)
+        if !self.spine().is_single() {
+            return Err(no_record(w, "blend_spine"));
+        }
+        put_fields(w, self)
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
@@ -290,6 +292,66 @@ impl Record for Blend {
         Self::new([a, b], spine, size, section)
             .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
     }
+}
+
+/// [`Blend`]'s fields, its spine's own curve for the spine.
+fn put_fields<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
+    let [a, b] = blend.supports();
+    a.put(w)?;
+    b.put(w)?;
+    blend.spine().own().put(w)?;
+    blend.size().put(w)?;
+    blend.section().put(w)
+}
+
+/// A joined spine's pieces past its own curve, before then after, each nearest first.
+pub(crate) type Pieces = (Vec<Piece>, Vec<Piece>);
+
+/// A joined spine's pieces (the `blend_spined` kind, format version 14, row `PF2406`): those
+/// before its own curve, then those after, each nearest first, each its curve, its joint,
+/// its parameter there, its scale and its gap.
+pub(crate) fn put_pieces<S: Sink>(w: &mut S, spine: &Spine) -> Result<(), WriteError> {
+    let put = |w: &mut S, p: &Piece| -> Result<(), WriteError> {
+        p.curve.put(w)?;
+        w.f64(p.joint)?;
+        w.f64(p.at)?;
+        w.f64(p.scale)?;
+        w.f64(p.gap)
+    };
+    w.list(spine.before(), put)?;
+    w.list(spine.after(), put)
+}
+
+/// The pieces [`put_pieces`] wrote.
+pub(crate) fn take_pieces<R: Source>(r: &mut R) -> Result<Pieces, ReadError> {
+    let take = |r: &mut R| -> Result<Piece, ReadError> {
+        Ok(Piece {
+            curve: Curve::take(r)?,
+            joint: r.f64()?,
+            at: r.f64()?,
+            scale: r.f64()?,
+            gap: r.f64()?,
+        })
+    };
+    Ok((r.list(take)?, r.list(take)?))
+}
+
+/// `blend` with its spine run on along `pieces` ([`Spine::from_pieces`]); a refusal is the
+/// blend's ([`BlendError::Spine`]) at `at`.
+fn respined(blend: Blend, pieces: Option<Pieces>, at: usize) -> Result<Blend, ReadError> {
+    let Some((before, after)) = pieces else {
+        return Ok(blend);
+    };
+    let refused = |e| ReadError::new(at, ReadCause::Blend(Box::new(e)));
+    let spine = Spine::from_pieces(blend.spine().own().clone(), before, after)
+        .map_err(|cause| refused(BlendError::Spine { cause }))?;
+    Blend::new(
+        blend.supports().clone(),
+        spine,
+        blend.size(),
+        blend.section(),
+    )
+    .map_err(refused)
 }
 
 // ---- a blend's face ----------------------------------------------------------------------
@@ -443,7 +505,7 @@ fn net_refused(at: usize) -> impl Fn(NetError) -> ReadError {
 /// widened, or sampled.
 pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
     let base = b.base();
-    base.blend().put(w)?;
+    put_fields(w, base.blend())?;
     w.line();
     w.f64(base.tolerance())?;
     let (tag, bound) = match base.fit() {
@@ -474,8 +536,9 @@ pub(crate) fn take_face<R: Source>(
     r: &mut R,
     at: usize,
     across: bool,
+    pieces: Option<Pieces>,
 ) -> Result<Surface, ReadError> {
-    take_led(r, at, across, false)
+    take_parts(r, at, Kind::Face(across), pieces)
 }
 
 /// A revolution net's face (the `blend_revolved` kind, format version 12): [`put_face`]'s
@@ -497,8 +560,12 @@ pub(crate) fn put_revolved<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), W
 
 /// The face [`put_revolved`] wrote: the net built again over its run, which must be the
 /// net read to the bit ([`BlendNet::from_parts`]).
-pub(crate) fn take_revolved<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
-    take_led(r, at, false, true)
+pub(crate) fn take_revolved<R: Source>(
+    r: &mut R,
+    at: usize,
+    pieces: Option<Pieces>,
+) -> Result<Surface, ReadError> {
+    take_parts(r, at, Kind::Revolved, pieces)
 }
 
 /// A coarsened net's face (the `blend_coarse` kind, format version 13, row PF2287):
@@ -518,8 +585,12 @@ pub(crate) fn put_coarse<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), Wri
 
 /// The face [`put_coarse`] wrote: the certified net proved again, then coarsened again with
 /// the reserve read, the same net to the bit ([`BlendNet::from_parts`]).
-pub(crate) fn take_coarse<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
-    take_parts(r, at, Kind::Coarse)
+pub(crate) fn take_coarse<R: Source>(
+    r: &mut R,
+    at: usize,
+    pieces: Option<Pieces>,
+) -> Result<Surface, ReadError> {
+    take_parts(r, at, Kind::Coarse, pieces)
 }
 
 /// Which blend face [`take_parts`] reads: what follows the fields [`put_face`] writes.
@@ -533,25 +604,14 @@ enum Kind {
     Coarse,
 }
 
-fn take_led<R: Source>(
+fn take_parts<R: Source>(
     r: &mut R,
     at: usize,
-    across: bool,
-    revolved: bool,
+    kind: Kind,
+    pieces: Option<Pieces>,
 ) -> Result<Surface, ReadError> {
-    take_parts(
-        r,
-        at,
-        if revolved {
-            Kind::Revolved
-        } else {
-            Kind::Face(across)
-        },
-    )
-}
-
-fn take_parts<R: Source>(r: &mut R, at: usize, kind: Kind) -> Result<Surface, ReadError> {
-    let blend = Blend::take(r)?;
+    let at_blend = r.at();
+    let blend = respined(Blend::take(r)?, pieces, at_blend)?;
     r.line();
     let tolerance = r.f64()?;
     let fit = match r.tag()? {

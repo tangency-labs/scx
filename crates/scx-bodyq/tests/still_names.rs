@@ -395,3 +395,44 @@ fn bad_requests_are_refused() {
     );
     let _ = (EdgeId::from_raw(0),);
 }
+
+/// Research 98 (PF2329 S3, `still_names`): a stored face reference still lies on its face
+/// within the face's own accuracy over its middle, and within an edge's own record only about
+/// that edge. The unit cube's top edge along y = 0 records 1e-3: a point 5e-4 above the
+/// top's middle has moved off the top (the whole rim's reach kept it on), and a point 5e-4
+/// above that edge's middle still names the top, through the edge's record.
+#[test]
+fn a_face_reference_is_on_its_face_within_its_own_accuracy_not_its_edges_record() {
+    let cube = common::unit_cube();
+    let close = |v: f64, w: f64| (v - w).abs() < 1e-2;
+    let edge = cube
+        .edges()
+        .find(|e| {
+            e.bounding_box()
+                .is_some_and(|b| close(b.mid().y, 0.0) && close(b.mid().z, 1.0))
+        })
+        .expect("the top edge along y = 0");
+    let mut d = cube.edit();
+    d.edge_mut(edge.id()).expect("edge").accuracy =
+        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(1e-3)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    let top = face_at(&body, [0.5, 0.5, 1.0]);
+    let r = |p| Stored {
+        entity: Entity::Face(top),
+        at: pt(p),
+    };
+    assert_eq!(
+        names(
+            &body,
+            &[r([0.5, 0.5, 1.0 + 5e-4]), r([0.5, 0.0, 1.0 + 5e-4])],
+            &[]
+        ),
+        vec![
+            Standing::Moved(vec![Entity::Face(top)]),
+            Standing::Names(vec![Entity::Face(top)]),
+        ]
+    );
+}

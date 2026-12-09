@@ -47,7 +47,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, ExactRound, Section, Size, Still, Support};
+use scx_surface::blend::{Blend, ExactRound, Section, Size, Spine, Still, Support};
 use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
@@ -429,14 +429,14 @@ pub(crate) fn held(
 }
 
 /// [`held`] on the spine `curve` in place of the run's own: its spine run on past the end
-/// along the next link (row `PF2333`, [`crate::trace`]'s `spine_past`), on the run's own
-/// parameter.
+/// along the next link (rows `PF2333`, `PF2406`, [`crate::trace`]'s `spine_past`), on the
+/// run's own parameter.
 pub(crate) fn held_along(
     body: &Brep,
     run: &Run,
     end: usize,
     c: Point3,
-    curve: &Curve,
+    curve: &Spine,
 ) -> Result<Option<Held>, TraceError> {
     let (_, over) = curve_of(body, run.edge())?;
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
@@ -453,11 +453,7 @@ pub(crate) fn held_along(
         }
         let step = w.dot(d1) / slope;
         t -= step;
-        let within = match curve.domain() {
-            ParamDomain::Bounded(e) => e.min() <= t && t <= e.max(),
-            _ => true,
-        };
-        if !(within && (t - tm) * (from - tm) > 0.0) {
+        if !(curve.within(t) && (t - tm) * (from - tm) > 0.0) {
             return Ok(None);
         }
         if step.abs() * d1.length() <= ROUNDING * (1.0 + c.to_vec().length()) {
