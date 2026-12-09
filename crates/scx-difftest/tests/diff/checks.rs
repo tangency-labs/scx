@@ -74,6 +74,19 @@ const KNOWN: &[Known] = &[
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
     },
+    // #17595's corner joined with the slab at shift 0 (PF2240 opens it): the Boolean's cut
+    // edge near the shallow crossing carries accuracy 3.4e-2, past 1000 zones; the pin's own
+    // limit is 1000 times the body's zone (4.06e-4). Same volume as the pin.
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-949aefc8f5dea092#0",
+        kinds: "WideEdge",
+        row: "PF2532",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-a57b99b2c6cc43cc#0",
+        kinds: "WideEdge",
+        row: "PF2532",
+    },
     Known {
         case: "fillets:22151-fillet-wing-cusps-tangent-chain-r2#5",
         kinds: "SurfaceFlaw:NearlySingular",
@@ -93,11 +106,6 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-9972ef444af579b4#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
-        kinds: "WideEdge",
-        row: "PF2140",
     },
 ];
 

@@ -795,16 +795,31 @@ pub(super) fn fit(
     let (u, v) = (m.turn(), profile.range);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
-    fit_over(profile, motion, over, m.aim)
+    fit_over(profile, motion, over, m.aim, NET_ALONG)
 }
+
+/// The degree along the motion of a sweep's whole net ([`fit`]): cubic, as the pin's.
+const NET_ALONG: usize = 3;
+
+/// The degree along the motion of a sweep's image over a corner's window
+/// ([`super::Procedural::fit_over`], row `PF2526`): the corner patch reads the image's second
+/// derivatives (its twists), which a fit of degree `p` aimed at position holds only to its
+/// bound over its spans' length squared; a cubic image of a twisted sweep within `2e-12` is
+/// off the definition's `S_uu` by up to `6.6e-6`, a quintic one by `4.5e-9`, on the same knots.
+// perf: (row PF2526) the quintic window fit and the higher-degree corner face built on it
+// cost the twisted-sweep concave N x N corner at K 1.0 11.8e9 instructions more than the
+// cubic (blend op 203.6e9 against 191.8e9, +6.1%; the pin's op 63.8e9); the profile's top
+// entries (the planar fill's QP, the Bernstein products) are the same in both; not traced further
+pub(super) const WINDOW_ALONG: usize = 5;
 
 /// The fitted net of `profile` carried by `motion` (a path motion or a screw) over the box
 /// `over` of the sweep's parameters aimed at `within`, its certified bound and why the search
 /// stopped: [`fit`]'s search on the box alone, the motion's joints and the profile's breaks
 /// inside it its breaks (row `PF2045`: a corner patch on the sweep reads its partials along a
 /// side, which the whole net, aimed at the resolution, holds only to its bound over its cells'
-/// size; a screw's net is the pin's, within the resolution's approximation tolerance). The cap
-/// bounds the work; nothing else stops the fit.
+/// size; a screw's net is the pin's, within the resolution's approximation tolerance), of
+/// degree `along` along the motion ([`NET_ALONG`] for the whole net, [`WINDOW_ALONG`] over a
+/// corner's window). The cap bounds the work; nothing else stops the fit.
 ///
 /// # Errors
 ///
@@ -814,6 +829,7 @@ pub(super) fn fit_over(
     motion: &Motion,
     over: Extent2d,
     within: f64,
+    along: usize,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     // A line's sweep is affine in `v` (`S(u, v)` is `R(a) k(a)` applied to a point affine in
     // `v`; a screw turns and lifts a point affine in `v` by maps affine in it): degree 1
@@ -826,7 +842,7 @@ pub(super) fn fit_over(
         &Source::new(profile, motion, over),
         &SurfaceAim {
             within,
-            degrees: (3, across),
+            degrees: (along, across),
         },
         &mut Budget::unlimited(),
         &Stop::new(),

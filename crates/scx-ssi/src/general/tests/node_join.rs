@@ -3,7 +3,9 @@
 //! `v = 5` and crosses it on either side before (row PF2415, from 26766's offset extension):
 //! the tangent floor ends where the two crossings meet it, at one node. The wall is read from
 //! `pf2415_wall.txt` (lines: `nurbs`, the u degree, the u knots after their count, the v
-//! degree, the v knots after their count, `polynomial`, then the net's points, u index major).
+//! degree, the v knots after their count, `polynomial`, then the net's points, u index major;
+//! a rational net has `points` in place of `polynomial` and its weights on one more line, as
+//! the record's form words).
 
 use std::sync::Arc;
 
@@ -37,15 +39,24 @@ pub(super) fn wall(text: &str) -> Surface {
         KnotVector::new(degree, knots).unwrap_or_else(|e| panic!("knots: {e:?}"))
     };
     let (u, v) = (axis(), axis());
-    assert_eq!(next().trim(), "polynomial");
-    let xs: Vec<f64> = next()
-        .split_whitespace()
-        .filter_map(|x| x.parse().ok())
-        .collect();
+    let rational = match next().trim() {
+        "polynomial" => false,
+        "points" => true,
+        form => panic!("form {form}"),
+    };
+    let mut numbers = || -> Vec<f64> {
+        next()
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect()
+    };
+    let xs = numbers();
     let pts: Vec<[f64; 3]> = xs.as_chunks::<3>().0.to_vec();
     let (rows, cols) = (u.point_count(), v.point_count());
     let net = Net::new(rows, cols, pts).unwrap_or_else(|e| panic!("net: {e:?}"));
-    let n = NurbsSurface::new(u, v, net, None).unwrap_or_else(|e| panic!("wall: {e:?}"));
+    let weights = rational
+        .then(|| Net::new(rows, cols, numbers()).unwrap_or_else(|e| panic!("weights: {e:?}")));
+    let n = NurbsSurface::new(u, v, net, weights).unwrap_or_else(|e| panic!("wall: {e:?}"));
     Surface::Nurbs(Arc::new(n))
 }
 

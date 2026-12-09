@@ -6089,20 +6089,29 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
     clean_solid_near(&done, "sweep 1.0", 899.330_444_751_867, 1e-9);
 }
 
-/// Row `PF2526` (open): the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955
-/// (valid; probe at ba1011fe0d); scx refuses at the corner's twists (`TwistsIncompatible`,
-/// residual 3.4e-7 against the bar 7.0e-8; B's round refitted within 5e-12 changes nothing).
-/// This assertion flips to the pin's volume when the row is fixed.
+/// Row `PF2526`: the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955 (valid;
+/// probe at ba1011fe0d). scx refused it at the corner's twists (`TwistsIncompatible`,
+/// residual 3.4e-7 against the bar 7.0e-8): a cubic window image of `T` held its `S_uu` to
+/// only 6.6e-6. On the quintic window image the twists agree to 2e-12. The exact fill
+/// builds a clean solid, G1 to every side (5.9e-13 rad; the pin's fill as scx ports it:
+/// 5.9e-3 rad, docs/12 `concave-nxn-fitted-t-fill-seam`). Its own volume is
+/// 898.332144504794, within 1e-5 of the pin's (2.0e-6 over): the fill's interior differs.
 #[test]
-fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_is_refused() {
-    let e = curved_side(
+fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
+    let done = curved_side(
         &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
         &twisted_wall(0.1),
         0.3,
         0.5,
     )
-    .expect_err("PF2526 builds: assert the pin's volume");
-    assert!(e.contains("TwistsIncompatible"), "sweep 0.3: {e}");
+    .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
+    clean_solid_near(&done, "sweep 0.3", 898.332_144_504_794, 1e-9);
+    let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+    let worst = corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+    assert!(
+        worst < scx_num::consts::PARALLEL_ANGLE_RAD,
+        "sweep 0.3: seam angle {worst:.3e}"
+    );
 }
 
 /// Row `PF2527` (open): `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step

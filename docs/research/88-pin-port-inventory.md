@@ -69386,6 +69386,18 @@ sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. s
 Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
 use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
 
+
+## ssi-contact-7 slice 1 as built (12-06, area-ssi-contact-7-1): a wide node group proved a crossing tangency is a node (PF2513)
+
+- **Cause.** 26766#2's one undecided item (f3 x f5 `SsiRefused Unresolved`, size `1.96e-4`) is the outer skin's R25 round (f3) against the rational fillet (f5) at their shared corner `V2` = `(90.95148675, 9.549150281 + 10 sqrt 5, 25 + 5 sqrt 5)`. The two surfaces are tangent there, a weak saddle of their gap (sampled `d = 0.0196 s^2 - 0.10 t^2` mm) lying on the fillet's `v = 5` side: two crossings pass through it (the shared edge, and one out to the round's box side). The field's rounding (`~1.6e-10`) leaves the node squares signless for eight squares along the rim, so `node_arcs` met a node group `2.28e-4` across, past the coincidence plus twice its floor, and refused. The PT13 fallback's `touch_end` then failed only because Newton lands the tangency `1.1e-10` past the face box's `v` side (`4.999999999891795`).
+- **What.** scx-ssi: (1) `touch_end::contact_at` reads a tangency past an extent side by at most the resolution's slack in that surface's uv (`field::slack`, the PF2008 rule for an extent side) as on the side (`on_extent`, clamped, after PF2510's `in_extent` period move); gap and reach are read at the clamped feet. (2) `zeros::Cell::node_arcs`: a node group wider than the coincidence asks the new `Rules::wide_node` before refusing (default `None`); `FieldRules` answers with `touch_end` from the group box's middle and diagonal at the floor, and where that proves a common tangency of crossing kind whose point lies inside the box, the node is placed at its uv and every edge crossing of the group is joined to it by a chord inside the box (`err` the box's diagonal, as before). Any other wide group is refused as before. Decided from the group's width before any arc is made, so not a retry. `close`/`assemble`/`node_arcs` now carry the budget and stop.
+- **Pin.** The pin's `trace2d::crossing` takes a crossing box as wide as its rounding needs (`100 sqrt(clear / |H|)`, past the coincidence where needed) about a saddle its `critical` test proves (Hessian determinant of one sign, gradient winding once), with branches joined to `x*` by segments. scx's node group past the coincidence was the open "Left" item of that ledger row; this takes the pin's route where the node is proved, by `touch_end`'s Krawczyk tangency in place of the winding test.
+- **26766#2.** The ask now traces (4 branches through a crossing node at `V2`, `< 1e-6` from the closed form). The check still warns, now `FacesCross` f3 x f5 `AtAllowance` (depth upper `2.8e-3`): no trace bound near this weak saddle reaches the check's aim (field column roots `2.3e-4` at the node, `4e-6` only `7e-3` mm out), and the corner ball at `V2` is not made (PF2523, next slice). Accepted for this slice (coordinator 12-09).
+- **With PF2516 (ring).** A wide group goes to `wide_node` first (refused unless proved); a group whose edges read no crossing then goes to the ring as PF2516 reads it. A proved wide group that reads no crossing still refuses at the ring's grown-box check (no case reaches it; left as main refused it).
+- **PF2478.** Not built here: it moved to offset-stack-land-2 with PF2529 (a sub-micron trace span at the 26766 tangent node, fixed where a branch finishes). PF2513 is the f3 x f5 ask at the outer corner.
+- Tests: scx-ssi `general::tests::rim_saddle` (fixture `pf2513_fillet.txt`, the check's ask: the rim tangency proved on the box side; the ask traced through one crossing node at the closed-form corner, on the cylinder to `1e-9`, the fillet's normal radial to `1e-7`, both long crossings ending at it, branch samples on the cylinder within their bounds); `node_join::wall` reads a rational net. Both new tests fail on main. Changed on purpose: scx-boolean `nurbs::a_tube_is_read_as_a_cylinder_up_to_half_the_zone` asserted 4 undecided `SsiRefused Unresolved` at the two tangency points; the full check now decides them (0 undecided, nothing found). Removed: none.
+- Cost (instructions:u): the ask 150.6e6 (refused) -> 1,126e6 (traced). Suites (wall, one build host): scx-ssi + scx-boolean + scx-offset 517 s -> 532 s, rig 423 s -> 348 s (load noise); rig verdicts identical (871 clean, 41 warned, 2 fail; every case's status the same).
+- sampled: none. retries: none (wide_node is decided from the width up front, where main refused). slow-downs: none on any ask that answered before (`wide_node` runs only where main refused). solidcore bugs: none. pin-shape: none.
 ## PF2487 slice 2 as built (12-09, area-shell-slot-loft-2): the loose-branch guard by type
 Slice 1 kept a loose branch in `Work::loose` and asked each pick site to call `Work::certified`; a new pick site
 could forget it. Now (coordinator's ask, 12-09) the guard is the type:
@@ -69482,3 +69494,204 @@ the wall of a step face flush with the cap: the side face ends at the section ar
 - sampled: none. retries: none new (the PT13 field-to-march fallback now also covers a NURBS pair's
   non-crossing contact, the route that pair took before option A; not a second try of one method).
   slow-downs: none. solidcore bugs: none. pin-shape: none.
+## weld-test-gaps-1 as built (12-06)
+
+Tests only, no kernel change; each pins what the code does today against a closed form.
+
+- TG95 (PF1005, `setback_fill_g2` at turns and joins): closed by the G2 turn mitre (PF1971), which removed that
+  fill from turns: `g2_turn_mitre.rs` `a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails` holds the turn's
+  volume at `2 A (40 - s)` (`A`, `s` of the G2 section read from the one round alone) and
+  `a_g2_turn_left_to_auto_is_the_mitre` the same for Auto. No new test.
+- TG98 (blend-feet 12, 13): `foot/proof.rs` `no_toe_on_a_tube_is_decided_past_its_diameter` (`Joint::decided`
+  turns a not-settled miss into `NoToe` on a tube face exactly past its diameter: 45 and 40.1 decided, 39.9 and 30
+  not, a miss the solve ended on or any other left as it is) and `a_zone_s_shrunk_legs_name_no_size`
+  (`Joint::leg_size` names the leg at the joint's own legs, none at a zone's shrunk legs). The toe at a sphere's pole
+  (NotCertified) is code, not a test: still open.
+- TG99 (blend-feet 2, crowned wraps): `corners.rs` `crowned_beads_round_an_outside_corner_wrap_by_pappus` (the
+  crowned wrap, convex and concave, at 60, 90 and 120 degrees, is `2 A L + A y turn` with the segment's centroid in
+  closed form; within 1e-6). scx_boolean joins the crowned wraps now. Shaped ends at a corner are
+  `spans_that_reach_a_corner_shape_only_the_free_ends`; lean tests were written by tg-batch16.
+- TG104 (blend-feet 10): `bead.rs` `beads_on_a_t_of_sheets_take_either_side_of_the_stem` on a flat T of sheets made
+  by union (a stitch does not build three fins on an edge): either side of the stem, either order, flat and convex,
+  at the closed-form volume and on its side; no pair refused `NotTwoFaces`, the two flanges `NotInsideCorner`.
+  Not written: the pin's split joint of a T (any imprint that splits the joint also splits the flange and stem
+  faces, so the two pieces do not name the same faces).
+- TG97 residual (run-on into an uncertified floor span with the cut kept short) and TG102 (ball enclosure past
+  0.42 R, pinned by `ball_leg_past_its_reach_names_the_leg_that_fits`) need code or a probe that finds the case:
+  no test written.
+
+## bool-open-pcurve-1 port slice 1 as built (12-06, area-bool-open-pcurve-1): PF2240, a record's trim held to the pin's Edge test 13 tube
+
+**Cause.** The imported #17595 corner (record tolerance 8.1e-4 for the body and its edges)
+has a rational spline face 8 whose own trim of spline edge 13 stands 4.5e-4 to 5.4e-4 off
+the edge's curve. scx held a given trim to the edge's reach plus the document's zone
+(4.06e-4 + 1e-5), so the open refused it as written. The pin keeps the trim unmeasured and
+holds the edge to its tube, every point of the curve within the edge's tolerance plus the
+face's (its validity doc 5.2, Edge test 13). The face's tolerance is the one its import gives
+it (`own_tolerances` in its record conversion): the least of its loops' edges' and vertex
+loops' vertices' zone tolerances and the body's. Here that is 4.06e-4, so the tube is 8.1e-4.
+
+**Fix.** `scx_import_sc::build::face_tolerance` is the pin's face rule over the record (a
+diameter; its half is stated as `build::stated` states an edge's). A face with one written
+past the zone is written by `Draft::fitted_loops_in_face`, which holds a given trim to the
+edge's reach plus that tolerance instead of plus the zone (`given_bound`). The use's bound is
+still the certified gap (Basis::Certified), so the body is held to what was measured, and
+nothing is raised: `report.raised` stays empty. A face whose tolerance is within the zone is
+written as before. No constant is added; the tolerance is the record's.
+
+**Reach.** Only a trim whose certified gap's lower end lies between the old tube and the new
+one is searched or decided differently; every trim that opened before takes the same searches
+and bound, and every trim still refused reports the same bracket (the count file's numbers are
+unchanged for the 4 still refused). So no other suite changes; the booleans pin-test count file
+is the only one with open refusals.
+
+**Naming.** `OpenError`'s message names the record entity by position (`Site`'s new
+`Display`: `face 8`, `edge 13`, `use 2 of loop 0 of face 8`), not only its kind ("a face").
+
+**Results** (booleans pin tests, a_join_whose_wall_crosses_a_loose_spline_edge_at_a_shallow_angle_keeps_the_tool):
+pt-0d678faf, 58114a79, 585c9b1b, bce1ee38, 949aefc8, a57b99b2 go from input (open refused) to
+built, volumes the pin's (no differs line), no owed; 0d678faf, 58114a79, 585c9b1b and bce1ee38
+Full-clean, 949aefc8 and a57b99b2 (shift 0) fail WideEdge on the Boolean's cut edge 38
+(accuracy 3.4e-2, past 1000 zones; the pin's limit is 1000 body zones, 0.4), listed in
+checks::KNOWN under PF2532. pt-d759922e and e734f14c
+(the slab 0.05 out, body f59353d4) now open and then refuse in the Boolean,
+`Unsupported(Nurbs { operand 0, at e14, site Imprint })`, which is imprint's name for
+`Defect(Trace { operand 0, face 6 })` beside a NURBS edge: row PF2530. The three
+a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool calls (edge e1, 3.8e-3 off,
+past its tube of 2.8e-3 + 4.06e-4) and pt-8bd54e39 (pin refused too) still refuse at the open,
+now naming face 0 / face 64.
+
+**Cost.** Refused cases: unchanged searches (same brackets). The six built: the open is the
+one before plus the given trims' gap search, which ran before too (it refused after it).
+Op-only against the pin not measured (no pin-test cost tool at this pin).
+
+**Tests.** scx-import-sc `open::a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written`:
+a trim bowed 1e-4 at tolerance 1.6e-4 opens with a certified bound; bowed 2e-4 it is refused
+at face 0 and the message says `face 0`; one edge of the face at the zone takes the face down
+and the 1e-4 trim is refused. None removed.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: pin solidcore_convert::brep::own_tolerances -> scx_import_sc::build::face_tolerance
+(the face part; edges and vertices keep their stated accuracy, no body tolerance, as before).
+## check-fails-2 slice 1 as built (12-06, area-cfails2-1): a wide edge remade as a piece of one operand edge is inherited (PF2140)
+
+**Case.** fillets_pin_tests pt-a0537c98ef42b37e#0 is the pin test
+`a_chamfer_past_a_bevelled_foot_s_corner_facet_builds_at_an_imported_tolerance` at the part
+tolerance 0.02. Every operand edge states accuracy 0.01, which is the ratio limit at the
+default resolution (1000 zones). So the operand already holds 21 WideEdge findings. The pin
+passes its check(All) because its limit is 1000 times the body tolerance. scx reads the
+result less what it inherits (`scx_rig::check::inherited`). That waived 12 untouched edges
+and 4 trimmed ones, and left two, edges 23 and 26. The chamfer rebuilds faces 3, 5, 6 and 8
+under new ids, so operand edges 13 and 20, which lie between rebuilt faces, come back as new
+edges with origins exactly `[Edge(13)]` and `[Edge(20)]`. Each is the operand edge's curve
+value over a sub-range of its interval, at the same stated 0.01. The op widens nothing, and
+the body is no worse than its input.
+
+**Fix (scx-rig, the exemption).** The trim route (`trimmed_from`, which replaces
+`same_trimmed`) now also takes a new edge whose origins are exactly one operand edge. A new
+edge's `Origin::Edge` is always a piece (scx-brep changes.rs). The finding is matched against
+the operand's WideEdge on that edge, with an accuracy no wider, and each operand finding
+still waives only one result finding. Merges, splits, refits, other origins and wider
+accuracies are still kept and still fail. This is the 12-08 ruling's "pure trim of one
+operand edge" applied to an edge the op renumbered. No kernel code changed.
+
+**Tests.** Added `a_wide_edge_made_as_a_piece_of_one_operand_edge_is_inherited_from_it`
+(scx-rig). It checks that:
+- a split piece is inherited from its operand edge;
+- a wider piece is kept, with its rise recorded;
+- one operand finding waives only one of two pieces;
+- an edge whose origins are an edge and a face is kept;
+- a piece whose curve belongs to another operand edge is kept.
+
+Removed on purpose: the checks::KNOWN entry for pt-a0537c98ef42b37e (PF2140). The case now
+reads clean (12 inherited untouched, 6 by trim).
+
+**Cost.** One origins lookup and one curve comparison per result WideEdge that is not
+untouched. No check is added: the operand check already ran for these results.
+
+sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
+measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
+pin-shape: none.
+
+## blend-twist-corner-1 slice 1 as built (12-09, area-blend-twist-corner-1-1): PF2526, the twisted sweep's corner at K 0.3
+
+**Cause.** The concave N x N corner reads the twisted sweep T through
+`Procedural::fit_over`, the sweep's net over the corner's window. That fit is aimed at
+position, cubic along the motion. A fit aimed at position holds second derivatives only to
+about its bound over its span length squared. On this sweep the cubic image, within 2e-12,
+was off the definition's `S_uu` by up to 6.6e-6. The corner's twist system reads those
+second derivatives, so its residual was 3.37e-7 against the bar 6.97e-8
+(`TwistsIncompatible`). B's and A's normals agree with T to 7e-14, and refitting the round
+(slice "blend-rails-6" option (a)) changed nothing.
+
+**Fix.** `path::fit_over` takes the degree along the motion as a parameter. The whole net
+stays cubic (`NET_ALONG`, as the pin's). A corner's window image is quintic
+(`WINDOW_ALONG`). On the same knots the quintic image's `S_uu` is within 4.5e-9 of the
+definition, and the exact fill passes the twist check at its own bar. No bar was raised.
+
+**Why not the pin's fill.** A ruling first asked for the pin's fill (`pin_fill`, mean
+twists, WR-547 tangency) on the fitted T. Measured, that body seams at the corner by
+5.9e-3 rad (0.34 degrees) at K 0.3 and 2.2e-4 rad at K 1.0. The exact fill on the quintic
+image seams by 5.9e-13 / 2.2e-13 rad. The coordinator then ruled for the quintic fit. The
+pin's seam is catalogued in docs/12 as `concave-nxn-fitted-t-fill-seam`.
+
+**Results.**
+- Sweep K 0.3: was refused; builds at 898.332144504794, Import-clean, seam 5.9e-13 rad.
+  The pin builds 898.330385663955 (relative 2.0e-6).
+- Sweep K 1.0: 899.330444751867 before, 899.330444761876 after (1.0e-11 relative), seam
+  2.2e-13 rad. The pin's 899.3496 fails the pin's own check.
+- Offset T, K 0.3 / 1.0: unchanged (an offset T is NURBS, no window fit).
+- The Full check finds 2 Sampled `TrimShape` findings (face 13, edge 75) on both bodies.
+  They are on main too, not from this change.
+
+**Cost (instructions, server, one core).**
+- The twisted-sweep blend op at K 1.0: cubic 191.8e9, quintic 203.6e9 (+11.8e9, +6.1%).
+  The pin's op is 63.8e9.
+- At K 0.3: cubic refused after 149.8e9; quintic builds in 167.7e9. The pin's op is 74.2e9.
+- The profile's top entries (the planar fill's QP, Bernstein products) are the same in
+  both. The extra work was not traced further.
+- The difftest blend suites (44 tests, 4 threads): 13.65e12 cubic, 13.57e12 quintic. The
+  difference is inside the run-to-run noise (about 2%). `fit_over`'s only caller is the
+  concave N x N corner on a procedural T.
+
+**Tests.**
+- Added: `fit_over::a_sweeps_window_image_holds_its_second_derivatives` (scx-surface). It
+  fails on a cubic image (1.4e-8 against 1e-8).
+- Changed: `pf2526_..._at_k_0_3_is_refused` became
+  `pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds`. It asserts the
+  volume, Full-clean, and a seam under `PARALLEL_ANGLE_RAD`.
+- None removed.
+
+sampled: none. retries: none. slow-downs: +6.1% on the twisted-sweep corner op (perf
+comment at `WINDOW_ALONG`). solidcore bugs: `concave-nxn-fitted-t-fill-seam`. pin-shape:
+none. Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial (PF2526 note).
+## bool-pin-gaps-5 slice 1 as built (PF2244)
+
+**Case.** pt-a67902b3 (pin `a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`,
+`d` 1e-5): an L-section bar less a cylinder whose seam vertex stands `d` off the bar's inner
+edge. scx refused it with `Defect(Seeds)`: two merged points at the seam vertex. Stage 3 made
+one (the vertex on the edge); stage 4 made a second for the seam's crossing of the step face,
+because that face's section was not cut at the first point (`on_curve.at` missed it by the
+1.12 `d` between the two contacts' midpoints).
+
+**Pin route.** `find_or_create_proto_vertex_crossing` finds the vertex's proto vertex for any
+crossing within the vertex's own ball (docs/booleans.md, "One point or two"). In scx the
+component join of stage 3 (`points::components`) joined contacts on a shared vertex only by
+the raw member; a contact on an edge within coincidence of its end joined only by midpoint.
+
+**Fix.** `components` reads each member as step 1 does (`as_vertex`), so every contact read as
+one vertex is in that vertex's component. This is the same reading `normalise` and `split`
+already used; the two were inconsistent before.
+
+Mapping: pin `ProtoTopologyManager::find_or_create_proto_vertex_crossing` -> scx
+`points::components` (replaced, note extended).
+
+**Tests.** `seam_vertex_ball::a_cut_whose_seam_vertex_is_a_hair_off_the_bars_edge_is_one_solid`
+(the pin's offsets 1e-9 to 1.3e-5, one solid, volume within the pin's swept-wall bound).
+booleans_pin_tests pt-a67902b3 failed -> built. None removed.
+
+**Cost.** One `end_near` per edge member in the component join (two vertex distances). The
+booleans corpus run: 3.048538e12 -> 3.048494e12 instructions (noise). booleans pin tests:
+1048 -> 1049 clean, no other change; corpus and rig unchanged.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
