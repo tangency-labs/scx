@@ -823,14 +823,16 @@ fn bent_tube(r: f64) -> Part {
 /// cannot finish them, and halving proves each apart in a few parts. Halving is tried before
 /// the solve's trial, so no such pair spends the trial's boxes first: 20,236 units before the
 /// row, 6,924 after. Halving is tried before the valley search too, whose descent then never
-/// runs on a pair proved apart: 6,588 units.
+/// runs on a pair proved apart: 6,588 units. The descent that finds no meeting point before
+/// halving (`Survey::meet`, row SD288) adds its few steps per pair:
+/// 6,785.
 #[test]
 fn a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial() {
     let (a, b) = (bent_tube(30.0), bent_tube(18.0));
     assert!(!truly_meet(&a, &b), "truth");
     let (t, used) = counted(&a, &b);
     assert!(t.unwrap().is_empty());
-    assert!(used <= 6_700, "{used} units");
+    assert!(used <= 6_800, "{used} units");
 }
 
 /// Beside the coaxial pair, a net moved off the axis so that it crosses the other is still
