@@ -66067,3 +66067,42 @@ PF1155's build (find_profiles to a region pinched at a touch, prism with one fou
 All passed on first run: no kernel change. PF1155 point 4 (one touch predicate): the planar side is `pinch::touches_to_rounding` (closed form to rounding, a gap above rounding refused `Pinched`), the 3D side `scx-boolean` guard's flush reading (PF506b) and `ThinnerThanResolution`; same rule, two geometries, no shared function possible across 2D segments and 3D surfaces. Point 5 (later rows): sweeps of pinched profiles built (PF1946, PF1961), screw built (`profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes`), revolve refused on purpose (docs/12 `pinched-profile-turned-loses-its-holes`). Point 2's API: `Profile.region` stays `Region`; a pinched one carries `pinches()`, and ops that cannot hold one call `unpinched()` and refuse `PlanarError::Pinched` by name.
 - retries: none. slow-downs: none added (tests only). sampled: none. solidcore bugs: none new. pin-shape: none.
 
+## perf-mem-1 slice 2 as built (12-08, area-perf-mem-2): node-square groups without listing their pairs (PF2340)
+
+- **Found.** The fillets pin-test program's growth (lane OOMs 12-08) was on branches, not main: `pt-93fc87e4bfd7c7e7` on closing-piece-1's intermediate tip a265e87ff reached 2.85G by 32 s and was OOM-killed under a 6G cap. There `Trace::node_arcs` -> `box_groups` -> `BoxTree::self_pairs` listed the pairs of 107,264 node squares that nearly all meet (about n^2 / 2 pairs). Measured on one thread, release: current main 3901fb2d0 (with CP1-1's final tip) 31MB, 2.97 s; CP1-1's parent bfe147b99 23MB, 3.92 s; the whole program on main, 8 workers, 1.82G peak, 383 s.
+- **What.** `BoxTree::groups(tol)` (scx-algo): the connected parts of the self-join, the same groups as a union over every pair `self_pairs` lists, with nothing listed. Each pair found joins its groups at once, and a pair of nodes whose items are all in one group already is not descended (`joined`, kept once true; a node found not joined is not read again until two groups join). Memory is linear in the boxes. `scx-ssi` `box_groups` is now `BoxTree::new(boxes).groups(tol)`.
+- **Cost** (instructions:u, one pinned core, best of 2, main 3901fb2d0 -> branch): scx-ssi lib tests 1,423.33G -> 1,423.51G; ssi `corpus` 2.691G -> 2.691G; `survey` 105.86G -> 105.89G; `tangent` 225.35G -> 225.23G; `march` 135.87G -> 135.88G; `quadrics` 59.74G -> 59.74G; scx-blend lib 2,538.88G -> 2,538.88G; scx-blend `all` 48,040.9G -> 48,040.4G (all within 0.03%, every test passing). On 100,000 scattered boxes (3,903 groups) 40 ms against 42 ms for the union over listed pairs.
+- Tests: scx-algo `box_tree::tests::groups_match_a_union_over_the_pairs` (the box sets of the tree's tests, tolerances 0, 0.05, 0.5, and with a NaN box), `groups_of_a_dense_cluster_without_listing_its_pairs` (20,000 mutually meeting boxes, about 2e8 pairs, one group; 20,000 apart, 20,000 groups), `groups_of_many_chains`. The existing `zeros::tests::box_groups_are_the_every_pair_groups` still holds. Removed: none.
+- Mapping: none (scx's own). No ledger row moves.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
+
+Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
+row `PF1288`, each re-probed at ba1011fe0d (probe `brails3-pinprobe`, `prepare_per_edge_constant_radius`):
+
+- **Eased G2 (`g2_rail_rail_curve`, #1376): not needed.** `set_corner_ease` and `set_set_back_fill` have no non-test
+  caller. The ease needs a setback (`session/ease.rs`), and `make_concave_nxn_corner_topology` hands every setback corner
+  to the convex N x N, so a concave N x N corner never eases.
+- **4x2 non-`Mate`: not ported.** Only `make_4x2_concave_corner_topology` makes a rail-rail edge with an end that is not a
+  `Mate`, and the Nx2/4x2 corner classes are not ported by ruling.
+- **`Linear` (chamfer `K`): new row `PF2421`.** On a plane `T` the pin refuses (docs/12 `concave-nxn-chamfer-k-refuses`).
+  On a curved `T` it builds: the line is drawn in `T`'s (u, v) and lifted, so it bends. With `curved_step`'s body and `K`
+  chamfered 0.3 it gives 878.373593549770 (side radius 20) and 852.830596508967 (radius 8). With only the three corner
+  edges blended (A, B 0.5) it gives 883.940473675201, and on the sphere of radius 20 866.929949898401. scx refuses
+  up front (`ChamferK`). Ruled 12-09, option (b): the tangent interpolant on `T`, `K`'s flat strip and the exact G1 fill,
+  because the pin's side crosses the rails at the mates and leaves a crease (docs/12, same entry). WIP on
+  `area-blend-rails-3-2-wip` (`chamfer_patch`, the up-front refusal lifted). There `curved_step` with a chamfered `K`
+  refuses at another vertex first (`Unrolled ... Corner { vertex 0 }`, not yet read), and the plane `T` refuses
+  `concave_nxn_patch` `SideLeavesTangentPlane`. The plane needs its own code, so it keeps the up-front refusal.
+- **Cubic Hermite on `T`: still no built case.** The interpolant takes the Hermite where a mate lies within a tenth of
+  the chord of the rails' tangent-line meeting, which needs `A` much smaller than `B`. The pin builds A 0.1, B 2, K 0.05
+  (only those three edges blended) on the plane notch `[-5, 5]^3` less `[0, 6]^3` (870.715356365052), on the cylinder
+  side of radius 20 and 8 (880.719247150380, 854.370573169510) and on the sphere of radius 20 (863.087092697789). In scx
+  the notch builds by another corner route, not the concave N x N: the rails on `T` meet an arc about `V` and there is no
+  rail-rail side. It builds 870.742943367315, 3.2e-5 over the pin. The curved bodies refuse at a far end (`Corner ...
+  End(AtSmooth)`). With the other edges rounded too the pin refuses (`BuildSetBackFill`). This is reported to the
+  coordinator as possible gaps; the test-gaps line stays.
+
+sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: `concave-nxn-chamfer-k-refuses`
+narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.
