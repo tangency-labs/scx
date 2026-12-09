@@ -70753,6 +70753,33 @@ Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::section
 + spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
 scx_boolean::geom::Operands::capture.
 
+## offset-fit-cert-3 slice 2 as built (12-06, area-offset-fit-cert-3-2): a gap span keeps its node's bound (PF2548)
+With PF2467 slice 2's knots, `shell_slot_loft::a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom` (the pin's
+#26579 loft shelled 2 thick) refused `Replace(Section { edge 2, Uncertified at (-6.65, 0.186, 18.52) })`. The cause is
+in scx-ssi's march certify, not scx-local: a span from an inner vertex to the extended offsets' near-tangent crossing
+node (node error `e` 6.9e-3, span 7.3e-3 long, within the existing `gap` rule's `2 e`) failed its residual (past
+1e-5), its split's corrector found no middle (the gap rule's own reason: no point of the curve on the plane across
+it), and with nothing conceded the whole pair refused. On main the same branch certifies loosely, is noded, and
+`Work::loose` keeps it unused (PF2487), so the shell builds.
+- A span whose residual fails and that the gap rule covers now concedes the node's bound,
+  `Proved { on: [direct; 2], dist: direct }` (`direct` = `e` plus the hull's farthest point from the node, already
+  computed for the node bounds). The split is still tried first; the concession only replaces the refusal. It holds
+  as far as `e` does: `e` is the node's reach from the surfaces' quadratic parting (`NodeRec::err`), not an
+  enclosure, the same `e` every node bound in `span` already reads. No bar, tolerance or budget changes; a
+  concession, not a retry (ruled 12-09).
+- Outcomes (count files blessed at both sides, main 7ab80fe860 vs this branch): booleans corpus, booleans pin tests,
+  fillets corpus, offset replay and rig corpus all unchanged, row for row. With slice 2 on top, the slot loft builds
+  and the tube-flare two/six-thick cases pass.
+- Cost (instructions:u, whole test, one pinned core each, base -> head): booleans_corpus_progress 3096.16G ->
+  3096.27G (+0.003%); pin_tests_booleans_progress 6097.40G -> 6094.31G (-0.05%); fillets_corpus_progress 5122.51G ->
+  5122.69G (+0.004%); offset_replay 32.992G -> 32.990G (-0.008%); rig_corpus_progress 9646.31G -> 9646.54G (+0.002%).
+  The node fold now runs before the residual check on every span (a few distances per node), within noise.
+- Test: scx-ssi `march::certify::tests::a_span_off_the_surfaces_within_a_node_s_gap_keeps_the_node_s_bound` (two
+  planes; a span to a node whose start tangent leaves both: conceded at `e = 0.6 len`, holding every sampled point of
+  the span, none at `e = 0.4 len`). Removed: none.
+- Mapping: none (scx's own certificate; no pin function ported; the pin's marcher has no span proof); no ledger row
+  moves.
+- sampled: none. retries: none. slow-downs: none measured past noise. solidcore bugs: none. pin-shape: none.
 ## bool-pin-gaps-10 port slice 1 as built (12-06, area-bool-pin-gaps-10-1): a foot-placed span's run along a rim, proved by its feet (PF2549)
 
 - **Cause.** BPG9-1 placed a stage-2 span's samples on an analytic face by their surface feet
