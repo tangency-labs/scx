@@ -145,6 +145,62 @@ fn an_arc_that_ends_a_rounding_past_a_quarter_turn_still_meets_at_its_end() {
     }
 }
 
+/// A spline whose parameter starts a rounding before a knot it turns at leaves a hull piece
+/// of no length there, as an arc does a rounding past a quarter turn (row `PF2521`: a blend
+/// rail of `pt-062092aada2c187e` from -2.4e-19, its knot at 0, left a rail meeting unproved).
+/// The piece is one point with the knot: the cone is the next piece's, and the end still meets
+/// at its end.
+#[test]
+fn a_spline_that_starts_a_rounding_before_a_knot_still_meets_at_its_end() {
+    for turned in [false, true] {
+        let f = home(turned);
+        // two legs turning a quarter at the knot 0: (-5, 5) to the origin, then to (5, 5)
+        for degree in [1_usize, 3] {
+            let leg = |from: [f64; 2], to: [f64; 2], k: usize| {
+                let s = k as f64 / degree as f64;
+                at(
+                    &f,
+                    from[0] + s * (to[0] - from[0]),
+                    from[1] + s * (to[1] - from[1]),
+                )
+            };
+            let mut points: Vec<[f64; 3]> = (0..=degree)
+                .map(|k| leg([-5.0, 5.0], [0.0, 0.0], k))
+                .map(|p| [p.x, p.y, p.z])
+                .collect();
+            points.extend(
+                (1..=degree)
+                    .map(|k| leg([0.0, 0.0], [5.0, 5.0], k))
+                    .map(|p| [p.x, p.y, p.z]),
+            );
+            let mut knots = vec![-1.0; degree + 1];
+            knots.extend(vec![0.0; degree]);
+            knots.extend(vec![1.0; degree + 1]);
+            let knots = KnotVector::new(degree, knots).unwrap();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            for from in [-2.4e-19, -1e-19] {
+                let cone = c.tangent_cone(from, 1.0).unwrap();
+                assert!(
+                    cone.half_angle < 1e-9,
+                    "degree {degree} from {from:e}: {cone:?}"
+                );
+                let to = (at(&f, 1.0, 1.0) - f.origin()) * std::f64::consts::FRAC_1_SQRT_2;
+                assert!(cone.axis.dot(to) > 1.0 - 1e-12, "{cone:?}");
+                // a line ending at the origin from (-9, 0) meets it there only
+                let l = line(&f, [-9.0, 0.0], [0.0, 0.0]);
+                let got = places(&l, e(0.0, 1.0), &c, e(from, 1.0)).unwrap();
+                assert!(matches!(got[..], [p] if p.ends), "degree {degree}: {got:?}");
+            }
+            // across the knot, the turn is in the cone: a quarter turn holds both legs
+            let cone = c.tangent_cone(-0.5, 0.5).unwrap();
+            assert!(
+                (cone.half_angle - std::f64::consts::FRAC_PI_4).abs() < 1e-9,
+                "{cone:?}"
+            );
+        }
+    }
+}
+
 /// The two end tangents bound an arc's tangents only below half a turn. A longer arc with a
 /// hull piece of no length has no cone, as before they were used; nor has one within a seventh
 /// of a radian of half a turn, where the rule stops.
