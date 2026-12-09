@@ -67449,3 +67449,35 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-step-half-rim-1 slice 1 as built (12-06, area-step-half-rim-1): a half rim with no curve is the half its loops leave (PF2172)
+
+- **Verify first** (main 3e7fd7bd3, the group's pin tests in scx form):
+  - #26237 `a_half_rim_with_no_curve_between_opposite_vertices_is_the_half_its_loops_leave`: failed. scx refused the half rim `Apart::EitherWay` (opposite vertices on the closed plane x cone circle), where the pin builds the frustum.
+  - #26237 `a_closed_intersection_refuses_unproved_loop_coverage`: both halves curveless refused as the pin; the tilted top (1e-3) is not built (`Pending`, the cone face waits) where the pin refuses at its trace. Both leave the body unbuilt.
+  - #27307 `a_drill_point_whose_apex_vertex_is_written_a_rounding_off_its_apex_reads_valid`: passed on main. scx reads the cone face as the cone, with no form box to end short of or past the apex, so `on_apex` is not needed.
+  - #27290 / #28028 (`read_with`, the finer read): covered by area-step-accuracy-1 (PF2387) above; nothing left here.
+- **What.** `Reading::arc_left_by_loops` (scx-step `build/curveless.rs`) ports `Builder::conic_left_by_loops`. Where the intersector's piece through both vertices is closed and the faces are a plane and a cylinder, cone or sphere (the pin's gate), each face loop of exactly the edge and one other `EDGE_CURVE` between the same two vertices (joined vertices compared) is read:
+  - the other edge with no curve: unproved (it says nothing);
+  - not a circle or ellipse (after the PF1123 circle recognition): skipped, as the pin;
+  - its vertices' feet on its own curve within the allowance, its arc taken its `same_sense` way;
+  - its middle, clear of both vertices by twice the allowance, has a foot on the closed piece within the allowance (one foot first, so an arc off the curve is refused cheaply), then its whole arc is proved within the allowance of the closed piece (`Curve::proved_near`);
+  - the arc the middle's foot lies on (start to end along the piece, or back) is the other edge's; the edge is the other arc. Two such edges must agree.
+- **Departure from the pin's shape.** The pin proves the other edge's whole turn on both surfaces' implicit equations (`kernel::closed_conic_on_surfaces`) and keeps that conic's free interval as the edge's curve. Here the curve stays the intersector's closed form (exact, on both surfaces by construction) and the other edge is proved on it: the same proof, the exact curve kept. `closed_conic_on_surfaces` is `replaced`.
+- **Retry (RD87).** The pin's `curve_from_faces` hands an unproved loop edge to its trace (`Ok(None) | Err(_)`). Here `Loops::Unproved` falls to the existing tangent lean and pushes `Owed::PinRetry` on the build's owed list. No conic peer (`Loops::None`) is a route chosen up front and owes nothing.
+- **Shared reads.** `face_edge_loops` (the pin's helper of that name) now feeds both `curveless_faces` and the peer search; `Reading::written_curve` is the one read of an edge's written curve (the edge build and the peer).
+- **Mapping:**
+  - `solidcore_step::topology::Builder::conic_left_by_loops -> scx_step::build::curveless::Reading::arc_left_by_loops` (whole)
+  - `solidcore_step::kernel::closed_conic_on_surfaces -> replaced by the intersector's closed form + Curve::proved_near in arc_left_by_loops`
+  - `solidcore_step::topology::face_edge_loops -> scx_step::build::curveless::face_edge_loops` (whole; one ORIENTED_EDGE/SEAM_EDGE level, as scx read loops before)
+  - `solidcore_step::topology::Builder::curve_from_faces -> scx_step::build::curveless::Reading::curve_from_faces` (partial -> ported)
+  - `solidcore_step::topology::Builder::faces_using -> scx_step::build::curveless::curveless_faces` (partial -> ported)
+  - `solidcore_step::topology::read_with -> scx_step::skeleton::body` (partial -> ported: its #27290/#28028 parts are area-step-accuracy-1's)
+  - `solidcore::eval::form::on_apex -> replaced by scx design (analytic faces as scx_surface kinds)`
+- **Cost** (instructions:u per build, best of 3, one core, one host; op inside the whole STEP body build):
+  - half rim, one half curveless: main refused at 138,423; now built at 18,276,070; the pin's whole read 32,893,049 (0.56x the pin).
+  - both halves curveless (refused both): 138,881 -> 151,547 (+9.1%, +12.7k: the two faces' loops are walked before the unset peer refuses).
+  - tilted top (not built both): 5,414,766 -> 5,429,963 (+0.28%); the pin's 5,116,692.
+  - quarter rod, two curveless edges (built both): 7,434,231 -> 7,448,422 (+0.19%).
+- **Tests** (`crates/scx-step/tests/tp_step.rs`): ported `a_half_rim_with_no_curve_between_opposite_vertices_is_the_half_its_loops_leave` (three variants: counts, one `CurveFromFaces` note per rebuilt edge, both top halves the exact circle of radius 10 at z = 10, one each side of the diameter, volume 7000 pi / 3 to 1e-6), `a_closed_intersection_refuses_unproved_loop_coverage` (both curveless: `Apart::EitherWay`, the pin's message; tilted: not built), `a_drill_point_whose_apex_vertex_is_written_a_rounding_off_its_apex_reads_valid` (both apex roundings: no findings, counts, the cone's volume to 1e-6). Removed: none.
+- sampled: none. retries: `build/curveless.rs` curve_from_faces, `Loops::Unproved` -> tangent lean, `Owed::PinRetry` (RD87). slow-downs: both-curveless refusal +9.1% (+12.7k instructions, loop walk before the refusal); others under 0.3%. solidcore bugs: none. pin-shape: none.
