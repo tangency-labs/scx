@@ -111,6 +111,36 @@ fn transformed_bodies_round_trip() {
     }
 }
 
+/// A planar body sheared (the pin's #27785 case: z leans 0.3 along x and 0.4 along y) keeps
+/// plane faces and round trips. The pin's record writes such a plane with skew axes and read
+/// it as its bilinear spline; scx's plane is a frame, so no record plane is skew.
+#[test]
+fn a_sheared_planar_body_keeps_its_planes_and_round_trips() {
+    let shear = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.3, 0.4, 1.0),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    for kind in [Kind::Block, Kind::Prism, Kind::Holed] {
+        let b = body(kind, 1, 2);
+        let mut d = b.edit();
+        d.transform(&shear, &doc()).unwrap();
+        let moved = d
+            .finish(&doc())
+            .unwrap_or_else(|u| panic!("{}: {}", kind.name(), u.cause))
+            .0;
+        assert!(
+            moved
+                .faces()
+                .all(|f| matches!(f.surface(), scx_surface::Surface::Plane(_))),
+            "{}",
+            kind.name()
+        );
+        round_trip(&moved, &format!("{} sheared", kind.name()));
+    }
+}
+
 /// A body moved twice is moved once by the product, and each step is a record of its own:
 /// the second record is not the first's.
 #[test]
