@@ -68216,6 +68216,21 @@ Cost (instructions:u, whole test, one core, best of 3, slice 2 -> this): along-l
 71.848M, NURBS snap 71.296M -> 71.309M (+0.02%). The stale-only cases refused NoEndOff before.
 sampled: none (fits certified, an unproven one refused). retries: none. slow-downs: one scan of
 the uses at each held vertex (under +0.04% above). solidcore bugs: none. pin-shape: none.
+
+## repin-snap-ends-3 slice 2 as built (12-09, PF2496 item 2): the snap's NotClear refusal
+
+Test only (`scx-repair/tests/snap_ends.rs`): `a_snapped_edge_whose_grown_tube_reaches_the_slot_wall_is_refused_not_clear`.
+In the 0.004 mm slot the top edge along the slot wall has its back end pulled 0.02 down off
+the top face and its front end 0.0039 across the slot. Snapped at the back corner, the line
+misses the wall face by 0.0039, its reach grows to that and its tube reaches the far wall
+(distance 0.0039074..0.0039098 within 0.00391): `NotClear` (the pin's `verify_edge_clearance`,
+`TubeReachesOtherTopology`). Snapped at the front, and the edge left to the snaps: `Limit`.
+With slice 1's `VertexLimit` test the test-gap line's NotClear and VertexLimit are covered.
+Left: `TooShort` on a snapped edge (a snapped line's grown need is a face gap of its far end,
+which its length always exceeds except when it is perpendicular to the face, so no body
+reaches it short of a bracket tie) and the partners' `VertexNotClear`.
+Removed: none. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none.
+pin-shape: none.
 ## check-perf-696 slice 1 as built (12-09, PF2494): a knot whose foot lies past its follow piece
 A full check of one captured body ran 179M work units, about 18 minutes, and left one face pair undecided,
 `Exhausted`. The traced branch of the pair has about 75,000

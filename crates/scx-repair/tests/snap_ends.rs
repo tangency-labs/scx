@@ -792,3 +792,40 @@ fn a_vertex_still_wide_once_its_ends_are_snapped_is_refused_on_the_limit() {
     assert!(worst_end(&done.body, v) > 0.5);
     assert!(done.body.vertex(v).unwrap().accuracy().is_some());
 }
+
+/// A snapped edge whose new line grows past its reach and whose tube then reaches the slot's
+/// far wall (coord test gaps, #25631 PF2161): in the 0.004 mm slot, the top edge along the
+/// slot wall has its end at the slot's back corner pulled 0.02 mm down off the top face and
+/// its end at the slot's front pulled 0.0039 mm across the slot, off the wall face. The edge
+/// pass leaves it to the snaps (its miss is the back end's gap, PF2476). Snapped at the back
+/// corner, the line from there to the front end is off the wall face by 0.0039, its reach
+/// grows to that and its tube reaches the far wall 0.004 away: refused `NotClear` (the pin's
+/// `verify_edge_clearance`, `TubeReachesOtherTopology`), not kept.
+#[test]
+fn a_snapped_edge_whose_grown_tube_reaches_the_slot_wall_is_refused_not_clear() {
+    let (pts, rings) = u_channel(0.004);
+    let mut pulls = Pulls::new();
+    pulls.insert(((13, 14), 14), Point3::new(5.0, 10.0, 9.98));
+    pulls.insert(((13, 14), 13), Point3::new(5.0039, 2.0, 10.0));
+    let vacc = BTreeMap::from([(13, gap(&pts, &pulls, 13)), (14, gap(&pts, &pulls, 14))]);
+    let b = polyhedron(&pts, &rings, &pulls, &vacc);
+    let top = edge(&b, 13, 14);
+
+    let done = hold(&b, 0.2, OnItemFailure::Skip).unwrap();
+    let causes: Vec<&HoldCause> = done.report.skipped.iter().map(|s| &s.cause).collect();
+    assert!(
+        causes
+            .iter()
+            .any(|c| matches!(c, HoldCause::NotClear { edge, .. } if *edge == top)),
+        "{causes:?}"
+    );
+    // Snapped at the front instead, the line still misses the top face by 0.02, past the
+    // ratio limit; and the edge left to the snaps keeps its own refusal: both `Limit`.
+    let limits = causes
+        .iter()
+        .filter(|c| matches!(c, HoldCause::Limit { edge, .. } if *edge == top))
+        .count();
+    assert_eq!(limits, 2, "{causes:?}");
+    // Nothing is kept at the slot's back corner: the edge's ends are the input's.
+    assert!(worst_end(&done.body, vertex(&b, 14)) > 0.01);
+}
