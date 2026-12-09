@@ -70958,3 +70958,34 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 `circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
+
+## offset-fit-cert slice 2 as built (12-06, area-offset-fit-cert-2-2): halving follows each cell's lead (PF2467)
+After slice 1, the random 14/14 loft shell (which now builds, with PF2495) still spent its largest fit in rounds that
+did not move the error. Counted per round on its side offset: a cell's rank (its first boxes' bound) was a median
+600 to 1100 times its final bound in the cells already within the aim, and 40 to 300 times in the cells past it. The
+first boxes of an offset take only the cheaper enclosures (`deep_is_costly`), whose width, not the error, sets the
+rank. Over rounds 21 to 23 the dense error stayed at 9.7 times the aim while about 2,300 to 2,600 cells a round were
+halved, 98% of them already within it. The cell holding the error had a rank of 0.18 to 0.35 of the largest
+(between 265th and 2015th in rank order), so its spans were not halved for two rounds.
+- Each cell now has a *lead*: the largest `|g|` at its first box's corners plus that box's two bends (slice 1), at
+  most the rank. Spans are halved by the leads instead of the ranks, split by the bends as before. A cell whose lead
+  is not positive gives its rank. The lead depends only on the fit, so a looser aim's knots are still among a
+  tighter one's (the `ladder` tests pass unchanged).
+- No bound, aim, tolerance or retry changes. `decide` still orders cells by rank, and every cell is certified as
+  before; only the knots move.
+- Also tried: the first boxes taking the deep enclosures on a costly source (g1414 -3%, but each first box costs
+  more); and halving by the decided bound where a cell was finished (the knots would depend on the aim; no gain,
+  since `decide` mostly stops at the first cell past the aim).
+- Cost (whole op, instructions:u on one pinned core, pair -> slice 2): g1414 142.4G -> 116.8G
+  (-18%); p1212 34.8G -> 33.2G (-4.5%); p1224 25.27G -> 25.13G (-0.5%); star14 57.44G -> 57.61G (+0.3%); rail 403.3G
+  -> 404.9G (+0.4%); notch 979.2G -> 951.8G (-2.8%); l3495 126.2G -> 127.1G (+0.7%); r16806 107.3G -> 99.4G (-7.3%);
+  r3669 not run (its fits close in the first round). Same face counts in every case. The lead is one sum per cell from
+  values the first box already has; no evaluation is added.
+- Test: `procedural::offset::tests::halving_follows_the_error_where_the_enclosures_are_loose` (a loft side turned
+  about 40 degrees, offset by 1.5: 27 by 27 spans by ranks, 26 by 16 by leads; the biquadratic, offset by 0.3: 23
+  by 23 by ranks, 18 by 18 by leads; certified within the aim either way). Slice 1's twisted patch goes from 17 by
+  50 to 17 by 33.
+- Open: `offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends` is refused with these
+  knots (`Replace(Section { edge 10, Unresolved at (98.0, -80.0, 92.0), size 2.8e-4 })`, the general intersector
+  undecided where the tube's and the flare's offset rounds meet near tangent); it builds with the pair's knots.
+- retries: none. slow-downs: star14 +0.3%, rail +0.4%, l3495 +0.7% (other knots, no added work per cell; declared). sampled: none. solidcore bugs: none. pin-shape: none.
