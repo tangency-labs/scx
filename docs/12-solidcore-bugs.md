@@ -214,6 +214,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 - [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
 - [`u-rim-roll-on-across-a-seam`](#u-rim-roll-on-across-a-seam): a round along the whole rim of a U slot cut through a block rounded all over, whose ball rolls from the slot's inner corner rounds onto the block's rounds, is refused (fillet corner error) though it is valid; scx builds it.
+- [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
 
 **Suspected**
 
@@ -1946,6 +1947,10 @@ Evidence: `crates/scx-blend/tests/g2_turn_mitre.rs`; research 88, "ledger-blend-
 - scx: builds a Solid (full check clean) taking off 587.9631, 0.005 from the truth (row `PF2010`: at each inner corner end the kept rail reaches its own smooth seam exactly at the join, and the last piece joins the straight wall's run there). Main refused it `RollOn`.
 
 Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_rolling_ball_s_volume`; research 88, "ledger-blend-63 slice 2 as built". Current pin.
+
+### `near-coincident-conics-meet-not-overlap`
+
+**Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
 
 ## Suspected
 
