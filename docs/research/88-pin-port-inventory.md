@@ -71723,6 +71723,18 @@ Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base 
 - Cost (instructions:u, one pinned core, best of 3, build plus check): pt-d9128fea 179.43e9 -> 161.94e9 (-9.7%); 22186-free-caps 68.892e9 -> 68.890e9 (0%); 11429 #3 and #6 2.050e9 -> 2.073e9 (+1.1%, apart tried on failing far pairs; `// perf:` at the site).
 - tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
 - sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
+
+## check-side-band-1 slice 2 as built (12-06, PF2564 class A)
+
+Ruled 12-09: a slanted side beside a provable side band gets a tube as wide as its certified offset from the side (`off`, no chosen factor), and rig 16806 must keep its verdict. In `band::laid_along`, when exactly one side is slanted (pcurve offset plus accuracy at least the allowance) and the other is a side band, the slanted side becomes a `Tube` with `reach = off`. Pairs where both sides are floored keep the crease's reach, as before.
+- fillets_bt 11429#6 F8/F10 (E24) is decided: the body goes from 2 undecided to 1 (F9/F10 is left, a banded pair whose ask refuses at a corner, not this row).
+- rig continuity/g1-patch-g3-at-a-corner-whose-rounds-clash#1 (stitch) goes from warned (1 undecided) to clean.
+- rig 16806 keeps its verdict: warned with 4 undecided on both sides.
+- Survey on one binary, base and head switched by env (fillets, pin tests, fillets_bt, blend replay, full rig): the fillets suites differ only in 11429#6 (2 -> 1). In the named rig run, the only difference is g1-patch, warned -> clean. In an earlier unnamed rig run the census read 873/40 base against 872/41 head. The named rerun did not reproduce that difference, and g1-patch alone gives the same result on every run. That body could not be identified.
+- Cost (instructions:u, one pinned core, best of 3, build plus check): 11429 #3 and #6 2.043e9 -> 2.061e9 (+0.9%); rig 16806 172.096e9 -> 172.111e9 (+0.01%); rig g1-patch 12.513e9 -> 11.365e9 (-9.2%).
+- tests: difftest `t_fillets::a_slanted_side_beside_a_provable_one_is_tubed` (new). None removed.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- Class B (22186 F5/F15, F15/F16) is left alone per the ruling (PF2572 looks upstream).
 ## offset-fit-cert-4 slice 1 as built (12-06, area-offset-fit-cert-4-1): the final proof, not the order, is the cost (PF2467)
 OFC3's hand-off asked for `decide` to order cells by lead, or for a tighter first box. Counted first (scratch
 counters in the search, never merged), on g1414 (the random 14/14 loft shell, refused as before, PF2468):
