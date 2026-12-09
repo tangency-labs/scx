@@ -68333,3 +68333,23 @@ Cost (instructions:u, the whole probe on one core, one run each): 4631.9G -> 663
 Tests: `boundary::tests::a_cell_holding_a_boundary_point_is_near_at_once` (a box across a circle is Near within 20
 box evaluations; an oblique ray still halves; Near, Inside and Outside cells through a face). Removed: none.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## mesh-cone-perf-1 slice 2 as built (2026-12-06): a straight run within `eps` of its chord is one side (PF2449)
+
+Pin `feature-mesh-fit` `mesh_reconstruction/mod.rs` `straight_corners`, ported as `scx_mesh::extrusion::straight_corners`
+(shared by extrusion and revolution through `fit_loop`), now redone (docs/93 PS60). The pin drops a point within
+`eps / n` of the line through its current neighbours, so the polyline moves at most `eps` in all; on the PF2449 cone (an
+STL's rings, rounded to `f32`, about 1e-7 off the profile, a thousand of them) `eps / n` is 1e-8, every ring stays a
+corner, and the profile revolves into 989 cones. The distance proof then finds no face covering a triangle that spans
+bands and ends on its piece limit. Now a point goes when it and every point already dropped beside it lie within `eps` of
+the chord its kept neighbours would leave, which is `fit_loop`'s own contract ("points within `eps` of a line are on
+it"): every input point stays within `eps` of the output, where before the total was. The dropped points of each run are
+kept as their convex hull (exact turns by `orient2d`), since the farthest from a chord is a hull corner: a straight run's
+hull is its two ends, so a removal checks a handful of points. The cone revolves into one cone and is proven.
+Cost (instructions:u, the whole probe on one core): 4631.9G before slice 1, 663.6G after it, 49.2G after this
+(Unproven PieceLimit -> Proven, deviation 0.0100 at fit 0.01; 432 s -> 2.2 s wall). Added work: a unit charged for each
+hull point checked past four; the 20 x 20 holed plate's recognition charges 49,853 units, up from 49,445 (its test's
+budget stays 50,000, the doc naming the new charge).
+Tests: `extrusion::tests::a_rounded_side_is_one_side_and_a_bow_is_not` (added). Removed: none.
+sampled: none. retries: none. slow-downs: none (408 budget units on the plate, inside its budget). solidcore bugs:
+`straight-corners-keep-rounded-runs`. pin-shape: PS60, the pin's per-step `eps / n` redone as the per-point `eps` bound.

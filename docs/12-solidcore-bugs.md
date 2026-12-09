@@ -2713,3 +2713,13 @@ Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_f
 - scx: refuses 5.000005 naming 1.187 times it (5.935005935) and builds that setback. 5.5 names 5.9345 in both kernels.
 
 Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds`; research 88, "repin-setback-1 slice 1 as built".
+
+### `straight-corners-keep-rounded-runs`
+
+**Mesh reconstruction keeps every corner of a straight profile run whose points are rounded off the line, so a meshed cone saved as STL revolves into hundreds of thin cones.**
+- Input: a cone of radius 10 to 5 and height 12, meshed at chord 0.00614 with a 25° smallest angle, rounded to `f32` as an STL holds it, reconstructed at fit 0.01 (SolidCraft's `reconstruct_rebuilds_a_meshed_cone_on_a_cone`).
+- Truth: the profile's slant side is one straight line; every ring lies within about 1e-7 of it, far inside the fit.
+- solidcore: `straight_corners` drops a point only within `epsilon / n` of its neighbours' line (about 1e-8 here), so all of the thousand rings stay corners and the profile revolves into one cone face per band. The pin refuses the case.
+- scx: a point goes when it and every point dropped beside it lie within `eps` of the chord left, `fit_loop`'s own contract; one cone, proven, in about 2 s.
+
+Evidence: scx-mesh extrusion.rs `a_rounded_side_is_one_side_and_a_bow_is_not`; row PF2449, research 88 "mesh-cone-perf-1 slice 2 as built". Current pin.
