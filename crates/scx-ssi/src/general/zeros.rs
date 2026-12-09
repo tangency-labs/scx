@@ -1305,6 +1305,9 @@ pub(super) struct CellOut {
     pub(super) ports: BTreeMap<PortKey, Port>,
     /// The rim squares' spans, in the squares' grid order ([`RimSpan`]).
     pub(super) rims: Vec<RimSpan>,
+    /// The squares [`Cell::about`] proved a saddle, each holding one node at most, in the
+    /// surface's uv: where a floor's end may join the crossing chain (row PF2415).
+    pub(super) abouts: Vec<Extent2d>,
 }
 
 impl<R: Rules> Cell<'_, R> {
@@ -1476,7 +1479,7 @@ impl<R: Rules> Cell<'_, R> {
                 .as_ref()
                 .is_some_and(|wk| super::field::within(&q.g, wk, self.rules.exact()))
         {
-            if let Some(about) = self.about(q, bbox.as_ref()) {
+            if let Some(about) = self.about(q, bbox.as_ref(), true) {
                 return Ok((about, bbox));
             }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
@@ -1496,7 +1499,7 @@ impl<R: Rules> Cell<'_, R> {
             if let Some(b) = bbox
                 && diagonal(&b) <= 0.5 * self.tol
             {
-                if band && let Some(about) = self.about(q, Some(&b)) {
+                if band && let Some(about) = self.about(q, Some(&b), false) {
                     return Ok((about, bbox));
                 }
                 return Ok((Class::Node(b), bbox));
@@ -1520,16 +1523,27 @@ impl<R: Rules> Cell<'_, R> {
     /// (`valley`). Decided from the remade field before the square is classified, not after
     /// a refusal.
     ///
+    /// With `edge_on` (the square is about to stall [`StallWhy::EdgeOn`], its field within the
+    /// exact bound everywhere) a square wider than the tolerance is remade even where its floor
+    /// is inside it (row PF2415: a
+    /// crossing node on a piece edge that a tangent floor ends at, 26766 after PF2409; the
+    /// floor joins the crossing there, [`CellOut::abouts`]): only a square that would
+    /// otherwise refuse pays it.
+    ///
     /// perf: SD row asked (ledger-ssi-18): every candidate square pays one `Net::of` and one
     /// `field_about`; on `offset_tube_flare`'s six thick shell 162k squares pay it, 9.8k use
     /// it (+2.8% instructions on that test).
-    fn about(&self, q: &Square, bbox: Option<&Extent3d>) -> Option<Class> {
+    fn about(&self, q: &Square, bbox: Option<&Extent3d>, edge_on: bool) -> Option<Class> {
         if !R::CRITICAL || q.local || !q.saddle() {
             return None;
         }
         let b = bbox?;
         let sides = self.sides(q);
-        if q.floor_span(b, sides).is_some() {
+        // A square about to stall that is still wider than the tolerance in space is remade
+        // even where its floor is inside it (PF2415): a narrower one is a node's size, and
+        // its stall hands the piece to its floors, whose crossing squares answer the node
+        // (PF1829: the torus figure eight).
+        if !(edge_on && diagonal(b) > self.tol) && q.floor_span(b, sides).is_some() {
             return None;
         }
         let (g, wk) = self.rules.about(self, q)?;
@@ -2892,6 +2906,8 @@ pub(super) struct Trace {
     memo: Memo,
     /// A square the zero set may cross was proved a saddle of `g` ([`Square::saddle`]).
     saddle: bool,
+    /// The squares made again about them ([`Class::About`]), in the surface's uv.
+    abouts: Vec<Extent2d>,
 }
 
 impl Trace {
@@ -2977,6 +2993,7 @@ impl Trace {
             // The carried Hessian bounds are of the field it replaces: dropped.
             Class::About(g, wk) => {
                 self.memo.add_local(&q, g.clone());
+                self.abouts.extend(cell.square_uv(&q));
                 let q = Square {
                     g,
                     wk: Some(wk),
@@ -3033,6 +3050,7 @@ impl Trace {
                         .into_iter()
                         .map(|(_, r)| r)
                         .collect(),
+                    abouts: std::mem::take(&mut self.abouts),
                 }));
             }
             Assembled::Refused(b) => {

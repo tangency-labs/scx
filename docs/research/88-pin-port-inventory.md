@@ -66524,3 +66524,23 @@ undecided). pin-shape: none.
 - sampled: none. retries: none. solidcore bugs: none (scx's own follow bound).
 - slow-downs: none; a cheaper follow wherever the parametrisations differ.
 - pin-shape: none.
+
+## PF2415 as built (12-06)
+
+26766's section after PF2409 (the ruled extension of the R5 round's offset against the r 24.5 cylinder): the wall is
+tangent to the cylinder along a generator past `v = 5` and crosses it either side before, so a tangent floor ends where
+the crossing touches `v = 5`. The pin answers Crossing, Crossing, Tangent at one node (`global_surface_intersect`, both
+orders). scx refused `Unresolved`: `valley::chains` found the floor's end at `v = 5` with no partner.
+- `zeros::Cell::about`: a saddle square about to stall `EdgeOn` and still wider than the tolerance in space is remade
+  about its middle even where its floor is inside it (narrower ones keep stalling to their piece's floors, whose
+  crossing squares answer a node: the torus figure eight). The trace reports the squares it remade (`CellOut::abouts`).
+- `valley::FloorEnd::reach`: the certified enclosure of where the exact floor meets its end's line, from the floor's
+  defining function (`h`, rising by at least `lambda` across or `mu` along a `d` edge; a contact floor's `c` by
+  `kappa`): `|value| + err` over the slope. Unknown (infinite) for the rim and corner floors.
+- `valley::chains` takes a node test: an end with no partner ends at `Open::Node(r)` only where the test proves it.
+  `field::node_join` (ruled 12-09): the end's enclosure and an open crossing chain's vertex both lie in one remade square
+  (one node at most there; the vertex strictly inside, so its own square is inside too). `field::split_at_joins` splits
+  the crossing chain at the vertex nearest the floor's end; all three share the node, as the pin's answer does.
+Tests: `general::tests::node_join` (the dumped pair, `pf2415_wall.txt`, against the pin's three curves: node and rim
+ends within 1e-5, every branch on both surfaces), `valley::tests::a_lone_end_with_a_proved_node_ends_there`. sampled:
+none. retries: none. solidcore bugs: none. pin-shape: none.
