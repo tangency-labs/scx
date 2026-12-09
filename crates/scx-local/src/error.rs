@@ -721,6 +721,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Procedural { .. } => f.write_str("a replaced face, its new surface or a neighbour is procedural"),
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
+            Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
             Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
             Self::NonManifold { .. } => f.write_str("an edge has a number of fins this build does not handle"),
