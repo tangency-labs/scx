@@ -2136,6 +2136,183 @@ pub(super) fn run_hole(
     within(s, hull, at, r).then_some(hull)
 }
 
+/// The cells of face `f`'s uv box `uv` (read as `s`) about `vertex` whose certified image lies
+/// in the ball of radius `r` about `at` (row `PF2331`, ruled 12-09), as few boxes as
+/// [`union_of`] gives; [`grown`] widens the hole inside them. A hole is a box grown about the
+/// foot by its own image ([`hole`]), and its sides stop where the image's box first leaves the
+/// ball: a part of the face beside it whose own image lies in the ball may still hold a point
+/// the intersector does not resolve (pt-11f84741: the strip's touch at `0.76 r` from the
+/// vertex). So the part of `uv` about the foot that the ball may reach
+/// ([`general::ball_box`], cut to `uv`; sizing only) is cut into cells, each quartered
+/// ([`BALL_CELL_HALVINGS`] times at most) while its certified image meets the ball's sphere: a
+/// cell whose image lies in the ball (the [`within`] proof, per cell) is kept, and one past it
+/// or left at the last halving is not. A cell inside `hole` is left out (the hole holds it).
+/// Empty where the foot or the ball's box cannot be had.
+// perf: up to four image enclosures per cell the ball's sphere crosses, per halving, once per
+// face and ball (row PF2331).
+pub(super) fn spent(
+    f: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    vertex: VertexId,
+    at: Point3,
+    r: f64,
+    hole: Extent2d,
+) -> Vec<Extent2d> {
+    let mut taken: Vec<Extent2d> = Vec::new();
+    let region = foot(f, vertex)
+        .and_then(|ft| general::ball_box(s, ft, r))
+        .and_then(|b| b.intersect(uv));
+    let Some(region) = region else {
+        return taken;
+    };
+    let mut cells = vec![(region, 0_u32)];
+    while let Some((cell, depth)) = cells.pop() {
+        if hole.intersect(cell) == Some(cell) {
+            continue;
+        }
+        let Some(img) = s.box_over(cell) else {
+            continue;
+        };
+        let b = [
+            Ivl::new(img.x_min(), img.x_max()),
+            Ivl::new(img.y_min(), img.y_max()),
+            Ivl::new(img.z_min(), img.z_max()),
+        ];
+        if box_lower(at, &b) > r {
+            continue;
+        }
+        if img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r {
+            taken.push(cell);
+            continue;
+        }
+        if depth >= BALL_CELL_HALVINGS {
+            continue;
+        }
+        let m = cell.mid();
+        for (x0, y0, x1, y1) in [
+            (cell.x_min(), cell.y_min(), m.x, m.y),
+            (m.x, cell.y_min(), cell.x_max(), m.y),
+            (cell.x_min(), m.y, m.x, cell.y_max()),
+            (m.x, m.y, cell.x_max(), cell.y_max()),
+        ] {
+            if let Some(q) = Extent2d::from_bounds(x0, y0, x1, y1)
+                && q.x_min() < q.x_max()
+                && q.y_min() < q.y_max()
+            {
+                cells.push((q, depth + 1));
+            }
+        }
+    }
+    union_of(&taken)
+}
+
+/// How many times [`spent`] quarters the ball's part of a face's box: its cells are at least
+/// `2^-4` of that box's sides, about a quarter of the ball's radius on a chart of even speeds
+/// (the ball's box is twice the radius each way about the foot). A method constant, not a
+/// tolerance: every cell kept is proved in the ball by its own image enclosure, so it widens
+/// no bound; it only sets how near the ball's sphere [`grown`] can take the hole (row
+/// `PF2331`: on pt-11f84741 and pt-3b8a208c 3 halvings leave the pair undecided and 4 decide
+/// it, check-undecided-16).
+const BALL_CELL_HALVINGS: u32 = 4;
+
+/// The hole `hole` grown side by side inside `hole` and the proved `cells` ([`spent`], row
+/// `PF2331`, ruled 12-09 route (a)), as one box: the asks stay boxes less one hole, and no
+/// staircase of cell sides is left across them (cut at the cells themselves, an ask's border
+/// lay on the joint's crossing beside the ball, where the intersector refuses: scx-blend
+/// `split_invariance`, check-undecided-16). Each side in turn moves out over the cells'
+/// sides while the strip it adds is covered by the hole and the cells, until no side moves;
+/// of four orders of the sides (either axis first, either end first), the box of the largest
+/// uv area is kept (the first on a tie). Every point of it lies in a box proved in the ball,
+/// so it is a hole by the same proof; this only sizes it (nothing is re-asked). Cut to `uv`.
+// perf: no image enclosure; a cover test (`less_all`) per cell side tried, per side and order.
+pub(super) fn grown(hole: Extent2d, cells: &[Extent2d], uv: Extent2d) -> Extent2d {
+    if cells.is_empty() {
+        return hole;
+    }
+    let mut proved: Vec<Extent2d> = cells.to_vec();
+    proved.push(hole);
+    let covered = |b: Extent2d| less_all(b, &proved).is_empty();
+    // the cells' sides along each axis, ascending
+    let mut stops = [Vec::new(), Vec::new()];
+    let [xs, ys] = &mut stops;
+    for c in cells {
+        xs.extend([c.x_min(), c.x_max()]);
+        ys.extend([c.y_min(), c.y_max()]);
+    }
+    for s in &mut stops {
+        s.sort_by(f64::total_cmp);
+        s.dedup();
+    }
+    // side k of `b`: 0 u low, 1 u high, 2 v low, 3 v high
+    let side = |b: Extent2d, k: usize| match k {
+        0 => b.x_min(),
+        1 => b.x_max(),
+        2 => b.y_min(),
+        _ => b.y_max(),
+    };
+    let with = |b: Extent2d, k: usize, x: f64| match k {
+        0 => Extent2d::from_bounds(x, b.y_min(), b.x_max(), b.y_max()),
+        1 => Extent2d::from_bounds(b.x_min(), b.y_min(), x, b.y_max()),
+        2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_max()),
+        _ => Extent2d::from_bounds(b.x_min(), b.y_min(), b.x_max(), x),
+    };
+    // the strip side `k` adds moving from `b`'s side to `x`
+    let strip = |b: Extent2d, k: usize, x: f64| match k {
+        0 => Extent2d::from_bounds(x, b.y_min(), b.x_min(), b.y_max()),
+        1 => Extent2d::from_bounds(b.x_max(), b.y_min(), x, b.y_max()),
+        2 => Extent2d::from_bounds(b.x_min(), x, b.x_max(), b.y_min()),
+        _ => Extent2d::from_bounds(b.x_min(), b.y_max(), b.x_max(), x),
+    };
+    let limit = [uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max()];
+    let push = |b: Extent2d, k: usize| -> Extent2d {
+        let out = k % 2 == 1;
+        let (Some(axis), Some(&lim)) = (stops.get(k / 2), limit.get(k)) else {
+            return b;
+        };
+        let from = side(b, k);
+        let ahead: Vec<f64> = if out {
+            axis.iter()
+                .copied()
+                .filter(|&x| x > from && x <= lim)
+                .collect()
+        } else {
+            axis.iter()
+                .rev()
+                .copied()
+                .filter(|&x| x < from && x >= lim)
+                .collect()
+        };
+        let mut got = b;
+        for x in ahead {
+            match (strip(b, k, x).filter(|&s| covered(s)), with(b, k, x)) {
+                (Some(_), Some(c)) => got = c,
+                _ => break,
+            }
+        }
+        got
+    };
+    let orders = [[0, 1, 2, 3], [2, 3, 0, 1], [1, 0, 3, 2], [3, 2, 1, 0]];
+    let mut best = hole;
+    let area = |b: Extent2d| (b.x_max() - b.x_min()) * (b.y_max() - b.y_min());
+    for order in orders {
+        let mut b = hole;
+        loop {
+            let before = b;
+            for &k in &order {
+                b = push(b, k);
+            }
+            if b == before {
+                break;
+            }
+        }
+        if area(b) > area(best) {
+            best = b;
+        }
+    }
+    best
+}
+
 /// How far from `at` the hole about `vertex` on face `f` (surface `s`, uv box `uv`) must
 /// reach to hold the vertex's foot and the dropped end runs `toward` of the tubes at the
 /// vertex (row `PF2307`, [`toward_hull`]): the farthest point of that box's certified image.
@@ -2779,6 +2956,136 @@ mod tests {
         assert!(
             far > 0.6 * r,
             "the hole's image reaches only {far:e} of the ball's {r:e}"
+        );
+    }
+
+    /// A hole grows over the ball's cells beside it as one box (row PF2331, ruled 12-09 route
+    /// (a)). On the flat quad of unit speeds the hole about the foot stops where its image's
+    /// box first leaves the ball; the point `(0.6 r, 0.3 r)` from the foot into the quad,
+    /// `0.67 r` from the vertex, lies past it. The hole grown over the proved cells
+    /// ([`spent`], [`grown`]) holds the hole and that point, is one box, lies in the ball (its
+    /// image's certified box, and the face's points on a grid over it), and is cut to the
+    /// face's box; no cell holds a point `1.01 r` from the foot.
+    #[test]
+    fn a_hole_grows_over_the_ball_s_proved_cells_as_one_box() {
+        let (body, middle) = middle_quads();
+        let Some(q0) = body
+            .faces()
+            .find(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+        else {
+            panic!("a quad at the vertex")
+        };
+        let others: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.id() != q0.id() && f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> Vec<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
+        let Some(&q) = others
+            .iter()
+            .find(|&&q| edges(q0).iter().all(|e| !edges(q).contains(e)))
+        else {
+            panic!("the quad across the vertex")
+        };
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
+            panic!("both quads have edges")
+        };
+        let Local::Ball { at, r, .. } = local(
+            &body,
+            [q0, q],
+            [q0.surface(), q.surface()],
+            [&ba, &bb],
+            middle,
+            0.0,
+            1e-5,
+            0.0,
+            0.0,
+            &[],
+        ) else {
+            panic!("the quads across the vertex get a ball")
+        };
+        let (Some(uv), Some(f)) = (q0.uv_box(), foot(q0, middle)) else {
+            panic!("a quad has a box and the vertex a foot")
+        };
+        let into = |x: f64, lo: f64, hi: f64| {
+            if (x - lo).abs() < (x - hi).abs() {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        let (du, dv) = (
+            into(f.x, uv.x_min(), uv.x_max()),
+            into(f.y, uv.y_min(), uv.y_max()),
+        );
+        let s = q0.surface();
+        let Some(h) = hole(q0, s, uv, middle, at, r, &[]) else {
+            panic!("the quad has a hole")
+        };
+        let cells = spent(q0, s, uv, middle, at, r, h);
+        for c in &cells {
+            assert!(within(s, *c, at, r), "{c:?} leaves the ball");
+        }
+        let holds = |b: &Extent2d, p: Point2| {
+            b.x_min() <= p.x && p.x <= b.x_max() && b.y_min() <= p.y && p.y <= b.y_max()
+        };
+        let out = Point2::new(f.x + du * 1.01 * r, f.y);
+        assert!(
+            !cells.iter().any(|c| holds(c, out)),
+            "{out:?} is past the ball"
+        );
+        let g = grown(h, &cells, uv);
+        let past = Point2::new(f.x + du * 0.6 * r, f.y + dv * 0.3 * r);
+        assert!(!holds(&h, past), "{h:?} holds {past:?}");
+        assert!(holds(&g, past), "{g:?} loses {past:?}");
+        assert_eq!(g.union(h), g, "the grown hole holds the hole");
+        assert_eq!(
+            g.intersect(uv),
+            Some(g),
+            "the grown hole lies in the face's box"
+        );
+        assert!(within(s, g, at, r), "{g:?} leaves the ball");
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let p = Point2::new(
+                    g.x_min() + (g.x_max() - g.x_min()) * f64::from(i) / 8.0,
+                    g.y_min() + (g.y_max() - g.y_min()) * f64::from(j) / 8.0,
+                );
+                assert!((s.point(p) - at).length() <= r, "{p:?} leaves the ball");
+            }
+        }
+        // asked less the grown hole, the face keeps at most four boxes and still the part past
+        // the ball
+        let asks = less(uv, g);
+        assert!(asks.len() <= 4, "{asks:?}");
+        let beyond = Point2::new(f.x + du * 1.5 * r, f.y + dv * 0.3 * r);
+        assert!(
+            asks.iter().any(|a| holds(a, beyond)),
+            "{asks:?} lose {beyond:?}"
+        );
+    }
+
+    /// [`grown`] on boxes alone: the hole `[0, 1]^2` and the cells `[1, 2] x [0, 1]`,
+    /// `[0, 1] x [1, 1.5]` and `[1, 1.5] x [1, 1.5]`. Growing `u` first takes `[0, 2] x [0, 1]`
+    /// (area 2), growing `v` first `[0, 1.5]^2` (area 2.25); the larger is kept. A box no cell
+    /// touches stays the hole, and the growth stops at the face's box.
+    #[test]
+    fn a_grown_hole_is_the_largest_box_its_cells_cover() {
+        let b = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("a box"))
+        };
+        let hole = b(0.0, 0.0, 1.0, 1.0);
+        let cells = [
+            b(1.0, 0.0, 2.0, 1.0),
+            b(0.0, 1.0, 1.0, 1.5),
+            b(1.0, 1.0, 1.5, 1.5),
+        ];
+        let uv = b(-1.0, -1.0, 3.0, 3.0);
+        assert_eq!(grown(hole, &cells, uv), b(0.0, 0.0, 1.5, 1.5));
+        assert_eq!(grown(hole, &[b(5.0, 5.0, 6.0, 6.0)], uv), hole);
+        assert_eq!(grown(hole, &[], uv), hole);
+        assert_eq!(
+            grown(hole, &cells, b(-1.0, -1.0, 3.0, 1.25)),
+            b(0.0, 0.0, 2.0, 1.0)
         );
     }
 
