@@ -92,6 +92,7 @@ mod g2_corner_truth;
 mod g2_hook;
 mod g2_turn_mitre;
 mod geom;
+mod grazing;
 mod groove_overflow;
 mod hair_off_end;
 mod hole_rim;
