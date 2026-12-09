@@ -28,6 +28,7 @@ mod frames_path_tp;
 mod gordon;
 mod gordon_truth;
 mod helix_ball_ends;
+mod helix_tess;
 mod insert_tangent_floor;
 mod inward_finish;
 mod iso_fill;
