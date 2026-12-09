@@ -72398,3 +72398,34 @@ as `supported` grants a plane). retries: none (a fallback to the volume where no
 the existing route, not a retry after a failure). slow-downs: equator +0.007% (about 70e3 for the
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
+
+## sweep-path-gaps port slice 1 as built (12-06)
+
+PF2591 (b), a SolidCraft swap blocker: `scx_paths::sweep_point_path` refused a twisted sweep round a closed path whose
+profile comes back on itself with its segments shifted, "the closed path brings the profile back d from itself: its
+ends need a twist to meet" (naming corpus; the pin's regression `examples/regressions/closed_sweep_torus_cut.json`,
+#2005: an 8 mm square round a circle of radius 30, twisted 90 then 180 degrees).
+
+- Pin: SolidCraft's `kernel-solidcore` `sweep_path::closing_offset` (called by `smlib_sweeps::skinned_controlled`)
+  accepts the last section when it lies on the first up to a cyclic shift of each loop's segments, then
+  `Brep::sweep_stations(.., Ends::Joined)` closes the skin.
+- scx: `path_sweep::close` now matches the last section to the first under a shift of each loop's segments (the
+  points that fix each segment, as the unshifted gap reads them, within the zone; segments must agree in kind and an
+  arc's sense). Unshifted closing is unchanged (the last station is the first). Shifted closing, allowed round one
+  smooth run of a region, keeps the stations as the laws place them and skins each loop with
+  `scx_make::loft::sweep_stations(.., StationEnds::Joined)` (`loft_joined`, which takes the last section as the first
+  started at that joint, exactly: the pin's route), holes subtracted as the open route does. A shifted landing
+  through corners, or a chain, stays `Refusal::ClosedTurned`.
+- Mapping: `kernel-solidcore sweep_path::closing_offset -> scx_paths path_sweep::close + shifted_gap (whole: the
+  pin's sampled 64-point curve comparison is replaced by the fixing points, which decide a line, arc or circle)`;
+  `smlib_sweeps::skinned_controlled`'s joined ends -> `path_sweep::joined` (whole for the closed smooth case). No
+  `pin_fn_ledger.tsv` key: these are SolidCraft app functions, not solidcore's.
+- Tests: `path_sweep::a_twist_that_lands_the_profile_on_itself_shifted_closes` (the regression's square, twists of a
+  quarter turn, a half turn and minus a quarter turn: solid, volume 64 x 60 pi by Pappus within 1e-6; a twist of 0.3
+  and a circle twisted a quarter turn, its seam off itself, still `closed_turned` as the pin refuses them). None
+  removed.
+- Cost: refused closed cases add the shift comparison (n - 1 shifts of n segments' fixing points) after the
+  unshifted gap fails, only on the refusal branch; built unshifted cases are unchanged (same branch, same work). The
+  newly built shifted cases: op cost vs the pin not measured.
+- retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
+  `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
