@@ -71876,3 +71876,38 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
   (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
   pin-shape: none (scx's own search; the pin's fit is sampled).
+
+## split-nurbs-cost-1 slice 1 as built (12-06, SD13, PF1243)
+
+No pin function ported: a cost slice. A NURBS face of a Boolean is read for stage 4 only as a
+plane or a cylinder (`reading::placed`), yet `reading::read` asked the recognizer for every kind,
+so a whole NURBS torus tool's faces each paid the torus's certificate and its side proof
+(`agree::opposed`) before the reading dropped it. `scx_surface::recognize_kinds` (with
+`RecognizeKinds::UpToCylinder`) and `scx_bodyq::FaceSurface::recognized_kinds` stop the
+recognizer's kind loop after the cylinder. The loop tries plane, sphere, cylinder, cone, torus in
+order and answers with the first it proves, so the answer is `recognize`'s wherever that is a
+plane, sphere or cylinder, and `None` where it was a cone or a torus, which `placed` discarded
+anyway: no reading changes. `recognize` itself is `recognize_kinds(.., All, ..)`, unchanged.
+
+Cost (instructions:u, one pinned core, op alone, one host; the pin's `split_body` on the same box
+and tool written as a `RationalSpline`):
+
+| case | pin | main 4bd4eb9bc | branch |
+|---|---|---|---|
+| whole NURBS torus inside the box | 288.0e6 | 496.6e6 | 496.6e6 (1.72x pin) |
+| box top through its equator | 347.6e6 | 1457.0e6 | 1051.4e6 (3.02x pin, -27.8%) |
+| NURBS tube through the box | 324.3e6 | 18.6e6 | 18.6e6 |
+
+Results: the split bodies hash the same on main's route and the branch's (Debug of the result
+body and sides, every probe case). What is left is in docs/13 ("Splitting by a whole NURBS
+torus"): the inside case's shell sign by volume, and the equator case's traced sections and seam
+proof, each needing a new rule (a torus reading, or a sign from a certified extreme point).
+
+Tests: `scx-surface/tests/recognize.rs`
+`up_to_a_cylinder_is_recognize_without_the_cone_and_torus` (each exact form and the generic
+patch: the same answer to the bit where it is a plane, sphere or cylinder, `None` for the cone
+and torus at less budget; a whole torus net). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (every measured case the same or cheaper; a budget
+that ran out on a torus face's certificate now lasts, which only removes an Exhausted).
+solidcore bugs: none. pin-shape: none.
