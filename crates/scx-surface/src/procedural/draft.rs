@@ -272,6 +272,24 @@ impl DraftWall {
         )
     }
 
+    /// [`DraftWall::column`] over a box jet in `u` of total order `W - 1`, from one reading
+    /// of the generator in a jet `V = W + 1` (one order higher): its point is that jet to
+    /// order `W - 1` and `G'` its `u` partial, exact to the same order. [`DraftWall::column`]
+    /// reads the generator in a dual of jets, which carries `G` and `G'` as two jets of
+    /// order `W - 1` and costs about twice as much (row `PF2052`: the certified fit's
+    /// enclosures over its boxes are most of a drafted spline wall's build).
+    pub(crate) fn column_jet<const V: usize, const W: usize>(
+        &self,
+        u: BoxJet<V>,
+        near: f64,
+    ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
+        let g = self.profile.point_on(u, near, Approach::Above);
+        self.rise(
+            Point3::new(g.x.to_order(), g.y.to_order(), g.z.to_order()),
+            Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0)),
+        )
+    }
+
     /// [`DraftWall::column`] at `u` to first order in `u`, from the generator's jet at `u`
     /// (its point and first two derivatives, the NURBS span picked by `side`): the series
     /// are seeded with them, where [`DraftWall::column`] reads the generator in a dual of
@@ -559,17 +577,21 @@ impl SurfaceFn<3> for Source<'_> {
     /// whole line (a wide first box), its `v` coefficients are too, the fit's `v` share is
     /// infinite and the search halved `v` as well as `u` (row `PF2052`).
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
-        affine_in_v(&BoxJet::partials(
-            &self.eval(BoxJet::<4>::variable(u, 0), BoxJet::<4>::variable(v, 1)),
-        ))
+        let (lo, hi) = u.ends();
+        let (g, w) = self
+            .wall
+            .column_jet::<5, 4>(BoxJet::variable(u, 0), lo + (hi - lo) / 2.0);
+        let p = self.wall.at(g, w, BoxJet::variable(v, 1));
+        affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }
 
     /// As [`Source::partials_over`], at the point.
     fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
-        affine_in_v(&BoxJet::partials(&self.eval(
-            BoxJet::<3>::variable(Ivl::from(u), 0),
-            BoxJet::<3>::variable(Ivl::from(v), 1),
-        )))
+        let (g, w) = self
+            .wall
+            .column_jet::<4, 3>(BoxJet::variable(Ivl::from(u), 0), u);
+        let p = self.wall.at(g, w, BoxJet::variable(Ivl::from(v), 1));
+        affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }
 }
 
