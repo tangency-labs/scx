@@ -2713,3 +2713,22 @@ Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_f
 - scx: refuses 5.000005 naming 1.187 times it (5.935005935) and builds that setback. 5.5 names 5.9345 in both kernels.
 
 Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds`; research 88, "repin-setback-1 slice 1 as built".
+
+### `curved-least-arc-foot-missed`
+
+**At an acute corner beside a cylinder, the pin's least setback (`fillet_least_setback`, solidcore's `RailsCross` refusal from `curved_least`) misses how far the corner ball's foot lies along the top arc once that foot nears the arc's middle.**
+- Input: the disc of radius 10 about the origin less `x > -4`, 10 high; its corner (-4, sqrt 84, 10), where the top, the flat and the convex cylinder meet; rounds of r on all three edges.
+- Truth: the ball touching the three faces has its centre at (-4 - r, y, 10 - r) with y^2 + (4 + r)^2 = (10 - r)^2. The plane square to the top arc through it lies 10 (atan2(y, -4 - r) - atan2(sqrt 84, -4)) along the arc; the other rounds' runs are sqrt 84 - y (the chord) and r (the upright), and the least is the largest: the arc's, 9.213624 at r = 2.9, 10.837226 at 2.99, and 11.592795 at 3 (y = 0, the arc's middle).
+- solidcore (ba1011fe0d): 23.185590 at r = 2.9 (the whole arc: its Newton along the arc ran to the far end), and the chord's run at 2.99 and 3 (8.636001, and 9.165148, sqrt 84 less the y of about 3e-6 its Newton leaves at the double root): its foot along the arc came out shorter. At r = 0.5, 1, 2 and 2.5 it gives the closed form to 1e-11.
+- scx: the closed form at every r to 1e-9; at r = 3, 11.592789, where the y left at the double root puts the foot 6e-6 short of the middle.
+- Evidence: scx-blend tests/curved_setback.rs `least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc`; research 88, "repin-setback-2 slice 1". Row PF2488. Current pin.
+
+### `straight-corners-keep-rounded-runs`
+
+**Mesh reconstruction keeps every corner of a straight profile run whose points are rounded off the line, so a meshed cone saved as STL revolves into hundreds of thin cones.**
+- Input: a cone of radius 10 to 5 and height 12, meshed at chord 0.00614 with a 25° smallest angle, rounded to `f32` as an STL holds it, reconstructed at fit 0.01 (SolidCraft's `reconstruct_rebuilds_a_meshed_cone_on_a_cone`).
+- Truth: the profile's slant side is one straight line; every ring lies within about 1e-7 of it, far inside the fit.
+- solidcore: `straight_corners` drops a point only within `epsilon / n` of its neighbours' line (about 1e-8 here), so all of the thousand rings stay corners and the profile revolves into one cone face per band. The pin refuses the case.
+- scx: a point goes when it and every point dropped beside it lie within `eps` of the chord left, `fit_loop`'s own contract; one cone, proven, in about 2 s.
+
+Evidence: scx-mesh extrusion.rs `a_rounded_side_is_one_side_and_a_bow_is_not`; row PF2449, research 88 "mesh-cone-perf-1 slice 2 as built". Current pin.

@@ -2907,7 +2907,8 @@ fn a_rim_round_ending_on_a_notch_of_a_large_ring_meets_the_notch_round_as_the_pi
 /// the back face, and the pin's body puts it 5.2e-13 outside: it is on the boundary within
 /// the tolerance (`trace::on_boundary`). Before, the link was read off the strip from every
 /// start (`blend_unrolled NotLine`). Each builds the pin's volume, a solid with no Full-check
-/// finding; the one pair the check leaves undecided at the roll-across is row PF2331.
+/// finding and nothing undecided (row PF2331: the pair at the roll-across, decided by the corner
+/// ball's cells).
 #[test]
 fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies() {
     let dir = pt_corpus();
@@ -2927,14 +2928,11 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
             if found.class != scx_check::Class::Solid || !found.list.is_empty() {
                 return Err(format!("{}: {:?}", found.class.name(), found.list));
             }
-            // row PF2331: the check leaves the strip against the new round undecided where
-            // the rail rolls across the strip's smooth edge onto the 90 round (y = 90), the
-            // two meeting tangentially there; nothing else is undecided
-            let pf2331 = |u: &scx_check::Undecided| {
-                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
-                    if a.index() == 0 && b.index() == 8)
-            };
-            if found.undecided.len() != 1 || !found.undecided.iter().all(pf2331) {
+            // row PF2331: the strip against the new round, where the rail rolls across the
+            // strip's smooth edge onto the 90 round (y = 90), was left undecided at 0.76 r
+            // from the corner ball's vertex; the ball's cells beside the hole now spend that
+            // part of the asks, and nothing is undecided
+            if !found.undecided.is_empty() {
                 return Err(format!("undecided {:?}", found.undecided));
             }
             scx_volume(&body)

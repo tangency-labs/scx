@@ -1100,6 +1100,7 @@ fn band_of(
             &sides,
             Cut::even(n),
             allowed,
+            smooth,
             budget,
         )?;
         // perf: a band proved only by dropping failing end pieces still tries every count
@@ -1199,6 +1200,7 @@ fn band_of(
         &sides,
         cut,
         allowed,
+        smooth,
         budget,
     )?;
     // A graded cut drops for failing pairs only where the band first proved may (above).
@@ -1590,6 +1592,7 @@ fn proved(
     sides: &[Side<'_>; 2],
     cuts: Cut,
     allowed: f64,
+    smooth: bool,
     budget: &mut Budget,
 ) -> Option<Verdict> {
     let points = cuts.points((t0, t1));
@@ -1965,11 +1968,29 @@ fn proved(
                 .then(|| s.pcurve().enclose_over(a, b))
                 .and_then(|p| Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi))
         };
+        // At a smooth joint the run is taken with the kept tube's first box at its end (row
+        // `PF2493`): the faces stay within the allowance of each other across the tube's
+        // width there, so the strip beside the run up to the kept tube holds the joint's
+        // touch, which the asks do not resolve. With it the corner ball is sized to reach it
+        // and its hole takes it out (`corner::reach_toward`, `corner::run_hole`), decided from
+        // the geometry before anything is asked. A crease's run keeps its pcurve alone: there
+        // the faces part at first order and the strip's asks are apart.
+        let wide = smooth && matches!(s.kind, Kind::Tube(_));
+        let ends_laid = || {
+            kept.iter()
+                .zip(laid)
+                .filter(|(p, _)| keep(p))
+                .map(|(_, l)| l.0)
+        };
+        let with_end = |r: Option<Extent2d>, end: Option<Extent2d>| run_with_end(r, end, wide);
         *tubed = (
             boxes,
             [reach(t0, from), reach(t1, to)],
             count,
-            [run(t0, from), run(to, t1)],
+            [
+                with_end(run(t0, from), ends_laid().next()),
+                with_end(run(to, t1), ends_laid().next_back()),
+            ],
         );
     }
     Some(if ends.dropped() {
@@ -1977,6 +1998,22 @@ fn proved(
     } else {
         Verdict::Proved(tubes, stretches)
     })
+}
+
+/// A tube's dropped end run's box `run` (its pcurve's enclosure over the run) as the asks
+/// and the corner ball read it (row `PF2493`): at a smooth joint (`smooth_tube`) the hull of
+/// it and the kept tube's box `end` at that end, so the strip beside the run up to the kept
+/// tube, where the faces stay within the allowance of each other, is taken with it; the run
+/// alone at a crease, or where either is missing.
+fn run_with_end(
+    run: Option<Extent2d>,
+    end: Option<Extent2d>,
+    smooth_tube: bool,
+) -> Option<Extent2d> {
+    match (run, end) {
+        (Some(r), Some(e)) if smooth_tube => Some(r.union(e)),
+        _ => run,
+    }
 }
 
 /// The pieces dropped at the edge's ends where a pair of them fails (module doc, "Failing
@@ -2272,6 +2309,7 @@ mod tests {
                 &sides,
                 Cut::even(n),
                 allowed,
+                false,
                 budget,
             )
             .unwrap_or_else(|| unreachable!())
@@ -2314,6 +2352,7 @@ mod tests {
                 sides,
                 Cut::even(n),
                 allowed,
+                false,
                 &mut Budget::unlimited(),
             )
             .unwrap_or_else(|| unreachable!())
@@ -2619,6 +2658,20 @@ mod tests {
 
     /// A tube's boxes (row PF1603), overlapping as laid, are asked disjoint: the band's
     /// parts and the rest of the box tile the box, with no area twice.
+    /// A dropped run's box at a smooth joint takes the kept tube's box at its end (row
+    /// PF2493: `named_size_round_4_5`'s strip between the corner hole and the kept tube); at
+    /// a crease, or with either missing, it is the run's pcurve alone.
+    #[test]
+    fn a_smooth_joints_dropped_run_holds_the_tubes_width_at_its_end() {
+        let b = |x0: f64, y0: f64, x1: f64, y1: f64| Extent2d::from_bounds(x0, y0, x1, y1);
+        let run = b(0.0437, 0.25, 0.0451, 0.267);
+        let end = b(0.0396, 0.267, 0.0492, 0.27);
+        assert_eq!(run_with_end(run, end, true), b(0.0396, 0.25, 0.0492, 0.27));
+        assert_eq!(run_with_end(run, end, false), run);
+        assert_eq!(run_with_end(run, None, true), run);
+        assert_eq!(run_with_end(None, end, true), None);
+    }
+
     #[test]
     fn a_tube_and_the_rest_tile_the_box() {
         let b = |x0, y0, x1, y1| {
@@ -2755,6 +2808,7 @@ mod tests {
                 &sides,
                 Cut::even(n),
                 allowed,
+                false,
                 &mut Budget::unlimited(),
             ) {
                 Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),

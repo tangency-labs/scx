@@ -11,7 +11,7 @@
 
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -89,6 +89,55 @@ fn a_tangent_chain_runs_on_into_a_closed_rim_through_its_vertex() {
     assert_eq!(chain(&body, right), want);
     assert_eq!(chain(&body, left), want);
     assert_eq!(chain(&body, rim), want);
+}
+
+/// The pin's topology: the rim split in two, both pieces running from the touch point
+/// (scx's closed rim cut at the middle of its interval, so each piece ends at the vertex the
+/// outline meets it at). The chain is the outline and both pieces, from any of the four, as
+/// the pin's walk gives it: the closed rim's chain with the rim in its two pieces, and so
+/// the chain does not depend on whether the Boolean split the rim.
+#[test]
+fn a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex() {
+    let whole = cone_with_a_flat_touching_its_rim();
+    let rim = edge_at(&whole, [-50.0, 0.0, 100.0]);
+    let EdgeShape::Curve { interval, .. } = whole.edge(rim).unwrap().shape() else {
+        panic!("the rim has a curve");
+    };
+    let t = interval.mid();
+    let body = scx_local::split_edge(&whole, rim, t, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .done
+        .body;
+    let left = edge_at(&body, [-(3125.0_f64.sqrt()), 50.0, 50.0]);
+    let right = edge_at(&body, [3125.0_f64.sqrt(), 50.0, 50.0]);
+    let pieces: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.25, 0.5, 0.75].iter().all(|&s| {
+                let p = curve.point(interval.evaluate(s));
+                (p.z - 100.0).abs() < 1e-6 && ((p.x * p.x + p.y * p.y).sqrt() - 50.0).abs() < 1e-6
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(pieces.len(), 2, "the rim is in two pieces");
+    let at_touch = body.edge(left).unwrap().ends();
+    for &p in &pieces {
+        let [s, t] = body.edge(p).unwrap().ends();
+        assert_ne!(s, t, "a piece has two ends");
+        assert!(
+            [s, t].iter().any(|v| at_touch.contains(v)),
+            "each piece ends where the outline meets the rim"
+        );
+    }
+    let mut want = vec![left, right, pieces[0], pieces[1]];
+    want.sort_unstable();
+    want.dedup();
+    assert_eq!(want.len(), 4);
+    for pick in [left, right, pieces[0], pieces[1]] {
+        assert_eq!(chain(&body, pick), want);
+    }
 }
 
 /// A closed edge that meets no edge tangentially at its vertex joins nothing: the whole
