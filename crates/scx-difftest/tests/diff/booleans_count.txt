@@ -12,7 +12,7 @@ booleans/1649-crossing-cylinders-union-far-from-origin#6 built truth+pin pin=bui
 booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-spheres-seam#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-torus-seam-r10#8 built sampled owed=ScxRetry pin=built
-booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built sampled owed=ScxRetry pin=built
+booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin pin=built
 booleans/1717-two-overlapping-sphere-cuts#6 built truth+pin pin=built
 booleans/1730-cut-short-of-far-face-keeps-skin#6 built truth+pin pin=built
 booleans/17422-tab-slot-laser-relieved-slot-cut#4 built unchecked pin=unsupported

@@ -373,6 +373,44 @@ impl Implicit {
         g.is_finite().then_some(g)
     }
 
+    /// A bound of the exact coefficients of a plane's [`Self::field`] over `net` along the
+    /// net's edge `k` (`s = 0`, `s = 1`, `t = 0`, `t = 1`, a cell's numbering), rounded up
+    /// (row PF1858): each is `Z . (H - O W)` at one control point of that edge, summed
+    /// exactly ([`Expansion`]), so it carries none of the field's rounding, which is of the
+    /// size of the net's coordinates. Where the edge lies in the plane it is the net's own
+    /// distance from the plane there (0 where its control points lie on it exactly).
+    /// `None` for a form other than a plane, or a value not finite.
+    pub(crate) fn plane_edge(&self, net: &Net, k: usize) -> Option<f64> {
+        if self.shape != Shape::Plane || k > 3 {
+            return None;
+        }
+        let (du, dv) = net.w.degrees();
+        if net.h.iter().any(|h| h.degrees() != (du, dv)) {
+            return None;
+        }
+        let at = |i: usize, j: usize| i * (dv + 1) + j;
+        let index: Vec<usize> = match k {
+            0 => (0..=dv).map(|j| at(0, j)).collect(),
+            1 => (0..=dv).map(|j| at(du, j)).collect(),
+            2 => (0..=du).map(|i| at(i, 0)).collect(),
+            _ => (0..=du).map(|i| at(i, dv)).collect(),
+        };
+        let z = self.rows[2];
+        let mut most = 0.0_f64;
+        for x in index {
+            let w = Expansion::of(*net.w.coefficients().get(x)?);
+            let mut s = Expansion::default();
+            for ((h, o), a) in net.h.iter().zip(self.origin).zip(z) {
+                let d = Expansion::of(*h.coefficients().get(x)?).sub(&Expansion::of(o).mul(&w));
+                s = s.add(&d.mul(&Expansion::of(a)));
+            }
+            // The double nearest the exact value, to a few units in its last place.
+            let v = s.quotient(&Expansion::of(1.0)).abs();
+            most = most.max(up(v * (1.0 + gamma(4))));
+        }
+        most.is_finite().then_some(most)
+    }
+
     /// The field of [`Self::field`] over `net`, expanded about the point `p` (row `PF2043`):
     /// with `c = M (p - O)` and `Z = M (H - p W)`, so that `y W = c W + Z` exactly,
     ///

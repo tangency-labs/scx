@@ -5432,10 +5432,15 @@ fn detection_profile_cases(out: &mut Vec<ProfileCase>) {
         first = false;
         out.push(d.case(
             key,
-            want_with(&[], |f| {
+            want_with(&[], move |f| {
                 let mut why = Vec::new();
-                if f.len() != 13 {
-                    why.push(format!("{} profiles, wanted 13", f.len()));
+                // At 1.15469 the circle misses each corner by 1.05e-5 and crosses its two sides
+                // about 1.2e-5 from it: the six corner slivers the pin finds are narrower than
+                // the case's 1e-4 zone, so at that resolution they are the corners and the
+                // regions are the hexagon and the six caps (PF2394 ruling, 12-09).
+                let wanted = if radius > 1.1546 { 7 } else { 13 };
+                if f.len() != wanted {
+                    why.push(format!("{} profiles, wanted {wanted}", f.len()));
                 }
                 let biggest = f.iter().map(|p| p.region.area()).fold(0.0, f64::max);
                 match areas_at(f, (0.0, 0.0)).as_slice() {

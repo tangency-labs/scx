@@ -247,6 +247,28 @@
 //! surface; a piece of no width is where the patches only touch within the coincidence (a
 //! small patch beside a face, PF1516), read as touch points for shells touching and not as
 //! one surface: scoring a boundary against the other face's `sd` holds only on its surface.
+//! A shared piece with width need not hold the whole of either face (a face that meets the
+//! other at a shallow crease lies within the allowance of it over a strip, PF2399), so a
+//! boundary point is scored against the other face `k` only where it lies within the
+//! allowance of `k`'s surface: a point off that surface by more is no point of the shared
+//! piece, whatever its `sd`, and is never a crossing. A point is proved within where its
+//! foot's distance (a point of the surface, so at least the distance) is; elsewhere its
+//! score has no lower bound. A piece is proved off where the surface's certified distance
+//! floor from its middle over the face's uv box ([`Surface::distance_floor`], NURBS
+//! included), less the box's reach from it, is past the allowance; it then scores nothing.
+//! The depth of a crossing within the coincidence is its `sd`, as before, but against a
+//! plane face it is also scored by its foot's depth in the face (PF2399 slice 2): the
+//! least of `sd_k(p)` and `sd_k(q)`, `q` the orthogonal projection of `p` on the plane. A
+//! boundary that rises off the plane straight over the plane face's own edge has its
+//! height as `sd_k(p)`, which reaches the allowance where it leaves the strip, but its foot
+//! lies on that edge, at depth about zero: it is no crossing (row PF2399's imported pair,
+//! a rim rising over a plane's edge, was [`Why::AtAllowance`] by its height). A point
+//! inside the face at a height within the allowance scores its foot's depth, at most its
+//! `sd`. The projection is 1-Lipschitz, so the foot's depth is as `sd` on the plane, and a
+//! piece's bound from it is its middle's plus the piece's reach, with no slack for the
+//! height; every other bound on a piece (its edge distance, the cells in uv, the corners)
+//! bounds `sd_k(p)` and so the least. A curved face keeps `sd` alone: its foot map
+//! stretches by up to `1 / (1 - kappa d)` at height `d`, which a bound would carry.
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -1679,6 +1701,11 @@ fn halt(h: Halt, open: impl Fn(Why) -> Undecided, out: &mut Found) -> Result<(),
     }
 }
 
+/// `x` rounded up by a few ulps of itself.
+fn round_up_by(x: f64) -> f64 {
+    x + 8.0 * f64::EPSILON * x.abs()
+}
+
 /// `[0, inf)`: nothing known.
 fn whole() -> Bracket {
     Bracket::new(0.0, f64::INFINITY).unwrap_or_else(|| unreachable!())
@@ -2237,6 +2264,19 @@ fn cut(parts: &[(f64, f64)], lo: f64, hi: f64) -> Vec<(f64, f64)> {
     out
 }
 
+/// A point's score ([`Pair::score`]).
+struct Scored {
+    /// The score.
+    v: Ivl,
+    /// The slack its Lipschitz bound needs.
+    slack: f64,
+    /// Each scored face's boundary edge found nearest.
+    near: [Option<usize>; 2],
+    /// The upper end of the foot's depth where it is scored ([`Pair::foot_depth`]), whose
+    /// Lipschitz bound needs no slack.
+    foot: Option<f64>,
+}
+
 /// What a piece's points are scored against.
 #[derive(Clone, Copy)]
 enum Target {
@@ -2567,12 +2607,33 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Ivl, f64, Option<usize>), Halt> {
-        let (Some(face), Some(bounds), Some(&cap)) =
-            (self.faces.get(k), self.bounds.get(k), self.caps.get(k))
-        else {
+        let Some(face) = self.faces.get(k) else {
             return Err(Halt::Enclosure);
         };
         let foot = face_uv(self.body, face.id(), p, budget, stop)?;
+        let (signed, lo, nearest) = self.signed(k, p, foot.side, budget, stop)?;
+        // `p` lies `lo` or more from every edge, so no edge that far settles its piece; with
+        // its side decided and its foot this near, cutting does. Otherwise the edge is asked.
+        let cut = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside))
+            && 2.0 * foot.gap.mm() <= self.allowed;
+        let beside = nearest.filter(|_| !cut || lo <= self.settles);
+        Ok((signed, foot.gap.mm(), beside))
+    }
+
+    /// The distance from `x` to face `k`'s boundary edges, signed by `side` (where `x`'s foot
+    /// lies against the face's region), its lower end unsigned, and the edge found nearest.
+    fn signed(
+        &self,
+        k: usize,
+        x: Point3,
+        side: Option<UvSide>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Ivl, f64, Option<usize>), Halt> {
+        let p = x;
+        let (Some(bounds), Some(&cap)) = (self.bounds.get(k), self.caps.get(k)) else {
+            return Err(Halt::Enclosure);
+        };
         let mut order: Vec<(f64, usize)> = bounds
             .iter()
             .enumerate()
@@ -2617,7 +2678,7 @@ impl Pair<'_> {
                 nearest = Some(i);
             }
         }
-        let signed = match foot.side {
+        let signed = match side {
             // No boundary edge (every edge a seam or collapsed): the face is its whole
             // surface, and a foot on a seam is as deep as any.
             _ if bounds.is_empty() => Ivl::new(lo, hi),
@@ -2625,23 +2686,51 @@ impl Pair<'_> {
             Some(UvSide::Outside) => Ivl::new(-hi, -lo),
             Some(UvSide::Near) | None => Ivl::new(-hi, hi),
         };
-        // `p` lies `lo` or more from every edge, so no edge that far settles its piece; with
-        // its side decided and its foot this near, cutting does. Otherwise the edge is asked.
-        let cut = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside))
-            && 2.0 * foot.gap.mm() <= self.allowed;
-        let beside = nearest.filter(|_| !cut || lo <= self.settles);
-        Ok((signed, foot.gap.mm(), beside))
+        Ok((signed, lo, nearest))
     }
 
-    /// The score of `p` for `target`, the slack its Lipschitz bound needs, and each
-    /// scored face's boundary edge found nearest, as [`Self::sd`] gives it.
+    /// The depth of `p`'s foot in plane face `k` (module doc, "Coincident surfaces", row
+    /// PF2399): the signed distance from the orthogonal projection `q` of `p` on the plane to
+    /// the face's boundary, widened by `q`'s rounding. `None` where face `k` is not a plane.
+    /// The projection is 1-Lipschitz, so the depth is as `sd` on the plane: the piece's bound
+    /// adds its reach and no slack.
+    fn foot_depth(
+        &self,
+        k: usize,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Ivl>, Halt> {
+        let Some(face) = self.faces.get(k) else {
+            return Err(Halt::Enclosure);
+        };
+        let Surface::Plane(plane) = face.surface() else {
+            return Ok(None);
+        };
+        // The projection itself, not the foot clamped to the face's uv box.
+        let scx_surface::Closest::One(foot) = plane.closest(p) else {
+            return Err(Halt::Enclosure);
+        };
+        let o = plane.frame().origin();
+        // `uv` is two dot products of `p - O`, `q` is `O` plus the frame's axes scaled by
+        // them: each rounded by a few ulps of `|p - O| + |O|`.
+        let e = 16.0 * f64::EPSILON * ((p - o).length() + o.to_vec().length());
+        let (s, _, _) = self.signed(k, foot.point, face.contains_uv(foot.at), budget, stop)?;
+        Ok(Some(Ivl::new(s.lo - e, s.hi + e)))
+    }
+
+    /// The score of `p` for `target`, the slack its Lipschitz bound needs, each scored
+    /// face's boundary edge found nearest, as [`Self::sd`] gives it, and the upper end of
+    /// the foot's depth where it is scored ([`Self::foot_depth`]), whose Lipschitz bound
+    /// needs no slack.
     fn score(
         &self,
         p: Point3,
         target: Target,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Ivl, f64, [Option<usize>; 2]), Halt> {
+    ) -> Result<Scored, Halt> {
+        let mut foot = None;
         let (v, slack, near) = match target {
             Target::Both => {
                 let (sa, ga, na) = self.sd(0, p, budget, stop)?;
@@ -2653,7 +2742,24 @@ impl Pair<'_> {
                 )
             }
             Target::Against(k) => {
-                let (s, g, n) = self.sd(k, p, budget, stop)?;
+                let (mut s, g, n) = self.sd(k, p, budget, stop)?;
+                // Only a point within the allowance of face `k`'s surface is scored (module
+                // doc, "Coincident surfaces", PF2399): `g`, the foot's distance, is at least
+                // `p`'s from the surface, so within it `p` is proved scored; past it, nothing
+                // is known below.
+                // On a plane the point is scored by its foot's depth in the face too (module
+                // doc, "Coincident surfaces", PF2399 slice 2): the least of the two.
+                if self.offset == 0.0
+                    && self.kept.is_empty()
+                    && g > 0.0
+                    && let Some(f) = self.foot_depth(k, p, budget, stop)?
+                {
+                    s = Ivl::new(s.lo.min(f.lo), s.hi.min(f.hi));
+                    foot = Some(f.hi);
+                }
+                if self.offset == 0.0 && round_up_by(g) > self.allowed {
+                    s = Ivl::new(f64::NEG_INFINITY, s.hi);
+                }
                 let mut near = [None; 2];
                 if let Some(x) = near.get_mut(k) {
                     *x = n;
@@ -2661,7 +2767,12 @@ impl Pair<'_> {
                 (s, 2.0 * g, near)
             }
         };
-        Ok((self.lifted(p, v), slack, near))
+        Ok(Scored {
+            v: self.lifted(p, v),
+            slack,
+            near,
+            foot,
+        })
     }
 
     /// `v`, the score at `p`, held below `p`'s distance from each [`Self::kept`] vertex less
@@ -2922,7 +3033,12 @@ impl Pair<'_> {
         spend(budget, stop)?;
         let m = 0.5 * (s0 + s1);
         let p = it.curve.point(m);
-        let (v, slack, near) = self.score(p, it.target, budget, stop)?;
+        let Scored {
+            v,
+            slack,
+            near,
+            foot,
+        } = self.score(p, it.target, budget, stop)?;
         let v = it
             .hold
             .iter()
@@ -2935,7 +3051,14 @@ impl Pair<'_> {
         }
         // A traced branch's claim widens both bounds (module doc); zero on exact curves.
         let lower = v.lo - it.claim;
-        let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
+        let far = box_far(p, &bx);
+        let mut upper = v.hi + far + slack;
+        // The foot's depth is 1-Lipschitz on its own (`foot_depth`), and the score is at
+        // most it.
+        if let Some(f) = foot {
+            upper = upper.min(f + far);
+        }
+        upper += it.claim;
         // A piece near a vertex both faces use: no true crossing point scores more than its
         // distance from the vertex plus the vertex's reach, and the true point lies within
         // the curve's own bound `c` (a third of its claim) of the piece's box (module doc,
@@ -2955,6 +3078,27 @@ impl Pair<'_> {
                     {
                         upper = upper.min(inner);
                     }
+                }
+            }
+        }
+        // A boundary piece wholly off face `k`'s surface by more than the allowance is not
+        // scored (module doc, "Coincident surfaces", PF2399): its distance is at least the
+        // surface's certified distance floor from the piece's middle (over the face's uv box)
+        // less the box's reach from it.
+        if self.offset == 0.0
+            && upper > self.allowed
+            && let Target::Against(k) = it.target
+            && let Some(face) = self.faces.get(k)
+        {
+            let reach = box_far(p, &bx);
+            let want = self.allowed + reach;
+            if let Some(floor) = face
+                .surface()
+                .distance_floor(p, face.uv_box().as_ref(), want)
+            {
+                let d = floor - reach - 4.0 * f64::EPSILON * (floor.abs() + reach);
+                if d > self.allowed {
+                    upper = f64::NEG_INFINITY;
                 }
             }
         }
@@ -3192,7 +3336,7 @@ impl Pair<'_> {
                 return Ok(open(Why::Exhausted));
             }
             let v = match self.score(p, Target::Both, budget, stop) {
-                Ok((v, _, _)) => v,
+                Ok(s) => s.v,
                 Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
                 Err(Halt::Exhausted) => return Ok(open(Why::Exhausted)),
                 Err(Halt::Enclosure) => {
@@ -4513,5 +4657,201 @@ mod tests {
         assert!(matches!(hold, Ok(None)), "{hold:?}");
         let got = pair.touch(&[whole], &[], &mut budget, &stop);
         assert!(!matches!(got, Ok(Outcome::Clean)), "{got:?}");
+    }
+
+    /// A boundary scored against a face of a surface the pair shares (module doc, "Coincident
+    /// surfaces", row PF2399) is no crossing where it lies off that face's surface by more
+    /// than the allowance, whatever its distance from the face's edges: a capped cylinder's
+    /// bottom cap, as its NURBS image, against a line across the inside at half height, a
+    /// radius and more off the wall, scores clean (against the cap and against the wall), and
+    /// the same line moved down onto the cap, inside it, still crosses: the cut takes only
+    /// what lies off the surface. From an imported pair (`StealthChanger` 26809 under the STEP
+    /// Source mode) whose rim 2.4 mm off a plane was found crossing it 2.4 mm deep, and whose
+    /// plane's far edges, 40 mm off the NURBS face, never settled.
+    #[test]
+    fn a_boundary_off_the_other_face_s_surface_is_no_crossing() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        // The caps' middles.
+        let middles: Vec<(FaceId, Point3)> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .filter_map(|f| Some((f.id(), f.bounding_box()?)))
+            .map(|(id, b)| (id, b.min().midpoint(b.max())))
+            .collect();
+        let (Some(&(bottom, low)), Some(&(_, top))) = (middles.first(), middles.get(1)) else {
+            panic!("two caps")
+        };
+        let image = body
+            .face(bottom)
+            .and_then(|f| f.surface().to_nurbs(&f.uv_box()?).ok());
+        let Some(image) = image else {
+            panic!("the cap's NURBS image")
+        };
+        let mut d = body.clone().into_draft();
+        if let Some(f) = d.face_mut(bottom) {
+            f.surface = Surface::Nurbs(Arc::new(image));
+        }
+        let Ok((body, _)) = d.finish(&Document::default()) else {
+            panic!("the cap as NURBS")
+        };
+        let (Some(cap), Some(wall)) = (
+            body.face(bottom),
+            body.faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_))),
+        ) else {
+            panic!("a cap and a wall")
+        };
+        let (Some(bc), Some(bw)) = (bounds(cap), bounds(wall)) else {
+            panic!("both faces have edges")
+        };
+        let allowed = 1e-2;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, wall],
+            bounds: [bc, bw],
+            caps: [cap, wall].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let Surface::Cylinder(c) = wall.surface() else {
+            panic!("a cylinder")
+        };
+        // Across the axis, half a radius long.
+        let along = c.frame().x().as_vec() * (0.5 * c.radius().mm());
+        let across = |at: Point3| {
+            let Ok(l) = scx_curve::Line::new(at - along * 0.5, along) else {
+                panic!("a line")
+            };
+            Curve::Line(l)
+        };
+        let verdict = |curve: &Curve, k: usize| {
+            let items = [Item {
+                target: Target::Against(k),
+                ..Item::on(curve, 0.0, 1.0)
+            }];
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            pair.search(&items, allowed, &mut budget, &stop)
+        };
+        let (middle, on) = (across(low.midpoint(top)), across(low));
+        for k in [0, 1] {
+            let got = verdict(&middle, k);
+            assert!(matches!(got, Ok(Outcome::Clean)), "{k} {got:?}");
+        }
+        let got = verdict(&on, 0);
+        assert!(
+            matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > allowed),
+            "{got:?}"
+        );
+    }
+
+    /// A boundary scored against a plane face is scored by its foot's depth in the face too
+    /// (module doc, "Coincident surfaces", row PF2399 slice 2). On a unit block's top face:
+    /// a line rising straight up from just inside the face's edge (its foot a tenth of the
+    /// allowance in) to twice the allowance above it is clean, though its distance from the
+    /// edge reaches the allowance while it is still within the allowance of the plane (by
+    /// `sd` alone it was left open, [0.0051, 0.0100] at the cut's precision); a line across
+    /// the face half the allowance above
+    /// it still crosses, as deep as its foot. From `StealthChanger` 26809 under the STEP
+    /// Source mode, whose NURBS face's rim rises over a plane face's edge so.
+    #[test]
+    fn a_boundary_rising_over_a_plane_face_s_edge_is_scored_by_its_foot() {
+        let doc = Document::default();
+        let Some(frame) = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ) else {
+            panic!("frame")
+        };
+        let Ok(made) = scx_testkit::bodies::made::block(&frame, [Length::from_mm(1.0); 3], &doc)
+        else {
+            panic!("block")
+        };
+        let body = &made.body;
+        let Some(bb) = body.bounding_box() else {
+            panic!("the block's box")
+        };
+        // The plane face whose normal is along `axis` (0 x, 2 z) at the box's far side.
+        let far_face = |axis: usize| {
+            body.faces().find(|f| {
+                let Surface::Plane(pl) = f.surface() else {
+                    return false;
+                };
+                let (o, n) = (pl.frame().origin(), pl.frame().z().as_vec());
+                let (oc, nc, mid) = match axis {
+                    0 => (o.x, n.x, bb.mid().x),
+                    _ => (o.z, n.z, bb.mid().z),
+                };
+                nc.abs() > 0.99 && oc > mid
+            })
+        };
+        let level = |f: Face<'_>| match f.surface() {
+            Surface::Plane(pl) => pl.frame().origin(),
+            _ => Point3::ORIGIN,
+        };
+        let (Some(top), Some(side)) = (far_face(2), far_face(0)) else {
+            panic!("the top and a side")
+        };
+        let (Some(bt), Some(bs)) = (bounds(top), bounds(side)) else {
+            panic!("both faces have edges")
+        };
+        let allowed = 1e-2;
+        let pair = Pair {
+            body,
+            faces: [top, side],
+            bounds: [bt, bs],
+            caps: [top, side].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let line = |from: Point3, d: Vec3| {
+            let Ok(l) = scx_curve::Line::new(from, d) else {
+                panic!("a line")
+            };
+            Curve::Line(l)
+        };
+        let verdict = |curve: &Curve| {
+            let items = [Item {
+                target: Target::Against(0),
+                ..Item::on(curve, 0.0, 1.0)
+            }];
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            pair.search(&items, allowed, &mut budget, &stop)
+        };
+        let (hi, mid) = (Point3::new(level(side).x, 0.0, level(top).z), bb.mid());
+        let rise = line(
+            Point3::new(hi.x - 0.1 * allowed, mid.y, hi.z),
+            Vec3::new(0.0, 0.0, 2.0 * allowed),
+        );
+        let got = verdict(&rise);
+        assert!(matches!(got, Ok(Outcome::Clean)), "{got:?}");
+        let low = bb.min();
+        let across = line(
+            Point3::new(low.x + 0.2 * (hi.x - low.x), mid.y, hi.z + 0.5 * allowed),
+            Vec3::new(0.6 * (hi.x - low.x), 0.0, 0.0),
+        );
+        let got = verdict(&across);
+        assert!(
+            matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > 0.2),
+            "{got:?}"
+        );
     }
 }

@@ -206,7 +206,7 @@ pt-23a1ca5ff02b3527#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
 pt-23f420415a132867#0 built sampled pin=built owed=RailBand
 pt-241702ce2f290763#0 built - pin=built -
-pt-24665c654a88e410#0 refused - pin=refused geom_passes_over_end_face fits 0.1671068
+pt-24665c654a88e410#0 refused - pin=refused geom_rail_past_end_face
 pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
 pt-250896232e390993#0 built sampled pin=built owed=RibTrace
 pt-25205966e87eb5c8#0 built - pin=built -
@@ -293,7 +293,7 @@ pt-2e6bb49fea1ce4f4#0 built - pin=built -
 pt-2ea1a2541003176c#0 built sampled pin=built owed=RailBand
 pt-2eb640ec145f5167#0 built - pin=built -
 pt-2eba9d01cf6b7adf#0 built - pin=built -
-pt-2ed1184276428415#0 unsupported - pin=refused plan_trace trace_stalled (along the edge the march stalls at t = -0.9223907001196605: its step has shrunk to 0.000000000000528791645105802 and the leg takes too many spans)
+pt-2ed1184276428415#0 unsupported - pin=refused plan_trace trace_stalled (along the edge the march stalls at t = -0.922383618025802: its step has shrunk to 0.000000004540359872727918 and the leg takes too many spans)
 pt-2f108578205d9a6a#0 built - pin=built -
 pt-2f320fe7ea8c6ca0#0 built - pin=built -
 pt-2f643bcbda4fe756#0 built - pin=built -
@@ -344,7 +344,7 @@ pt-38ac98e366272d35#0 built - pin=built -
 pt-38af5f8c6332d1c5#0 built - pin=built -
 pt-38afc04e4d0cd199#0 built - pin=built -
 pt-390d2b9d8eb655cf#0 refused - pin=refused blend_too_large
-pt-39e5ba4f06c6b316#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+pt-39e5ba4f06c6b316#0 unsupported - pin=refused BL16: blend_unrolled Crowded
 pt-39e6406c8cf16ce4#0 built - pin=built -
 pt-39f6195cfb975686#0 built - pin=built -
 pt-3a0bcbca492aeffe#0 built - pin=built -
@@ -473,7 +473,7 @@ pt-4d1a0f10f49402bb#0 built - pin=built -
 pt-4d593ea59fed52b9#0 built - pin=built -
 pt-4d76d55c0caaf9ae#0 refused - pin=refused blend_bands_cross
 pt-4da26420675d2fbe#0 built sampled pin=built owed=RailBand
-pt-4de5d0149a0688be#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+pt-4de5d0149a0688be#0 unsupported - pin=refused blend_mixed_of_four_edges
 pt-4e35579697103d7d#0 built - pin=built -
 pt-4e3929d48c60642d#0 built sampled pin=built owed=RailBand
 pt-4e5281cac2670741#0 refused - pin=refused blend_too_small
@@ -1473,7 +1473,7 @@ pt-da3b7aaf39a738e9#0 built - pin=built -
 pt-da588ecde74236e9#0 built - pin=built -
 pt-da6d45e1e2ad2863#0 built - pin=built -
 pt-da999b44b9727544#0 built sampled pin=built owed=TraceContraction
-pt-da9de2e449bbad24#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+pt-da9de2e449bbad24#0 unsupported - pin=refused blend_mixed_of_four_edges
 pt-dac8e16cfc442338#0 built - pin=refused -
 pt-daec788bc5e06180#0 built - pin=built -
 pt-daf8c40a600b7af0#0 built - pin=built -

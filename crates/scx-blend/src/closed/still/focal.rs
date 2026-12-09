@@ -43,6 +43,9 @@ const STATIONS: u32 = 16;
 /// The pin's steps along the ball's contact arc (`ball_on_face_along_arc`'s `STEPS`).
 const STEPS: u32 = 16;
 
+/// The most steps along the focal curve to the still ball's centre (row `PF2398`, [`still`]).
+const FOCAL_STEPS: u32 = 16;
+
 /// A face's bending toward the ball at a point (the pin's `Bending`).
 #[derive(Debug, Clone, Copy)]
 struct Bending {
@@ -231,42 +234,87 @@ pub(super) fn still(
     } else {
         Sense::Reversed
     };
-    let Some(frame) = Frame::new(centre, along, any_square(along)) else {
-        return Ok(None);
-    };
-    let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
-        return Ok(None);
-    };
-    let cylinder = Surface::Cylinder(cylinder);
     let Some(&seed) = ask.seeds.get(k) else {
         return Ok(None);
     };
-    let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)? else {
+    // the still ball on the cylinder of radius `r` about the line through `centre` along
+    // `along`: the ball touching the other face whose centre is on that line
+    let on_line = |centre: Point3, along: Vec3, budget: &mut Budget| {
+        let Some(frame) = Frame::new(centre, along, any_square(along)) else {
+            return Ok(None);
+        };
+        let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
+            return Ok(None);
+        };
+        let cylinder = Surface::Cylinder(cylinder);
+        let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)?
+        else {
+            return Ok(None);
+        };
+        let Some(rail) = constant2(uv) else {
+            return Ok(None);
+        };
+        let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
+        let pair = if k == 0 {
+            [as_read, s1.clone()]
+        } else {
+            [s0.clone(), as_read]
+        };
+        let Ok(blend) = Blend::new(
+            pair,
+            ask.blend.spine().clone(),
+            ask.blend.size(),
+            ask.blend.section(),
+        ) else {
+            return Ok(None);
+        };
+        Ok::<_, TraceError>(
+            blend
+                .still(Length::from_mm(SHARE * ask.tol))
+                .filter(|s| s.collapsed() == k),
+        )
+    };
+    let Some(mut still) = on_line(centre, along, budget)? else {
         return Ok(None);
     };
-    let Some(rail) = constant2(uv) else {
+    // row PF2398: the focal curve need not be a line (an earlier round along a curved edge,
+    // as the first R2 round on 3374's bore-bore curve: its core is that edge's centre curve).
+    // The ball on the line through the edge's middle centre is then off the face; the still
+    // ball is where the focal curve itself meets the other face's offset. Each step reads the
+    // focal curve again at the foot of the last ball's centre (any foot: the whole circle of
+    // contact drops onto the one focal point) and takes the ball on its tangent line there,
+    // Newton's step along the curve, until the centre moves less than the share of the
+    // tolerance, or stops shrinking within the tolerance: a NURBS face read by its curvature
+    // holds its focal curve only to its own fit (3374's first round: 2.2e-8 at the third
+    // step and no closer). What the run's bound counts is the ball's great circle's distance
+    // from the face, measured below at the pin's steps, not this. A straight focal curve (a
+    // cylinder read by its curvature) stops at once.
+    let mut near = Some(seed);
+    let mut settled = false;
+    let mut last = f64::INFINITY;
+    for _ in 0..FOCAL_STEPS {
+        let c = still.centre();
+        let Some((uv, _)) = foot_on(own.surface(), c, near, budget, stop)? else {
+            return Ok(None);
+        };
+        near = Some(uv);
+        let Some((at, Some(dir))) = focal_at(own.surface(), uv, toward, r, ask.tol) else {
+            return Ok(None);
+        };
+        let moved = (at - c).length();
+        if moved <= SHARE * ask.tol || (moved <= ask.tol && moved > 0.5 * last) {
+            settled = true;
+            break;
+        }
+        last = moved;
+        let Some(next) = on_line(at, dir, budget)? else {
+            return Ok(None);
+        };
+        still = next;
+    }
+    if !settled {
         return Ok(None);
-    };
-    let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
-    let pair = if k == 0 {
-        [as_read, s1.clone()]
-    } else {
-        [s0.clone(), as_read]
-    };
-    let Ok(blend) = Blend::new(
-        pair,
-        ask.blend.spine().clone(),
-        ask.blend.size(),
-        ask.blend.section(),
-    ) else {
-        return Ok(None);
-    };
-    let Some(still) = blend
-        .still(Length::from_mm(SHARE * ask.tol))
-        .filter(|s| s.collapsed() == k)
-    else {
-        return Ok(None);
-    };
+    }
     // the great circle between the edge's ends, on the face at every step
     let Some(edge) = ask.body.edge(ask.edge) else {
         return Ok(None);
@@ -348,3 +396,61 @@ fn any_square(z: Vec3) -> Vec3 {
 
 /// The tag a still ball read by its curvature carries.
 pub(super) const OWED: Owed = Owed::FocalSampled;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Torus;
+
+    /// Row PF2398: a canal surface about a curved core, the torus of tube radius 2 about the
+    /// circle of radius 10 in `z = 0` (the core), stored as its NURBS image so it is read by
+    /// its curvature: at every point the ball of radius 2 on the tube's inner side has its
+    /// centre on the core, the point of the core at the point's own angle, and the focal
+    /// curve's tangent there is the core's, square to the radius in `z = 0`. A ball of another
+    /// radius gets no focal reading, and on the side away from the core the face bends away.
+    #[test]
+    fn a_canal_surface_about_a_curved_core_collapses_onto_its_core() {
+        let (major, minor) = (10.0, 2.0);
+        let torus = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent2d::from_bounds(0.05, 0.1, 0.3, 0.45).unwrap();
+        let s = Surface::Nurbs(Arc::new(torus.to_nurbs(&over).unwrap()));
+        let tol = 1e-5;
+        for i in 0..=4 {
+            for j in 0..=4 {
+                let uv = Point2::new(
+                    0.05 + 0.25 * f64::from(i) / 4.0,
+                    0.1 + 0.35 * f64::from(j) / 4.0,
+                );
+                let p = s.point(uv);
+                let a = fmath::atan2(p.y, p.x);
+                let core = Point3::new(major * fmath::cos(a), major * fmath::sin(a), 0.0);
+                let along = Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0);
+                // the side of `S_u x S_v` the core is on
+                let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                let toward = if n.dot(core - p) > 0.0 { 1.0 } else { -1.0 };
+                let (centre, dir) = focal_at(&s, uv, toward, minor, tol).unwrap();
+                assert!(
+                    (centre - core).length() <= 1e-9,
+                    "{uv:?}: {centre:?} {core:?}"
+                );
+                let dir = dir.unwrap();
+                assert!(
+                    (dir.dot(along).abs() - 1.0).abs() <= 1e-9,
+                    "{uv:?}: {dir:?}"
+                );
+                // the ball's radius is the tube's: another radius past the tolerance has none
+                assert_eq!(focal_at(&s, uv, toward, minor + 10.0 * tol, tol), None);
+                // the other side bends away from a ball there
+                assert_eq!(focal_at(&s, uv, -toward, minor, tol), None);
+            }
+        }
+    }
+}

@@ -2324,3 +2324,51 @@ fn a_body_box_is_held_between_its_faces_reached_and_own_boxes() {
         }
     }
 }
+
+/// Research 98 (PF2329 S3, the tight boxes): a face's and a body's tight box grow by the
+/// face's own accuracy, and by an edge's or vertex's record only where that entity is. The
+/// unit cube's top edge along y = 0 records 1e-3: the top's box and the body's reach 1e-3
+/// past that edge (low y and high z), but the side away from it (high y) stays within the
+/// zone of the true 1 (the whole rim's record grew every side by 1e-3).
+#[test]
+fn a_record_grows_the_tight_box_only_where_it_is() {
+    let cube = crate::common::unit_cube();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-2;
+    let edge = cube
+        .edges()
+        .find(|e| {
+            e.bounding_box()
+                .is_some_and(|b| close(b.mid().y, 0.0) && close(b.mid().z, 1.0))
+        })
+        .expect("the top edge along y = 0");
+    let mut d = cube.edit();
+    d.edge_mut(edge.id()).expect("edge").accuracy = Some(Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let body = finish(d);
+    let top = body
+        .faces()
+        .find(|f| {
+            f.bounding_box()
+                .is_some_and(|b| close(b.min().z, 1.0) && close(b.max().z, 1.0))
+        })
+        .expect("top");
+    let z = zone(&body);
+    let mut scratch = Scratch::new();
+    let whole = with_cx(&mut scratch, &Settings::new(), |cx| {
+        tight_body_box(&body, cx).unwrap()
+    });
+    for (what, b, lo_z) in [
+        ("top", tight(&body, Entity::Face(top.id())), 1.0),
+        ("body", whole, 0.0),
+    ] {
+        let [_, ly, lz, _, hy, hz] = corners(&b);
+        assert!(
+            ly <= -1e-3 && hz >= 1.0 + 1e-3,
+            "{what}: the edge's record: {b:?}"
+        );
+        assert!(hy - 1.0 <= 2.0 * z + 1e-12, "{what}: high y {hy}");
+        assert!(lz <= lo_z, "{what}: {b:?}");
+    }
+}

@@ -125,7 +125,7 @@ pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuit
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
 pub use net::Net;
-pub use pole_factor::PoleFactor;
+pub use pole_factor::{PlaneReading, PoleFactor};
 pub use removal::SurfaceRemoval;
 pub use surface::{Boundary, KnotLine, NurbsSurface, ParamAxis};
 pub use toward::PoleParam;
