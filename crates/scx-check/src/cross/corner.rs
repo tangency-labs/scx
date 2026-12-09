@@ -74,8 +74,11 @@
 //! the face's sector orientation, its slope over the ball, `2 max |c|` for the inner disc's
 //! lift (the linear part `lean r` added to the apexes' offset), and its gradient for the
 //! apart cone. Any cell not read, the `λ` bound past the band, or the fan turning a whole turn
-//! leaves the corner open. The tangent case is not read (it needs both faces expanded about
-//! the pole): undecided. Both faces collapsed: open. [`widest`] does not read it (its sizing
+//! leaves the corner open. In the tangent case both faces are expanded about the pole `A`
+//! ([`pole_tangent`], review condition 7): the pole face's second derivative along a ray
+//! from `A` is `2 c_b` exactly, `c_b` its quotient's hull over the bin's cells; the regular
+//! face is read at its foot `T` and moved to `A` by its gradient and Hessian bound times
+//! `|T - A|`, `lean` added to the slope. Both faces collapsed: open. [`widest`] does not read it (its sizing
 //! stays on the faces' own charts, and a vanishing face's as it is). A pole that is one point
 //! in the Cartesian net but whose stored homogeneous points round (setback3's) is read as the
 //! surface `(P, w)`; the face as evaluated lies within [`PoleFactor::stored_gap`] of it, added
@@ -980,6 +983,7 @@ pub(super) fn local(
     // The pole face's linear part, over the ball: within `lean r` of its quadratic bound, and
     // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
+    let mut pole_reads: [Option<PoleRead>; 2] = [None, None];
     for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
         .into_iter()
         .enumerate()
@@ -1006,6 +1010,9 @@ pub(super) fn local(
                 *c = read.up;
                 *g = (gx, gy);
                 *l = steep * (s.point(foot) - v).length();
+            }
+            if let Some(x) = pole_reads.get_mut(k) {
+                *x = Some(read);
             }
             continue;
         }
@@ -1129,49 +1136,71 @@ pub(super) fn local(
         false
     } else {
         // Not apart: the common tangency nearest the feet is the apex. A face read by its
-        // pole factor has no Taylor form about it (both faces would be expanded about the
-        // pole, review condition 7, not built): undecided.
-        if poles.iter().any(Option::is_some) {
-            return Local::Tangent { vertex, at: v, r };
-        }
-        let Some((ta, tb)) = general::tangency([sa, sb], feet) else {
-            return Local::Tangent { vertex, at: v, r };
-        };
-        let (pta, ptb) = (sa.point(ta), sb.point(tb));
-        let (Some(nta), Some(ntb)) = (
-            sa.normal(ta, [Approach::Above; 2]),
-            sb.normal(tb, [Approach::Above; 2]),
-        ) else {
-            return Local::Tangent { vertex, at: v, r };
-        };
-        let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
-        let d0 = 2.0 * (pta - ptb).length() + 1024.0 * f64::EPSILON * scale;
-        let g = nta.as_vec().cross(ntb.as_vec()).length() + 16.0 * f64::EPSILON;
-        let off = (pta - v).length();
-        e = e.max(off);
-        let Some(inner) = inner_for(e) else {
-            return Local::Tangent { vertex, at: v, r };
-        };
-        let reach_t = r + off;
-        let (Some(ha), Some(hb)) = (
-            hessian(sa, own[0], ta, reach_t, [e1, e2, n]),
-            hessian(sb, own[1], tb, reach_t, [e1, e2, n]),
-        ) else {
-            return Local::Tangent { vertex, at: v, r };
-        };
-        let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
-        // A bin keeps no zero past the inner disc where |q| inner^2 / 2 > |D_0| + |g| inner.
-        let need = 2.0 * (d0 + g * inner) / (inner * inner);
-        #[allow(clippy::cast_precision_loss)]
-        let step = core::f64::consts::TAU / BINS as f64;
-        for (i, x) in cone_dirs.0.iter_mut().enumerate() {
+        // pole factor is tangent to the plane at its pole `A`, which is then the apex, and
+        // both faces are expanded about `A` (review condition 7; module doc, "A face
+        // collapsed to the vertex").
+        if let Some(k) = pole_reads.iter().position(Option::is_some) {
+            let (Some(Some(read)), Some(Some(p))) = (pole_reads.get(k), poles.get(k)) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            let regular = if k == 0 {
+                (sb, own[1], feet[1])
+            } else {
+                (sa, own[0], feet[0])
+            };
+            let Some(t) = pole_tangent(read, p, regular, [e1, e2, n], v, r, k == 0) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            e = e.max(t.off);
+            let Some(inner) = inner_for(e) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            // A bin keeps no zero past the inner disc where |q| inner^2 / 2 > D_0 + g inner.
+            let need = 2.0 * (t.d0 + t.g * inner) / (inner * inner);
+            for (x, q) in cone_dirs.0.iter_mut().zip(&t.q) {
+                *x = q.is_some_and(|q| !(q.lo > need || q.hi < -need));
+            }
+            true
+        } else {
+            let Some((ta, tb)) = general::tangency([sa, sb], feet) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            let (pta, ptb) = (sa.point(ta), sb.point(tb));
+            let (Some(nta), Some(ntb)) = (
+                sa.normal(ta, [Approach::Above; 2]),
+                sb.normal(tb, [Approach::Above; 2]),
+            ) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
+            let d0 = 2.0 * (pta - ptb).length() + 1024.0 * f64::EPSILON * scale;
+            let g = nta.as_vec().cross(ntb.as_vec()).length() + 16.0 * f64::EPSILON;
+            let off = (pta - v).length();
+            e = e.max(off);
+            let Some(inner) = inner_for(e) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            let reach_t = r + off;
+            let (Some(ha), Some(hb)) = (
+                hessian(sa, own[0], ta, reach_t, [e1, e2, n]),
+                hessian(sb, own[1], tb, reach_t, [e1, e2, n]),
+            ) else {
+                return Local::Tangent { vertex, at: v, r };
+            };
+            let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+            // A bin keeps no zero past the inner disc where |q| inner^2 / 2 > |D_0| + |g| inner.
+            let need = 2.0 * (d0 + g * inner) / (inner * inner);
             #[allow(clippy::cast_precision_loss)]
-            let t0 = i as f64 * step;
-            let (c, s) = cos_sin(t0, t0 + step);
-            let q = m[0] * c * c + Ivl::from(2.0) * m[1] * c * s + m[2] * s * s;
-            *x = !(q.lo > need || q.hi < -need);
+            let step = core::f64::consts::TAU / BINS as f64;
+            for (i, x) in cone_dirs.0.iter_mut().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let t0 = i as f64 * step;
+                let (c, s) = cos_sin(t0, t0 + step);
+                let q = m[0] * c * c + Ivl::from(2.0) * m[1] * c * s + m[2] * s * s;
+                *x = !(q.lo > need || q.hi < -need);
+            }
+            true
         }
-        true
     };
     let Some(inner) = inner_for(e) else {
         return if tangent {
@@ -1425,6 +1454,19 @@ struct PoleRead {
     dirs: Dirs,
     /// [`PoleFactor::stored_gap`]: the face as evaluated lies within it of the face read.
     gap: f64,
+    /// Per direction bin, the hull of the quotient `c = Z / |P|²` over every cell whose
+    /// directions touch the bin; `None` where no point of the face within the reach lies in
+    /// the bin's directions (review condition 7: the tangent case's `c_b`).
+    bins: Vec<Option<Ivl>>,
+}
+
+/// Joins `ratio` into every bin of `bins` that `touched` holds.
+fn ratio_into(bins: &mut [Option<Ivl>], touched: &Dirs, ratio: Ivl) {
+    for (b, t) in bins.iter_mut().zip(&touched.0) {
+        if *t {
+            *b = Some(b.map_or(ratio, |x| x.hull(ratio)));
+        }
+    }
 }
 
 /// The pole face's reading over the parts of its band within `reach` of the pole (module doc,
@@ -1527,20 +1569,25 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
         let gx = Ivl::from(0.0) - dot3(m, ie1) / mn + lean;
         let gy = Ivl::from(0.0) - dot3(m, ie2) / mn + lean;
         let (from, len) = cone(read.along[0], read.along[1])?;
+        // the cell's quotient goes to every bin its directions touch
+        let mut touched = Dirs::none();
+        touched.arc(from, len);
         let cell = match out.take() {
             None => {
-                let mut dirs = Dirs::none();
-                dirs.arc(from, len);
+                let mut bins = vec![None; BINS];
+                ratio_into(&mut bins, &touched, read.ratio);
                 PoleRead {
                     kmax: read.ratio.mag(),
                     lean: read.lean,
                     grad: (gx, gy),
                     up,
-                    dirs,
+                    dirs: touched,
                     gap,
+                    bins,
                 }
             }
             Some(mut o) if o.up == up => {
+                ratio_into(&mut o.bins, &touched, read.ratio);
                 o.dirs.arc(from, len);
                 PoleRead {
                     kmax: o.kmax.max(read.ratio.mag()),
@@ -1549,6 +1596,7 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
                     up,
                     dirs: o.dirs,
                     gap,
+                    bins: o.bins,
                 }
             }
             Some(_) => return None,
@@ -1556,6 +1604,80 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
         out = Some(cell);
     }
     out.filter(|o| o.kmax.is_finite() && o.grad.0.is_finite() && o.grad.1.is_finite())
+}
+
+/// The tangent case's expansion of a pole face and the regular face beside it, both about
+/// the pole `A` ([`pole_tangent`], review condition 7).
+struct PoleTangent {
+    /// `|A - V|`, with the stored surface's gap: the apex's offset.
+    off: f64,
+    /// A bound on `|D(A')|`, the faces' height difference over `A`'s projection.
+    d0: f64,
+    /// A bound on `|grad D(A')|`, the pole face's linear part `lean` included.
+    g: f64,
+    /// Per direction bin from `A`, `D`'s second derivative along the bin's directions
+    /// enclosed (`t^T H t - 2 c_b`, signed as `D = h_a - h_b`); `None` where the pole face has
+    /// no point in the bin's directions within the reach.
+    q: Vec<Option<Ivl>>,
+}
+
+/// Both faces about the pole `A` (review condition 7). The pole face's height is
+/// `c(θ) ρ² + lean ρ` about `A` (`ρ` the distance from `A` in the plane, `c` enclosed per
+/// bin of directions from `A`: [`PoleRead::bins`]), exact in the quadratic, so its
+/// second derivative along a ray from `A` is `2 c_b`. The regular face is read at its foot
+/// `T` (gradient `g_T` from its normal, Hessian `H` enclosed over its chart box reaching
+/// past the ball and `|T - A|`) and moved to `A`: with `δ = |T - A|`,
+/// `|h_r(A') - h_r(T') - g_T . (A' - T')| <= |H| δ² / 2` and `|grad h_r(A') - g_T| <= |H| δ`,
+/// so `D_0 <= |(T - A) . n| + |g_T| δ + |H| δ² / 2` (plus the stored gap) and
+/// `|grad D| <= |g_T| + |H| δ + lean`. The frame is `f64`-normalised: a few ulps of every
+/// term are added. `None` where the regular face's normal, Hessian or slope is not read.
+fn pole_tangent(
+    read: &PoleRead,
+    p: &PoleFactor,
+    (sr, or, fr): (&Surface, Option<Extent2d>, Point2),
+    frame: [Vec3; 3],
+    v: Point3,
+    r: f64,
+    pole_first: bool,
+) -> Option<PoleTangent> {
+    let [_, _, n] = frame;
+    let [ax, ay, az] = p.apex();
+    let apex = Point3::new(ax, ay, az);
+    let t = sr.point(fr);
+    let delta = (t - apex).length();
+    let nt = sr.normal(fr, [Approach::Above; 2])?.as_vec();
+    let along = nt.dot(n).abs();
+    if along.is_nan() || along <= 0.0 {
+        return None;
+    }
+    let gt = nt.cross(n).length() / along + 16.0 * f64::EPSILON;
+    let reach = r + (t - v).length() + delta;
+    let [h0, h1, h2] = hessian(sr, or, fr, reach, frame)?;
+    let hr = (h0.mag() * h0.mag() + 2.0 * h1.mag() * h1.mag() + h2.mag() * h2.mag()).sqrt();
+    let scale = v.x.abs().max(v.y.abs()).max(v.z.abs()).max(1.0);
+    let eps = 1024.0 * f64::EPSILON;
+    let d0 = ((t - apex).dot(n).abs() + gt * delta + 0.5 * hr * delta * delta + read.gap)
+        * (1.0 + eps)
+        + eps * scale;
+    let g = (gt + hr * delta + read.lean) * (1.0 + eps) + 4.0 * f64::EPSILON;
+    let off = (apex - v).length() * (1.0 + eps) + read.gap;
+    #[allow(clippy::cast_precision_loss)]
+    let step = core::f64::consts::TAU / BINS as f64;
+    let q = read
+        .bins
+        .iter()
+        .enumerate()
+        .map(|(i, cb)| {
+            let cb = (*cb)?;
+            #[allow(clippy::cast_precision_loss)]
+            let t0 = i as f64 * step;
+            let (c, s) = cos_sin(t0, t0 + step);
+            let thr = h0 * c * c + Ivl::from(2.0) * h1 * c * s + h2 * s * s;
+            let two_c = Ivl::from(2.0) * cb;
+            Some(if pole_first { two_c - thr } else { thr - two_c })
+        })
+        .collect();
+    (d0.is_finite() && g.is_finite() && off.is_finite()).then_some(PoleTangent { off, d0, g, q })
 }
 
 /// The farthest a ball about `vertex` can reach and still be read (module doc, "The ball"),
@@ -2695,6 +2817,100 @@ mod tests {
         // a reach holding the whole octant (within 1.5 of its pole): the band read whole in
         // cells this wide does not keep `|P|` from zero, so it is refused (the corner open)
         assert!(pole_read(&surf, &p, None, 1.5).is_none());
+    }
+
+    /// Row `PF2382` (review condition 7): the unit sphere's octant against the plane `z = 1`
+    /// tangent at its pole, both expanded about the pole. The plane's height over the pole's
+    /// plane is zero, the octant's `ρ² / (1 + sqrt(1 - ρ²))` (signed by `n`), so `D`'s second
+    /// derivative along every ray is `1 / sqrt(1 - ρ²)` in `[1, 1.0013]` within 0.05: every bin the
+    /// fan reaches holds that and is kept from zero, `D_0` and `|grad D|` are rounding only,
+    /// and the bins the fan misses read nothing. With the plane's foot moved off the pole by
+    /// `δ = 1e-6` along the plane, `D_0` and `|grad D|` grow by its terms, no more.
+    #[test]
+    fn a_pole_face_tangent_to_a_plane_is_expanded_about_its_pole() {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let (surf, p) = bezier(&[
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            [
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ]);
+        let Some(read) = pole_read(&surf, &p, None, 0.05) else {
+            panic!("the octant's pole is read")
+        };
+        let Some(f) = Frame::new(
+            Point3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ) else {
+            panic!("a frame")
+        };
+        let plane = Surface::Plane(Plane::new(f));
+        let [e1, e2, n] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
+        let v = Point3::new(0.0, 0.0, 1.0);
+        let Some(t) = pole_tangent(
+            &read,
+            &p,
+            (&plane, None, Point2::new(0.0, 0.0)),
+            [e1, e2, n],
+            v,
+            0.04,
+            true,
+        ) else {
+            panic!("the plane is read about the pole")
+        };
+        assert!(
+            t.d0 < 1e-12 && t.g < 1e-12 && t.off < 1e-15,
+            "{} {} {}",
+            t.d0,
+            t.g,
+            t.off
+        );
+        let mut held = 0;
+        for (q, d) in t.q.iter().zip(&read.dirs.0) {
+            assert_eq!(q.is_some(), *d);
+            if let Some(q) = q {
+                held += 1;
+                // the pole face is first: D = h_pole - h_plane, the octant's height along
+                // the pole's `n` (the patch's own normal side) `-n_z (1 - z)`, so its q is
+                // `-n_z / sqrt(1 - ρ²)`: kept from zero, and holding the truth
+                let s = -n.z;
+                assert!(q.lo > 0.0 || q.hi < 0.0, "{q:?}");
+                let (lo, hi) = if s > 0.0 {
+                    (1.0, 1.0013)
+                } else {
+                    (-1.0013, -1.0)
+                };
+                assert!(q.lo <= hi && lo <= q.hi, "{q:?}");
+            }
+        }
+        assert!((BINS / 4..BINS).contains(&held), "{held}");
+        // the plane's foot off the pole by 1e-6 along it: D_0 and the slope take its terms
+        let Some(t) = pole_tangent(
+            &read,
+            &p,
+            (&plane, None, Point2::new(1e-6, 0.0)),
+            [e1, e2, n],
+            v,
+            0.04,
+            true,
+        ) else {
+            panic!("the plane is read about the pole")
+        };
+        assert!(t.d0 < 1e-12 && t.g < 1e-12, "{} {}", t.d0, t.g);
     }
 
     /// Row `PF2382` (review condition 8): a pole whose leaving directions sum to zero at one
