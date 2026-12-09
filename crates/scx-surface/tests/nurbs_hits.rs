@@ -1041,6 +1041,116 @@ fn the_profile_of_an_extruded_wall_lies_on_it() {
     on(at(2.0).reversed(), Extent1d::new(-1.0, 0.0).unwrap());
 }
 
+/// The rational ellipse of semi-axes 28.4 and 15.2 about the z axis at height `z` (nine
+/// points, four quarter arcs), as rig booleans 6848's plate and ring write their rims (SD36).
+fn ellipse_rim(z: f64) -> scx_nurbs::NurbsCurve<3> {
+    let (a, b, w) = (28.4, 15.2, core::f64::consts::FRAC_1_SQRT_2);
+    let xy = [
+        [a, 0.0],
+        [a, b],
+        [0.0, b],
+        [-a, b],
+        [-a, 0.0],
+        [-a, -b],
+        [0.0, -b],
+        [a, -b],
+        [a, 0.0],
+    ];
+    scx_nurbs::NurbsCurve::new(
+        KnotVector::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        )
+        .unwrap(),
+        xy.iter().map(|&[x, y]| [x, y, z]).collect(),
+        Some((0..9).map(|i| if i % 2 == 1 { w } else { 1.0 }).collect()),
+    )
+    .unwrap()
+}
+
+/// SD36: a closed rim of an extruded elliptic wall at a height the wall spans lies on it over
+/// all of its range, proved on the profile's own basis (`nurbs_hits::extruded::on_profile`,
+/// `scx_curve::proximity::shared_basis_gap`): not the sampled stretches of the pin's
+/// coincidence drop (the flag is false), whether the rim runs the wall's way or back, at the
+/// wall's bottom, between its ends, or at its top a rounding above. A rim beside the wall by
+/// more than the tolerance is no overlap.
+#[test]
+fn a_closed_rim_of_an_extruded_wall_lies_on_it_proved() {
+    let wall = ellipse_rim(0.0);
+    let w: Vec<f64> = wall.weights().unwrap().to_vec();
+    let points = wall
+        .points()
+        .iter()
+        .flat_map(|&[x, y, _]| [[x, y, 0.0], [x, y, 3.2]])
+        .collect();
+    let weights = w.iter().flat_map(|&w| [w, w]).collect();
+    let n = NurbsSurface::new(
+        wall.knot_vector().clone(),
+        KnotVector::new(1, vec![0.0, 0.0, 3.2, 3.2]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let se = n.domain();
+    let s = Surface::from(n);
+    let ce = Extent1d::new(0.0, 4.0).unwrap();
+    let ranged = |c: scx_nurbs::NurbsCurve<3>, ce: Extent1d| {
+        scx_surface::intersect_curve_ranged(
+            &Curve::Nurbs(c.into()),
+            &ce,
+            &s,
+            &se,
+            zone(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    // reversed, a rim runs over [-4, 0]
+    let back = Extent1d::new(-4.0, 0.0).unwrap();
+    for (z, rev) in [(0.0, false), (0.0, true), (1.6, true), (3.2 + 1e-9, false)] {
+        let (rim, over) = if rev {
+            (ellipse_rim(z).reversed(), back)
+        } else {
+            (ellipse_rim(z), ce)
+        };
+        match ranged(rim, over) {
+            Ok((h, false)) if h == [CurveSurfaceHit::Overlap { t: over }] => {}
+            other => panic!("{z} {rev}: {other:?}"),
+        }
+    }
+    // A copy whose points are a rounding apart from the wall's, as a ring's rim beside a
+    // plate's is.
+    let mut nudged = ellipse_rim(1.6);
+    let moved: Vec<[f64; 3]> = nudged
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x.next_up(), y, z])
+        .collect();
+    nudged = scx_nurbs::NurbsCurve::new(
+        nudged.knot_vector().clone(),
+        moved,
+        nudged.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    assert!(
+        matches!(ranged(nudged, ce), Ok((h, false)) if h == [CurveSurfaceHit::Overlap { t: ce }])
+    );
+    // An ellipse 1e-3 outside the wall's at its ends meets nothing.
+    let mut wider = ellipse_rim(1.6);
+    let moved: Vec<[f64; 3]> = wider
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x * (1.0 + 1e-4), y * (1.0 + 1e-4), z])
+        .collect();
+    wider = scx_nurbs::NurbsCurve::new(
+        wider.knot_vector().clone(),
+        moved,
+        wider.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    assert!(matches!(ranged(wider, ce), Ok((h, _)) if h.is_empty()));
+}
+
 /// `PF1575`: the cubic wall of `scx-blend`'s traced-wall plate (profile (10, 0.8) -> cubic ->
 /// (0, 6), extruded along z), continued past its face as the round's trace continues it, with
 /// the face's uv box reaching v = 3 + 5.3e-14: past the net's knot at 3 by more than the
