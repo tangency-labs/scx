@@ -1847,3 +1847,31 @@ fn a_twisted_patch_s_offset_is_halved_along_its_bends() {
     let (nu, nv) = (spans(ParamAxis::U), spans(ParamAxis::V));
     assert!(nu * nv <= 1000, "{nu} by {nv} spans");
 }
+
+/// Two offsets whose cheaper enclosures are far wider than their errors: the halving follows
+/// each cell's lead, the corners' `|g|` and the bends (`approximate` module docs), so the
+/// cells long within the aim stop taking knots from the ones still past it. Halved by the
+/// ranks, a loft side turned about 40 degrees took 27 by 27 spans and the biquadratic 23 by 23;
+/// by the leads, 26 by 16 and 18 by 18. Each net is certified within its aim either way.
+#[test]
+fn halving_follows_the_error_where_the_enclosures_are_loose() {
+    let side = rational(
+        1,
+        1,
+        &[
+            &[([0.0, 0.0, 0.0], 1.0), ([0.0, 2.0, 30.0], 1.0)],
+            &[([6.0, 0.0, 0.0], 1.0), ([5.0, -3.0, 30.0], 1.0)],
+        ],
+    );
+    for (base, d, over, aim, most) in [
+        (side, 1.5, boxed(-0.2, -0.2, 1.2, 1.2), 1e-5, 500),
+        (biquadratic(), 0.3, boxed(0.0, 0.0, 1.0, 1.0), 1e-6, 400),
+    ] {
+        let o = try_offset(&base, d, over, aim).unwrap();
+        assert_eq!(o.proof(), OffsetProof::Certified);
+        assert!(o.bound() <= aim, "{}", o.bound());
+        let spans = |axis| o.net().knot_vector(axis).span_count();
+        let (nu, nv) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        assert!(nu * nv <= most, "{nu} by {nv} spans");
+    }
+}

@@ -25,8 +25,6 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::{FormsError, Result, invalid};
 
-/// A direction at most this long has none (the pin's `eval::vec` `EPS`).
-const DIRECTION_EPS: f64 = 1e-9;
 /// The squared length below which a boundary segment has no closest point (the pin's).
 const SEGMENT_FLOOR: f64 = 1e-20;
 /// The squared length at or below which a selection cross product is singular (the pin's).
@@ -73,12 +71,9 @@ pub fn fitted_station(
     point.is_finite().then_some(point)
 }
 
-/// Unit direction of an authored segment longer than the evaluator's tolerance.
-#[must_use]
-pub fn segment_direction(vector: Vec3) -> Option<Vec3> {
-    let length = vector.length();
-    (length > DIRECTION_EPS && length.is_finite()).then(|| vector / length)
-}
+/// Unit direction of an authored segment longer than the evaluator's tolerance (shared
+/// with the cage crate).
+pub use scx_forms_model::segment_direction;
 
 /// [`segment_direction`] as a method, for the ports that normalise in a chain (the pin's
 /// `VecExt::normalized`).
