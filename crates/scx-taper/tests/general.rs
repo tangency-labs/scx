@@ -317,6 +317,58 @@ fn a_drafted_round_holds_its_offset_integral_at_each_accuracy() {
     }
 }
 
+/// The drafted round's surface area against its closed form: each cap's offset area
+/// `A0 - L0 d + pi d^2` (`d = t z`) and the walls' `(L0 h - pi t h^2) sqrt(1 + t^2)`, the
+/// offset perimeter `L0 - 2 pi d` over the slant. The walls are affine along `v` and read
+/// from their definition, so their fitted nets' `v` knots cut nothing (SD221); each accuracy
+/// is held to the request at `1e-12` and its miss covered by its stated error.
+#[test]
+fn a_drafted_round_holds_its_surface_area_at_each_accuracy() {
+    let k = 10.0 * 0.552_284_749_8;
+    let quarters = [
+        [p(10.0, 0.0), p(10.0, k), p(k, 10.0), p(0.0, 10.0)],
+        [p(0.0, 10.0), p(-k, 10.0), p(-10.0, k), p(-10.0, 0.0)],
+        [p(-10.0, 0.0), p(-10.0, -k), p(-k, -10.0), p(0.0, -10.0)],
+        [p(0.0, -10.0), p(k, -10.0), p(10.0, -k), p(10.0, 0.0)],
+    ];
+    let segs = quarters
+        .iter()
+        .map(|q| Segment::cubic(q[0], q[1], q[2], q[3]))
+        .collect();
+    let r = region(segs, vec![]);
+    let len: f64 = quarters.iter().map(|q| cubic_length(*q)).sum();
+    let (t, h) = (fmath::tan(5f64.to_radians()), 10.0);
+    let (body, _) = built(&r, &plain(), [0.0, h], t);
+    let at = |acc: f64| {
+        let spec = MassSpec::new(RelAccuracy::new(acc).unwrap());
+        mass(
+            &body,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let a0 = r.area();
+    let top = a0 - len * t * h + PI * t * t * h * h;
+    let walls = (len * h - PI * t * h * h) * (1.0 + t * t).sqrt();
+    let want = a0 + top + walls;
+    let fine = at(1e-12).area;
+    close(fine, want, REL);
+    for acc in [1e-6, 1e-9] {
+        let m = at(acc);
+        close(m.area, want, REL);
+        let miss = (m.area - fine).abs();
+        assert!(miss <= acc * want, "{acc:e}: {} against {fine}", m.area);
+        assert!(
+            miss <= m.error.area.max(1e-13 * want),
+            "{acc:e}: miss {miss:e} not covered by the error {:e}",
+            m.error.area
+        );
+    }
+}
+
 /// The ellipse 4 by 2 has least radius of curvature `b^2 / a = 1`: leaning in at slope
 /// `t` its wall folds at height `1 / t`, and is refused there by name.
 #[test]

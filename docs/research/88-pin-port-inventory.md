@@ -65671,6 +65671,26 @@ Two application calls that never returned. Neither is a port; both are hangs in 
 - slow-downs: added work, not measured in instructions apart from the repros: one interval jet of the edge curve per piece split in `prove`, and one tube bound per pair of round parts in `contact::lower`.
 - pin-shape: none.
 
+## mass / bodyq speed slice 2 as built (12-09, mass-perf-8, area-mass-perf8-2): SD221, no v breaks on a surface affine along v
+
+- Case: SD221 (PF1689's ten cases; staper is the one mass request above the pin). Each drafted wall of the staper carried 15 `v` breaks and 14 `u` breaks from its fitted net: the fit (`approximate`, FT7) halves `v` spans too, though the definition is linear in `v`. The mass integrator took the net's knots as the surface's breaks (`breaks::surface_breaks`), so each inner integral ran 16 windows of K15 (420 inner integrals, 6,720 K15 calls at m6) and the trims were cut at every `v` line.
+- Change (truth over pin; the pin's walls are NURBS and it splits at their knots, `surface_knots_inside`):
+  - `face.rs` `Inner::v_breaks` is empty when the evaluated surface is a procedural surface affine along `v` (`Surface::affine_along_v`): its point is a polynomial along `v`, evaluated from its definition, so the fit's `v` knots break nothing it integrates. A moved net (`Local`) keeps its knots, which are its own. Breaks only save bisections (`breaks.rs` module doc); no accuracy rests on them.
+  - Chosen up front from the surface's kind; no retry, no tolerance change. `surface_breaks` itself is unchanged, so the enclosure (`enclose.rs`), which reads the net's patches per cell, keeps cutting at the net's knots.
+- Result (m6, m9 on all ten cases):
+  - staper: volume bit-identical (2875.5955588911165 and ...116, the offset integral 2875.595558891117); area 1179.137387295448 -> ...4482 (one ulp, error 1.06e-8 / 2.0e-9); volume error 2.29e-8 -> 2.08e-8 (m6), 2.03e-8 -> 1.99e-8 (m9).
+  - The other nine: every value and error bit-identical (no face of theirs has net `v` knots).
+- Kronrod calls, staper m6 (m9): K15 6,720 -> 420 (476); K7 1,508 -> 488 (488 calls, 520 pieces); G3 860 (972).
+- Cost: instructions:u per call, one pinned core, best of 3, less an empty run; main 804b52b1 -> this slice.
+  - staper m6 204.2M -> 41.6M (pin 84M at 1e-6, now 0.50x); m9 268.8M -> 46.0M.
+  - Volume alone v6 (v9): staper 66.7M -> 19.8M (66.7M -> 20.2M), value bit-identical, error 2.29e-8 -> 2.08e-8 (2.06e-8); screw, tri, axis, twist within +-0.1%, bit-identical.
+  - screw, tri, axis, coil, coil10, twist, barrel, conic, halfrev at m6 and m9: within +-0.05% (the same path).
+- Tests:
+  - scx-taper `general`: + `a_drafted_round_holds_its_surface_area_at_each_accuracy`. The drafted round's area against its closed form (each cap's offset area `A0 - L0 d + pi d^2`, the walls' `(L0 h - pi t h^2) sqrt(1 + t^2)`) within REL, and at 1e-6 and 1e-9 within the accuracy of the 1e-12 request and within its stated error.
+  - Removed: none.
+- Ledger: no rows move (speed only; the pin's `surface_knots_inside` stays mapped to `breaks::surface_breaks`).
+- Left: the walls' 14 `u` breaks are the fit's too (the generator is one cubic per face). Taking a procedural surface's own breaks across `u` needs each definition to state them (a `Procedural` API), a slice of its own.
+- sampled: none. retries: none. slow-downs: none (staper 0.2x of main; every other case unchanged). solidcore bugs: none. pin-shape: none.
 ## blend-station-2 slice 2 as built (12-06, area-blend-station-2-2): the still ball on a curved focal curve (PF2398, 3374 #15)
 
 - **Case.** 3374 #15 rounds by R2 the bore-bore edge beside the first R2 round (call #12, on the curve through (25, -25, 0)). The first round is a NURBS face of radius 2 toward the ball, so its offset by the ball's 2 collapses onto its core: the centre curve of the first round, a curved space curve. The ball is fixed. Its centre P is where that core meets the bore's offset, and here that is the point (19.0918831, -19.0918831, 19.0918831), 27 from each bore's axis. It touches the first round along the circle square to the core at P and the bore at one pole. Main refused it (`trace_station`, "no Newton root" at t = 1.0224: the edge's own planes hold no centre except near the stationary t).
