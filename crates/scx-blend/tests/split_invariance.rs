@@ -1118,12 +1118,13 @@ macro_rules! named_rows {
 
 // Row PF2381: from 4.5 the foot's band reaches the R 8 round and rolls on over its smooth
 // seam round the closed edge, built. Parity: the pin refuses 4.5 and 6 as TooLarge naming
-// 3.99, though 4 and 9 build there; scx builds them (the chamfers Full-clean).
+// 3.99, though 4 and 9 build there; scx builds them, Full-clean. Row PF2404: there the
+// round's rails on the boss dip below the foot's height toward the edge's vertex, so their
+// pcurves slant across the boss cylinder's box; the smooth joint is banded by a tube, and the
+// round's two faces against the boss are decided, not refused as procedural.
 named_rows! {
     named_size_round_3: Round, 3.0;
-    #[ignore = "PF2381: builds, but the Full check leaves face 8 against faces 12 and 13 undecided (SsiRefused Procedural); parity: the pin refuses it (TooLarge 3.99)"]
     named_size_round_4_5: Round, 4.5;
-    #[ignore = "PF2381: builds, but the Full check leaves face 8 against faces 12 and 13 undecided (SsiRefused Procedural); parity: the pin refuses it (TooLarge 3.99)"]
     named_size_round_6: Round, 6.0;
     named_size_round_9: Round, 9.0;
     named_size_chamfer_3: Chamfer, 3.0;
