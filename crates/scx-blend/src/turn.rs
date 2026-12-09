@@ -193,6 +193,9 @@ pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
 /// may be a plane or curved (row `PF1192`): [`stepped_mitre`] cuts the analytic chamfer with
 /// its own surface either way. Two chamfer nets so placed (row `PF1192` a, the pin's
 /// `calc_rail_limited_fillet_pair`) are stepped too, the one split read from their ends.
+/// The analytic face may be a round's too (row `PF2459`: a torus round on the cove beside a
+/// round net on the slope, #23831's stand-in rounded): the pin's limited pair takes any
+/// section, and so does [`stepped_mitre`].
 pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     if let Some(s) = sides(body, plan, corner) {
         let plane = |f: &FaceId| {
@@ -200,11 +203,10 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
         let net_side = match &s.exact {
-            [Some(e), None] if chamfer(e) => &s.side[1],
-            [None, Some(e)] if chamfer(e) => &s.side[0],
+            [Some(_), None] => &s.side[1],
             // two nets (row `PF1192` a): which one is split is [`stepped_mitre`]'s, read from
             // their side rails' ends (the pin's `adjust_topology_nx2`); each has a side face
-            [None, None] => &s.side[0],
+            [None, Some(_) | None] => &s.side[0],
             _ => return false,
         };
         return !s.close
@@ -222,11 +224,10 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         return false;
     };
     let (exact, net) = match (a.exact(), b.exact()) {
-        (Some(e), None) if chamfer(&e) => (a, b),
-        (None, Some(e)) if chamfer(&e) => (b, a),
+        (None, Some(_)) => (b, a),
         // two nets (row `PF1192` a): which one's rails are split is [`stepped_mitre`]'s, read
         // from their ends (the pin's `adjust_topology_nx2`)
-        (None, None) => (a, b),
+        (Some(_) | None, None) => (a, b),
         _ => return false,
     };
     let Some([_, j]) = one_surface(body, exact.faces(), net.faces()) else {
@@ -3995,10 +3996,18 @@ pub(crate) fn stepped_mitre(
     // analytic chamfer in closed form; a curved face's marched, as the pin intersects the
     // chamfer with the face's own surface (`curved_split_end_support`), so no closed form is
     // tried first and nothing falls back.
+    // A round's analytic face (a cylinder or torus, row `PF2459`) has no closed form here
+    // ([`climbing_on`] reads a chamfer's cone or plane): it is marched as a curved side face's
+    // cut is, chosen from the face up front.
     // perf: a kept net (two nets, row `PF1192` a) is cut by marching on its widened net: the
     // tilted stepped_chamfers op is 1.80G instructions against the pin's 0.37G (4.9x; the
     // analytic + net pair is 0.80G against 0.33G); no corpus case reaches it (12-06)
-    let (cut, cut_over, cut_marched) = if fe.exact.is_some() && matches!(side, Surface::Plane(_)) {
+    // perf: a round's analytic face is marched too (row `PF2459`): the four edges up the
+    // stepped part rounded 0.5 and 1 take 1.67G and 1.95G instructions against the pin's 0.70G
+    // (2.4x, 2.8x; refused before); no corpus case reaches it (12-09)
+    let (cut, cut_over, cut_marched) = if fe.exact.as_ref().is_some_and(crate::turn::chamfer)
+        && matches!(side, Surface::Plane(_))
+    {
         let (cut, over) = climbing_on([chamfer, (&side, uv)], [q, own], reach, res)
             .ok_or_else(|| apart(q, own))?;
         (cut, over, None)

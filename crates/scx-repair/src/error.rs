@@ -592,6 +592,59 @@ pub enum HoldCause {
         /// Finish's cause.
         cause: Box<FinishCause>,
     },
+    /// A curve end to snap onto its vertex stands past `max_gap` from it (the pin's
+    /// `ExceedsMaxGap` in `try_snap_edge_ends`).
+    EndTooFar {
+        /// The vertex.
+        vertex: VertexId,
+        /// The edge whose end it is.
+        edge: EdgeId,
+        /// The end's distance from the vertex.
+        gap: Bracket,
+        /// The caller's limit.
+        max_gap: Length,
+    },
+    /// An edge at the vertex cannot be snapped exactly: its curve is not a line or a NURBS
+    /// curve clamped at its ends, or a face it bounds is not a plane (the pin's
+    /// `UncertifiedCurve`, and its fitted trim where no plane maps it).
+    EndKind {
+        /// The vertex.
+        vertex: VertexId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// No curve end at the vertex stands off it past the zone: its reach is not from its
+    /// ends, and a snap does not narrow it.
+    NoEndOff {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// With its ends snapped, the vertex still needs a reach at or past twice the ratio
+    /// limit (the check's `WideVertex`; the pin's vertex `ExceedsRatioLimit`).
+    VertexLimit {
+        /// The vertex.
+        vertex: VertexId,
+        /// The reach it needs.
+        need: Length,
+        /// Twice the ratio limit.
+        limit: Length,
+    },
+    /// With its ends snapped, the vertex's ball is not proved clear of an entity it does
+    /// not bound (the pin's `BallReachesOtherTopology`): the check's finding, `None` where it
+    /// is undecided.
+    VertexNotClear {
+        /// The vertex.
+        vertex: VertexId,
+        /// The contact found (boxed: the cause stays small).
+        finding: Option<Box<Finding>>,
+    },
+    /// The body with the vertex's ends snapped does not pass finish.
+    VertexFinish {
+        /// The vertex.
+        vertex: VertexId,
+        /// Finish's cause.
+        cause: Box<FinishCause>,
+    },
 }
 
 impl HoldCause {
@@ -600,7 +653,9 @@ impl HoldCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Unmeasured { .. } | Self::Collapsed { .. } => ErrorKind::Unsupported,
+            Self::Unmeasured { .. } | Self::Collapsed { .. } | Self::EndKind { .. } => {
+                ErrorKind::Unsupported
+            }
             _ => ErrorKind::Refused,
         }
     }
@@ -617,12 +672,18 @@ impl HoldCause {
             Self::NotClear { .. } => "hold_not_clear",
             Self::Collapsed { .. } => "hold_collapsed",
             Self::Finish { .. } => "hold_finish",
+            Self::EndTooFar { .. } => "hold_end_too_far",
+            Self::EndKind { .. } => "hold_end_kind",
+            Self::NoEndOff { .. } => "hold_no_end_off",
+            Self::VertexLimit { .. } => "hold_vertex_limit",
+            Self::VertexNotClear { .. } => "hold_vertex_not_clear",
+            Self::VertexFinish { .. } => "hold_vertex_finish",
         }
     }
 
-    /// The edge.
+    /// The item: the edge held, or the vertex whose ends are snapped.
     #[must_use]
-    pub const fn edge(&self) -> EdgeId {
+    pub const fn entity(&self) -> Entity {
         match self {
             Self::TooFar { edge, .. }
             | Self::Undecided { edge, .. }
@@ -631,7 +692,13 @@ impl HoldCause {
             | Self::TooShort { edge, .. }
             | Self::NotClear { edge, .. }
             | Self::Collapsed { edge }
-            | Self::Finish { edge, .. } => *edge,
+            | Self::Finish { edge, .. } => Entity::Edge(*edge),
+            Self::EndTooFar { vertex, .. }
+            | Self::EndKind { vertex, .. }
+            | Self::NoEndOff { vertex }
+            | Self::VertexLimit { vertex, .. }
+            | Self::VertexNotClear { vertex, .. }
+            | Self::VertexFinish { vertex, .. } => Entity::Vertex(*vertex),
         }
     }
 }
@@ -681,6 +748,41 @@ impl fmt::Display for HoldCause {
                     "{edge}: the body with its gap held does not check: {cause}"
                 )
             }
+            Self::EndTooFar {
+                vertex,
+                edge,
+                gap,
+                max_gap,
+            } => {
+                write!(f, "{vertex}: {edge}'s end is past the gap to snap: ")?;
+                bracket(f, gap, *max_gap)
+            }
+            Self::EndKind { vertex, edge } => write!(
+                f,
+                "{vertex}: {edge} is not a line or clamped NURBS curve on planes, no exact snap"
+            ),
+            Self::NoEndOff { vertex } => write!(
+                f,
+                "{vertex}: no curve end stands off it, a snap does not narrow it"
+            ),
+            Self::VertexLimit {
+                vertex,
+                need,
+                limit,
+            } => write!(
+                f,
+                "{vertex}: with its ends snapped it needs {:e} mm, at or past {:e} mm",
+                need.mm(),
+                limit.mm()
+            ),
+            Self::VertexNotClear { vertex, .. } => write!(
+                f,
+                "{vertex}: with its ends snapped its ball is not proved clear of the body"
+            ),
+            Self::VertexFinish { vertex, cause } => write!(
+                f,
+                "{vertex}: the body with its ends snapped does not check: {cause}"
+            ),
         }
     }
 }

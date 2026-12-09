@@ -2091,6 +2091,32 @@ fn toward_hull(foot: Point2, toward: &[Extent2d], uv: Extent2d) -> Option<Extent
     )
 }
 
+/// The least uv box holding the foot of `vertex` on face `f` and the dropped end runs
+/// `toward` of the tubes there ([`toward_hull`], row `PF2458`), where its certified image lies
+/// in the ball (`at`, `r`); `None` where there is no run, or the image leaves the ball.
+///
+/// [`hole`] grows its square toward the runs, but the square keeps its width across them:
+/// where the ball is sized by the runs' reach alone ([`reach_toward`]), its corner across the
+/// run's far end leaves the ball first, and the square stops short of the kept tube (the
+/// shelled box's top against its corner patches: a column 0.025 wide in `u`, where the faces
+/// touch along the joint and the intersector refuses). The hull is the run itself, as narrow
+/// across as the run's enclosure, so its image lies within the reach the ball was sized to.
+/// Taken out of the asks beside the square, by the same proof: every point of the face with
+/// its parameters in it lies in the ball. Sizing only: no answer is re-asked.
+// perf: one image enclosure per face at a vertex where a tube dropped a run (row PF2458).
+pub(super) fn run_hole(
+    f: Face<'_>,
+    s: &Surface,
+    uv: Extent2d,
+    vertex: VertexId,
+    at: Point3,
+    r: f64,
+    toward: &[Extent2d],
+) -> Option<Extent2d> {
+    let hull = toward_hull(foot(f, vertex)?, toward, uv)?;
+    within(s, hull, at, r).then_some(hull)
+}
+
 /// How far from `at` the hole about `vertex` on face `f` (surface `s`, uv box `uv`) must
 /// reach to hold the vertex's foot and the dropped end runs `toward` of the tubes at the
 /// vertex (row `PF2307`, [`toward_hull`]): the farthest point of that box's certified image.
@@ -2833,6 +2859,101 @@ mod tests {
             0.8 * r
         );
         assert!(reach_toward(q0, q0.surface(), uv, middle, at, &[]).is_none());
+    }
+
+    /// A dropped run out to the ball's own reach (row PF2458, the shelled box's top against its
+    /// corner patches): the ball sized by the run alone ([`reach_toward`]), the square hole
+    /// grown toward the run stops short of it, since its corner across the run's far end
+    /// leaves the ball first; the run's hull ([`run_hole`]) holds the foot and the whole run,
+    /// its image in the ball. A run past the ball gets no such hole.
+    #[test]
+    fn a_run_to_the_ball_s_reach_is_taken_by_its_own_hull() {
+        let (body, middle) = middle_quads();
+        let quads: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> Vec<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
+        let (Some(&q0), Some(&q)) = (
+            quads.first(),
+            quads.iter().skip(1).find(|&&q| {
+                quads
+                    .first()
+                    .is_some_and(|&q0| edges(q0).iter().all(|e| !edges(q).contains(e)))
+            }),
+        ) else {
+            panic!("a quad and the one across the vertex")
+        };
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
+            panic!("both quads have edges")
+        };
+        let Local::Ball { at, r, .. } = local(
+            &body,
+            [q0, q],
+            [q0.surface(), q.surface()],
+            [&ba, &bb],
+            middle,
+            0.0,
+            1e-5,
+            0.0,
+            0.0,
+            &[],
+        ) else {
+            panic!("the quads across the vertex get a ball")
+        };
+        let (Some(uv), Some(f)) = (q0.uv_box(), foot(q0, middle)) else {
+            panic!("a quad has a box and the vertex a foot")
+        };
+        let du = if (f.x - uv.x_min()).abs() < (f.x - uv.x_max()).abs() {
+            1.0
+        } else {
+            -1.0
+        };
+        let dv = if (f.y - uv.y_min()).abs() < (f.y - uv.y_max()).abs() {
+            1.0
+        } else {
+            -1.0
+        };
+        let run_to = |reach: f64| {
+            let far = f.x + du * reach;
+            Extent2d::from_bounds(
+                f.x.min(far),
+                f.y.min(f.y + dv * 1e-3 * r),
+                f.x.max(far),
+                f.y.max(f.y + dv * 1e-3 * r),
+            )
+            .unwrap_or_else(|| panic!("a run's box"))
+        };
+        // The run's far corner at 0.999 r from the vertex.
+        let run = run_to((0.999 * 0.999 - 1e-6_f64).sqrt() * r);
+        let Some(square) = hole(q0, q0.surface(), uv, middle, at, r, &[run]) else {
+            panic!("the quad passes the vertex plainly")
+        };
+        assert!(
+            square.x_min() > run.x_min() || square.x_max() < run.x_max(),
+            "{square:?} already holds {run:?}"
+        );
+        let Some(hull) = run_hole(q0, q0.surface(), uv, middle, at, r, &[run]) else {
+            panic!("the run's hull lies in the ball")
+        };
+        assert!(
+            hull.x_min() <= run.x_min()
+                && hull.x_max() >= run.x_max()
+                && hull.y_min() <= run.y_min()
+                && hull.y_max() >= run.y_max()
+                && hull.x_min() <= f.x
+                && f.x <= hull.x_max(),
+            "{hull:?} does not hold the foot and {run:?}"
+        );
+        let Some(img) = q0.surface().box_over(hull) else {
+            panic!("a plane's box is enclosed")
+        };
+        assert!(
+            img.max_distance_to_point(at) <= r,
+            "{hull:?} leaves the ball"
+        );
+        assert!(run_hole(q0, q0.surface(), uv, middle, at, r, &[run_to(1.01 * r)]).is_none());
+        assert!(run_hole(q0, q0.surface(), uv, middle, at, r, &[]).is_none());
     }
 
     /// A shared edge decides its band only where the two faces lie on opposite sides of it:

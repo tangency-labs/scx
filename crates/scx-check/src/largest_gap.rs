@@ -16,7 +16,7 @@
 //! largest.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -64,7 +64,16 @@ pub struct Gap {
     /// the use's bound and the edge's for a use. `None` where neither records one (both within
     /// the body's resolution).
     pub accuracy: Option<Length>,
+    /// How the gap was found: always [`Basis::Sampled`] owing [`Owed::GapSamples`]. The gap is
+    /// the largest of a fixed set of samples (the pin's), a lower bound on the body's true
+    /// largest gap and never a bound on it.
+    pub basis: Basis,
 }
+
+/// The basis of every [`Gap`]: the pin's fixed samples, not a proof.
+const SAMPLED: Basis = Basis::Sampled {
+    owed: Owed::GapSamples,
+};
 
 /// The sum of the recorded accuracies, `None` where none is recorded.
 fn added(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Length> {
@@ -99,6 +108,7 @@ pub fn largest_gap(body: &Brep) -> Option<Gap> {
                 },
                 gap: curve.point(t).distance(v.point()),
                 accuracy: added(e.accuracy(), v.accuracy()),
+                basis: SAMPLED,
             });
         }
     }
@@ -130,6 +140,7 @@ pub fn largest_gap(body: &Brep) -> Option<Gap> {
                             at: at(along),
                             gap: surface.point(curve.point(t)).distance(on_edge(t)),
                             accuracy,
+                            basis: SAMPLED,
                         });
                     }
                 }
@@ -137,6 +148,7 @@ pub fn largest_gap(body: &Brep) -> Option<Gap> {
                     at: at(Along::Start),
                     gap: surface.point(*uv).distance(e.start().point()),
                     accuracy,
+                    basis: SAMPLED,
                 }),
             }
         }
