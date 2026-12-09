@@ -70692,3 +70692,43 @@ solidcore bugs: none. pin-shape: none.
 Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::sections oblique cut
 + spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
 scx_boolean::geom::Operands::capture.
+
+## edge-band-trim-1 slice 1 as built (12-06, area-edge-band-trim-1-1): PF2541, measured trims for unbanded shared edges
+
+Beyond the pin (scx-check's corner balls have no pin counterpart, as in check-pole-read-3 slice 1 and
+ssi-contact-7 slice 2). No ledger rows move.
+- **Cause** (ssi-contact-8 handoff). 26766#2 warned at the cavity's R5 round end `V2` (90.95, 31.91, 36.18):
+  f3 x f5 `FacesCross` `AtAllowance`. `edge_ball` read the shared edge E10's band as its recorded accuracy,
+  6.533e-5, the allowance itself, because measured trims reached `edge_ball` only for edges whose band
+  `band_of` proved, and E10's is not proved. Any band bound is at least `sqrt 2` times the band, so the ball
+  never formed.
+- **(1) Trims for every laid edge** (band.rs `banded`). Each side's accuracy in `laid_along` is a certified
+  bound on its pcurve image's distance from the edge over the whole span (the recorded use bound, else
+  `image_gap`'s mean-value bound, else `fitted`'s refit under a cap), whatever `band_of` then proves. The
+  corner ball's proof ("A shared edge decides its own band") reads only that distance, so `Banded::trims` now
+  holds every laid edge's two side accuracies, banded or not. No new work: the sides were already laid and
+  measured for `band_of`.
+- **(2) Each face's own trim and slope** (corner.rs `edge_ball`). With face `f`'s trim within `t_f <= acc` of
+  `E` (`acc` the larger), a point of both faces over the band is within `acc` of `E`'s projection, its trim
+  point at the same parameter within `t_f`, so `|x - x'| <= acc + t_f` and `|p - E(s)| <= sqrt(acc^2 + (t_f +
+  (acc + t_f) G_f)^2)`, the lesser over the two faces (module doc). With both trims at `acc` this is the
+  PF2503 bound `acc sqrt(1 + (1 + 2 G)^2)`, so no ball that held before is lost. `Reach` carries both faces'
+  slopes and `centred` both centred slopes (it read the lesser before).
+- **26766#2**: E10's sides measure 1.29e-5 (F3) and 3.77e-5 (F5). At `V2` (slopes 1.0007 / 1.0067) the bound
+  is 4.05e-5 (5.54e-5 with (1) alone, 6.53e-5 allowance): the ball forms (r 0.495) and the case is clean. At
+  E10's other end `V6` (97.49, 22.26, 46.53) both slopes are about 1.35 over the least ball (G 0.90 on F3):
+  6.97e-5, still past the allowance, and not needed for the verdict. A tighter reading there would need F5's
+  trim under about 2.5e-5 (image_gap bounds within twice the gap; a refit under a smaller cap would be new
+  work on every such edge): left, not needed.
+- Rig verdicts (full `t_rig::rig_corpus_progress`, server lane, same host): main 2d2947e1 872 clean, 40 warned, 2
+  fail; branch 873 clean, 39 warned, 2 fail. The one move is 26766#2 warned -> clean (warned keys listed by a
+  scratch print, not committed, and diffed); the two fails are unchanged.
+- Cost (instructions:u, one pinned core, same host and build, main 2d2947e1 vs branch, a scratch print in the
+  rig harness on both sides): the whole rig (`rig_corpus_progress`, one run each, P-core counter)
+  9,567,530,925,132 -> 9,568,072,434,732 (+0.0057%); 26766 alone (shell and check, best of 3)
+  255,578,013,803 -> 255,522,083,955 (-0.02%). The trims were already measured for `band_of`; the new
+  work is a few more corner balls read where a laid edge now has its measured trims.
+- Test: `t_rig::rig_26766_shell_corner_ball_reads_measured_trims` (new: the shell call on `b22`, then
+  `faces_cross`: nothing found, nothing undecided). `round_then_cross` became `call_then_cross` (reads the
+  call's op from the case), its four callers unchanged otherwise. Removed: none.
+sampled: none. retries: none. slow-downs: none measured (rig +0.0057%, 26766 -0.02%; no new pass). solidcore bugs: none. pin-shape: none.
