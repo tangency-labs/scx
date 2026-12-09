@@ -915,10 +915,14 @@ fn unnamed_crossings(
 ///   reported by the later checks.
 ///
 /// Two lines are not searched: where they meet is closed form, and stage 2 places it. A
-/// straight NURBS curve (degree 1, two points of one weight: `Curve::as_line`) is a line
-/// here too: two such collinear edges meet all along their overlap, and the search over them
-/// did not end (`t_booleans` wedges less the grooved target, two straight NURBS edges of one
-/// line).
+/// NURBS curve whose control points all lie on the line through its ends within the
+/// rounding of copies (`Curve::line_within`: straight as far as the kernel can tell, as a
+/// degree 1 curve of two points or a cubic recorded along a line) is a line here too. Two
+/// such collinear edges meet all along their overlap, where the exact curves differ by
+/// rounding only, so the search halved that whole run down to the coincidence and did not
+/// end (`t_booleans` wedges less the grooved target, two degree 1 edges of one line; the
+/// pin test of one weld's beads, a line edge of the tee along a straight cubic edge of the
+/// bead over 6 mm).
 ///
 /// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
 /// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
@@ -952,7 +956,8 @@ fn band_crossings(
     else {
         return Ok(Vec::new());
     };
-    if ec.as_line().is_some() && gc.as_line().is_some() {
+    let straight = rounding_of_copies(ops.size()).mm();
+    if ec.line_within(*ei, straight).is_some() && gc.line_within(*gi, straight).is_some() {
         return Ok(Vec::new());
     }
     // the plane both edges lie on: a plane face of one edge the other lies on by a span
