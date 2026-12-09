@@ -26,7 +26,7 @@ use scx_brep::{
     VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
@@ -42,7 +42,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Closed, Cone, Cylinder, Definition, Offset, Plane, Procedural, Sphere, Surface, pcurve_of,
+    Aim, Closed, Cone, Cylinder, Definition, GapRoute, Offset, Plane, Procedural, Sphere, Surface,
+    Torus, pcurve_gap_route, pcurve_of,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -1755,6 +1756,56 @@ fn a_reach_only_search_agrees_with_between_samples() {
         agree(&plane, &pc, &c, reach, "rosette");
         agree(&plane, &hair, &c, reach, "rosette hair");
     }
+    // a chart pcurve on a cylinder and on a torus (row PF2299): a parallel's quarter arc as a
+    // rational spline, its middle point pushed out by `h` along the diagonal, read through the
+    // surface's chart at its own parameter. Its gap is the arc's bulge, `w h sqrt 2 / (1 + w)`
+    // with `w = sqrt 2 / 2` at the middle, about `0.586 h`: within the reach it is decided
+    // within, past it off.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = |r: f64, z: f64, h: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[r, 0.0, z], [r + h, r + h, z], [0.0, r, z]];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0])).unwrap(),
+        ))
+    };
+    let cylinder = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    let torus = Surface::Torus(Torus::new(Frame::WORLD, mm(3.0), mm(1.0), FWD).unwrap());
+    for (s, r, z, what) in [
+        (&cylinder, 1.0, 0.25, "cylinder"),
+        (&torus, 4.0, 0.0, "torus"),
+    ] {
+        let own = pcurve_of(&arc(r, z, 0.0), s, over, doc().resolution()).unwrap();
+        let Curve2::OnChart(o) = &own else {
+            panic!("{what}: {own:?}")
+        };
+        let ends = [o.point(over.min()), o.point(over.max())];
+        for h in heights {
+            let c = arc(r, z, h);
+            let on = OnChart::new(c.clone(), s.chart().unwrap(), over, ends).unwrap();
+            let pc = Curve2::OnChart(Arc::new(on));
+            assert_eq!(
+                pcurve_gap_route(s, &pc, &c, &over, Aim::Width(zone.mm() / 64.0)),
+                Ok(GapRoute::Analytic)
+            );
+            for reach in reaches {
+                agree(s, &pc, &c, reach, &format!("{what} arc h {h}"));
+                let got = within_reach(s, &pc, &c, over, zone, reach);
+                let bulge = 0.586 * h;
+                if bulge <= 0.6 * reach.mm() {
+                    assert!(near(&got), "{what} h {h} reach {reach:?}: {got:?}");
+                } else if bulge > 2.0 * reach.mm() {
+                    assert!(matches!(got, Between::Off(_)), "{what} h {h}: {got:?}");
+                }
+            }
+        }
+    }
+    // the NURBS face above reads its gap through its net, where `within_reach` is
+    // `between_samples`
+    assert_eq!(
+        pcurve_gap_route(&face, &side, &row(0.0), &over, Aim::Width(zone.mm() / 64.0)),
+        Ok(GapRoute::Net)
+    );
     let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
     assert_eq!(
         within_reach(&face, &side, &circle, over, zone, zone),

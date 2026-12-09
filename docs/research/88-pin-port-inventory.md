@@ -68178,6 +68178,34 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## proof-speed-4 slice 1 as built (12-06, area-proof-speed-4-1): within_reach on every non-net route (PF2299)
+
+Not a pin port: a certified speed-up with no change to any record. PS2-4 let `scx_brep::within_reach` (the non-joined
+edges of `owe_between`) decide against the reach in one search only on analytic surfaces with a non-chart pcurve. bdc05
+(`box_diff_cyl_all_edges#curve-sih-r0.5`) takes the excluded chart branch: its four torus uses have chart pcurves whose
+closed form does not apply, so they go to the field search (about 610 ms each against 122 ms). Its NURBS-face uses go
+through the net and cost the same either way.
+- `scx_surface::pcurve_edge_gap` now picks its route in one place (`way`), also exposed as `pcurve_gap_route` ->
+  `GapRoute::{Search, Analytic, Net}`. Behaviour unchanged: the same routes in the same order.
+- `within_reach` narrows to the reach alone where `reach >= zone` and the route is not `Net`. Search route (a
+  procedural lift, revolution or extrusion arcs, a one-piece sweep's formula): the steps do not read the aim, only when
+  to stop, so PS2-4's argument holds as written. Analytic route with a chart pcurve: the chart's closed form halves a
+  span while its bound is above the target, so the pieces bounded for the reach are a subset of those for `fine`. Where
+  the pass for `fine` ends within the reach, the pass for the reach does too. Where neither meets its aim, neither
+  charges the budget, and both go to the same search. The plane's projected-spline closed form applies only to a
+  spline pcurve, so it is never skipped for a chart one. Net route: still `between_samples`, because the aim's reach
+  picks a traced edge's first cuts (`cuts_at_breaks`) and a composed bound under the allowance is narrowed (`loose`).
+  So the steps depend on the allowance, and no never-weaker argument was found for it.
+- Gate (PS1 record hashes, sorted, main 3e7fd7bd3 + probe vs branch + probe): blend_replay 298, fillets 329,
+  booleans 376, pin-tests fillets 1520, rig shell/ 208 bodies, all identical; every progress test passes.
+- Cost (instructions:u, whole case, one pinned core, best of 2): bdc05 r0.5 69.98G -> 18.63G (-73.4%); r0.25
+  57.10G -> 15.37G (-73.1%); r0.1 40.42G -> 12.58G (-68.9%); r1.0 28.499424G -> 28.499427G (+2.6k, the route check).
+Tests: `scx-brep pcurve::a_reach_only_search_agrees_with_between_samples` now also covers chart pcurves on a cylinder
+and a torus (a bulged quarter arc, gap 0.586 h: within, off, agreeing) and checks the routes;
+`scx-surface gap::tests::a_larger_target_halves_a_subset_and_decides_what_a_smaller_one_does` (the chart pass's
+monotone target). Removed: none. sampled: none. retries: none. slow-downs: none (+2.6k instructions per case for the
+route). solidcore bugs: none. pin-shape: none.
 ## repin-check-mesh-1 slice 2 (PF2186, check-hairline) as built (12-06)
 
 Pin ba1011fe0d #27264, #27616, #27027. Verified first by porting each pin test to scx on main.
