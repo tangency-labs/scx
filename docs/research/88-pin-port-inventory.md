@@ -68790,6 +68790,38 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+## certify-knot-corner slice 1 as built (12-06, area-certify-knot-corner-1): a vertex beside two knot lines keeps its point (PF2507)
+- **Cause.** `March::certify` (`scx-ssi` `general/march/certify.rs`) cuts a span at a knot line it crosses. Where the
+  corrector's solved cut lands within the resolution of an end that already lies exactly on another knot line
+  (`on_a_line`), PF2131 kept the end (replacing it would move it off its first line, and the next pass would cut
+  there again) but still moved its parameter onto the second line, its point kept. The point was then off that
+  surface by up to the resolution, and both spans at the vertex held that as their bound: they split to
+  `NODE_DEPTH` and kept the conceded bound. Seen on pt-062092 under the power-form meet (branch
+  area-repin-fillet-gaps22-1): `ToIntersection` 8.84e-5 against the aim 5e-6.
+- **Fix.** Such an end (inner, no node, on a line) is still moved where the move of its point (`moved`, read as
+  `on_line` reads it) is within the bound its spans must meet: the caller's aim, else the residual's bar
+  (`RESIDUAL * tol`); the spans' residual then holds it. Where the move is larger (`beside`), the end keeps its place
+  and the solved cut becomes a vertex of its own beside it. Each of the two lies exactly on its own line, point and
+  parameters solved together, and neither span between them crosses either line, so nothing is cut again. A vertex
+  not on a line is still replaced by the cut (PF2131); a run end, a node or an end a rounding off the line (`on_line`)
+  behaves as before. No tolerance, bound or retry changes.
+- **Why the bar.** A first build inserted the beside vertex at every such corner. The corpora meet these corners
+  often: 1043 hits in the difftests, nearly all two surfaces' knot lines 1e-12 to 1e-8 apart (a net and its
+  continuation share joins), where the move is far inside any bound. The spans of 1e-11 it made there broke three
+  bodies (3779-chamfer-all-spline-spans `TrimShape:Sharp` in fillets and the rig; pt-e751d810366c7e39
+  `CurveShape:Radius`). With the bar those corners are moved as on main, bit for bit.
+- **Test.** `general::march::certify::tests::a_vertex_beside_two_knot_lines_keeps_its_point_on_both_surfaces`: the
+  ball of radius 1.5 against the plane z = sqrt(1.25) as a bilinear patch with a knot line each way, crossing
+  1.4 d off the unit circle (tol 1e-6, res 1e-7, aim 1e-8). At d = 3e-8, main left the second line's vertex 3.0e-8 off
+  the plane: `on_surface` 3.0e-8 and `ToIntersection` 7.7e-8, past the aim. The branch: the vertex on each line is on
+  the plane to 3e-16, `on_surface` 6.9e-10, `ToIntersection` 5.0e-9 (66 vertices against main's 67). At d = 1e-11
+  (within the aim) the vertex is moved onto the crossing as on main.
+- **Measured.** scx-ssi's tests: all pass; the beside vertex fires only in the new test. The difftests (all 734,
+  t_rig included): all pass, count files unchanged; it fires once, a corner 5.0e-6 apart against a residual bar of
+  7.8e-8 (no aim), where main's move left that much in the spans' bound. Cost, the new test's d = 3e-8 case alone
+  (`instructions:u`, one core, best of 3): main 41.23M, branch 39.78M (-3.5%: the conceded spans no longer split
+  to `NODE_DEPTH`).
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none (scx's own march). pin-shape: none.
 
 ## import-refit-trims port slice 1 as built (12-06, area-import-refit-trims-1): PF2258 the trim sync at an import's accuracy
 

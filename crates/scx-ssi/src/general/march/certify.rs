@@ -346,9 +346,8 @@ impl March<'_, '_> {
                         // a bore's rim vertex 9.7e-6 from a quarter-arc knot line of the
                         // bore was `Uncertified`, and the field path wrote the whole rim as
                         // 4,227 chords). A run's end stays where its rim or node put it,
-                        // and so does a vertex already on a knot line (`on_a_line`): two
-                        // lines within the resolution would otherwise trade it back and
-                        // forth for ever.
+                        // and so does a vertex already on a knot line (`on_a_line`, and
+                        // `beside` below).
                         let inner = |j: usize, v: &Vert| {
                             solved
                                 && j > 0
@@ -356,7 +355,35 @@ impl March<'_, '_> {
                                 && v.node.is_none()
                                 && !self.on_a_line(v)
                         };
+                        // A vertex already on another knot line that the cut the corrector
+                        // solved lands within the resolution of is kept, its parameter put on
+                        // the cut's line (below), where that moves its point no further than
+                        // the bound its spans must meet (the caller's aim, else the residual's
+                        // bar), which then holds the move. Where it moves further (`beside`),
+                        // the vertex keeps its place and the cut is a vertex of its own beside
+                        // it: moved, its point would stay off that surface past the bound, so
+                        // both its spans would end at `NODE_DEPTH` holding it (PF2507);
+                        // replaced by the cut, it would leave the first line, which the next
+                        // pass cuts again. Neither span between them crosses either line.
+                        let bar = self
+                            .aim
+                            .map_or(RESIDUAL * self.tol, |aim| aim.min(RESIDUAL * self.tol));
+                        let beside = |j: usize, v: &Vert| {
+                            solved
+                                && j > 0
+                                && j + 1 < vs.len()
+                                && v.node.is_none()
+                                && self.on_a_line(v)
+                                && self.moved(v, k, axis, at).is_none_or(|d| d > bar)
+                        };
                         match m {
+                            Some(m)
+                                if (beside(i, &a) && (m.p - a.p).length() <= self.res)
+                                    || (beside(i + 1, &b) && (b.p - m.p).length() <= self.res) =>
+                            {
+                                out_v.push(m);
+                                out_s.extend([Span { proved: None, ..*s }; 2]);
+                            }
                             // A cut within the resolution of an end is that end (points
                             // within it are one point): the end is on the knot line to
                             // rounding (two surfaces' knot lines a rounding apart), so its
@@ -1045,14 +1072,21 @@ impl March<'_, '_> {
     /// itself, from the vertex's own point there: a node vertex stands between the two
     /// surfaces' points, which may lie the resolution apart (a touch, row PF1102).
     fn on_line(&self, v: &Vert, k: usize, axis: usize, at: f64) -> bool {
+        let rounding = 64.0 * 16.0 * f64::EPSILON * v.p.max_dimension();
+        self.moved(v, k, axis, at).is_some_and(|d| d <= rounding)
+    }
+
+    /// How far vertex `v`'s point on surface `k` moves when its parameter is put on the knot
+    /// line `at` across `axis`, read from its own point there (as [`Self::on_line`]); `None`
+    /// where the surface has no point at either parameter.
+    fn moved(&self, v: &Vert, k: usize, axis: usize, at: f64) -> Option<f64> {
         let mut uv = v.uv;
         set_coord(&mut uv, k, axis, at);
-        let rounding = 64.0 * 16.0 * f64::EPSILON * v.p.max_dimension();
         let side = self.side(k);
         let point = |uv: &[Point2; 2]| uv.get(k).and_then(|&w| side.eval(w)).map(|e| e.p);
         point(&uv)
             .zip(point(&v.uv))
-            .is_some_and(|(moved, own)| (moved - own).length() <= rounding)
+            .map(|(moved, own)| (moved - own).length())
     }
 
     /// The vertex the corrector finds on the plane across the span's middle; `None` when
@@ -1753,6 +1787,98 @@ mod tests {
         assert!(comp(&x, 1, 0).abs() <= 1e-6, "{}", comp(&x, 1, 0));
         for (w, v) in [(out[0], start), (out[out.len() - 1], end)] {
             assert_eq!(comp(&w, 1, 0), comp(&v, 1, 0), "an end limited");
+        }
+    }
+
+    #[test]
+    fn a_vertex_beside_two_knot_lines_keeps_its_point_on_both_surfaces() {
+        // PF2507: the plane z = sqrt(1.25) as a bilinear patch with a knot line each way, its
+        // u line at x = cos 45 deg + d and its v line at y = sin 45 deg, so they cross 1.4 d
+        // off the unit circle the ball of radius 1.5 cuts it in, and the circle crosses the
+        // two lines within the resolution of each other. The span from 15 to 75 degrees is
+        // cut at one line, then the cut at the other lands within the resolution of that
+        // vertex. Moving only the vertex's plane parameter onto the second line (its point
+        // kept) left it d off the plane, so both its spans held the conceded bound, d, past
+        // the caller's aim; a move within the aim is still made (the spans hold it).
+        let (a, se, _, _) = ball_and_roof();
+        let z0 = 1.25_f64.sqrt();
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        // A gap past the caller's aim (inside the resolution), and one within it.
+        for d in [3e-8, 1e-11] {
+            let (lo, hi) = (-2.0, 2.0);
+            let (xu, yv) = (h + d, h);
+            let (uk, vk) = ((xu - lo) / (hi - lo), (yv - lo) / (hi - lo));
+            let u = KnotVector::new(1, vec![0.0, 0.0, uk, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, vk, 1.0, 1.0]).unwrap();
+            let mut points = Vec::new();
+            for x in [lo, xu, hi] {
+                for y in [lo, yv, hi] {
+                    points.push([x, y, z0]);
+                }
+            }
+            let plane = NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), None).unwrap();
+            let re = plane.domain();
+            let b = Surface::Nurbs(Arc::new(plane));
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let stop = scx_num::budget::Stop::new();
+            let (tol, res, aim) = (1e-6, 1e-7, 1e-8);
+            let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
+                .iter()
+                .map(|deg| {
+                    let th = deg.to_radians();
+                    let p = Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), z0);
+                    let ua = a
+                        .invert(p, None, Some(&se), &mut budget, &stop)
+                        .unwrap()
+                        .into_foot()
+                        .at;
+                    let ub = Point2::new((p.x - lo) / (hi - lo), (p.y - lo) / (hi - lo));
+                    ([ua, ub], p)
+                })
+                .collect();
+            let mut m = March::new(
+                [&a, &b],
+                [&se, &re],
+                &[],
+                tol,
+                res,
+                Some(Length::from_mm(aim)),
+                &mut budget,
+                &stop,
+            );
+            let vs = verts(&m, &pts);
+            let (out, cert) = m.certify(vs, false).unwrap();
+            if d > aim {
+                // Past the aim: a vertex on each line, its point its plane parameter's to the
+                // corrector's convergence, far inside the gap between the lines.
+                for axis in [0, 1] {
+                    let at = if axis == 0 { uk } else { vk };
+                    let w = out
+                        .iter()
+                        .find(|w| coord(&w.uv, 1, axis) == at)
+                        .expect("a vertex on the line");
+                    let q = m.side(1).eval(w.uv[1]).unwrap().p;
+                    let off = (q - w.p).length();
+                    assert!(off <= 1e-3 * d, "{:?} off the plane by {off:e}", w.uv);
+                }
+            } else {
+                // Within the aim: one vertex at the lines' crossing, the move held by its
+                // spans' bound (no span shorter than the move beside it).
+                assert!(
+                    out.iter()
+                        .any(|w| coord(&w.uv, 1, 0) == uk && coord(&w.uv, 1, 1) == vk),
+                    "no vertex at the crossing"
+                );
+            }
+            // The caller's aim holds on the plane and to the intersection.
+            let OnSurface::Within(on) = cert.on_surface[1] else {
+                panic!("{:?}", cert.on_surface);
+            };
+            assert!(on.mm() <= aim, "{on:?}");
+            let CurveBound::ToIntersection(to) = cert.curve else {
+                panic!("{:?}", cert.curve);
+            };
+            assert!(to.mm() <= aim, "{to:?}");
         }
     }
 }
