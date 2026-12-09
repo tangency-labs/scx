@@ -317,7 +317,15 @@ impl<const D: usize> NurbsSurface<D> {
         let w = p + 1;
         let mut ders = vec![IZ; w * w];
         let mut work = vec![IZ; w * w + 4 * w];
-        ders_basis(knots.knots(), span, p, Ivl::from(x), &mut ders, &mut work);
+        ders_basis(
+            knots.knots(),
+            span,
+            p,
+            p,
+            Ivl::from(x),
+            &mut ders,
+            &mut work,
+        );
         Ok(ders.chunks_exact(w).map(<[Ivl]>::to_vec).collect())
     }
 
@@ -398,13 +406,14 @@ impl<const D: usize> NurbsSurface<D> {
         let (p, q) = (lay.p, lay.q);
         let (nu, rest) = bases.split_at_mut(lay.nu);
         let (nv, work) = rest.split_at_mut(lay.nv);
-        // `work` is not cleared between the two: `ders_basis` writes every slot it reads.
-        ders_basis(self.knots(ParamAxis::U), ku, p, Ivl::from(um), nu, work);
-        ders_basis(self.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
-
         // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
         let ou = if flat_u { p.min(N) } else { p };
         let ov = if flat_v { q.min(N) } else { q };
+
+        // The bases to those orders only: the rows past them are never read. `work` is not
+        // cleared between the two: `ders_basis` writes every slot it reads.
+        ders_basis(self.knots(ParamAxis::U), ku, p, ou, Ivl::from(um), nu, work);
+        ders_basis(self.knots(ParamAxis::V), kv, q, ov, Ivl::from(vm), nv, work);
 
         // H^(a,b)(m), a <= ou, b <= ov, each coordinate then the weight: `hm[(a (q + 1) + b)
         // (D + 1) + e]`, summed one direction at a time (`work` is free after the bases).
@@ -1131,11 +1140,15 @@ fn knot(knots: &[f64], i: isize) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
-/// A2.3 in intervals at the point `x` on the span `k`: every derivative to order `p` of the
-/// `p + 1` basis functions there, into `ders` (row `kk` the `kk`-th derivatives, `(p + 1)²`),
-/// in the pin's order (`station::ders_basis`), so its bits. `work` holds A2.3's tables and
-/// may hold anything on entry: every slot is written before it is read, so its contents
-/// never reach a result.
+/// A2.3 in intervals at the point `x` on the span `k`: every derivative to order `n` (at
+/// most `p`) of the `p + 1` basis functions there, into `ders` (row `kk` the `kk`-th
+/// derivatives, `(p + 1)²`; the rows past `n` are not written), in the pin's order
+/// (`station::ders_basis`), so its bits. Row `kk` is the same bits whatever `n >= kk`: step
+/// `kk` of the derivative loop reads only what the steps before it wrote, and the scale's
+/// product runs over the same leading factors (`n < p` is the pin's A2.3 stopped early, as
+/// the textbook's own `n` argument stops it; a point's value, `n = 0`, skips the loop).
+/// `work` holds A2.3's tables and may hold anything on entry: every slot is written before
+/// it is read, so its contents never reach a result.
 ///
 /// Why: `ndu` row `j` and column `j` (and `left[j]`, `right[j]`) are written in step `j`
 /// before any read of them, and step `j` reads only `ndu` entries of steps before it and
@@ -1149,10 +1162,12 @@ pub(crate) fn ders_basis(
     knots: &[f64],
     k: usize,
     p: usize,
+    n: usize,
     x: Ivl,
     ders: &mut [Ivl],
     work: &mut [Ivl],
 ) {
+    let n = n.min(p) as isize;
     let r1 = work.len();
     let w = p + 1;
     let (ndu, rest) = work.split_at_mut((w * w).min(r1));
@@ -1199,7 +1214,7 @@ pub(crate) fn ders_basis(
     for r in 0..=p {
         let (mut s1, mut s2) = (0_isize, 1_isize);
         a.set(0, 0, of(1.0));
-        for kk in 1..=p {
+        for kk in 1..=n {
             let mut dd = IZ;
             let rk = r - kk;
             let pk = p - kk;
@@ -1227,7 +1242,7 @@ pub(crate) fn ders_basis(
     }
     // p! / (p - kk)!, exact in a u128 (31! < 2^103).
     let mut f = p as u128;
-    for kk in 1..=p {
+    for kk in 1..=n {
         let scale = if f < 1 << 53 {
             of(f as f64)
         } else {

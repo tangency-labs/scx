@@ -478,8 +478,8 @@ fn tilted(back: bool) -> Frame {
 }
 
 /// KC-18 item 2: a chain not square to the path at its start, along a smooth open path, is
-/// carried rigidly from where it lies on the procedural walls (module `sweep::along`, the
-/// oblique plain sweep PF1046), as SolidCraft's `sweep_sheet` sweeps it where it lies; its
+/// carried rigidly from where it lies on the walls by kind (module `sweep::walls`, each arc's
+/// wall the exact revolution; SD55), as SolidCraft's `sweep_sheet` sweeps it where it lies; its
 /// walls alone, as one sheet with no caps. The chain runs `4` along the frame's `y` then `3`
 /// along `x`, in a frame tilted from the tangent by `0.1` (the application's own polyline test
 /// starts `0.0196` off its tangent), facing the path's way and against it.
@@ -539,30 +539,36 @@ fn a_tilted_chains_sweep_walls_are_asked_as_their_nets() {
     }
 }
 
-/// PF2461 (check-walls-4): round the quarter turn the tilted chain's walls are fitted within
-/// about `2.4e-6` and `5e-6` of their definitions (`3.6e-6` and `5e-6` facing back), so the
-/// nets' pads alone leave no band along the crease the walls share (each side's accuracy on
-/// its net holds twice its pad), and the ask along it ended unresolved by the chain's corner
-/// (`SsiRefused`, `Unresolved` near `y = 3.96` and `y = -3.98`). The bands there read the walls'
-/// definitions, whose points are the faces' (scx-check `band` module doc, "Procedural
-/// definitions"): no pair is refused. The crease's radial order at its start, left
-/// `Enclosure` while a path sweep's normal had no enclosure, is decided on the walls'
-/// definitions' partials (PF2477, check-walls-5: scx-surface `Surface::normal_over`).
+/// SD55: round the quarter turn the tilted chain's walls are the exact revolutions of its
+/// segments (module `walls`, kc-make7), as the pin builds them, no longer path sweeps'
+/// certified fits. Those were fitted within a few `1e-6` of their definitions, so the
+/// nets' pads alone left no band along the crease the walls share and the check read the
+/// definitions there (PF2461, PF2477; scx-check `band` module doc, "Procedural
+/// definitions"; now driven by `sweep_along`'s tilted square). Now each wall is a revolution,
+/// not a path sweep, and the check finds nothing, both ways.
 #[test]
-fn a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions() {
+fn a_tilted_chains_walls_round_the_quarter_turn_are_exact_revolutions() {
     let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
     for back in [false, true] {
-        let (body, _) = swept_procedural(&bent, &tilted(back), &[quarter()]);
-        let pads: Vec<f64> = body
-            .faces()
-            .filter_map(|f| match f.surface() {
-                scx_surface::Surface::Procedural(p) => Some(p.bound()),
-                _ => None,
-            })
-            .collect();
-        let [a, b] = <[f64; 2]>::try_from(pads).unwrap();
-        // twice each pad, and the smaller once more, past the allowance
-        assert!(2.0 * (a + b + a.min(b)) >= 1e-5, "back {back}: {a:e} {b:e}");
+        let body = sweep_open(
+            &bent,
+            &tilted(back),
+            &path(&[quarter()]),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        assert_eq!(body.faces().len(), 2, "back {back}");
+        // each wall the revolution of its segment's form about the quarter's axis
+        assert!(
+            body.faces().all(|f| matches!(
+                f.surface(),
+                scx_surface::Surface::Procedural(p)
+                    if matches!(p.definition(), scx_surface::Definition::Revolution(_))
+            )),
+            "back {back}"
+        );
         let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{found:?}");
         assert!(

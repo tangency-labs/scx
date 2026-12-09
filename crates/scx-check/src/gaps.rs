@@ -90,11 +90,11 @@ pub(crate) fn run(
         list: Vec::new(),
         undecided: Vec::new(),
     };
-    if scope == Scope::Full {
+    if scope.own_result() {
         wide(body, res, &mut out);
     }
     let mut by_edge: BTreeMap<EdgeId, Vec<&UseProof>> = BTreeMap::new();
-    if matches!(scope, Scope::Import | Scope::Stitched) {
+    if !scope.own_result() {
         for p in proved {
             by_edge.entry(p.edge()).or_default().push(p);
         }
@@ -254,7 +254,7 @@ fn certified(
     allowed: f64,
     scope: Scope,
 ) -> Option<Bracket> {
-    if !matches!(scope, Scope::Import | Scope::Stitched) {
+    if scope.own_result() {
         return None;
     }
     let Basis::Certified(cert) = recorded?.basis else {

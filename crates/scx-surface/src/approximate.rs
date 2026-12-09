@@ -1210,9 +1210,21 @@ struct Certified<'a, S, const D: usize> {
     last: BTreeMap<[u64; 4], Taken<D>>,
     /// The source at each point [`Self::at_point`] read this round, by the point's bits, and
     /// each of the last round's not met yet in this one: neighbouring cells share their
-    /// corners, and a refit keeps most knots. The source's alone, as [`Self::taken`] is.
-    points: HashMap<[u64; 2], [Ivl; D]>,
-    points_last: HashMap<[u64; 2], [Ivl; D]>,
+    /// corners, and a refit keeps most knots. The source's alone, as [`Self::taken`] is; the
+    /// fit's point there is kept beside it for the fit it was read on ([`Point`]).
+    points: HashMap<[u64; 2], Point<D>>,
+    points_last: HashMap<[u64; 2], Point<D>>,
+    /// The fit [`Self::at_point`] reads now: a [`Point`]'s fit point read on an earlier one is
+    /// not used.
+    fit_count: u64,
+}
+
+/// What [`Certified::at_point`] read at a point: the source there and, where it was read on
+/// the fit numbered `fit` ([`Certified::fit_count`]), that fit's point.
+#[derive(Debug, Clone, Copy)]
+struct Point<const D: usize> {
+    source: [Ivl; D],
+    fit: Option<(u64, [Ivl; D])>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -1235,6 +1247,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             last: BTreeMap::new(),
             points: HashMap::new(),
             points_last: HashMap::new(),
+            fit_count: 0,
             cuts: [
                 cut(ParamAxis::U, domain.x_min(), domain.x_max()),
                 cut(ParamAxis::V, domain.y_min(), domain.y_max()),
@@ -1247,30 +1260,47 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         self.points_last = core::mem::take(&mut self.points);
     }
 
-    /// `|F - S|` enclosed at a point of the cell. `F` there is read once ([`Self::points`]):
-    /// the same bits whichever cell or round asks.
+    /// `|F - S|` enclosed at a point of a cell. `F` there is read once ([`Self::points`]): the
+    /// same bits whichever cell or round asks. `S` there is read once per fit, on the piece the
+    /// knot vectors give the point ([`KnotVector::span`], from above): the same bits whichever
+    /// cell asks, so the cells that share a corner share its read (SD296). The fit is
+    /// continuous, so on a knot line each piece's point is the fit's, and its enclosure holds
+    /// it: the cell's own piece is not needed for the bound to hold.
     fn at_point(
         &mut self,
         fit: &NurbsSurface<D>,
-        spans: [usize; 2],
         (u, v): (f64, f64),
         budget: &mut Budget,
     ) -> Result<Ivl, ApproximateError> {
         budget.charge(1)?;
         let key = [u.to_bits(), v.to_bits()];
-        let (u, v) = (Ivl::from(u), Ivl::from(v));
+        let (iu, iv) = (Ivl::from(u), Ivl::from(v));
         let source = self.source;
-        let f = match self.points.entry(key) {
-            HashEntry::Occupied(e) => *e.get(),
-            HashEntry::Vacant(e) => *e.insert(
-                self.points_last
-                    .remove(&key)
-                    .unwrap_or_else(|| source.eval(u, v)),
-            ),
+        let now = self.fit_count;
+        let at = match self.points.entry(key) {
+            HashEntry::Occupied(e) => e.into_mut(),
+            HashEntry::Vacant(e) => {
+                e.insert(self.points_last.remove(&key).unwrap_or_else(|| Point {
+                    source: source.eval(iu, iv),
+                    fit: None,
+                }))
+            }
         };
-        let s = fit
-            .partials_over_piece::<0>(spans, [u, v], About::Origin)?
-            .point();
+        let f = at.source;
+        let s = match at.fit {
+            Some((n, s)) if n == now => s,
+            _ => {
+                let spans = [
+                    fit.knot_vector(ParamAxis::U).span(u, Approach::Above)?,
+                    fit.knot_vector(ParamAxis::V).span(v, Approach::Above)?,
+                ];
+                let s = fit
+                    .partials_over_piece::<0>(spans, [iu, iv], About::Origin)?
+                    .point();
+                at.fit = Some((now, s));
+                s
+            }
+        };
         let mut g = f;
         for (x, y) in g.iter_mut().zip(s) {
             *x = *x - y;
@@ -1701,6 +1731,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
     fn refitted(&mut self) {
         self.last = core::mem::take(&mut self.taken);
         self.next_points();
+        self.fit_count += 1;
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {
@@ -1744,7 +1775,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         let mut nodes = Vec::with_capacity(us.len() * vs.len());
         for &u in &us {
             for &v in &vs {
-                nodes.push(self.at_point(fit, cell.spans, (u, v), budget)?);
+                nodes.push(self.at_point(fit, (u, v), budget)?);
             }
         }
         let node = |k: usize, l: usize| nodes.get(k * vs.len() + l).copied();
@@ -1880,8 +1911,8 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             heap.pop();
             let need = within.max(close);
             let (x, y) = if along_u {
-                let lo = self.at_point(fit, cell.spans, (m, c), budget)?;
-                let hi = self.at_point(fit, cell.spans, (m, d), budget)?;
+                let lo = self.at_point(fit, (m, c), budget)?;
+                let hi = self.at_point(fit, (m, d), budget)?;
                 let x = self.over_box(
                     fit,
                     cell.spans,
@@ -1907,8 +1938,8 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 *width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             } else {
-                let lo = self.at_point(fit, cell.spans, (a, m), budget)?;
-                let hi = self.at_point(fit, cell.spans, (b, m), budget)?;
+                let lo = self.at_point(fit, (a, m), budget)?;
+                let hi = self.at_point(fit, (b, m), budget)?;
                 let x = self.over_box(
                     fit,
                     cell.spans,
