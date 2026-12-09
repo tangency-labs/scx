@@ -2262,10 +2262,25 @@ impl Follow<'_> {
                 // [`FOLLOW_SPLITS`], the check out of budget at any limit).
                 let guess = (ta + (k - sa) / sigma).clamp(ta, tb);
                 let near = toward(self.c, self.on.point(k), guess);
-                let tk = if ta < near && near < tb { near } else { guess };
-                if ta < tk && tk < tb {
-                    stack.push(((tk, k), (tb, sb), depth));
-                    stack.push(((ta, sa), (tk, k), depth));
+                // A foot at or past an end of the piece: `on` steps back along `c` there,
+                // and the knot is that end's `s` instead of the end's own (any `s(t)`
+                // bounds the distance, and it need not be continuous at a node). The piece
+                // keeps its `t` and loses the part of its `s` beyond the knot. At the guess
+                // inside, the cut's end lay off `c`, and each later knot of `on`, cut from
+                // that end, lay further off, every piece halved to [`FOLLOW_SPLITS`]
+                // (PF2494: a traced branch crawling into a vertex, its feet back and forth
+                // by its own miss, the check out of budget at 179M units).
+                if near >= tb {
+                    stack.push(((ta, sa), (tb, k), depth));
+                    continue;
+                }
+                if near <= ta {
+                    stack.push(((ta, k), (tb, sb), depth));
+                    continue;
+                }
+                if ta < near && near < tb {
+                    stack.push(((near, k), (tb, sb), depth));
+                    stack.push(((ta, sa), (near, k), depth));
                     continue;
                 }
             }
@@ -4460,6 +4475,40 @@ mod tests {
             .collect();
         let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
         let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut budget, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+    }
+
+    /// A line followed by a knot-dense copy of it that steps back along it at every other
+    /// knot, by half the allowance: the feet of its knots on the line run back and forth, so
+    /// a knot's foot can lie past the piece it cuts. That knot is joined to the piece's end
+    /// nearest its foot, within the allowance of the line there, and every piece is bounded
+    /// within two units a knot span with nothing left. With the cut at the linear guess
+    /// between the samples its end lay a knot span off the line, every later knot piece was
+    /// cut from that end and halved [`FOLLOW_SPLITS`] times, and the limit ran out (PF2494: a
+    /// traced branch crawling into a vertex, 179M units and 18 minutes, undecided).
+    #[test]
+    fn a_knot_dense_curve_stepping_back_is_bounded_at_its_knots() {
+        const SPANS: usize = 512;
+        const TOL: f64 = 1e-7;
+        let c = dense_line(1);
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=SPANS)
+            .map(|i| {
+                let s = (i - i % 2) as f64 / SPANS as f64;
+                let back = if i % 2 == 1 { 0.5 * TOL } else { 0.0 };
+                [8.0 * s - back, 0.0, 0.0]
+            })
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s, s))
+            .collect();
+        let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
+        let runs = unbounded(&c, &on, &pairs, false, TOL, &mut budget, &stop);
         assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
     }
 
