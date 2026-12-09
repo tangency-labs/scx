@@ -1041,6 +1041,29 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     })
 }
 
+/// The trim shape tests of [`shapes`] (tests 11 and 13 of the pin's curve check on a UV trim,
+/// [`Finding::TrimShape`]) asked of one pcurve, `trim` over the edge's `interval`, read as
+/// the pcurve of the use `u` (the pin's `check_bspline` on a trim candidate with its surface
+/// and edge ends, as `heal::curve_cusps::validate_2d_uv_trim_candidate` asks it of each fit
+/// before installing it). `trim` need not be `u`'s own pcurve: the edge condition of a
+/// zero-speed end and the true knees are read from `u`'s edge and faces as they stand in its
+/// body, the readings from `trim` on `u`'s face's surface. Empty when every test passes.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `stop` is set; [`CheckError::Exhausted`] when the readings
+/// spend `budget` (one unit each, as [`check`]'s).
+pub fn trim_shape(
+    u: scx_brep::Use<'_>,
+    trim: &scx_nurbs::NurbsCurve<2>,
+    interval: scx_num::extent1d::Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Finding>, CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    trims::on_use(u, trim, interval, &mut Vec::new(), budget)
+}
+
 /// Whether one vertex's ball or one edge's tube, at its recorded reach whatever its width,
 /// reaches an entity it does not bound (the pin's `vertex_ball_reaches` and
 /// `edge_tube_reaches_trimmed`, which `heal::bad_gaps` asks of each tolerance it grows):
