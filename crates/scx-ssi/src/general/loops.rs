@@ -201,7 +201,11 @@
 //! its sign at the box's end decides whether that side holds a root, and halving at proved
 //! signs brackets the root until the bracket's feet lie inside the pieces (the seed) or miss
 //! them. One root inside is the seed; none decides the box empty; two (around a touch past
-//! the pieces) keep the refusal.
+//! the pieces) keep the refusal. Where no sign is proved (the line's height beside the touch
+//! within its rounding: the touch's offset is a few ulps, or the foot's is not decided),
+//! the touch is read against the bound as a floor box at a bound is (below): it is the
+//! edge's touch at that bound when its image lies within the edge's reach of the bound's
+//! (row PF2475: a rail touching a face 3.5e-12 past the face's side, at an offset of 4e-14).
 //!
 //! # Floor boxes at a bound
 //!
@@ -2057,8 +2061,20 @@ impl Iso<'_> {
             match self.root_beside(r.root, far, start, budget)? {
                 Beside::Past => {}
                 Beside::Inside(found) if inside.is_none() => inside = Some(found),
-                // Undecided, or both inside around a touch past `start`: not a case the
-                // argument covers.
+                // Undecided with no root found on the other side: the line's height beside
+                // the touch is within its rounding, so no sign brackets a root. The touch,
+                // within the coincidence (`gap`), is then read at the bound as a floor box
+                // at a bound is: the edge's touch at that bound when its image lies within
+                // the edge's reach of the bound's (module docs, "Edge touches"; row PF2475,
+                // 12-09 ruling). Only this case: a decided bracket is never read so.
+                Beside::Undecided if inside.is_none() => {
+                    return Ok(self.at_bound(&root, start, reach).map(|at| ProvedRoot {
+                        root: at.root,
+                        region: near,
+                    }));
+                }
+                // Undecided beside a root found, or both inside around a touch past
+                // `start`: not a case the argument covers.
                 Beside::Undecided | Beside::Inside(_) => return Ok(None),
             }
         }
@@ -2074,7 +2090,8 @@ impl Iso<'_> {
     /// image (module docs, "Floor boxes at a bound"): the root it may hold is decided at the
     /// bound when the hull of the box's images on both surfaces and of the bound's own image
     /// is no wider than `reach`, the edge's reach. The root is then `x` with each coordinate
-    /// that reaches a bound set to that bound. `None` where `x` reaches no bound, the images
+    /// that reaches a bound set to that bound. `None` where the surfaces are not proved to
+    /// cross over `x` (their normals apart), where `x` reaches no bound, the images
     /// cannot be enclosed, or the hull is wider.
     fn at_bound(&self, x: &[Ivl; 3], start: &[Ivl; 3], reach: f64) -> Option<ProvedRoot<3>> {
         let mut root = *x;
@@ -2093,12 +2110,26 @@ impl Iso<'_> {
         if !any {
             return None;
         }
+        // The surfaces cross over `x` (their normals proved apart), as a touch's must: where
+        // they may be tangent, the root may be a touch or node of the pair, the critical
+        // solve's and the node judge's, and a crossing's seed there would march into it.
+        let (c, o) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
+        if c.su
+            .cross(c.sv)
+            .cross(o.su.cross(o.sv))
+            .norm()
+            .lo
+            .partial_cmp(&0.0)
+            != Some(core::cmp::Ordering::Greater)
+        {
+            return None;
+        }
         let image = |y: &[Ivl; 3]| -> Option<Vec3<Ivl>> {
             let c = self.curve_jet(y[0])?;
             let o = self.other.jet1(y[1], y[2])?;
             Some(hull3(c.p, o.p))
         };
-        let all = hull3(image(x)?, image(&root)?);
+        let all = hull3(hull3(c.p, o.p), image(&root)?);
         let wide = [all.x, all.y, all.z]
             .iter()
             .map(|w| w.hi - w.lo)
@@ -2513,6 +2544,42 @@ mod tests {
             "{s:?}"
         );
         assert!(t.lo <= 0.5 && 0.5 <= t.hi, "{t:?}");
+    }
+
+    /// The flat sheet's middle line at `z = -0.3` exactly touches [`arched`] at `x = 0`
+    /// (`u = 0.5`), its offset 0 to the rounding, asked from a floor box at the arched
+    /// piece's side `u = 0.5 + cut`.
+    fn touch_exact_past(cut: f64) -> Option<ProvedRoot<3>> {
+        let (line, arch) = (flat(-0.3), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let b = 0.5 + cut;
+        let start = [Ivl::new(0.0, 1.0), Ivl::new(b, 1.0), Ivl::new(0.0, 1.0)];
+        let x = [
+            Ivl::new(b, b + 3e-6),
+            Ivl::new(b, b + 3e-6),
+            Ivl::new(0.5, 0.500_003),
+        ];
+        let mut budget = Budget::new(4096);
+        sys.touch(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_undecided_touch_just_past_a_piece_is_read_at_its_bound() {
+        // PF2475 (12-09 ruling): a touch whose offset is within its rounding has no sign to
+        // bracket a root by. Just past the piece (1e-9 in u, 2e-9 in space, well inside the
+        // reach sqrt(1e-5 * 2)) it is the edge's touch at the piece's side; 0.01 past (0.02
+        // in space) it is not, and the floor box keeps its refusal.
+        let r = touch_exact_past(1e-9).unwrap();
+        assert_eq!(r.root[1], Ivl::from(0.5 + 1e-9), "{r:?}");
+        assert!(r.root[2].lo <= 0.5 && 0.5 <= r.root[2].hi, "{r:?}");
+        assert!(touch_exact_past(1e-2).is_none());
     }
 
     #[test]
