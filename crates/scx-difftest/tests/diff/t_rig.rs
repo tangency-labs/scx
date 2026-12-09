@@ -905,6 +905,33 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
+/// PF2438: 1207's bar top edge and boss arc rounded together (recorded `b12`, call 3). A
+/// vertex blend (F10) ends at a corner where its rim on the boss wall (F5) meets its rim on
+/// the boss's fillet (F8), the fillet tangent to the wall there: the blend's slope across its
+/// wall rim falls to nothing at the corner. The rim contact's test now counts only the first
+/// rows' coefficients against the rest's sign (a slope of that sign only lifts the field), so
+/// it decides the corner squares on both rims: F5/F10 and F8/F10 are answered on the blend's
+/// rims. Three pairs were refused `Unresolved`; the one left, F7/F10, is row PF2457.
+#[test]
+fn rig_1207_together_corner_rims_are_decided() {
+    let (found, refused) = round_then_cross(
+        "fillets/1207-fillet-bar-top-edge-and-boss-arc-together.json",
+        "b12",
+        3,
+    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(refused.len(), 1, "{:?}", found.undecided);
+    let pairs: Vec<(usize, usize)> = found
+        .undecided
+        .iter()
+        .filter_map(|u| match u {
+            scx_check::Undecided::SsiRefused { a, b, .. } => Some((a.index(), b.index())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pairs, [(7, 10)], "{:?}", found.undecided);
+}
+
 /// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its
 /// band and corner cuts leave 2,348 asks of the boss cylinder (F0) against the round (F9),
 /// most over parts of the faces far apart; each ask paid the intersector's setup, and the
