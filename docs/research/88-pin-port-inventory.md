@@ -66266,6 +66266,18 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+## sc-hangs-3 slice 1 as built (12-06, area-sc-hangs-3-1): faces_contact between a hole and its plate's side ends (PF2425)
+
+An application call that never returned, on the plate-with-holes body of PF2393: `faces_contact` from a hole's wall to a side face of its plate (and to the side's straight edges) at Width(7.3e-12). Not a port; a hang in scx's own certified search, fixed at the cause as SH1-1 did for two holes side by side.
+
+- **Cause.** The hole's axis is parallel to the side, so the nearest points form a whole line. The bounds that applied close only in second order as cells shrink: boxes and ranges along the line between box middles, and `axial_gap`, which pairs an axial profile with a plane only when the plane is nearly square to the axis (`|n . d| >= 0.5`), and with a straight edge square to the axis only through the edge's chord in the half-plane less its offset `h` (negative here). The pairs needed grew like (length / sqrt(width)): 22 million units in 20 s on main for each of the four sides, the bracket still 5e-9 wide.
+- **`profile::flat_tube_gap`.** Every point of an axial profile lies within its tube's radius of its axis segment (`tube`, SH1-1); that segment's height over a plane is linear along it, so where both ends are on one side the part is at least the nearer end's height less the radius from the plane. Exact to rounding for a cylinder whose axis is parallel to the plane. Paired as `max_of(axial_gap, flat_tube_gap)` both ways round.
+- **`profile::line_tube_gap`.** A line's piece is a tube of no radius: the axis segment's distance to it (as `tube_gap`, projected both ways) less the tube's radius. Exact for a straight edge square to the axis beside a hole. Paired as `max_of(axial_gap, line_tube_gap)`.
+- **Cost, repro (instructions:u, one core, whole probe incl. reading the record, 20 s cap on main).** Wall to each side face: main 435-476 G instructions and still running at the cap (19.7-22.3 M units) -> 6.3-13.7 M instructions (11-68 units). Two holes side by side (SH1-1's pair): 362.85 M -> 362.85 M (3,700 units both). Wall to top and bottom faces: 11.007 M / 9.943 M -> 11.006 M / 9.943 M (47 units both).
+- Tests: `profile::tests::a_tube_beside_a_plane_or_an_edge_is_its_nearer_reach_less_its_radius` (closed forms: a side 12 from the axis, a leaning plane, an edge 17 from the axis, a crossing plane gives nothing); `contact::a_hole_to_each_side_of_its_plate_is_its_axis_height_less_its_radius` (own plate 50 x 30, turned off the world axes so no box is exact; all four sides at 1e-13 of its size and at the zone, under 1,000 units each; on main it fails, `Short` at 1,000,000 units). None removed.
+- sampled: none. retries: none. solidcore bugs: none (scx-only search).
+- slow-downs: one more bound per pair of a round part and a plane cell or a line piece in `contact::lower` (a few dozen flops); the repro pairs above did not get slower.
+- pin-shape: none.
 
 
 ## sc-hangs-2 slice 2 as built (12-06, area-sc-hangs-2-2): shaping on a wall drawn at an aspect (PF2395)
