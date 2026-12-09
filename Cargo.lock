@@ -528,6 +528,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
  "scx-testkit",

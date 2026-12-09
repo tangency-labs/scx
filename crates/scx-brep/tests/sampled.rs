@@ -205,3 +205,53 @@ fn a_retry_noted_in_the_scratch_is_settled_on_the_result() {
     let again = scratch.owed_mark();
     assert!(scratch.take_owed(again).is_empty(), "every note was taken");
 }
+
+const DEFERRED: Basis = Basis::Deferred {
+    owed: Owed::RibTrace,
+};
+
+/// Research 99 §5 (fast mode, F1): a Deferred record is listed by `op::deferred` by entity with
+/// its skipped proof, is not a Sampled warning, keys its own content, is carried through a
+/// transform as Deferred, and a retry's Sampled note on it wins (Sampled over Deferred).
+#[test]
+fn a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark() {
+    use scx_brep::op::{Scratch, deferred, settle};
+    let b = built();
+    assert!(deferred(&b).is_empty());
+    let (s, e) = produced(&b, DEFERRED);
+    let d = deferred(&s);
+    assert!(d.iter().all(|&(_, o)| o == Owed::RibTrace));
+    assert!(d.contains(&(Entity::Edge(e), Owed::RibTrace)));
+    assert!(d.windows(2).all(|p| p[0] < p[1]), "entity order, once each");
+    assert!(
+        sampled_warnings(&s).is_empty(),
+        "deferred is no parity debt"
+    );
+    assert!(deferred(&produced(&b, RIB).0).is_empty());
+    let hash = |basis| produced(&b, basis).0.faces().next().unwrap().content_hash();
+    assert_ne!(
+        hash(DEFERRED),
+        hash(RIB),
+        "a deferred body keys its own content"
+    );
+    assert_ne!(hash(DEFERRED), hash(Basis::Measured));
+    let a = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 2.0).unwrap();
+    let mut t = s.edit();
+    t.transform(&a, &doc()).unwrap();
+    let t = t.finish(&doc()).unwrap().0;
+    assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DEFERRED);
+    // A retry noted on the deferred edge records it Sampled.
+    let mut scratch = Scratch::new();
+    let mark = scratch.owed_mark();
+    scratch.owe(Owed::PinRetry, Some(Entity::Edge(e)));
+    let mut r = s.clone();
+    let _ = settle(&mut r, &mut scratch, mark);
+    assert_eq!(
+        r.edge(e).unwrap().accuracy().unwrap().basis,
+        Basis::Sampled {
+            owed: Owed::PinRetry
+        }
+    );
+    // its uses' bounds are still Deferred, so it is still listed by them
+    assert!(deferred(&r).contains(&(Entity::Edge(e), Owed::RibTrace)));
+}

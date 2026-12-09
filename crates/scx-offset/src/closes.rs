@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
@@ -38,6 +38,7 @@ use scx_surface::Surface;
 
 use crate::error::OffsetError;
 use crate::faces::offsets_by;
+use crate::join::Offset;
 use crate::surface::offset_over;
 
 /// The named refusal for the move of `asks` on `body`, if the band check, the side check or
@@ -75,6 +76,55 @@ pub(crate) fn named(
         vertex: m.vertex,
         clear: m.clear,
     })
+}
+
+/// `body` less the band the move of `asks` closes on the way, where the band does not move
+/// itself (the pin's eliminated band, #25602, `local_operation.rs` `closing_band` with
+/// `set_eliminated_bands`): past the move at which its two sides pass over each other, its
+/// two neighbours meet directly (the edge event of the meridian's wavefront), so the band
+/// gets no offset face. The pin keeps it in the body and mates the neighbours' new surfaces
+/// across it (`local_extension_reach_across` reaching the far neighbour, `band_pairs`
+/// pairing the rails); scx deletes it first, its neighbours extended to close the gap
+/// ([`scx_local::delete_faces`]), so on the body the move is made on they are neighbours and
+/// meet as any two do. Decided up front, as the pin decides it before it builds anything.
+/// `None` where no band closes, the first band to close is moved itself (the join's refusal
+/// stands, named [`OffsetError::FaceCloses`] by [`named`]), or a surface has no closed-form
+/// offset.
+///
+/// # Errors
+///
+/// [`OffsetError::FaceCloses`] for a second band that closes once the first is gone (the
+/// pin's one event); the deletion's refusal as
+/// [`crate::error::OffsetUnsupported::TopologyChanges`], its defect or stop as
+/// [`OffsetError::Local`].
+pub(crate) fn without_band(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let Some(moved) = moved_surfaces(body, asks, cx) else {
+        return Ok(None);
+    };
+    let tol = body.resolution().zone().mm();
+    let Some((face, _, _)) = closing_band(body, &moved, tol) else {
+        return Ok(None);
+    };
+    if moved.contains_key(&face) {
+        return Ok(None);
+    }
+    let asked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let cut = crate::passes::deleted(body, &[face], &asked, cx)?;
+    // A second event, once the band is gone, is refused naming it, as the pin does.
+    if let Some(moved) = moved_surfaces(&cut.body, asks, cx)
+        && let Some((face, beside, largest)) = closing_band(&cut.body, &moved, tol)
+    {
+        return Err(OffsetError::FaceCloses {
+            face,
+            beside,
+            largest: Length::from_mm(largest),
+        });
+    }
+    Ok(Some(cut))
 }
 
 /// Each asked face's surface offset by its distance, for the kinds whose offset is a closed

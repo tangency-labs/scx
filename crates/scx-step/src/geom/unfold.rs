@@ -30,7 +30,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{NurbsCurve, NurbsError};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{SurfaceError, step_has_direction, step_turns_back};
+use scx_surface::{SurfaceError, step_has_direction, step_rounding, step_turns_back};
 
 use super::{NotMade, curve_err, surface_err};
 
@@ -108,6 +108,173 @@ fn unfold_line(line: &mut [Point3], original: &[Point3], tol: f64) {
         running_out &= back.is_none();
         before = Some((step, k + 1));
     }
+    straighten_brackets(line, original, tol);
+}
+
+/// The widest bracket [`straighten_brackets`] tries, in steps (the pin's `MAX_BRACKET_WIDTH`).
+const MAX_BRACKET_WIDTH: usize = 32;
+/// The most brackets [`straighten_brackets`] tries over one line (the pin's
+/// `MAX_BRACKET_CHECKS`): a line with more zigzags than this keeps the rest as the file has them.
+const MAX_BRACKET_CHECKS: usize = 512;
+
+/// The first step of `line`, at index `min_k` or after, that turns back on the last step
+/// before it that had a direction (the pin's `step_turns_back_from`).
+struct TurnBack {
+    /// The index of the point the step before it ended at.
+    from: usize,
+    /// The step's index: it runs from point `k` to `k + 1`.
+    k: usize,
+    /// The length of the step before it.
+    before: f64,
+    /// The step's own length.
+    length: f64,
+    /// Whether the step before it is the line's first step with a direction (the run out of
+    /// its first point).
+    after_first: bool,
+}
+
+fn first_turn_back(line: &[Point3], min_k: usize) -> Option<TurnBack> {
+    let mut before: Option<(Vec3, usize)> = None;
+    let mut steps = 0usize;
+    for (k, pair) in line.windows(2).enumerate() {
+        let &[a, b] = pair else { break };
+        if !step_has_direction(a, b) {
+            continue;
+        }
+        let step = b - a;
+        if k >= min_k
+            && let Some((d, from)) = before.filter(|&(d, _)| step_turns_back(d, step))
+        {
+            return Some(TurnBack {
+                from,
+                k,
+                before: d.length(),
+                length: step.length(),
+                after_first: steps <= 1,
+            });
+        }
+        before = Some((step, k + 1));
+        steps += 1;
+    }
+    None
+}
+
+/// The pin's pass for what [`unfold_line`]'s walk leaves (#25890): a step that still turns
+/// back (an out-and-back of equal steps, or a zigzag whose step back is longer than the step
+/// before it) is straightened on the narrowest bracket `[lo, hi]` round it, nearest the turn,
+/// whose points moved onto the chord from `lo` to `hi` each stay within `tol` of where the
+/// file has them and leave no step from `lo` to `hi` that turns back. Both ends of the bracket
+/// stay. A first step back that carries the line past its first point by more than the run
+/// out is the walk's own (the run is mirrored there or left as it is), and is passed over.
+///
+/// The brackets are tried narrowest first; the first that holds is the answer (the result is
+/// defined as that bracket, not a retry after a refusal). The search stops after
+/// [`MAX_BRACKET_CHECKS`] brackets of at most [`MAX_BRACKET_WIDTH`] steps, as the pin's does.
+// perf: at most MAX_BRACKET_CHECKS brackets of up to MAX_BRACKET_WIDTH points each per line,
+// a cost a line pays only once a step still turns back after the walk (#25890's pass).
+fn straighten_brackets(line: &mut [Point3], original: &[Point3], tol: f64) {
+    let within = |i: usize, p: Point3| original.get(i).is_some_and(|o| o.distance(p) <= tol);
+    let last = line.len().saturating_sub(1);
+    let mut patch: Vec<Point3> = Vec::new();
+    let mut checks = 0usize;
+    let mut min_k = 0;
+    while checks < MAX_BRACKET_CHECKS
+        && let Some(turn) = first_turn_back(line, min_k)
+    {
+        let TurnBack { from, k, .. } = turn;
+        if turn.after_first && turn.length > turn.before {
+            min_k = k + 1;
+            continue;
+        }
+        let lo_turn = from.saturating_sub(1);
+        let narrowest = k + 1 - lo_turn;
+        let mut solved = false;
+        'widths: for w in narrowest..=last.min(MAX_BRACKET_WIDTH) {
+            let lo_min = (k + 1).saturating_sub(w);
+            let lo_max = lo_turn.min(last.saturating_sub(w));
+            for lo in (lo_min..=lo_max).rev() {
+                if checks >= MAX_BRACKET_CHECKS {
+                    break 'widths;
+                }
+                checks += 1;
+                if bracket_holds(line, lo, lo + w, min_k, &within, &mut patch) {
+                    if let Some(dst) = line.get_mut(lo + 1..lo + w) {
+                        dst.copy_from_slice(&patch);
+                    }
+                    solved = true;
+                    break 'widths;
+                }
+            }
+        }
+        if !solved {
+            min_k = k + 1;
+        }
+    }
+}
+
+/// Whether the points of `line` strictly inside `[lo, hi]`, moved onto the chord from `lo` to
+/// `hi` (onto `lo` where the two ends lie within the rounding of the bracket's steps), each
+/// stay within the allowance (`within`) and leave no step from `lo` to `hi` turning back from
+/// `min_k` on; `patch` gets the moved points.
+fn bracket_holds(
+    line: &[Point3],
+    lo: usize,
+    hi: usize,
+    min_k: usize,
+    within: &impl Fn(usize, Point3) -> bool,
+    patch: &mut Vec<Point3>,
+) -> bool {
+    let (Some(&p_lo), Some(&p_hi)) = (line.get(lo), line.get(hi)) else {
+        return false;
+    };
+    let w = hi - lo;
+    // The pin's `4 w` roundings of the bracket's ends: the chord has no direction.
+    let wf = w as f64;
+    let collapsed = p_lo.distance(p_hi) <= wf * 4.0 * step_rounding(p_lo, p_hi);
+    patch.clear();
+    for i in lo + 1..hi {
+        let q = if collapsed {
+            p_lo
+        } else {
+            p_lo + (p_hi - p_lo) * ((i - lo) as f64 / wf)
+        };
+        if !within(i, q) {
+            return false;
+        }
+        patch.push(q);
+    }
+    let at = |i: usize| {
+        if i > lo && i < hi {
+            patch.get(i - lo - 1).copied()
+        } else {
+            line.get(i).copied()
+        }
+    };
+    // The last step with a direction that ends at or before `lo`.
+    let mut before = line
+        .get(..=lo)
+        .unwrap_or_default()
+        .windows(2)
+        .rev()
+        .find_map(|p| match *p {
+            [a, b] if step_has_direction(a, b) => Some(b - a),
+            _ => None,
+        });
+    let last = line.len().saturating_sub(1);
+    for i in lo..=hi.min(last.saturating_sub(1)) {
+        let (Some(a), Some(b)) = (at(i), at(i + 1)) else {
+            return false;
+        };
+        if !step_has_direction(a, b) {
+            continue;
+        }
+        let step = b - a;
+        if i >= min_k && before.is_some_and(|d| step_turns_back(d, step)) {
+            return false;
+        }
+        before = Some(step);
+    }
+    true
 }
 
 /// The farthest any point of `line` lies from its place in `original`, and whether any moved.

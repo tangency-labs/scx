@@ -349,9 +349,9 @@ fn scaled(
     zone: Length,
 ) -> core::result::Result<Option<Arc<Recorded>>, ()> {
     let changed = rec.is_some_and(|r| grow > 1.0 || matches!(r.basis, Basis::Certified(_)));
-    // a Sampled record stays at any size: dropping it would read as a bound
+    // a Sampled or Deferred record stays at any size: dropping it would read as a bound
     Ok(scaled_use(rec, grow, zone)?
-        .filter(|r| !changed || r.acc.length() > zone || r.basis.owed().is_some()))
+        .filter(|r| !changed || r.acc.length() > zone || r.basis.owes().is_some()))
 }
 
 /// [`scaled`] for a use's bound, kept inside the zone too: a use's `None` says its pcurve is
@@ -410,7 +410,7 @@ fn widened(
         Some(Basis::Certified(c) | Basis::Unproven(c)) => {
             Basis::Unproven(Cert { bound: total, ..c })
         }
-        Some(b @ Basis::Sampled { .. }) => b,
+        Some(b @ (Basis::Sampled { .. } | Basis::Deferred { .. })) => b,
         _ => Basis::Measured,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))

@@ -8,6 +8,8 @@
 //!   the march), a cylinder on a plane along a ruling is [`Contact::Tangent`], and two
 //!   overlapping squares of one plane are coincident, never a curve. scx reads the contact
 //!   from the branch's certificate (`Branch::contact`), never from sampled normals;
+//! - the loops of #27159's `CurveKind::Crossing` asserts in the pin's `patches_intersect.rs`:
+//!   a plane through the exact NURBS sphere, and two exact NURBS spheres, transversal;
 //! - a degree-1 net folded along a knot line (`z = |x|`) against a sphere: the curve turns
 //!   where it crosses the fold, and the march goes through the turn (row PF2261, the pin's
 //!   `corner_at_stall`, #26561; before it the march stalled there), as the field path does;
@@ -420,5 +422,69 @@ fn rectangle_nets_of_one_turned_plane_share_their_side() {
     let twisted = (Surface::Nurbs(Arc::new(twisted)), *e);
     if let Ok(Answer::Closed(Intersection::Coincident(o))) = ask(&a, &twisted) {
         panic!("a twisted net read as a plane: {o:?}");
+    }
+}
+
+/// The unit sphere about `c` as its exact NURBS image, over its whole uv (poles on `z`).
+fn exact_sphere(c: [f64; 3]) -> Patch {
+    let s = Sphere::new(
+        frame(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    nurbs(&(Surface::Sphere(s), rect(0.0, 0.0, 1.0, 1.0)))
+}
+
+/// The pin's exact-sphere loops (#27159's `CurveKind::Crossing` asserts in
+/// `patches_intersect.rs`): the plane `z = 0.3` (a 4 by 4 square, as a NURBS net) through the
+/// exact NURBS unit sphere, and two exact NURBS unit spheres one apart, each one transversal
+/// loop, cut only where it meets a seam, every point on both surfaces: the circle
+/// `x^2 + y^2 = 0.91` at `z = 0.3`, and the circle of radius `sqrt(3/4)` in `x = 1/2`.
+#[test]
+fn exact_sphere_loops_keep_their_crossing_kind() {
+    let z = 0.3;
+    let square = net(
+        [-2.0, -2.0, z],
+        [4.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [0.0, 0.0],
+    );
+    let at_origin = exact_sphere([0.0; 3]);
+    let off_plane = |q: Point3| {
+        (q.z - z)
+            .abs()
+            .max((fmath::hypot(q.x, q.y) - (1.0 - z * z).sqrt()).abs())
+    };
+    let off_mid = |q: Point3| {
+        (q.x - 0.5)
+            .abs()
+            .max((fmath::hypot(q.y, q.z) - 0.75_f64.sqrt()).abs())
+    };
+    let far = exact_sphere([1.0, 0.0, 0.0]);
+    let cases = [
+        (&at_origin, &square, false),
+        (&square, &at_origin, false),
+        (&at_origin, &far, true),
+        (&far, &at_origin, true),
+    ];
+    for (a, b, mid) in cases {
+        let off = |q: Point3| if mid { off_mid(q) } else { off_plane(q) };
+        let t = traced(a, b);
+        assert!(!t.branches.is_empty());
+        assert!(
+            t.nodes.iter().all(|n| n.kind == NodeKind::Seam),
+            "{:?}",
+            t.nodes
+        );
+        assert_eq!(t.branches.len(), t.nodes.len().max(1), "{:?}", t.branches);
+        assert!(
+            t.branches
+                .iter()
+                .all(|b| b.contact() == Contact::Transversal)
+        );
+        for q in points(&t) {
+            assert!(off(q) <= 1e-9, "{q:?} {}", off(q));
+        }
     }
 }

@@ -327,9 +327,21 @@ pub fn hold_gaps(
     let mut raised = Vec::new();
     let mut failed: Vec<Skipped<HoldCause>> = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
+    // Edges refused on the ratio limit whose miss is an end off its vertex: the snap below
+    // answers them first (PF2476), each with its item, its cause and those vertices. Not a
+    // retry: one planned snap, and the refusal stands otherwise.
+    let mut deferred: Vec<(usize, EdgeId, HoldCause, Vec<scx_brep::VertexId>)> = Vec::new();
     for (item, (&e, off)) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
         let cause = match plan(body, e, off, g, &mut budget, cx.stop) {
+            Err(cause @ HoldCause::Limit { need, .. }) => {
+                let ends = crate::snap::ends_off(body, e, need.mm(), g);
+                if !ends.is_empty() {
+                    deferred.push((item, e, cause, ends));
+                    continue;
+                }
+                cause
+            }
             Err(cause) => cause,
             Ok(p) => {
                 let mut trial = d.clone();
@@ -374,7 +386,28 @@ pub fn hold_gaps(
     }
     // The vertices whose ends are snapped (the pin's pass 4a), after the edges.
     // Each snap is planned on the body as the items before it left it.
-    let snaps = crate::snap::items(&found, body);
+    // The gaps ask no clearance: a vertex's ball and its coincident vertices are asked
+    // here (PF2476), and only of a body with a vertex at or past the ratio limit, the only
+    // kind the check asks a ball of and the snap takes.
+    let wide = body
+        .vertices()
+        .any(|v| scx_brep::need::reach(v.accuracy(), res) >= limit);
+    // perf: SD270, the vertex clearance on a body with a vertex at the ratio limit (+1.4%
+    // whole test on a refused snap).
+    let near = if wide {
+        let near = scx_check::vertex_clearance(body, cx).map_err(checked)?;
+        work = work.saturating_add(near.spent.work);
+        Some(near)
+    } else {
+        None
+    };
+    let mut snaps = crate::snap::items(&found, near.as_ref(), body);
+    for (_, _, _, ends) in &deferred {
+        for &v in ends {
+            snaps.entry(v).or_default();
+        }
+    }
+    let mut answered = std::collections::BTreeSet::new();
     let mut snapped = 0_usize;
     // The body as the raises leave it: the input until something is kept (no copy where
     // nothing is snapped).
@@ -396,12 +429,32 @@ pub fn hold_gaps(
                 d = kept.draft;
                 now = Some(kept.body);
                 raised.extend(kept.raised);
-                snapped += kept.edges;
+                snapped += kept.edges.len();
+                answered.extend(kept.edges);
                 work = work.saturating_add(kept.work);
                 continue;
             }
             Err(cause) => cause,
         };
+        if on_failure == OnItemFailure::Stop {
+            // The lowest item first: an edge left for the snaps comes before any vertex.
+            let first = deferred
+                .into_iter()
+                .find(|x| !answered.contains(&x.1))
+                .map_or(cause, |x| x.2);
+            return Err(RepairError::Cause(RepairCause::Hold(first)));
+        }
+        failed.push(Skipped {
+            item,
+            round: 1,
+            cause,
+        });
+    }
+    // An edge left for the snaps that no kept snap moved keeps its refusal.
+    for (item, e, cause, _) in deferred {
+        if answered.contains(&e) {
+            continue;
+        }
         if on_failure == OnItemFailure::Stop {
             return Err(RepairError::Cause(RepairCause::Hold(cause)));
         }
@@ -411,6 +464,7 @@ pub fn hold_gaps(
             cause,
         });
     }
+    failed.sort_by_key(|s| s.item);
     if on_failure == OnItemFailure::Collect && !failed.is_empty() {
         return Err(RepairError::Items(
             failed

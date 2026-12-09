@@ -866,7 +866,7 @@ fn nurbs_pieces(c: &scx_nurbs::NurbsCurve<3>, over: Extent1d) -> Option<Crv> {
 
 /// `c` running from `from` (within rounding of one of its ends): reversed where it ends
 /// there.
-fn oriented(c: Option<Crv>, from: Point3) -> Option<Crv> {
+pub(super) fn oriented(c: Option<Crv>, from: Point3) -> Option<Crv> {
     let c = c?;
     let first = algebra::project(*c.seg.first()?.first()?);
     let last = algebra::project(*c.seg.last()?.last()?);
@@ -1378,7 +1378,11 @@ fn pin_rib_on(surface: &Surface, edge: EdgeId, ends: [Point3; 2]) -> Result<Crv,
 
 /// The image of the line from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier
 /// patch `srf` ([`pin_rib`]).
-fn rib_on_patch(srf: &algebra::Srf, [u0, u1]: [f64; 2], edge: EdgeId) -> Result<Crv, CornerError> {
+pub(super) fn rib_on_patch(
+    srf: &algebra::Srf,
+    [u0, u1]: [f64; 2],
+    edge: EdgeId,
+) -> Result<Crv, CornerError> {
     let bad = || refuse(ThreeTwoStep::Section { edge });
     let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
         return Err(bad());

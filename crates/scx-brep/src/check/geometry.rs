@@ -228,7 +228,11 @@ pub(super) fn check(
     each(&t.faces, faces, |id, face| face_check(t, res, id, face))
 }
 
-fn edge_check(
+/// The first end of `edge` (start, then end) whose curve point stands off its vertex past
+/// the edge's reach and the vertex's, [`GeometryCause::EdgeEndOffVertex`]: the edge check's
+/// first rule, and [`Draft::edge_end_off`](crate::Draft::edge_end_off)'s. An edge with no
+/// curve has no such end.
+pub(crate) fn ends_on_vertices(
     t: &Tables,
     res: Resolution,
     id: EdgeId,
@@ -256,6 +260,20 @@ fn edge_check(
             });
         }
     }
+    Ok(())
+}
+
+fn edge_check(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    edge: &EdgeGeom,
+) -> Result<(), GeometryCause> {
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        return Ok(());
+    };
+    let re = reach(edge.accuracy.as_ref(), res);
+    ends_on_vertices(t, res, id, edge)?;
     let ps = params(*interval).map(|s| curve.point(s));
     let length: f64 = ps
         .windows(2)

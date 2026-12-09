@@ -533,6 +533,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
     let c = Certificate {
         curve: CurveBound::ToIntersection(mm(1e-7)),
         on_surface: [OnSurface::Exact, OnSurface::Within(mm(2e-7))],
+        away: None,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
@@ -600,7 +601,9 @@ fn a_proved_crossing_marched_to_no_branch_keeps_the_refusal() {
 
 mod algebraic;
 mod apart;
+mod corner_graze;
 mod curve_kind;
+mod extrusion_corner;
 mod field;
 mod interior;
 mod knot_fork;

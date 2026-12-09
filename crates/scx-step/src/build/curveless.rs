@@ -15,6 +15,11 @@
 //! The faces are those of the body being built that use the edge (the pin indexes the whole
 //! file's faces; an edge a face of another body also uses is not this body's to rebuild from
 //! it). The index is made at the first edge with no curve, so a file without one pays nothing.
+//!
+//! Where the faces meet in a closed curve (a plane across a cylinder, a cone or a sphere),
+//! either arc joins the vertices. A face loop of the edge and one other edge on that curve
+//! says which (the pin's `conic_left_by_loops`, #26237): the edge is the arc the other leaves
+//! ([`Reading::arc_left_by_loops`]). Without such a loop the tangent's lean decides, as before.
 
 use std::collections::BTreeMap;
 
@@ -33,15 +38,19 @@ use scx_ssi::Answer;
 use scx_ssi::analytic::Intersection;
 use scx_surface::Surface;
 
+use scx_num::cert::Owed;
+
 use super::{Reading, Result, made};
 use crate::ImportedBody;
 use crate::geom;
 use crate::import::{Apart, BuildError, Curveless, GeomCause, Note};
+use crate::skeleton::{boolean, reference};
 
-/// Each `EDGE_CURVE` of `body` the file gives no curve (`$`), with the faces of `body` whose
-/// loops use it (each once, in id order) and each face's surface entity. Walked as the build
-/// reads the faces: bounds, `EDGE_LOOP`s, `ORIENTED_EDGE`s (or `SEAM_EDGE`s).
-pub(super) fn curveless_faces(ex: &Exchange, body: &ImportedBody) -> BTreeMap<u64, Vec<[u64; 2]>> {
+/// The `EDGE_CURVE`s each `EDGE_LOOP` of face entity `face` (an `ADVANCED_FACE` or
+/// `FACE_SURFACE`) uses, through its bounds and `ORIENTED_EDGE`s (or `SEAM_EDGE`s), in loop
+/// order, one list per loop (the pin's `face_edge_loops`, #26237). A use that is not an
+/// `EDGE_CURVE` is left out; a face of another kind has none.
+fn face_edge_loops(ex: &Exchange, face: u64) -> Vec<Vec<u64>> {
     let list = |p: &[Param], i: usize| {
         p.get(i)
             .and_then(Param::as_list)
@@ -50,36 +59,52 @@ pub(super) fn curveless_faces(ex: &Exchange, body: &ImportedBody) -> BTreeMap<u6
             .filter_map(Param::as_ref_id)
             .collect::<Vec<_>>()
     };
+    let Some(fp) = ex.get(face).and_then(|f| {
+        f.record("ADVANCED_FACE")
+            .or_else(|| f.record("FACE_SURFACE"))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for bid in list(fp, 1) {
+        let lp = ex.get(bid).and_then(|be| {
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))?;
+            ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
+        });
+        let Some(lp) = lp else { continue };
+        let edges = list(lp, 1)
+            .into_iter()
+            .filter_map(|oid| {
+                let oe = ex.get(oid)?;
+                let op = oe
+                    .record("ORIENTED_EDGE")
+                    .or_else(|| oe.record("SEAM_EDGE"))?;
+                let ec = op.get(3)?.as_ref_id()?;
+                ex.get(ec)?.record("EDGE_CURVE").map(|_| ec)
+            })
+            .collect();
+        out.push(edges);
+    }
+    out
+}
+
+/// Each `EDGE_CURVE` of `body` the file gives no curve (`$`), with the faces of `body` whose
+/// loops use it (each once, in id order) and each face's surface entity. Walked as the build
+/// reads the faces ([`face_edge_loops`]).
+pub(super) fn curveless_faces(ex: &Exchange, body: &ImportedBody) -> BTreeMap<u64, Vec<[u64; 2]>> {
     let mut index: BTreeMap<u64, Vec<[u64; 2]>> = BTreeMap::new();
     for plan in body.shells.iter().flat_map(|s| &s.faces) {
-        let Some(fp) = ex.get(plan.entity).and_then(|f| {
-            f.record("ADVANCED_FACE")
-                .or_else(|| f.record("FACE_SURFACE"))
-        }) else {
-            continue;
-        };
-        for bid in list(fp, 1) {
-            let lp = ex.get(bid).and_then(|be| {
-                let bp = be
-                    .record("FACE_OUTER_BOUND")
-                    .or_else(|| be.record("FACE_BOUND"))?;
-                ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
-            });
-            let Some(lp) = lp else { continue };
-            for oid in list(lp, 1) {
-                let edge = ex.get(oid).and_then(|oe| {
-                    let op = oe
-                        .record("ORIENTED_EDGE")
-                        .or_else(|| oe.record("SEAM_EDGE"))?;
-                    let ec = op.get(3)?.as_ref_id()?;
-                    let p = ex.get(ec)?.record("EDGE_CURVE")?;
-                    matches!(p.get(3), Some(Param::Unset)).then_some(ec)
-                });
-                if let Some(ec) = edge {
-                    let faces = index.entry(ec).or_default();
-                    if !faces.iter().any(|f| f[0] == plan.entity) {
-                        faces.push([plan.entity, plan.surface]);
-                    }
+        for ec in face_edge_loops(ex, plan.entity).into_iter().flatten() {
+            let unset = ex
+                .get(ec)
+                .and_then(|e| e.record("EDGE_CURVE"))
+                .is_some_and(|p| matches!(p.get(3), Some(Param::Unset)));
+            if unset {
+                let faces = index.entry(ec).or_default();
+                if !faces.iter().any(|f| f[0] == plan.entity) {
+                    faces.push([plan.entity, plan.surface]);
                 }
             }
         }
@@ -258,7 +283,21 @@ impl Reading<'_> {
         if piece.off.mm().is_nan() || piece.off.mm() > reach {
             return Err(apart(Apart::Off(piece.off.mm())));
         }
-        let same = if piece.closed {
+        let loops = if piece.closed && plane_and_round(a, b) {
+            self.arc_left_by_loops(id, &piece, [ts, te], ends, reach, rec)?
+        } else {
+            Loops::None
+        };
+        let same = if let Loops::Leave(same) = loops {
+            same
+        } else if piece.closed {
+            if let Loops::Unproved = loops {
+                // The pin's own fallback (`Builder::curve_from_faces`: a loop's other edge
+                // whose coverage of the closed curve is not proved hands the edge to the trace,
+                // `Ok(None) | Err(_)`): here to the lean below, owed on the build's operation
+                // (RD87).
+                self.owed.push(Owed::PinRetry);
+            }
             // Either arc of a closed curve joins the vertices: the edge is the one that leaves
             // the start towards the end (the pin's trace runs from the start along `end -
             // start`). Vertices each known only to the allowance tell it only where the
@@ -280,6 +319,174 @@ impl Reading<'_> {
             faces: pair,
         });
         Ok((piece.curve, same))
+    }
+
+    /// Which arc of the closed curve `piece` (where a plane meets a cylinder, a cone or a
+    /// sphere) `EDGE_CURVE` `id`, with no curve, is, from the loops of its two faces (the pin's
+    /// `Builder::conic_left_by_loops` and `kernel::closed_conic_on_surfaces`, #26237). Where a
+    /// face's loop is the edge and one other edge between the same two vertices, a circle or
+    /// an ellipse, that other edge is one arc of the closed curve and the edge the other: the
+    /// other edge's own arc is proved to lie within `reach` of the whole closed curve
+    /// ([`Curve::proved_near`], after its middle's foot alone), its ends on the vertices, and
+    /// its middle, clear of both vertices, on one of the two arcs between `at` (the vertices' parameters on `piece`). No
+    /// sample or trace order chooses. [`Loops::None`] where no loop has such an edge;
+    /// [`Loops::Unproved`] where one's arc is not proved, or two disagree.
+    ///
+    /// The pin proves the other edge's whole turn on both surfaces' implicit equations and
+    /// keeps that conic's free arc as the edge's curve; here the curve is the intersector's
+    /// closed form (on both surfaces by construction) and the other edge is proved on it, which
+    /// proves the same and keeps the exact intersection.
+    ///
+    /// # Errors
+    ///
+    /// The reads of the other edge's vertices and curve (as building that edge refuses), and
+    /// a foot's or a proof's exhausted budget or stop.
+    fn arc_left_by_loops(
+        &mut self,
+        id: u64,
+        piece: &Piece,
+        at: [f64; 2],
+        ends: [Point3; 2],
+        reach: f64,
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<Loops> {
+        let ex = self.ex;
+        let vertices = |e: u64| -> Result<Option<[u64; 2]>> {
+            let Some(p) = ex.get(e).and_then(|x| x.record("EDGE_CURVE")) else {
+                return Ok(None);
+            };
+            Ok(Some([reference(e, p, 1)?, reference(e, p, 2)?]))
+        };
+        let Some(own) = vertices(id)? else {
+            return Ok(Loops::None);
+        };
+        let own = own.map(|v| self.joins.find(v));
+        let Some(index) = self.curveless.as_ref() else {
+            return Ok(Loops::None);
+        };
+        let faces: Vec<u64> = index.get(&id).into_iter().flatten().map(|f| f[0]).collect();
+        let mut peers: Vec<u64> = faces
+            .iter()
+            .flat_map(|&f| face_edge_loops(ex, f))
+            .filter_map(|lp| match lp.as_slice() {
+                [x, y] if *x == id && *y != id => Some(*y),
+                [x, y] if *y == id && *x != id => Some(*x),
+                _ => None,
+            })
+            .collect();
+        peers.sort_unstable();
+        peers.dedup();
+        let whole = piece.span.or_else(|| match piece.curve.domain() {
+            ParamDomain::Bounded(e) => Some(e),
+            d => d.period().and_then(|t| Extent1d::new(at[0], at[0] + t)),
+        });
+        let (Some(whole), Some(period)) = (whole, piece.curve.domain().period()) else {
+            return Ok(Loops::None);
+        };
+        let forward = (at[1] - at[0]).rem_euclid(period);
+        let mut left: Option<bool> = None;
+        for peer in peers {
+            let Some(pv) = vertices(peer)? else { continue };
+            let pv = pv.map(|v| self.joins.find(v));
+            let in_order = pv == own;
+            if !in_order && pv != [own[1], own[0]] {
+                continue;
+            }
+            let Some(p) = ex.get(peer).and_then(|x| x.record("EDGE_CURVE")) else {
+                continue;
+            };
+            if matches!(p.get(3), Some(Param::Unset)) {
+                // Neither says which arc the other is.
+                return Ok(Loops::Unproved);
+            }
+            let g = reference(peer, p, 3)?;
+            let same = boolean(peer, p, 4)?;
+            let [s, e] = if in_order { ends } else { [ends[1], ends[0]] };
+            let curve = self.written_curve(peer, g, [s, e], same, false, rec)?;
+            if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+                continue;
+            }
+            let Some(turn) = curve.domain().period() else {
+                continue;
+            };
+            let mut feet = [0.0; 2];
+            for (t, q) in feet.iter_mut().zip([s, e]) {
+                match curve
+                    .invert_within(q, None, rec.budget, rec.stop)
+                    .map_err(|x| curve_error(peer, x))?
+                {
+                    Inversion::Inside(f) if f.distance <= reach => *t = f.at,
+                    _ => return Ok(Loops::Unproved),
+                }
+            }
+            // The other edge's arc, along its curve from where it starts.
+            let [t0, t1] = if same { feet } else { [feet[1], feet[0]] };
+            let span = (t1 - t0).rem_euclid(turn);
+            let Some(arc) = Extent1d::new(t0, t0 + span).filter(|_| span > 0.0) else {
+                return Ok(Loops::Unproved);
+            };
+            // Its middle, clear of both vertices, on the closed curve first: one foot, so an
+            // arc off the curve (a tilted top) is refused before the whole arc is proved.
+            let mid = curve.point(arc.mid());
+            if ends.iter().any(|v| (mid - *v).length() <= 2.0 * reach) {
+                return Ok(Loops::Unproved);
+            }
+            let tm = match piece
+                .curve
+                .invert_within(mid, piece.span.as_ref(), rec.budget, rec.stop)
+                .map_err(|x| curve_error(id, x))?
+            {
+                Inversion::Inside(f) if f.distance <= reach => f.at,
+                _ => return Ok(Loops::Unproved),
+            };
+            if !curve
+                .proved_near(&arc, &piece.curve, &whole, reach, &[], rec.budget, rec.stop)
+                .map_err(|x| curve_error(peer, x))?
+            {
+                return Ok(Loops::Unproved);
+            }
+            // The other edge on the arc from the start to the end along the curve: the edge
+            // runs back against it.
+            let on_forward = (tm - at[0]).rem_euclid(period) < forward;
+            let edge_same = !on_forward;
+            if left.is_some_and(|l| l != edge_same) {
+                return Ok(Loops::Unproved);
+            }
+            left = Some(edge_same);
+        }
+        Ok(left.map_or(Loops::None, Loops::Leave))
+    }
+}
+
+/// What the loops of an edge's two faces say of which arc of a closed intersection curve it
+/// is ([`Reading::arc_left_by_loops`]).
+#[derive(Debug)]
+enum Loops {
+    /// No loop has the edge and one other edge between its vertices on a circle or ellipse.
+    None,
+    /// Such an edge's arc is not proved on the curve, or two such edges disagree.
+    Unproved,
+    /// The edge runs the curve's way from its start to its end (`true`) or against it.
+    Leave(bool),
+}
+
+/// Whether one surface is a plane and the other a cylinder, a cone or a sphere: the pairs
+/// whose closed intersection the loops may tell apart (the pin's `conic_left_by_loops` gate).
+fn plane_and_round(a: &Surface, b: &Surface) -> bool {
+    let plane = |s: &Surface| matches!(s, Surface::Plane(_));
+    let round = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Cone(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+        )
+    };
+    plane(a) && round(b) || plane(b) && round(a)
+}
+
+fn curve_error(entity: u64, e: scx_curve::CurveError) -> BuildError {
+    BuildError::Geometry {
+        entity,
+        cause: GeomCause::Curve(e),
     }
 }
 

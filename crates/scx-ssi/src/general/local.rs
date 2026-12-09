@@ -36,7 +36,7 @@ use scx_nurbs::NurbsCurve;
 use scx_surface::{Surface, UvMap};
 
 use super::net::up;
-use super::traced::{OnSurface, Traced};
+use super::traced::{Away, OnSurface, Traced};
 use crate::error::SsiError;
 
 /// The move from the world into the pair's local frame: `-c` in, `+c` out.
@@ -112,6 +112,21 @@ impl Local {
             b.curve = Arc::new(curve);
             let grow = |l: Length| Length::from_mm(up(l.mm() + moved));
             b.certificate.curve = b.certificate.curve.map(grow);
+            // A ball about a node moves with the curve: its centre by `+c` (rounded, the
+            // rounding added to its radius) and its radius grown by the curve's own move, so a
+            // moved point outside it stands for a point outside the ball before (row PF2451).
+            b.certificate.away = b.certificate.away.map(|a| {
+                let balls = a.balls.map(|ball| {
+                    ball.map(|(at, r)| {
+                        let (q, off) = self.moved_point(at);
+                        (q, Length::from_mm(up(up(r.mm() + moved) + off)))
+                    })
+                });
+                Away {
+                    balls,
+                    ..a.map(grow)
+                }
+            });
             for o in &mut b.certificate.on_surface {
                 if let OnSurface::Within(w) = o {
                     *w = grow(*w);
@@ -125,6 +140,22 @@ impl Local {
             p.point = self.point(p.point);
         }
         Ok(t)
+    }
+
+    /// `p` moved by `+c`, with its distance from its exact image (rounded up).
+    fn moved_point(&self, p: Point3) -> (Point3, f64) {
+        let q = p + self.c;
+        let sq = [
+            (p.x, self.c.x, q.x),
+            (p.y, self.c.y, q.y),
+            (p.z, self.c.z, q.z),
+        ]
+        .iter()
+        .fold(0.0_f64, |sq, &(x, d, y)| {
+            let e = two_sum_error(x, d, y);
+            up(sq + up(e * e))
+        });
+        (q, up(sq.sqrt()))
     }
 
     /// `c` moved by `+c`, with the largest distance any control point moved from its exact

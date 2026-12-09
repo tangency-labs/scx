@@ -4359,19 +4359,18 @@ fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
 /// strip and the exact G1 fill: a Full-clean solid, its side on `T` tangent to the rails
 /// (`on_curved_t_near`). Its volume is its own (`CornerVolume::Own`): it sits below the pin's
 /// by the sliver between the two sides on `T` (docs/88 blend-rails-3 slice 2). The body's
-/// gap to the pin (+4.83e-2) is the sum of two corners' (to 1e-5): this corner's, 1.09e-2
-/// under (`a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1`), and the far end
-/// of `K` (`x = 0`, where `K` meets the two step edges, all three concave), 5.925e-2 over at
-/// both radii (the pin's probe of `K` and those two edges only: 884.869157400370 and
-/// 858.829779521959; scx 884.928404913230 and 858.889027034819, 18 faces to the pin's 14).
-/// That corner is another corner class, not checked against truth here (docs/88
-/// blend-rails-9 slice 1).
+/// gap to the pin (-1.178e-2 at radius 20) is the sum of two corners' (to 1e-5): this
+/// corner's, 1.10e-2 under (`a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1`),
+/// and the far end of `K` (`x = 0`, where `K` meets the two step edges, all three concave),
+/// 8.0e-4 under at both radii: the pin's convex N x N patch there (row `PF2442`,
+/// `a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch`; it was the
+/// setback fill, 5.925e-2 over).
 #[test]
 fn a_concave_nxn_corner_with_a_chamfered_k_on_a_curved_t_builds_g1() {
     // (radius of the side, scx's volume, the pin's)
     for (rr, own, pin) in [
-        (20.0, 878.421_857_662_612, 878.373_593_549_770),
-        (8.0, 852.878_966_716_999, 852.830_596_508_967),
+        (20.0, 878.361_808_944_156, 878.373_593_549_770),
+        (8.0, 852.818_917_998_542, 852.830_596_508_967),
     ] {
         let shape = "cylinder";
         let at = format!("chamfer {rr}");
@@ -4388,7 +4387,8 @@ fn a_concave_nxn_corner_with_a_chamfered_k_on_a_curved_t_builds_g1() {
             "sphere" => ((p - c).length() - rr).abs(),
             _ => ((p.x - c.x).hypot(p.y) - rr).abs(),
         };
-        let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+        // the corner on T, not the far end's three-sided patch at x = 0 (row PF2442)
+        let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
         let v = scx_volume(&done).unwrap();
         eprintln!("{at}: scx {v:.12} pin {pin:.12} diff {:.3e}", v - pin);
         on_curved_t_near(&done, &at, CornerVolume::Own { scx: own, pin }, &off, &near);
@@ -4552,7 +4552,9 @@ fn a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1() {
 /// `corner_edges_not_computed`, docs/12 `concave-nxn-chamfer-k-refuses`), so the volumes are
 /// scx's own: a solid with no findings at `Scope::Full`, its corner fill G1 to every
 /// neighbour along each side. Was `a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it`
-/// (row `PF1288`), which asserted the refusal.
+/// (row `PF1288`), which asserted the refusal. The leaning steps' far end of `K`, where it
+/// meets the step's two rounded edges, is the pin's convex N x N patch (row `PF2442`; was the
+/// setback fill, 6.005e-2 more).
 #[test]
 fn a_concave_nxn_corner_with_a_chamfered_k_on_a_plane_t_builds_g1() {
     let corner = Point3::new(0.0, 0.0, 5.0);
@@ -4562,12 +4564,12 @@ fn a_concave_nxn_corner_with_a_chamfered_k_on_a_plane_t_builds_g1() {
         (
             "lean 15",
             leaning_step(15.0, -1.0, 0.3, 0.5, chamfer),
-            908.328_439_392_583,
+            908.268_390_674_126,
         ),
         (
             "lean 0",
             leaning_step(0.0, 0.0, 0.3, 0.5, chamfer),
-            868.765_309_463_729,
+            868.705_260_745_272,
         ),
         (
             "notch",
@@ -5873,5 +5875,110 @@ fn two_convex_rounds_of_two_radii_about_a_concave_round_take_the_pins_fill() {
             (v - pin).abs() <= 2e-5 * pin,
             "{at}: {v} against the pin's {pin}"
         );
+    }
+}
+
+/// Row `PF2442`: the pin's convex N x N corner (one convexity, every edge there blended), two
+/// rounds 0.5 and a chamfer 0.3 meeting square: the L-step's inner corner at `x = 0` (`K`
+/// along `x` at `y = 1, z = 0`, the step's edges along `y` and `z`), on a plane side and on
+/// `curved_step`'s cylinder sides (the corner is the same: its faces are the step's planes),
+/// and the block's outer corner `(5, 5, 5)`. Was the setback fill (a chord among rounds,
+/// `SetbackWhy::Section`), 18 faces to the pin's 14 on the curved step and 5.925e-2 over the
+/// pin. The truth: the rounds and the chamfer are exact up to their rails' crossings, so a
+/// corner face through the three crossings adds (or, outside, removes) at least the union of
+/// the three blends run on to the walls and at most that union filled to the plane through
+/// the crossings (closed form outside the corner's box `0.5` on a side, a quadrature inside
+/// it to 1e-6: 900.682360 and 900.717888 on the plane step, removal 998.502485 and 998.466957
+/// on the block). The setback fill's 900.7463 lay outside; the pin's 900.687065 and scx's
+/// lie inside. scx is Full-clean and 8.0e-4 under the pin's volume on every body (the
+/// patches' interiors differ: scx blends the exact rational ribs, the pin fitted ones), within
+/// 1e-6 of it relative; its face count is the pin's but on the curved step, where the pin
+/// splits a side face the corner does not touch (14).
+#[test]
+fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
+    let plane_step = || {
+        minus(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]),
+        )
+    };
+    let curved = |rr: f64| {
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &cyl([5.0 - rr, 0.0, -6.0], rr, 12.0),
+            BooleanOp::Intersect,
+        );
+        minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
+    };
+    // (what, body, its three edges' points (rounds, rounds, chamfer), the pin's volume and
+    // faces, the truth's bounds)
+    type Case = (
+        &'static str,
+        Brep,
+        [[f64; 3]; 3],
+        f64,
+        usize,
+        Option<[f64; 2]>,
+    );
+    let cases: [Case; 4] = [
+        (
+            "step",
+            plane_step(),
+            [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
+            900.687_064_798_171,
+            13,
+            Some([900.682_36, 900.717_888]),
+        ),
+        (
+            "cylinder 20",
+            curved(20.0),
+            [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
+            884.869_157_400_370,
+            13,
+            None,
+        ),
+        (
+            "cylinder 8",
+            curved(8.0),
+            [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
+            858.829_779_521_959,
+            13,
+            None,
+        ),
+        (
+            "block",
+            bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            [[5.0, 5.0, 0.0], [5.0, 0.0, 5.0], [0.0, 5.0, 5.0]],
+            998.497_760_026_391,
+            10,
+            Some([998.466_956, 998.502_486]),
+        ),
+    ];
+    for (at, b, [p0, p1, pk], pin, faces, truth) in cases {
+        let (e0, e1, ek) = (
+            edge_at(&b, p0).unwrap(),
+            edge_at(&b, p1).unwrap(),
+            edge_at(&b, pk).unwrap(),
+        );
+        let done = blend_body(
+            &b,
+            &[round(&[e0, e1], 0.5), chamfer(&[ek], 0.3)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
+        let doc = Document::default();
+        let full =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert_eq!(full.class, scx_check::Class::Solid, "{at}");
+        assert!(full.list.is_empty(), "{at}: {full:?}");
+        let v = scx_volume(&done).unwrap();
+        assert_eq!(done.faces().count(), faces, "{at}");
+        assert!(
+            (v - pin).abs() <= 1e-6 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+        if let Some([lo, hi]) = truth {
+            assert!(v >= lo && v <= hi, "{at}: {v} outside [{lo}, {hi}]");
+        }
     }
 }
