@@ -68653,7 +68653,15 @@ scx-check work merged since the re-capture (12-08); no scx-boolean change here.
 
 **Cases.** pt-0a779220, 3a0081ac, 6ca2424b, 8f99631b, b3ba3cc3, dc102e43, e3b8ba4b, fb7205c3
 (each `built pin=built`). Their checks still take 86-127 s each, so they stay slow-listed (PF2126).
-Left on PF2248: pt-f2061158 (pin refuses; both operands already fail the check, see the slice report).
+**Inherited and input-defect entries (ruled 12-09).** pt-83948e54 (PF2249): operand b0, the pin
+test's two cubes written with two vertices at the corner where they touch, already holds the same
+VerticesWithinCoincidence and nine ShellsTouch findings. The union leaves that corner as the pin
+does (12/24/16, volume 3). The KNOWN entry stays with that note, and PF2249 is closed this way;
+look_from for the Boolean suites is PF2505. pt-f2061158 (PF2248): #15700's folded cavity. Operand 0
+fails FacesCross four times and RadialOrder twice at the fold, and operand 1 fails FacesCross twice.
+The result's findings sit on the same fold and the same tool pair. The pin refuses it
+(EmptyRefuted). It is recorded as an input defect, KNOWN is kept, and there is no refusal on an
+operand check.
 
 **Tests.** The eight `checks::KNOWN` entries are removed on purpose: each case reads clean of
 findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. None added.

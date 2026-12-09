@@ -58,6 +58,9 @@ const KNOWN: &[Known] = &[
         kinds: "LoopsCross",
         row: "PF2250",
     },
+    // Inherited from the operand (the pin test's input): b0 holds the same findings (two
+    // cubes written with two vertices at the corner they touch); the union leaves it as the
+    // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).
     Known {
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
         kinds: "ShellsTouch,VerticesWithinCoincidence",
@@ -68,6 +71,9 @@ const KNOWN: &[Known] = &[
         kinds: "EdgesWithinCoincidence",
         row: "PF2119",
     },
+    // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
+    // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
+    // pin refuses it (EmptyRefuted); ops do not check their operands.
     Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
