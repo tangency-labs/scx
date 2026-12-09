@@ -71905,3 +71905,46 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   `Param`'s enclosures), `plain_ends_are_the_segments_own`. None removed.
 - retries: none. slow-downs: none (the change removes work). sampled: none. solidcore bugs: none.
   pin-shape: none (the pin's own plain evaluation, prepared once instead of per call).
+
+## band-lifts-1 slice 1 as built (12-06, area-band-lifts-1-1): a tube piece reads only the boundary near it (PF2579, SD295)
+
+`scx_check::cross::band::tube::Tube::pieces` proved each tube piece's claims ("no other boundary
+piece meets a segment", and on a closed surface the same for every lift of every boundary piece by
+whole periods) by scanning every boundary box for every piece, allocating a list of lifts per box:
+O(n (n + m)) for n tube pieces and m other boundary pieces, 14% of 851-fillet-top-front-then-front-left-upright.
+
+- Now the boxes are binned once per cut in a grid (`tube::near::Near`, laid as scx-hlr's
+  `cover::Grid`). A piece reads the boxes whose cells meet its hull `H`, and on a closed surface the
+  boxes whose cells meet `H` moved back by each whole-period move, widened by the move's rounding
+  (8 ε of the magnitudes, a rounding bound, never a tolerance). A box left out is disjoint from `H`
+  and has no lift meeting it, so the claim passes it unread. `lifts`'s refusals (`H` spanning a period,
+  a move out of whole-number range) are decided first from `H` and the boxes' extremes (monotone in a
+  box's ends). Where the moves outnumber the boxes every box is lifted, as before.
+- Verdicts identical: the full scan stays as `Near::scan` (test-only). A local build asserting
+  `all_clear == scan` at every tube piece ran scx-check's unit and integration tests, the whole rig
+  (`t_rig::`) and the whole fillets corpus with no mismatch: 278,869 piece claims (scx-check 70 + 9,006,
+rig 198,522, fillets 71,271), 24,059 of them failing, all passing. Pin: none
+  (scx's own closed-form band proof; the pin has no tube).
+
+Cost (instructions:u, one core, the main box, best of 3; difftest is the whole filtered test, lsp the
+loft-shell probe of loft-shell-profile-1: `op` = shell, `check` = shell + `Scope::Full` check):
+
+| case | main 3fa16237 | branch | change |
+|---|---|---|---|
+| 851-fillet-top-front-then-front-left-upright | 3.386G | 2.242G | -33.8% |
+| 851-fillet-top-front-then-upright | 5.901G | 4.873G | -17.4% |
+| 851-fillet-arc-and-upright | 8.1616G | 8.1623G | +0.009% |
+| loft shell r3669 op / op+check | 5.788G / 9.116G | 5.783G / 9.116G | -0.1% / 0.0% |
+| loft shell p1212 op / op+check | 31.43G / 54.220G | 31.42G / 54.220G | 0.0% / 0.0% |
+| loft shell r16806 op / op+check | 102.53G / 155.03G | 99.87G / 150.50G | -2.6% / -2.9% |
+| loft shell star14 op / op+check | 49.92G / 84.31G | 39.87G / 66.72G | -20.1% / -20.9% |
+
+Tests: `cross::band::tube::near::tests::the_grid_reads_give_the_full_scans_verdicts` (9,600 hulls
+over open, u-closed, v-closed and doubly closed domains, hulls at the seams, spanning a period, and an
+ulp past a box a period away: grid and full scan agree, both verdicts and meeting lifts exercised),
+`a_box_a_period_away_is_read_through_its_lift`. Removed: none.
+
+sampled: none. retries: none. slow-downs: one grid built per tube cut (O(boxes)); +0.009% on
+851-fillet-arc-and-upright (noise level), every other measured case equal or cheaper.
+solidcore bugs: none. pin-shape: none (one more private box grid in the workspace; a shared uv box grid in
+scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done here).
