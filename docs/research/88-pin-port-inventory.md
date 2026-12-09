@@ -68801,6 +68801,33 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+## heal-thin-box slice 1 as built (12-06, area-heal-thin-box-1-1): a tied fold on one surface (PF2464)
+After scx-repair heals a box thinner than its reach (truths
+`a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth`), the Full check left one
+`Undecided::FacesTangent` on the two wide faces at a collapsed side's edge. Truth: those faces are the planes x = 0
+and x = 2e-4, parallel, 2e-4 apart, inside the edge's 1e-3 reach; the heal moved neither, and the box was this thin
+before the heal, when the same pair had no shared edge and the check read it by its coincident rule, clean. So the
+heal leaves no new near-tangency: the faces are one surface to the check, and the classifier's tie (both leave the
+edge in one direction with bend 0) was asked to order faces that have no order.
+- scx-check `cross::pair`: a tied fold no longer returns at once. Where both surfaces are analytic and the closed
+  forms answer `Coincident` with a piece of width at the pair's reach (the same test the coincident rule uses), the
+  pair goes on to that rule, each face's unshared edges scored against the other's `sd`; the closed form is asked
+  once and reused. Any other tied pair (a NURBS face, surfaces not one) stays `FacesTangent`. No tolerance moves.
+- Test: the truths case now asserts nothing undecided, and that the wide faces are parallel planes the box's
+  thickness apart (fails on main: one `FacesTangent`).
+- Cost (whole truths case, heal and both checks, instructions:u, best of 3, one pinned core): 34.45M -> 43.29M. The
+  added work is the coincident scoring of the pair the check used to leave undecided; it is what the same pair cost
+  before the heal. Only pairs that were `FacesTangent` reach it.
+- retries: none. slow-downs: +8.8M on the case above, a pair now decided instead of left undecided. sampled: none.
+  solidcore bugs: none. pin-shape: none (scx-check's own classifier; the pin has no such rule).
+- CI on the first tip found what the rule now reads: four fillets_pin_tests bodies (pin test
+  `smooth_end_across_sloped_step_builds_without_crossed_faces`, both mirrors, r 5 and 15), each a
+  `FacesTangent` warning before, are `FacesCross`. The cheek's side face (plane x = 4 or 16) keeps the slope
+  segment from the step down to the round's section arc as an edge it shares with the round's end cap, and the cap
+  covers the whole lens between the corner lines and the arc. So below the step the two faces doubly cover the lens,
+  with void on both sides, up to 2.83 mm deep at r 15. That is a true overlap and the volume hides it. A pin probe of
+  the mirror r 15 body shows the pin trims the side face at the arc and caps only above the step (y >= 0). So the
+  pin is right and scx's blend is wrong: row PF2525, listed in checks::KNOWN for the four cases. No docs/12 entry.
 ## certify-knot-corner slice 1 as built (12-06, area-certify-knot-corner-1): a vertex beside two knot lines keeps its point (PF2507)
 - **Cause.** `March::certify` (`scx-ssi` `general/march/certify.rs`) cuts a span at a knot line it crosses. Where the
   corrector's solved cut lands within the resolution of an end that already lies exactly on another knot line
