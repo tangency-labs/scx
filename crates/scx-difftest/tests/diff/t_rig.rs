@@ -175,7 +175,7 @@ fn call(
     doc: &Document,
 ) -> Result<Vec<Brep>, scx_rig::Land> {
     let params = tree(params).map_err(scx_rig::Land::Input)?;
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
