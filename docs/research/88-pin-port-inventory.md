@@ -69388,11 +69388,15 @@ fillets_corpus_progress 5032.92G -> 5032.23G (-0.014%); blend_replay_progress 88
 forced Defer (outcomes, topology and verdicts as under Prove). The fits are a small part of each run
 (fast-mode-3's probe: rig fit_pcurve about 5 s of about 40 min), so the op saves little; a deferred
 use hands the check no proof, and the check proves the whole use again, which costs more than the
-span proofs skipped. So the boolean writers are not switched (they would cost 5% more under Defer).
+span proofs skipped. The fast-mode case is the op alone (no Full check), so the op was measured alone
+too (same setup, the Full check's proof and gap findings skipped for the measurement only):
+booleans_corpus_progress 1352.38G -> 1344.62G (-0.57%); rig_corpus_progress 4992.42G -> 4999.52G
+(+0.14%). The op alone is flat, short of the several percent that would pay for threading `Proofs`
+through scx-boolean imprint and build, so the boolean writers are not switched (slice 2 skipped).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
-Prove (no added work); under Defer the whole run (op plus Full check) costs up to +5.03% (booleans,
-forced) and +1.69% (rig, forced), the check proving the uses the writer no longer proves; op-only not
-measured separately. solidcore bugs: none. pin-shape: none.
+Prove (no added work); under Defer the op alone is flat (booleans -0.57%, rig +0.14%, forced) and the
+whole run (op plus Full check) costs up to +5.03% (booleans, forced) and +1.69% (rig, forced), the
+check proving the uses the writer no longer proves. solidcore bugs: none. pin-shape: none.
 
 
 ## ssi-contact-7 slice 1 as built (12-06, area-ssi-contact-7-1): a wide node group proved a crossing tangency is a node (PF2513)
