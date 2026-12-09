@@ -1556,3 +1556,43 @@ fn an_edge_meeting_a_half_turn_net_read_as_a_cylinder_on_its_far_side_meets_only
         assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
     }
 }
+
+/// PF2242 open item: an edge lying on a half-turn net's read cylinder all the way round (a
+/// coaxial can's rim) lies on the net only over the net's half; the span on the far half is
+/// no part of the face. Closed-form volumes every way.
+#[test]
+fn a_rim_lying_on_a_half_turn_net_read_round_its_whole_turn_spans_only_the_wall() {
+    let doc = Document::default();
+    let (r, h) = (3.0, 6.0);
+    let half = run(
+        &cyl([0.0; 3], Z, X, r, h, doc),
+        &cuboid([0.0, -r - 1.0, -1.0], [r + 1.0, r + 1.0, h + 1.0], doc),
+        BooleanOp::Subtract,
+        doc,
+    )
+    .unwrap();
+    let half = curved(&half);
+    assert!(
+        half.faces()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
+        "the wall is a net"
+    );
+    // A whole can on the same axis and radius, from z 2 to 8: its rim at z 2 lies on the
+    // net's read cylinder all the way round, on the net over half of it.
+    let can = cyl([0.0, 0.0, 2.0], Z, X, r, 6.0, doc);
+    // Half the can (3 a), the can (6 a), their common part (half of z 2..6: 2 a).
+    let a = PI * r * r;
+    let union = a * (h / 2.0 + 6.0 - 2.0);
+    for (what, x, y, op, want) in [
+        ("union", &half, &can, BooleanOp::Union, union),
+        ("turned union", &can, &half, BooleanOp::Union, union),
+        ("common", &half, &can, BooleanOp::Intersect, a * 2.0),
+        ("cut", &half, &can, BooleanOp::Subtract, a * 1.0),
+        ("turned cut", &can, &half, BooleanOp::Subtract, a * 4.0),
+    ] {
+        let body = run(x, y, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        checked(&body);
+        let v = volume(&body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
+    }
+}
