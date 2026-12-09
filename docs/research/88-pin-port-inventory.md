@@ -68623,6 +68623,89 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
 
+## ball-judge-1 port slice 1 as built (12-06): PF2500, the scan judges Newton's section
+The pin's `ball_is_regular_scan` judges each station at its `f64` section (`ball_section_at`, then `judge_ball_at`);
+scx's scan took `station_from(..).ok()`, so a station whose Krawczyk proof failed was never judged, and whether the scan
+judged a station hung on the proof (a face's tighter enclosure, PF2475, proves knife-edge stations main leaves
+unproved). Now:
+- `scx_blend::trace::ball_regular::section_at` gives Newton's unproved section (`Blend::feet_from`, kept where at most
+  `SETTLED` of the tolerance is left of its system, as `sections.rs` keeps an unproved section); `judge` reads a
+  `FeetNear`. The scan's stations, `regular_at`/`limit_at`, `refine` and the margins' golden section all judge it.
+- The dip pass keeps the proof (`proved_section_at`): judging its trials on unproved sections moved the cross hole's named
+  size off the pin's (pt-053f3c996fecb966, pt-4af65457f7922955: 1.1087 against the pin's 0.6444 + the fit margin; the
+  pin probe names 0.6443571595102549): past the radius where the contacts' offsets touch, Newton settles on roots there
+  that prove nothing (PF2330's design). scx-idiom note, not a pin shape: the pin takes the `f64` section there too.
+- `FeetNear` carries `t` and `offsets`; `Station` keeps Newton's residual and gives its values as `Station::near`;
+  `Blend::progress` and `Blend::progress_below` read a `FeetNear` (one implementation for both callers).
+Mapping: pin `ball_regular::ball_section_at -> scx_blend::trace::ball_regular::section_at (whole: f64 section)`;
+`judge_ball_at -> judge (whole: f64 section)`; `seed_guesses -> seed_at (whole)`.
+Counts (fillets pin tests): pt-0157961e8bbe9232#0 and pt-62d2bfdbe5ba0d1b#0 setback NotPlanar -> built sampled (RibTrace;
+pin built). fillets corpus, fillets_bt, blend_replay: no change. pt-f3e98520707d64ab builds on main with this slice; under
+the PF2475 reference enclosure (area-offset-enclosure-1-1, SCX_OE=new) it still refuses trace_ball_folds: the margins'
+golden section closes on t = 0.85507428815 of that edge (NURBS spine, NURBS support extended to u = -1.83), where
+`Blend::progress` reads -4.37 while 3e-9 either side reads +0.96 and +0.11: a jump in the progress's series (read at
+the point through the support's patch), not a knife-edge radius. That is PF2475's to settle (its enclosure of the point
+series), not the judge's.
+Tests: `scx-surface` `blend::tests::unproved_feet_are_the_stations` (t, offsets and `Station::near` against
+`feet_from`, a ball and unequal offsets); `blend_exact::the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above`
+now reads `progress`/`progress_below` on the station's `near()`. Removed: none.
+retries: none (section_at's `.ok().filter(..)` and proved_section_at's `.ok()` are the pin's "no section: not judged", a
+route, not a retry). sampled: none new (the scan's refusals keep Owed::BallsFold / BallNotEnclosed). solidcore bugs: none.
+pin-shape: none.
+Cost (instructions:u, whole case incl. record load and checks, one pinned core, best of 3; main 3e7fd7bd3 -> slice):
+pt-053f3c996fecb966 (refused, scan + dip) 2,682,130,344 -> 2,682,011,744; pt-f3e98520707d64ab 220.352G -> 219.943G;
+pt-45445d632c949c75 193.968G -> 193.827G; pt-0157961e8bbe9232 335.928G -> 334.234G (now built); pt-62d2bfdbe5ba0d1b
+314.394G -> 312.600G (now built). An unproved section costs about a fifth of a proved one; the scan now also judges
+stations whose proof failed (their progress series), which these cases do not show. slow-downs: none measured (all five
+at or under main). The pin's op: not measured for this slice (no change of route; the scan is the pin's).
+## split-band-1 slice 1 as built (12-06, area-split-band-1-1): strips of one surface in a row inside the band (PF2351)
+
+- **Cause.** The split suite (PF2350, after @dudedagger42's solidcraft-blend-track) splits the support face two or three times inside the round's band. `split_support::ahead` (PF996) merged a split out only where the ball's contact lay inside the face just past it. With two splits the face past the first is itself a strip, the contact lies one face farther, nothing was merged, the round was off the first strip and its face ran on smoothly into the next: `Unrolled { Off, Rollover }`. The pin's `cylinder_rollover_supports` also looks one face past the split, and fails these rows too (parity rows).
+- **Change (scx-blend `split_support`).** The walk goes on: from the asked edge, each strip's far split (unasked, clear of the contact's line by the zone, the contact's bound and the lines' tolerances, as before) is crossed to the next face of the same surface, until the face holding the contact; every split crossed is merged on the copy, in order, and the edges at each split's ends joined (`merged` takes the list; `split_back` passes its one split). The blend then runs once on that copy, which is the unsplit body. The first split is checked before the contact is read, as before.
+- **Lines moved (split suite).** Built, Full-clean, equal to the closed form and the unsplit body: box_2strips/3strips round and chamfer, lblock_2strips_floor/3strips_floor round and chamfer, lblock_2strips_wall round and chamfer (10 parity rows, the pin fails them). Left under PF2351: cylrim 2/3 strips side (a circular rim, outside the straight-edge section), box_slant_g2, corner3_slant_top_chamfer2.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::cylinder_rollover_supports -> scx_blend::split_support::ahead (replaced, as before; note extended: strips in a row)`.
+- Tests: 10 split-suite rows un-ignored (named above). Changed on purpose: scx-blend `past_split::a_second_split_stays_or_refuses` is now `a_second_split_stays_or_both_go`: its second half (two splits of the plate's cylinder wall at 0.3 and 0.8, both short of the contact) asserted the refusal, and now asserts the build, sound, at the unsplit volume (1e-11) with the unsplit blend's face, edge and vertex counts. None removed.
+- Cost: a case `ahead` declined before for the face beyond not holding the contact now walks one `beside` per further strip and one `side_on` per face; a case that merges does one face merge and two joins per split. No contact is read more often. Not measured as an op (the rows were refused before).
+- sampled: none. retries: none (one contact read, one blend; nothing is tried again). slow-downs: none measured; the added work is the walk above. solidcore bugs: none (the pin refuses, it does not build wrong). pin-shape: none.
+## split-overlap-1 port slice 1 as built (12-06, area-split-overlap-1-1): tools' cuts sharing part of a stretch (PF2456)
+
+- Pin route: the pin's split merges one tool's curves at a time (`merge_curves_on_surface`); a later curve's stretch
+  along an edge an earlier curve made classifies onto that edge, and the rest of the curve splits the face as usual.
+  scx's one-pass `split_faces::crossed` refused any pair of cuts that share part of a stretch
+  (`SplitRefusal::ToolsOverlap`).
+- Built (scx-boolean `split_faces::crossed`, one path): a pair found to share part of a stretch is parted at the
+  stretch's ends: each end of one cut lying inside the other, and, where the cuts were met in space by
+  `Curve::meetings`, the overlap stretches' ends and the points met besides (`Meet::AlongTo`). After the marks part the
+  cuts, `shared_pieces` makes each piece of the later cut that is the same stretch as a piece of the earlier one
+  (`same_stretch`, as for whole twins) one cut naming both tools. `ToolsOverlap` stays for a whole closed cut, or a
+  pair with no such point or no shared piece.
+- Ledger: `solidcore_ops::split::split_faces` note (state unchanged, ported).
+- PF2456 case: the x = 20 end wall's ring is cut by the r4 round's extended ring (a NURBS section that loops in the
+  wall's plane) and the top plane's ring (the line z = 10). They are not on one stretch: `Curve::meetings` gives three
+  crossings and one near-tangent touch (an overlap 3.6e-3 long, within the coincidence 1e-5, proved along). The pair is
+  now parted there. The shell then refuses later, in the same split's stage 5: a `Trace` defect on that face, reported
+  as `Unsupported(Nurbs { site: Imprint })` by `on_rim`. The pin itself refuses this shell (`Collapses`). Left on
+  PF2456.
+- Cost: no added work for pairs that do not overlap; an overlapping pair adds the marks and one `same_stretch` per
+  piece pair (was a refusal).
+- Tests: scx-boolean `split_faces::tools_sharing_part_of_a_stretch_share_one_edge` (replaces
+  `tools_sharing_part_of_a_stretch_are_refused`, removed on purpose: it proved the refusal this slice replaces). It
+  covers a strip ending inside the plane's cut and a strip with both ends inside, in both tool orders, with areas
+  50/50 and the shared piece naming both tools. Also `split_faces::a_nurbs_cut_running_along_a_plane_s_for_a_stretch`
+  (a degree-1 patch along x = 5 from y = 3 to 7, leaving at both ends; areas 1.6875 x 2 and 48.3125 x 2 in closed
+  form; both orders).
+- sampled: none. retries: none. slow-downs: none measured (only pairs that refused before do more). solidcore bugs:
+  none. pin-shape: none.
+## ssi-contact-6 slice 1 as built (12-06, area-ssi-contact-6-1): the field path's crossings bounded away from a proved node (PF2498, PF2491 op side)
+
+- **What.** scx-ssi `general::field`: a crossing run the field path writes as its dense cubic (an end at a crossing node, `Proof::Cubic`) now carries `Certificate::away`, as the march's `certify` does. The node is first proved a common tangency of crossing kind (`touch_end` at the node's point, size 0, the trace's floor; once per node), reach `e`. From each node end, the spans whose own bound (vertex bounds + cubic deviation + chain sag + rounding, as `branch` bounds every span) passes the caller's aim are the node's run: a ball about the proved node holds them (radius: farthest vertex + deviation, rounded up) and they are bounded by `e + radius` (the march's bound by a node). The rest keep their own bound (`Away::within`); the branch's whole bound is the larger of the two where that is tighter than before. No vertex is added: the trace's vertices already run to within `1e-7` of the node, so no split is needed (the field path has no corrector floor there); the cost is one `touch_end` per crossing node and a pass over each node-ended run.
+- On 26766's section (`node_join::pair`, the replacement's ask, aim `1.25e-6`): each crossing's whole bound `2.54e-4` -> `9.78e-5` / `1.82e-4`, within `1.19e-6` / `9.5e-7`, balls `8.8e-5` / `1.72e-4` about the proved node (`1.9e-6` from the pin's node), `e = 1e-5`.
+- scx-local `replace`: the op records a vertex inside a node ball from the branch's `Away` (`NodeRun`, `NodeRunPastLimit`, from ssi-contact-5's wip, with no second ask: `marched_through` and `crossings_box` are not ported).
+- **26766#2.** Builds on main and on this branch (rig: built, check warned). The one undecided item on both is f3 x f5 `SsiRefused Unresolved` at a square of size `1.96e-4`, `0.5` mm from the node (90.9515, 31.9098, 36.1803), not the node run. The op's raise does not fire on 26766.
+- Tests: scx-ssi `node_join::field_path_crossings_are_bounded_away_from_their_proved_node` (the balls at the proved node, within the aim, the curve outside the balls checked against both surfaces at 401 samples); scx-local `node_run_tests::a_vertex_inside_a_node_ball_covers_the_node_run`. Removed: none.
+- Cost (instructions:u, one pinned core): scx-ssi lib tests 1,468,972,362,656 -> 1,468,849,827,268 (-0.008%, noise); 26766 rig case 269.29e9 -> 269.32e9 (+0.01%).
+- sampled: none. retries: none. slow-downs: none measured over noise (one `touch_end` per crossing node). solidcore bugs: none. pin-shape: none.
+
 
 ## repin-setback-2 port slice 1 as built (12-09, PF2488): curved-corner least setbacks checked against the pin
 
@@ -68667,6 +68750,12 @@ Tests: `extrusion::tests::a_rounded_side_is_one_side_and_a_bow_is_not` (added). 
 sampled: none. retries: none. slow-downs: none (408 budget units on the plate, inside its budget). solidcore bugs:
 `straight-corners-keep-rounded-runs`. pin-shape: PS60, the pin's per-step `eps / n` redone as the per-point `eps` bound.
 
+### PF2259, PF2257 as built (12-06, join-touching-1 slice 1, area-join-touching-1)
+
+- **PF2259 (join_touching radial order at tangent faces).** The code had already landed with PF2119 (BCK1-2, 14ab0e94d): `scx_stitch::touch::join_touching` orders the joined edge's four fins by `scx_brep::Draft::order_fins` (the Boolean's and the stitch's one radial rule, bends for faces leaving in one direction), and the private angle-only `radial`/`TIED` copy is gone. The drafted 12-08 patch is that change; nothing of it was left to apply. This slice adds the tangent-along-a-line test it waited for: `scx-import-sc tests/open.rs` `copies_whose_faces_leave_tangent_along_the_line_join_in_order_of_their_bends`. A unit cylinder (its seam the touch line) saved beside a box whose face x = 1 leaves the line in the wall's direction, on either side of the seam (+y and -y), each record order, split and shared ends (8 records, a two-record merge helper `merged`): one edge of four fins, Full check clean, volume pi + 1 to 1e-9. The angle-only order returned "tied" here and left the body as written.
+- **PF2257 (STEP bodies with two edge copies).** Copies written alike (one curve over one interval between the same two `VERTEX_POINT`s) were already one edge as they are read (PF1070, `Assembler::add_edge`, radial order by wedges). Copies on two spellings of the line (another `LINE` origin, or any curve within coincidence) stayed two 2-fin edges. `scx_step::build::finished` now runs `join_touching` once on every built body before the import check (`joined_touching`): the absorbed edge's and vertices' file entities are listed against the kept ones in `Built::edges`/`vertices`, each pair is noted `Note::CopiesJoined { edges }`, and a join past a copy's reach is a `Raise` with the new `GapKind::CopyToCopy`. Test: `scx-step tests/analytic.rs` `a_solid_written_with_two_copies_of_its_touch_line_is_one_edge_of_four_fins` (#26967's wall and plate as one closed shell, copies alike and respelled: 12 faces, 23 edges, 14 vertices, one four-fin edge, import and Full check clean, volume 200; main gave 24 edges on the respelled file). A shell whose two sides have their own `VERTEX_POINT`s at the line's ends is refused at assembly (`ShellNotConnected`) before any join, on main and here; not changed.
+- **Mapping.** `solidcore::boolean::api_brep::glue_self_touching_edges -> scx_stitch::touch::join_touching` (replaced; now called by `scx_import_sc::open` and `scx_step::build::joined_touching`); `glue_copies_sharing_ends` (replaced, tangent test added).
+- **Pin tests.** None new for this slice: the pin's #26967 tests are in open.rs (PF2176). `curved_pockets_touching_along_a_vertical_spline_edge_cut_after_round_trip` (#20422) needs the pin's record round trip to write the copies; listed in coord/test-gaps.md.
 ## boolean-pin-results-1 slice 1 as built (12-06, area-boolean-pin-results-1)
 
 **Rows.** PF2248 (the eight 17118 wedge joins). These pin_tests cases are on the check's slow
@@ -68740,3 +68829,10 @@ Tests: scx-surface net `a_deferred_net_is_the_sampled_fit_marked_deferred`,
 sampled: none (BlendNet is a Deferred kind, listed apart). retries: none. solidcore bugs: none.
 pin-shape: the deferred net is the sampled fit with a second refinement tag (`How::Deferred`) rather
 than an scx-idiom estimate type; see the report.
+### chain-closed-1 slice 1 as built (12-06, area-chain-closed-1): PF2209 closed rim vs split rim
+
+- **What.** The behaviour came in with repin-blend-3 slice 1 (RBL3-1): `scx_bodyq::tangent_edge_chain` reads a closed edge through a chain vertex both ways. This slice checks the decision against the pin and adds the split-rim test. Pin: ops `tangent::edge_walk` asks kernel `query::edge_turn::turn_at`, whose `leaving` is `None` for a closed edge, so the pin's walk never enters a closed edge; on SolidCraft #26813 it reaches the rim only because the pin's Boolean splits it at the touch point. Decision (most concretely correct wins): the closed edge through V is valid topology and the same point set, so the chain takes it whole; the answer is the pin's chain with the rim whole in place of its two pieces, and the pin's own 4-edge answer when the rim is split. Swap-time note added (the edge list differs from the pin's: 3 edges against 4).
+- **Mapping.** `solidcore_ops::tangent::edge_walk -> scx_bodyq::tangent_edge_chain` (whole, unchanged by this slice).
+- **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
+- **Cost.** Test-only; no kernel change.
+- sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.

@@ -46,7 +46,7 @@ use scx_num::extent1d::Extent1d;
 use crate::corner::BlendOptions;
 use crate::insert::{blend_placed, reported};
 use crate::plan::BlendAsk;
-use crate::split_support::{Merged, merged, splits_at};
+use crate::split_support::{Crossed, Merged, merged, splits_at};
 use crate::{Blended, InsertError};
 
 /// The body with a split taken out, and the split's curve to put back.
@@ -211,7 +211,8 @@ pub(crate) fn ahead(
                     {
                         joins.push(w);
                     }
-                    if let Some(on) = merged(body, asks, split, &joins, asked, cx) {
+                    let crossed = [Crossed { split, joins }];
+                    if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                         return Some(PutBack {
                             on,
                             curve: curve.clone(),

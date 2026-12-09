@@ -451,9 +451,10 @@ fn a_spline_prism_s_nurbs_round_shells_tangent_to_its_wall() {
 /// PF2456: the same prism with its three straight top edges rounded 1 as well (the pin's
 /// body 2543.6286492012127). The pin opens the record with the round as its NURBS form and
 /// refuses the shell by 2 (`Collapses`, radius 1 under 2; its own blend route builds
-/// 1646.3851922389504). scx refuses it too, by another cause: the r1 rounds drop, and the
-/// extended rebuild's rings meet the spline wall's ring and the end wall unresolved at the
-/// corner `(0, 10, 6)` (PF2456).
+/// 1646.3851922389504). scx refuses it too, by another cause: the r1 rounds drop, and in the
+/// extended rebuild the r4 round's extended ring cuts the `x = 20` end wall's ring in a
+/// section that loops and crosses itself twice, so the split's imprint does not trace
+/// (`Unsupported(Nurbs { site: Imprint })`, PF2456).
 #[test]
 fn a_spline_prism_s_nurbs_round_with_rounded_rims_refuses_as_the_pin() {
     let body = opened("spline_prism_r4_top");
