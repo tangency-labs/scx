@@ -66515,3 +66515,39 @@ undecided). pin-shape: none.
 - sampled: none. retries: none. solidcore bugs: none (scx's own follow bound).
 - slow-downs: none; a cheaper follow wherever the parametrisations differ.
 - pin-shape: none.
+
+## sc-hangs-4 slice 2 as built (12-09, area-sc-hangs-4-3): a corner ball where a side band is cut short (PF2392)
+
+scx-only; the pin has no band or ball proof, so no ledger row moves.
+- **Repro.** A private SolidCraft loft body: one NURBS surface per section span (faces 10-17), joined smoothly at
+  the knots, the next span's face trimmed higher at the bottom. Full check with `PlainCx::with_budget(1e6)` ended with
+  7 adjacent loft pairs `Exhausted` (445,679 units); SolidCraft passes `u64::MAX` and it never ended.
+- **Boxes per depth.** Two separate causes.
+  - Six pairs separate slowly. Each asked part (a face's box less its 0.41 mm band, against the other's box) is
+    15-60 mm long along the joint and about 0.41 mm from the other across it, where the faces part at second order.
+    A `loops` call that does not prove apart costs about 325 units (halving 55-63, the trial solve 256, then
+    `critical_gap` and a split). Pieces went down to 8-32 mm; 18-800 `loops` calls a pair, 45k-300k units each. They
+    end; they need more than a 1e6 check's share.
+  - Pair (11, 12) did not end. Face 11's box runs about 2 mm below the shared edge's start along the joint, so its
+    side band is cut to the edge's stretch (row PF1503) and the strip past it is asked with the rest of the box,
+    against face 12's whole box, which reaches below the vertex too (its lower trim dips). Past the edge's start the
+    two surfaces go on touching along the joint's line, outside face 12. The search ran along that line: 10,856
+    `loops` calls, pieces about 1e-3 mm at depth 10, uv `u` within 6e-5 of the joint and `v` within 1e-5 of the
+    vertex. At 1e8 it stopped `Exhausted` at 4,391,286 units (59 s); at `u64::MAX` it was still running at 33,000
+    calls when stopped.
+- **Rule.** The corner ball (module doc of `cross`, "Corners decided first") is now also proved at a vertex where a
+  shared edge's side band is cut short of either face's box at that end (`Strip::cut_short_at`, the end of the
+  stretch nearer the vertex's foot). It was proved only at a tube's dropped run. The ball's shared-edge case bounds
+  the points along the edge inside it, and its hole takes the touch out of the asks. Decided from the bands before
+  anything is asked. No tolerance, no retry.
+- **Cost (one core, whole probe incl. reading the record, budget 1e8; one binary, the rule off and on).** Loft
+  body: 4,391,286 units with (11, 12) `Exhausted` -> 1,009,045, none undecided; instructions:u 1573e9 -> 307e9;
+  wall 58.5 s -> 13.2 s. The tapered-hole pattern body of slice 1: 545,015 units both ways, same 16 refusals.
+  At 1e6 the loft still ends with the six slow pairs `Exhausted` (below).
+- **Test.** `faces_cross_shared::walls_joined_smoothly_past_both_boxes_are_clean` (own sheet: a plane's wall and a
+  cylinder's leaving it smoothly along the shared line, both as NURBS images, both boxes running 1 mm past the line's
+  start): clean
+  within 200,000 units; without the rule the pair is refused at the edge's start (`SsiRefused`, `Untraced`). None removed.
+- sampled: none. retries: none. slow-downs: one more corner ball proved at each vertex where a side band is cut
+  short (PF1503/PF1629 edges); counts above. solidcore bugs: none. pin-shape: none.
+- **Left.** The six slowly separating pairs (about 1.4M units on the loft body); see the slice report.
