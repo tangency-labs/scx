@@ -68050,3 +68050,19 @@ end was snapped, and only on a face a snapped edge bounds.
   narrowed. A rewrite there too would need a scan of every raised vertex on every hold.
 - The trim's own miss is not held to `max_gap`, as in the pin (its test rebuilds a 0.5 mm
   stale trim at `max_gap` 0.2): the rewritten use is the edge's own image.
+- PF2496 item (3), the +9% reported for slice 2's along-line test (15.04M -> 16.42M): not
+  reproduced. Same host, same build, one pinned core, best of 3, the one test alone: main
+  3e7fd7bd3 14.881M, slice 1 7ead3b695 14.971M, slice 2 03ec0a780 14.978M (+0.05% on slice
+  1). The 16.42M figure was not from a like-for-like build.
+Tests (`scx-repair/tests/snap_ends.rs`): `a_stale_trim_at_a_wide_vertex_on_a_plane_is_written_again_with_no_end_off`
+(the pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`, 0.5 mm at `max_gap` 0.2),
+`a_stale_trim_at_a_wide_vertex_on_a_nurbs_face_is_written_again_with_no_end_off`,
+`a_stale_trim_on_a_face_no_snapped_edge_bounds_is_written_again` (item 4),
+`a_vertex_still_wide_once_its_ends_are_snapped_is_refused_on_the_limit` (test gap: VertexLimit).
+Removed: none. Test gap NotClear/TooShort/partners still open.
+Cost (instructions:u, whole test, one core, best of 3, slice 2 -> this): along-line 14.979M ->
+14.983M, end past the gap 17.799M -> 17.801M, wide vertex no end off (refused) 5.8897M ->
+5.8919M (+0.04%), slot-wall snap 85.017M -> 85.020M, NURBS stale trim at a snap 71.852M ->
+71.848M, NURBS snap 71.296M -> 71.309M (+0.02%). The stale-only cases refused NoEndOff before.
+sampled: none (fits certified, an unproven one refused). retries: none. slow-downs: one scan of
+the uses at each held vertex (under +0.04% above). solidcore bugs: none. pin-shape: none.
