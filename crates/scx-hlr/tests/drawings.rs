@@ -1329,6 +1329,122 @@ fn two_touching_boxes_draw_each_shared_edge_once() {
     assert_eq!(seen, 4);
 }
 
+/// Seen along their axes, each round hole's two rims are one circle on the sheet, and the
+/// far rim lies under the near one. A plate of many holes is the scaling case of the cover
+/// test (PF2569): a rim is cut into thousands of chords at the zone, and each chord is judged
+/// only against the coverer's chords near it, so the drawing stays linear in the rims.
+#[test]
+fn each_holes_far_rim_lies_under_its_near_rim_seen_along_the_axes() {
+    let doc = Document::default();
+    let (r, t) = (6.0, 4.0);
+    let (nx, ny) = (6, 4);
+    let holes: Vec<Hole> = (0..nx * ny)
+        .map(|k| Hole {
+            centre: [
+                10.0 + 15.0 * f64::from(k % nx),
+                10.0 + 15.0 * f64::from(k / nx),
+            ],
+            radius: r,
+        })
+        .collect();
+    let size = [15.0 * f64::from(nx) + 5.0, 15.0 * f64::from(ny) + 5.0];
+    let plate = made::plate(&Frame::WORLD, size, mm(t), &holes, &doc)
+        .unwrap()
+        .body;
+    let bodies = [(&plate, Frame::WORLD)];
+    for dir in [v(0.0, 0.0, -1.0), v(0.0, 0.0, 1.0)] {
+        let d = draw(&bodies, &view(dir));
+        let rims = edge_circles(&bodies, &d, 0);
+        assert_eq!(rims.len(), 2 * holes.len(), "{dir:?}");
+        let mut under = 0;
+        for (l, c) in &rims {
+            let o = c.frame().origin();
+            // the rim nearer the eye: z = t looking down, z = 0 looking up
+            let near_z = if dir.z < 0.0 { t } else { 0.0 };
+            if (o.z - near_z).abs() < 1e-12 {
+                assert!(
+                    l.spans.iter().all(|s| s.cover == Cover::Drawn),
+                    "{dir:?}: {l:?}"
+                );
+                continue;
+            }
+            let twin = rims
+                .iter()
+                .position(|(_, m)| {
+                    let q = m.frame().origin();
+                    (q.z - near_z).abs() < 1e-12 && fmath::hypot(q.x - o.x, q.y - o.y) < 1e-12
+                })
+                .map(|k| &rims[k].0)
+                .expect("the near rim");
+            let twin_at = d
+                .lines
+                .iter()
+                .position(|m| core::ptr::eq(m, *twin))
+                .unwrap();
+            assert!(
+                l.spans
+                    .iter()
+                    .all(|s| s.cover == Cover::Under { line: twin_at }),
+                "{dir:?}: {:?}",
+                l.spans
+            );
+            under += 1;
+        }
+        assert_eq!(under, holes.len(), "{dir:?}");
+    }
+}
+
+/// How many placed cylinders [`a_row_of_cylinders_seen_down_their_axes_draws_each_far_rim_under`]
+/// draws.
+const ROW: usize = 64;
+
+/// A row of placed cylinders seen straight down their axes: each one's two rims are one
+/// circle on the sheet, and the far rim lies under the near one (the scaling case of PF2569,
+/// where every rim's thousands of chords were judged against every chord of its twin).
+#[test]
+fn a_row_of_cylinders_seen_down_their_axes_draws_each_far_rim_under() {
+    let doc = Document::default();
+    let axis_y = Frame::new(p(0.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0)).unwrap();
+    let body = made::cylinder(&axis_y, mm(5.0), mm(20.0), &doc)
+        .unwrap()
+        .body;
+    let bodies: Vec<(&Brep, Frame)> = (0..ROW)
+        .map(|k| (&body, at(p(20.0 * k as f64, 0.0, 0.0))))
+        .collect();
+    let d = draw(
+        &bodies,
+        &View::new(v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)).unwrap(),
+    );
+    let report = Report::of(&d);
+    assert_eq!(
+        (report.uncertain, report.pending_total()),
+        (0, 0),
+        "{report:?}"
+    );
+    for k in 0..ROW {
+        let rims = edge_circles(&bodies, &d, k);
+        assert_eq!(rims.len(), 2, "placement {k}");
+        // looking along +y, the rim at y = 0 is the near one
+        let (near, far) = if rims[0].1.frame().origin().y.abs() < 1e-12 {
+            (rims[0].0, rims[1].0)
+        } else {
+            (rims[1].0, rims[0].0)
+        };
+        let near_at = d.lines.iter().position(|m| core::ptr::eq(m, near)).unwrap();
+        assert!(
+            near.spans.iter().all(|s| s.cover == Cover::Drawn),
+            "placement {k}: {near:?}"
+        );
+        assert!(
+            far.spans
+                .iter()
+                .all(|s| s.cover == Cover::Under { line: near_at }),
+            "placement {k}: {:?}",
+            far.spans
+        );
+    }
+}
+
 /// Ported from the pin: a 5 mm cube and a box 100 m away; coincidence is judged at the
 /// drawing's zone, not at a part of the scene's size, so none of the cube's seen edges is
 /// taken as lying on another.
