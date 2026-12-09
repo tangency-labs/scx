@@ -1910,12 +1910,22 @@ impl Procedural {
     /// nothing of where they lie (research 74 §89).
     #[must_use]
     pub fn net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
-        let bound = if self.exact_net().is_some() {
+        contains(&self.net.domain(), uv).then_some((&self.net, self.net_pad()))
+    }
+
+    /// How far this surface's points lie from its net's at the same parameters, over the
+    /// net's box: 0 for a surface that is exactly its net ([`Procedural::exact_net`], a
+    /// blend's, whose [`Procedural::bound`] is its gap to the rolling-ball surface it stands
+    /// for and says nothing of where its points lie, research 74 §89), else
+    /// [`Procedural::bound`]. What a reader of the net's control points (a hull, a patch, a
+    /// distance floor) widens them by.
+    #[must_use]
+    pub fn net_pad(&self) -> f64 {
+        if self.exact_net().is_some() {
             0.0
         } else {
             self.bound
-        };
-        contains(&self.net.domain(), uv).then_some((&self.net, bound))
+        }
     }
 
     /// The NURBS surface whose points this surface's are exactly, where its definition
