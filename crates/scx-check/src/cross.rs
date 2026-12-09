@@ -255,7 +255,9 @@
 //! a pair with a face whose accuracy on its net reaches the allowance: nothing read on that
 //! net can settle anything under it (a tapered extrusion's draft walls, fitted at about half
 //! the allowance, whose pairs asked so were left at the allowance, `Why::AtAllowance`, for
-//! more work than the refusal).
+//! more work than the refusal). Where the two nets' pads alone leave a shared edge no band,
+//! the bands read each face's definition instead, whose points are the face's (`band`
+//! module doc, "Procedural definitions", row `PF2461`).
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -435,7 +437,8 @@ pub(crate) fn run_pairs(
     let n = pairs.len();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
     // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
-    // pair it is in.
+    // pair it is in, and its bands read the same surface in every pair (its definition or
+    // its net, `pair`), keyed by whether it is the definition.
     let mut speeds = BTreeMap::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -674,15 +677,16 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
 }
 
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
-/// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face,
-/// for the pairs after this one.
+/// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
+/// and by whether it is read on a procedural face's definition (the bands, module doc,
+/// "Procedural faces as their nets"), for the pairs after this one.
 #[allow(clippy::too_many_arguments)]
 fn pair(
     body: &Brep,
     a: Face<'_>,
     b: Face<'_>,
     touch: bool,
-    speeds: &mut BTreeMap<FaceId, Option<band::AxisSpeeds>>,
+    speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -873,7 +877,7 @@ fn pair(
         // Each face's speeds over its box, as asked (the same net and box in every pair).
         let face_speeds = [(a, &nets[0], ea), (b, &nets[1], eb)].map(|(f, net, bx)| {
             *speeds
-                .entry(f.id())
+                .entry((f.id(), false))
                 .or_insert_with(|| band::axis_speeds(net, bx))
         });
         let (Some(ia_box), Some(ib_box)) = (
@@ -904,16 +908,43 @@ fn pair(
         } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
             band::Banded::default()
         } else {
+            // Where the nets' pads alone leave no band (`band` module doc, "Procedural
+            // definitions"), the bands read each fitted procedural face's definition that
+            // encloses its partials over the face's box: its points are the face's, so its
+            // bands carry no pad. Elsewhere they read the nets, a pad off (a drafted wall
+            // fitted within 1e-6, whose definition's enclosures are wider than its net's).
+            // Decided from the pads and the surfaces before anything is asked.
+            // perf: one definition `axis_speeds` per such face (kept for its other pairs),
+            // and the band proof's enclosures on the definition's formula in place of the
+            // net's, only on pairs whose bands the nets could not prove (row PF2461).
+            let by_definition = band::pads_leave_no_band(pads, allowed);
+            let read = [
+                (a, &nets[0], ea, pad_a, face_speeds[0]),
+                (b, &nets[1], eb, pad_b, face_speeds[1]),
+            ]
+            .map(|(f, net, bx, pad, net_speeds)| {
+                let own = if by_definition && pad > 0.0 {
+                    *speeds
+                        .entry((f.id(), true))
+                        .or_insert_with(|| band::axis_speeds(f.surface(), bx))
+                } else {
+                    None
+                };
+                match own {
+                    Some(sp) => (f.surface(), 0.0, Some(sp)),
+                    None => (&**net, pad, net_speeds),
+                }
+            });
             band::banded(
                 body,
                 [a, b],
-                [&nets[0], &nets[1]],
+                read.map(|r| r.0),
                 [ea, eb],
                 [&ends[0], &ends[1]],
                 [&ba, &bb],
                 &shared,
-                face_speeds,
-                pads,
+                read.map(|r| r.2),
+                read.map(|r| r.1),
                 allowed,
                 refused.then_some(ia_box),
                 budget,

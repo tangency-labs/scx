@@ -822,13 +822,12 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
     ];
     let plan = planned(&body, &asks);
     let corner = three(&plan);
-    assert!(matches!(
+    // unasked, the pin's convex N x N patch (row `PF2442`); the setbacks below are the
+    // ones the setback fill takes when a setback is asked
+    assert_eq!(
         classify(&body, &plan, &asks, corner, &BlendOptions::default()),
-        CornerRoute::ViaSetback {
-            why: SetbackWhy::Section,
-            ..
-        }
-    ));
+        CornerRoute::ConvexNxN
+    );
     let got = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
     // y shares the top with x (rail 1), z the side (rail 2); x's radius at the corner is its
     // larger offset, 2, so its default is 3

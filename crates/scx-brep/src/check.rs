@@ -13,7 +13,7 @@
 
 mod geometry;
 
-pub(crate) use geometry::joint_off_pole;
+pub(crate) use geometry::{ends_on_vertices, joint_off_pole};
 mod orient;
 pub(crate) use orient::shells_enclose;
 mod radial;
