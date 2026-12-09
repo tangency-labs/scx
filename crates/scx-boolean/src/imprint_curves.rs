@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Outcome};
-use scx_brep::{Brep, Changes, Draft, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -285,8 +285,8 @@ pub fn imprint_curves(
         }
     }
     // Merged points for stage 5: each with what of the face passes through it.
-    let points = merged(body, view, &pts, &frame, &mut budget, stop)?;
-    imprint_kept(body, face, points, &kept, cx, budget)
+    let (points, feet) = merged(body, view, &pts, &frame, &mut budget, stop)?;
+    imprint_kept(body, face, (points, feet), &kept, cx, budget)
 }
 
 /// `curves` with each whole line bounded to the plane face's uv box (widened by its own
@@ -327,11 +327,14 @@ fn clipped_lines(view: scx_brep::Face<'_>, curves: &[Cut]) -> Vec<Cut> {
 /// the regions the face became: what both routes, the plane's and the uv's, end with.
 ///
 /// A piece's end inside the face that no other piece reaches is a hanging curve,
-/// [`CutRefusal::Dangles`].
+/// [`CutRefusal::Dangles`]. `feet` are the curved NURBS edges of the face a point was placed
+/// on through its foot: what the build makes from them owes
+/// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot), recorded on the result as the
+/// Boolean records it (80 `BO23k` as built).
 pub(crate) fn imprint_kept(
     body: &Brep,
     face: FaceId,
-    points: Vec<Point>,
+    (points, feet): (Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>),
     kept: &[Piece],
     cx: &mut Cx<'_>,
     mut budget: Budget,
@@ -384,6 +387,7 @@ pub(crate) fn imprint_kept(
                 near: Length::ZERO,
             })
             .collect(),
+        feet,
         ..FaceFace::default()
     };
     let m = stage5(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
@@ -756,7 +760,11 @@ fn pieces(
 }
 
 /// The merged points of stage 5: each of `pts` moved onto the face's vertex it is within
-/// coincidence of, else on the edges of the face through it, else inside the face.
+/// coincidence of, else on the edges of the face through it, else inside the face; and the
+/// curved NURBS edges a point was placed on through its foot (owing
+/// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot), as the Boolean's feet do: the
+/// pin drops the point on the curve and builds on it, 80 `BO23k` as built; row `PF2351`).
+#[allow(clippy::type_complexity)]
 fn merged(
     body: &Brep,
     view: scx_brep::Face<'_>,
@@ -764,7 +772,7 @@ fn merged(
     frame: &Frame,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Point>, BooleanError> {
+) -> Result<(Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>), BooleanError> {
     let mut edges: Vec<scx_brep::Edge<'_>> = Vec::new();
     for lp in view.loops() {
         for u in lp.uses() {
@@ -780,6 +788,7 @@ fn merged(
     verts.dedup();
     let ops = Operands { a: body, b: body };
     let mut out = Vec::with_capacity(pts.len());
+    let mut feet = std::collections::BTreeSet::new();
     for &p in pts {
         let at = place(frame, p);
         let near = verts.iter().copied().find_map(|v| {
@@ -800,13 +809,12 @@ fn merged(
         let mut on = Vec::new();
         for e in &edges {
             let reach = ops.coincidence(recorded(e.accuracy()), None);
-            // A point on a curved NURBS edge is not read here yet: refused at the edge, as
-            // before (80 `BO23k` as built).
             if let Some(f) = edge_foot(*e, Side::A, at, reach, budget, stop)?
-                .map(|f| f.certified(e.id(), Side::A))
-                .transpose()?
                 && f.distance <= reach
             {
+                if f.owed.is_some() {
+                    feet.insert((Side::A, e.id()));
+                }
                 on.push(On::Edge {
                     edge: e.id(),
                     t: f.t,
@@ -828,5 +836,5 @@ fn merged(
             tangent: false,
         });
     }
-    Ok(out)
+    Ok((out, feet))
 }
