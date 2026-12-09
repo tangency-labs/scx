@@ -69893,3 +69893,22 @@ booleans corpus run: 3.048538e12 -> 3.048494e12 instructions (noise). booleans p
 1048 -> 1049 clean, no other change; corpus and rig unchanged.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## fast-mode-5 port slice 1 as built (12-06, area-fast-mode-5-1): fast-mode-4 slice 2 landed on BOP1-1's tube (PF2481)
+
+fast-mode-4 slice 2 (given trims deferred under `Proofs::Defer`) rebased onto PF2240 (BOP1-1), which
+holds a given trim to the edge's reach plus the face's own tolerance (`Draft::fitted_loops_in_face`, the
+pin's Edge test 13 tube) rather than plus the zone. The deferral now uses that same tube: a trim seen at
+most `s` off its edge, with `2 s` within `re + face`, records `2 s` as `Deferred { PcurveEdgeGap }`; seen
+nearer the tube, or off it, it is searched as under Prove, so a `PastReach` refusal is always proved.
+Under Prove `given_bound` is main's (the Defer branch reads a flag that is false; the tube is computed
+once, as on main). Test: `pcurve::a_given_pcurve_under_defer_states_twice_what_it_saw` now asserts the
+tube (deferred to 0.45 of it, proved at 0.6 and 0.75 of it, refused at 1.5 of it alike under both
+modes) and a face tolerance of three zones widening the tube for the deferral as for the proof.
+Removed: none. Checks: scx-brep, scx-import-sc and scx-boolean tests pass; pin_tests_booleans_progress
+passes under Prove and under forced Defer (the writer's Proofs forced to Defer at every caller, for the
+measurement only). Op-only cost (booleans_corpus_progress, instructions:u, the check's findings
+skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10.10%; fast-mode-4's
+-10.05% on the zone rule).
+sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
+work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
