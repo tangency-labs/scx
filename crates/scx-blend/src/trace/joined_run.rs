@@ -1,0 +1,237 @@
+// Written for solidcorex. Apache-2.0.
+
+//! One run over a group of a chain's faces on the same two supports (row `PF2489`): the pin
+//! builds one fillet geometry per smooth edge sequence (`create_smooth_edge_sequence`,
+//! solidcore-blend `fillet_executive/p1.rs`) and splits it into faces by the rails'
+//! classification intervals (`split_fillet_geom`, `fillet_solver/p1.rs`), so the faces of
+//! consecutive links that sit on the same two supports, each meeting the next at a Join, are
+//! pieces of one surface. Here the first member's run is marched on, on the spine joined
+//! from its link across the group's other links ([`super::join_link`], lines and conics
+//! too), to the group's far end, with both rails on their supports continued as
+//! [`super::past_end`] marches them: the members' rails all lie on those two faces, so over
+//! the group's span the continued supports are the faces. The first member's own parameter
+//! is the spine's; each later link is read through its joint's map.
+
+use super::{Run, Tracer, join_link, own_closes, placeholder};
+use scx_brep::{Brep, EdgeId};
+use scx_curve::Curve2;
+use scx_num::budget::{Budget, Stop};
+use scx_nurbs::Approach;
+use scx_surface::blend::{Blend, RailSpan, Spine, rail_curve_closed};
+
+use crate::TraceError;
+use crate::chain::curve_of;
+
+/// The run over a group ([`joined_run`]) and, for each link after the first, the spine
+/// parameter at that link's own parameter.
+pub(crate) struct JoinedRun {
+    pub(crate) run: Run,
+    /// Per link after the first, in order: `(joint, at, scale)`, the link's own parameter
+    /// `u` read at spine parameter `joint + (u - at) / scale`.
+    maps: Vec<(f64, f64, f64)>,
+}
+
+impl JoinedRun {
+    /// The spine parameter of the group's link `i` (0 the first) at its own parameter `u`.
+    pub(crate) fn t(&self, i: usize, u: f64) -> Option<f64> {
+        if i == 0 {
+            return Some(u);
+        }
+        let &(joint, at, scale) = self.maps.get(i - 1)?;
+        Some(joint + (u - at) / scale)
+    }
+}
+
+/// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
+/// `links` in order (each across the vertex the one before ends at), to spine parameter
+/// `to` (the module docs). `None` where the group is not one smooth spine
+/// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
+/// spine joined already, or the march does not reach `to`: its faces are then built each on its
+/// own net, as before.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn joined_run(
+    body: &Brep,
+    first: &Run,
+    end: usize,
+    links: &[EdgeId],
+    to: impl Fn(&JoinedRun) -> Option<f64>,
+    size: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<JoinedRun>, TraceError> {
+    match march_joined(body, first, end, links, to, size, tol, budget, stop) {
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(None),
+        ok => ok,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn march_joined(
+    body: &Brep,
+    first: &Run,
+    end: usize,
+    links: &[EdgeId],
+    to: impl Fn(&JoinedRun) -> Option<f64>,
+    size: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<JoinedRun>, TraceError> {
+    let e = first.edge();
+    if first.closed.is_some()
+        || first.closes.iter().any(Option::is_some)
+        || !first.blend.spine().is_single()
+    {
+        return Ok(None);
+    }
+    let (Some(from), Some(last)) = (first.spans.first(), first.spans.last()) else {
+        return Ok(None);
+    };
+    let (_, edge_t) = curve_of(body, e)?;
+    // the spine joined across the links, each from the far end of the one before
+    let mut spine = Spine::from(first.blend.spine().own().clone());
+    let (mut link, mut at_end) = (e, end);
+    let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
+    let mut maps = Vec::with_capacity(links.len());
+    for &next in links {
+        let shared = body
+            .edge(link)
+            .ok_or(TraceError::NoEdge { edge: link })?
+            .ends()
+            .get(at_end)
+            .copied()
+            .ok_or(TraceError::NoEdge { edge: link })?;
+        let Some((joined, far)) =
+            join_link(body, link, &spine, joint, shared, end == 1, next, size)?
+        else {
+            return Ok(None);
+        };
+        let piece = if end == 1 {
+            joined.after().last()
+        } else {
+            joined.before().last()
+        };
+        let Some(p) = piece else {
+            return Ok(None);
+        };
+        maps.push((p.joint, p.at, p.scale));
+        // the next join is at the far end of this link, the end away from the vertex shared
+        let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
+        at_end = usize::from(edge.start().id() == shared);
+        (spine, link, joint) = (joined, next, far);
+    }
+    let mut out = JoinedRun {
+        run: first.clone(),
+        maps,
+    };
+    let Some(limit) = to(&out) else {
+        return Ok(None);
+    };
+    let dir = if end == 0 { -1.0 } else { 1.0 };
+    let (t0, span) = if end == 0 {
+        (from.t()[0], *from)
+    } else {
+        (last.t()[1], *last)
+    };
+    if !((limit - t0) * dir > 0.0) {
+        return Ok(None);
+    }
+    let blend = Blend::new(
+        first.blend.supports().clone(),
+        spine,
+        first.blend.size(),
+        first.blend.section(),
+    )
+    .map_err(|cause| TraceError::Blend { cause })?;
+    let tracer = Tracer {
+        body,
+        edge: e,
+        faces: first.faces,
+        blend,
+        edge_t,
+        tol,
+        scale: 0.0,
+        entry: None,
+        vanish: [None, None],
+        zeros: [None, None],
+        runs_out: [false; 2],
+        settles: false,
+        past: [true, true],
+        unrolled: [None, None],
+        swapped: [None, None],
+        sampled: first.sampled,
+    };
+    // each rail's control at the span's end the march leaves from
+    let seeds = span
+        .controls()
+        .map(|[a, _, _, b]| if end == 0 { a } else { b });
+    budget.charge(1)?;
+    let station = tracer
+        .blend
+        .station_from(t0, seeds)
+        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    budget.charge(1)?;
+    let k0 = tracer
+        .rail_knot(&station, Approach::Above)
+        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    let leg = tracer.march(&k0, dir, limit, None, budget, stop)?;
+    if leg.out || leg.reached != limit || leg.spans.is_empty() {
+        return Ok(None);
+    }
+    let run = first;
+    let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
+        (
+            leg.spans.iter().rev().chain(&run.spans).copied().collect(),
+            leg.joints
+                .iter()
+                .rev()
+                .chain(&run.joints)
+                .copied()
+                .collect(),
+        )
+    } else {
+        (
+            run.spans.iter().chain(&leg.spans).copied().collect(),
+            run.joints.iter().chain(&leg.joints).copied().collect(),
+        )
+    };
+    let own = tracer.blend.supports();
+    let mut curves = Vec::with_capacity(2);
+    for (j, (s, ends)) in own.iter().zip(run.ends).enumerate() {
+        let closes = own_closes(run.closes, ends);
+        curves.push(match rail_curve_closed(&spans, &closes, j) {
+            Some(c) => c,
+            None => placeholder(s.rail().point(t0))?,
+        });
+    }
+    let [r0, r1] =
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    let [s0, s1] = own;
+    let blend = Blend::new(
+        [s0.with_rail(r0), s1.with_rail(r1)],
+        tracer.blend.spine().clone(),
+        tracer.blend.size(),
+        tracer.blend.section(),
+    )
+    .map_err(|cause| TraceError::Blend { cause })?;
+    let mut lims = run.lims;
+    if let Some(l) = lims.get_mut(end) {
+        *l = limit;
+    }
+    out.run = Run {
+        blend,
+        spans,
+        joints,
+        lims,
+        // the group's face is its net: no closed form is read off the joined spine
+        exact: None,
+        ..run.clone()
+    };
+    Ok(Some(out))
+}

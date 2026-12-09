@@ -1734,12 +1734,8 @@ fn grid_face(
     let id = face.id();
     let surface = face.surface();
     let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
-    grid.lattice(surface, s).map_err(|needed| {
-        TessError::Refused(TessRefusal::FaceTooFine {
-            face: face_index(id),
-            needed,
-        })
-    })?;
+    grid.lattice(surface, s, budget)
+        .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
