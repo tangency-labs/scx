@@ -26,7 +26,7 @@ use scx_brep::{
     VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
@@ -42,7 +42,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Closed, Cone, Cylinder, Definition, Offset, Plane, Procedural, Sphere, Surface, pcurve_of,
+    Aim, Closed, Cone, Cylinder, Definition, GapRoute, Offset, Plane, Procedural, Sphere, Surface,
+    Torus, pcurve_gap_route, pcurve_of,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -1755,6 +1756,56 @@ fn a_reach_only_search_agrees_with_between_samples() {
         agree(&plane, &pc, &c, reach, "rosette");
         agree(&plane, &hair, &c, reach, "rosette hair");
     }
+    // a chart pcurve on a cylinder and on a torus (row PF2299): a parallel's quarter arc as a
+    // rational spline, its middle point pushed out by `h` along the diagonal, read through the
+    // surface's chart at its own parameter. Its gap is the arc's bulge, `w h sqrt 2 / (1 + w)`
+    // with `w = sqrt 2 / 2` at the middle, about `0.586 h`: within the reach it is decided
+    // within, past it off.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = |r: f64, z: f64, h: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[r, 0.0, z], [r + h, r + h, z], [0.0, r, z]];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0])).unwrap(),
+        ))
+    };
+    let cylinder = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(1.0), FWD).unwrap());
+    let torus = Surface::Torus(Torus::new(Frame::WORLD, mm(3.0), mm(1.0), FWD).unwrap());
+    for (s, r, z, what) in [
+        (&cylinder, 1.0, 0.25, "cylinder"),
+        (&torus, 4.0, 0.0, "torus"),
+    ] {
+        let own = pcurve_of(&arc(r, z, 0.0), s, over, doc().resolution()).unwrap();
+        let Curve2::OnChart(o) = &own else {
+            panic!("{what}: {own:?}")
+        };
+        let ends = [o.point(over.min()), o.point(over.max())];
+        for h in heights {
+            let c = arc(r, z, h);
+            let on = OnChart::new(c.clone(), s.chart().unwrap(), over, ends).unwrap();
+            let pc = Curve2::OnChart(Arc::new(on));
+            assert_eq!(
+                pcurve_gap_route(s, &pc, &c, &over, Aim::Width(zone.mm() / 64.0)),
+                Ok(GapRoute::Analytic)
+            );
+            for reach in reaches {
+                agree(s, &pc, &c, reach, &format!("{what} arc h {h}"));
+                let got = within_reach(s, &pc, &c, over, zone, reach);
+                let bulge = 0.586 * h;
+                if bulge <= 0.6 * reach.mm() {
+                    assert!(near(&got), "{what} h {h} reach {reach:?}: {got:?}");
+                } else if bulge > 2.0 * reach.mm() {
+                    assert!(matches!(got, Between::Off(_)), "{what} h {h}: {got:?}");
+                }
+            }
+        }
+    }
+    // the NURBS face above reads its gap through its net, where `within_reach` is
+    // `between_samples`
+    assert_eq!(
+        pcurve_gap_route(&face, &side, &row(0.0), &over, Aim::Width(zone.mm() / 64.0)),
+        Ok(GapRoute::Net)
+    );
     let circle = Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), FWD).unwrap());
     assert_eq!(
         within_reach(&face, &side, &circle, over, zone, zone),
@@ -1968,5 +2019,100 @@ fn a_line_meeting_a_nurbs_pcurve_keeps_its_place() {
         assert_eq!(ba, None, "the line is not moved");
         let got = bb.expect("the NURBS use records its move");
         assert!((1e-7..=1e-7 * (1.0 + 1e-6)).contains(&got), "{got}");
+    }
+}
+
+/// A use whose exact form stands off an offset held by its definition, given with that same
+/// pcurve and a certified record (a procedural offset's rail, fitted to the image of exactly
+/// this pcurve by the definition: the pin's `offset_surface_rail`, row PF1107), keeps the
+/// record: no gap is searched through the net, whose brackets are at least twice its bound
+/// wide (row PF2495). Given with no record, or with a record not certified, the gap is
+/// searched as before.
+#[test]
+fn a_given_exact_form_keeps_its_certified_record() {
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let zone = doc().resolution().zone().mm();
+    let lifted = |h: f64| {
+        f.transformed(&Affine::translation(f.z().as_vec() * h))
+            .unwrap()
+            .0
+    };
+    let net = Plane::new(lifted(0.5 + 0.3 * zone))
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let rows_of = net.clone();
+    let base = Surface::Plane(Plane::new(f));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let o = Offset::from_net(base, mm(0.5), net, 0.4 * zone, &mut budget, &stop).unwrap();
+    let bound = o.bound();
+    let s = Surface::from(Procedural::new(Definition::Offset(o)).unwrap());
+    // the net's boundary rows: each one's exact form is its row's iso line, standing the net's
+    // own miss off the offset
+    let h = 0.3 * zone;
+    let rows = [
+        (ParamAxis::V, -2.0, FWD),
+        (ParamAxis::U, 2.0, FWD),
+        (ParamAxis::V, 2.0, REV),
+        (ParamAxis::U, -2.0, REV),
+    ]
+    .map(|(axis, at, sense)| {
+        (
+            Curve::Nurbs(Arc::new(rows_of.iso(axis, at).unwrap())),
+            sense,
+        )
+    });
+    let corner = |u: f64, v: f64| {
+        let p = rows_of
+            .point([u, v], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        Point3::new(p[0], p[1], p[2])
+    };
+    let corners = [(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)]
+        .map(|(u, v)| vertex(&mut d, corner(u, v)));
+    let mut uses = Vec::new();
+    for (k, (row, sense)) in rows.into_iter().enumerate() {
+        let (from, to) = (corners[k], corners[(k + 1) % 4]);
+        let ends = if sense == FWD { [from, to] } else { [to, from] };
+        uses.push((edge(&mut d, row, span(-2.0, 2.0), ends), sense));
+    }
+    let e = uses[0].0;
+    let iv = span(-2.0, 2.0);
+    let written = |given: &[Given]| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (recs, _) = d
+            .fitted_loops(&s, &[uses.clone()], given, &doc(), &mut budget, &stop)
+            .unwrap();
+        recs[0].uses[0].clone()
+    };
+    let searched = written(&[]);
+    let UseGeom::Pcurve { curve: pc, .. } = &searched.geom else {
+        panic!("{searched:?}")
+    };
+    let by_net = searched.bound.as_ref().unwrap().acc.length().mm();
+    assert!(by_net >= h && by_net >= bound, "{by_net}");
+    let given = |r: Option<Basis>| Given {
+        edge: e,
+        sense: FWD,
+        pcurve: pc.clone(),
+        interval: iv,
+        bound: r.and_then(|basis| {
+            Accuracy::new(mm(1.2 * h)).map(|acc| Arc::new(Recorded { acc, basis }))
+        }),
+    };
+    let rail = Basis::Certified(Cert {
+        claim: Claim::PcurveOnSurface,
+        bound: mm(1.2 * h),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    });
+    let kept = written(&[given(Some(rail))]);
+    assert_eq!(kept.geom, searched.geom);
+    let r = kept.bound.unwrap();
+    assert_eq!(r.acc.length().mm(), 1.2 * h);
+    assert_eq!(r.basis, rail);
+    for other in [None, Some(Basis::Measured)] {
+        let again = written(&[given(other)]);
+        assert_eq!(again.bound.unwrap().acc.length().mm(), by_net, "{other:?}");
     }
 }
