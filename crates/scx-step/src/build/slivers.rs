@@ -25,6 +25,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
+use scx_stitch::{Run, alongside};
 use scx_surface::{Aim, curve_curve_gap};
 
 use super::Reading;
@@ -539,48 +540,6 @@ impl Reading<'_> {
     }
 }
 
-/// The pieces [`Reading::alongside`] cuts an edge into to match it in order with another, and
-/// the most times it halves a piece whose proof fails (the pin's `ORDER_PIECES` and
-/// `ORDER_HALVINGS`, ported as written).
-const ORDER_PIECES: usize = 16;
-const ORDER_HALVINGS: u32 = 4;
-
-/// An `EDGE_CURVE` as it runs: its curve, the interval between its vertices' feet (increasing)
-/// and whether it runs the curve's way from its first vertex.
-struct Run {
-    curve: Curve,
-    over: [f64; 2],
-    same: bool,
-}
-
-impl Run {
-    /// The parameter `k` (0 to 1) of the way along from the edge's first vertex.
-    fn at(&self, k: f64) -> f64 {
-        let [s, t] = self.over;
-        if self.same {
-            s + (t - s) * k
-        } else {
-            t - (t - s) * k
-        }
-    }
-
-    /// How far along from the edge's first vertex (0 to 1) parameter `x` is.
-    fn along(&self, x: f64) -> f64 {
-        let [s, t] = self.over;
-        if self.same {
-            (x - s) / (t - s)
-        } else {
-            (t - x) / (t - s)
-        }
-    }
-
-    /// The interval between the parameters `k` and `l` of the way along.
-    fn piece(&self, k: f64, l: f64) -> Option<Extent1d> {
-        let (a, b) = (self.at(k), self.at(l));
-        Extent1d::new(a.min(b), a.max(b))
-    }
-}
-
 impl Reading<'_> {
     /// Leaves out each face of `body` wider than the zone that is two edges lying within twice
     /// the file's allowance of each other ([`Self::lens`]), the two made one
@@ -730,11 +689,7 @@ impl Reading<'_> {
     fn run(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> Option<Run> {
         let same = self.ex.get(edge)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
         let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
-        (s < t).then_some(Run {
-            curve,
-            over: [s, t],
-            same,
-        })
+        Run::new(curve, [s, t], same)
     }
 
     /// The certified upper bound, to within `width`, on how far `run` strays from the surface
@@ -757,9 +712,10 @@ impl Reading<'_> {
             stop,
         };
         let (surf, _) = crate::geom::surface(basis, &mut rec).ok()?;
-        let over = Extent1d::new(run.over[0], run.over[1])?;
+        let [s, t] = run.over();
+        let over = Extent1d::new(s, t)?;
         let gap = scx_surface::curve_surface_gap(
-            &run.curve,
+            run.curve(),
             &over,
             &surf,
             Aim::Width(width),
@@ -769,85 +725,4 @@ impl Reading<'_> {
         .ok()?;
         (gap.upper() <= allowance).then_some(gap.upper())
     }
-}
-
-/// Whether `a` and `b`, between the same two vertices (`b` running from `a`'s end where
-/// `against`), run alongside each other within `tol` (the pin's `edges_alongside`): not only
-/// does each lie within `tol` of the other as a set (two halves of one small circle do), but
-/// the two are matched in order. `a` is cut into [`ORDER_PIECES`] equal pieces of its
-/// parameter; each cut's foot on `b` must lie within `tol` of it, strictly inside `b`, and
-/// strictly further along `b` than the cut before's; and each piece of `a` must be certified
-/// within `tol` of the piece of `b` between its ends' feet, both ways ([`curve_curve_gap`]).
-/// A piece whose proof fails is halved, at most [`ORDER_HALVINGS`] times, its middle matched
-/// the same way; a piece out of order or still not proved keeps the face.
-fn alongside(a: &Run, b: &Run, against: bool, tol: f64, budget: &mut Budget, stop: &Stop) -> bool {
-    let Some(b_over) = Extent1d::new(b.over[0], b.over[1]) else {
-        return false;
-    };
-    // How far along `b` from `a`'s first vertex its parameter `x` is, and back.
-    let along = |x: f64| {
-        let u = b.along(x);
-        if against { 1.0 - u } else { u }
-    };
-    let on_b = |u: f64| b.at(if against { 1.0 - u } else { u });
-    let matched = |k: f64, budget: &mut Budget| -> Option<f64> {
-        let p = a.curve.point(a.at(k));
-        let foot = match b.curve.invert_within(p, Some(&b_over), budget, stop).ok()? {
-            scx_num::invert::Inversion::Inside(f) => f,
-            scx_num::invert::Inversion::Outside(_) => return None,
-        };
-        let u = along(foot.at);
-        (foot.distance <= tol && 0.0 < u && u < 1.0).then_some(u)
-    };
-    let mut cuts: Vec<(f64, f64)> = vec![(0.0, 0.0)];
-    for i in 1..ORDER_PIECES {
-        let k = i as f64 / ORDER_PIECES as f64;
-        let Some(u) = matched(k, budget) else {
-            return false;
-        };
-        cuts.push((k, u));
-    }
-    cuts.push((1.0, 1.0));
-    if !cuts
-        .windows(2)
-        .all(|w| matches!(w, [(_, u), (_, v)] if u < v))
-    {
-        return false;
-    }
-    let mut pieces: Vec<(f64, f64, f64, f64, u32)> = cuts
-        .windows(2)
-        .filter_map(|w| match w {
-            [(k, u), (l, v)] => Some((*k, *u, *l, *v, 0)),
-            _ => None,
-        })
-        .collect();
-    while let Some((k, u, l, v, halvings)) = pieces.pop() {
-        let (Some(pa), Some(pb)) = (
-            a.piece(k, l),
-            Extent1d::new(on_b(u).min(on_b(v)), on_b(u).max(on_b(v))),
-        ) else {
-            return false;
-        };
-        let mut within = |x: &Curve, xi: &Extent1d, y: &Curve, yi: &Extent1d| {
-            curve_curve_gap(x, xi, y, yi, Aim::Against(tol), budget, stop)
-                .ok()
-                .and_then(|g| g.exceeds(tol))
-                == Some(false)
-        };
-        if within(&a.curve, &pa, &b.curve, &pb) && within(&b.curve, &pb, &a.curve, &pa) {
-            continue;
-        }
-        if halvings >= ORDER_HALVINGS {
-            return false;
-        }
-        let m = 0.5 * (k + l);
-        match matched(m, budget) {
-            Some(w) if u < w && w < v => {
-                pieces.push((k, u, m, w, halvings + 1));
-                pieces.push((m, w, l, v, halvings + 1));
-            }
-            _ => return false,
-        }
-    }
-    true
 }

@@ -18,24 +18,26 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
     Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, Surface, curve_on_surface,
     grown_by, intersect_curve_ranged, read_as,
 };
 
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 
@@ -717,7 +719,7 @@ pub(crate) fn interferences(
         // call is refused at that edge, as it was before the range answered (80 `BO23m`)
         return Err(match (e, found.spans.iter().find(|s| s.ranged)) {
             (BooleanError::Exhausted { .. }, Some(s)) => {
-                crate::geom::nurbs_at(s.edge, s.side, crate::error::NurbsSite::Ranged)
+                crate::geom::nurbs_at(s.edge, s.side, NurbsSite::Ranged)
             }
             (e, _) => e,
         });
@@ -736,6 +738,11 @@ pub(crate) fn interferences(
 /// contact of the two names that place already. Anywhere an edge has a face no span of the
 /// other side lies on, the edge-face test of that face names the crossing, and nothing is
 /// added.
+///
+/// A span with an end near no boundary entity (PF2074 (2)) may run on past a crossing at a
+/// small angle, over the band where the two edges are within reach: its edge's crossings
+/// with each boundary edge `g` of the face that lies along the edge's faces are searched by
+/// [`band_crossings`].
 fn unnamed_crossings(
     ops: Operands<'_>,
     touched: &Touched,
@@ -745,7 +752,8 @@ fn unnamed_crossings(
 ) -> Result<Vec<Contact>, BooleanError> {
     let mut out: Vec<Contact> = Vec::new();
     // perf: a pass over the spans; boundary feet only at the ends of an edge whose every face
-    // holds a span of the other side
+    // holds a span of the other side; one crossing search (`band_crossings`) per boundary edge
+    // of the face where such an end is near none of it (PF2074)
     let lain: std::collections::BTreeSet<(Side, FaceId)> = found
         .spans
         .iter()
@@ -793,6 +801,7 @@ fn unnamed_crossings(
         };
         let acc = recorded(ed.accuracy());
         let coincidence = ops.coincidence(acc, None);
+        let mut loose = false;
         for end in [s.t.min(), s.t.max()] {
             let p = curve.point(end);
             // an end of the edge is its vertex's
@@ -802,10 +811,14 @@ fn unnamed_crossings(
             {
                 continue;
             }
-            let Near::Edges(near) =
-                boundary_near(ops, touched, fside, s.face, p, acc, None, budget, stop)?
-            else {
-                continue;
+            let near = match boundary_near(ops, touched, fside, s.face, p, acc, None, budget, stop)?
+            {
+                Near::Edges(near) => near,
+                Near::Clear => {
+                    loose = true;
+                    continue;
+                }
+                Near::Vertex(..) => continue,
             };
             for (g, t2, foot, r, owed) in near {
                 if !all_lain(fside, g)
@@ -861,8 +874,212 @@ fn unnamed_crossings(
                 );
             }
         }
+        if loose {
+            let edges: &[EdgeId] = match touched.parts(fside, s.face) {
+                Some(parts) => &parts.edges,
+                None => &[],
+            };
+            for &g in edges.iter().filter(|&&g| all_lain(fside, g)) {
+                let made = band_crossings(ops, found, &out, s, g, &along_all, budget, stop)?;
+                out.extend(made);
+            }
+        }
     }
     Ok(out)
+}
+
+/// The crossings of edge `s.edge` (over the span `s`) with `g`, a boundary edge of the span's
+/// face, where both lie on one plane within their coincidence and cross at so small an angle
+/// that the span runs on past the crossing for the band where the two are within reach of
+/// each other (PF2074 (2), the cubic strip w 3 h 1 r 3: W's top rail crosses the body's
+/// inner top edge at about 3e-4 rad, and the span of either on the other's faces ends where
+/// the band ends, at the reach from the other edge, so [`boundary_near`] finds no edge there
+/// and no contact names the crossing).
+///
+/// The view is the normal of a plane face of one edge that the other lies on by a span: the
+/// two edges meet where they meet seen along it (`PairEquations::Crossing`). The search runs
+/// first to the edges' coincidence `r`, which answers the band as a stretch:
+/// - a stretch or a point that is part of a touch at a vertex of either edge (the piece of one
+///   edge from it to the vertex within reach of the other, [`crate::points::touch_of_vertex`])
+///   is that vertex's, as is a point within reach of an end;
+/// - a stretch whose two ends lie on one side of the other edge in the plane is a touch, and
+///   no contact is made; the sides are the signs of `(g′ × (e − g))·n`, evaluated in interval
+///   arithmetic, so each is certified;
+/// - a stretch whose ends lie on opposite sides holds a crossing. It is found by the same
+///   search over the stretch's ranges to the rounding of copies, which must answer exactly
+///   one point, proved the only one there by the Krawczyk test: the crossing, a contact of
+///   the two edges with reach `r` where its two points are within `r`;
+/// - an end side that is not certified, a stretch with more than one crossing or none
+///   proved, an unproved point, or a search that fails: undecided, and no contact is made
+///   there, as before this search ran. A loose span that needed the crossing is still
+///   reported by the later checks.
+///
+/// Two lines are not searched: where they meet is closed form, and stage 2 places it. A
+/// NURBS curve whose control points all lie on the line through its ends within the
+/// rounding of copies (`Curve::line_within`: straight as far as the kernel can tell, as a
+/// degree 1 curve of two points or a cubic recorded along a line) is a line here too. Two
+/// such collinear edges meet all along their overlap, where the exact curves differ by
+/// rounding only, so the search halved that whole run down to the coincidence and did not
+/// end (`t_booleans` wedges less the grooved target, two degree 1 edges of one line; the
+/// pin test of one weld's beads, a line edge of the tee along a straight cubic edge of the
+/// bead over 6 mm).
+///
+/// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
+/// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
+/// Decided up front: the second search refines the stretch the first answered, and runs only
+/// where the first found a crossing; nothing is tried again after an undecided stretch.
+#[allow(clippy::too_many_arguments)]
+fn band_crossings(
+    ops: Operands<'_>,
+    found: &Found,
+    out: &[Contact],
+    s: &Span,
+    g: EdgeId,
+    along_all: &dyn Fn(Side, EdgeId, f64, Point3, EdgeId, f64) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let (side, fside, e) = (s.side, s.side.other(), s.edge);
+    let (Some(ee), Some(ge)) = (ops.of(side).edge(e), ops.of(fside).edge(g)) else {
+        return Ok(Vec::new());
+    };
+    let (
+        EdgeShape::Curve {
+            curve: ec,
+            interval: ei,
+        },
+        EdgeShape::Curve {
+            curve: gc,
+            interval: gi,
+        },
+    ) = (ee.shape(), ge.shape())
+    else {
+        return Ok(Vec::new());
+    };
+    let straight = rounding_of_copies(ops.size()).mm();
+    if ec.line_within(*ei, straight).is_some() && gc.line_within(*gi, straight).is_some() {
+        return Ok(Vec::new());
+    }
+    // the plane both edges lie on: a plane face of one edge the other lies on by a span
+    let on_plane = |me: Side, edge: scx_brep::Edge<'_>, other: EdgeId| {
+        edge.fins().find_map(|fin| {
+            let fc = ops.of(me).face(fin.face)?;
+            let Surface::Plane(pl) = fc.surface() else {
+                return None;
+            };
+            found
+                .spans
+                .iter()
+                .any(|x| x.side == me.other() && x.edge == other && x.face == fin.face)
+                .then(|| *pl.frame().z())
+        })
+    };
+    let Some(n) = on_plane(side, ee, g).or_else(|| on_plane(fside, ge, e)) else {
+        return Ok(Vec::new());
+    };
+    let r = ops.coincidence(recorded(ee.accuracy()), recorded(ge.accuracy()));
+    let search = |over: [Extent1d; 2], tol: f64, budget: &mut Budget| {
+        ec.pair_zeros(
+            over[0],
+            gc,
+            over[1],
+            PairEquations::Crossing { view: n },
+            tol,
+            budget,
+            stop,
+        )
+        .or_else(|x| match x {
+            PropertyError::Exhausted(x) => Err(BooleanError::of_budget(x)),
+            PropertyError::Stopped => Err(BooleanError::Cancelled),
+            _ => Ok(Vec::new()),
+        })
+    };
+    // the side of `g` (in the plane) that `e(t)` lies on, certified, or `None`
+    let side_of = |[t, u]: [f64; 2]| -> Option<bool> {
+        let p = ec.point_over(Ivl::from(t));
+        let jet = gc.jet_over::<Ivl, 1>(Ivl::from(u), Approach::Above);
+        let sigma = jet.d[0].cross(p - jet.point).dot(n.map(Ivl::from));
+        if sigma.lo > 0.0 {
+            Some(true)
+        } else if sigma.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let mut made: Vec<Contact> = Vec::new();
+    for z in search([s.t, *gi], r, budget)? {
+        stop.check()?;
+        let ends = [Some(z.at), z.to].into_iter().flatten();
+        let held: Vec<&Contact> = found.contacts.iter().chain(out).chain(&made).collect();
+        let mut vertex = false;
+        for [t, u] in ends.clone() {
+            let (pe, pg) = (ec.point(t), gc.point(u));
+            vertex = vertex
+                || [ei.min(), ei.max()]
+                    .into_iter()
+                    .any(|x| ec.point(x).distance(pe) <= r)
+                || [gi.min(), gi.max()]
+                    .into_iter()
+                    .any(|x| gc.point(x).distance(pg) <= r)
+                || crate::points::touch_of_vertex(ops, &held, side, e, (g, u), r, budget, stop)?
+                || crate::points::touch_of_vertex(ops, &held, fside, g, (e, t), r, budget, stop)?;
+            if vertex {
+                break;
+            }
+        }
+        if vertex {
+            continue;
+        }
+        let [t, u] = match z.to {
+            None if z.proved => z.at,
+            None => continue,
+            Some(to) => match (side_of(z.at), side_of(to)) {
+                (Some(a), Some(b)) if a == b => continue,
+                (Some(_), Some(_)) => {
+                    match search(z.within, rounding_of_copies(ops.size()).mm(), budget)?[..] {
+                        [one] if one.proved && one.to.is_none() => one.at,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            },
+        };
+        let (pe, pg) = (ec.point(t), gc.point(u));
+        if pe.distance(pg) > r
+            || !along_all(fside, g, u, pg, e, r)
+            || !along_all(side, e, t, pe, g, r)
+        {
+            continue;
+        }
+        let named = found.contacts.iter().chain(out).chain(&made).any(|c| {
+            let [ma, mb] = c.members;
+            let (mine, theirs) = match side {
+                Side::A => (ma, mb),
+                Side::B => (mb, ma),
+            };
+            matches!(mine.on, On::Edge { edge, .. } if edge == e)
+                && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
+                && c.mid().distance(pe) <= r
+        });
+        if named {
+            continue;
+        }
+        made.push(Contact::of(
+            side,
+            Member {
+                on: On::Edge { edge: e, t },
+                point: pe,
+            },
+            Member {
+                on: On::Edge { edge: g, t: u },
+                point: pg,
+            },
+            r,
+            false,
+        ));
+    }
+    Ok(made)
 }
 
 /// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets
@@ -2060,7 +2277,7 @@ fn undecided(fc: Face<'_>, side: Side, face: FaceId) -> BooleanError {
         Some(e) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: side.operand(),
             at: Entity::Edge(e.id()),
-            site: crate::error::NurbsSite::PointInFace,
+            site: NurbsSite::PointInFace,
         }),
         None => BooleanError::Defect(BooleanDefect::UvUndecided {
             operand: side.operand(),
