@@ -612,6 +612,7 @@ mod node_join;
 mod plane;
 mod pole_limit;
 mod region;
+mod rim_corner;
 mod rim_curves;
 mod rim_graze;
 mod rim_point;
