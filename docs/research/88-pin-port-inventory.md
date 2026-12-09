@@ -65834,3 +65834,28 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: none measured (the finer bisection and rim_reach's
   edge feet are added work on faces whose rim records exceed the face's; not met in these
   files' bodies). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 2 as built (12-09, PF2329 S3: scx-bodyq measure and rays)
+
+- `scx_bodyq::measure::normal_on` (face_normal_at, material_sides_at, classify_with_normals):
+  a point is on the face's surface within the face's own coincidence, else within the
+  coincidence of the rim edge or vertex it lies at (`geom::rim_reach`, slice 1), which is then
+  the band it reports; never the whole rim's largest record.
+- `measure::flat_over` (face_plane_normal of a NURBS or procedural face) recognizes the plane
+  within the face's own accuracy (the pin's `IsPlanar` at the face tolerance, which takes no
+  edge records); `face_square_level`'s tolerance is the face's own coincidence.
+- `scx_bodyq::rays::cast_in`: a face hit is a clean crossing past the face's own coincidence;
+  edges and vertices near the ray were already read on their own records (unclean cast).
+- Tests: scx-bodyq `measure::a_face_s_normal_and_level_read_its_own_accuracy_not_its_edges_record`
+  (10 mm cube, top edge recorded 1e-3: no normal 5e-4 above the top's middle, was +z; +z 5e-4
+  above the edge's middle; level tolerance < 1e-4, was 1e-3+), `tests::a_face_hit_is_clean_past_its_own_accuracy_not_its_edges_record`
+  (a ray up from 5e-4 below the unit cube's top crosses cleanly from the solid; was unclean).
+  Both fail on the old readers. `flat_over` has no test of its own (a NURBS face within 1e-3
+  of a plane bounded by a recorded edge): test-gaps line. Removed: none.
+- Cost (as slice 1): the measure test's op 1,117,411 -> 1,457,641 (+30%: the point 5e-4 off
+  the top's middle now reads four edge feet in `rim_reach` before it is refused; the old
+  reader stopped at the face's foot), whole `measure::` 14,201,856 -> 14,532,612 (+2.3%); the
+  ray test 1,953,649 -> 1,882,528; the crate's unit tests 1,543,613,220 -> 1,537,128,122.
+- sampled: none. retries: none. slow-downs: `normal_on` reads up to one edge foot per edge of
+  the face when a point misses the face's own coincidence (+30% on the test's op above; nothing
+  on points on the face). solidcore bugs: none. pin-shape: none.
