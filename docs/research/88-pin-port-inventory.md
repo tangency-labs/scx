@@ -66201,6 +66201,34 @@ row `PF1288`, each re-probed at ba1011fe0d (probe `brails3-pinprobe`, `prepare_p
 sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: `concave-nxn-chamfer-k-refuses`
 narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.
 
+### planar-crossings-1 slice 1 as built (12-09, PF2411: near-coincident conics by Rolle)
+
+- `scx_planar::cross` walk: where Descartes cannot isolate because `F` is lost to rounding
+  inside a piece (two conics closer than the resolution cross at a shallow angle or touch, so
+  `F` is lost over a stretch far longer than the resolution), the halving cut that stretch to
+  leaves of the resolution and gathered them into one cluster: work in its length over the
+  resolution. Now decided from the derivatives: `F'` certified one-signed (or `F''` one-signed
+  and `F'` of one sign at both ends, read from the whole range's `F'`) makes `F` monotone, so
+  opposite certified end signs are one simple crossing (isolated as any) and equal ones none;
+  one end lost: point signs halved from the signed end find the other sign (a simple crossing)
+  or the lost stretch at the end, emitted as the cluster the leaves gave (`Job::band`); `F''`
+  one-signed with `F'` changing sign: cut where `F'` stops being signed (`Job::turn`), so the
+  sides are monotone and the turn between is the cluster. A stretch not certified inside the
+  implicit range falls back to the halving (route choice, not a retry). Not a pin port: the
+  pin reports these pairs as one overlap at t=0 (same curve within its tolerance); scx keeps
+  its meets. No ledger rows move.
+- Tests: scx-planar `near_conics::` (3 tests, `1e-6` and `1e-9`, both orders): circles `1e-11`
+  apart cross once at 45 degrees; ellipses moved `1e-11`/`1e-13` or turned `1e-12` meet once at
+  the minor vertex (t = 1); circles tangent within `2e-11` touch once (m = 2) at 45 degrees,
+  cross twice at the closed-form angles when shrunk `1e-13`, miss when grown. Each with a unit
+  bound. Removed: none.
+- Cost (units): ellipse moved 1e-11 32611 -> 28 at 1e-6, 33,359,201 -> 38 at 1e-9; moved 1e-13
+  3,943,049 -> 28; turned 1e-12 16631 -> 32 (1e-9: over 2M -> 42); circles moved across
+  104089 -> 3; tangent inside 3,698,467 -> 161 (1e-9: 201). Meets unchanged (a-brackets equal,
+  b-brackets equal to the last ulps).
+- sampled: none. retries: none. slow-downs: none (Rolle's tests read the end coefficients
+  already computed and `F'` at two points; they fire only where the halving would continue).
+  solidcore bugs: none. pin-shape: none.
 ## trace-refit-2 (PF2428) as built (12-09): the rest of the refit family not needed
 
 The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller outside its tests: the trim writer's `topology::edgeuse::p3::compact_refused_trim`. No offset or extension code in the pin calls it. scx writes no dropped trim, so that caller is not needed (its ledger row says so), and the Branch hook was shown not to help PF2251 (PF2422). Coordinator ruling 12-09: the rest of the family is not port work, because nothing can reach it.
