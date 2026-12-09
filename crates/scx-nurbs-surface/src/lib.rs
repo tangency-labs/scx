@@ -14,7 +14,9 @@
 //! - [`bezier`]: the Bézier patches of the knot spans, read off by blossoming with each
 //!   coefficient's certified error bound;
 //! - [`hull`]: the certified convex-hull ranges of those patches ([`hull::Hulls`]), built
-//!   once per surface and kept on it ([`NurbsSurface::hulls`], shared by clones, SD48).
+//!   once per surface and kept on it ([`NurbsSurface::hulls`], shared by clones, SD48);
+//!   [`bezier::Patch::radial_sq_range`], a patch's certified squared distance from an axis,
+//!   exact to rounding on a rational arc about it (PF1846).
 //!
 //! The knot vectors, their degree cap ([`scx_nurbs::MAX_DEGREE`]), [`scx_nurbs::Approach`]
 //! and the homogeneous storage of rational points are `scx-nurbs`'s; this crate adds the
@@ -96,6 +98,7 @@ pub mod parameter_line;
 pub mod patch_tree;
 pub mod planar_chart;
 pub mod pole_factor;
+mod radial;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;

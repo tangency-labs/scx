@@ -27,6 +27,7 @@
 //!   and a kink at the middle: a G1 bridge replaces the kink, the rest is kept.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
 //!   passes (`split_sharp_ends`).
+//! - **A vertical control pair** over close knots (PF2407): the shape tests decide it.
 //! - **Nothing to heal** and **cancelled**: a smooth sheet is left unchanged; a set stop is
 //!   `Cancelled`.
 
@@ -55,7 +56,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_repair::{OnItemFailure, RepairError, heal_cusps, heal_cusps_found};
+use scx_repair::{CuspCause, OnItemFailure, RepairError, heal_cusps, heal_cusps_found};
 use scx_surface::{Plane, Surface, pcurve_of};
 
 fn recorded(mm: f64) -> Option<Arc<Recorded>> {
@@ -621,21 +622,109 @@ fn a_sharp_end_is_split_off() {
 }
 
 /// The pin's 3D cusp refused: a bump of `0.05` at accuracy `1e-4` is far outside what any
-/// edit may move the curve by; `Skip` lists it and leaves the body as it was. Slow (SD223:
-/// the check on the split's pieces, whose radius is near their tolerance); the CI case of a
-/// refusal is [`a_sharp_hairpin_is_refused`].
+/// edit may move the curve by; `Skip` lists it and leaves the body as it was. Its pcurve
+/// (the curve's own `x` and `y`) has the bump's sharp turn too, which the 2D path (slice 3)
+/// reads as a second item and refuses as well (`TrimFails`): two skips, both on the edge.
+/// The refusal of the bump (60-95 s before PF2407: the check on the split's pieces, whose
+/// derivative enclosures over short pieces of the knot cluster were loose) now runs in a
+/// few seconds, so it runs in CI again.
 #[test]
-#[ignore = "about 60-95 s in the test profile (SD223): CI's slow tier"]
 fn a_3d_cusp_beyond_tolerance_is_refused() {
     let b = bump_sheet(0.05, 1e-4, 1.0);
+    let first = b.edges().next().unwrap().id();
     let before = shapes(&b);
     assert!(radius_fails(&before) >= 1, "{before:?}");
     let done = run(&b, &Stop::new(), |b, cx| {
         heal_cusps(b, OnItemFailure::Skip, cx)
     })
     .unwrap();
-    assert_eq!(done.report.skipped.len(), 1, "{:?}", done.report.skipped);
+    let causes: Vec<CuspCause> = done
+        .report
+        .skipped
+        .iter()
+        .map(|s| s.cause.clone())
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            CuspCause::StillFails { edge: first },
+            CuspCause::TrimFails { edge: first }
+        ],
+        "{:?}",
+        done.report.skipped
+    );
     assert!(done.changes.is_empty());
+}
+
+/// PF2407: the edge from `(0, 0, 0)` to `(10, 0, 0)` an 11-point cubic over `[0, 1]` with a
+/// vertical control pair at `x = 10 (1/2 - 1e-6)` (and its mirror), over knots `1e-6` and
+/// `2e-7` apart about `1/2`, rising `1e-3` and back; accuracy `1e-3`. Its radius falls below
+/// the curve check's tolerance (`1e-3`) at `t = 0.49937` (the hodographs' closed forms). The
+/// shape tests ran for over 40 minutes on it (the radius search halving a stretch at the
+/// floats' resolution, its second derivative's enclosure 900 wide over a piece one float
+/// wide); now they decide it, test 14 failing on that edge alone.
+#[test]
+fn a_vertical_control_pair_is_decided() {
+    let (a, b) = (0.5 - 1e-6, 0.5 + 1e-6);
+    let knots = vec![
+        0.,
+        0.,
+        0.,
+        0.,
+        0.25,
+        a,
+        0.5 - 2e-7,
+        0.5,
+        0.5 + 2e-7,
+        b,
+        0.75,
+        1.,
+        1.,
+        1.,
+        1.,
+    ];
+    let points = vec![
+        [0., 0., 0.],
+        [0.1, 0., 0.],
+        [2.5, 0., 0.],
+        [10. * a, 0., 0.],
+        [10. * a, 3e-4, 0.],
+        [5., 1e-3, 0.],
+        [10. * b, 3e-4, 0.],
+        [10. * b, 0., 0.],
+        [7.5, 0., 0.],
+        [9., 0., 0.],
+        [10., 0., 0.],
+    ];
+    let sheet = sheet_with(
+        spline(knots, points),
+        None,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ],
+        1e-3,
+    );
+    let first = sheet.edges().next().unwrap().id();
+    let f = shapes(&sheet);
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+    let at: Vec<f64> = f
+        .list
+        .iter()
+        .filter_map(|x| match x {
+            Finding::CurveShape {
+                edge,
+                test: ShapeTest::Radius,
+                at,
+            } if *edge == first => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(at.len(), 1, "{f:?}");
+    assert!((at[0] - 0.499_37).abs() < 1e-5, "{at:?}");
 }
 
 /// The pin's 2D spike (`heal_curve_cusps_rebuilds_2d_uv_trim_spike_on_box_and_pole_surface`,
@@ -741,7 +830,7 @@ fn a_2d_trim_spike_is_rebuilt() {
     assert_eq!(*interval, Extent1d::new(0.0, 10.0).unwrap());
 }
 
-fn heals_the_spike(b: &Brep) -> scx_brep::op::Done<scx_repair::CuspCause> {
+fn heals_the_spike(b: &Brep) -> scx_brep::op::Done<CuspCause> {
     let before = shapes(b);
     assert_eq!(sharp_trims(&before), 1, "{before:?}");
     let done = run(b, &Stop::new(), |b, cx| {
