@@ -1980,15 +1980,22 @@ impl<'a> Search<'a> {
     }
 
     /// Keeps a root Krawczyk proved in `region` where it lies on the patch's clip (a root
-    /// just past a curve end, within the stretch it is near over, is taken at that end).
+    /// just past a curve end, within the stretch it is near over, is taken at that end). A
+    /// root within the coincidence past a side of the extent, read in the uv, is on that
+    /// side and taken there, as a foot is (`on_clip`, PF2008): a crossing on the face's
+    /// boundary edge proved tight enough to fall a rounding past it is still that crossing
+    /// (row PF2414, two counter-wound coils' boundary edges crossing on each other's faces).
     fn take_root(&mut self, job: &Job, start: &[Ivl; 3], root: &[Ivl; 3], region: &[Ivl; 3]) {
         let [ru, rv, rt] = *root;
         let [su, sv, _] = *start;
-        if !meets(&[ru, rv], &[su, sv]) {
+        let uv = if meets(&[ru, rv], &[su, sv]) {
+            Point2::new(ru.mid(), rv.mid())
+        } else if meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
+            Point2::new(ru.mid().clamp(su.lo, su.hi), rv.mid().clamp(sv.lo, sv.hi))
+        } else {
             return;
-        }
+        };
         let t = rt.mid();
-        let uv = Point2::new(ru.mid(), rv.mid());
         // The stretch within `tol`: `|delta'| >= mig(g) / mag(|N|)` over the region.
         let w = self.system(job, region).map_or(0.0, |e| {
             let slope = e.g.mig() / e.normal.mag();

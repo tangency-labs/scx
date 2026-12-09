@@ -1252,6 +1252,44 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
 }
 
+/// Row PF2414: whether the smooth crossing `l` of a rail of `run` is cut by the cap at `v`,
+/// where the chain ends (no other run's edge meets `v`): the crossing lies on the End's plane
+/// ([`at_cap`]), so the rail reaches its seam just where the cap cuts the round and nothing
+/// rolls on, whatever the edge beyond `v` does. The pin's End at a smooth vertex finds the
+/// rail's end on the End's plane on its own face (#2406, `end_awaits_rollover`) and caps
+/// there: a line rounded alone into a hollow arc builds the capped closed form
+/// `V - (1 - pi / 4) r^2 L`, and the elliptic quarter's rim rounded alone builds its cap.
+/// Not where the edge beyond `v` turns into the face it shares with the run, toward the
+/// round's side ([`run_on_leaves`]: an earlier round's end arc, the face across that round):
+/// there the ball rolls over onto it and the cap does not hold (the pin rounds a box's side
+/// edge after its front edge's round by rolling over, and refuses the curvature-continuous
+/// round there, `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`).
+fn capped_at_end(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    v: VertexId,
+    l: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    if !at_cap(body, run, v, l) {
+        return Ok(false);
+    }
+    for other in runs {
+        if other.edge() != run.edge() && ends(body, other.edge())?.contains(&v) {
+            return Ok(false);
+        }
+    }
+    let e = run.edge();
+    for o in others_at(body, v, &[e])? {
+        if continues_at(body, e, o, v) && run_on_leaves(body, v, e, o, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether edge `o`, run on into at `v`, runs on smoothly at its other end into an asked
 /// edge of `bend_of`: a link between two asked chains (row PF2410, BL32's wrapped arc).
 fn links_asked(body: &Brep, o: EdgeId, v: VertexId, bend_of: &BTreeMap<EdgeId, Bend>) -> bool {
@@ -1311,8 +1349,8 @@ fn section_end(
     };
     // row PF2410: a crossing on the End's plane where the edge beyond is a link between two
     // asked chains (a concave round's arc between two convex rims, which BL32 wraps after
-    // this plan): the cap cuts the rail where it reaches its seam. An edge beyond that leads
-    // anywhere else is run on into (BL16v), as below
+    // this plan): the cap cuts the rail where it reaches its seam. Where the chain ends at
+    // `v` instead, [`capped_at_end`] cuts it first (row PF2414)
     if at_cap(body, run, v, l) && links_asked(body, o, v, bend_of) {
         return Ok(Retried {
             value: true,
@@ -2583,18 +2621,19 @@ fn plan_body(
                         let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
                             || match ev.get(l.end()) {
                                 Some(&v) => {
-                                    section_end(
-                                        body,
-                                        run,
-                                        l,
-                                        v,
-                                        size,
-                                        (&bend_of, earlier),
-                                        &rims,
-                                        budget,
-                                        stop,
-                                    )?
-                                    .owing(&mut retried)
+                                    capped_at_end(body, t.runs(), run, v, l, budget, stop)?
+                                        || section_end(
+                                            body,
+                                            run,
+                                            l,
+                                            v,
+                                            size,
+                                            (&bend_of, earlier),
+                                            &rims,
+                                            budget,
+                                            stop,
+                                        )?
+                                        .owing(&mut retried)
                                         || ends_past_bend(
                                             body, run, l, v, size, &bend_of, budget, stop,
                                         )?

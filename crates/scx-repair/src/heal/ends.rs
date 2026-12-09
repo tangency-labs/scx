@@ -176,7 +176,7 @@ pub(super) fn empty_pieces(body: &Brep) -> Vec<EmptyPieces> {
 }
 
 /// `curve` over `interval` alone: split where the interval ends inside the domain.
-fn trim(curve: &NurbsCurve<3>, interval: Extent1d) -> Option<NurbsCurve<3>> {
+pub(crate) fn trim(curve: &NurbsCurve<3>, interval: Extent1d) -> Option<NurbsCurve<3>> {
     let domain = curve.domain();
     let mut out = curve.clone();
     if interval.min() > domain.min() {
@@ -190,7 +190,7 @@ fn trim(curve: &NurbsCurve<3>, interval: Extent1d) -> Option<NurbsCurve<3>> {
 
 /// `curve` with its first and last control points moved where `to` says, weights kept;
 /// `None` unless it is clamped there (its ends are those points).
-fn moved(curve: &NurbsCurve<3>, to: [Option<Point3>; 2]) -> Option<NurbsCurve<3>> {
+pub(crate) fn moved(curve: &NurbsCurve<3>, to: [Option<Point3>; 2]) -> Option<NurbsCurve<3>> {
     if !curve.knot_vector().is_clamped() {
         return None;
     }
@@ -239,7 +239,7 @@ fn cut(curve: &NurbsCurve<3>, found: &[Piece]) -> Option<NurbsCurve<3>> {
 
 /// The exact image of `curve` in `plane`'s uv: the control points projected, the knots and
 /// weights kept (the projection is affine, so it commutes with the rational combination).
-fn on_plane(plane: &Plane, curve: &NurbsCurve<3>) -> Option<NurbsCurve<2>> {
+pub(crate) fn on_plane(plane: &Plane, curve: &NurbsCurve<3>) -> Option<NurbsCurve<2>> {
     let f = plane.frame();
     let (o, x, y) = (f.origin(), *f.x(), *f.y());
     let points = curve

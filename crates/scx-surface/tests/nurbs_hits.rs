@@ -8,7 +8,8 @@
 //!   and so does a big circle grazing it on the edge of its extent (PT45c), and an arc
 //!   tangent to it in the plane of its bottom edge, whichever way its feet round across
 //!   that edge (PF2008);
-//! - a line along a ruling of a bilinear patch gives one overlap over the ruling;
+//! - a line along a ruling of a bilinear patch gives one overlap over the ruling; one
+//!   crossing it a rounding past a side of its extent crosses on the side (PF2414);
 //! - a line along a straight span of a patch's boundary overlaps it with no search, rational
 //!   or not; one off the boundary, or a boundary outside the face's extent, is no overlap;
 //! - a line on a patch up to a crease overlaps it to the crease; one through the crease alone
@@ -424,6 +425,32 @@ fn a_line_along_a_ruling_of_a_bilinear_patch_overlaps_it() {
     let got = points(&hits(&c, &Extent1d::new(-1.0, 2.0).unwrap(), &s, &se).unwrap());
     assert_eq!(got.len(), 1, "{got:?}");
     assert!((got[0].0 - 5.0 / 6.0).abs() <= 4.0 * TOL);
+}
+
+/// Row PF2414: a crossing a rounding past a side of the extent, read in the uv, is on that
+/// side, as a foot there is (PF2008). A vertical line through the saddle at `u = 1/2` and
+/// `v = 1 + d` crosses `z = u v` at `z = (1 + d) / 2`: with `d` 1e-12 the root Krawczyk
+/// proves lies past the side `v = 1` by `d`, within the side's coincidence, and is the
+/// crossing at the side (two coils' boundary edges crossing on each other's faces); with
+/// `d` 1e-3 it is past the face and not met.
+#[test]
+fn a_crossing_a_rounding_past_a_side_is_on_the_side() {
+    let s = Surface::from(saddle());
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(-1.0, 2.0).unwrap();
+    let d = 1e-12;
+    let c = line([0.5, 1.0 + d, 0.0], [0.0, 0.0, 1.0]);
+    let got = hits(&c, &ce, &s, &se).unwrap();
+    let [CurveSurfaceHit::Point { t, uv, point, .. }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert!((t - 0.5 * (1.0 + d)).abs() <= 4.0 * TOL, "{t}");
+    assert_eq!(uv.y, 1.0, "{uv:?}");
+    assert!((uv.x - 0.5).abs() <= 4.0 * TOL, "{uv:?}");
+    assert!((point.z - 0.5).abs() <= 4.0 * TOL, "{point:?}");
+    let c = line([0.5, 1.0 + 1e-3, 0.0], [0.0, 0.0, 1.0]);
+    let got = hits(&c, &ce, &s, &se).unwrap();
+    assert!(got.is_empty(), "{got:?}");
 }
 
 #[test]
