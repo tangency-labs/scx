@@ -106,21 +106,26 @@ fn sharp(body: &Brep, e: EdgeId) -> bool {
     matches!(faces.as_slice(), &[a, b] if a != b && surface(a) != surface(b))
 }
 
-/// Whether split `s` runs along the seam of its closed surface (the `u = 0` half-plane of
-/// [`seam_frame`], the axis included: a sphere's meridian to its pole): its two ends and its
-/// curve's middle, each within its accuracy and the zone. Such a split is the seam's own
-/// route's ([`crate::seam_pieces::off_seam_splits`], row `PF2226`, or the rail handed across
-/// it, row `BL9o`); merged out here, its curve lies on the merged face's seam and is not
-/// imprinted back (the cut dangles: the pin tests' lone round over the lobes' seam and the
-/// capped tube's foot beside its cap's seam, and blend-track 20980). Reads only.
+/// Whether split `s` runs along the seam of its first face's closed surface ([`on_seam_of`]).
+/// Such a split is the seam's own route's ([`crate::seam_pieces::off_seam_splits`], row
+/// `PF2226`, or the rail handed across it, row `BL9o`); merged out here, its curve lies on the
+/// merged face's seam and is not imprinted back (the cut dangles: the pin tests' lone round
+/// over the lobes' seam and the capped tube's foot beside its cap's seam, and blend-track
+/// 20980). Reads only.
 fn on_seam(body: &Brep, s: Edge<'_>) -> bool {
-    let Some(fin) = s.fins().next() else {
+    s.fins()
+        .next()
+        .is_some_and(|fin| on_seam_of(body, s, fin.face))
+}
+
+/// Whether edge `s` runs along the seam of face `f`'s closed surface (the `u = 0` half-plane
+/// of [`seam_frame`], the axis included: a sphere's meridian to its pole): its two ends and its
+/// curve's middle, each within its accuracy and the zone. Reads only.
+pub(crate) fn on_seam_of(body: &Brep, s: Edge<'_>, f: FaceId) -> bool {
+    let Some(face) = body.face(f) else {
         return false;
     };
-    let Some(face) = body.face(fin.face) else {
-        return false;
-    };
-    let Ok(frame) = seam_frame(face.surface(), fin.face) else {
+    let Ok(frame) = seam_frame(face.surface(), f) else {
         return false;
     };
     let EdgeShape::Curve { curve, interval } = s.shape() else {
