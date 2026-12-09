@@ -8,6 +8,9 @@
 //! rim keeps more than `d` from the loft (by about 0.0088 at `d = 1`), the lens's offset is
 //! empty and the shell is the body less the moved cylinder (`scx_offset::lens`'s NURBS lens,
 //! decided up front and proved on the offset by a certified lower bound on the distance).
+//!
+//! `spline_prism_r4`: a spline prism whose cubic top edge the pin rounded 4, the round written
+//! as its NURBS form alone (PF2455, the tangent edge carried within the pin's tangent sector).
 
 use std::io::Read as _;
 
@@ -412,4 +415,56 @@ fn steps_between_spline_or_torus_pieces_refuse_as_the_pin() {
             }
         }
     }
+}
+
+/// PF2455: the spline prism (a cubic top edge, `NOTICE`) with that edge rounded 4 by the pin,
+/// the round written as its NURBS form alone (as a STEP input holds it), shelled closed by 2
+/// inward. The round is tangent to the spline wall only to its fit: the two faces' moves
+/// along their edge part by up to 1.5e-5 between its ends, past the zone but within the pin's
+/// half-degree tangent sector, so the edge is carried as the pin carries it, not met (main
+/// refused `Replace(Section { Stalled })` on that edge). The pin, opening the same record,
+/// builds 14 faces, 1653.0034458989760. scx's cavity is 4.0e-5 above the pin's (2.4e-8 of
+/// the shell): both shells stand on offset nets fitted to 5e-6, which over the cavity's
+/// ~630 mm^2 allows ~3e-3, so the bar is 1e-7 of the shell. The pin's own blend route gives
+/// the same cavity as its NURBS route to 6e-15 (897.2434569622674 against 897.2434569622612).
+#[test]
+fn a_spline_prism_s_nurbs_round_shells_tangent_to_its_wall() {
+    let body = opened("spline_prism_r4");
+    assert_eq!(body.faces().len(), 7);
+    let pin = 1653.003445898976;
+    let done = shell(&body, 2.0);
+    let v = vol(&done);
+    assert!((v - pin).abs() <= 1e-7 * pin, "{v} against the pin's {pin}");
+    assert_eq!(done.faces().len(), 14);
+    let doc = Document::default();
+    let class = scx_check::check(&done, &mut PlainCx::new().cx(&doc), Scope::Import)
+        .unwrap()
+        .class;
+    assert_eq!(class, Class::Solid);
+    assert_eq!(
+        scx_record::encode(&done).unwrap(),
+        scx_record::encode(&shell(&body, 2.0)).unwrap(),
+        "the same bytes twice"
+    );
+}
+
+/// PF2456: the same prism with its three straight top edges rounded 1 as well (the pin's
+/// body 2543.6286492012127). The pin opens the record with the round as its NURBS form and
+/// refuses the shell by 2 (`Collapses`, radius 1 under 2; its own blend route builds
+/// 1646.3851922389504). scx refuses it too, by another cause: the r1 rounds drop, and the
+/// extended rebuild's rings meet the spline wall's ring and the end wall unresolved at the
+/// corner `(0, 10, 6)` (PF2456).
+#[test]
+fn a_spline_prism_s_nurbs_round_with_rounded_rims_refuses_as_the_pin() {
+    let body = opened("spline_prism_r4_top");
+    assert_eq!(body.faces().len(), 10);
+    let doc = Document::default();
+    let made = scx_offset::shell(
+        &body,
+        &[],
+        Length::from_mm(-2.0),
+        Join::Extend,
+        &mut PlainCx::new().cx(&doc),
+    );
+    assert!(made.is_err(), "PF2456 builds now: check it against truth");
 }

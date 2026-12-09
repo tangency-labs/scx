@@ -865,3 +865,28 @@ fn lifted_front(cube: &Brep, gap: f64) -> Brep {
 fn reach(gap: f64) -> f64 {
     1.01 * gap
 }
+
+/// The pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop` (#25631): one record
+/// pcurve of the box's first face has its start moved 0.5 in u, which the pin's bad-gap
+/// repair finds failing its loop and rebuilds. A plane face's pcurves are written exactly
+/// from its edges as the record opens (the record's own are read only on a spline face), so
+/// the body opens exactly, with nothing raised, and measures the box: the rebuilt trim, by
+/// construction.
+#[test]
+fn a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened() {
+    let mut rec = boxes(&[([0.0; 3], [10.0; 3])]);
+    let Loop::Edges { edges } = &mut rec.faces[0].loops[0] else {
+        panic!("an edge loop");
+    };
+    let record::Curve2::Spline { points, .. } = &mut edges[0].pcurve else {
+        panic!("a spline pcurve");
+    };
+    points[0][0] += 0.5;
+    for trust in [Trust::Exact, Trust::Heal] {
+        let o = opened(&rec, trust).unwrap();
+        assert!(o.report.raised.is_empty(), "{trust:?}");
+        let (volume, area) = measures(&o.body);
+        near(volume, 1000.0, 1e-9, "volume");
+        near(area, 600.0, 1e-9, "area");
+    }
+}

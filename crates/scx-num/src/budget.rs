@@ -33,8 +33,14 @@ use crate::error::ErrorKind;
 /// spends about 15 million units in under 5 minutes, about 8 to 18 us a unit; 2^22 units
 /// is about 35 to 75 s there). Every loop that can run long charges at least one unit a
 /// turn and polls the [`Stop`] (PF1434), so a limit of `n` ends the work within a few
-/// multiples of `n` times the dearest unit, and a set stop ends it within one unit. A caller
-/// picks its limit from that: units are not re-scaled to time.
+/// multiples of `n` times the dearest unit, and a set stop ends it within one unit. Work
+/// whose cost grows with the input charges in proportion, so a unit stays near that range
+/// (PF2125): a piece enclosure of a NURBS curve's property search costs `ceil((p + 1)^2 /
+/// 16)` units at degree `p`. Measured on one core, a rational curve's radius search took 20,
+/// 41 and 104 us a piece at degrees 3, 5 and 9 (polynomial: 9, 16 and 47 us), so 20, 14 and
+/// 15 us a unit as charged (1, 3 and 7 units a piece); a survey cell of a surface pair
+/// (`scx_ssi`'s candidates) costs one unit before its box is enclosed. A caller picks its
+/// limit from that: units are not re-scaled to time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Budget {
     limit: u64,
