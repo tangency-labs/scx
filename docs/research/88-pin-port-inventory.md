@@ -69329,6 +69329,18 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 rejects its offset K 0.3 and sweep K 1.0 bodies; noted, not catalogued). pin-shape: none.
 Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial. Left: PF2526, PF2527, and
 Hermite / eased G2 / 4x2 non-Mate as before.
+
+## perf-loft-elbow-1 slice 1 as built (12-06, area-perf-loft-elbow-1): PF700, halving before the valley search
+
+- **Where the op goes.** `968-loft-hollow-elbow` at main, perf with frame pointers, op alone (the test-side Full check left out): 60deg is SSI 55% (field trace 32%, its march certify 15%; survey 21%), pcurve fit 28% (`pcurve_edge_gap` 56% of it, nearest-foot evaluations 25%), `nurbs_hits` 15%. 90deg is survey 32%, field trace 23%, fit 29%, `nurbs_hits` 11%. In the survey, `Survey::valley` (its Gauss-Newton `descend` over `Crit`) is 6% of the 60deg op and 9% of the 90deg op, spent on the loft and bore wall pairs that `apart_by_halving` then proves apart.
+- **Pcurve fit, counted.** Per op, two fits make 368 `gap` calls, 388 to 408 builds, 987 to 1,284 judges (395 to 595 repeat the same ends) and 3,612 foot evaluations (358 to 684 duplicates). Bit-identical caches there would save about 0.7% of the op (`curve_piece`) and about 2.5% (memoised foot evaluations), so they were left.
+- **Change.** scx-ssi `general::loops`: `loops` tries `apart_by_halving` before `valley`, not after it. A valley is two points of the pieces within the coincidence (`gap.hi` at most the tolerance, at a point `descend` keeps inside the pieces), and every part halving drops is proved further apart than that, so a pair halving proves apart holds no valley: both orders answer no plan. A pair halving does not prove apart goes to `valley` and on exactly as before. Only the budget work moves: a crossing pair pays a failed halving before its valley search.
+- **Mapping.** scx-only (the pin has no valley search before its node solve). Ledger: no row moves.
+- **Results.** Booleans corpus (394 calls): every outcome, volume and area identical; budget work `w=` falls on 7 calls only (968-60 77,095 -> 76,241, 968-90 73,012 -> 71,710, 3604 -268, 004-housing -12, 007-m10 -9, 1140 -11, 13462#16 -10).
+- **Cost** (instructions:u, one pinned core, before -> after). Op alone (run with two extra op runs, less the plain run, halved): 968-60 1.478G -> 1.345G (-9.0%), 968-90 1.569G -> 1.370G (-12.7%); the pin's op alone is 0.581G and 0.940G (2.5x -> 2.3x and 1.7x -> 1.5x). Whole case (best of 3): 968-60 6.516G -> 6.261G, 968-90 7.580G -> 7.197G. The others that moved (whole case, one run): 3604 86.42G -> 86.32G, 13462 115.68G -> 115.57G, 1140 44.753G -> 44.736G, 007-m10 17.170G -> 17.169G, 004-housing 7.462G -> 7.460G.
+- **Left (PF700).** Field trace march certify (15% of the 60deg op), `nurbs_hits`, and the test-side Full check's own SSI.
+- **Tests.** scx-ssi `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`: units 6,924 -> 6,588, bound tightened from 10,000 to 6,700. Removed: none.
+- sampled: none. retries: none. slow-downs: a crossing pair's failed halving now runs before its valley search (no case rose; see cost). solidcore bugs: none. pin-shape: none.
 ## fast-mode-4 port slice 1 as built (12-06): fitted pcurve gaps deferred under Proofs::Defer (PF2481, F2b)
 
 Design: coord handoff of fast-mode-3 and research 99 (refinement-only, never a decision; the sampled
@@ -69393,3 +69405,30 @@ could forget it. Now (coordinator's ask, 12-09) the guard is the type:
 - Test: `replace::kept::tests::a_loose_piece_is_refused_where_it_is_picked`. Removed: none.
 - Cost: none added (the same searches; the cache clones a `NewCurve` where it cloned its pieces). Not measured by
   counter. retries: none. slow-downs: none. sampled: none. solidcore bugs: none.
+## blend-end-sheet-1 port slice 1 as built (12-06, area-blend-end-sheet-1): a smooth end across a step (PF2525)
+Truth: in the pin test `smooth_end_across_sloped_step_builds_without_crossed_faces` (both mirrors, r 5 and 15) the
+round ends at a smooth vertex whose cap plane (x = 4 or 16) is flush with a step face of the cheek. scx's `add_cap`
+took the step face's edge along the slope as a Split spoke, so the cheek's side face kept that segment as an edge
+shared with the cap, and below the step the side face and the cap covered one lens twice (row PF2525, found by
+heal-thin-box slice 1). The pin (`split_smooth_end_at_step_face`, end_smooth.rs) splits the rib where it crosses
+the wall of a step face flush with the cap: the side face ends at the section arc and the cap covers only y >= 0.
+- scx-blend `Insert::step_wall`: for a Split spoke whose host face is flush with the cap plane, finds the host's
+  wall edge at the vertex (two faces, the other the wall face) that the rib crosses, by `Curve::meetings`, away from
+  both rib ends and the vertex. `Insert::cut_step`: puts a vertex at the crossing on both faces, re-ends the wall
+  there and adds the wall's piece on the cap plane as a new edge, splits the rib into its cap piece and its piece on
+  the step face (new edge), and closes both faces' gaps. `add_face` walks a stepped rib's two pieces in the round's
+  loop. Any other Split spoke is built as before.
+- Ledger: end_smooth `split_smooth_end_at_step_face`, `find_step_wall_crossing`, `build_split_rib_edge` ported;
+  `plane_normal_at`, `split_rib_uv_curve` replaced (rule PF2525).
+- Tests: `a_smooth_end_across_a_sloped_step_builds` now asserts the pin's counts (11 faces, 26 edges, 17 vertices),
+  that on the cap plane the side face stays at y <= 0 and the cap at y >= 0, and a Full-clean check (fails on main).
+  checks::KNOWN loses its four PF2525 entries; the fillets corpus, fillets pin tests, bt fillets and rig count files
+  are unchanged.
+- Cost (the four sloped-step rounds, 10 times each, one test binary, instructions:u, 3 runs, one pinned core; spread
+  under 1k): 592.94M -> 626.77M, +0.85M a round (about 14.8M -> 15.7M). The added work is the flush test and the
+  rib-wall `meetings` at the stepped spoke, the cut, and the extra edges and vertices the trimmed body has. Any
+  other Split spoke pays one flush test.
+- The pin sets `end_cap` for smooth ends and for two capped ends in blend_corner/end.rs; scx runs the split for
+  any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
+- retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
+  correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.

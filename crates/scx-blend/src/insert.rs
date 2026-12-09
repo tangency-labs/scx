@@ -6677,6 +6677,7 @@ fn once_routed(
         stood: Vec::new(),
         held: Vec::new(),
         joined: Vec::new(),
+        stepped: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -7421,6 +7422,24 @@ type OnFace = (EdgeId, Curve2, Extent1d);
 /// (`Some(slot)`).
 type RibKey = (VertexId, Option<usize>);
 
+/// Where a smooth End's rib crosses the wall of a step face in its cap's plane
+/// ([`Insert::step_wall`]).
+#[derive(Debug, Clone, Copy)]
+struct StepCross {
+    /// The wall: the step face's other edge at the vertex.
+    wall: EdgeId,
+    /// The wall's other face.
+    wall_face: FaceId,
+    /// The crossing.
+    point: Point3,
+    /// The rib's parameter there.
+    t_rib: f64,
+}
+
+/// What [`Insert::cut_step`] leaves the cap: the rib's piece on it, that piece's ends, and
+/// the wall's new edge with its curve and interval.
+type StepCut = (Extent1d, [VertexId; 2], (EdgeId, Curve, Extent1d));
+
 /// The insertion of every chain's faces, and the corners', into the draft.
 struct Insert<'a> {
     draft: &'a mut Draft,
@@ -7493,6 +7512,11 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// Each smooth End's rib split where it crosses the wall of a step face in its cap's
+    /// plane (the pin's `split_smooth_end_at_step_face`, [`Insert::step_wall`]): the rib's
+    /// edge, now its piece outside the step face, and its piece on the step face. The round
+    /// takes both.
+    stepped: Vec<(EdgeId, EdgeId)>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -10990,6 +11014,9 @@ impl Insert<'_> {
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
         // the wall the cap is built into, once its spoke there is found
         let mut into = None;
+        // the step face a spoke's edge bounds, cut by the rib ([`Self::step_wall`]): the
+        // spoke's foot, the face and the crossing
+        let mut stepped: Option<(VertexId, FaceId, StepCross)> = None;
         for s in &cap.spokes {
             spend(budget, self.stop)?;
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
@@ -11148,6 +11175,17 @@ impl Insert<'_> {
                 into = Some(host);
                 continue;
             }
+            // a step face in the cap's plane whose wall the rib crosses (the pin's
+            // `split_smooth_end_at_step_face`, #25498): no spoke, the step face is cut by the
+            // rib instead and the cap ends on the wall ([`Self::step_wall`])
+            if s.kind == SpokeKind::Split
+                && wall.is_none()
+                && stepped.is_none()
+                && let Some(cross) = self.step_wall(v, host, rib, plane, budget)?
+            {
+                stepped = Some((p, host, cross));
+                continue;
+            }
             let id = make(self)?;
             let surface = self
                 .draft
@@ -11178,6 +11216,24 @@ impl Insert<'_> {
             pieces.push((id, [p, v], on_cap, unit));
             edges.push(id);
             faces.push(host);
+        }
+        let mut rib_ends = rib_geom.ends;
+        if let Some((foot, host, cross)) = stepped {
+            let (cap_piece, ends, on_wall) = self.cut_step(v, rib, foot, host, &cross, budget)?;
+            let on_cap = pcurve_of(curve, plane, cap_piece, self.res)
+                .map_err(|_| InsertError::Loop { face: host })?;
+            if let Some(first) = pieces.first_mut() {
+                *first = (rib, ends, on_cap, cap_piece);
+            }
+            rib_ends = ends;
+            let (id, line, over) = on_wall;
+            let on_cap = pcurve_of(&line, plane, over, self.res)
+                .map_err(|_| InsertError::Loop { face: host })?;
+            let wall_ends = self.draft.edge(id).ok_or_else(|| bad.clone())?.ends();
+            pieces.push((id, wall_ends, on_cap, over));
+            edges.push(id);
+            faces.push(host);
+            faces.push(cross.wall_face);
         }
         if let Some(w) = into {
             let on: Vec<(EdgeId, Curve2, Extent1d)> = pieces
@@ -11216,7 +11272,7 @@ impl Insert<'_> {
                 },
             ));
         }
-        if at != Some(rib_geom.ends[0]) {
+        if at != Some(rib_ends[0]) {
             return Err(bad);
         }
         turn_outer(&mut uses, plane, cap.spokes[0].face)?;
@@ -11227,6 +11283,255 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(v))?;
         Ok(())
+    }
+
+    /// The pin's `find_step_wall_crossing` (#25498): where a smooth End's cap at `v` has a
+    /// spoke along the edge between its support and `host`, a plane face flush with the cap's
+    /// `plane` (a step face), the first point where the cap's rib `rib` crosses another edge
+    /// of `host` at `v` (its wall), away from the rib's ends and from `v` by more than the
+    /// reach. The two faces doubly cover the cap past the wall otherwise (row `PF2525`): the
+    /// step face runs on to the spoke on one side, the cap on the other. `None` where `host`
+    /// is no plane flush with the cap, or the rib crosses no such edge.
+    ///
+    /// The pin asks its general curve intersection within its 3D tolerance; here
+    /// [`Curve::meetings`] within the reach, the one meeting search. An overlap is no crossing.
+    fn step_wall(
+        &self,
+        v: VertexId,
+        host: FaceId,
+        rib: EdgeId,
+        plane: &Surface,
+        budget: &mut Budget,
+    ) -> Result<Option<StepCross>, InsertError> {
+        let bad = InsertError::Rib { vertex: v };
+        let Surface::Plane(cap) = plane else {
+            return Ok(None);
+        };
+        let n = Vec3::from(cap.normal(Point2::new(0.0, 0.0)));
+        if !corner::flush_with(self.body, host, n) {
+            return Ok(None);
+        }
+        let Some(origin) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+            return Err(bad);
+        };
+        let rib_geom = self
+            .draft
+            .edge(rib)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve {
+            curve: rib_curve,
+            interval: rib_over,
+        } = &rib_geom.shape
+        else {
+            return Ok(None);
+        };
+        let rib_ends = [rib_over.min(), rib_over.max()].map(|t| rib_curve.point(t));
+        let face = self
+            .draft
+            .face(host)
+            .ok_or(InsertError::Loop { face: host })?;
+        let mut walls: Vec<EdgeId> = Vec::new();
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let at_v = self
+                .draft
+                .edge(u.edge)
+                .is_some_and(|g| g.ends().contains(&v));
+            if at_v && !walls.contains(&u.edge) {
+                walls.push(u.edge);
+            }
+        }
+        for wall in walls {
+            let Some(g) = self.draft.edge(wall) else {
+                continue;
+            };
+            let fins: Vec<FaceId> = g.fins().map(|f| f.face).collect();
+            let wall_face = match fins.as_slice() {
+                [a, b] if *a == host && *b != host => *b,
+                [a, b] if *b == host && *a != host => *a,
+                _ => continue,
+            };
+            let EdgeShape::Curve { curve, interval } = &g.geometry().shape else {
+                continue;
+            };
+            let met = match rib_curve
+                .meetings(*rib_over, curve, *interval, self.reach, budget, self.stop)
+            {
+                Ok(met) => met,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Err(bad),
+            };
+            for m in met.meets {
+                let scx_curve::Meeting::Point { t: [t_rib, _], .. } = m else {
+                    continue;
+                };
+                let point = rib_curve.point(t_rib);
+                let near = |q: Point3| (point - q).length() <= self.reach;
+                if near(rib_ends[0]) || near(rib_ends[1]) || near(origin) {
+                    continue;
+                }
+                return Ok(Some(StepCross {
+                    wall,
+                    wall_face,
+                    point,
+                    t_rib,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The pin's `split_smooth_end_at_step_face` (#25498): the cap at `v` whose rib `rib`
+    /// crosses the wall of step face `host` ([`Self::step_wall`]) is split there. The wall
+    /// re-ends at the crossing, and its piece from there to `v` is a new edge between the
+    /// wall's other face and the cap. The rib's edge keeps its piece outside the step face,
+    /// and its piece from the spoke's foot `foot` to the crossing is a new edge that closes
+    /// the step face's gap in place of the spoke ([`Insert::stepped`], the round takes both).
+    /// Returns the rib's piece left to the cap, its ends, and the wall's new edge with its
+    /// curve and interval.
+    fn cut_step(
+        &mut self,
+        v: VertexId,
+        rib: EdgeId,
+        foot: VertexId,
+        host: FaceId,
+        cross: &StepCross,
+        budget: &mut Budget,
+    ) -> Result<StepCut, InsertError> {
+        let bad = InsertError::Rib { vertex: v };
+        let x = self.vertex_at(v, cross.point, Some(host))?;
+        self.vertex_at(v, cross.point, Some(cross.wall_face))?;
+        // the wall, re-ended at the crossing; its piece from there to `v` is the cap's edge
+        let wall_geom = self
+            .draft
+            .edge(cross.wall)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve {
+            curve: wall_curve,
+            interval: wall_over,
+        } = &wall_geom.shape
+        else {
+            return Err(bad);
+        };
+        let k = match wall_geom.ends {
+            [a, _] if a == v => 0,
+            [_, b] if b == v => 1,
+            _ => return Err(bad),
+        };
+        self.reend(cross.wall, v, v, budget)?;
+        let re = self
+            .draft
+            .edge(cross.wall)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve { interval: cut, .. } = &re.shape else {
+            return Err(bad);
+        };
+        if re.ends.get(k) != Some(&x) {
+            return Err(bad);
+        }
+        let (piece, ends) = if k == 0 {
+            (Extent1d::new(wall_over.min(), cut.min()), [v, x])
+        } else {
+            (Extent1d::new(cut.max(), wall_over.max()), [x, v])
+        };
+        let piece = piece
+            .filter(|p| p.length() > 0.0)
+            .ok_or_else(|| bad.clone())?;
+        let mut on_wall = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: wall_curve.clone(),
+                interval: piece,
+            },
+            ends,
+        );
+        on_wall.accuracy.clone_from(&wall_geom.accuracy);
+        let id = self.draft.add_edge(on_wall)?;
+        self.draft.derive(id, Origin::Vertex(v))?;
+        let wall_surface = self
+            .draft
+            .face(cross.wall_face)
+            .ok_or(InsertError::Loop {
+                face: cross.wall_face,
+            })?
+            .record()
+            .surface
+            .clone();
+        let on_face = pcurve_of(wall_curve, &wall_surface, piece, self.res).map_err(|_| {
+            InsertError::Loop {
+                face: cross.wall_face,
+            }
+        })?;
+        self.close_gap(cross.wall_face, id, on_face, piece)?;
+        // the rib, split at the crossing: its edge keeps the piece outside the step face
+        let rib_geom = self
+            .draft
+            .edge(rib)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve {
+            curve: rib_curve,
+            interval: rib_over,
+        } = &rib_geom.shape
+        else {
+            return Err(bad);
+        };
+        let (Some(lo), Some(hi)) = (
+            Extent1d::new(rib_over.min(), cross.t_rib).filter(|p| p.length() > 0.0),
+            Extent1d::new(cross.t_rib, rib_over.max()).filter(|p| p.length() > 0.0),
+        ) else {
+            return Err(bad);
+        };
+        let [a, b] = rib_geom.ends;
+        let (step_piece, step_ends, cap_piece, cap_ends) = if a == foot {
+            (lo, [a, x], hi, [x, b])
+        } else if b == foot {
+            (hi, [x, b], lo, [a, x])
+        } else {
+            return Err(bad);
+        };
+        {
+            let g = self.draft.edge_mut(rib).ok_or_else(|| bad.clone())?;
+            g.ends = cap_ends;
+            if let EdgeShape::Curve { interval, .. } = &mut g.shape {
+                *interval = cap_piece;
+            }
+        }
+        let mut on_step = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: rib_curve.clone(),
+                interval: step_piece,
+            },
+            step_ends,
+        );
+        on_step.accuracy.clone_from(&rib_geom.accuracy);
+        let step = self.draft.add_edge(on_step)?;
+        self.draft.derive(step, Origin::Vertex(v))?;
+        if let Some(&(_, off)) = self.stood.iter().find(|s| s.0 == rib) {
+            self.stood.push((step, off));
+        }
+        if let Some((_, rec)) = self.held.iter().find(|h| h.0 == rib).cloned() {
+            self.held.push((step, rec));
+        }
+        self.stepped.push((rib, step));
+        // the step face takes the rib's piece in the gap the spoke would have closed
+        let host_surface = self
+            .draft
+            .face(host)
+            .ok_or(InsertError::Loop { face: host })?
+            .record()
+            .surface
+            .clone();
+        let on_host = pcurve_of(rib_curve, &host_surface, step_piece, self.res)
+            .map_err(|_| InsertError::Loop { face: host })?;
+        self.close_gap(host, step, on_host, step_piece)?;
+        Ok((cap_piece, cap_ends, (id, wall_curve.clone(), piece)))
     }
 
     /// Builds a crest end's cap (row `NG4`, [`FaceEnd::Crest`]): the line from the run-out
@@ -13948,6 +14253,7 @@ impl Insert<'_> {
             _ => None,
         };
         let res = self.res;
+        let stepped = self.stepped.clone();
         // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
         let mut end_uses = |k: usize,
                             from: VertexId,
@@ -14028,6 +14334,31 @@ impl Insert<'_> {
                     None,
                 ) => {
                     let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
+                    // a smooth End's rib split at a step face's wall ([`Insert::stepped`]):
+                    // its two pieces, walked from `from`, each the rib's own trim
+                    if let Some(&(_, step)) = stepped.iter().find(|s| s.0 == id) {
+                        let mut out = Vec::with_capacity(2);
+                        let mut at = from;
+                        let first = if edge_ends(id).is_some_and(|e| e.contains(&from)) {
+                            [id, step]
+                        } else {
+                            [step, id]
+                        };
+                        for piece in first {
+                            let [a, b] = edge_ends(piece).ok_or_else(|| bad.clone())?;
+                            let (sense, next) = if a == at {
+                                (Sense::Forward, b)
+                            } else if b == at {
+                                (Sense::Reversed, a)
+                            } else {
+                                return Err(bad);
+                            };
+                            let over = interval(piece).ok_or_else(|| bad.clone())?;
+                            out.push(EdgeUse::new(piece, sense, pc(rib.on_blend(), over)));
+                            at = next;
+                        }
+                        return if at == to { Ok(out) } else { Err(bad) };
+                    }
                     let ends = edge_ends(id).ok_or_else(|| bad.clone())?;
                     let sense = if ends == [from, to] {
                         Sense::Forward
