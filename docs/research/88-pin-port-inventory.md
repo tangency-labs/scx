@@ -72165,3 +72165,34 @@ Row SD293: the single ruling round on `cone_wall.rs`'s `arc_wedge` (PF2559) cost
   asserts the sliver; the refusal is asserted on the arc where the ends do round past). None removed.
 - retries: none. slow-downs: none (removes work). sampled: none. solidcore bugs: none. pin-shape: none (the pin's
   own plain point).
+
+## PF2586 as built (12-06)
+
+scx-make's patch tangent (`n_sided_tangent`) beside a sphere or a cone builds the derivative across
+a one-piece side of degree `d` exactly tangent, a field of degree `3 d + 2`; sides up to
+`MAX_SIDE_DEGREE` = 9 are documented as built (`(scx_nurbs::MAX_DEGREE - 2) / 3`, the field within
+a curve's 31). From `d = 7` the inner sides' tangency bound (`patch::join::bernstein_bound`)
+returned a Defect: each edge normal of a rational patch of degree `q` along the side is of degree
+`3 q - 1` (68 at `q = 23`), and the dot and cross products of the two normals (136) passed the
+common Bernstein product bound, `scx_algo::bernstein::MAX_DEGREE` = 128. That bound is a guard on
+work, not on soundness: the products, their rounding bounds (`product_rounding`) and the angle
+bound are the same at any degree. Which side was right: the documented limit 9; the certificate
+needs only products to degree `2 (3 * 31 - 1) = 184`, within `MAX_WIDE_DEGREE` (512), so the bound
+now takes those three products wide (`Bounded3::dot_wide`, `Bounded3::cross_wide` in scx-algo, the
+same terms in the same order as `Poly3::dot` / `Poly3::cross` with `Bounded::mul_wide`). Every other
+product in `edge_form` and `neighbour_normal` stays below 128 (at most 92) and is unchanged.
+
+Pin: no counterpart route. The pin fills beside curved faces only in the setback fill
+(`blend_setback/curved.rs`, #2343, degrees 3 to 9 by its own search over unbounded tensors); scx-make's
+patch tangent is scx's own Hahn construction on that pattern, so there is no pin op to compare.
+
+Results: sides of degree 7, 8 and 9 beside the sphere octant build and are proved G1 along every
+outer and inner side (were a Defect). Degrees 2 to 6 run the same arithmetic (only the degree guard
+differs), bit for bit and at the same cost.
+
+Tests: `a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused` now runs degrees 2 to 9 through
+`proved_g1` (each outer side within `G1_ANGLE` and its bound at least the sampled angle, every inner
+join `Within`), where it only checked `is_ok` for 2 to 6. Removed: none.
+
+sampled: none. retries: none. slow-downs: none on existing cases (same products, wider guard);
+degrees 7 to 9 are new builds. solidcore bugs: none. pin-shape: none.
