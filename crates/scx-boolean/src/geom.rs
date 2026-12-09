@@ -88,6 +88,44 @@ impl<'a> Operands<'a> {
         .mm()
     }
 
+    /// The capture distance, in mm: the farthest a merged point holds a place off its own
+    /// reach (the pin's `intersect_insert_relate` capture distance, upstream's [B669] note,
+    /// read by `proto_vertex_contains_point` before every proto vertex lookup). Upstream's
+    /// 0.01 mm, at least 2000 times the approximation tolerance (half the zone), and below
+    /// half the smallest distance between two vertices of either operand, but never below the
+    /// approximation tolerance: two vertices `d` apart are never both closer than `d / 2` to
+    /// one point, so one point never holds two vertices of an operand. The vertices are swept
+    /// along x, a pair compared only while its x gap is below the best distance so far (the
+    /// pin's `nearest_vertex_pair_distance`).
+    ///
+    /// perf: a sort and sweep of both operands' vertices; read once per stage-4 pass, and
+    /// only where a place off a point's reach is asked about.
+    pub(crate) fn capture(self) -> f64 {
+        // upstream's [B669] constants: 0.01 mm, and 2000 approximation tolerances
+        const CAPTURE: f64 = 0.01;
+        const PER_APPROX: f64 = 2000.0;
+        let approx = self.a.resolution().approx().mm();
+        let mut nearest = f64::INFINITY;
+        for b in [self.a, self.b] {
+            let mut points: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
+            points.sort_by(|p, q| p.x.total_cmp(&q.x));
+            for (i, p) in points.iter().enumerate() {
+                for q in points.iter().skip(i + 1) {
+                    if q.x - p.x >= nearest {
+                        break;
+                    }
+                    nearest = nearest.min(p.distance(*q));
+                }
+            }
+        }
+        let capture = CAPTURE.max(PER_APPROX * approx);
+        if nearest.is_finite() {
+            capture.min((0.5 * nearest).max(approx))
+        } else {
+            capture
+        }
+    }
+
     /// The largest coordinate either operand reaches: the size [`Self::coincidence`]'s
     /// rounding of copies is read at. Both bodies' boxes are cached on first read. An
     /// operand with no box (empty, or reaching infinity) adds nothing.
@@ -377,4 +415,37 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
             .sum();
         gap2 > reach * reach
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::{Brep, Document};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::Operands;
+
+    /// An axis block of side `s` with its low corner at `(x, 0, 0)`.
+    fn cube(x: f64, s: f64, doc: Document) -> Brep {
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        block(&frame, [Length::from_mm(s); 3], &doc).unwrap().body
+    }
+
+    /// The pin's capture distance (`intersect_insert_relate`): upstream's 0.01 mm at the
+    /// default zone (2000 approximation tolerances of 5e-6 are 0.01 too), held below half the
+    /// nearest two vertices of either operand: two unit cubes give 0.01; a 0.004 cube beside
+    /// a unit cube gives 0.002, whichever operand holds it.
+    #[test]
+    fn the_capture_distance_is_the_pins() {
+        let doc = Document::default();
+        let (big, far) = (cube(0.0, 1.0, doc), cube(5.0, 1.0, doc));
+        assert_eq!(Operands { a: &big, b: &far }.capture(), 0.01);
+        let small = cube(5.0, 0.004, doc);
+        let got = Operands { a: &big, b: &small }.capture();
+        assert!((got - 0.002).abs() < 1e-15, "{got}");
+        let got = Operands { a: &small, b: &big }.capture();
+        assert!((got - 0.002).abs() < 1e-15, "{got}");
+    }
 }

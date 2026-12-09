@@ -2874,6 +2874,26 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
     Some(Curve::Nurbs(Arc::new(piece)))
 }
 
+/// The middle `tm` of an edge's interval, or the knot of `spine` it is to the rounding of a
+/// midpoint: within two units in the last place (row `PF2536`). A fit's first knot is its
+/// domain's middle (`scx_nurbs::fit` reads `0.5 a + 0.5 b` where the trace reads
+/// `0.5 (a + b)`), so an edge fitted over its own interval often has a knot one unit off its
+/// middle. Started on the middle, the march's first span runs to that knot ([`Tracer::up_to_a_break`]):
+/// a span one unit long, whose cubic's control points coincide (a rail trim with no speed), and
+/// whose bound, at the proof's rounding, sizes the next steps to grow from it by doubling,
+/// about 45 spans of creep (the twisted sweep's corner bodies, edge 75 on face 13: the Full
+/// check's `TrimShape` Slow and Sharp findings). Started on the knot, the march reads the
+/// spine from each side there as at any knot it reaches ([`Tracer::march`]); the edge's
+/// reading at the middle is the same point to rounding.
+fn middle_on_knot(spine: &Spine, tm: f64) -> f64 {
+    let r = 2.0 * f64::EPSILON * tm.abs();
+    spine
+        .breaks(tm - r, tm + r)
+        .into_iter()
+        .min_by(|a, b| (a - tm).abs().total_cmp(&(b - tm).abs()))
+        .unwrap_or(tm)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<R: Reach>(
     body: &Brep,
@@ -2931,10 +2951,11 @@ fn run<R: Reach>(
         _ => None,
     };
     // the first station: the edge's middle, read once per chain, or a station `first` off
-    // it (row `PT15e`), read there
+    // it (row `PT15e`), read there. A middle on a knot of the spine to rounding is that knot
+    // ([`middle_on_knot`])
     let (tm, reading) = match first {
         Some(t) => (t, read(body, e, t, budget, stop)?),
-        None => (0.5 * (ta + tb), m.reading?),
+        None => (middle_on_knot(&spine, 0.5 * (ta + tb)), m.reading?),
     };
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
     // at a cusp the ball sits back from the edge where the faces part by its diameter
