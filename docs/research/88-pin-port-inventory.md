@@ -67193,3 +67193,48 @@ scx-only; the pin has no band or ball proof, so no ledger row moves.
   3.3e-6 and 3.4e-6: the least bound falls just under the allowance, and without a link a tube's bound (both accuracies
   and its own) stays past it. So floored tubes are linked through their images wherever the images' gap is under the two
   accuracies together, refit or not; other tubes are linked only where no band is left, as before.
+## ssi-contact-3 slice 1 as built (12-09, area-ssi-contact-3-1): a crossing pair forking on a knot line beside a tangency (PF2444, PF2445)
+
+`offset_tube_flare` shelled 6 (round cylinder r 2) and 2 (r 6) on PF2409's stack: the flare's offset wall continued ruled
+past its face (`u < 3`) runs tangent to the cylinder along a generator up to the knot line `u = 3`, and two crossings leave
+the tangency's end on the face's side so nearly side by side that the field is within its exact bound between them. The
+pin answers Crossing, Crossing, Tangent at one node ((94,-80,92) and (98,-80,92)); scx refused `Unresolved` (6: the
+crossings' piece answered as a floor whose far end met no floor; 2: the first piece past the knot line stalled `EdgeOn`
+on it, two crossings 4.5e-6 apart there). Ruled 12-09 (rulings.md): the floor route, on a stall on a knot line only.
+- `zeros::StallAt::knot`: the side of the cell, no rim, a stalled square lies on. `field::trace_or_floors`: a piece whose
+  floors are refused after a stall `EdgeOn` on a knot side asks `valley::piece` again in knot mode: its valley squares
+  on that side are split on where they would be left to the trace as crossings (to `MAX_DEPTH`).
+- `valley::fork`: a non-sliver floor whose near end meets exactly one other floor on a knot line and whose far end
+  (same axis, off the rim) meets none but holds exactly two loose crossing ends in its square's edge; `None` if more than
+  one floor is one. Asked only where `valley::chains` refused the floors.
+- `field::knot_fork`: the node is proved, not assumed: the field over the floor's piece between the knot line and its
+  far line has its second partial across strictly signed (`strict_sign`), so along the knot line it has one critical
+  point over the stretch both floors' squares share, and both floors' certified meets (`FloorEnd::reach`) must lie in it.
+  That point is the node (`KnotNode`), and `valley::chains` is asked again with it as a node test.
+- `field::crossing_roots`: each crossing runs from its loose end to the node over the fork floor's vertices moved,
+  along their lines across the floor, to the field's zero on the crossing's side (one per line by the convexity; signs
+  certified at the bisection's ends; the knot-line vertex, the node, and any vertex where the signs are not certified
+  stay the floor's). The floor itself lies up to the coincidence off the surfaces (5.4e-6 in the 2 thick case against
+  the replacement's 5e-6 bar), the zeros by their rounding.
+- `field::on_seam_sides`: the tangent lies on the cylinder's seam (its `u` in length, period = the face's width), and its
+  feet fell either side by their rounding: 533 seam-cut branches for the pin's one. For a fork's chains only, each run
+  of vertices on the seam within their bounds takes the side of its neighbour off it.
+Result (pin probe at ba1011fe0d, order 1): both cases Crossing, Crossing, Tangent at one node, node and rim ends within
+1e-5 of the pin's; every branch certified on both surfaces (on_surface at most 1.25e-6 on the crossings, against the replacement's 5e-6), `owed` None; the
+crossings lie off the pin's exact crossings by at most 2.2e-6 mm (by the node). Route census over the whole scx-ssi
+program (529 tests): the knot retry of `valley::piece` runs in `crossing_nodes_are_traced_through` (4x) and
+`the_field_path_answers_the_sm0_nodes` (2x) and gives no floors there (the stall stands, as before); `valley::fork` is
+asked in 5 other tests and finds none; the fork and the seam sides act only in the two new tests.
+Op level (on PF2409's stack): `offset_tube_flare` six_thick now builds and passes (its whole test 429 s in the dev
+profile); two_thick gets past this pair (edge 10) and refuses `Unresolved` at edge 22, the mirrored pair at
+(8,-80,2) (cylinder r 6 about x through (8,0,8), wall knot `u = 8`, ruled past it): there the crossings stall `EdgeOn`
+1.1e-6 short of the knot line inside the face's cell, not on it, so this slice's route (a stall on a knot line only) is
+not taken. Left for the next slice.
+Cost (instructions:u, one pinned core, dev profile, best of 2): scx-ssi `general::` tests 1309.42G -> 1309.38G (no
+change); the six pair 12.03G (refused) -> 15.86G (answered); the two pair 0.145G (refused) -> 4.37G (answered). The
+floor's chords are cut to the crossing's spacing because it is cheaper: uncut, 18.33G and 6.66G.
+Tests: `general::tests::knot_fork` (the two dumped pairs, `pf2444_flare_{six,two}.txt`, against the pin's three curves:
+node and rim ends within 1e-5, 41 samples a branch on both surfaces within 1e-5). Removed: none.
+sampled: none. retries: none (the knot mode of `valley::piece` runs once, only where the plain pass refused after an
+`EdgeOn` stall on a knot side; it is a different question on the same piece, declared here). solidcore bugs: none.
+pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes from its marcher).

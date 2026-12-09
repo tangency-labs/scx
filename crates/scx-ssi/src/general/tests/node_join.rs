@@ -23,7 +23,7 @@ use crate::SsiError;
 use crate::analytic::Contact;
 
 /// The wall from its text.
-fn wall(text: &str) -> Surface {
+pub(super) fn wall(text: &str) -> Surface {
     let mut lines = text.lines().skip(1);
     let mut next = || lines.next().unwrap_or_default();
     let mut axis = || -> KnotVector {
