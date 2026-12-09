@@ -68059,6 +68059,12 @@ Tests (`scx-repair/tests/snap_ends.rs`): `a_stale_trim_at_a_wide_vertex_on_a_pla
 `a_stale_trim_at_a_wide_vertex_on_a_nurbs_face_is_written_again_with_no_end_off`,
 `a_stale_trim_on_a_face_no_snapped_edge_bounds_is_written_again` (item 4),
 `a_vertex_still_wide_once_its_ends_are_snapped_is_refused_on_the_limit` (test gap: VertexLimit).
+Item (5), end to end (`scx-import-sc/tests/open.rs`): `the_pin_s_box_opened_by_a_heal_has_its_end_snapped_by_the_hold`
+(the #25631 box pulled 0.05 sideways, opened by `Trust::Heal`, held within 0.1: snapped, every
+reach the zone, clean, the cube's volume and area to 1e-9; the pin keeps it). The pin's stale
+trim record does not reach the hold end to end: a plane face's pcurves are written exactly
+at open (`a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened`), so its rebuild is
+tested on drafted bodies above.
 Removed: none. Test gap NotClear/TooShort/partners still open.
 Cost (instructions:u, whole test, one core, best of 3, slice 2 -> this): along-line 14.979M ->
 14.983M, end past the gap 17.799M -> 17.801M, wide vertex no end off (refused) 5.8897M ->
