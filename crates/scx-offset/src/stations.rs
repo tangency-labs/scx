@@ -498,6 +498,15 @@ enum Smooth {
 /// its largest deviation plus `bound`, the nets' gap. Each station is checked on both exact
 /// offsets to the approximation tolerance.
 ///
+/// **Near-tangent** (row `PF2455`). The moves may part between the ends by more than the zone
+/// yet stay within the pin's tangent sector ([`crate::smooth::near_tangent`], half a degree):
+/// a round stored as its NURBS form alone (a STEP input, or a pin record's form) is tangent to
+/// its walls only to its fit, its normal off theirs by about `1e-5` rad. The pin takes such an
+/// edge as a tangent sector too and carries it (`EdgeuseOffset`). The station is then the
+/// mean of the two moves, `h` (half their difference) from each exact offset: it is checked on
+/// both to the approximation tolerance plus `h`, and the record adds the largest `h`. Moves
+/// past the sector part, as before.
+///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
@@ -514,15 +523,18 @@ fn smooth_image(
     let tol = res.zone().mm();
     let within = res.approx().mm();
     let (lo, hi) = (interval.min(), interval.max());
-    // the edge moved at `t`, where both faces move it alike
-    let moved = |t: f64| -> Option<Point3> {
+    // the edge moved at `t`, where both faces move it alike (to the zone: no allowance) or
+    // within the pin's tangent sector (half the moves' difference allowed and recorded)
+    let moved = |t: f64| -> Option<(Point3, f64)> {
         let (a, b) = moves(t)?;
-        ((a - b).length() <= tol).then(|| curve.point(t) + (a + b) * 0.5)
+        let apart = (a - b).length();
+        let half = if apart <= tol { 0.0 } else { 0.5 * apart };
+        crate::smooth::near_tangent(a, b, tol).then(|| (curve.point(t) + (a + b) * 0.5, half))
     };
-    let on = |p: Point3, budget: &mut Budget| {
+    let on = |p: Point3, half: f64, budget: &mut Budget| {
         [sa, sb].iter().all(|s| {
             s.invert(p, None, None, budget, stop)
-                .is_ok_and(|i| i.foot().distance <= within)
+                .is_ok_and(|i| i.foot().distance <= within + half)
         })
     };
     let mut n: usize = 2;
@@ -532,13 +544,15 @@ fn smooth_image(
         // `2 n` spans: even stations are the fit's, odd ones check its spans
         let steps = 2 * n;
         let mut points: Vec<(f64, Point3)> = Vec::with_capacity(steps + 1);
+        let mut halves: Vec<f64> = Vec::with_capacity(steps + 1);
         for k in 0..=steps {
             budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
             let t = lo + (hi - lo) * (k as f64) / (steps as f64);
-            let Some(p) = moved(t) else {
+            let Some((p, half)) = moved(t) else {
                 return Ok(Smooth::Parts);
             };
             points.push((t, p));
+            halves.push(half);
         }
         let fit: Vec<[f64; 3]> = points
             .iter()
@@ -563,10 +577,15 @@ fn smooth_image(
             .map(|(t, p)| (c.point(*t) - *p).length())
             .fold(0.0_f64, f64::max);
         if dev <= within {
-            if !points.iter().all(|&(_, p)| on(p, budget)) {
+            if !points
+                .iter()
+                .zip(&halves)
+                .all(|(&(_, p), &half)| on(p, half, budget))
+            {
                 return Ok(Smooth::Refused);
             }
-            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
+            let apart = halves.iter().copied().fold(0.0_f64, f64::max);
+            let record = sampled_record(dev + bound + apart, Owed::CreaseStations)?;
             return Ok(Smooth::Image(Stations { curve: c, record }));
         }
         if dev >= last {
