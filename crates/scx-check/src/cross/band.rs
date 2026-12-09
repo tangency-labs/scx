@@ -59,7 +59,15 @@
 //! halved pieces of the edge), and the smaller of the two is the side's accuracy. Both bound
 //! the distance the proof reads, `|S_a(p_a(t)) - C(t)|`, so the proof is unchanged. A smooth
 //! joint's band is cut to [`WIDEST`] of the box (G-25 P2); a band still not proved is not
-//! taken, and the pair is asked whole as before.
+//! taken, and the pair is asked whole as before. Where the two sides' accuracies, recorded or
+//! so measured, still leave no band (their least bound `2 acc + acc'` at the allowance: a
+//! shelled round's corner patch and its walls, each recorded at the zone, which is the
+//! allowance; row `PF2436`), both images are measured again, each halved until its bound is
+//! under a cap from the room the band leaves ([`fitted`]): its gap sampled at the first
+//! pieces' ends plus a third of what the samples leave of the allowance. The band then reads
+//! the two bounds, and the corner balls at the edge's ends read their larger in place of the
+//! edge's recorded accuracy where smaller (`corner` module doc, "A shared edge decides its
+//! own band").
 //!
 //! **Short edges** (row `PF1503`). A face's box side can run past the shared edge (a wall
 //! whose top side is the round's edge and, beyond its end, another edge on the same line).
@@ -631,7 +639,7 @@ pub(super) fn banded(
     allowed: f64,
     refused: Option<Extent2d>,
     budget: &mut Budget,
-) -> Vec<(EdgeId, [Strip; 2])> {
+) -> Banded {
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
         .iter()
         .filter_map(|&e| {
@@ -651,14 +659,29 @@ pub(super) fn banded(
                 Kind::Tube(_) => None,
             });
         if past.is_some_and(|rest: Vec<Extent2d>| !rest.is_empty()) {
-            return Vec::new();
+            return Banded::default();
         }
     }
-    laid.into_iter()
-        .filter_map(|(e, l)| {
-            band_of(body, faces, surfaces, bounds, l, allowed, budget).map(|b| (e, b))
-        })
-        .collect()
+    let mut out = Banded::default();
+    for (e, l) in laid {
+        let trim = l.sides[0].acc.max(l.sides[1].acc);
+        if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, budget) {
+            out.bands.push((e, b));
+            out.trims.push((e, trim));
+        }
+    }
+    out
+}
+
+/// The bands [`banded`] proves, and how far each banded edge's trims lie from it.
+#[derive(Default)]
+pub(super) struct Banded {
+    /// Each banded edge's two strips.
+    pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
+    /// Each banded edge's trims' distance from it: the larger of the two sides' accuracies
+    /// the band was proved with (module doc, "Measured edges"), a certified bound on both
+    /// pcurves' images' distance from the edge over its whole span.
+    pub(super) trims: Vec<(EdgeId, f64)>,
 }
 
 /// The two faces' sides along a shared edge, laid before anything is proved: each a side of
@@ -720,13 +743,9 @@ fn laid_along<'a>(
     let refused_unbanded = faces
         .iter()
         .any(|f| matches!(f.surface(), Surface::Procedural(_)));
-    for ((((face, surface), bx), ends), face_speeds) in faces
-        .into_iter()
-        .zip(surfaces)
-        .zip(boxes)
-        .zip(ends)
-        .zip(speeds)
-    {
+    // Each face's use of the edge, its pcurve and its accuracy on the edge.
+    let mut used = Vec::with_capacity(2);
+    for (face, surface) in faces.into_iter().zip(surfaces) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -757,6 +776,37 @@ fn laid_along<'a>(
         } else {
             acc
         };
+        used.push((found, pcurve, acc));
+    }
+    let [mut ua, mut ub] = <[_; 2]>::try_from(used).ok()?;
+    // Where the two accuracies leave no band (`least` in [`band_of`]), each image is measured
+    // again, under a cap taken from the room the band leaves (module doc, "Measured edges").
+    // perf: added work only on a banded edge whose accuracies leave no band, which was asked
+    // whole before: each image halved until its bound is under its cap. shell_smooth_vertex's
+    // Full test 457e9 -> 706e9 instructions (+54%): 48 fits, 778k pieces, most on the corner
+    // patches' NURBS enclosures (docs/research/88 "check-undecided-12 slice 2").
+    if least_of(ua.2, ub.2) >= allowed
+        && let Some([ga, gb]) = fitted(
+            surfaces,
+            [ua.1, ub.1],
+            curve,
+            (t0, t1),
+            [ua.2, ub.2],
+            allowed,
+            budget,
+        )
+    {
+        ua.2 = ga;
+        ub.2 = gb;
+    }
+    for ((((((found, pcurve, acc), face), surface), bx), ends), face_speeds) in [ua, ub]
+        .into_iter()
+        .zip(faces)
+        .zip(surfaces)
+        .zip(boxes)
+        .zip(ends)
+        .zip(speeds)
+    {
         // The edge runs along a side of the box: across it the pcurve's enclosure lies within
         // `off` of the side (its rounding), which the pieces' slack carries.
         let p = pcurve.enclose_over(t0, t1);
@@ -893,7 +943,7 @@ fn band_of(
     // Through the edge a side's bound is at least `2 acc + acc'` (module doc, "Images measured
     // against each other"): where that reaches the allowance the images are linked instead,
     // and where they cannot be, no count of pieces proves the bands.
-    let least = (Ivl::from(a.acc) + Ivl::from(b.acc) + Ivl::from(a.acc.min(b.acc))).lo;
+    let least = least_of(a.acc, b.acc);
     let via = if least >= allowed {
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
     } else {
@@ -1078,10 +1128,91 @@ pub(super) fn image_gap(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,
-    (t0, t1): (f64, f64),
+    span: (f64, f64),
     zone: f64,
     cap: f64,
     budget: &mut Budget,
+) -> Option<f64> {
+    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
+        term <= zone.max(at_m)
+    })
+}
+
+/// [`image_gap`] with each piece halved until its bound is under `cap` (module doc,
+/// "Measured edges"): `None` where the budget runs out, an enclosure fails, or a piece's
+/// middle is measured at `cap` or past it.
+fn image_gap_under(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    span: (f64, f64),
+    cap: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    gap_by(surface, pcurve, curve, span, cap, budget, |at_m, term| {
+        (at_m + term) * up < cap
+    })
+}
+
+/// The least bound a band through an edge holds, `2 acc + acc'` for the sides' accuracies
+/// `acc <= acc'` (module doc, "Images measured against each other"), rounded down.
+fn least_of(a: f64, b: f64) -> f64 {
+    (Ivl::from(a) + Ivl::from(b) + Ivl::from(a.min(b))).lo
+}
+
+/// The two images measured again where their accuracies `acc` leave no band (module doc,
+/// "Measured edges"), each under a cap from the room the band leaves; `None` where either is
+/// not proved under its cap, or there is no room.
+///
+/// The images' gaps sampled at the first pieces' ends, `g`, size the caps (sizing only: a
+/// gap missed by the samples leaves a cap unproved, and the side keeps its accuracy). The
+/// band's least bound grows by at most three times a rise of both sides (one term each and
+/// the smaller once more), so each cap is its sample plus a third of what the samples leave
+/// of the allowance, and two bounds under their caps leave the least bound under it.
+#[allow(clippy::too_many_arguments)]
+fn fitted(
+    surfaces: [&Surface; 2],
+    pcurves: [&Curve2; 2],
+    curve: &Curve,
+    (t0, t1): (f64, f64),
+    acc: [f64; 2],
+    allowed: f64,
+    budget: &mut Budget,
+) -> Option<[f64; 2]> {
+    let sampled = |surface: &Surface, pcurve: &Curve2| {
+        (0..=FIRST_PIECES).fold(0.0f64, |g, k| {
+            let t = t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64);
+            g.max((surface.point(pcurve.point(t)) - curve.point(t)).length())
+        })
+    };
+    let [sa, sb] = surfaces;
+    let [pa, pb] = pcurves;
+    let (ga, gb) = (sampled(sa, pa), sampled(sb, pb));
+    let room = (Ivl::from(allowed) - (Ivl::from(ga) + Ivl::from(gb) + Ivl::from(ga.min(gb))))
+        / Ivl::from(3.0);
+    if room.lo <= 0.0 || room.lo.is_nan() {
+        return None;
+    }
+    let mut under = |surface, pcurve, g: f64, acc: f64| {
+        let cap = (Ivl::from(g) + room).lo.min(acc);
+        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget)
+    };
+    let [aa, ab] = acc;
+    let out = [under(sa, pa, ga, aa)?, under(sb, pb, gb, ab)?];
+    (least_of(out[0], out[1]) < allowed).then_some(out)
+}
+
+/// The pieces' bound behind [`image_gap`] and [`image_gap_under`]: a piece is halved until
+/// `settled` holds for its measured gap and derivative term.
+fn gap_by(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (t0, t1): (f64, f64),
+    cap: f64,
+    budget: &mut Budget,
+    settled: impl Fn(f64, f64) -> bool,
 ) -> Option<f64> {
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
@@ -1113,11 +1244,13 @@ pub(super) fn image_gap(
         if !term.is_finite() {
             return None;
         }
-        if term <= zone.max(at_m) || m <= a || m >= b {
+        if settled(at_m, term) || m <= a || m >= b {
             worst = worst.max((at_m + term) * up);
             if worst >= cap {
                 return None;
             }
+        } else if at_m * up >= cap {
+            return None;
         } else {
             todo.push((a, m));
             todo.push((m, b));
@@ -1895,6 +2028,62 @@ mod tests {
         ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
     }
 
+    /// Two faces recorded at the allowance on their edge (row PF2436): no band at their
+    /// recorded accuracies. Two planes 4.1e-6 apart, the edge on the upper one: the lower
+    /// image lies 4.1e-6 off the edge and the upper on it, so the samples leave
+    /// (1e-5 - 4.1e-6) / 3 of room to each. Both are proved under their caps, the lower no
+    /// closer than its true gap, and the least bound is under the allowance. With the edge
+    /// 4.1e-6 above the upper (8.2e-6 + 2 x 4.1e-6 past 1e-5) there is no room: not fitted.
+    #[test]
+    fn images_at_the_allowance_are_fitted_to_the_room_the_band_leaves() {
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        let (allowed, off) = (1e-5, 4.1e-6);
+        let span = (0.0, 10.0);
+        let plane = |z: f64| {
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X)
+                    .unwrap_or_else(|| unreachable!()),
+            ))
+        };
+        let line = |z: f64| {
+            Curve::Line(
+                scx_curve::Line::new(Point3::new(0.0, 0.0, z), Vec3::X)
+                    .unwrap_or_else(|_| unreachable!()),
+            )
+        };
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let (lower, upper) = (plane(0.0), plane(off));
+        let mut budget = Budget::unlimited();
+        let fit = |edge: &Curve, budget: &mut Budget| {
+            fitted(
+                [&lower, &upper],
+                [&pcurve, &pcurve],
+                edge,
+                span,
+                [allowed, allowed],
+                allowed,
+                budget,
+            )
+        };
+        let edge = line(off);
+        let [ga, gb] = fit(&edge, &mut budget).unwrap_or_else(|| unreachable!());
+        let room = (allowed - off) / 3.0;
+        assert!((off..off + room).contains(&ga), "{ga:e}");
+        assert!(gb < room, "{gb:e}");
+        assert!(least_of(ga, gb) < allowed);
+        // A cap under the true gap is never proved.
+        assert_eq!(
+            image_gap_under(&lower, &pcurve, &edge, span, 0.9 * off, &mut budget),
+            None
+        );
+        assert_eq!(fit(&line(2.0 * off), &mut budget), None);
+    }
+
     /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
     /// vase, row PF1541): through the edge no count of pieces proves their bands, a side's
     /// bound being at least `2 acc + acc`. Their images coincide, so linked directly the bands
@@ -2121,7 +2310,8 @@ mod tests {
             1e-5,
             None,
             &mut budget,
-        );
+        )
+        .bands;
         assert!(
             matches!(strips[..], [(_, [Strip::Tube(..), Strip::Tube(..)])]),
             "{strips:?}"
@@ -2180,7 +2370,8 @@ mod tests {
                 1e-5,
                 refused,
                 &mut budget,
-            );
+            )
+            .bands;
             (found, budget.used())
         };
         let (proved, spent) = bands(None);
