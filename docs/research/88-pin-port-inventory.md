@@ -70480,3 +70480,34 @@ frames, touch against truth); `a_refused_pair_with_a_flat_side_is_traced_on_its_
 the analytic answer is one touch (doc updated). Removed: none.
 Corpora (blessed locally and compared): booleans, fillets and rig count files unchanged; scx-ssi
 545 + 3 tests pass. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## ssi-plane-touch-2 port slice 1 as built (12-06): no rim touch where the side lies on the other surface (PF2531)
+
+Carries ssi-plane-touch-1 slice 1 (rebased onto main; FS2-2's version of
+`a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane` kept, with the analytic floor's
+answer asserted as one touch, (0, 1)). Its CI refused non_manifold in nine booleans pin rows
+(pt-08f0bfb2, 0ef80de7, 1651622e, 3277f570, 5823115e, 5fa371e5, 904c669f, bccda197, e46b1482 #0)
+and two rig ops (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_*`, seeds 8 and 32); they still did
+after the rebase (BPG5-1's `as_vertex` joins did not reach them).
+Cause (traced on seed 8): `rim_graph_test` answered a touch at (15, -52.32, 2.53) between the
+block's wall `x = 15` and a face of the swept tool, whose rim edge (the sweep of the sketch point
+at `x = w`) lies on the wall to within 1e-9 along its whole length. Along that side the field is
+1.2e-10 to 8.5e-10 with curvature 6e-11, across it rises at slope 12: the side lies on the plane,
+and its least point is no contact of its own. The boolean then found the touch on neither a
+merged point (the nearest is 2.5 mm off) nor inside a piece (`cells::touches`: on a piece's
+boundary), so non_manifold. The coordinator's guess (a touch at a neighbour curve's end, to be
+merged in scx-boolean) did not hold: there is no curve end near; the pin's DeferredTouching merge
+does not apply, and the touch itself was the error, so the fix is in scx-ssi.
+Fix (scx-ssi field.rs): the rim test and the corner test answer no touch where the surfaces may
+stay within the coincidence (`coincident W^k` over the square) along the whole side (the strip
+`h <= C` covers the side) or across the whole square (`(C - min h) / m >= 1`); the square is
+traced as a graph, as before the rim test. A lying edge is the caller's (stage 2 spans), as on
+main. Three pin rows needed only the across test, the other six and both rig ops the along test.
+How PF2112's rim touches avoid this: PF2112 answers a rim least point only on a square whose
+Hessian of `sigma g` is proved definite, so the field rises quadratically from that point in every
+direction and the within-coincidence region about it is bounded; a side lying on the other
+surface has a flat field along it (no definite Hessian) and never reaches PF2112's test.
+Tests: scx-ssi rim_curves.rs `a_strip_or_a_side_on_the_floor_is_no_touch_on_its_rim` (two sheets
+against an analytic floor, both orders, two frames: a strip a hair above it across the square, and
+a side lying on it along its whole length; each answered a lone touch before the fix, now none);
+the nine pin rows and two rig ops pass again. Removed: none. scx-ssi 553 tests pass.
