@@ -849,6 +849,13 @@ fn pair(
         // strips cut it, and each band of the first against the second less that edge's band.
         // Decided before anything is asked. A pair answered in closed form is asked whole
         // (module doc, "The band").
+        // A face whose surface is procedural as asked either way, its net or itself, is
+        // refused at the pair's first ask, whatever its bands, and so is the pair (module doc,
+        // "Blend faces"); the first face's operand where both would be, and the second's only
+        // where the first is asked as no procedural surface either way. Then the bands are
+        // proved only where they might leave nothing to ask (`band::banded`, row PF2396).
+        let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
+        let refused = procedural(&nets[0]) || (!procedural(a.surface()) && procedural(&nets[1]));
         let bands = if general::in_closed_form(a.surface(), b.surface(), res, within) {
             Vec::new()
         } else {
@@ -862,6 +869,7 @@ fn pair(
                 &shared,
                 face_speeds,
                 allowed,
+                refused.then_some(ia_box),
                 budget,
             )
         };
