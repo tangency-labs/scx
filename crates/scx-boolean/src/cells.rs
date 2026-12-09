@@ -350,6 +350,65 @@ impl Labels<'_> {
     }
 }
 
+impl Labels<'_> {
+    /// For a piece of `side`'s face `of` of class `c` in or out of the other operand, where
+    /// that face is a sheet's (void on both sides in its own operand: no material to add the
+    /// tool on, as [`Self::sides`] would): the one cell the piece lies in and its operand's
+    /// own cell. `None` for a face with material on a side, for a coincident piece, and for
+    /// `a`'s face when `a` is a merge's fold (its sheet's operand is not recorded there).
+    ///
+    /// # Errors
+    ///
+    /// A defect for a face or region the operands do not hold.
+    pub(crate) fn sheet_cell(
+        &self,
+        ops: Operands<'_>,
+        side: Side,
+        of: FaceId,
+        c: Class,
+    ) -> Result<Option<(Membership, Membership)>, BooleanError> {
+        let face = ops.of(side).face(of).ok_or_else(defect)?;
+        let sheet = [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back]
+            .into_iter()
+            .all(|fs| !face.shell(fs).region().is_solid());
+        if !sheet {
+            return Ok(None);
+        }
+        match (side, c) {
+            (_, Class::On { .. }) => Ok(None),
+            (Side::B, Class::In(r) | Class::Out(r)) => {
+                Ok(Some((self.region(ops.a, r)?, self.tool)))
+            }
+            (Side::A, _) if self.cells.is_some() => Ok(None),
+            (Side::A, c) => {
+                // Both sides of `a`'s sheet face lie in `a`'s voids: no operand's cell.
+                let m = if matches!(c, Class::In(_)) {
+                    self.tool
+                } else {
+                    Membership::NONE
+                };
+                Ok(Some((m, Membership::A)))
+            }
+        }
+    }
+}
+
+/// Whether `rule` keeps a sheet's piece lying in cell `m`, the sheet of the operand whose
+/// cell is `own`, and how: where `rule` makes `m` with that operand added a cell of another
+/// kind than `m` alone, so the sheet, read as a film of its operand's material, adds to or
+/// takes from the result. A union keeps it out of the other operand, an intersection in
+/// it, a subtraction `a`'s out of `b` and `b`'s in `a`: the pin's `region_keep` for a face
+/// by the region of the other body it lies in (`merge/p4.rs`), with no material side of its
+/// own. Kept, both its sides are `m`'s kind; one `rule`'s [`Faces`] keep between two `m`
+/// cells stays too. `None` for a piece that goes.
+pub(crate) fn keeps_sheet(rule: &Rule<'_>, m: Membership, own: Membership) -> Option<Pick> {
+    let solid = (rule.solid)(m);
+    ((rule.solid)(m.union(own)) != solid || rule.more(m, m, solid)).then_some(Pick {
+        back: false,
+        both: Some(solid),
+    })
+}
+
 /// The cells either side of a face, `t` added on the back (`back`) or the front.
 fn with_tool([front, behind]: [Membership; 2], back: bool, t: Membership) -> [Membership; 2] {
     if back {
