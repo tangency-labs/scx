@@ -69058,3 +69058,23 @@ gains the pin row for w 1 h 1.5 r 3 and a Full check on it. None removed.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
+## ssi-field-side-2 slice 1 as built (12-06, area-ssi-field-side-2-1): NURBS pairs in one operand order, turned back; closed-patch seam ends (PF2114)
+
+- **What.** From ssi-field-side-1's WIP, without option A and without Q1. (1) NURBS against NURBS
+  is traced in one operand order (canonical `key`) also when the field path answers, and a
+  swapped answer is turned back (`Traced::turned`, `Branch::turned`: pcurves swapped, curve and
+  pcurves reversed on mirrored knots `hi - (k - lo)`, ends reversed with rims A<->B, certificate
+  sides swapped). No pair of two NURBS sides reaches the field path until option A lands, so (1)
+  changes no answer yet; it is the precondition for option A's same-bits test. (2) Q3 (ruled
+  12-09): `march::each_closed_curve_is_one_branch` accepts a Rim-Rim branch whose ends meet
+  within ON on a closed patch's two seam rims (the analytic nets' form).
+- **Q1 held (ruled 12-09, option (c)).** `at_corner` pushing a touch moved 18 booleans-corpus
+  cases (ladder/06-threads 001 002 003 005 006 008 016; threads/1250 1395 1995 2193 2209 2406
+  2822 3311 4149 4191 4726) from truth+pin to sampled `NurbsEdgeFoot`, same volumes: the Boolean
+  places the corner touch through a foot on a curved NURBS edge. The 11 crease-trim 18823 cases
+  and the fillets corpus did not move (instructions:u 94.181e9 vs 94.188e9, noise). Q1 lands with
+  PF2522 (the Boolean places such a touch certified).
+- **Mapping.** none.
+- **Tests.** `march::each_closed_curve_is_one_branch` gains the Rim-Rim arm. None removed.
+- **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

@@ -317,9 +317,15 @@ fn traced_here(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    // NURBS against NURBS is marched in one order of the operands, so that either order
-    // gives the same bits; the field path is symmetric by its own choice of side.
-    let swap = field::field_side([a, b], [ae, be], 0.0).is_none() && key(b, be) < key(a, ae);
+    // NURBS against NURBS is traced in one order of the operands, by the march or by the
+    // field path over a planar side (once row PF2114 routes one there; until then such a
+    // pair has no field side), and turned back, so that either order gives
+    // the same bits mirrored. The field path's choice of side does not depend on the order,
+    // but its run's direction does (`n_a x n_b`), and the march's thinning of the run starts
+    // at its first vertex. With an analytic side, the field path takes the operands as given.
+    let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
+    let swap =
+        (nurbs || field::field_side([a, b], [ae, be], 0.0).is_none()) && key(b, be) < key(a, ae);
     let [acc_a, acc_b] = acc;
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc_b, acc_a])
@@ -344,6 +350,12 @@ fn traced_here(
         budget,
         stop,
     ) {
+        // A pcurve of a branch over a NURBS patch is a B-spline, which turns.
+        Ok(Some(t)) if swap => {
+            return t.turned().ok_or_else(|| SsiError::Uncertified {
+                at: a.point(ae.mid()),
+            });
+        }
         Ok(Some(t)) => return Ok(t),
         Ok(None) => {}
         // Where the field path cannot resolve a square, the pin's method, its march from
