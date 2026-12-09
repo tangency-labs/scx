@@ -1007,10 +1007,10 @@ fn net(s: &Side) -> Surface {
     Surface::Nurbs(std::sync::Arc::new(s.surface.to_nurbs(&s.extent).unwrap()))
 }
 
-/// `general::intersect_sampled` on the NURBS forms of `a` and `b`, both orders, where
-/// `general::intersect` refuses (the survey sees a piece's edge lie in the other surface;
-/// the up-front route is row PF2114): answered on the planar net's proved plane, owing
-/// nothing (before: `FittedForm`), with as many branches as `branches`; every branch's
+/// `general::intersect` and `general::intersect_sampled` on the NURBS forms of `a` and `b`,
+/// both orders, the same answer: on the planar net's proved plane, taken up front (row
+/// PF2114; before, `intersect` refused where the survey saw a piece's edge lie in the other
+/// surface), owing nothing, with as many branches as `branches`; every branch's
 /// samples lie on both exact surfaces (`on`: the distance of a point from each, closed
 /// form) within its certificate's bound, and every branch end lies within the coincidence
 /// of one of `ends` (the closed forms' answer on the analytic kinds).
@@ -1037,15 +1037,13 @@ fn planar_net(
     ] {
         let (b, s) = (&mut Budget::unlimited(), &Stop::new());
         let proved = general::intersect(x, xe, y, ye, [acc, acc], res, zone, b, s);
-        assert!(
-            matches!(proved, Err(scx_ssi::SsiError::Unresolved { .. })),
-            "{name} {ord}: {proved:?}"
-        );
         {
             let (b, s) = (&mut Budget::unlimited(), &Stop::new());
             let (t, owed) = general::intersect_sampled(x, xe, y, ye, [acc, acc], res, zone, b, s)
                 .unwrap_or_else(|e| panic!("{name} {ord}: {e:?}"));
             assert_eq!(owed, None, "{name} {ord}");
+            // The same answer, up front (row PF2114).
+            assert_eq!(proved.as_ref().ok(), Some(&t), "{name} {ord}");
             assert_eq!(t.branches.len(), branches, "{name} {ord}");
             for br in &t.branches {
                 let bound = br.certificate.curve.to_surfaces().mm().max(zone.mm());
