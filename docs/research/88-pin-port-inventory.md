@@ -67449,3 +67449,20 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-blend-box-1 slice 1 as built (12-06): PF2192 blend-split-face-box
+
+Pin #26899 (pin ba1011fe0d) moved the boolean apart test's face box into `query::face::p1::proved_face_box`, made it
+cover the tolerances a later trim on a scratch copy can raise, used it for the fillet's split-face box (#2811's saving),
+and made `rail_is_apart_from` cover every parameter `should_swap_faces` evaluates. The PR added no tests.
+- `query::face::p1::proved_face_box` -> replaced by `scx_brep::Face::bounding_box` (`query::face_box`): the face's
+  certified box grown by its rim accuracy (the face, its edges and their end vertices) and the resolution zone. scx
+  keeps every trim in the body's records, so the pin's growth for trims made later has no case.
+- Its callers stay as ruled: `TargetTopologyChanges::new_face_box`, `rail_is_apart_from` and
+  `should_swap_faces_apart_from` are not-needed (one Draft, no post-split reclassification pass); boolean apart is
+  replaced by `pairs::face_pairs` box pruning.
+- Verified on main: no pin test to run; `hole_rims_far_apart` (#2811) passes. Test added:
+  `scx-brep/tests/brep_pin.rs::a_face_s_box_holds_its_rim_within_their_records` (block and cylinder, one edge recording
+  1e-3 and its vertex 2e-3: each face using the edge holds the edge's points and the vertex at least that far inside
+  its box). Removed: none.
+sampled: none. retries: none. slow-downs: none (no kernel code changed). solidcore bugs: none. pin-shape: none.
