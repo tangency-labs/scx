@@ -185,8 +185,23 @@ impl Work<'_, '_> {
         let parts: Vec<Option<Vec<Part>>> = spans.iter().map(|s| self.parts(s)).collect();
         let boxes: Vec<Option<[f64; 4]>> = parts.iter().map(|p| p.as_deref().map(hull)).collect();
         let mut covers = vec![Cover::Drawn; spans.len()];
-        let grid = Grid::new(spans, &boxes, pad);
+        // Only seen and hidden spans cover; each is found within the coincidence of its box.
+        let reach: Vec<Option<[f64; 4]>> = spans
+            .iter()
+            .zip(&boxes)
+            .map(|(sp, b)| {
+                let b = b.as_ref()?;
+                matches!(
+                    sp.done,
+                    Some(Visibility::Visible | Visibility::Hidden { .. })
+                )
+                .then(|| [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+            })
+            .collect();
+        let grid = Grid::new(&reach, pad);
         let mut found = Vec::new();
+        let mut near_bands = Vec::new();
+        let mut scratch = Vec::new();
         // Only drawn spans cover, so every covered span lies within the coincidence of a
         // drawn one (never of one itself covered). Seen spans are covered only by seen
         // spans of earlier lines, hidden spans by hidden spans earlier in the list: taking
@@ -244,10 +259,39 @@ impl Work<'_, '_> {
                     }
                 }
             }
-            if !mine
-                .iter()
-                .all(|(image, sag)| part_covered(image, sag + margin, pad, &bands))
-            {
+            // perf: each piece of the span is judged only against the bands that can reach
+            // it (a band's segment box grown by its distance and the coincidence), found by a
+            // grid over the bands; a band outside that box is more than its distance from every
+            // point of the piece and so holds none of it (PF2569).
+            let index = Grid::new(
+                &bands
+                    .iter()
+                    .map(|&(c, e, r)| {
+                        let g = r + pad;
+                        Some([
+                            c.x.min(e.x) - g,
+                            c.y.min(e.y) - g,
+                            c.x.max(e.x) + g,
+                            c.y.max(e.y) + g,
+                        ])
+                    })
+                    .collect::<Vec<_>>(),
+                pad,
+            );
+            let near = Near {
+                bands: &bands,
+                index: &index,
+            };
+            if !mine.iter().all(|(image, sag)| {
+                part_covered(
+                    image,
+                    sag + margin,
+                    pad,
+                    &near,
+                    &mut near_bands,
+                    &mut scratch,
+                )
+            }) {
                 continue;
             }
             // the line of the first coverer whose bands hold the span's first point
@@ -302,14 +346,50 @@ const fn hidden(s: &Open) -> bool {
     matches!(s.done, Some(Visibility::Hidden { .. }))
 }
 
-/// Whether every point of `image` lies within the coverers' `bands`, each point's own
-/// allowance `less` (the curve's sag and the rounding) taken from them. A conic arc is
+/// The coverers' bands and a grid of them by their reach.
+struct Near<'a> {
+    bands: &'a [Band],
+    index: &'a Grid,
+}
+
+impl Near<'_> {
+    /// Whether every point of the segment `p q` lies within the bands, less `less`: as
+    /// [`covered`] over all of them, judged on those whose reach meets the segment's box
+    /// (the others hold none of its points). `found` and `out` are scratch.
+    fn covers(
+        &self,
+        p: Point2,
+        q: Point2,
+        less: f64,
+        found: &mut Vec<usize>,
+        out: &mut Vec<Band>,
+    ) -> bool {
+        found.clear();
+        self.index.near(
+            &[p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)],
+            found,
+        );
+        out.clear();
+        out.extend(found.iter().filter_map(|&k| self.bands.get(k).copied()));
+        covered(p, q, out, less)
+    }
+}
+
+/// Whether every point of `image` lies within the coverers' bands (`near`), each point's
+/// own allowance `less` (the curve's sag and the rounding) taken from them. A conic arc is
 /// halved into chords until each lies within an eighth of `pad` of its arc and its apex
 /// projects into it (then every point of the arc lies within that of a point of the
-/// chord); its chords are covered with that distance added.
-fn part_covered(image: &Curve2, less: f64, pad: f64, bands: &[Band]) -> bool {
+/// chord); its chords are covered with that distance added. `found` and `out` are scratch.
+fn part_covered(
+    image: &Curve2,
+    less: f64,
+    pad: f64,
+    near: &Near<'_>,
+    found: &mut Vec<usize>,
+    out: &mut Vec<Band>,
+) -> bool {
     match *image {
-        Curve2::Line { start, end } => covered(start, end, bands, less),
+        Curve2::Line { start, end } => near.covers(start, end, less, found, out),
         Curve2::Conic {
             start,
             apex,
@@ -320,7 +400,7 @@ fn part_covered(image: &Curve2, less: f64, pad: f64, bands: &[Band]) -> bool {
             arc_chords(start, apex, end, weight, 0.125 * pad, 0, &mut chords)
                 && chords
                     .iter()
-                    .all(|&(p, q, off)| covered(p, q, bands, less + off))
+                    .all(|&(p, q, off)| near.covers(p, q, less + off, found, out))
         }
         _ => false,
     }
@@ -398,19 +478,29 @@ fn hull(parts: &[Part]) -> [f64; 4] {
     b
 }
 
-/// The spans that can cover another (seen or hidden), by the cells of a grid their boxes
-/// meet: about one cell a span, at least the coincidence wide (the pin's grid in `cover`).
+/// Things found by the cells of a grid their boxes meet: about one cell a thing, at least
+/// the coincidence wide (the pin's grid in `cover`). It holds the spans that can cover
+/// another (each box its span's grown by the coincidence), and a span's coverers' bands (each
+/// its segment's box grown by its reach). A box that is not finite is in every cell, and a
+/// box that is not finite meets every thing, so the grid only ever leaves out things whose
+/// box misses the one asked about.
 struct Grid {
     lo: [f64; 2],
     cell: [f64; 2],
     n: usize,
     cells: Vec<Vec<usize>>,
+    /// The things whose box is not finite, found by every box.
+    everywhere: Vec<usize>,
+    /// How many things there are (every one is found by a box that is not finite).
+    count: usize,
 }
 
 impl Grid {
-    fn new(spans: &[Open], boxes: &[Option<[f64; 4]>], pad: f64) -> Self {
+    /// The grid of `boxes`, `None` for a thing left out; a cell is at least `least` wide.
+    fn new(boxes: &[Option<[f64; 4]>], least: f64) -> Self {
+        let finite = |b: &[f64; 4]| b.iter().all(|v| v.is_finite());
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for b in boxes.iter().flatten() {
+        for b in boxes.iter().flatten().filter(|b| finite(b)) {
             lo = [lo[0].min(b[0]), lo[1].min(b[1])];
             hi = [hi[0].max(b[2]), hi[1].max(b[3])];
         }
@@ -419,33 +509,30 @@ impl Grid {
             clippy::cast_sign_loss,
             clippy::cast_precision_loss
         )] // a cell count: any rounding will do
-        let n = ((spans.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        let n = ((boxes.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
         #[allow(clippy::cast_precision_loss)]
         let k = n as f64;
         let cell = [
-            ((hi[0] - lo[0]) / k).max(pad),
-            ((hi[1] - lo[1]) / k).max(pad),
+            ((hi[0] - lo[0]) / k).max(least),
+            ((hi[1] - lo[1]) / k).max(least),
         ];
         let mut grid = Self {
             lo,
             cell,
             n,
             cells: vec![Vec::new(); n * n],
+            everywhere: Vec::new(),
+            count: boxes.len(),
         };
-        if !(lo[0].is_finite() && lo[1].is_finite() && cell[0].is_finite() && cell[1].is_finite()) {
-            grid.cells.clear();
-            return grid;
-        }
-        for (i, (sp, b)) in spans.iter().zip(boxes).enumerate() {
+        let laid =
+            lo[0].is_finite() && lo[1].is_finite() && cell[0].is_finite() && cell[1].is_finite();
+        for (i, b) in boxes.iter().enumerate() {
             let Some(b) = b else { continue };
-            if !matches!(
-                sp.done,
-                Some(Visibility::Visible | Visibility::Hidden { .. })
-            ) {
+            if !(laid && finite(b)) {
+                grid.everywhere.push(i);
                 continue;
             }
-            let grown = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
-            let ([x0, y0], [x1, y1]) = grid.range(&grown);
+            let ([x0, y0], [x1, y1]) = grid.range(b);
             for y in y0..=y1 {
                 for x in x0..=x1 {
                     if let Some(c) = grid.cells.get_mut(y * n + x) {
@@ -471,11 +558,14 @@ impl Grid {
         ([at(b[0], 0), at(b[1], 1)], [at(b[2], 0), at(b[3], 1)])
     }
 
-    /// The spans whose cells meet box `b`, each once, in order, into `out`.
+    /// The things whose cells meet box `b` (every thing if `b` is not finite), each once,
+    /// in order, into `out`.
     fn near(&self, b: &[f64; 4], out: &mut Vec<usize>) {
-        if self.cells.is_empty() {
+        if !b.iter().all(|v| v.is_finite()) {
+            out.extend(0..self.count);
             return;
         }
+        out.extend_from_slice(&self.everywhere);
         let ([x0, y0], [x1, y1]) = self.range(b);
         for y in y0..=y1 {
             for x in x0..=x1 {
@@ -486,5 +576,95 @@ impl Grid {
         }
         out.sort_unstable();
         out.dedup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use scx_num::fmath;
+
+    /// A grid's bands judge a segment as all the bands do: over many segments near and far
+    /// from a few hundred short bands (a coverer's chords), close calls at their reach
+    /// included, the verdicts agree bit for bit (PF2569).
+    #[test]
+    fn a_segment_is_covered_by_the_bands_near_it_as_by_all_of_them() {
+        let pad = 1e-5;
+        // a deterministic spread of numbers in [0, 1)
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            #[allow(clippy::cast_precision_loss)]
+            let x = (seed >> 11) as f64 / (1u64 << 53) as f64;
+            x
+        };
+        // the chords of a circle of radius 6, each band reaching r less a part of the pad
+        let mut bands: Vec<Band> = Vec::new();
+        let k: u32 = 600;
+        for i in 0..k {
+            let a = |j: u32| {
+                let t = core::f64::consts::TAU * f64::from(j) / f64::from(k);
+                Point2::new(6.0 * fmath::cos(t), 6.0 * fmath::sin(t))
+            };
+            bands.push((a(i), a(i + 1), pad * (0.5 + 0.5 * next())));
+        }
+        // and one band whose box is not finite, found by every segment
+        bands.push((Point2::new(f64::NAN, 0.0), Point2::new(1.0, 1.0), pad));
+        let boxes: Vec<Option<[f64; 4]>> = bands
+            .iter()
+            .map(|&(c, e, r)| {
+                let g = r + pad;
+                Some([
+                    c.x.min(e.x) - g,
+                    c.y.min(e.y) - g,
+                    c.x.max(e.x) + g,
+                    c.y.max(e.y) + g,
+                ])
+            })
+            .collect();
+        let index = Grid::new(&boxes, pad);
+        let near = Near {
+            bands: &bands,
+            index: &index,
+        };
+        let (mut found, mut out) = (Vec::new(), Vec::new());
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..20_000 {
+            // a point on or near a chord, run along the chords a little way (over the next
+            // chord's corner at times), at a slight turn; some far away
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let i = ((next() * f64::from(k)) as usize).min(bands.len() - 2);
+            let (c, e, _) = bands[i];
+            let along = e - c;
+            let unit = along / along.dot(along).sqrt();
+            let normal = Point2::new(-unit.y, unit.x).to_vec();
+            let far = if next() < 0.05 { 3.0 } else { 0.0 };
+            let p = c + along * next() + normal * (pad * (1.6 * next() - 0.8) + far);
+            let turn = normal * (1e-4 * (next() - 0.5));
+            let q = p + (unit + turn) * (0.1 * next() * next());
+            let less = pad * 0.5 * next();
+            let all = covered(p, q, &bands, less);
+            assert_eq!(
+                near.covers(p, q, less, &mut found, &mut out),
+                all,
+                "{p:?} {q:?}"
+            );
+            if all {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        // both verdicts are met
+        assert!(yes > 1000 && no > 1000, "{yes} {no}");
+        // a segment that is not finite is judged against every band
+        let bad = Point2::new(f64::NAN, 0.0);
+        assert_eq!(
+            near.covers(bad, bad, 0.0, &mut found, &mut out),
+            covered(bad, bad, &bands, 0.0)
+        );
     }
 }

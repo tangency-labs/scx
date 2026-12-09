@@ -48,11 +48,6 @@ struct Known {
 
 /// The bodies known to fail the check.
 const KNOWN: &[Known] = &[
-    Known {
-        case: "blend:blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1",
-        kinds: "TrimShape:Sharp",
-        row: "PF2137",
-    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).

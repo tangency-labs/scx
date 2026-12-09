@@ -2653,6 +2653,37 @@ fn the_grazing_near_straight_corner_joins_across_its_sharp_side_edges() {
     assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
 }
 
+/// Row PF2563 (`pt-127d6db721637f81`): the round's foot on a plane meets it at a smooth joint
+/// (F20/F21 along E39, F23/F24 along E42) whose pcurve on the plane runs through the plane's
+/// box, so the plane's band is a tube. Near the edge's end another edge of the plane meets the
+/// pcurve 40 degrees off in uv: the tube's box at the full width runs into that edge over more
+/// than an end run at every count, and the pairs were asked whole and refused (`Procedural`),
+/// warning the result. The narrow tubes, searched once no count proves the full width, clear
+/// it and tighten with the cut: the result checks clean, as the pin's does.
+#[test]
+fn a_round_foot_beside_a_shallow_edge_checks_clean_on_narrow_tubes() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-127d6db721637f81"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).unwrap_or_else(|l| panic!("{}", l.why()));
+    let doc = Document::default();
+    let settings = crate::proofs::settings(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap_or_else(|e| panic!("{}", landed(&e).why()));
+    let check_doc = Document::with_resolution(b.done.body.resolution());
+    let (v, _, rises) =
+        super::checks::checked_from(&b.done.body, &o.body, &b.done.changes, &check_doc);
+    assert!(rises.is_empty(), "{rises:?}");
+    assert!(matches!(v, scx_rig::check::Verdict::Clean), "{v:?}");
+}
+
 /// Row PF2075 (ruled 12-08), the pin's `a_round_split_by_rollover_ends_its_last_piece_at_a_
 /// closed_edge_s_seam` (#17016's hull, `pt-59fe43873425ae85`): the R1 round at the foot of a
 /// radius 6 boss on a loft whose top face's spline joints pass within the ball's reach. The
@@ -3076,6 +3107,81 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
             Ok(Err(why)) => panic!("{name}: {why}"),
             Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
         }
+    }
+}
+
+/// Row PF2564: pt-d9128fea's corner patches meet their neighbouring blend nets smoothly along
+/// edges about 1.5 mm long with bands about 2 mm deep, so a piece's box near one end of the
+/// edge meets the other side's piece's box most of the edge away, where neither band bound
+/// settles the pair. Those pieces are now proved apart by their halved boxes (`band` module
+/// doc, "Pieces apart"), the bands are taken, and F15/F32 and F31/F33 are no longer left
+/// undecided (before: refused unbanded, a procedural operand). The other pairs the check
+/// leaves are other rows' (PF2563's tubes, the corner balls).
+#[test]
+fn smooth_net_joints_whose_band_pieces_meet_far_along_are_banded() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-d9128fea1f75aa7b"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let read = scx_built(c, |body, _, _, cx, _| {
+        let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+            .map_err(|e| format!("check {e:?}"))?;
+        if !found.list.is_empty() {
+            return Err(format!("{}: {:?}", found.class.name(), found.list));
+        }
+        let joint = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                if matches!((a.index(), b.index()), (15, 32) | (32, 15) | (31, 33) | (33, 31)))
+        };
+        if found.undecided.iter().any(joint) {
+            return Err(format!("undecided {:?}", found.undecided));
+        }
+        Ok(())
+    });
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => panic!("{why}"),
+        Err(land) => panic!("{} {}", land.category(), land.why()),
+    }
+}
+
+/// Row PF2564 slice 2: 11429's upright round at the 17 degree turn (call 6), whose edge E24
+/// on the revolved face F8 runs 0.149 mm off F8's box side while the plane F10's side is
+/// clean. Neither face is narrow or procedural, so the pair was asked whole and refused at
+/// the joint. The slanted side now gets a tube as wide as its certified offset beside the
+/// plane's side band (`band::laid_along`), and F8/F10 is decided.
+#[test]
+fn a_slanted_side_beside_a_provable_one_is_tubed() {
+    if !bt_corpus().is_dir() {
+        return;
+    }
+    let case = "11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1";
+    let cs: Vec<Call> = calls_in(&bt_corpus(), |n| n == case)
+        .into_iter()
+        .filter(|c| c.index == 6)
+        .collect();
+    let c = cs.first().expect("the call is in the blend-track corpus");
+    let read = scx_built(c, |body, _, _, cx, _| {
+        let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+            .map_err(|e| format!("check {e:?}"))?;
+        if !found.list.is_empty() {
+            return Err(format!("{}: {:?}", found.class.name(), found.list));
+        }
+        let joint = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                if matches!((a.index(), b.index()), (8, 10) | (10, 8)))
+        };
+        if found.undecided.iter().any(joint) {
+            return Err(format!("undecided {:?}", found.undecided));
+        }
+        Ok(())
+    });
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => panic!("{why}"),
+        Err(land) => panic!("{} {}", land.category(), land.why()),
     }
 }
 

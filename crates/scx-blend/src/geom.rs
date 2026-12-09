@@ -151,6 +151,12 @@ pub struct BlendFace {
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
     /// place (or a far edge's read along its edge) the other way.
     pub(crate) against: bool,
+    /// The planar group the face is a member of (row `PF2540`): `(chain, group)`, where
+    /// [`Blend::exact`](scx_surface::blend::Blend::exact) proves every member of a group
+    /// of a chain's faces on one pair of plane supports ([`groups`]) lies on one plane. Each
+    /// member is built on that one plane, and insert merges the faces across their Join ribs
+    /// by this key (keyed by construction, as a shared net is by its `Arc`).
+    pub(crate) plane_group: Option<(usize, usize)>,
 }
 
 impl BlendFace {
@@ -1391,7 +1397,7 @@ pub(crate) fn chain_faces(
             owes: false,
         });
     }
-    let mut built = groups::shared(body, &mut items, tol, fit, res, budget, stop)?;
+    let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
     for (item, slot) in items.into_iter().zip(&mut built) {
         let groups::Item {
             run,
@@ -3738,6 +3744,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 
@@ -3856,6 +3863,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 
@@ -4948,6 +4956,9 @@ impl Ctx<'_> {
                 });
         }
         match self.cut_through(surface, re, f, p, end, budget) {
+            // perf: SD293 (PF2559): the general intersector's trace that comes back loose
+            // (the cone wall's single ruling round ending on the tangent torus, 1.4 s of 1.9
+            // s at r 1.1) is paid in full before the march replaces it; 11-16x the pin's op
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() =>
             {
@@ -5182,8 +5193,9 @@ impl Ctx<'_> {
         };
         match got {
             Ok(m) => {
+                // off the box by the plan's tolerance and the run's recorded bound at most
                 if let Some(b) = in_box
-                    && !in_face_box(&m.on[1], &b, fs)
+                    && !in_face_box(&m.on[1], &b, fs, self.tol + self.run.bound())
                 {
                     return Ok(None);
                 }
@@ -6295,6 +6307,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 }
@@ -7546,17 +7559,44 @@ enum OnFace {
 }
 
 /// Whether every vertex of the marched pcurve `on` lies in the face's uv box `b`, a
-/// periodic parameter taken to the box's period (row `BL7s`).
-fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
+/// periodic parameter taken to the box's period (row `BL7s`), or off it by no more than
+/// `reach` in space: the vertex's point on `s` within `reach` of the point of the box's
+/// nearest uv to it (row PF2559). The caller's `reach` is the plan's tolerance plus the
+/// run's recorded bound, both carried from the trace, no factor: a rail end on the face's
+/// edge lies off it by that much at most, so its foot may sit just past the box, and the
+/// rib starts there (the cone wall's single ruling round r 1.1, 1.2 and 1.3: the rail on
+/// the cone ends 2.7e-8..9.4e-8 in v short of the torus face's box, its first vertex
+/// 5.2e-7..1.8e-6 mm off the box against a reach of 9.8e-6..1.0e-5). A rib that follows
+/// the surface on past the face (row `BL7q`) leaves the box by far more. A vertex off a
+/// bounded surface's domain is never taken as near.
+fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface, reach: f64) -> bool {
     let Curve2::Nurbs(c) = on else {
         return false;
     };
     let d = s.domain();
     let (pu, pv) = (d.u.period().unwrap_or(0.0), d.v.period().unwrap_or(0.0));
     let slack = 1e-9 * (b.x_max() - b.x_min()).max(b.y_max() - b.y_min()).max(1.0);
+    // a periodic parameter taken to its turn nearest the box's middle, then onto the box
+    let near = |x: f64, per: f64, mid: f64| {
+        if per > 0.0 {
+            x + per * ((mid - x) / per).round()
+        } else {
+            x
+        }
+    };
+    let mid = b.mid();
     c.points().iter().all(|q| {
-        b.contains_periodic_point(Point2::new(q[0], q[1]), pu, pv, slack)
-            .0
+        let q = Point2::new(q[0], q[1]);
+        if b.contains_periodic_point(q, pu, pv, slack).0 {
+            return true;
+        }
+        let q = Point2::new(near(q.x, pu, mid.x), near(q.y, pv, mid.y));
+        // off a bounded surface's own domain the point is not the surface's: never near
+        let on = |x: f64, p: &ParamDomain| match p {
+            ParamDomain::Bounded(e) => e.contains_value(x, 0.0),
+            _ => true,
+        };
+        on(q.x, &d.u) && on(q.y, &d.v) && (s.point(q) - s.point(b.clamp_point(q))).length() <= reach
     })
 }
 

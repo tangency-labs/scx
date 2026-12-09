@@ -11,6 +11,7 @@ scx-nurbs-surface
 scx-curve
 scx-surface
 scx-tess-model
+scx-forms-model
 scx-planar
 scx-sketch
 scx-teeth
@@ -77,7 +78,8 @@ scx-drawing
 # modelling or file crates (SolidCraft links them beside another kernel). Each depends only on
 # others listed here, and on a test kit as a dev-dependency: no other workspace crate and no
 # crate outside the workspace. A part that needs topology goes in a crate of its own, as
-# scx-cadir-model and scx-tess-model were split from scx-cadir and scx-tess.
+# scx-cadir-model and scx-tess-model were split from scx-cadir and scx-tess, and
+# scx-forms-model from scx-forms (PF2556).
 [base]
 scx-num
 scx-nurbs
@@ -89,6 +91,7 @@ scx-p21
 scx-interchange
 scx-cadir-model
 scx-tess-model
+scx-forms-model
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
 # solidcore's `solidcore` and `solidcore-record`); `tool` crates depend on no workspace

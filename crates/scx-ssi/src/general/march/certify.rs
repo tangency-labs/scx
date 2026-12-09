@@ -9,8 +9,9 @@ use scx_nurbs_surface::ParamAxis;
 
 use super::super::traced::{Away, CurveBound};
 use super::{
-    Approach, Arc, Certificate, Corr, Fix, Hermite, Ivl, Length, March, OnSurface, Point2, Point3,
-    SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, set_coord, solve4, span_length, up,
+    Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
+    Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
+    span_length, up,
 };
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
@@ -312,9 +313,16 @@ impl March<'_, '_> {
             };
             vs.len().saturating_sub(1)
         ];
+        // The velocities vertices had before `limit` cut them (`Vert::limited`); a cut an
+        // earlier `certify` made has no entry here and stays.
+        let mut uncut = Vec::new();
+        for v in &mut vs {
+            v.limited = None;
+        }
         loop {
             let moved = self.sided(&mut vs, closed);
-            for i in moved.into_iter().chain(self.limit(&mut vs, &spans, closed)) {
+            let limited = self.limit(&mut vs, &spans, closed, &mut uncut);
+            for i in moved.into_iter().chain(limited) {
                 for j in [i.wrapping_sub(1), i] {
                     if let Some(s) = spans.get_mut(j) {
                         s.proved = None;
@@ -331,6 +339,7 @@ impl March<'_, '_> {
                 };
                 let s = &span;
                 out_v.push(a);
+                let ja = out_v.len() - 1;
                 if s.proved.is_some() {
                     out_s.push(*s);
                     continue;
@@ -451,6 +460,10 @@ impl March<'_, '_> {
                             {
                                 out_v.push(m);
                                 out_s.extend([Span { proved: None, ..*s }; 2]);
+                                reopen(
+                                    &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
+                                    &uncut,
+                                );
                             }
                             // A cut within the resolution of an end is that end (points
                             // within it are one point): the end is on the knot line to
@@ -505,6 +518,10 @@ impl March<'_, '_> {
                             Some(m) => {
                                 out_v.push(m);
                                 out_s.extend([Span { proved: None, ..*s }; 2]);
+                                reopen(
+                                    &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
+                                    &uncut,
+                                );
                             }
                             None => out_s.push(Span { knots: false, ..*s }),
                         }
@@ -514,6 +531,9 @@ impl March<'_, '_> {
                         if let Some(m) = self.turn_vert(&a, &b_in, k, axis)? {
                             out_v.push(m);
                             out_s.extend([Span { proved: None, ..*s }; 2]);
+                            reopen(
+                                &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed, &uncut,
+                            );
                         } else {
                             // No vertex at the extreme apart from the ends (it lies within
                             // the resolution of one, whose velocity there is then near none),
@@ -544,6 +564,10 @@ impl March<'_, '_> {
                                 cut = true;
                                 out_v.push(m);
                                 out_s.extend([deeper; 2]);
+                                reopen(
+                                    &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
+                                    &uncut,
+                                );
                             }
                             (None, Some(p)) => out_s.push(Span {
                                 proved: Some(p),
@@ -698,6 +722,7 @@ impl March<'_, '_> {
             t,
             vel,
             arrive: (arr != (t, vel)).then_some(arr),
+            limited: None,
             ..v
         }
     }
@@ -729,7 +754,13 @@ impl March<'_, '_> {
     /// instead (`Verdict::Turn`): cutting an end's velocity to none leaves a tangent defect
     /// at that vertex of the velocity's size, which the residual's end terms carry into
     /// every span it ends, however short. The vertices changed, by index.
-    fn limit(&self, vs: &mut [Vert], spans: &[Span], closed: bool) -> Vec<usize> {
+    fn limit(
+        &self,
+        vs: &mut [Vert],
+        spans: &[Span],
+        closed: bool,
+        uncut: &mut Vec<Uncut>,
+    ) -> Vec<usize> {
         let mut changed = Vec::new();
         for k in 0..2 {
             for axis in 0..2 {
@@ -791,6 +822,13 @@ impl March<'_, '_> {
                 }
                 for (i, (v, g)) in vs.iter_mut().zip(f).enumerate() {
                     if g < 1.0 {
+                        if v.limited.is_none() {
+                            v.limited = CutAt::at(uncut.len());
+                            uncut.push(Uncut {
+                                vel: v.vel,
+                                arrive: v.arrive.map(|(_, vel)| vel),
+                            });
+                        }
                         // Both of a kink's velocities: the cut keeps either span monotone.
                         let arrive = v.arrive.as_mut().map(|(_, vel)| vel);
                         for vel in core::iter::once(&mut v.vel).chain(arrive) {
@@ -1004,8 +1042,7 @@ impl March<'_, '_> {
             }
         };
         let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
-        let near = (256.0 * self.tol).max(2.0 * gamma(64).sqrt() * reach);
-        let cap = near.max((self.tol * reach).sqrt());
+        let (near, cap) = node_reach(self.tol, reach);
         let k = if a.node.is_some() || b.node.is_some() {
             None
         } else {
@@ -1661,6 +1698,79 @@ fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     Some(out)
 }
 
+/// The velocities a vertex had before `limit` cut them ([`Vert::limited`]).
+#[derive(Clone, Copy, Debug)]
+struct Uncut {
+    vel: [Vec2; 2],
+    /// `arrive`'s velocities, where the vertex had them.
+    arrive: Option<[Vec2; 2]>,
+}
+
+/// The span `i` (from `vs[i]`, kept as `out_v[ja]`, to `vs[i + 1]`, of a branch `closed` or
+/// not) was cut: each end whose velocities `limit` cut gets them back ([`unlimit`]), and the
+/// span it ends on its other side is proved again, so the next pass's `limit` decides the
+/// cut for the shorter spans (row PF2137).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pass's two vertex and span lists"
+)]
+fn reopen(
+    out_v: &mut [Vert],
+    out_s: &mut [Span],
+    ja: usize,
+    vs: &mut [Vert],
+    spans: &mut [Span],
+    i: usize,
+    closed: bool,
+    uncut: &[Uncut],
+) {
+    if out_v.get_mut(ja).is_some_and(|v| unlimit(v, uncut))
+        && let Some(s) = ja.checked_sub(1).and_then(|j| out_s.get_mut(j))
+    {
+        s.proved = None;
+    }
+    if vs.get_mut(i + 1).is_some_and(|v| unlimit(v, uncut))
+        && let Some(s) = spans.get_mut(i + 1)
+    {
+        s.proved = None;
+    }
+    // a closed branch's first vertex is its last: both get theirs back
+    if closed
+        && ja == 0
+        && vs.last_mut().is_some_and(|v| unlimit(v, uncut))
+        && let Some(s) = spans.last_mut()
+    {
+        s.proved = None;
+    }
+    if closed
+        && i + 2 == vs.len()
+        && out_v.first_mut().is_some_and(|v| unlimit(v, uncut))
+        && let Some(s) = out_s.first_mut()
+    {
+        s.proved = None;
+    }
+}
+
+/// Where `limit` cut `v`'s velocities: gives back the ones it had before (`uncut`) and leaves
+/// it to be `sided` again (a vertex on a knot line re-takes its velocities from the sides of
+/// its spans). Whether it changed `v`.
+fn unlimit(v: &mut Vert, uncut: &[Uncut]) -> bool {
+    let Some(u) = v
+        .limited
+        .take()
+        .and_then(CutAt::index)
+        .and_then(|j| uncut.get(j))
+    else {
+        return false;
+    };
+    v.vel = u.vel;
+    if let (Some((_, vel)), Some(a)) = (v.arrive.as_mut(), u.arrive) {
+        *vel = a;
+    }
+    v.sided = false;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use scx_curve::Curve2;
@@ -1886,6 +1996,54 @@ mod tests {
             .iter()
             .fold((f64::MAX, 0.0_f64), |(l, h), &g| (l.min(g), h.max(g)));
         assert!(lo >= 0.25 * hi, "{kv:?}");
+    }
+
+    #[test]
+    fn a_velocity_limit_cut_is_given_back_when_its_span_is_cut() {
+        // PF2137: two vertices of the sphere's arc on one plane of the roof, their velocities
+        // made 50 times too long, so `limit` cuts them for the span between. A cut span gives
+        // back the velocities each end had before the cut, exactly, for the next pass's
+        // `limit` to decide again; a vertex `limit` did not cut is left alone.
+        let (a, se, b, re) = ball_and_roof();
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let pts = ridge_points(&a, &se, 0.0);
+        let m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            1e-7,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let mut vs = verts(&m, &pts[..2]);
+        for v in &mut vs {
+            v.vel = v.vel.map(|w| w * 50.0);
+        }
+        let long = vs.clone();
+        let span = Span {
+            depth: 0,
+            knots: false,
+            turns: false,
+            stuck: false,
+            proved: None,
+        };
+        let mut uncut = Vec::new();
+        let cut = m.limit(&mut vs, &[span], false, &mut uncut);
+        assert!(!cut.is_empty());
+        for &i in &cut {
+            assert!(vs[i].limited.is_some());
+            assert_ne!(vs[i].vel, long[i].vel);
+        }
+        for (v, w) in vs.iter_mut().zip(&long) {
+            let was = v.limited.is_some();
+            assert_eq!(unlimit(v, &uncut), was);
+            assert_eq!(v.vel, w.vel);
+            assert!(v.limited.is_none());
+            assert!(!unlimit(v, &uncut), "given back once");
+        }
     }
 
     #[test]

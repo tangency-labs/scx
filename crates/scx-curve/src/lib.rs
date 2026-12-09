@@ -98,7 +98,7 @@ pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
 pub use meetings::{Meeting, Meetings};
-pub use offset::{OffsetError, OffsetMethod, PlanarOffset, hermite as offset_hermite};
+pub use offset::{OffsetError, OffsetMethod, PlanarOffset, hermite as offset_hermite, plane_axes};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 pub use pair::{
     PairAnswer, PairEquations, PairExtreme, PairGoal, PairLeast, PairValue, PairZero, RayNearest,
