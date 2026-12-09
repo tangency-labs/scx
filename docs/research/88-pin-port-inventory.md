@@ -67449,3 +67449,13 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+### PF2184 sketch-projection-pieces port slice 1 as built (12-06, repin-sketch-gn-1)
+
+**Verify first.** The pin's `a_merged_spline_cuts_back_into_its_saved_pieces` (#27512) gained a re-read part: the same ellipse on 37 stations instead of 40 has no knot near the saved joint at station 25. scx's `split_spline_at` cut only at a knot near a point, so that part returned `None` on main.
+
+**Mapping.** `solidcore::curve::spline_projection::split_planar_at -> scx_planar::sketch_projection::split_spline_at (whole)`. A point of `at` that no interior knot passes within `rel (1 + extent)` now cuts the curve at its nearest point inside the domain when that is within the same distance, by knot insertion (`NurbsCurve::split`), as the pin. The pin finds the point by 16 samples a span and 40 Gauss-Newton steps; scx takes the certified nearest point (`Curve::invert_within` on the curve lifted to height zero, a branch and bound over its Bezier pieces), so a curve that comes back near the joint elsewhere cannot cut at a local foot. Unmetered (the pin's search takes no budget; the certified one ends). The lifted curve is built once per call, only when a point misses every knot.
+
+**Tests.** `scx-planar/tests/sketch_projection.rs::a_saved_joint_no_knot_passes_cuts_at_its_nearest_point`: the pin's re-read part (its `hermite_ellipse` ported), plus truth on the 37-station curve: a point of the curve between knots cuts at its own parameter, one moved off along the normal by half the distance cuts at the same foot, one moved by twice the distance cuts nothing. Removed: none.
+
+sampled: none (the nearest point is certified). retries: none. slow-downs: none on a point at a knot (unchanged path); a point off every knot now runs the certified inversion where main returned `None`. solidcore bugs: none. pin-shape: none.
