@@ -31,7 +31,7 @@ use crate::refusal::PanelRefusal;
 use crate::rule::RollNeutral;
 use crate::seg::{SegMeasure, arc_angles};
 use crate::surface::Surface;
-use scx_planar::Segment;
+use scx_planar::{Segment, SegmentPoints};
 
 /// How close a curve's flat image is followed where the chart does not keep its kind: above 0
 /// and finite.
@@ -569,8 +569,9 @@ fn cut_slack(seg: &Segment, shift: f64, s: f64) -> f64 {
 ///
 /// Each piece's bound adds the rounding of its ends' points and rates and of the segment's own
 /// points ([`hermite::Rates::slack`]) carried by the chart.
-struct Proof<'a> {
-    seg: &'a Segment,
+struct Proof {
+    /// The segment's parameter prepared once for the many points a follow reads.
+    points: SegmentPoints,
     shift: f64,
     s: f64,
     rates: hermite::Rates,
@@ -579,12 +580,12 @@ struct Proof<'a> {
     line: Option<(Point2, Vec2)>,
 }
 
-impl<'a> Proof<'a> {
-    fn of(seg: &'a Segment, shift: f64, s: f64) -> Option<Self> {
+impl Proof {
+    fn of(seg: &Segment, shift: f64, s: f64) -> Option<Self> {
         let rates = hermite::rates(seg)?;
         let hull = seg.bounds()?;
         Some(Self {
-            seg,
+            points: seg.points(),
             shift,
             s,
             rates,
@@ -609,7 +610,7 @@ impl<'a> Proof<'a> {
             r(t0).max(r(t1)) * up + ROUNDING * (a.x.abs() + shift.abs() + d.x.abs())
         } else {
             let [c1, ..] = self.rates.bounds;
-            let x0 = self.seg.at(t0).x;
+            let x0 = self.points.point(t0).x;
             let near = ((x0 + shift).abs() + c1 * (t1 - t0) + self.rates.slack) * up;
             near.min(self.widest)
         }
@@ -653,8 +654,8 @@ impl<'a> Proof<'a> {
         let nodes = hermite::nodes(|t0, t1| self.off(t0, t1), self.start(aim), aim)
             .ok_or(PanelRefusal::ConeSpiral)?;
         let at = |t: f64| {
-            let q = self.seg.at(t);
-            (chart.point(q), chart.push(q, self.seg.derivative_at(t)), t)
+            let q = self.points.point(t);
+            (chart.point(q), chart.push(q, self.points.derivative(t)), t)
         };
         let ends: Vec<(Point2, Vec2, f64)> = nodes.params.iter().map(|&t| at(t)).collect();
         let segs = ends
