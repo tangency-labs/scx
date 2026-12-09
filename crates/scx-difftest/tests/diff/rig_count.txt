@@ -877,7 +877,7 @@ fillets/21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4 refused truth #2 
 fillets/21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 blend_dropping refused plan_into_the_part pin=refused
 fillets/21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2 unsupported #2 blend_dropping blend_unrolled rig=none
 fillets/21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 blend_dropping unsupported blend_unrolled pin=refused
-fillets/22151-fillet-wing-cusps-tangent-chain-r2 check-fails #5 blend_dropping SurfaceFlaw:NearlySingular PF2122 rig=pass
+fillets/22151-fillet-wing-cusps-tangent-chain-r2 built rig rig=pass
 fillets/22151-fillet-wing-cusps-tangent-chain-r2#0 extrude built pin=built
 fillets/22151-fillet-wing-cusps-tangent-chain-r2#1 extrude built pin=built
 fillets/22151-fillet-wing-cusps-tangent-chain-r2#2 boolean_tagged built pin=built

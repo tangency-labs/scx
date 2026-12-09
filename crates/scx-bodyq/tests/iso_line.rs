@@ -236,6 +236,7 @@ fn revolution_sheet(a: Point3, b: Point3) -> (Brep, FaceId) {
         &net,
         box_loops(&over).unwrap(),
         true,
+        &mut Budget::unlimited(),
         Document::default(),
     )
     .unwrap()

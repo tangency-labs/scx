@@ -1320,7 +1320,11 @@ fn a_span_between_two_branches_is_not_proved() {
 /// The rolling ball of the Bernstein radius law `values` over `x` from 0 to 20 along the edge
 /// between `z = 0` and `y = 0` (row `PF1092`), the ball on the planes' fronts.
 fn law_round(values: &[f64]) -> Blend {
-    let o = Point3::ORIGIN;
+    law_round_at(Point3::ORIGIN, values)
+}
+
+/// [`law_round`] with its spine from `o` (the planes through it).
+fn law_round_at(o: Point3, values: &[f64]) -> Blend {
     let law = Law::new(Measure::Radius, LawRound::RollingBall, values, 0.0, 0.05).unwrap();
     Blend::new(
         [
@@ -1956,3 +1960,94 @@ fn a_face_on_a_deferred_net_is_deferred_not_certified() {
     let proved = Procedural::new(BlendSurface::from(net(&b, along, 1e-7))).unwrap();
     assert!(matches!(proved.proof(), NetProof::Certified { .. }));
 }
+
+/// The pin's `wr_594_rails_meet_at_one_end_point` (WR-594, row PF2122): a round whose
+/// section closes to a point at an end of its run, where each foot, solved on its own
+/// support, misses the other by about the point's rounding. Here the run starts at
+/// `x = 30` (`AT`), where the law's radius is `R0`, so the feet `(30, R0, 0)` and
+/// `(30, 0, R0)` are `R0 sqrt 2` (4.2e-12) apart: past the effective zero (1e-12) and within
+/// the rounding of their point (`1024 eps (1 + 30)`, 7.1e-12). The net's end row is one
+/// exact point, the feet's midpoint, and the span there is still certified (the moved row
+/// is the stored data its certificate holds). The other end, whose feet are `2 sqrt 2`
+/// apart, is a full section.
+#[test]
+fn rails_that_meet_at_an_end_end_at_one_point() {
+    const R0: f64 = 3e-12;
+    const TOL: f64 = 1e-7;
+    let first = end_row(R0, TOL);
+    let bits = |p: &[f64; 3]| p.map(f64::to_bits);
+    // the corners (weight one) to the bit, the middle pole to its weight's rounding
+    assert_eq!(bits(&first[0]), bits(&first[first.len() - 1]), "{first:?}");
+    let meet = [AT, R0 / 2.0, R0 / 2.0];
+    for p in &first {
+        let d = (0..3).map(|i| (p[i] - meet[i]).abs()).fold(0.0, f64::max);
+        assert!(d <= 64.0 * f64::EPSILON * AT, "an exact pole: {first:?}");
+    }
+    let b = law_round_at(Point3::new(AT, 0.0, 0.0), &[R0, 2.0, 2.0, 2.0]);
+    let n = net(&b, run(0.0, 20.0), TOL);
+    let pts = n.net().points();
+    let last = pts.row(pts.nrows() - 1).unwrap();
+    let (a, z) = (last[0], last[last.len() - 1]);
+    let apart = (0..3)
+        .map(|i| (a[i] - z[i]) * (a[i] - z[i]))
+        .sum::<f64>()
+        .sqrt();
+    assert!((apart - 2.0 * 2.0_f64.sqrt()).abs() < 1e-9, "{last:?}");
+    for s in n.spans() {
+        assert!(
+            matches!(s.proof(), SpanProof::Certified { bound } if bound <= TOL),
+            "{s:?}"
+        );
+    }
+}
+
+/// Feet that already agree to the effective zero (`R0 sqrt 2`, 7.1e-13, below 1e-12), or
+/// that differ by more than the rounding of their point (1.4e-9, inside the tolerance but
+/// past 7.1e-12), are left as solved (row PF2122): the first row's corners are the feet,
+/// apart by their own distance. The vertex the rails end on is made apart from the net, so a
+/// wider move would leave it.
+#[test]
+fn feet_at_one_point_or_past_its_rounding_are_left_as_solved() {
+    const TOL: f64 = 1e-7;
+    for r0 in [5e-13, 1e-9] {
+        let first = end_row(r0, TOL);
+        let (a, z) = (first[0], first[first.len() - 1]);
+        let apart = (0..3)
+            .map(|i| (a[i] - z[i]) * (a[i] - z[i]))
+            .sum::<f64>()
+            .sqrt();
+        let want = r0 * 2.0_f64.sqrt();
+        assert!((apart - want).abs() <= 1e-3 * want, "r0 {r0}: {first:?}");
+    }
+}
+
+/// Where the rails' run starts in [`rails_that_meet_at_an_end_end_at_one_point`].
+const AT: f64 = 30.0;
+
+/// The first row of the net of the law round from `AT` whose radius there is `r0`.
+fn end_row(r0: f64, tol: f64) -> Vec<[f64; 3]> {
+    let b = law_round_at(Point3::new(AT, 0.0, 0.0), &[r0, 2.0, 2.0, 2.0]);
+    let n = net(&b, run(0.0, 20.0), tol);
+    n.net().points().row(0).unwrap().to_vec()
+}
+
+/// The pin's `non_finite_tolerance_is_refused_and_rails_kept` (WR-594): a tolerance that
+/// is not finite decides no meeting of the feet, so the net is refused by name before any
+/// row is built (the pin refused it before either rail was edited).
+#[test]
+fn a_tolerance_not_finite_is_refused_before_the_ends_meet() {
+    let b = law_round(&[R0_FAR, 2.0, 2.0, 2.0]);
+    for tol in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let got = b.to_nurbs(
+            run(0.0, 20.0),
+            tol,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(matches!(got, Err(NetError::Refused)), "tol {tol}: {got:?}");
+    }
+}
+
+/// A start radius whose feet no finite tolerance below it joins.
+const R0_FAR: f64 = 0.5;

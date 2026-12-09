@@ -21,7 +21,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
-use crate::{Brep, Changes, Document, Entity};
+use crate::{Brep, Changes, Document, EdgeId, Entity};
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
 /// had (row `PF1686`). Faces the operation itself brought onto one surface merge either way;
@@ -720,6 +720,16 @@ pub enum WarningKind {
     Sampled {
         /// The missing proof.
         owed: Owed,
+    },
+    /// The face was a lens: bounded by two edges alone, between the same two vertices,
+    /// within their reaches of each other all along, so no face at the resolution. It is
+    /// left out and `gone` made one with `kept`, the faces either side meeting along `kept`
+    /// (the Boolean's PF2204; the STEP read's `LensDropped`).
+    LensDropped {
+        /// The edge the two became.
+        kept: EdgeId,
+        /// The edge made one with it.
+        gone: EdgeId,
     },
 }
 

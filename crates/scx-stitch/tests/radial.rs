@@ -50,9 +50,16 @@ fn strip(ctl: &[(f64, f64)]) -> Brep {
     let n = NurbsSurface::new(u, v, Net::new(2, ctl.len(), points).unwrap(), None).unwrap();
     let on = Surface::Nurbs(Arc::new(n.clone()));
     let loops = box_loops(&n.domain()).unwrap();
-    iso_sheet(&on, &n, loops, true, Document::default())
-        .unwrap()
-        .0
+    iso_sheet(
+        &on,
+        &n,
+        loops,
+        true,
+        &mut scx_num::budget::Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
 }
 
 /// The blend: from block A's edge `y = 10, z = 10` tangent to its top, to block B's edge

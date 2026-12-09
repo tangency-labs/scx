@@ -7,7 +7,18 @@
 //!
 //! A straight segment that is along neither `u` nor `v` is an oblique trim: its edge is the
 //! surface restricted to the line exactly ([`scx_nurbs_surface::parameter_line::extract`],
-//! row KC-5, SolidCraft's `nurbs_region_sheet`), its pcurve the line. What is not made stays
+//! row KC-5, SolidCraft's `nurbs_region_sheet`), its pcurve the line, its work charged to the
+//! caller's budget (SolidCraft's fixed 16 000 000 units there is a speed guard, not a
+//! refusal; row KS-49).
+//!
+//! [`nurbs_sheet_on_plane`] writes the face on the net's plane where its control hull is
+//! proved to lie in one (SolidCraft's `nurbs_region_sheet_with_planar_support`, row KS-49).
+//!
+//! | SolidCraft kernel crate (`tspline.rs`) | here |
+//! |---|---|
+//! | `nurbs_region_sheet`, `nurbs_region_sheet_with_budget` | [`nurbs_sheet`] with a [`Bound::Region`] trim (the budget the caller's [`Cx`]) |
+//! | `nurbs_region_sheet_with_planar_support`, `planar_supported` | [`nurbs_sheet_on_plane`] ([`scx_brep::iso_face::plane_sheet`]) |
+//! | `recharted`, `fitted_nurbs_region_sheet` | not here: the body-level rechart (`fill::rechart_tensor`) is not in scx | What is not made stays
 //! typed [`Unsupported`]: an arc segment waits on a curve-on-surface kind (step 5), and a boundary that meets itself other than
 //! as a whole closed surface's is [`Unsupported::NurbsFace`], since its edges would need
 //! merging. A surface closed in one parameter (a tube) over its whole domain is made with one
@@ -19,8 +30,9 @@
 use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::iso_face::{IsoFaceError, Loops, box_loops, iso_sheet};
+use scx_brep::iso_face::{IsoFaceError, Loops, box_loops, iso_sheet, plane_sheet};
 use scx_brep::{Document, FaceId};
+use scx_num::budget::Budget;
 use scx_nurbs_surface::NurbsSurface;
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -57,7 +69,8 @@ impl From<IsoFaceError> for MakeError {
 /// As [`face`](crate::face) on a NURBS surface: [`Refusal::UvBox`] for a trim past the
 /// domain, [`Unsupported::Segment`] for a trim with an arc, [`Unsupported::ObliqueTrim`]
 /// for an oblique segment whose restriction cannot be formed (a knot where the surface is
-/// not continuous, the limits or [`scx_brep::iso_face::OBLIQUE_WORK`]), and
+/// not continuous, the limits, or the caller's budget spent: kind
+/// [`ErrorKind::Exhausted`](scx_num::error::ErrorKind::Exhausted)), and
 /// [`Unsupported::NurbsFace`] for a boundary that meets itself (the whole domain of a closed
 /// surface) or that no knot insertion reaches.
 pub fn nurbs_sheet(
@@ -70,7 +83,48 @@ pub fn nurbs_sheet(
     let whole = Bound::Box(surface.domain());
     let bound = trim.unwrap_or(&whole);
     let nurbs = Arc::new(surface).with_smooth_periods();
-    nurbs_face(&Surface::Nurbs(Arc::clone(&nurbs)), &nurbs, bound, *doc)
+    nurbs_face(
+        &Surface::Nurbs(Arc::clone(&nurbs)),
+        &nurbs,
+        bound,
+        &mut cx.budget(),
+        *doc,
+    )
+}
+
+/// [`nurbs_sheet`] on the plane of `surface` where its whole control hull is proved to lie in
+/// one (SolidCraft's `nurbs_region_sheet_with_planar_support`): the face is a plane face,
+/// its edges the exact pieces of the net [`nurbs_sheet`] writes, each pcurve its edge's curve
+/// projected into the plane on the edge's own knots and weights
+/// ([`scx_brep::iso_face::plane_sheet`]). The surface's own map from uv is not kept: a
+/// plane face is parametrised by its frame. Decided up front from the net: a net not proved
+/// planar, one closed in a parameter, or a trim with a side the net collapses to a point
+/// is written by [`nurbs_sheet`] on the net itself.
+///
+/// # Errors
+///
+/// As [`nurbs_sheet`].
+pub fn nurbs_sheet_on_plane(
+    surface: NurbsSurface<3>,
+    trim: Option<&Bound>,
+    cx: &mut Cx<'_>,
+) -> Result<Made<FaceId>, MakeError> {
+    let doc = *cx.doc;
+    cx.stop.check()?;
+    let whole = Bound::Box(surface.domain());
+    let bound = trim.unwrap_or(&whole);
+    let mut budget = cx.budget();
+    if let Some((body, faces)) = plane_sheet(&surface, loops(bound, doc)?, &mut budget, doc)? {
+        return Ok(Made { body, faces });
+    }
+    let nurbs = Arc::new(surface).with_smooth_periods();
+    nurbs_face(
+        &Surface::Nurbs(Arc::clone(&nurbs)),
+        &nurbs,
+        bound,
+        &mut budget,
+        doc,
+    )
 }
 
 /// The surface of a face on `nurbs`: periodic in each direction its ends are proved one curve
@@ -86,9 +140,17 @@ pub(crate) fn nurbs_face(
     surface: &Surface,
     nurbs: &NurbsSurface<3>,
     bound: &Bound,
+    budget: &mut Budget,
     doc: Document,
 ) -> Result<Made<FaceId>, MakeError> {
-    let loops = match bound {
+    let boxed = matches!(bound, Bound::Box(_));
+    let (body, faces) = iso_sheet(surface, nurbs, loops(bound, doc)?, boxed, budget, doc)?;
+    Ok(Made { body, faces })
+}
+
+/// The loops of `bound`: the box's one, or the region's, every segment a line.
+fn loops(bound: &Bound, doc: Document) -> Result<Loops, MakeError> {
+    Ok(match bound {
         Bound::Box(b) => box_loops(b)?,
         Bound::Region(r) => {
             check(core::slice::from_ref(r), doc.resolution())?;
@@ -107,8 +169,5 @@ pub(crate) fn nurbs_face(
             }
             loops
         }
-    };
-    let boxed = matches!(bound, Bound::Box(_));
-    let (body, faces) = iso_sheet(surface, nurbs, loops, boxed, doc)?;
-    Ok(Made { body, faces })
+    })
 }

@@ -235,6 +235,25 @@ struct Proved {
     dist: f64,
 }
 
+/// What re-solving a vertex on a second knot line decided ([`March::on_both_lines`],
+/// PF2521).
+#[derive(Clone, Copy, Debug)]
+enum Join {
+    /// The vertex on both lines, its gap within the corrector's bar.
+    Both(Vert),
+    /// No vertex on both lines exists (decided, never a solve that stopped short).
+    Apart,
+}
+
+impl Join {
+    fn both(self) -> Option<Vert> {
+        match self {
+            Self::Both(w) => Some(w),
+            Self::Apart => None,
+        }
+    }
+}
+
 /// What a span's test found.
 enum Verdict {
     Proved(Proved),
@@ -376,7 +395,56 @@ impl March<'_, '_> {
                                 && self.on_a_line(v)
                                 && self.moved(v, k, axis, at).is_none_or(|d| d > bar)
                         };
+                        // An inner vertex already on a knot line of the other family (or the
+                        // other surface) that the solved cut lands within the resolution of is
+                        // one point with the cut (points within it are one point): it is
+                        // re-solved on both lines (`on_both_lines`, PF2521) where its gap then
+                        // meets the corrector's bar; else it is kept as below. Two vertices
+                        // closer than the resolution make a span whose direction is set by
+                        // their points' accuracy, and its cubic kinks (TrimShape and
+                        // CurveShape radius readings far below tolerance).
+                        let lined = |j: usize, v: &Vert| {
+                            solved
+                                && j > 0
+                                && j + 1 < vs.len()
+                                && v.node.is_none()
+                                && v.arrive.is_none()
+                                && self.on_a_line(v)
+                        };
+                        // Only a decided `Join::Apart` falls through to the arms below; a
+                        // solve that decided nothing refuses (ruling 12-09, PF2521).
+                        let joined = match m {
+                            Some(m) if lined(i, &a) && (m.p - a.p).length() <= self.res => self
+                                .on_both_lines(&a, k, axis, at)?
+                                .both()
+                                .map(|w| (true, w)),
+                            Some(m) if lined(i + 1, &b) && (b.p - m.p).length() <= self.res => self
+                                .on_both_lines(&b, k, axis, at)?
+                                .both()
+                                .map(|w| (false, w)),
+                            _ => None,
+                        };
                         match m {
+                            Some(_) if joined.is_some() => {
+                                if let Some((first, w)) = joined {
+                                    if first {
+                                        if let Some(l) = out_v.last_mut() {
+                                            *l = w;
+                                        }
+                                        if let Some(l) = out_s.last_mut() {
+                                            l.proved = None;
+                                        }
+                                    } else {
+                                        if let Some(n) = vs.get_mut(i + 1) {
+                                            *n = w;
+                                        }
+                                        if let Some(n) = spans.get_mut(i + 1) {
+                                            n.proved = None;
+                                        }
+                                    }
+                                }
+                                out_s.push(Span { proved: None, ..*s });
+                            }
                             Some(m)
                                 if (beside(i, &a) && (m.p - a.p).length() <= self.res)
                                     || (beside(i + 1, &b) && (b.p - m.p).length() <= self.res) =>
@@ -1023,14 +1091,20 @@ impl March<'_, '_> {
     /// cuts at (strictly inside the domain, the surface less than three times
     /// differentiable across it).
     fn on_a_line(&self, v: &Vert) -> bool {
-        (0..2).any(|k| {
-            let Some(n) = self.side(k).n.as_deref() else {
-                return false;
-            };
-            let d = n.domain();
+        self.lines_on(v).next().is_some()
+    }
+
+    /// The knot lines `(surface, axis)` that `v` lies exactly on, as [`Self::on_a_line`].
+    fn lines_on<'s>(&'s self, v: &'s Vert) -> impl Iterator<Item = (usize, usize)> + 's {
+        (0..2).flat_map(move |k| {
+            let n = self.side(k).n.as_deref();
             [(0, ParamAxis::U), (1, ParamAxis::V)]
                 .into_iter()
-                .any(|(axis, pa)| {
+                .filter(move |&(axis, pa)| {
+                    let Some(n) = n else {
+                        return false;
+                    };
+                    let d = n.domain();
                     let kv = n.knot_vector(pa);
                     let (lo, hi) = if axis == 0 {
                         (d.x_min(), d.x_max())
@@ -1044,7 +1118,136 @@ impl March<'_, '_> {
                             .breakpoints()
                             .any(|(at, mult)| at == x && kv.degree().saturating_sub(mult) < 3)
                 })
+                .map(move |(axis, _)| (k, axis))
         })
+    }
+
+    /// Vertex `v`, on exactly one knot line, re-solved onto the knot line `at` of surface `k`
+    /// across `axis` as well (PF2521): its parameters on both lines, the two free ones (one
+    /// along each line) solved by Gauss-Newton to the nearest points of the two surfaces
+    /// there, its point their middle, from `v`'s own parameters with the cut's coordinate
+    /// put on its line. Only a step that brings the points nearer is taken, so the gap ends
+    /// no wider than the plain move ([`Self::moved`]); the steps stop as the corrector's do
+    /// (a correction at the rounding of the parameters, or one past half the last).
+    ///
+    /// [`Join::Both`] where the gap left meets the corrector's own bar for a solved vertex
+    /// (the caller's aim at the surfaces' angle, [`March::correct`]). [`Join::Apart`] only
+    /// where no vertex on both lines exists, decided: `v` is on the cut's own line family
+    /// (two lines of one family never meet) or already on two lines (a third leaves one
+    /// free coordinate for three equations), or the solve converged (a step at the rounding
+    /// of the parameters, or the gap's gradient along both free coordinates within its
+    /// rounding: the nearest points of the two lines) with the gap past the bar, so no point
+    /// on both lines is a solved point of the intersection; the caller then keeps slice 1's
+    /// handling (PF2507's `beside` bar). Any other end refuses `Uncertified` at `v`: a solve
+    /// that stopped short (a singular or diverging step, a step off the surfaces, or no
+    /// frame at the vertex) decides nothing.
+    fn on_both_lines(&self, v: &Vert, k: usize, axis: usize, at: f64) -> Result<Join, SsiError> {
+        let refuse = SsiError::Uncertified { at: v.p };
+        let mut lines = self.lines_on(v);
+        let Some((k1, a1)) = lines.next() else {
+            return Err(refuse);
+        };
+        if lines.next().is_some() || (k1, a1) == (k, axis) {
+            return Ok(Join::Apart);
+        }
+        let fixed = [2 * k1 + a1, 2 * k + axis];
+        let free: Vec<usize> = (0..4).filter(|i| !fixed.contains(i)).collect();
+        let &[f0, f1] = free.as_slice() else {
+            return Ok(Join::Apart);
+        };
+        let mut uv = v.uv;
+        set_coord(&mut uv, k, axis, at);
+        let Some(mut st) = self.state(uv) else {
+            return Err(refuse);
+        };
+        // The column of free coordinate `i` in d(S_A - S_B).
+        let column = |st: &State, i: usize| -> Vec3 {
+            let [ja, jb] = &st.j;
+            match i {
+                0 => ja.su,
+                1 => ja.sv,
+                2 => -jb.su,
+                _ => -jb.sv,
+            }
+        };
+        // The gap's rounding at `st` (the corrector's floor) and whether its gradient along
+        // both free coordinates is within it: the nearest points of the two lines.
+        let floor = |st: &State| {
+            let [ja, jb] = st.j;
+            16.0 * f64::EPSILON * ja.p.max_dimension().max(jb.p.max_dimension())
+        };
+        let nearest = |st: &State| {
+            let [ja, jb] = st.j;
+            let d = ja.p - jb.p;
+            let f = floor(st);
+            [f0, f1].iter().all(|&i| {
+                let c = column(st, i);
+                c.dot(d).abs() <= c.length() * f
+            })
+        };
+        let mut last = f64::INFINITY;
+        let mut iter = 0_usize;
+        let mut settled = false;
+        loop {
+            let [ja, jb] = st.j;
+            let d = ja.p - jb.p;
+            let (c0, c1) = (column(&st, f0), column(&st, f1));
+            let (m00, m01, m11) = (c0.dot(c0), c0.dot(c1), c1.dot(c1));
+            let (r0, r1) = (-c0.dot(d), -c1.dot(d));
+            let det = m00 * m11 - m01 * m01;
+            if !(det.is_finite() && det > 0.0) {
+                break;
+            }
+            let (x0, x1) = ((r0 * m11 - r1 * m01) / det, (r1 * m00 - r0 * m01) / det);
+            let size = x0.abs().max(x1.abs());
+            if !size.is_finite() || (iter >= 2 && size > 0.5 * last) {
+                break;
+            }
+            let mut next = st.uv;
+            let add = |uv: &mut [Point2; 2], i: usize, dx: f64| {
+                let (kk, ax) = (i / 2, i % 2);
+                set_coord(uv, kk, ax, coord(uv, kk, ax) + dx);
+            };
+            add(&mut next, f0, x0);
+            add(&mut next, f1, x1);
+            let next = self.clamp(next);
+            let Some(n) = self.state(next) else {
+                break;
+            };
+            if n.gap >= st.gap {
+                break;
+            }
+            let scale = next
+                .iter()
+                .map(|w| w.x.abs().max(w.y.abs()))
+                .fold(0.0_f64, f64::max)
+                + 1.0;
+            st = n;
+            if size <= 4.0 * f64::EPSILON * scale {
+                settled = true;
+                break;
+            }
+            last = size;
+            iter += 1;
+        }
+        // The corrector's bar for a solved vertex (`correct_to`'s `gtol`).
+        let [ja, jb] = st.j;
+        let (Some(na), Some(nb)) = (ja.normal(), jb.normal()) else {
+            return Err(refuse);
+        };
+        let sin = na.cross(nb).length();
+        let gap_tol = self.aim.map_or(self.tol, |aim| aim.min(self.tol));
+        if st.gap <= (0.25 * gap_tol * sin).max(floor(&st)) {
+            let Some(fr) = frame(&st) else {
+                return Err(refuse);
+            };
+            let sign = if fr.t.dot(v.t) >= 0.0 { 1.0 } else { -1.0 };
+            return Ok(Join::Both(Self::vert(&st, &fr, sign)));
+        }
+        if settled || nearest(&st) {
+            return Ok(Join::Apart);
+        }
+        Err(refuse)
     }
 
     /// The vertex where the span from `a` to `b` crosses the knot line `at` of surface `k`
@@ -1441,6 +1644,7 @@ fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
 
 #[cfg(test)]
 mod tests {
+    use scx_curve::Curve2;
     use scx_num::extent2d::Extent2d;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
@@ -1879,6 +2083,268 @@ mod tests {
                 panic!("{:?}", cert.curve);
             };
             assert!(to.mm() <= aim, "{to:?}");
+        }
+    }
+
+    #[test]
+    fn a_vertex_within_the_resolution_of_a_second_knot_line_is_one_vertex_on_both() {
+        // PF2521: slice 1's ball and plane (a knot line each way on the plane, crossing 1.4 d
+        // off the circle), at gaps within the caller's aim. The cut at the second line lands
+        // within the resolution of the vertex on the first: one point, re-solved with its plane
+        // parameters on both lines and its ball parameters to the nearest point, never two
+        // vertices closer than the resolution (their span's direction would be set by their
+        // points' accuracy, and its cubic kink: the TrimShape and CurveShape radius readings
+        // 3779-chamfer-all-spline-spans#3 and pt-e751d810366c7e39 failed with). Truth: the
+        // branch is the unit circle, radius 1 in space and 1/4 on the plane's parameters.
+        let (a, se, _, _) = ball_and_roof();
+        let z0 = 1.25_f64.sqrt();
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        for d in [1e-9, 1e-11] {
+            let (lo, hi) = (-2.0, 2.0);
+            let (xu, yv) = (h + d, h);
+            let (uk, vk) = ((xu - lo) / (hi - lo), (yv - lo) / (hi - lo));
+            let u = KnotVector::new(1, vec![0.0, 0.0, uk, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, vk, 1.0, 1.0]).unwrap();
+            let mut points = Vec::new();
+            for x in [lo, xu, hi] {
+                for y in [lo, yv, hi] {
+                    points.push([x, y, z0]);
+                }
+            }
+            let plane = NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), None).unwrap();
+            let re = plane.domain();
+            let b = Surface::Nurbs(Arc::new(plane));
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let stop = scx_num::budget::Stop::new();
+            let (tol, res, aim) = (1e-6, 1e-7, 1e-8);
+            let pts: Vec<([Point2; 2], Point3)> = [15.0_f64, 75.0]
+                .iter()
+                .map(|deg| {
+                    let th = deg.to_radians();
+                    let p = Point3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), z0);
+                    let ua = a
+                        .invert(p, None, Some(&se), &mut budget, &stop)
+                        .unwrap()
+                        .into_foot()
+                        .at;
+                    let ub = Point2::new((p.x - lo) / (hi - lo), (p.y - lo) / (hi - lo));
+                    ([ua, ub], p)
+                })
+                .collect();
+            let mut m = March::new(
+                [&a, &b],
+                [&se, &re],
+                &[],
+                tol,
+                res,
+                Some(Length::from_mm(aim)),
+                &mut budget,
+                &stop,
+            );
+            let vs = verts(&m, &pts);
+            let (out, _) = m.certify(vs, false).unwrap();
+            // One vertex on both lines, its two points within the corrector's bar.
+            let on_both: Vec<&Vert> = out
+                .iter()
+                .filter(|w| coord(&w.uv, 1, 0) == uk && coord(&w.uv, 1, 1) == vk)
+                .collect();
+            assert_eq!(
+                on_both.len(),
+                1,
+                "d {d:e}: {:?}",
+                out.iter().map(|w| w.uv).collect::<Vec<_>>()
+            );
+            let w = on_both[0];
+            let gap =
+                (m.side(0).eval(w.uv[0]).unwrap().p - m.side(1).eval(w.uv[1]).unwrap().p).length();
+            assert!(gap <= 0.25 * aim, "d {d:e}: gap {gap:e}");
+            // No two vertices within the resolution.
+            for pair in out.windows(2) {
+                let len = (pair[1].p - pair[0].p).length();
+                assert!(len > res, "d {d:e}: a span of {len:e}");
+            }
+            // The curves keep the circle's curvature at every knot and between.
+            let run = super::super::Run {
+                verts: verts(&m, &pts),
+                start: super::super::Cut::Rim(super::super::Rim::Both),
+                end: super::super::Cut::Rim(super::super::Rim::Both),
+            };
+            let br = m.branch(run, 0, false).unwrap().unwrap();
+            let kv = br.curve.knot_vector();
+            let ks: Vec<f64> = kv.breakpoints().map(|(t, _)| t).collect();
+            let Curve2::Nurbs(pb) = &br.pcurves[1] else {
+                panic!("a NURBS pcurve");
+            };
+            for pair in ks.windows(2) {
+                for f in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let t = pair[0] + f * (pair[1] - pair[0]);
+                    let side = if f < 1.0 {
+                        Approach::Above
+                    } else {
+                        Approach::Below
+                    };
+                    let [_, d1, d2] = br.curve.derivs::<3>(t, side).unwrap();
+                    let (d1, d2) = (Vec3::from(d1), Vec3::from(d2));
+                    let l = d1.length();
+                    let r = l * l * l / d1.cross(d2).length();
+                    assert!((r - 1.0).abs() <= 0.1, "d {d:e}: radius {r:e} at {t}");
+                    let [_, e1, e2] = pb.derivs::<3>(t, side).unwrap();
+                    let speed = scx_num::fmath::hypot(e1[0], e1[1]);
+                    let ru = speed * speed * speed / (e1[0] * e2[1] - e1[1] * e2[0]).abs();
+                    assert!(
+                        (ru - 0.25).abs() <= 0.025,
+                        "d {d:e}: uv radius {ru:e} at {t}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_knot_line_joins_only_on_a_decided_answer() {
+        // PF2521 ruling 12-09: the re-solve on a second knot line falls through to slice 1's
+        // handling only where no vertex on both lines exists, decided; a solve that decides
+        // nothing refuses. The ball and plane of the test above, the plane's u line through
+        // x = h + d and its v line through y = h: the lines cross at X = (h + d, h, z0), which
+        // is off the ball by |X| - 1.5 = 0.4714 d (to first order; the bar there is
+        // 0.25 aim sin = 1.67e-9 at sin 0.667). The vertex is the circle's point on the u line.
+        // Past the bar (inside the resolution, as PF2507's `beside` case, and past it) the
+        // converged solve decides there is no vertex on both lines.
+        let (a, se, _, _) = ball_and_roof();
+        let z0 = 1.25_f64.sqrt();
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let (tol, res, aim) = (1e-6, 1e-7, 1e-8);
+        // d, and what the re-solve must decide: Some(true) both, Some(false) apart, None
+        // refused (a solve that stopped short; not reached by these surfaces).
+        for (d, want) in [(1e-9, Some(true)), (1e-7, Some(false)), (1e-5, Some(false))] {
+            let (lo, hi) = (-2.0, 2.0);
+            let (xu, yv) = (h + d, h);
+            let (uk, vk) = ((xu - lo) / (hi - lo), (yv - lo) / (hi - lo));
+            let u = KnotVector::new(1, vec![0.0, 0.0, uk, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, vk, 1.0, 1.0]).unwrap();
+            let mut points = Vec::new();
+            for x in [lo, xu, hi] {
+                for y in [lo, yv, hi] {
+                    points.push([x, y, z0]);
+                }
+            }
+            let plane = NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), None).unwrap();
+            let re = plane.domain();
+            let b = Surface::Nurbs(Arc::new(plane));
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let stop = scx_num::budget::Stop::new();
+            let p = Point3::new(xu, (1.0 - xu * xu).sqrt(), z0);
+            let ua = a
+                .invert(p, None, Some(&se), &mut budget, &stop)
+                .unwrap()
+                .into_foot()
+                .at;
+            let ub = Point2::new(uk, (p.y - lo) / (hi - lo));
+            let xn = p.x - 0.1;
+            let nb = Point3::new(xn, (1.0 - xn * xn).sqrt(), z0);
+            let ubn = Point2::new((nb.x - lo) / (hi - lo), (nb.y - lo) / (hi - lo));
+            let uan = a
+                .invert(nb, None, Some(&se), &mut budget, &stop)
+                .unwrap()
+                .into_foot()
+                .at;
+            let m = March::new(
+                [&a, &b],
+                [&se, &re],
+                &[],
+                tol,
+                res,
+                Some(Length::from_mm(aim)),
+                &mut budget,
+                &stop,
+            );
+            let vs = verts(&m, &[([ua, ub], p), ([uan, ubn], nb)]);
+            let w = vs[0];
+            assert!(m.on_a_line(&w), "d {d:e}: the vertex is on the u line");
+            let got = match m.on_both_lines(&w, 1, 1, vk) {
+                Ok(Join::Both(j)) => {
+                    assert_eq!((coord(&j.uv, 1, 0), coord(&j.uv, 1, 1)), (uk, vk));
+                    Some(true)
+                }
+                Ok(Join::Apart) => Some(false),
+                Err(e) => {
+                    assert_eq!(e.name(), "ssi_uncertified", "d {d:e}");
+                    None
+                }
+            };
+            assert_eq!(got, want, "d {d:e}");
+            // The cut's own line family never meets the vertex's line: decided apart.
+            assert!(matches!(
+                m.on_both_lines(&w, 1, 0, uk + 1e-12),
+                Ok(Join::Apart)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_second_knot_line_solve_that_stops_short_refuses() {
+        // PF2521 ruling 12-09: a re-solve that decides nothing refuses by name, never falls
+        // through. Plane A is z = 0 with a u line at x = 0.5; plane B is x = z with a v line
+        // at x = z = 1. Both lines run along y, so the two free coordinates (A's v, B's u)
+        // move the points the same way: the Gauss-Newton system is singular at the start,
+        // where the points also differ along y, so the gap's gradient is not within its
+        // rounding. The solve stops short and refuses `Uncertified` at the vertex.
+        let a = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.625, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                3,
+                2,
+                [-2.0, 0.5, 2.0]
+                    .into_iter()
+                    .flat_map(|x| [-2.0, 2.0].map(|y| [x, y, 0.0]))
+                    .collect(),
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let b = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 0.75, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                3,
+                [0.0, 1.0]
+                    .into_iter()
+                    .flat_map(|u| {
+                        [0.0, 0.75, 1.0].map(|v| [-2.0 + 4.0 * v, -2.0 + 4.0 * u, -2.0 + 4.0 * v])
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let (ea, eb) = (a.domain(), b.domain());
+        let (a, b) = (Surface::Nurbs(Arc::new(a)), Surface::Nurbs(Arc::new(b)));
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let m = March::new(
+            [&a, &b],
+            [&ea, &eb],
+            &[],
+            1e-6,
+            1e-7,
+            Some(Length::from_mm(1e-8)),
+            &mut budget,
+            &stop,
+        );
+        let uv = [Point2::new(0.625, 0.5), Point2::new(0.3, 0.2)];
+        let st = m.state(uv).unwrap();
+        let w = March::vert(&st, &frame(&st).unwrap(), 1.0);
+        assert!(m.on_a_line(&w));
+        match m.on_both_lines(&w, 1, 1, 0.75) {
+            Err(e) => {
+                assert_eq!(e.name(), "ssi_uncertified");
+                assert_eq!(e.at(), Some(w.p));
+            }
+            Ok(j) => panic!("a solve that stopped short decided {j:?}"),
         }
     }
 }
