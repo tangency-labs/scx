@@ -596,7 +596,22 @@ fn settled(
                         }
                         true
                     }
-                    Ok(_) => false,
+                    // A refusal beside a corner end the survey has not met yet: that corner,
+                    // found from the knots, proved and kept as the node is when the survey
+                    // meets it, so the verdict does not depend on which of the two the survey
+                    // meets first (row PF2567).
+                    Ok(_) => match touch_end::covering_corner([a, b], [ae, be], at, size, res) {
+                        Some(t) => {
+                            if !ends
+                                .iter()
+                                .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                            {
+                                ends.push(t);
+                            }
+                            true
+                        }
+                        None => false,
+                    },
                     Err(e) => {
                         ended.get_or_insert(e);
                         false
