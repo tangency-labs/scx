@@ -243,6 +243,25 @@ impl Offsetting<'_> {
     }
 }
 
+/// The two unit axes `[ex, ey]` of a plane square to `normal`, `ey = n x ex`, so the right of
+/// a direction `(x', y')` in them, seen from `normal`, is `(y', -x')`: `ex` the world axis
+/// least along the normal made square to it. [`OffsetMethod::Hermite`] works in them; so does
+/// a drafted wall ruled between such offsets (`scx-surface`). `None` where `ex` has no
+/// direction (a normal not finite).
+#[must_use]
+pub fn plane_axes(normal: UnitVec3) -> Option<[Vec3; 2]> {
+    let n = normal.as_vec();
+    let axis = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if n.y.abs() <= n.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let ex = n.cross(axis).cross(n).normalized()?.as_vec();
+    Some([ex, n.cross(ex)])
+}
+
 impl CurveFn<3> for Offsetting<'_> {
     fn domain(&self) -> Extent1d {
         self.form.domain()
@@ -379,21 +398,8 @@ impl Curve {
             .first()
             .map(|&[x, y, z]| Vec3::new(x, y, z))
             .ok_or(OffsetError::Hermite(hermite::Refusal::Profile))?;
-        // the plane's first axis: the world axis least along the normal, made square to it
-        let axis = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else if n.y.abs() <= n.z.abs() {
-            Vec3::new(0.0, 1.0, 0.0)
-        } else {
-            Vec3::new(0.0, 0.0, 1.0)
-        };
-        let ex = n
-            .cross(axis)
-            .cross(n)
-            .normalized()
-            .ok_or_else(|| OffsetError::Direction { at: over.min() })?
-            .as_vec();
-        let ey = n.cross(ex);
+        let [ex, ey] =
+            plane_axes(normal).ok_or_else(|| OffsetError::Direction { at: over.min() })?;
         let mut off = 0.0_f64;
         let flat: Vec<[f64; 2]> = pts
             .iter()

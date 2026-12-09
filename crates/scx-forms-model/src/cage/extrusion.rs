@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_cage/extrusion.rs` (pin 08ddd4cd09), which has no upstream.
 // Changes: controls are `Point3`; the pin's "editable cage budget exceeded" splits into an
-// empty cage (`FormsError::Invalid`, the pin's reason) and a cage past its caps
-// (`FormsError::TooLarge`).
+// empty cage (`CageError::Invalid`, the pin's reason) and a cage past its caps
+// (`CageError::TooLarge`).
 //! Stable quad extrusion with explicit cap controls and oriented side faces.
 //!
 //! | pin (`geom::form_cage::extrusion`) | here |
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{COORDINATE_LIMIT, CageGeometry, MAX_FACES, MAX_POINTS, bad, finite};
-use crate::error::{FormsError, Result};
+use crate::error::{CageError, Result};
 
 /// The least displacement of a real (not influence) extrusion (the pin's `1e-9`).
 const MIN_DISPLACEMENT: f64 = 1e-9;
@@ -99,7 +99,7 @@ pub fn extrude(
         return Err(bad("editable cage budget exceeded"));
     }
     if points.len() > MAX_POINTS || faces.len() > MAX_FACES {
-        return Err(FormsError::TooLarge { op: "cage" });
+        return Err(CageError::TooLarge { op: "cage" });
     }
     if faces
         .iter()
@@ -174,7 +174,7 @@ pub fn extrude(
         }
     }
     if points.len() + rim.len() > MAX_POINTS || faces.len() + boundary.len() > MAX_FACES {
-        return Err(FormsError::TooLarge { op: "cage" });
+        return Err(CageError::TooLarge { op: "cage" });
     }
     if !selected_faces.is_empty()
         && faces
@@ -258,7 +258,7 @@ mod tests {
             );
             assert!(matches!(
                 result,
-                Err(FormsError::Invalid {
+                Err(CageError::Invalid {
                     why: "extrusion selection has disconnected fans at a control",
                     ..
                 })

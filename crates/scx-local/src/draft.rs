@@ -332,7 +332,7 @@ pub fn draft_faces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (with, moves, leans) = new_surfaces(body, faces, &draft)?;
+    let (with, moves, leans, fits) = new_surfaces(body, faces, &draft)?;
     if angle == 0.0 {
         let (same, changes) = body
             .edit()
@@ -358,7 +358,7 @@ pub fn draft_faces(
         carry: None,
         given: wall::given_edges(body, &leans, &draft),
         records: BTreeMap::new(),
-        fits: BTreeMap::new(),
+        fits,
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
@@ -428,7 +428,8 @@ pub fn draft_faces(
 }
 
 /// Each of `faces` with its new surface under the draft `draft`, its move for the
-/// break-through bound and the leans of the drafted walls and rounds.
+/// break-through bound, the leans of the drafted walls and rounds, and the certified fit
+/// accuracies of the drafted walls' nets (row `PF2557`).
 #[allow(clippy::type_complexity)]
 fn new_surfaces(
     body: &Brep,
@@ -439,6 +440,7 @@ fn new_surfaces(
         Vec<(FaceId, Surface)>,
         Vec<(FaceId, Move)>,
         BTreeMap<FaceId, wall::Lean>,
+        BTreeMap<FaceId, Accuracy>,
     ),
     LocalError,
 > {
@@ -446,6 +448,7 @@ fn new_surfaces(
     let mut with = Vec::with_capacity(faces.len());
     let mut moves = Vec::with_capacity(faces.len());
     let mut leans = BTreeMap::new();
+    let mut fits = BTreeMap::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
         if !seen.insert(f) {
@@ -485,8 +488,11 @@ fn new_surfaces(
                 return Err(DraftRefusal::NotPlaneOrCone { face: f }.into());
             }
             Surface::Nurbs(n) => {
-                let (s, mv, lean) = wall::wall_draft(n, out, draft, f, body.resolution())?;
+                let (s, mv, lean, fit) = wall::wall_draft(n, out, draft, f, body.resolution())?;
                 leans.insert(f, lean);
+                if let Some(fit) = fit {
+                    fits.insert(f, fit);
+                }
                 (s, mv)
             }
             _ => return Err(DraftUnsupported::NotAnalytic { face: f }.into()),
@@ -494,7 +500,7 @@ fn new_surfaces(
         with.push((f, surface));
         moves.push((f, mv));
     }
-    Ok((with, moves, leans))
+    Ok((with, moves, leans, fits))
 }
 
 /// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same

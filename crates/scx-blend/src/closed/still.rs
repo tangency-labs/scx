@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -47,7 +47,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, ExactRound, Section, Size, Spine, Still, Support};
+use scx_surface::blend::{Blend, ExactRound, Section, Side, Size, Spine, Still, Support};
 use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
@@ -58,6 +58,8 @@ use crate::chain::curve_of;
 use crate::{Run, TraceError};
 
 mod focal;
+#[cfg(test)]
+mod shared;
 
 /// The run along the ball's great circle: its blend on that spine, its limits and middle
 /// there, and its shape.
@@ -771,6 +773,7 @@ pub(crate) fn stands(
 }
 
 /// What [`read`] finds of a still ball.
+#[derive(Debug, Clone, PartialEq)]
 enum Reading {
     /// The still ball, with how far the collapsed face is from the surface it was read as
     /// and that surface's radius from the ball's, summed (`off`), the face's radius the zone
@@ -806,6 +809,11 @@ impl Reading {
 /// ([`focal`], pin #2652), or the face as wide as the ball along part of the edge only.
 /// `None` where it is as wide nowhere, or its offset collapses to a point (the pin builds no
 /// piece for one and judges no end on it).
+///
+/// The still ball read is kept in the caller's rims ([`Shared`], row `PF2412`) and taken
+/// again for another station's ask of the same question where that station's rails reach the
+/// same crossing on every line of the walk that read it ([`focal::walks_alike`]); otherwise
+/// it is read again.
 fn by_curvature(
     ask: &Ask<'_, '_>,
     k: usize,
@@ -816,22 +824,95 @@ fn by_curvature(
         return Ok(None);
     };
     let r = r.mm();
+    let key = Key::of(ask, k);
+    let kept = ask.rims.still_read(ask.edge);
+    if let (Some(key), Some(kept)) = (&key, kept)
+        && kept.key == *key
+        && focal::walks_alike(ask, k, &kept.walk, r, budget, stop)?
+    {
+        return Ok(Some(kept.reading.clone()));
+    }
     Ok(match focal::along(ask, k, r, budget, stop)? {
         focal::Match::Full {
             centre,
             along: Some(along),
             radius,
-        } => focal::still(ask, k, (centre, along, radius), r, budget, stop)?.map(|(still, off)| {
-            Reading::Still {
-                still,
-                off,
+        } => focal::still(ask, k, (centre, along, radius), r, budget, stop)?.map(|read| {
+            let reading = Reading::Still {
+                still: read.still,
+                off: read.off,
                 named: radius,
                 focal: true,
+            };
+            if let Some(key) = key {
+                ask.rims.keep_still(
+                    ask.edge,
+                    Shared {
+                        key,
+                        reading: reading.clone(),
+                        walk: read.walk,
+                    },
+                );
             }
+            reading
         }),
         focal::Match::Partial(least) => Some(Reading::Partial { k, least }),
         focal::Match::Full { along: None, .. } | focal::Match::None => None,
     })
+}
+
+/// The question a still ball read by its face's curvature answers, all but the asking
+/// station (row `PF2412`): the edge, the face read and which support it is, both supports'
+/// surfaces and sides, the size, the section and the tolerance. Not the seeds or the rails,
+/// which are the station's: they only start the walk's crossings ([`focal::Step`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Key {
+    edge: EdgeId,
+    face: FaceId,
+    k: usize,
+    supports: [(Surface, Side); 2],
+    size: Size,
+    section: Section,
+    tol: f64,
+}
+
+impl Key {
+    /// `ask`'s question of support `k`'s face.
+    fn of(ask: &Ask<'_, '_>, k: usize) -> Option<Self> {
+        Some(Self {
+            edge: ask.edge,
+            face: *ask.faces.get(k)?,
+            k,
+            supports: ask
+                .blend
+                .supports()
+                .each_ref()
+                .map(|s| (s.surface().clone(), s.side())),
+            size: ask.blend.size(),
+            section: ask.blend.section(),
+            tol: ask.tol,
+        })
+    }
+}
+
+/// A still ball read by its face's curvature, kept in the rims for the stations after
+/// ([`by_curvature`], row `PF2412`): its question, the reading and the walk that found it.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    key: Key,
+    reading: Reading,
+    walk: Vec<focal::Step>,
+}
+
+impl Shared {
+    /// The still ball's centre.
+    #[cfg(test)]
+    fn centre(&self) -> Option<Point3> {
+        match &self.reading {
+            Reading::Still { still, .. } => Some(still.centre()),
+            Reading::Partial { .. } => None,
+        }
+    }
 }
 
 /// The cylinder or torus the NURBS `face` is, with the proved distance from it.

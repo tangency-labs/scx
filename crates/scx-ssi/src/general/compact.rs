@@ -20,11 +20,13 @@
 //! in space for the 3D curve) and within the bar. The ends' points of every member are kept to
 //! the bit, so the branch's [`Ends`](super::traced::Ends), nodes and seams are unchanged.
 //!
-//! **The certificate.** None of it is carried over: each pcurve's image against the curve and
-//! the curve against each surface are proved again on the new curves by the certified gap
-//! searches, within the bar, or the branch is left as traced. A crossing's claim is of the
-//! intersection, which no gap search proves: the true point the old curve was within `d` of is
-//! within `d + e` of the new one (the triangle inequality), never less than the re-proved gap.
+//! **The certificate.** Each pcurve's image against the curve and the curve against each
+//! surface are proved again on the new curves by the certified gap searches, within the bar,
+//! or the branch is left as traced. Only the windows are searched (SD284): outside them every
+//! member is its source to the bit, where the source's claims still hold. A crossing's claim
+//! is of the intersection, which no gap search proves: the true point the old curve was within
+//! `d` of is within `d + e` of the new one (the triangle inequality), never less than the
+//! re-proved gap.
 //!
 //! A branch is left as it is where a pcurve is not a B-spline on the 3D curve's knots (a
 //! closed-form chart inverse, a fitted side), a member is rational, no window is refitted
@@ -34,6 +36,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs::short_runs::{short_run, up};
@@ -152,39 +155,57 @@ fn compact(
         Curve2::Nurbs(Arc::new(ua.clone())),
         Curve2::Nurbs(Arc::new(ub.clone())),
     ];
-    // The bounds proved again on the compacted curves (12-09 ruling), none carried over: each
-    // pcurve's image against the curve, and the curve against each surface, by the certified
-    // gap search to the bar's near width. A search that does not end within the bar leaves the
-    // branch as traced (proved as it is).
-    // perf: the four searches run over the whole domain, not only the refitted windows; with
-    // the hook's scan and the refit this adds about 0.34% to the rig corpus's instructions and
-    // 0.72% to the booleans pin tests' (12-09), the booleans corpus unchanged.
-    let over = dom;
+    // The bounds proved again on the refitted curves (12-09 ruling): each pcurve's image against
+    // the curve, and the curve against each surface, by the certified gap search to the bar's
+    // near width. A search that does not end within the bar leaves the branch as traced.
+    //
+    // Only the windows are searched (SD284), soundly: each of the four gaps is the supremum
+    // over the parameter of a distance that reads the members at that one parameter and the
+    // fixed surfaces only (`|S(p(t)) - C(t)|`, the pcurve's image against the curve at the same
+    // parameter; `dist(C(t), S)`, the curve against the whole surface). Outside `out.over`
+    // every member is its source to the bit (`smooth_window`'s `over`: the window and the
+    // spans its knot insertions recompute; a later window refits the curves an earlier one
+    // left, so the union holds of the result), so there that distance is the source's, which
+    // the branch's certificate already bounds: a pcurve's residual by its `on_surface`, the
+    // curve's distance from each surface by `curve.to_surfaces()` (a crossing's true point
+    // lies on both surfaces). The bound over the whole domain is then the larger of that claim
+    // and the search over the windows. Where the claim is past the bar (or not a number) only a
+    // search can bring the bound under it, and the whole domain is searched, as before.
+    let windows = merged(&out.over);
     let proved = |gap: Result<Bracket, GapError>| -> Option<f64> {
         let g = gap.ok()?.upper();
         (g <= bar).then_some(g)
     };
     let aim = Aim::near(bar);
-    let on_a = proved(pcurve_edge_gap(
-        a,
-        &pcurves[0],
-        &curve,
-        &over,
-        aim,
-        budget,
-        stop,
-    ))?;
-    let on_b = proved(pcurve_edge_gap(
-        b,
-        &pcurves[1],
-        &curve,
-        &over,
-        aim,
-        budget,
-        stop,
-    ))?;
-    let to_a = proved(curve_surface_gap(&curve, &over, a, aim, budget, stop))?;
-    let to_b = proved(curve_surface_gap(&curve, &over, b, aim, budget, stop))?;
+    let on_a = reproved(r(cert.on_surface[0]), &windows, &dom, bar, |o| {
+        proved(pcurve_edge_gap(
+            a,
+            &pcurves[0],
+            &curve,
+            o,
+            aim,
+            budget,
+            stop,
+        ))
+    })?;
+    let on_b = reproved(r(cert.on_surface[1]), &windows, &dom, bar, |o| {
+        proved(pcurve_edge_gap(
+            b,
+            &pcurves[1],
+            &curve,
+            o,
+            aim,
+            budget,
+            stop,
+        ))
+    })?;
+    let held_to = cert.curve.to_surfaces().mm();
+    let to_a = reproved(held_to, &windows, &dom, bar, |o| {
+        proved(curve_surface_gap(&curve, o, a, aim, budget, stop))
+    })?;
+    let to_b = reproved(held_to, &windows, &dom, bar, |o| {
+        proved(curve_surface_gap(&curve, o, b, aim, budget, stop))
+    })?;
     let to_surfaces = to_a.max(to_b);
     // A crossing's claim is of the intersection, which no gap search proves: the true point
     // the old curve was within `d` of is within `d + e` of the compacted one (it moved at
@@ -220,6 +241,39 @@ fn compact(
         ends: br.ends,
         certificate,
     })
+}
+
+/// The parameter ranges `over`, ordered, those that overlap or meet joined, as intervals.
+fn merged(over: &[[f64; 2]]) -> Vec<Extent1d> {
+    let mut v = over.to_vec();
+    v.sort_by(|x, y| x[0].total_cmp(&y[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(v.len());
+    for [lo, hi] in v {
+        match out.last_mut() {
+            Some(last) if lo <= last[1] => last[1] = last[1].max(hi),
+            _ => out.push([lo, hi]),
+        }
+    }
+    out.into_iter()
+        .filter_map(|[lo, hi]| Extent1d::new(lo, hi))
+        .collect()
+}
+
+/// A gap's bound over the whole domain `dom` from the `held` claim of the source and `gap`
+/// (a proved search within the bar over a range, `None` otherwise) over each of `windows`,
+/// where alone the curves may differ from their sources: the larger of `held` and those
+/// (the argument at the call). Where `held` is past `bar` (or NaN), `gap` over `dom`.
+fn reproved(
+    held: f64,
+    windows: &[Extent1d],
+    dom: &Extent1d,
+    bar: f64,
+    mut gap: impl FnMut(&Extent1d) -> Option<f64>,
+) -> Option<f64> {
+    if held.is_nan() || held > bar {
+        return gap(dom);
+    }
+    windows.iter().try_fold(held, |m, w| Some(m.max(gap(w)?)))
 }
 
 /// Whether `c`, over each of the parameter ranges `over`, lies in one of `balls`: every control
@@ -275,8 +329,10 @@ mod tests {
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
     use scx_surface::{Plane, Surface};
 
+    use scx_num::extent1d::Extent1d;
+
     use super::super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim};
-    use super::{SHORT_SHARE, compact};
+    use super::{SHORT_SHARE, compact, merged, reproved};
 
     /// A cubic on `[0, 1]` along `ends` (a straight line), with double knots at `at` as the
     /// march writes them between its Hermite steps.
@@ -391,5 +447,50 @@ mod tests {
             compact(&br, [&a, &b], 1e-6, &mut Budget::unlimited(), &Stop::new()),
             None
         );
+    }
+
+    /// The re-proof searches only the refitted windows (SD284), overlapping or meeting windows
+    /// joined, and takes the larger of the source's claim and those searches; a claim past the
+    /// bar (or NaN) is searched again over the whole domain; a window that does not prove
+    /// within the bar leaves the bound unproved. On a branch, a pcurve claim looser than its
+    /// re-proof is what the refitted branch carries, and a 3D curve's claim past the bar is
+    /// searched again over the domain (the branch is still refitted, its claim grown).
+    #[test]
+    fn the_re_proof_searches_only_the_refitted_windows() {
+        let ivl = |lo, hi| Extent1d::new(lo, hi).unwrap();
+        let windows = merged(&[[0.7, 0.9], [0.0, 0.1], [0.05, 0.2], [0.9, 1.0]]);
+        assert_eq!(windows, vec![ivl(0.0, 0.2), ivl(0.7, 1.0)]);
+        let dom = ivl(0.0, 1.0);
+        let mut asked = Vec::new();
+        let mut gap = |o: &Extent1d| {
+            asked.push(*o);
+            Some(o.max() * 1e-6)
+        };
+        assert_eq!(reproved(5e-7, &windows, &dom, 1e-5, &mut gap), Some(1e-6));
+        assert_eq!(reproved(3e-6, &windows, &dom, 1e-5, &mut gap), Some(3e-6));
+        assert_eq!(reproved(2e-5, &windows, &dom, 1e-5, &mut gap), Some(1e-6));
+        assert_eq!(
+            reproved(f64::NAN, &windows, &dom, 1e-5, &mut gap),
+            Some(1e-6)
+        );
+        assert_eq!(
+            asked,
+            [windows.clone(), windows.clone(), vec![dom, dom]].concat()
+        );
+        assert_eq!(reproved(5e-7, &windows, &dom, 1e-5, |_| None), None);
+
+        let [a, b] = planes();
+        let steps = [2e-6, 5e-6, 1.1e-5, 0.3, 0.6, 1.0 - 1.1e-5, 1.0 - 4e-6];
+        let bar = 1e-4;
+        let mut br = branch(&steps);
+        br.certificate.on_surface[0] = OnSurface::Within(Length::from_mm(3e-5));
+        br.certificate.curve = CurveBound::ToIntersection(Length::from_mm(2e-4));
+        let n = compact(&br, [&a, &b], bar, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let OnSurface::Within(w) = n.certificate.on_surface[0] else {
+            panic!("{:?}", n.certificate.on_surface[0])
+        };
+        assert!(w.mm() >= 3e-5 && w.mm() <= bar, "{w:?}");
+        assert!(matches!(n.certificate.curve, CurveBound::ToIntersection(_)));
+        assert!(n.certificate.curve.to_surfaces().mm() > 2e-4);
     }
 }

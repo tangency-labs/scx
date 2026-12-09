@@ -70717,6 +70717,39 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
 
+## PF2432 as built (12-09): a NURBS face's lattice is bounded by the budget and the index, not 4e6
+
+brep-bench sweep/helical-pipe-forty-turns builds at truth but `scx-tess` refused its wall
+(`FaceTooFine`, "4000001 points are more than a mesh indexes"). The 4e6 (`grid.rs` `MAX_POINTS`)
+was a work cap on the lattice; a mesh's `u32` index holds a thousand times that, and an edge's
+segments are held to `u32::MAX / 4` (`edge.rs`).
+
+- **Pin:** `solidcore-tess` `mesher/mod.rs` divides each direction apart (`uv::divide`, at most
+  `MAX_LINES` 8192 lines), then `grid::thin` cuts the grid to `MAX_FACE_GRID` 150 000 points and
+  records `Cap::GridThinned`: the pin meshes the face but holds no chord there.
+- **Density:** checked, not changed. The wall needs about 300 000 lattice points a turn at the
+  runner's chord of 2.5e-4 (40 turns: 11.2M points, 22.4M triangles). The face's aspect is already
+  the best of the half octaves (0.25 against 0.276 by the bounds); the rest is the lattice side's
+  `SIDE` margin (0.8) and the mixed partial's term in the sag bound, both shared by every curved
+  face. A coarser lattice would need a looser bound.
+- **Change:** `MAX_POINTS = u32::MAX / 4`; `Grid::lattice` reads the `Budget` and refuses a lattice
+  of more points than the budget has left (the triangulation charges a unit a point, so it would
+  run out) as `TessError::Exhausted`, before laying the rest; past the index it is `FaceTooFine`
+  (`grid::too_many` names which).
+- **Cost:** no case under the old cap changes (the check is one comparison per cell). instructions:u
+  of every scx-tess test program, main against this branch, one pinned core: all 16 integration
+  programs within 0.03% (noise; `face` 328.64M against 328.64M, `curved` 54.31G against 54.30G); the
+  unit program is +16.5% only for the two new lattice tests, and 73 886 098 416 against
+  73 886 056 594 (-0.00006%) with those two skipped. There is no tess difftest. The forty-turn
+  pipe: 57 s, 3.5 GB peak, 11.2M points, against the pin's 150 000 (chord not held).
+- **Tests:** `grid.rs` `a_lattice_of_more_than_four_million_points_is_laid`,
+  `a_lattice_past_the_budget_is_refused_without_laying_past_it`; `scx-make/tests/helix_tess.rs`
+  (16 turns, over 4M points: every face's chord bound within the chord, volume within chord times
+  area of the closed form; a budget of 1e6 runs out). 22 s.
+- sampled: none. retries: none. slow-downs: the forty-turn pipe, 11.2M points against the pin's
+  capped 150 000 (declared; the pin's does not hold the chord). solidcore bugs: the pin's silent
+  grid thinning (`Cap::GridThinned` is recorded, the chord is not held; entry
+  `grid-thinned-chord-not-held` in docs/12; slow-down SD286). pin-shape: none.
 ## PF2065 as built (12-09, area-recognize-normal-1): a recognised surface takes the given normals' proved side
 
 - Cause: `scx_surface::recognize` oriented its result by the given normal at one point, the middle of the extent, and only by its sign. SolidCraft's #26882 (0.078 x 0.058 x 0.0104, file uncertainty 0.01) has side bands that are vertical extruded rational cubics 0.010368 tall. The horizontal plane through their middle is within 0.0052 of every point, so it was proved within the stated 0.01 and replaced faces whose normals are horizontal everywhere, a quarter turn from the plane's.
@@ -70848,7 +70881,7 @@ it), and with nothing conceded the whole pair refused. On main the same branch c
   `Proved { on: [direct; 2], dist: direct }` (`direct` = `e` plus the hull's farthest point from the node, already
   computed for the node bounds). The split is still tried first; the concession only replaces the refusal. It holds
   as far as `e` does: `e` is the node's reach from the surfaces' quadratic parting (`NodeRec::err`), not an
-  enclosure, the same `e` every node bound in `span` already reads. No bar, tolerance or budget changes; a
+  enclosure, the same `e` every node bound in `span` already reads; certifying it is PF2555 (tier L). No bar, tolerance or budget changes; a
   concession, not a retry (ruled 12-09).
 - Outcomes (count files blessed at both sides, main 7ab80fe860 vs this branch): booleans corpus, booleans pin tests,
   fillets corpus, offset replay and rig corpus all unchanged, row for row. With slice 2 on top, the slot loft builds
@@ -71031,6 +71064,93 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
 
+## offset-fit-cert slice 2 as built (12-06, area-offset-fit-cert-2-2): halving follows each cell's lead (PF2467)
+After slice 1, the random 14/14 loft shell (which now builds, with PF2495) still spent its largest fit in rounds that
+did not move the error. Counted per round on its side offset: a cell's rank (its first boxes' bound) was a median
+600 to 1100 times its final bound in the cells already within the aim, and 40 to 300 times in the cells past it. The
+first boxes of an offset take only the cheaper enclosures (`deep_is_costly`), whose width, not the error, sets the
+rank. Over rounds 21 to 23 the dense error stayed at 9.7 times the aim while about 2,300 to 2,600 cells a round were
+halved, 98% of them already within it. The cell holding the error had a rank of 0.18 to 0.35 of the largest
+(between 265th and 2015th in rank order), so its spans were not halved for two rounds.
+- Each cell now has a *lead*: the largest `|g|` at its first box's corners plus that box's two bends (slice 1), at
+  most the rank. Spans are halved by the leads instead of the ranks, split by the bends as before. A cell whose lead
+  is not positive gives its rank. The lead depends only on the fit, so a looser aim's knots are still among a
+  tighter one's (the `ladder` tests pass unchanged).
+- No bound, aim, tolerance or retry changes. `decide` still orders cells by rank, and every cell is certified as
+  before; only the knots move.
+- Also tried: the first boxes taking the deep enclosures on a costly source (g1414 -3%, but each first box costs
+  more); and halving by the decided bound where a cell was finished (the knots would depend on the aim; no gain,
+  since `decide` mostly stops at the first cell past the aim).
+- Cost (whole op, instructions:u on one pinned core, pair -> slice 2): g1414 142.4G -> 116.8G
+  (-18%); p1212 34.8G -> 33.2G (-4.5%); p1224 25.27G -> 25.13G (-0.5%); star14 57.44G -> 57.61G (+0.3%); rail 403.3G
+  -> 404.9G (+0.4%); notch 979.2G -> 951.8G (-2.8%); l3495 126.2G -> 127.1G (+0.7%); r16806 107.3G -> 99.4G (-7.3%);
+  r3669 not run (its fits close in the first round). Same face counts in every case. The lead is one sum per cell from
+  values the first box already has; no evaluation is added.
+- Test: `procedural::offset::tests::halving_follows_the_error_where_the_enclosures_are_loose` (a loft side turned
+  about 40 degrees, offset by 1.5: 27 by 27 spans by ranks, 26 by 16 by leads; the biquadratic, offset by 0.3: 23
+  by 23 by ranks, 18 by 18 by leads; certified within the aim either way). Slice 1's twisted patch goes from 17 by
+  50 to 17 by 33.
+- The tube-flare shell (`offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends`) and
+  the slot loft (`shell_slot_loft`) were refused with these knots on the base before OFC3-2 (PF2548: a gap span off
+  the surfaces keeps its node's bound); on it, both build.
+- The spline plate's draft (`pin_move_pm1_4c::a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch`, the
+  pin's #26774) missed its closed form by rel 1.13e-9 with these knots (bar 1e-9; 9.8e-10 before). Measured, the
+  closed form holds (the plate and the plate with bosses meet it at 1e-9), and each drafted wall's net was within
+  its certified bound of the drafted surface both ways (bounds 4.7e-6 to 5.0e-6; net from definition 0.4e-6 to
+  3.4e-6 before, 1.1e-6 to 3.6e-6 after, worst at the wall's top row). The bound was the aim: scx fitted a wall to
+  half the zone (`Resolution::approx`), the pin to a tenth of it (`wall_target`, its rows to a quarter of that),
+  and the pin's own test of the case meets its bar at rel 7.2e-12. A drafted wall now aims at the pin's tenth of
+  the zone (`draft::wall::WALL_TARGET`), and its certified bound goes to the replace as an offset's net's does
+  (`Work::fits`, PF2557; the draft passed none). That is a tighter aim on one surface kind, the pin's own; no bar,
+  tolerance or retry moves.
+- Cost of the draft's tighter aim (scx-offset's 45 draft tests, instructions:u on one pinned core, main 19809f2882
+  -> this branch): 890.2G -> 916.7G (+3.0%), all of it in the two spline walls, the only drafted NURBS walls in the
+  suite: `a_spline_extrusions_side_drafts` 41.7G -> 61.6G (+48%), the spline plate 18.5G -> 25.2G (+36%); every other
+  draft test unchanged to 0.1%. scx-local's draft tests 0.848G both ways.
+- retries: none. slow-downs: star14 +0.3%, rail +0.4%, l3495 +0.7% (other knots, no added work per cell; declared); a drafted spline wall +36% to +48% (the pin's aim, five times tighter; declared). sampled: none. solidcore bugs: none. pin-shape: none.
+## trace-first-span-1 slice 1 as built (12-06, area-trace-first-span-1-1): PF2552, a span cut short does not seed the next step
+
+**Cause.** `Tracer::march` sized each step after the first by `grow` from the last span's
+certified bound: `took * (aim / bound)^(1/4)`, at most twice `took`. A span's bound never falls
+below the proof's rounding, however short the span. So a span cut short at a break (a spine
+knot, a formula line) a few units in the last place long gave the next step only a few ulps
+times a modest factor, and every later step could only double from there: the CTS1-1 creep.
+CTS1-1's `middle_on_knot` stopped the one case it met (a middle within two ulps of a knot);
+a knot 3 or more ulps off the middle, or any other short first span, still crept.
+
+**Fix.** `trace::after_cut`: after a span cut short at a break, the next step is sized by the
+span before it (the one that sized the cut step), unless the cut span allows a longer one.
+Each bound caps the fourth-order term from above, so the evidence that allows the longer step
+is the tighter one. On a leg's first span nothing came before, so the next step is sized as a
+first span is (no `Last`): by the step rule at its knot alone, and `knot_aimed` treats it as a
+first span (cut by the aim). Every span is still proved by the same certified test; only the
+step size changes. No bar, tolerance or retry.
+
+**middle_on_knot stays (measured).** With `after_cut` and the march started at the plain
+middle, both twisted-sweep corner bodies (K 0.3, K 1) lose the Sharp finding (the creep) but
+keep `TrimShape Slow` at t 6.005783779986975, speed 0 (the one-ulp span itself: its cubic's
+control points coincide). So the snap is still needed for the sliver; it is no longer what
+stops the creep. Its doc says so. A start a few ulps further off a knot still leaves a sliver
+of a few ulps (no creep now); whether those also read Slow is untested (no case found).
+
+**Results.** blend_replay, fillets corpus, fillets pin tests and bt fillets count files: no
+row moves (run blessed, then compared). pt-3b55f1bc13b899e2#0 and pt-9c4050fffb0588f5#0 read
+built certified on both main and the branch (the count file still says sampled RibTrace;
+better outcomes don't fail it, so main's file is stale there; left for a bless).
+
+**Cost** (instructions:u, one pinned core, best of 3, whole test program run filtered to the
+case, debug test profile): twisted sweep K 0.3: main 226.956e9, branch 226.940e9 (-0.007%);
+K 1: main 279.668e9, branch 279.659e9 (-0.003%); pt-3b55f1bc13b899e2: main 72.9436e9,
+branch 72.9439e9 (+0.0005%). Noise. `after_cut` adds two `grow` calls per cut-short span.
+
+**Tests.** Added `trace::tests::a_first_span_cut_short_at_a_knot_does_not_seed_the_next_step`:
+a straight two-piece spine between two planes, marched from 3 and 10 ulps short of its knot;
+on main 46 spans where the march from the knot takes 2 (fails), on the branch at most one
+more. None removed.
+
+Mapping: no pin function moved (scx's own step control; the pin's sampled trace has no such
+bound). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
 ## forms-rechart-1 slice 1 as built (12-06, area-forms-rechart-1-1): PF2543, the body-level rechart of a singular tensor chart (SolidCraft kernel crate `fill.rs` L1-L135, `fill/rechart.rs`)
 
 - **What.** `scx_make::rechart(source, wire, tolerance, cx) -> Made<Chart>`: the source net's
@@ -71168,3 +71288,171 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - **Cost** (`instructions:u`, one pinned core, best of 3, the test alone). Main refused the pair at `1.274e11`. The branch builds it at `1.247e11` (`0.98x` main). The pin's op (`global_surface_intersect`, tolerance `1e-5`, order A-B, minus its load-only run) is `5.28e9`, so scx's build is `23.6x` the pin. That cost is scx's existing certify and corner certificates on these near-coincident walls (spans spread over the whole pair: 858 far from both touches, 381 near `N`, 336 near `T`), not the added paths. Recorded as a slow-down, SD row requested.
 - Mapping: none. This is scx's own march (the pin answers junctions within its tolerance, not the curve); no ledger row moves.
 - sampled: none. retries: none. `hairpin` is a route chosen from the curvature before any step, and if it gives `None` the walk stalls as before. Inside it, a corrector failure at a bisection level is read as "no curve on that plane"; that is the search, not a retry, and declared here. slow-downs: the built pair is `23.6x` the pin (above; it was a refusal at `1.02x` this cost on main). Added work: up to `log2(dist / cap)` halving steps per corner-touch arrival (49 on the slot pair), and one bisection of up to about 30 plane solves per hairpin (1). Both carry a `// perf:` comment at the site. solidcore bugs: none filed. The pin's junctions are within its tolerance; scx answers more exactly, which is not a pin bug. pin-shape: none.
+
+## taper-ruled-1 slice 1 as built (12-09, row PF2469)
+
+- **Why.** The pin's drafted wall over a spline profile edge offsets the edge at `approx_tol`
+  (a thousandth of the tolerance, `p2/taper.rs`) and rules the wall between the base row and the
+  offset row (`ruled_wall_from_offset`, `p3/ruled.rs`). scx fitted every DraftWall in 2D
+  (`draft::fit_over` -> `approximate`), proved at a tenth of the zone, with no ruled route.
+- **What.** `scx_surface::procedural::draft::ruled`: a wall whose generator is a polynomial NURBS of
+  degree at most `FIT_DEGREE`, planar to within its point rounding, is exact in `v` (the section at
+  height `h` is the planar offset by `-t h`), so its net is the two offset rows at the window's
+  heights, laid on one knot vector and ruled linearly in `v`, within the larger row error plus the
+  rounding (38 ops, as `walled.rs`). The rows come from `hermite::fit_dense`, the Hermite pieces
+  without `fit_offset`'s coarse refit, so no RD80 retry is taken or owed; a row embedded in the
+  union knot vector is re-proved (`hermite::proved`, now public; the `d = 0` row by its control gap
+  to the elevated generator). `fit_over` takes the route for any window, placed walls through
+  `base::mapped_net`. A row with no proved fit refuses by name (`ProceduralError::DraftRow`,
+  `procedural_draft_row`), never falling back to the 2D fit. Conic and rational generators keep the
+  2D fit. `scx_taper::extrude::general` fits a ruled wall at the pin's `OFFSET_FIT = 0.001` of the
+  zone (others stay at `WALL_FIT`). `offset::plane_axes` names the planar frame both the Hermite
+  offset and the ruled wall use. `hermite`'s offset jet took a degree-one piece's missing second
+  derivative for a fold (`offset_hermite_folds`); it is zero, so a line's NURBS image (scx-local's
+  `a_side_drafted_among_nurbs_neighbours_is_the_wedge`) offsets to its parallel line.
+- Mapping: `ruled_wall_from_offset` -> `scx_surface::procedural::draft::ruled::fit` (polynomial
+  generators); the ledger row's note records the slice.
+- **Tests.** scx-surface draft `a_polynomial_walls_net_is_ruled_between_its_offset_rows` (step and
+  two-span cubics, a parabola, slope 0, placed, a window; conics and rationals not ruled) and
+  `a_ruled_walls_row_with_no_proved_fit_is_refused_by_name`; scx-curve hermite
+  `a_degree_one_pieces_offset_is_its_parallel_line`; scx-taper general
+  `a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone` now asserts the mixed profile's cubic
+  wall is ruled (two `v` knots each end) within a thousandth of the zone. scx-bodyq
+  `drafted_and_extruded_walls_are_boxed_by_their_boundary` builds its wall at the resolution's
+  approximation, so its ruled rows sit up to that from the definition (3.3e-7 at the cubic's peak,
+  where the 2D fit happened to land nearer): the boxes now take the face's certified net bound as
+  the edges' fit (`assert_fit_box`), as that helper exists for, with the bound asserted within
+  the zone. The pin has no dedicated
+  ruled-taper test to port (its spline taper tests are covered by scx-taper general). Removed: none.
+- **Cost** (instructions:u, scx-taper `general`, 23 tests, one thread, one pinned core, one host;
+  base = main at 3cec15beae, head = this branch; Full = each built body checked at `Scope::Full`
+  by a measurement probe, never committed):
+
+  | run | base | head | change |
+  |---|---|---|---|
+  | build only | 195.26G | 100.35G | -48.6% |
+  | build + Full check | 309.68G | 229.62G | -25.9% |
+  | Full check alone (difference) | 114.43G | 129.27G | +13.0% |
+
+  The build gain is the ruled net replacing the 2D fit. The check reads the degree-5 ruled nets
+  (more spans than the 2D fit's) and costs more; the 65 check verdicts are identical (every body
+  Full-clean in both, no undecided pairs).
+- sampled: none. retries: none (`fit_dense` skips RD80's refit). slow-downs: the Full check on
+  ruled walls, +13% of the check on these cases (table), against a 49% build gain. solidcore bugs:
+  none. pin-shape: none.
+## refit-reproof-1 slice 1 as built (12-06, area-refit-reproof-1-1): the trace refit's re-proof narrowed to its windows (SD284)
+
+TRK1-1's compaction hook proved its four gaps again (each pcurve's image against the curve, the curve
+against each surface) over the whole trace domain after refitting short-run windows. Now only the
+refitted windows are searched (`scx_ssi::general::compact`, `merged`, `reproved`). The argument, stated at
+the site: each gap is the supremum over the parameter of a distance that reads the members at that one
+parameter and the fixed surfaces (`|S(p(t)) - C(t)|`; `dist(C(t), S)`). Outside `TraceRefit::over` every
+member is its source to the bit (`smooth_window`'s `over` covers the window and the spans its knot
+insertions recompute; later windows refit what earlier ones left, so the union holds), so there the
+distance is the source's, which the branch's certificate already bounds (`on_surface`; `curve.to_surfaces()`,
+a crossing's true point lying on both surfaces). The bound is the larger of that claim and the window
+searches. Where the claim is past the bar (or NaN), the whole domain is searched as before, decided up
+front from the claim (no retry).
+
+**Outcome.** Count files unchanged on rig, booleans corpus and booleans pin tests (all three `_progress`
+tests pass unblessed on pre-TRK1-1, main and this tip). Certificates may differ in value from main's
+(a carried claim instead of a fresh search outside the windows), always sound and within the bar.
+
+**Tests.** `compact::tests::the_re_proof_searches_only_the_refitted_windows` (windows merged; only the
+windows are searched while the claim is within the bar, the domain where it is past it or NaN; the
+larger of claim and searches; an unproved window leaves the bound unproved; on a branch a loose pcurve
+claim is what the refitted branch carries). The TRK1-1 test passes unchanged. Removed: none.
+
+**Cost** (instructions:u, one core each (taskset), server-side back to back, one round; pre-TRK1-1
+3cec15bea / main a4fb78ddf / this tip): rig 9595.08G / 9626.92G / 9608.06G (-0.20% vs main, +0.14% vs
+pre); booleans corpus 3082.12G / 3081.29G / 3081.22G (noise); booleans pin tests 6018.30G / 6064.60G /
+6020.09G (-0.73% vs main, +0.03% vs pre). The `// perf:` note is removed; the rig's remaining +0.14% over
+pre is the hook's scan, the refit and the window searches on the branches it refits.
+
+sampled: none. retries: none. slow-downs: none added (rig +0.14% over pre-TRK1-1 remains, declared under
+SD284). solidcore bugs: none. pin-shape: none.
+## still-ball-once-2 slice 1 as built (12-06, area-still-ball-once-2-1): one still-ball reading for an edge's stations (PF2412)
+
+**What.** Ruling 12-09 PF2412 option (a). A still ball read by its face's curvature
+(`closed::still::by_curvature`, pin #2652: `focal::along` then `focal::still`) is kept in the
+caller's rims (`Rims::still`, one `OnceLock` per edge) with its question
+(`closed::still::Key`: edge, face, which support, both supports' surfaces and sides, size,
+section, tolerance; no seeds, no rails) and the walk that found it (`focal::Step`: each line
+the face was read about and the crossing found on it). Another station's ask of the same
+question takes it only where the reading is proved the same for that station: every read of
+the walk but the crossings is a global foot (`Surface::invert`, the nearest point over the
+whole face whatever the warm start), so the station adds only each crossing's Newton start
+(`Blend::still` from its rails). `focal::walks_alike` reruns those crossings, closed form, on
+the kept lines from the station's own rails, and the reading is taken only where each lands on
+the kept crossing to `SHARE * tol` (the still ball unique on that edge for the station, the
+station inside the crossing's reach). Otherwise it is read again, as before. Partial and
+no-match readings are never kept (cheap: `along` only). Store is caller-owned:
+`band_cut::Judge` holds one `Rims` for all its stations (`trace::contacts_along` now takes the
+caller's rims; `contacts_at` makes its own), and the plan's rims serve the whole run the same way.
+No float-keyed or global cache. The earlier still-ball-once-1 plumbing (decide -> Whole,
+`Rims::reading`, `At::Still`) is not landed: that store was never hit and the same store does
+not serve it.
+
+**Cost** (instructions:u, cpu_core counter, one pinned core, base main
+616466d61 vs head, same tree): 3374-fillet-second-bore-intersection-edge-after-the-first-r2
+(bt_fillets_progress, all three calls) 163.83G -> 51.07G (-68.8%, best of 3, spread < 0.01%);
+blend-track fillets corpus 3324.9G -> 3212.6G (-3.4%, all of it 3374); fillets corpus
+5120.89G -> 5121.03G (+0.003%, noise). Outcome tables of both corpora byte-identical base vs head.
+
+**Tests.** scx-blend `closed::still::shared::one_reading_of_the_still_ball_serves_every_station_of_the_edge`
+on 3374's body before call 15 (scx text of the pin's record, `still/shared_3374_15.txt`): one
+kept reading for edge 72 over the 32 band-cut stations, each station's own reading (alone, own
+rims) has the same centre to `SHARE * tol`, and the stations read together cost under a quarter
+of their reads apart. None removed.
+
+sampled: none new (the kept reading carries its `Owed::FocalSampled` as before). retries: none.
+slow-downs: none measured; a kept reading costs each later station its walk's closed-form
+crossings (a few lines) and one key compare (a NURBS net compare). solidcore bugs: none.
+pin-shape: none. Mapping: none (pin `fillet_exact.rs` `edge_match` / `focal_offset` already
+ported; this shares their reading).
+
+## forms-model-1 slice 1 as built (12-06, area-forms-model-1): PF2556, the cage as a base crate
+
+New base crate `scx-forms-model` (layers.txt main order after scx-tess-model, and `[base]`),
+on scx-num only. It holds what Forms needs without NURBS, surfaces or topology, so an
+application can share the cage outside the kernel:
+
+- moved whole from scx-forms, code unchanged: `cage` (primitives, `offset_controls`,
+  `ruled_strip`, `extrusion`, `projection`) and `subdivision` (the pin's Catmull–Clark
+  `step_points`, `crease_limit`, `smooth_limit`, `converged_limit`, `regular_bezier`, the
+  trim wall). Also moved, because the primitive pipe needs them: `transport` (was
+  `scx_forms::pipe::sweep::transport`, now `scx_forms_model::cage::transport`, shared by the
+  pipe sweep) and `segment_direction` (was `scx_forms::curves`, now the crate root; curves
+  re-exports it). The pin's `PERMANENT` sharpness is now public in `subdivision`.
+- stays in scx-forms: `cage::fit_cubic_tensor` (builds a NURBS surface); `scx_forms::cage`
+  re-exports the model's cage beside it, and `scx_forms::subdivision` is the model's, so no
+  path outside the two crates changes (none used them).
+- errors: `CageError { Invalid, TooLarge, Num }` (Display kept, docs/07 §10); scx-forms maps
+  each into the same `FormsError` variant, so every refusal reads as before.
+- new (the row's request, beyond what the pin's kernel has; the pin's app keeps its cage in
+  app code): `Cage` (points, faces, `Crease { edge, sharpness }`, `Corner { vertex,
+  sharpness }`, pins, seams, `Symmetry::{Plane { normal }, Axis { axis, count }}`), plain data
+  with public fields, no serde, no Display; `Cage::refine` (one step over the pin's
+  `step_points`, incidence built from the faces, creases and corners decayed by the pin's
+  `decay_sharpness`, seams split, pins and symmetry carried; old controls keep their index),
+  `refine_levels`, `levels_to_stencils`; `Cage::limit` -> `LimitPoint { position, tangents,
+  normal, rule }` for every control. Positions are the pin's stencils. Tangents: Halstead et
+  al. 1993 for smooth controls of any valence; across a crease sector of k faces, the left
+  eigenvector of the step under the pin's (standard) crease rules, derived in closed form
+  (lambda^2 - (5 + cos(pi/k)) lambda / 8 + 1/16 = 0); Biermann et al. 2000's masks were tried
+  first and fail the level test on a three-face sector (they belong to modified rules). A
+  semi-sharp crease or corner and a non-quad face are handled by refining first, the levels
+  `levels_to_stencils` names (at most ten).
+
+Tests (scx-forms-model `tests/refine_limit.rs`, 11): a regular grid's limit is the bicubic
+B-spline (z = x^2: z + h^2/3 and slope 2x exactly), boundary rows the cubic B-spline,
+every control's limit position and normal read the same from levels 0, 1 and 2 (valence 3,
+4, 8, boundary sectors of 1, 2, 3 faces, permanent creases), refined controls close on the
+limit at ratio 3.9-4.1 per level (torus, 4 levels), a fully creased cube stays a cube,
+semi-sharp creases decay and sit between smooth and sharp, tags carried, symmetry images,
+outward normals on closed primitives, malformed cages refuse, a pyramid's triangles refine
+once first. The moved unit tests move with their code (none removed).
+
+- sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
+  pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
+  existing port; no new pin-shaped code).
