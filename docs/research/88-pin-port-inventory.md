@@ -66324,3 +66324,9 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   refused in `scx_ssi::general::field::traced`).
 - **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
   of both box ends, is proved with no drops and the stretch at the end images. It failed before.
+
+## offset-analytic-1 port slice 3 as built (12-06): PF1512 rule on main, PF1508 open rounded shells
+
+- `scx_surface::continuation_for(s, fb, asked, accuracy, budget, stop)`: the pin's "analytic kinds as themselves" (`Surface::extended_sides_with` -> `analytic_extended_sides`, `AnalyticSupport::label_stands`). An analytic kind, or a NURBS that `recognize` certifies analytic at the accuracy, is continued Natural; every other surface as asked. One rule for every caller that continues a face. The offset meets, the face replacement's widening and the blend end boxes switch to it with the ruled continuation (PF2409, PF2416, PF2417/2418); on main every caller still asks Natural, so nothing changes yet. `Resolution::zone_accuracy` gives the body's zone as that accuracy.
+- Tests: scx-surface tests/extend.rs `a_torus_face_continues_as_itself_whatever_is_asked`, `a_free_form_face_continues_as_asked`, `a_form_its_certificate_does_not_prove_continues_as_asked` (port of the pin's `a_label_its_form_does_not_prove_extends_as_the_form`). scx-offset tests/shell_open_features.rs `a_block_with_two_holes_close_together_shells_open_rounded_to_its_closed_form` (PF1508, closed form 11140.52081040286) and `a_plate_with_a_hole_through_to_its_open_end_shells_rounded_to_its_closed_form`, ignored under PF2433 (the grown hole refuses `TubeNotCertified` on its spline rim: about 3900 first tube pieces, near `MAX_TUBE_PIECES`).
+- sampled: none. retries: none. slow-downs: none (nothing calls the rule on main yet). solidcore bugs: none. pin-shape: none.
