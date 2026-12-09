@@ -167,7 +167,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
-use super::touch_end::TouchEnd;
+use super::touch_end::{self, Arm, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -723,6 +723,10 @@ struct March<'a, 'b> {
     /// The proved crossing nodes where the surfaces touch, which a branch arriving within two
     /// steps joins ([`TouchEnd`], row PF1102).
     touch: &'b [TouchEnd],
+    /// The arms of each touch end that is a crossing corner of both nets, in `touch`'s
+    /// order (empty for any other end): the directions its branches arrive along (row
+    /// PF2546).
+    arms: Vec<Vec<Arm>>,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -758,6 +762,7 @@ impl<'a, 'b> March<'a, 'b> {
             made: Vec::new(),
             along,
             touch: &[],
+            arms: Vec::new(),
             budget,
             stop,
             tries: 0,
@@ -964,12 +969,12 @@ pub(crate) fn march(
     let [ea, eb] = extents;
     let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
     m.touch = touch;
+    m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
-        // there to march along, and the branches through it arrive from the others.
-        let at_touch = touch
-            .iter()
-            .any(|t| (t.point - s.point).length() <= NEAR * t.err);
+        // there to march along, and the branches through it arrive from the others
+        // ([`March::owns`]).
+        let at_touch = touch.iter().any(|t| m.owns(t, s.point));
         // A seed off its extent by rounding (a corner of a torus's two seams) is put on
         // its edge, where the walk from it starts inside (row PF1165).
         let uv = m.clamp(s.uv);
@@ -2126,9 +2131,7 @@ impl March<'_, '_> {
         let c = Hermite::new(st.p, d0, t.point, end.t);
         for (_, i) in self.seeds_near(&c, &st.uv, &end.uv) {
             let Some(s) = self.seeds.get(i) else { continue };
-            if (s.point - t.point).length() <= NEAR * t.err
-                || (s.point - st.p).length() <= NEAR * self.tol
-            {
+            if self.owns(t, s.point) || (s.point - st.p).length() <= NEAR * self.tol {
                 continue;
             }
             if s.used {
@@ -2137,6 +2140,35 @@ impl March<'_, '_> {
             self.use_seed(i);
         }
         Ok(())
+    }
+
+    /// Whether the point `p` (a seed's) is touch end `t`'s own: within its reach, or, at a
+    /// crossing corner of both nets, inside the square about it of `p`'s distance (and the
+    /// coincidence) over which the one-sided jets prove the nets within the resolution of
+    /// each other ([`touch_end::covered`], row PF2546). No branch is resolved from the end
+    /// there: every point of that square is within the resolution of both surfaces, as the
+    /// survey's node judge reads a refusal there (row PF2542). The square is the whole of
+    /// it about the end, not a strip toward `p`: along a branch's arm the nets stay within
+    /// the resolution of each other far past where the branch is resolved across it.
+    fn owns(&self, t: &TouchEnd, p: Point3) -> bool {
+        let d = (t.point - p).length();
+        if d <= NEAR * t.err {
+            return true;
+        }
+        // perf: one corner certificate per seed and touch end at a crossing corner (an
+        // is-corner knot check otherwise), and per seed beside a last span into one.
+        let surfaces = [self.side(0).s, self.side(1).s];
+        touch_end::covered(surfaces, t, t.point, d + self.tol, self.res)
+    }
+
+    /// The arms of touch end `t` ([`Self::arms`]'s entry): empty where it is no crossing
+    /// corner.
+    fn arms_of(&self, t: &TouchEnd) -> &[Arm] {
+        self.touch
+            .iter()
+            .position(|o| o == t)
+            .and_then(|i| self.arms.get(i))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The touch end whose reach holds `st`: the walk has arrived.
@@ -2184,17 +2216,30 @@ impl March<'_, '_> {
             .map(|n| n.point)
             .find(|q| (*q - t.point).length() <= NEAR * self.tol)
             .unwrap_or(t.point);
-        let mut at = self.state(uv)?;
+        // At a crossing corner of both nets the curve arrives along the arm nearest `d`,
+        // read from that arm's quadrants (row PF2546): the one-sided forms differ from
+        // sector to sector, and one quadrant's null directions are no branch's in the others.
+        let arm = self
+            .arms_of(t)
+            .iter()
+            .max_by(|x, y| (-x.d).dot(d).total_cmp(&(-y.d).dot(d)));
+        let mut at = match arm {
+            Some(a) => self.state_from(uv, a.sides)?,
+            None => self.state(uv)?,
+        };
         at.p = p;
-        // The curve arrives along the null direction nearest `d` (the branches through a
-        // tangency cross along them, as at a node); a touch along a line has none.
-        let d = null_directions(&at)
-            .and_then(|(dirs, _)| {
-                dirs.into_iter()
-                    .filter(|w| w.dot(d) > 0.0)
-                    .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
-            })
-            .unwrap_or(d);
+        // Elsewhere the curve arrives along the null direction nearest `d` (the branches
+        // through a tangency cross along them, as at a node); a touch along a line has none.
+        let d = match arm {
+            Some(a) => -a.d,
+            None => null_directions(&at)
+                .and_then(|(dirs, _)| {
+                    dirs.into_iter()
+                        .filter(|w| w.dot(d) > 0.0)
+                        .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
+                })
+                .unwrap_or(d),
+        };
         let [ja, jb] = at.j;
         let v = Vert {
             p,
@@ -2227,7 +2272,7 @@ impl March<'_, '_> {
                 .any(|(_, d, i)| {
                     self.seeds.get(i).is_some_and(|s| {
                         let x = (s.point - t.point).length();
-                        let own = x <= NEAR * t.err || (s.point - st.p).length() <= r;
+                        let own = self.owns(t, s.point) || (s.point - st.p).length() <= r;
                         let off = t.err.min(t.err * t.err / x);
                         !own && d > r + off
                     })

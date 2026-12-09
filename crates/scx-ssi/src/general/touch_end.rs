@@ -63,6 +63,8 @@ use super::sampled::turn;
 
 mod corner;
 
+pub(crate) use corner::Arm;
+
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
 const STEPS: usize = 8;
@@ -215,6 +217,15 @@ pub(crate) fn covered(
         return false;
     }
     corner::Corner::new([a, b], end.uv).is_some_and(|k| k.covers(at, size, res))
+}
+
+/// The arms a crossing corner end `end` (a corner pair of both nets) has, the directions
+/// its branches run out of it along ([`corner`]'s, row PF2546); empty for any other end.
+pub(crate) fn arms([a, b]: [&Surface; 2], end: &TouchEnd) -> Vec<Arm> {
+    if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
+        return Vec::new();
+    }
+    corner::Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.arms())
 }
 
 /// `uv` on `s` inside the extent `e`: as it is, or moved by whole periods along a periodic
