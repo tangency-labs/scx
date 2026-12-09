@@ -70511,3 +70511,9 @@ Tests: scx-ssi rim_curves.rs `a_strip_or_a_side_on_the_floor_is_no_touch_on_its_
 against an analytic floor, both orders, two frames: a strip a hair above it across the square, and
 a side lying on it along its whole length; each answered a lone touch before the fix, now none);
 the nine pin rows and two rig ops pass again. Removed: none. scx-ssi 553 tests pass.
+Cost (instructions:u, one pinned core, best of 2; main a102ff5498 against this slice's code with
+slice 1 under it, so the rim test's whole cost): booleans corpus 3.047030e12 -> 3.048072e12
+(+0.034%), booleans pin tests 6.007620e12 -> 6.008089e12 (+0.008%), rig ops 1.041535e12 ->
+1.041563e12 (+0.003%). The along/across checks are a few interval operations on a square
+that already reached the rim test. sampled: none. retries: none. slow-downs: none beyond those
+figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
