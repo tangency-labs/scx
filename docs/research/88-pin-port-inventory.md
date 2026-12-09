@@ -69949,3 +69949,48 @@ on pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0 (`built -` -> `w=119938 owed=
 There the re-solve fires 12 times, every time accepted with a gap of 0 to 2.5e-12 (moves 2.6e-11,
 2.8e-9, 5.7e-8), so the vertices are good; the cause of the RailMeetings concession downstream is
 not found yet. The rig was not run to the end.
+## certify-rim-corner-2 slice 1 as built (12-06, area-certify-rim-corner-2-1): PF2521, the RailMeetings concession found
+
+Continues certify-rim-corner-1 slice 1 (same branch, rebased). **Cause.** On main with the
+re-solve, pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0 went `built -` -> `w=119938
+owed=RailMeetings`. A probe (side-channel prints in `touch::meetings` and `Curve::proved_places`,
+hook on vs off in one build) showed one pair, the rails of chains 2 and 3 face 0 on the support
+z = 30, meeting at the corner (-6.4913, -6.4913, 30): with the hook `proved_places` proved nothing
+and `judge` found no meeting, so the pair was left open (`Met::open`) and owes RailMeetings. Without
+it the pair has one place, at the shared end. The re-solved knot-line vertex puts the rail of chain 3
+on [-2.4e-19, 1] (was [-2.1e-10, 1]) and chain 2's on [3, 4] (was [3 - 2.1e-10, 4 - 1e-11]); the
+rails are cubic splines with triple knots (C0 joints), one at 0. `hull_breaks` cuts at that knot, so
+the leaf [-2.4e-19, 6.1e-5] has a first hull piece of no length, whose differences are within the
+rounding, and `Curve::tangent_cone` returned `None` for it (as for any NURBS piece with such a
+difference). The re-solve is right (its vertex is on the knot to 2.4e-19); the fault was in the cone.
+
+**Fix** (scx-curve `Curve::tangent_cone`). A circle or ellipse piece a rounding past a quarter turn
+already takes its end tangents. A NURBS curve's end piece all of whose differences are within twice
+the rounding is now one point with the knot: it is left out, and its spread plus twice the rounding
+is added to the rounding (so the cone's ends stay within the rounding of the exact ones, and chords
+from its points are widened as a rounded point's). Its own tangent (across a knot the curve may
+turn at) is not held; that only matters for two points closer than the rounding, which are one
+point. Only a cone that was `None` before can change (such a piece always made it `None`).
+
+**Results.** Both cases `built -` again (the count file as on main). fillets pin tests, fillets
+corpus, booleans pin tests and the rig land as their count files (local runs on the branch).
+Cost (instructions:u, one pinned core, best of 3, the filtered fillets pin-test run including the
+harness; no op-only split): pt-062092aada2c187e 41,455,324,336 (main) -> 41,407,352,542 (-0.12%),
+pt-bac8e6ead49a6121 41,459,973,175 -> 41,418,315,808 (-0.10%).
+
+Test: scx-curve `places::a_spline_that_starts_a_rounding_before_a_knot_still_meets_at_its_end`
+(degree 1 and 3 splines turning a quarter at knot 0, started at -2.4e-19 and -1e-19, turned and
+unturned frames: the cone is the second leg's, a line ending at the knot meets it at the shared end
+only, and the cone across the knot still holds the quarter turn; fails without the change).
+
+**The re-solve's failed-solve path.** Where `on_both_lines` returns `None` (gap past the
+corrector's bar, a second line, the cut's own family), `joined` is `None` and the match falls through
+to slice 1's arms unchanged (`beside` with its `moved` bar, then the end moves): the same code and
+order as main. It is a decision on the solved vertex (ruling 12-09 PF2521, "past aim keeps slice 1's
+bar"), declared below as a fallback shape. On the two cases all 12 re-solves are accepted.
+
+sampled: none. retries: certify.rs Knot arm, `on_both_lines` `None` -> slice 1's handling (a
+fallback shape after a solve, per ruling 12-09 PF2521; not tagged, see the report). slow-downs: none
+measured (the two cases -0.10% and -0.12%); added work: one Gauss-Newton solve per knot cut within
+the resolution of a lined vertex, and a spread scan of the two end pieces per NURBS `tangent_cone`
+(a handful of points). solidcore bugs: none. pin-shape: none.
