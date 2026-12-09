@@ -814,7 +814,7 @@ fn a_cylinder_under_a_turned_pad_touching_its_rim_drafts() {
 /// The uniform periodic cubic B-spline on the pin's eight control points, as its eight
 /// Bezier spans (each span's points the 1-4-1 and 2-1 averages).
 fn spline_spans() -> Vec<[[f64; 2]; 4]> {
-    let p = [
+    periodic_spans(&[
         [30.0, 0.0],
         [20.0, 15.0],
         [0.0, 20.0],
@@ -823,7 +823,11 @@ fn spline_spans() -> Vec<[[f64; 2]; 4]> {
         [-20.0, -15.0],
         [0.0, -20.0],
         [20.0, -15.0],
-    ];
+    ])
+}
+
+/// The uniform periodic cubic B-spline on control points `p`, as its Bezier spans.
+fn periodic_spans(p: &[[f64; 2]]) -> Vec<[[f64; 2]; 4]> {
     let n = p.len();
     (0..n)
         .map(|i| {
@@ -935,6 +939,106 @@ fn a_spline_extrusions_side_drafts() {
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+// ------------------------------------------------------------------- #26774
+
+/// #26774 (pin ba1011fe0d, `complete_uv_trims`): a closed spline plate extruded 1, with two
+/// R0.24 x 0.48 bosses joined on its top whose sides come within 1e-5 of each other, so the
+/// top's inner loop runs round both and passes twice by the point between them; the plate's
+/// side drafted 3 degrees about its bottom, leaning in. The section of the plate at height z is
+/// the outline moved in by `d = z tan 3`, so the plate is `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`
+/// (as #23104 above), and the bosses stand as they were (`2 pi r^2 hb`). The pin refused it
+/// (its loop's trim curves, dropped one use at a time, ended apart at the double point); every
+/// scx use carries its exact pcurve, so no completing step is needed. The outline is the
+/// periodic B-spline on the issue's eight points (the app fits through them; A0 and L are
+/// this outline's own, by quadrature).
+#[test]
+fn a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch() {
+    use scx_make::Span;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::UnitVec3;
+    use scx_planar::{Region, Segment};
+    use scx_surface::Plane;
+    let spans = periodic_spans(&[
+        [500.0, 0.0],
+        [379.0, 75.7],
+        [0.0, 90.0],
+        [-379.0, 75.7],
+        [-500.0, 0.0],
+        [-329.0, -65.7],
+        [0.0, -110.0],
+        [329.0, -65.7],
+    ]);
+    let a0: f64 = spans
+        .iter()
+        .map(|s| {
+            gauss(0.0, 1.0, |t| {
+                let (p, dp) = cubic_at(s, t);
+                0.5 * (p[0] * dp[1] - p[1] * dp[0])
+            })
+        })
+        .sum();
+    let l: f64 = spans
+        .iter()
+        .map(|s| {
+            gauss(0.0, 1.0, |t| {
+                cubic_at(s, t).1.iter().map(|x| x * x).sum::<f64>().sqrt()
+            })
+        })
+        .sum();
+    let pt = |p: [f64; 2]| Point2::new(p[0], p[1]);
+    let outline: Vec<Segment> = spans
+        .iter()
+        .map(|s| Segment::cubic(pt(s[0]), pt(s[1]), pt(s[2]), pt(s[3])))
+        .collect();
+    let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
+    let h = 1.0;
+    let mut b = scx_make::extrude(
+        &region,
+        &up([0.0; 3]),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    near("plate", vol(&b), a0 * h, 1e-9).unwrap();
+    let (r, hb) = (0.24, 0.48);
+    for y in [-0.240_005, 0.240_005] {
+        let boss = scx_make::cylinder(
+            &up([300.0, y, h]),
+            mm(r),
+            mm(hb),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        b = op(&b, &boss, BooleanOp::Union);
+    }
+    let bosses = 2.0 * PI * r * r * hb;
+    near("plate and bosses", vol(&b), a0 * h + bosses, 1e-9).unwrap();
+    let sides: Vec<FaceId> = b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!sides.is_empty());
+    let three = 3f64.to_radians();
+    let d = with_cx(|cx| {
+        scx_offset::draft_faces(
+            &b,
+            &sides,
+            &Plane::new(Frame::WORLD),
+            UnitVec3::Z,
+            three,
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("the side drafts: {e:?}"));
+    assert_eq!(class(&d.body), Class::Solid);
+    let t = tan(three);
+    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0 + bosses;
+    near("drafted", vol(&d.body), want, 1e-9).unwrap();
 }
 
 /// #17650's first step: the rounds taken off the posts. Each turns three quarters of the way

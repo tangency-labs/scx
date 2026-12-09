@@ -68,9 +68,9 @@ use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, Definition, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short,
-    Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of_projection, pcurve_standing,
-    spline_off_plane, spline_pcurve, standing_of,
+    Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
+    Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_route,
+    pcurve_of_projection, pcurve_standing, spline_off_plane, spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -862,18 +862,31 @@ impl Draft {
                                 .flatten()
                                 .find_map(|n| n.bound_for(curve, &interval, surface))
                                 .and_then(|off| chart_gap(surface, off));
+                            // The same pcurve given with a certified record keeps it where
+                            // the gap would be searched: a procedural offset's rail is fitted
+                            // to the image of exactly this pcurve by the surface's definition
+                            // (the pin's `offset_surface_rail`, row PF1107), which a search
+                            // through the surface's net, at least twice its bound wide, cannot
+                            // always decide against the reach (row PF2495).
+                            let held = given
+                                .as_ref()
+                                .filter(|g| {
+                                    g.pcurve == pc
+                                        && g.bound
+                                            .as_deref()
+                                            .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+                                })
+                                .and_then(|g| g.bound.clone());
                             // A form the curve stands off says by how much, inside the
                             // resolution too (01 §2.1): the volume is closed across it.
                             let bound = match standing {
-                                Standing::Near if bound.is_none() => {
-                                    let gap = match proof {
-                                        Some(gap) => gap,
-                                        None => standing_off(
-                                            edge, surface, &pc, curve, interval, zone, re,
-                                        )?,
-                                    };
-                                    certified(gap)
-                                }
+                                Standing::Near if bound.is_none() => match (proof, held) {
+                                    (Some(gap), _) => certified(gap),
+                                    (None, Some(r)) => Some(r),
+                                    (None, None) => certified(standing_off(
+                                        edge, surface, &pc, curve, interval, zone, re,
+                                    )?),
+                                },
                                 // On it at the samples: a spline may leave it between them.
                                 Standing::Exact if bound.is_none() && proof.is_none() => {
                                     between_bound(edge, surface, &pc, curve, interval, zone, re)?
@@ -1732,26 +1745,40 @@ pub fn between_samples(
 /// ([`Between::Exact`] and [`Between::Within`] alike do the same for it): where it can, one
 /// search decides `reach` itself and never narrows the gap first to a thousandth of the zone.
 ///
-/// It is never weaker than [`between_samples`]. It narrows to the reach alone only where
-/// `reach` is at least `zone`, the surface is a plane, cylinder, cone, sphere or torus and
-/// the pcurve is no chart pcurve; anywhere else it is [`between_samples`]. Over those,
-/// [`pcurve_edge_gap`]'s steps (the points and pieces it cuts, in order, on the same budget)
-/// do not depend on the aim, and the aim only says when to stop; the plane's closed form is
-/// one more step that does not read the allowance. A chart pcurve's closed form reads it (as
-/// its target), so those go the long way.
+/// It is never weaker than [`between_samples`]. It narrows to the reach alone where `reach` is
+/// at least `zone` and [`pcurve_edge_gap`] does not read the gap through a NURBS net
+/// ([`GapRoute::Search`] or [`GapRoute::Analytic`], row PF2299); through a net
+/// ([`GapRoute::Net`]) the allowance chooses the first cuts of a traced edge and narrows a
+/// composed bound, so it is [`between_samples`] there.
 ///
 /// [`between_samples`] stops at the first step that meets `Decide { fine, w }` (`fine = zone /
-/// 1024`, `w = zone / 64`), and this stops at the first that meets `Decide { reach, w }`. Where
-/// the first meets with a lower end past `fine`, not past `reach`, and an upper end past
-/// `reach`, [`between_samples`] runs its second search, which is this one. Any other bracket
-/// that meets the first meets the second: an upper end within `fine` is within `reach`, a lower
-/// end past `fine` and not meeting the second is the case above, a width within `w` is the
-/// same width. So this stops no later, on a bracket that meets the first search's aim, or
-/// earlier on one within `reach` (it proves more). It stops on a straddling width `w`
-/// only where the first search does too (`fine + w` is below `reach`), and that is the second
-/// search again. A budget that runs out does so at the same step. What [`between_samples`]
-/// decides ([`Between::Exact`], [`Between::Within`], [`Between::Off`]) this decides alike, and
-/// it may decide more.
+/// 1024`, `w = zone / 64`), and this stops at the first that meets `Decide { reach, w }`. On a
+/// search route, [`pcurve_edge_gap`]'s steps (the points and pieces it cuts, in order, on the
+/// same budget) do not depend on the aim, and the aim only says when to stop; the plane's
+/// closed form is one more step that does not read the allowance. Where the first meets with a
+/// lower end past `fine`, not past `reach`, and an upper end past `reach`,
+/// [`between_samples`] runs its second search, which is this one. Any other bracket that meets
+/// the first meets the second: an upper end within `fine` is within `reach`, a lower end past
+/// `fine` and not meeting the second is the case above, a width within `w` is the same width.
+/// So this stops no later, on a bracket that meets the first search's aim, or earlier on one
+/// within `reach` (it proves more). It stops on a straddling width `w` only where the first
+/// search does too (`fine + w` is below `reach`), and that is the second search again. A
+/// budget that runs out does so at the same step.
+///
+/// On an analytic surface a chart pcurve's closed form comes first, and it reads the aim's
+/// reach as the bound under which a span is not halved further (a few halvings at most). A
+/// span halved for `reach` is halved for `fine`, which is smaller, so the pieces it bounds
+/// are a subset of the ones bounded for `fine`, and it fails (a bound not finite) only where
+/// that one does. A piece it leaves whole is either within `reach` or at the halving limit,
+/// where the pass for `fine` keeps it too. So where the pass for `fine` ends within `reach`,
+/// the pass for `reach` does as well, and this decides within `reach` up front. Where the pass
+/// for `reach` ends within `reach` and the one for `fine` does not, this proves more. Where
+/// neither meets its aim, neither charges the budget and both go on to the same search. The
+/// projected spline's closed form on a plane applies to a spline pcurve, never to a chart one,
+/// so it is never the one passed over.
+///
+/// What [`between_samples`] decides ([`Between::Exact`], [`Between::Within`],
+/// [`Between::Off`]) this decides alike, and it may decide more.
 #[must_use]
 pub fn within_reach(
     surface: &Surface,
@@ -1761,16 +1788,9 @@ pub fn within_reach(
     zone: Length,
     reach: Length,
 ) -> Between {
-    let alone = reach >= zone
-        && matches!(
-            surface,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
-        && !matches!(pc, Curve2::OnChart(_));
+    let width = zone.mm() / 64.0;
+    let route = pcurve_gap_route(surface, pc, curve, &over, Aim::Width(width));
+    let alone = reach >= zone && matches!(route, Ok(GapRoute::Search | GapRoute::Analytic));
     let narrow = if alone { Narrow::Reach } else { Narrow::First };
     standing(surface, pc, curve, over, zone, reach, narrow)
 }

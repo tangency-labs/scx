@@ -112,8 +112,17 @@
 //! halved in the direction of its larger share, a child never above its parent, until the
 //! cell's bound is within the aim, within [`CLOSE`] of the largest `|g|` found at a point, or
 //! the cell has [`MAX_PIECES`] boxes. The cell's rank is the largest bound of its first boxes
-//! (at least its certified bound, and independent of the aim), split between the directions as
-//! that box's two second-derivative terms are.
+//! (at least its certified bound, and independent of the aim). It is split between the
+//! directions by that box's *bends*: in `u`, the geometric mean of the bound's `u` term,
+//! `hu^2 / 8 sup |g_uu|`, and the same term at the centre alone, `hu^2 / 8 |g_uu(m)|`;
+//! the `v` bend likewise. The bound's term carries the width of its enclosure over the box,
+//! and some of that width is the other direction's: the mean-value form adds
+//! `g_uuv [c - m_v, d - m_v]` to `g_uu`, which halving `v` shrinks and halving `u` does not.
+//! On a strongly twisted patch's offset that sent most of the halving along `u` while the
+//! error lay along `v` (a random 14-gon loft's side offset took 239 by 142 spans to close).
+//! The centre's term is the error's own bend there, but alone it can be near zero by chance;
+//! the mean of the two keeps both. Only the knots move: every bound is the same certificate
+//! (88 "offset-fit-cert slice 1 as built").
 //!
 //! A round needs only its answer, whether every cell is within the aim, and the ranks, so it
 //! takes every cell's first boxes before it halves any. If a cell is then surely past the aim
@@ -644,7 +653,8 @@ impl Limits {
 }
 
 /// A cell measured: its bound so far, its rank (aim-independent, at least the bound) and the
-/// two directions' terms the rank is split by, and the widest point enclosure taken in it.
+/// two directions' terms the rank is split by (a certified cell's bends, module docs), and
+/// the widest point enclosure taken in it.
 /// The rank and its split are the first boxes' and [`Measure::tighten`] leaves them.
 #[derive(Debug)]
 struct Measured {
@@ -1365,6 +1375,12 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             }
         }
         let (upper, eu, ev) = out;
+        // The bends (module docs): the bound's terms met with the centre's in a mean.
+        let at_centre = |h: f64, d2: [Ivl; D]| round_up(round_up(h * h) * norm(d2).mag() / 8.0);
+        let bend = (
+            (eu * at_centre(hu, gm(2, 0))).sqrt(),
+            (ev * at_centre(hv, gm(0, 2))).sqrt(),
+        );
         Ok(Piece {
             u: (a, b),
             v: (c, d),
@@ -1372,6 +1388,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             upper,
             eu,
             ev,
+            bend,
             tight,
         })
     }
@@ -1560,7 +1577,8 @@ fn box_bound<const D: usize>(
 }
 
 /// A box of the branch and bound: its uv, `|g|` at its corners (`(a, c)`, `(b, c)`, `(a, d)`,
-/// `(b, d)`), its bound and the bound's two second-derivative terms.
+/// `(b, d)`), its bound, the bound's two second-derivative terms, and its two bends (module
+/// docs), which split a cell's rank.
 #[derive(Debug, Clone, Copy)]
 struct Piece {
     u: (f64, f64),
@@ -1569,6 +1587,7 @@ struct Piece {
     upper: f64,
     eu: f64,
     ev: f64,
+    bend: (f64, f64),
     tight: Tight,
 }
 
@@ -1720,7 +1739,11 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 why: "a cell has at least one box",
             });
         };
-        let Piece { upper, eu, ev, .. } = first;
+        let Piece {
+            upper,
+            bend: (eu, ev),
+            ..
+        } = first;
         Ok(Measured {
             bound: certified(upper),
             rank: upper,

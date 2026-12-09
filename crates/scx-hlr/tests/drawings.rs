@@ -25,7 +25,7 @@ use common::{
 use scx_bodyq::{PointClass, classify_point};
 use scx_brep::{Brep, Document, EdgeShape, RegionId, UvSide};
 use scx_curve::Curve;
-use scx_hlr::{Drawing, DrawnLine, SilhouetteCurve, Source, Visibility};
+use scx_hlr::{Cover, Drawing, DrawnLine, SilhouetteCurve, Source, View, Visibility};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -129,15 +129,24 @@ fn agrees_except(
 ) {
     assert_eq!(d.exhausted, None);
     for line in &d.lines {
+        // adjacent spans of one visibility as one, whatever their covers: the points are
+        // spread over each run of the visibility, as before spans carried covers
+        let mut runs: Vec<(f64, f64, Visibility)> = Vec::new();
         for s in &line.spans {
+            match runs.last_mut() {
+                Some(last) if last.2 == s.visibility && last.1 == s.t.min() => last.1 = s.t.max(),
+                _ => runs.push((s.t.min(), s.t.max(), s.visibility)),
+            }
+        }
+        for (lo, hi, visibility) in runs {
             for k in 1..10 {
-                let t = s.t.min() + s.t.length() * f64::from(k) / 10.0;
+                let t = lo + (hi - lo) * f64::from(k) / 10.0;
                 let q = point(bodies, line, t);
                 if skip(q) {
                     continue;
                 }
                 let want = hides(q);
-                match s.visibility {
+                match visibility {
                     Visibility::Visible => assert!(
                         !want,
                         "{sight:?}: {:?} at {t} ({q:?}) is hidden: {line:?}",
@@ -1084,4 +1093,266 @@ fn a_tpipes_saddle_edge_is_drawn_and_agrees_with_the_closed_form() {
             .count();
     }
     assert!(drawn >= 12, "{drawn}");
+}
+
+// ---- covers (research 88 PF2497, the pin's `cover` and `split_folded`, #27342) ---------
+
+/// A block `size` on the XY plane with a blind hole of radius `r` about `at`, from its top
+/// down to `z = floor`.
+fn blind_hole_block(size: [f64; 3], at_xy: [f64; 2], r: f64, floor: f64) -> Brep {
+    let doc = Document::default();
+    let block = made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
+    let drill = made::cylinder(
+        &at(p(at_xy[0], at_xy[1], floor)),
+        mm(r),
+        mm(size[2] - floor + 5.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let settings = scx_brep::op::Settings::new();
+    let mut scratch = scx_brep::op::Scratch::new();
+    let stop = Stop::new();
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    scx_boolean::boolean(&block, &drill, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The drawn line of the hole's floor: the circle edge on `z = floor`.
+fn floor_line<'d>(d: &'d Drawing, b: &Brep, floor: f64) -> &'d DrawnLine {
+    let mut lines = d.lines.iter().filter(|l| {
+        l.body == 0
+            && matches!(l.source, Source::Edge(e) if matches!(
+                b.edge(e).unwrap().shape(),
+                EdgeShape::Curve { curve: Curve::Circle(c), .. } if c.frame().origin().z == floor
+            ))
+    });
+    let line = lines.next().expect("the floor is drawn");
+    assert!(lines.next().is_none(), "one floor edge");
+    line
+}
+
+/// The screen extents of a circle's drawn (not covered) spans, by its screen coordinate
+/// along the image: `s(t) = c + a cos t + b sin t` taken at `0, pi/2, pi`, each span's
+/// extent from its ends and the turns `atan2(b, a) + k pi` inside it.
+fn drawn_extents(bodies: &[(&Brep, Frame)], line: &DrawnLine, view: &View) -> Vec<[f64; 2]> {
+    let o = point(bodies, line, 0.0);
+    let im = |t: f64| view.screen(point(bodies, line, t), o);
+    let (e0, e1) = (im(0.0), im(PI));
+    let along = {
+        let d = e1 - e0;
+        d / d.length()
+    };
+    let s = |t: f64| (im(t) - e0).dot(along);
+    let c = 0.5 * (s(0.0) + s(PI));
+    let (a, b) = (s(0.0) - c, s(0.5 * PI) - c);
+    let phi = fmath::atan2(b, a);
+    let mut out = Vec::new();
+    for sp in line.spans.iter().filter(|sp| sp.cover == Cover::Drawn) {
+        let (t0, t1) = (sp.t.min(), sp.t.max());
+        let mut vals = vec![s(t0), s(t1)];
+        let mut k = ((t0 - phi) / PI).ceil();
+        while phi + k * PI < t1 {
+            vals.push(s(phi + k * PI));
+            k += 1.0;
+        }
+        let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        out.push([lo, hi]);
+    }
+    out
+}
+
+/// The drawn length (the extents' sum) and reach (the farthest two drawn points).
+fn drawn_and_reach(ext: &[[f64; 2]]) -> (f64, f64) {
+    let drawn = ext.iter().map(|e| e[1] - e[0]).sum();
+    let lo = ext.iter().map(|e| e[0]).fold(f64::INFINITY, f64::min);
+    let hi = ext.iter().map(|e| e[1]).fold(f64::NEG_INFINITY, f64::max);
+    (drawn, hi - lo)
+}
+
+/// Ported from the pin (#27342): seen edge-on from the front and sides, a blind hole's
+/// floor is hidden, and its circle, which folds onto one segment of the floor's diameter, is
+/// drawn once: the way back lies under the way out.
+#[test]
+fn the_flat_bottom_of_a_blind_hole_is_hidden_in_the_front_and_side_views() {
+    let up = v(0.0, 0.0, 1.0);
+    for (size, at_xy, floor) in [
+        ([40.0, 30.0, 20.0], [20.0, 15.0], 8.0),
+        ([40.0, 30.0, 20.0], [13.7, 11.3], 5.1),
+        ([15.5, 15.5, 20.0], [7.75, 7.75], 10.0),
+    ] {
+        let b = blind_hole_block(size, at_xy, 7.5, floor);
+        for (d, off) in [
+            (v(0.0, 1.0, 0.0), p(0.0, 0.0, 0.0)),
+            (v(0.0, 1.0, 0.0), p(12345.6, -9876.5, 3456.7)),
+            (v(0.0, -1.0, 0.0), p(0.0, 0.0, 0.0)),
+            (v(1.0, 0.0, 0.0), p(0.0, 0.0, 0.0)),
+            (v(-1.0, 0.0, 0.0), p(0.0, 0.0, 0.0)),
+            (v(0.6, 0.8, 0.0), p(0.0, 0.0, 0.0)),
+            (v(0.6, 0.8, 0.0), p(-7654.3, 8765.4, 23456.7)),
+            (v(-0.28, 0.96, 0.0), p(0.0, 0.0, 0.0)),
+        ] {
+            let view = View::new(d, up).unwrap();
+            let bodies = [(&b, at(off))];
+            let drawing = draw(&bodies, &view);
+            let bottom = floor_line(&drawing, &b, floor);
+            assert!(
+                bottom
+                    .spans
+                    .iter()
+                    .all(|s| matches!(s.visibility, Visibility::Hidden { .. })),
+                "{size:?} {at_xy:?} seen along {d:?}: {:?}",
+                bottom.spans
+            );
+            let (drawn, reach) = drawn_and_reach(&drawn_extents(&bodies, bottom, &view));
+            assert!(
+                (drawn - 15.0).abs() < 1e-6,
+                "{size:?} {at_xy:?} seen along {d:?}: {drawn} mm drawn of a 15 mm floor: {:?}",
+                bottom.spans
+            );
+            assert!(
+                (reach - 15.0).abs() < 1e-6,
+                "{size:?} {at_xy:?} seen along {d:?}: the floor reaches over {reach} mm"
+            );
+        }
+    }
+}
+
+/// Ported from the pin (#27342): turned in the view's plane and far from the origin (twice,
+/// mirrored), the floor still folds onto one segment.
+#[test]
+fn a_far_turned_blind_holes_flat_bottom_is_drawn_once() {
+    let b = blind_hole_block([40.0, 30.0, 20.0], [20.0, 15.0], 7.5, 8.0);
+    // a turn (0.6, 0.8) about Z, then one (0.8, 0.6) about Y, which the view looks along
+    let far = |sign: f64| {
+        Frame::new(
+            p(234_567.8 * sign, 5.0 * sign, -345_678.9 * sign),
+            v(0.6, 0.0, 0.8),
+            v(0.48, 0.8, -0.36),
+        )
+        .unwrap()
+    };
+    let bodies = [(&b, far(1.0)), (&b, far(-1.0))];
+    let view = View::new(v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)).unwrap();
+    let drawing = draw(&bodies, &view);
+    let bottom = floor_line(&drawing, &b, 8.0);
+    let (drawn, reach) = drawn_and_reach(&drawn_extents(&bodies, bottom, &view));
+    assert!(
+        (drawn - 15.0).abs() < 1e-6,
+        "{drawn} mm drawn of a 15 mm floor: {:?}",
+        bottom.spans
+    );
+    assert!(
+        (reach - 15.0).abs() < 1e-6,
+        "the floor reaches over {reach} mm"
+    );
+}
+
+/// Ported from the pin (#27342): tilted 1e-9 off edge-on the floor is no longer exactly a
+/// folded segment; it may be drawn twice, but none of its length goes missing.
+#[test]
+fn a_blind_holes_flat_bottom_seen_a_hair_off_edge_on_loses_no_length() {
+    let b = blind_hole_block([40.0, 30.0, 20.0], [20.0, 15.0], 7.5, 8.0);
+    let bodies = [(&b, Frame::WORLD)];
+    for tilt in [1e-9, -1e-9] {
+        let view = View::new(v(0.0, 1.0, tilt), v(0.0, 0.0, 1.0)).unwrap();
+        let drawing = draw(&bodies, &view);
+        let bottom = floor_line(&drawing, &b, 8.0);
+        let (drawn, _) = drawn_and_reach(&drawn_extents(&bodies, bottom, &view));
+        assert!(
+            drawn > 15.0 - 1e-6,
+            "tilt {tilt}: {drawn} mm drawn of a 15 mm floor"
+        );
+    }
+}
+
+/// Ported from the pin: two boxes sharing a face draw each of its four edges once: the
+/// second box's edge lies under the first's (seen or hidden alike).
+#[test]
+fn two_touching_boxes_draw_each_shared_edge_once() {
+    let doc = Document::default();
+    let a = made::block(&Frame::WORLD, [10.0; 3].map(mm), &doc)
+        .unwrap()
+        .body;
+    let bodies = [(&a, Frame::WORLD), (&a, at(p(10.0, 0.0, 0.0)))];
+    let view = View::new(v(-1.0, -0.7, -0.5), v(0.0, 0.0, 1.0)).unwrap();
+    let d = draw(&bodies, &view);
+    assert!(
+        d.lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .all(|s| s.visibility != Visibility::Uncertain),
+        "no uncertain span"
+    );
+    // each edge of the shared face (x = 10), drawn over its length once in all
+    let on_shared = |l: &DrawnLine| {
+        let (q0, q1) = (point(&bodies, l, 0.0), point(&bodies, l, 1.0));
+        matches!(l.source, Source::Edge(_))
+            && (q0.x - 10.0).abs() < 1e-9
+            && (q1.x - 10.0).abs() < 1e-9
+    };
+    let mut seen = 0;
+    for l in d.lines.iter().filter(|l| l.body == 0 && on_shared(l)) {
+        let same = |m: &DrawnLine| {
+            m.body == 1
+                && on_shared(m)
+                && [0.0, 1.0].iter().all(|&t| {
+                    let q = point(&bodies, l, t);
+                    [0.0, 1.0]
+                        .iter()
+                        .any(|&s| point(&bodies, m, s).distance(q) < 1e-9)
+                })
+        };
+        let twin = d
+            .lines
+            .iter()
+            .find(|m| same(m))
+            .expect("the second box's edge");
+        let drawn = |m: &DrawnLine| -> f64 {
+            m.spans
+                .iter()
+                .filter(|s| s.cover == Cover::Drawn)
+                .map(|s| s.t.length())
+                .sum::<f64>()
+                / m.spans.iter().map(|s| s.t.length()).sum::<f64>()
+        };
+        let once = drawn(l) + drawn(twin);
+        assert!(
+            (once - 1.0).abs() < 1e-9,
+            "a shared edge drawn {once} times"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
+}
+
+/// Ported from the pin: a 5 mm cube and a box 100 m away; coincidence is judged at the
+/// drawing's zone, not at a part of the scene's size, so none of the cube's seen edges is
+/// taken as lying on another.
+#[test]
+fn far_apart_bodies_do_not_merge_nearby_visible_edges() {
+    let doc = Document::default();
+    let near = made::block(&Frame::WORLD, [5.0; 3].map(mm), &doc)
+        .unwrap()
+        .body;
+    let far = made::block(&Frame::WORLD, [1.0; 3].map(mm), &doc)
+        .unwrap()
+        .body;
+    let bodies = [
+        (&near, Frame::WORLD),
+        (&far, at(p(100_000.0, 100_000.0, 100_000.0))),
+    ];
+    let view = View::new(v(-1.0, -0.7, -0.4), v(0.0, 0.0, 1.0)).unwrap();
+    let d = draw(&bodies, &view);
+    let covered = d
+        .lines
+        .iter()
+        .filter(|l| l.body == 0)
+        .flat_map(|l| &l.spans)
+        .filter(|s| s.visibility == Visibility::Visible && s.cover != Cover::Drawn)
+        .count();
+    assert_eq!(covered, 0);
 }
