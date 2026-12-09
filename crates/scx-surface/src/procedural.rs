@@ -116,8 +116,9 @@ pub use offset::{
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
-    MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
-    RevolvedError, RevolvedOffset, collapses_everywhere, offset_revolved, revolution_axis,
+    MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
+    RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, collapses_everywhere,
+    net_revolution, offset_revolved, revolution_axis,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};

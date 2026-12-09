@@ -69563,3 +69563,41 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+## bool-pin-gaps-7 port slice 1 as built (12-06, area-bool-pin-gaps-7-1): a NURBS revolution against a coaxial cylinder (PF2241)
+Truth: the pin test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` (six captured calls)
+cuts a block whose bore is a cylinder r = 18 with a tool whose face 1 is an exact 3x3 rational revolution about the
+bore's axis (a spindle-torus meridian, r = 30, centred 12 beyond the axis, tangent into rho = 18 at the cusp). scx's
+general NURBS-cylinder route left the pair `Unresolved` (`unsupported ssi_pair`); the pin builds all six.
+- scx-surface `net_revolution` (bool-pin-gaps-6's WIP, now with a caller): a net `NurbsRevolution` proves a
+  revolution, turning along `u` or (swapped) `v`: centre, axis, meridian (the first column at the turn's start) and
+  gap.
+- scx-ssi `analytic::swept::revolution`, taken in the (Nurbs, Cylinder) arms after `swept::cylinder` and before
+  `coaxial`: each parallel stands at one distance `|M(p) - axis| - r` from a coaxial cylinder, so the meridian is
+  read by the extrusion route's own piece classifier (`find`, factored out of `meet`: cut, settle, band/clear rule,
+  crossing root and tangent placement), shift 0, with the reading's gap and the axes' misfit (centre offset + reach
+  x sine, past a quarter of the tolerance the pair falls through) in `w`. Each root is the cylinder-radius circle at
+  the meridian point's height, clipped (scx-ssi `clip`) to the cylinder's extent and to the net's turn, a new
+  `Part::turn` region (angles about the axis, every height, no normal), the angles read from the net's points at the
+  window's ends, knots and middles. A crossing is oriented along `n_a x n_b` from the net's own normal at the
+  meridian point.
+- Beyond the pin (pin: general NURBS-cylinder SSI), ruled 12-09. Ledger: no pin function maps (no rows moved).
+- Count files: booleans pin tests, the six PF2241 calls `unsupported ssi_pair` -> `built pin=built
+  owed=CoincidentRange` (volume and area equal to the pin's at 1e-6; pt-0882507744 [8,17,11] 56023.77458438215);
+  booleans corpus and rig count files unchanged (blessed, no other row moved).
+- Tests: `a_revolution_net_meets_a_coaxial_cylinder_in_its_parallels` (torus patch R 10 tube 3 against r 11: two
+  crossing parallels at +-2 sqrt 2, each the patch's quarter turn, oriented along n_a x n_b; against r 13: one
+  tangent equator; turn along u and v, either pair order), `a_revolution_nets_parallels_are_cut_to_both_extents`
+  (half the turn x a cylinder angle window gives [pi/8, pi/4]; an axis 1e-3 off falls through), scx-surface
+  `a_ball_net_is_read_as_a_revolution_either_way_round`. Removed: none.
+- Cost (op only, instructions:u, best of 3, one pinned core, same host; pin = boolean without volume minus load,
+  scx = rig boolean minus load): pt-0882507744 2.248G -> 6.892G (3.07x), pt-36233010ac 2.581G -> 6.683G (2.59x),
+  pt-365e4a778d 2.128G -> 7.127G (3.35x), pt-82b0c01230 2.508G -> 5.199G (2.07x), pt-ed1f2584f9 2.339G -> 5.702G
+  (2.44x), pt-fe50fd0ee2 2.155G -> 5.600G (2.60x). The new route does not show in a sampled profile of the op
+  (the time is in the general intersector, curve inversion and Bernstein bounds of the other pairs). Added work on
+  other pairs: one `net_revolution` pass per (Nurbs, Cylinder) pair the extrusion route leaves (two passes, one a
+  swapped copy, where `v` is of degree 2). Corpus case-cost not run (per gate batch, coordinator).
+- retries: none (the dispatch's `.or_else` is two routes each deciding its own reading before it solves; a net read
+  as both, a NURBS cylinder on the axis, is taken as an extrusion). slow-downs: the six calls built at 2.07-3.35x
+  the pin op (were refused); one net pass per NURBS-cylinder pair the extrusion route leaves. sampled: none new (the
+  calls' owed=CoincidentRange is the existing sampled site elsewhere in the boolean). solidcore bugs: none.
+  pin-shape: none.

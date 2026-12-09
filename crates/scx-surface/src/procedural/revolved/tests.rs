@@ -565,3 +565,24 @@ fn the_vase_floor_offset_inside_is_cut_where_it_crosses_the_axis() {
         assert!((p - pole).length() <= 2.0 * made.bound + 1e-9, "{v}: {p:?}");
     }
 }
+
+/// [`net_revolution`] reads the ball's net (turning along `u`) and its swap (along `v`) as
+/// the revolution about the z axis through the origin, its meridian the net's first column
+/// (row PF2241); a sheared net is no revolution.
+#[test]
+fn a_ball_net_is_read_as_a_revolution_either_way_round() {
+    use scx_nurbs_surface::ParamAxis;
+    let ball = nurbs_ball(5.0, 0.0);
+    for (net, turn) in [(ball.clone(), ParamAxis::U), (ball.swapped(), ParamAxis::V)] {
+        let r = net_revolution(&net).unwrap();
+        assert_eq!(r.turn, turn);
+        assert!(r.axis.cross(Vec3::new(0.0, 0.0, 1.0)).length() <= 1e-12);
+        assert!(r.centre.to_vec().cross(r.axis).length() <= 1e-12);
+        assert!(r.gap > 0.0 && r.gap <= 1e-8);
+        for v in samples() {
+            let p = Point3::from_array(r.meridian.point(v, Approach::Above).unwrap());
+            assert!((p.to_vec().length() - 5.0).abs() <= 1e-12, "{v}");
+        }
+    }
+    assert!(net_revolution(&nurbs_ball(5.0, 0.01)).is_none());
+}
