@@ -69445,6 +69445,31 @@ the wall of a step face flush with the cap: the side face ends at the section ar
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
 
+## weld-test-gaps-1 as built (12-06)
+
+Tests only, no kernel change; each pins what the code does today against a closed form.
+
+- TG95 (PF1005, `setback_fill_g2` at turns and joins): closed by the G2 turn mitre (PF1971), which removed that
+  fill from turns: `g2_turn_mitre.rs` `a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails` holds the turn's
+  volume at `2 A (40 - s)` (`A`, `s` of the G2 section read from the one round alone) and
+  `a_g2_turn_left_to_auto_is_the_mitre` the same for Auto. No new test.
+- TG98 (blend-feet 12, 13): `foot/proof.rs` `no_toe_on_a_tube_is_decided_past_its_diameter` (`Joint::decided`
+  turns a not-settled miss into `NoToe` on a tube face exactly past its diameter: 45 and 40.1 decided, 39.9 and 30
+  not, a miss the solve ended on or any other left as it is) and `a_zone_s_shrunk_legs_name_no_size`
+  (`Joint::leg_size` names the leg at the joint's own legs, none at a zone's shrunk legs). The toe at a sphere's pole
+  (NotCertified) is code, not a test: still open.
+- TG99 (blend-feet 2, crowned wraps): `corners.rs` `crowned_beads_round_an_outside_corner_wrap_by_pappus` (the
+  crowned wrap, convex and concave, at 60, 90 and 120 degrees, is `2 A L + A y turn` with the segment's centroid in
+  closed form; within 1e-6). scx_boolean joins the crowned wraps now. Shaped ends at a corner are
+  `spans_that_reach_a_corner_shape_only_the_free_ends`; lean tests were written by tg-batch16.
+- TG104 (blend-feet 10): `bead.rs` `beads_on_a_t_of_sheets_take_either_side_of_the_stem` on a flat T of sheets made
+  by union (a stitch does not build three fins on an edge): either side of the stem, either order, flat and convex,
+  at the closed-form volume and on its side; no pair refused `NotTwoFaces`, the two flanges `NotInsideCorner`.
+  Not written: the pin's split joint of a T (any imprint that splits the joint also splits the flange and stem
+  faces, so the two pieces do not name the same faces).
+- TG97 residual (run-on into an uncertified floor span with the cut kept short) and TG102 (ball enclosure past
+  0.42 R, pinned by `ball_leg_past_its_reach_names_the_leg_that_fits`) need code or a probe that finds the case:
+  no test written.
 
 ## bool-open-pcurve-1 port slice 1 as built (12-06, area-bool-open-pcurve-1): PF2240, a record's trim held to the pin's Edge test 13 tube
 
@@ -69591,3 +69616,33 @@ pin's seam is catalogued in docs/12 as `concave-nxn-fitted-t-fill-seam`.
 sampled: none. retries: none. slow-downs: +6.1% on the twisted-sweep corner op (perf
 comment at `WINDOW_ALONG`). solidcore bugs: `concave-nxn-fitted-t-fill-seam`. pin-shape:
 none. Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial (PF2526 note).
+## bool-pin-gaps-5 slice 1 as built (PF2244)
+
+**Case.** pt-a67902b3 (pin `a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`,
+`d` 1e-5): an L-section bar less a cylinder whose seam vertex stands `d` off the bar's inner
+edge. scx refused it with `Defect(Seeds)`: two merged points at the seam vertex. Stage 3 made
+one (the vertex on the edge); stage 4 made a second for the seam's crossing of the step face,
+because that face's section was not cut at the first point (`on_curve.at` missed it by the
+1.12 `d` between the two contacts' midpoints).
+
+**Pin route.** `find_or_create_proto_vertex_crossing` finds the vertex's proto vertex for any
+crossing within the vertex's own ball (docs/booleans.md, "One point or two"). In scx the
+component join of stage 3 (`points::components`) joined contacts on a shared vertex only by
+the raw member; a contact on an edge within coincidence of its end joined only by midpoint.
+
+**Fix.** `components` reads each member as step 1 does (`as_vertex`), so every contact read as
+one vertex is in that vertex's component. This is the same reading `normalise` and `split`
+already used; the two were inconsistent before.
+
+Mapping: pin `ProtoTopologyManager::find_or_create_proto_vertex_crossing` -> scx
+`points::components` (replaced, note extended).
+
+**Tests.** `seam_vertex_ball::a_cut_whose_seam_vertex_is_a_hair_off_the_bars_edge_is_one_solid`
+(the pin's offsets 1e-9 to 1.3e-5, one solid, volume within the pin's swept-wall bound).
+booleans_pin_tests pt-a67902b3 failed -> built. None removed.
+
+**Cost.** One `end_near` per edge member in the component join (two vertex distances). The
+booleans corpus run: 3.048538e12 -> 3.048494e12 instructions (noise). booleans pin tests:
+1048 -> 1049 clean, no other change; corpus and rig unchanged.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

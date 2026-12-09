@@ -298,7 +298,16 @@ pub(crate) fn ring(
     let Some((sheet, round_id)) = round_sheet(face, rib0, rib1, tol, doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
-    let creases = creases(body, &t, &sheet, round_id, face, budget, cx)?;
+    let mut creases = creases(body, &t, &sheet, round_id, face, budget, cx)?;
+    onto_support(
+        body,
+        &face.rails[0],
+        &mut creases,
+        tol,
+        &unrolled(RollWhy::CornerApart),
+        budget,
+        cx.stop,
+    )?;
     let mut draft = body.edit();
     let notched = notch(&mut draft, &creases).map_err(|()| unrolled(RollWhy::NotExact))?;
     let round = write(
@@ -311,6 +320,14 @@ pub(crate) fn ring(
         budget,
         cx.stop,
     )?;
+    // each moved end's vertex covers the crease's end it was moved from (row PF2397)
+    for (c, n) in creases.iter().zip(&notched) {
+        for (moved, v) in c.moved.into_iter().zip(n.ends) {
+            if moved {
+                crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
+            }
+        }
+    }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -762,6 +779,119 @@ fn ring_wall(
     Ok((pieces, start))
 }
 
+/// Moves each crease end that lies past rail 0's support face (row `PF2397`) to rail 0's
+/// crossing of that face's boundary, so every use of the rail's pieces stays inside its
+/// face's domain.
+///
+/// Where the support's continuation and the face across nearly coincide, the round's rail
+/// meets the face across (the crease's end, certified on that face) a little past the
+/// support's boundary, and crosses the boundary a little further on. The end moves along
+/// the rail, away from the crease's other end, to the first parameter the rail's pcurve on
+/// the support holds inside the domain (found by halving between a parameter past it and
+/// one inside it); the edge's parameter is that point's on the shared edge. The vertex
+/// there later covers the certified gap to the crease's own end
+/// ([`crate::insert::cover_ends`]).
+///
+/// Both points lie on the two surfaces: the crease's end on the face across by the branch's
+/// certificate and on the support's continuation by the rail's bound; the crossing on the
+/// support by the rail's bound and on the face across by lying on the shared edge within
+/// its reach.
+///
+/// # Errors
+///
+/// `apart` where no crossing is found within [`MOVE_LIMIT`] of the end, the crossing passes
+/// the crease's other end, or it is off the shared edge by more than the edge's reach; the
+/// budget's refusal.
+fn onto_support(
+    body: &Brep,
+    rail: &FaceRail,
+    creases: &mut [Crease],
+    tol: f64,
+    apart: &InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    use scx_num::domain::ParamDomain;
+    let refuse = || apart.clone();
+    let support = body.face(rail.face).ok_or_else(refuse)?;
+    let dom = support.surface().domain();
+    let outside = |d: &ParamDomain, x: f64| match *d {
+        ParamDomain::Bounded(e) => (e.min() - x).max(x - e.max()).max(0.0),
+        ParamDomain::AtLeast { from, .. } => (from - x).max(0.0),
+        ParamDomain::AtMost { to, .. } => (x - to).max(0.0),
+        _ if x.is_nan() => f64::INFINITY,
+        _ => 0.0,
+    };
+    let past = |t: f64| {
+        let uv = rail.on_support.point(t);
+        outside(&dom.u, uv.x).max(outside(&dom.v, uv.y)) > 0.0
+    };
+    for c in creases.iter_mut() {
+        for k in 0..2 {
+            let Some((&rt, &other)) = c.rail_t.get(k).zip(c.rail_t.get(1 - k)) else {
+                continue;
+            };
+            if !past(rt) {
+                continue;
+            }
+            let dir = if rt >= other { 1.0 } else { -1.0 };
+            // a parameter inside: the step doubled from the end's own spacing
+            let mut step = f64::EPSILON * rt.abs().max(1.0);
+            let inside = loop {
+                budget.charge(1)?;
+                if step > MOVE_LIMIT {
+                    return Err(refuse());
+                }
+                let t = rt + dir * step;
+                if !past(t) {
+                    break t;
+                }
+                step *= 2.0;
+            };
+            // halved to the first parameter inside, its last step a float's spacing
+            let [mut a, mut b] = [rt, inside];
+            loop {
+                let m = 0.5 * (a + b);
+                if m == a || m == b {
+                    break;
+                }
+                budget.charge(1)?;
+                if past(m) { a = m } else { b = m }
+            }
+            if !(rail.over.min()..=rail.over.max()).contains(&b) || (b - other) * dir <= 0.0 {
+                return Err(refuse());
+            }
+            let ev = body.edge(c.edge).ok_or_else(refuse)?;
+            let EdgeShape::Curve { curve, interval } = ev.shape() else {
+                return Err(refuse());
+            };
+            let p = rail.curve.point(b);
+            let Ok(scx_curve::Inversion::Inside(on_edge)) =
+                curve.invert_within(p, Some(interval), budget, stop)
+            else {
+                return Err(refuse());
+            };
+            let reach = ev.accuracy().map_or(tol, |r| r.acc.length().mm().max(tol));
+            let off = scx_surface::vertex_curve_gap(p, curve, on_edge.at).map_err(|_| refuse())?;
+            if off.upper() > reach {
+                return Err(refuse());
+            }
+            if let (Some(r), Some(e), Some(m)) =
+                (c.rail_t.get_mut(k), c.edge_t.get_mut(k), c.moved.get_mut(k))
+            {
+                *r = b;
+                *e = on_edge.at;
+                *m = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How far along rail 0 [`onto_support`] looks for the support's boundary: a search limit,
+/// not a tolerance (the points it finds are checked against the records).
+const MOVE_LIMIT: f64 = 1.0e-3;
+
 /// A cut face notched by its crease: the crease's edge, its ends (in the branch's order)
 /// and the shared edge's middle piece, now used by rail 0's support alone.
 struct Notch {
@@ -849,6 +979,9 @@ struct Crease {
     edge: EdgeId,
     rail_t: [f64; 2],
     edge_t: [f64; 2],
+    /// Each end moved from the branch's own end to rail 0's crossing of its support's
+    /// boundary ([`onto_support`]): its vertex covers the gap between them.
+    moved: [bool; 2],
     /// The crease's edge's record: the branch's certified distance from the intersection.
     accuracy: Option<Arc<Recorded>>,
     /// The record of its pcurve on the round (its certified residual on the net, plus the
@@ -996,6 +1129,7 @@ fn creases(
             edge,
             rail_t,
             edge_t,
+            moved: [false; 2],
             accuracy,
             on_round,
             on_face,
