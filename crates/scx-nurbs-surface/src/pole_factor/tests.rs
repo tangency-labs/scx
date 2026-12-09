@@ -466,3 +466,46 @@ fn a_side_one_point_in_the_cartesian_net_is_an_exact_pole() {
         }
     }
 }
+
+/// The frame stays right-handed whichever way the surface's normal points (row `PF2462`):
+/// the cap and the cap with `u` reversed have opposite normals, one of them turned from the
+/// axis the frame is built on, and both read `e1 x e2 = n`, with the factor still giving the
+/// surface.
+#[test]
+fn a_pole_s_frame_is_right_handed_whichever_way_its_normal_points() {
+    let s = polar_cap();
+    let pts = s.points();
+    let ws = s.weights().unwrap();
+    let rows: Vec<Vec<([f64; 3], f64)>> = (0..3)
+        .rev()
+        .map(|i| {
+            (0..3)
+                .map(|j| (*pts.get(i, j).unwrap(), *ws.get(i, j).unwrap()))
+                .collect()
+        })
+        .collect();
+    let rows: Vec<&[([f64; 3], f64)]> = rows.iter().map(Vec::as_slice).collect();
+    let t = rational(2, 2, &rows);
+    let side = [Approach::Above; 2];
+    let mut normals = Vec::new();
+    for net in [&s, &t] {
+        let poles = net.pole_factors();
+        assert_eq!(poles.len(), 1);
+        let p = &poles[0];
+        let [e1, e2, n] = p.frame();
+        assert!(dot(cross(e1, e2), n) > 1.0 - 1e-12, "{:?}", p.frame());
+        for &(u, v) in &[(0.1, 0.2), (0.5, 0.5), (0.9, 0.95)] {
+            let r = p.factor().point([u, v], side).unwrap();
+            let l = p.lambda(v);
+            let image = p.world([r[0], r[1], l * r[2]]);
+            let rebuilt = [0, 1, 2].map(|k| [5.0, 5.0, 0.0][k] + l * image[k]);
+            let at = net.point([u, v], side).unwrap();
+            assert!(
+                dot(sub(rebuilt, at), sub(rebuilt, at)).sqrt() < 1e-12,
+                "{u} {v}"
+            );
+        }
+        normals.push(n);
+    }
+    assert!(dot(normals[0], normals[1]) < -1.0 + 1e-12, "{normals:?}");
+}

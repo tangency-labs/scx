@@ -68178,6 +68178,21 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## repin-fillet-gaps-24 slice 1 as built (12-06, rfg24-split): a pole frame stays right-handed; a net that is the other's cut back lies on it (PF2462)
+
+- **Pole frame.** `PoleFactor::flip` (a pole whose normal points the other way) negated `e2` but not `n`, so the turned frame was left-handed, and every sector around the pole read as its complement. On the power-form branch (area-repin-fillet-gaps22-1), that left chamfer_loft_seam's V9 Open: face 2's 81 degrees read as 279 and face 6's 15 as 345, so `shared_edge` refused. `flip` now turns the frame about `e1`: `[e1, -e2, -n]`, with the factor's points `(x, -y, -z)`. No constant is added.
+- **A net cut back.** `NurbsSurface::slice_gap`: where one surface's domain holds the other's, the larger is cut back to it (`restrict`). If the cut has the smaller's degrees, knots and net shape bit for bit, and the same weights, both share the basis functions there. Each point then lies within the largest distance between corresponding control points, plus the cut's insertion rounding (`pole_factor::insertion_gap`), divided by the least weight. `classify::slice_far` uses it in `lies_on`, where `far_from` reads only a plane, cylinder or sphere g and `turned_far` only a plane. A piece's box that reaches past the shared domain by rounding is clamped into it. The bound grows by the overshoot times the speed enclosed over the box (`jet1_over`). On the power-form branch, traced_wall's face 2 (the plate's cubic patch) against face 7 (that wall continued past its patch) reads 1.6e-11 against the reach 1e-5, and the true corner builds.
+- **Split from the power-form branch** (coordinator, 12-09). pt-062092 lands sampled there, and chamfer_loft_seam's side-face pairs cost x8 (the power-form meet), so that branch is held back.
+- **Tests.**
+  - Added, scx-nurbs-surface: `pole_factor::tests::a_pole_s_frame_is_right_handed_whichever_way_its_normal_points`.
+  - Added, `slice_gap::tests`:
+    - `a_patch_continued_with_c0_joins_is_a_slice_of_its_continuation`
+    - `a_moved_point_bounds_the_gap_and_other_knots_are_no_slice`
+    - `a_patch_continued_along_both_directions_is_its_continuation_cut_back`
+  - Removed: none.
+- Mapping: none (scx's own pole factor and classify, row PF2462). No ledger row moves.
+- sampled: none. retries: none. slow-downs: none measured (see the report's counts). solidcore bugs: none. pin-shape: none.
 ## blend-seams-9 slice 1 as built (12-06, area-blend-seams-9-1): PF101 18823's chain traced whole across smooth seams
 
 - **Found.** Traced across smooth seams (`trace_across_seams`), 18823's chain alone (slope link 61, round link 65, groove
