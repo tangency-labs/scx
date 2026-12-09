@@ -87,6 +87,7 @@ mod shell_pin_cases;
 mod shell_railed_loft;
 mod shell_round_to_hole;
 mod shell_seam;
+mod shell_slot_loft;
 mod shell_smooth_vertex;
 mod shell_spurs;
 mod shell_tight_corner;
