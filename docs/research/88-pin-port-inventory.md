@@ -67995,3 +67995,23 @@ Mapping: none.
 - **Cost** (instructions:u, one pinned core, best of 3, side-channel probes not committed). scx-taper kink probe (12 bodies, build and Full check): 38,169,548,874 -> 38,327,852,160 (+0.41%), the radial searches now run where they stopped at `Enclosure`. `sweep_open` quarter turn (both facings, build and Full check): 1,531,867,891 -> 1,538,063,765 (+0.40%).
 - **Tests.** Added `scx-surface` `enclose::tests::path_sweep_and_drafted_wall_normal_boxes_hold_the_normal` (a twisted line along a line then a quarter arc, over each piece, across the joint, whole and at a point; a drafted two-span cubic over narrow parts, across its knot and at a point: every sampled normal in the box and the point box along the unit normal, same way) and `scx-taper` `general::a_kinks_drafted_walls_have_their_radial_orders_decided` (two cubics kinked 0.3 past the band, round corner: Full check, nothing undecided). Changed `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions`: it asserted one `RadialOrder` `Enclosure` left; now nothing undecided. Removed: none. Local: scx-surface, scx-check, scx-taper, scx-make pass but the two main-break `faces_cross_shared` tests (gate 697).
 - sampled: none. retries: none (the definition's partials are the route for these kinds, chosen from the definition's kind; no fallback). slow-downs: the +0.41% and +0.40% above; corpora not measured here (case-cost per gate batch). solidcore bugs: none. pin-shape: none. Ledger: no row moves (an scx enclosure; the pin has no certified normal box).
+
+## repin-datum-shell-1 port slice 2 as built (12-06, PF2190): a split sphere's rim in a chain of arcs
+
+Pin PR #27161 (Shell: a sphere split with Split Body, notched across its seam, shells closed), group shell-split-sphere
+(1 row, 104 loc). Verified first: the pin's four tests, carried to scx, build on main 3e7fd7bd to the pin's hand values
+with no code change, so the slice is tests and ledger only.
+- `pin offset::offset_executive::periodic_boundary::rim_chain_cut -> scx_offset::seams::clear (replaced by scx design)`:
+  the pin offsets the sphere on its own seam and, when the offset loses that seam, rebuilds the boundary by cutting the
+  closed rim between the two roots (#22792), now also a rim that is a closed chain of edges (#27161). scx turns every
+  wrapping face's seam clear of its loops before the offset (`scx_brep::seam`, research 80 SE1b), so no offset loses its
+  seam and no rim is cut; a rim of several edges is carried by the turn.
+- scx's Split Body cut (intersection with a box above z = -240) leaves the floor rim one closed edge, where the pin's
+  leaves two arcs; the tests put the pin's joint (a quarter turn from the seam) on it with `scx_local::split_edge` so the
+  rim is the pin's chain.
+Tests (ported, `scx-offset` `repin_shells`): `..._with_its_rim_in_two_arcs` (also the kept-above cut with no joint),
+`..._with_its_rim_in_three_or_four_arcs`, `..._with_a_rim_edge_wholly_cut_away` (both sides of the seam's foot, and no
+cavity floor vertex within a degree of the split). Each asserts the body and shell hand values (1e-9), a Solid check
+and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
+`split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
+none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
