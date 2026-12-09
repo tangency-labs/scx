@@ -1298,6 +1298,20 @@ Of the crease block's 20% growth since SD4 was filed, the cause is not the net: 
 
 **Ideas left:** the rest of the first form's saving is in `feet_series`' own sums with exact zero series; taking it needs the decisions it moved understood first. `feet_series` solves the feet's coefficient `k` by running the whole system again to order `k + 1` (orders 2 to 6, then 6 again for the station), about 2.5 times the work of one system at full order; an incremental (relaxed) series would remove most of it, but it changes every enclosure's rounding. `decide` tries more spans that come out over than within (SD46's probe), and each try is a full certificate.
 
+### Survey: a pair whose pieces meet is not halved (blend-series-cost-2 slice 1, 2026-12-06, SD288)
+
+scx `area-blend-series-cost-2-1` against main 49431e48d, user-mode instructions on one pinned core, the whole difftest case (test profile). SSI27-1 (row PF700) halves every pair of the survey up to 64 times before the critical trial, so that pairs the trial cannot finish (a bent tube's walls) are dropped first; a crossing pair paid those tries and then its trial answered it anyway. `Survey::meet` now runs first: a Gauss-Newton descent on `S_A - S_B` from the pair's middles, which stops at a point of each piece within the coincidence of the other's (certified by interval jets). Every proof of apartness drops only pieces more than the coincidence apart in the reals, and some part of every halving holds both points, so such a pair can never be halved apart: its halving is skipped. No answer changes. On the crease block, of 2,790 pairs that reached the halving, 501 now meet (27,733 halving tries saved, about 55 each), 1,560 are halved apart as before (11,262 tries), and 729 are neither (41,321 tries: pieces about 1 mm long whose nearest points are 0.005 to 0.17 mm apart, which 64 parts do not prove; their trial answers them).
+
+| Case | main | branch | Change |
+|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` (fillets, whole case) | 182.68G | 166.19G | -9.0% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round*` (fillets, three cases) | 115.59G | 115.86G | +0.23% |
+| `968-loft-hollow-elbow*` (booleans, two cases) | 12.641G | 12.732G | +0.72% |
+
+The elbows' pairs are apart, so the descent finds no point and costs its few steps per pair before halving proves them (ssi units 6,588 -> 6,785 in `a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`).
+
+**Ideas left:** the 729 pairs neither met nor halved apart take more than half the halving tries left; halving them is wasted whenever their trial answers them, but which pairs those are is not known before the trial.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

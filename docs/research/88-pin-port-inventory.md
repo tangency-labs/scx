@@ -71771,6 +71771,28 @@ Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base 
 - tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
 - sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
 
+## blend-series-cost-2 slice 1 as built (2026-12-06)
+
+SD288, tier P late. No pin function is ported; no ledger row moves.
+
+- **What.** scx-ssi `Survey::loops` runs `Survey::meet` before `Survey::apart_by_halving` (SSI27-1, PF700): a
+  least-norm Gauss-Newton descent on `S_A(u, v) - S_B(s, t)` from the pair's middles, clamped into the pieces' uv,
+  `PATIENCE` and `DESCENT` as the valley search's `descend`. It answers `true` only at a point pair whose certified
+  distance (interval jets, rounded up) is within the coincidence. Every proof of `Candidates::apart` and
+  `apart_along` drops a pair only when its pieces are apart by more than the coincidence in the reals, and every
+  part halving makes keeps the part pair holding both points, so halving could only answer `false`: it is skipped.
+  `false` proves nothing and halving runs as before. Decided up front; not a retry. No answer changes; only the
+  budget units differ (fewer on crossing pairs, a few more on pairs proved apart).
+- **Costs** (docs/13, "Survey: a pair whose pieces meet is not halved"): crease block 182.68G -> 166.19G (-9.0%),
+  1207 bar cases +0.23%, 968 elbows +0.72% (the descent's steps on pairs that are apart).
+- **Measured, not acted on:** on the crease block 729 of 2,790 halved pairs neither meet nor halve apart (41,321
+  tries, about 57 each), more than half of the halving left.
+- Tests: `loops::tests::a_crossing_pair_meets_and_a_parallel_pair_does_not` (the sloped sheet crosses the arched
+  one along `y = 0.6 x^2 - 0.4`: `meet` holds and halving fails; two parallel sheets 0.0089 apart: `meet` fails).
+  `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`'s unit bound moves 6,700 -> 6,800
+  (6,588 -> 6,785 measured: the descent's steps). None removed.
+- sampled: none. retries: none. slow-downs: 968 elbows +0.72%, 1207 bar +0.23% (the descent on apart pairs).
+  solidcore bugs: none. pin-shape: none.
 ## PF2562 as built (12-06, area-torus-box-1): a torus piece's side read about the axis turned to it
 
 **What.** `scx_surface::recognize::agree::opposed` (the side proof of PF2065 and PF2537) left
