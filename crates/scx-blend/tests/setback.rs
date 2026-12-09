@@ -16,8 +16,8 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, Corner, HoleError, Monotone, ScaleClaim, ScaleFound,
-    ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackHole, Size, SpringForm,
-    open_scale, plan, scaled_options, search_scale, setback_hole,
+    ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackError, SetbackHole, Size,
+    SpringForm, open_scale, plan, search_scale, setback_hole,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
@@ -270,13 +270,14 @@ fn the_hole_closes_in_one_loop_of_sections_and_springs() {
 }
 
 #[test]
-fn a_setback_at_the_least_pinches_and_the_open_scale_is_proved() {
+fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
     let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
     let plan = planned(&body, &asks);
     let corner = corner_of(&plan, 3);
-    // x's least is 3, z's rail on y = 10: asked there, the spring from x to z has no room
+    // x's least is 3, z's rail on y = 10: asked there, the rails cross at their ends, so it
+    // does not reach past the crossing (the pin's `RailsCross`, #28329)
     let opts = BlendOptions {
         setbacks: vec![SetBack {
             edge: x,
@@ -286,28 +287,35 @@ fn a_setback_at_the_least_pinches_and_the_open_scale_is_proved() {
         ..BlendOptions::default()
     };
     let err = setback_hole(&body, &plan, &asks, corner, &opts).unwrap_err();
-    assert!(matches!(err, HoleError::Pinched { .. }), "{err:?}");
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-    // room along x is 3k - 3, so the least thousandth is 1.001, proved by monotonicity
-    let found = open_scale(&body, &plan, &asks, corner, &opts, ScaleGrid::THOUSANDTHS).unwrap();
-    let ScaleFound::At {
-        index,
-        scale,
-        claim,
-    } = found.found
-    else {
-        panic!("{found:?}")
+    let HoleError::Setback(SetbackError::TooShort { edge, least }) = err else {
+        panic!("{err:?}")
     };
-    assert_eq!(index, 1001);
-    assert!((scale - 1.001).abs() <= 1e-15);
-    assert!(matches!(claim, ScaleClaim::Proved(ScaleProof::Monotone(_))));
-    assert!(found.attempts <= 12, "{}", found.attempts);
-    // the hole at that scale: every setback 1.001 times its own
-    let at = scaled_options(&body, &plan, &asks, corner, &opts, scale).unwrap();
-    let hole = setback_hole(&body, &plan, &asks, corner, &at).unwrap();
-    for (e, d) in [(x, 3.0), (y, 3.5), (z, 4.5)] {
+    assert_eq!(edge, x);
+    assert!((least.mm() - 3.0).abs() < 1e-9, "{least:?}");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    // just past it (the pin's least to try, a millionth past) the hole is placed at once: the
+    // spring from x to z has its room, and the open scale is the grid's first
+    let past = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: x,
+            vertex: None,
+            distance: mm(3.000_003),
+        }],
+        ..BlendOptions::default()
+    };
+    let found = open_scale(&body, &plan, &asks, corner, &past, ScaleGrid::THOUSANDTHS).unwrap();
+    assert_eq!(
+        found.found,
+        ScaleFound::At {
+            index: 1000,
+            scale: 1.0,
+            claim: ScaleClaim::Proved(ScaleProof::GridStart),
+        }
+    );
+    let hole = setback_hole(&body, &plan, &asks, corner, &past).unwrap();
+    for (e, d) in [(x, 3.000_003), (y, 3.5), (z, 4.5)] {
         let s = hole.setbacks.iter().find(|s| s.edge == e).unwrap();
-        assert!((s.chosen.mm() - d * 1.001).abs() <= 1e-12, "{e:?}");
+        assert!((s.chosen.mm() - d).abs() <= 1e-12, "{e:?}");
     }
     // at the default setbacks the hole is open at the grid's first scale
     let first = open_scale(
