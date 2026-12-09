@@ -69,7 +69,7 @@ pub mod units;
 pub mod vector2d;
 pub mod vector3d;
 
-pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
+pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded};
 pub use error::{NumError, NumFailure, Result};
 pub use hash::{Rng, mix};
 pub use units::{Accuracy, Length, ParamTol, Resolution, coincident};
