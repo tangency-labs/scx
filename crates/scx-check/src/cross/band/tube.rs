@@ -226,16 +226,9 @@ pub(super) fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
         runs.push(best);
         k = end;
     }
-    let mut boxes: Vec<Extent2d> = Vec::new();
-    for b in runs {
-        let fresh = boxes.iter().fold(vec![b], |left, &done| {
-            left.into_iter()
-                .flat_map(|x| super::super::corner::less(x, done))
-                .collect()
-        });
-        boxes.extend(fresh);
-    }
-    boxes
+    // perf: the union laid disjoint by one sweep, about one box a run where cutting each run
+    // by those before left up to three (row `SD249`).
+    super::super::corner::union_of(&runs)
 }
 
 impl Tube<'_> {

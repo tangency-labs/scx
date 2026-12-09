@@ -360,6 +360,7 @@ mod corner;
 mod fan;
 mod narrow;
 mod side;
+mod wedge;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -2118,7 +2119,15 @@ impl Follow<'_> {
             if sigma != 0.0
                 && let Some(k) = first_knot_in(self.on, sa.min(sb), sa.max(sb))
             {
-                let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
+                // The cut's `t` is where `c` comes nearest `on(k)` (Newton's method from the
+                // linear guess), not the guess itself: where `s` runs unevenly along `t`
+                // between the samples, the guess's `c(t)` lies further than `tol` from
+                // `on(k)`, and no halving lowers a piece's bound below that end's gap
+                // (PF2426: every knot piece of a knot-dense traced branch halved to
+                // [`FOLLOW_SPLITS`], the check out of budget at any limit).
+                let guess = (ta + (k - sa) / sigma).clamp(ta, tb);
+                let near = toward(self.c, self.on.point(k), guess);
+                let tk = if ta < near && near < tb { near } else { guess };
                 if ta < tk && tk < tb {
                     stack.push(((tk, k), (tb, sb), depth));
                     stack.push(((ta, sa), (tk, k), depth));
@@ -3321,14 +3330,20 @@ impl Pair<'_> {
             depth: whole(),
             why,
         };
-        // Each item's tangent hold, if any (rows PF2062 and PF2206, [`fan`]); the points keep
-        // [`kept`]'s radii.
+        // Each item's tangent hold, if any (rows PF2062, PF2077 [`wedge`] and PF2206
+        // [`fan`]); the points keep [`kept`]'s radii.
         let mut own = Vec::with_capacity(items.len());
         for it in items {
-            let hold = match self.tangent_hold(it, budget, stop).and_then(|h| match h {
-                Some(h) => Ok([Some(h), None]),
-                None => self.fan_hold(it, budget, stop),
-            }) {
+            let hold = match self
+                .tangent_hold(it, budget, stop)
+                .and_then(|h| match h {
+                    Some(h) => Ok(Some(h)),
+                    None => self.wedge_hold(it, budget, stop),
+                })
+                .and_then(|h| match h {
+                    Some(h) => Ok([Some(h), None]),
+                    None => self.fan_hold(it, budget, stop),
+                }) {
                 Ok(h) => h,
                 Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
                 Err(Halt::Exhausted) => return Ok(open(Why::Exhausted)),
@@ -4226,6 +4241,34 @@ mod tests {
         assert_eq!(fresh.used(), 0);
     }
 
+    /// A line followed by a knot-dense copy of it whose parameter runs unevenly (its foot of
+    /// `c(t)` is `sqrt(t)`): each knot cut is put where the line comes nearest the knot's
+    /// point, so every piece is bounded at once, within two units a knot span, and nothing
+    /// is left unbounded. With the cut at the linear guess between the samples its end lay
+    /// far off the line, each knot piece was halved [`FOLLOW_SPLITS`] times and left a run,
+    /// and the limit ran out (PF2426: unlimited, over 16 minutes in a debug build).
+    #[test]
+    fn an_unevenly_run_knot_dense_curve_is_bounded_at_its_knots() {
+        const SPANS: usize = 512;
+        let c = dense_line(1);
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=SPANS)
+            .map(|i| i as f64 / SPANS as f64)
+            .map(|s| [8.0 * s * s, 0.0, 0.0])
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s * s, s))
+            .collect();
+        let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
+        let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut budget, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+    }
+
     /// What of `c` follows none of `rim`.
     fn beside(c: &Curve, rim: &Bound<'_>) -> Vec<(f64, f64)> {
         let Curve::Nurbs(n) = c else {
@@ -4665,6 +4708,96 @@ mod tests {
         assert!(matches!(hold, Ok(None)), "{hold:?}");
         let got = pair.touch(&[whole], &[], &mut budget, &stop);
         assert!(!matches!(got, Ok(Outcome::Clean)), "{got:?}");
+    }
+
+    /// Row PF2077: a line through a corner of a face, leaving it outside its corner at 20
+    /// degrees from one rim, lies within the allowance of the face for about `a / sin 20deg`
+    /// from the vertex, past the vertex's radius: the touch search reports it, and the wedge
+    /// hold, proved on the face's own distance, holds it at the vertex. A second item truly
+    /// inside the face within the hold is still reported (the hold is the line's own), and a
+    /// line leaving into the corner gets no hold.
+    #[test]
+    fn a_line_leaving_a_corner_outside_the_face_is_held_there_alone() {
+        let doc = Document::default();
+        let Some(frame) = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X) else {
+            panic!("frame")
+        };
+        let Ok(made) = scx_testkit::bodies::made::block(&frame, [Length::from_mm(1.0); 3], &doc)
+        else {
+            panic!("block")
+        };
+        let body = made.body;
+        let Some(face) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        else {
+            panic!("a block has a plane face")
+        };
+        let Some(bb) = bounds(face) else {
+            panic!("the face has edges")
+        };
+        let Some(q) = bb.first().map(|b| b.curve.point(b.over.min())) else {
+            panic!("a corner")
+        };
+        let allowed = 1e-5;
+        let rv = body.resolution().zone().mm() + 2.0 * allowed;
+        let pair = Pair {
+            body: &body,
+            faces: [face, face],
+            bounds: [bb.clone(), bb],
+            caps: [face, face].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 2.0 * allowed,
+            kept: vec![(q, rv)],
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let Some([t1, t2]) = pair.rims_at(0, q, rv - allowed) else {
+            panic!("two rims at the corner")
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let turn = |deg: f64, away: f64| {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            t1 * c + t2 * (away * s)
+        };
+        let Ok(out) = scx_curve::Line::new(q, turn(20.0, -1.0)) else {
+            panic!("a line")
+        };
+        let out = Curve::Line(out);
+        let reach = allowed / fmath::sin(20.0_f64.to_radians());
+        let item = Item::on(&out, 0.0, 100.0 * reach);
+        // Without the hold, the stretch past the vertex's radius is a touch.
+        let bare = pair.search(&[item], allowed, &mut budget, &stop);
+        assert!(matches!(bare, Ok(Outcome::Over { .. })), "{bare:?}");
+        let hold = pair.wedge_hold(&item, &mut budget, &stop);
+        let Ok(Some((at, r))) = hold else {
+            panic!("{hold:?}")
+        };
+        assert_eq!(at, q);
+        assert!(r > reach && r < 100.0 * reach, "{r} vs {reach}");
+        let held = pair.touch(&[item], &[], &mut budget, &stop);
+        assert!(matches!(held, Ok(Outcome::Clean)), "{held:?}");
+        // A short piece across the corner's bisector, a third of the hold's radius out: in the
+        // face by far more than the allowance.
+        let Ok(chord) = scx_curve::Line::new(q + turn(45.0, 1.0) * (r / 3.0), t1 - t2) else {
+            panic!("a line")
+        };
+        let chord = Curve::Line(chord);
+        let second = Item::on(&chord, -r / 10.0, r / 10.0);
+        let both = pair.touch(&[item, second], &[], &mut budget, &stop);
+        assert!(matches!(both, Ok(Outcome::Over { .. })), "{both:?}");
+        // A line leaving into the corner: no hold.
+        let Ok(inward) = scx_curve::Line::new(q, turn(30.0, 1.0)) else {
+            panic!("a line")
+        };
+        let inward = Curve::Line(inward);
+        let into = Item::on(&inward, 0.0, 100.0 * reach);
+        let none = pair.wedge_hold(&into, &mut budget, &stop);
+        assert!(matches!(none, Ok(None)), "{none:?}");
     }
 
     /// A boundary scored against a face of a surface the pair shares (module doc, "Coincident

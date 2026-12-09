@@ -151,6 +151,13 @@ impl Resolution {
         self.0
     }
 
+    /// The zone as an accuracy: what a certificate held to the zone is asked for (a
+    /// resolution is finite and above 0, so it is always one).
+    #[must_use]
+    pub const fn zone_accuracy(self) -> Accuracy {
+        Accuracy(self.0)
+    }
+
     /// The section tolerance, twice the zone (solidcore's `xsect_tol3d`): how far a
     /// computed intersection may stand from each of the entities it lies on.
     #[must_use]

@@ -581,3 +581,72 @@ fn a_ruled_net_partly_in_the_plane_is_its_extrusion() {
         "{a:?} {b:?}"
     );
 }
+
+/// Row PF2077: a half circle of radius 2 (a conic generator) swept aslant along `(3, 1, 2)`,
+/// an oblique extrusion no quadric holds, cut by planes along the sweep in closed form, on its
+/// exact rational arcs: the plane tangent to the surface along the slide of `(0, 2, 0)` meets
+/// it in that one line, a tangent contact; the plane `x = 3 y` through the axis crosses it
+/// along the slide of the half circle's point there.
+#[test]
+fn a_conic_slid_aslant_is_cut_along_its_slide_in_closed_form() {
+    let along = Vec3::new(3.0, 1.0, 2.0);
+    let Ok((generator, range, _)) = scx_surface::Generator::conic_arc(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 2.0, 0.0),
+        Extent1d::new(0.0, core::f64::consts::PI).unwrap(),
+    ) else {
+        panic!("a half circle")
+    };
+    let v = Extent1d::new(0.0, 1.0).unwrap();
+    let e = Extrusion::from_generator(&generator, range, along, v).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+    let se = rect(range.min(), 0.0, range.max(), 1.0);
+    // Tangent along the slide of `(0, 2, 0)`: the plane holding the circle's tangent there
+    // and the sweep, normal `(0, 2, -1)`.
+    let top = Point3::new(0.0, 2.0, 0.0);
+    let p = plane(top, Vec3::new(0.0, 2.0, -1.0), Vec3::new(1.0, 0.0, 0.0));
+    let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (curves.len(), points.len()),
+        (1, 0),
+        "{curves:?} {points:?}"
+    );
+    let c = &curves[0];
+    assert_eq!(c.contact, Contact::Tangent);
+    let [a, b] = ends(c);
+    let [lo, hi] = if a.z < b.z { [a, b] } else { [b, a] };
+    assert!(
+        (lo - top).length() <= 1e-9 && (hi - (top + along)).length() <= 1e-9,
+        "{c:?}"
+    );
+    // Across the half circle at its point on `x = 3 y`, `(3, 1) 2 / sqrt(10)`.
+    let p = plane(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, -3.0, 0.0),
+        Vec3::new(3.0, 1.0, 0.0),
+    );
+    let got = intersect(&s, &se, &p, &rect(-9.0, -9.0, 9.0, 9.0), acc(), res());
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (curves.len(), points.len()),
+        (1, 0),
+        "{curves:?} {points:?}"
+    );
+    let c = &curves[0];
+    assert_eq!(c.contact, Contact::Transversal);
+    let at = Point3::new(3.0, 1.0, 0.0);
+    let at =
+        Point3::new(0.0, 0.0, 0.0) + (at - Point3::new(0.0, 0.0, 0.0)) * (2.0 / 10.0_f64.sqrt());
+    let [a, b] = ends(c);
+    let [lo, hi] = if a.z < b.z { [a, b] } else { [b, a] };
+    assert!(
+        (lo - at).length() <= 1e-9 && (hi - (at + along)).length() <= 1e-9,
+        "{c:?}"
+    );
+}

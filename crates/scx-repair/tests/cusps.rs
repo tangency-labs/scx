@@ -625,6 +625,10 @@ fn a_sharp_end_is_split_off() {
 /// edit may move the curve by; `Skip` lists it and leaves the body as it was. Its pcurve
 /// (the curve's own `x` and `y`) has the bump's sharp turn too, which the 2D path (slice 3)
 /// reads as a second item and refuses as well (`TrimFails`): two skips, both on the edge.
+/// The 3D path's last candidate is refused in its trim sync (`TrimFails`): every fit of the
+/// pcurve against it within the tolerance has the bump's sharp turn, which the sync refuses
+/// before the certify (the pin's `validate_2d_uv_trim_candidate` order, repair-cusps-5; it was
+/// `StillFails` from the certify of a candidate whose sharp fit the sync took).
 /// The refusal of the bump (60-95 s before PF2407: the check on the split's pieces, whose
 /// derivative enclosures over short pieces of the knot cluster were loose) now runs in a
 /// few seconds, so it runs in CI again.
@@ -647,7 +651,7 @@ fn a_3d_cusp_beyond_tolerance_is_refused() {
     assert_eq!(
         causes,
         [
-            CuspCause::StillFails { edge: first },
+            CuspCause::TrimFails { edge: first },
             CuspCause::TrimFails { edge: first }
         ],
         "{:?}",
