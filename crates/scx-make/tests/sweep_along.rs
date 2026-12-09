@@ -215,6 +215,42 @@ fn a_twisted_square_has_the_prism_volume() {
     assert_near(measure(&made.body).volume, 4000.0, "volume");
 }
 
+/// The twisted square at each accuracy: its walls' net rows stand 4.757e-6 off the walls
+/// (the nets' bound at the document's tolerance), and its uses record that, so the volume's
+/// stated error holds the closure's tube, about 2.4e-8, at every accuracy asked (SD252): it
+/// still covers the prism's 4000, and never falls below the tube.
+#[test]
+fn a_twisted_square_s_error_covers_the_prism_at_each_accuracy() {
+    let r = region(square(5.0), Vec::new());
+    let made = sweep(
+        &r,
+        &base(),
+        &up(40.0),
+        &shaped(FRAC_PI_2, 1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let want = 4000.0;
+    for acc in [1e-6, 1e-9] {
+        let m = mass(
+            &made.body,
+            &MassSpec::new(RelAccuracy::new(acc).unwrap()),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let miss = (m.volume - want).abs();
+        assert!(miss <= acc * want, "{acc:e}: {} against {want}", m.volume);
+        assert!(
+            miss <= m.error.volume.max(1e-13 * want),
+            "{acc:e}: miss {miss:e} not covered by the error {:e}",
+            m.error.volume
+        );
+        assert!(m.error.volume >= 1e-8, "{acc:e}: the tube is in the error");
+    }
+}
+
 #[test]
 fn a_profile_reaching_the_axis_is_refused_by_name() {
     // (a helix piece is skinned: `sweep_skin.rs`)
