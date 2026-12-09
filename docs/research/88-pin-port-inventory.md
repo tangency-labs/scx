@@ -68711,3 +68711,11 @@ edge in one direction with bend 0) was asked to order faces that have no order.
   before the heal. Only pairs that were `FacesTangent` reach it.
 - retries: none. slow-downs: +8.8M on the case above, a pair now decided instead of left undecided. sampled: none.
   solidcore bugs: none. pin-shape: none (scx-check's own classifier; the pin has no such rule).
+- CI on the first tip found what the rule now reads: four fillets_pin_tests bodies (pin test
+  `smooth_end_across_sloped_step_builds_without_crossed_faces`, both mirrors, r 5 and 15), each a
+  `FacesTangent` warning before, are `FacesCross`. The cheek's side face (plane x = 4 or 16) keeps the slope
+  segment from the step down to the round's section arc as an edge it shares with the round's end cap, and the cap
+  covers the whole lens between the corner lines and the arc. So below the step the two faces doubly cover the lens,
+  with void on both sides, up to 2.83 mm deep at r 15. That is a true overlap and the volume hides it. A pin probe of
+  the mirror r 15 body shows the pin trims the side face at the arc and caps only above the step (y >= 0). So the
+  pin is right and scx's blend is wrong: row PF2525, listed in checks::KNOWN for the four cases. No docs/12 entry.
