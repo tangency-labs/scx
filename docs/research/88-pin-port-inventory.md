@@ -71128,3 +71128,63 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 - sampled: as slice 1 (`Owed::GuidedFit`). retries: none. slow-downs: none (new capability).
   solidcore bugs: `degenerate-row-test-depends-on-position` (the dissolved patches' equal-length
   corners). pin-shape: none.
+
+## forms-rechart-2 slice 2 as built (12-06, area-forms-rechart-1-2): PF2543, the fitted subdivision makers
+
+- **What.** `scx_make::nurbs_sheet_recharted(surface, trim, tolerance, cx) -> Made<Chart>`,
+  SolidCraft's `tspline.rs` `fitted_nurbs_sheet`, `fitted_nurbs_region_sheet` and their
+  `recharted`: a tolerance outside `[0, 1]` mm is refused (`RechartError::Tolerance`); a net
+  whose four domain corners are regular (both first partials have a direction and are more than
+  half a degree from parallel, the pin's `transverse_sine` test) is `nurbs_sheet_on_plane`'s
+  sheet (a plane face where the net is proved planar, else the net's own); a net with a corner
+  that is not regular is the plane face where proved planar, else the [`rechart`] of the trim
+  (the whole domain's box, a `Bound::Box`, or a `Bound::Region` with one outer loop of lines; a
+  hole or an arc is refused by name, `RechartError::Forms`). All answers but the rechart's
+  fitted chart are `Chart::Exact`.
+- **Route up front.** The pin builds the net's sheet first, runs its planar-support pass on it
+  and hands it to `rechart_tensor`, which uses it only on its fit path. Here the corners are read
+  first: a regular net is built once by `nurbs_sheet_on_plane`; a singular one asks the plane
+  test alone (`face_nurbs::planar_sheet`, split out of `nurbs_sheet_on_plane`, builds nothing
+  unless planar) and then builds only its charts. Same answers, no discarded sheet.
+- **Pole corner (test gap (b)).** A corner whose partial vanishes is not regular, so the maker
+  recharts, as the pin's `recharted` does; it is not singular in `singular_corner`'s sense (its
+  partials have no direction to compare), so both the pin's `rechart_tensor` and scx's
+  `rechart` find no pole atlas and quarter the domain, each quarter its exact restriction. The
+  pin then SMLib-checks each quarter (`checked_rechart`); scx does not check (ops don't
+  self-check) and the test holds the result: four exact faces, the pole quarters' sides
+  collapsed, the net sheet's area, no finding (the pole quarters' meeting at the pole is left
+  undecided, as test gap (c)). Same route as the pin, now held by a test.
+- **Mapping.** `tspline.rs fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`, `recharted` ->
+  `scx_make::nurbs_sheet_recharted` (whole). `planar_supported` on this path -> replaced by
+  `nurbs_sheet_on_plane` / `face_nurbs::planar_sheet` (already in scx). The pin's
+  `boundaries: &[Vec<[f64; 2]>]` (one wire) -> scx's `Bound` (its region's outer loop).
+- **Tests** (scx-make `tests/rechart.rs`), pin tests in `tspline.rs`:
+  - `sculpted_open_subdivision_charts_retain_their_rim_and_pass_native_checks` ->
+    `sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins` (exact, rim kept, 20 faces
+    and 44 curve edges sewn, no finding on the sewn sheet; each patch's own atlas is checked by
+    slice 1's `singular_subdivision_..._raised_*`).
+  - `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` ->
+    `dissolved_cube_sheets_take_exact_pole_charts_and_close` (exact, one closed 38-face solid
+    whose only findings are the four known `DegenerateRow`s, ruling PF2543 12-09).
+  - `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports` ->
+    `a_sharp_thickened_subdivision_sheet_closes_with_its_height` (Full: no finding).
+  - `fitted_planar_tensor_sheets_use_regular_supports_with_exact_rational_trims` ->
+    `a_planar_subdivision_patch_is_a_plane_face` (whole and diamond, plane face, Full-clean;
+    the rational edge forms are `nurbs_sheet_on_plane`'s, already tested in `face_nurbs.rs`).
+  - `planar_support_never_flattens_a_nonplanar_tensor_interior` ->
+    `a_hair_raised_net_keeps_its_net_and_bad_budgets_are_refused`.
+  - `planar_support_keeps_curvature_when_translated_far_along_the_plane`,
+    `oblique_trim_edges_share_the_region_extraction_budget`: already covered
+    (`face_nurbs.rs`, not the rechart path).
+  - `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`: slice 1.
+  - New: `a_pole_corner_takes_four_exact_quarters` (gap (b)).
+  - The long Full checks (the subdivision atlases, the dissolved solid, the sewn sculpted sheets)
+    start early in nextest (`.config/nextest.toml` priority 70).
+- **Cost.** Op-only, instructions:u, best of 3 on one pinned core (one host, minus the
+  fixtures): a regular bicubic through `nurbs_sheet_recharted` 0.235 M against 0.217 M through
+  `nurbs_sheet_on_plane` (+17 k, the four corner jets: the pin's `recharted` asks the same
+  test); the pole bicubic (four quarters stitched) 5.16 M. The pin's ops link SMLib and are not
+  measured.
+- sampled: none new (the rechart's fitted chart stays `Owed::GuidedFit`). retries: none.
+  slow-downs: none known (new capability; +17 k on a regular net, the pin's own corner test).
+  solidcore bugs: none new. pin-shape: none.

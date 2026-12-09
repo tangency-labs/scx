@@ -109,22 +109,35 @@ pub fn nurbs_sheet_on_plane(
     trim: Option<&Bound>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<FaceId>, MakeError> {
+    if let Some(sheet) = planar_sheet(&surface, trim, cx)? {
+        return Ok(sheet);
+    }
+    let doc = *cx.doc;
+    let whole = Bound::Box(surface.domain());
+    let nurbs = Arc::new(surface).with_smooth_periods();
+    nurbs_face(
+        &Surface::Nurbs(Arc::clone(&nurbs)),
+        &nurbs,
+        trim.unwrap_or(&whole),
+        &mut cx.budget(),
+        doc,
+    )
+}
+
+/// The plane face of [`nurbs_sheet_on_plane`] where the net is proved planar, else `None`
+/// (nothing built).
+pub(crate) fn planar_sheet(
+    surface: &NurbsSurface<3>,
+    trim: Option<&Bound>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made<FaceId>>, MakeError> {
     let doc = *cx.doc;
     cx.stop.check()?;
     let whole = Bound::Box(surface.domain());
     let bound = trim.unwrap_or(&whole);
     let mut budget = cx.budget();
-    if let Some((body, faces)) = plane_sheet(&surface, loops(bound, doc)?, &mut budget, doc)? {
-        return Ok(Made { body, faces });
-    }
-    let nurbs = Arc::new(surface).with_smooth_periods();
-    nurbs_face(
-        &Surface::Nurbs(Arc::clone(&nurbs)),
-        &nurbs,
-        bound,
-        &mut budget,
-        doc,
-    )
+    Ok(plane_sheet(surface, loops(bound, doc)?, &mut budget, doc)?
+        .map(|(body, faces)| Made { body, faces }))
 }
 
 /// The surface of a face on `nurbs`: periodic in each direction its ends are proved one curve
