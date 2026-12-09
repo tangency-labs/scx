@@ -45,7 +45,15 @@
 //! whose bends part) the strip is cut **wide**,
 //! `allowed - acc`: every point in it has `sd` at most `allowed`, and nothing there
 //! crosses (row `PF81`: such faces are otherwise searched along their whole common rim,
-//! where they part more slowly than the tolerance resolves). Other pairs cut every strip
+//! where they part more slowly than the tolerance resolves). So too, on a pair that shares
+//! vertices and no edge, each side that is a curve edge's pcurve ending at a shared vertex
+//! (row `PF2470`): two drafted walls either side of a kink's corner face meet only at its
+//! bottom vertex, within a wedge about `1e-5` radians wide, far inside what the corner's
+//! ball can resolve ("Shared corners" below), and their nets' pads leave no narrow strip,
+//! so the asks met the near-coincident walls at the vertex and refused there. Cut wide,
+//! each wall's strip along its corner edge holds every point that close to its boundary
+//! (the proof above), and what is left of the two is apart by about twice the strip.
+//! Chosen from the topology before anything is asked. Other pairs and sides cut every strip
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
@@ -890,11 +898,37 @@ fn pair(
                 .entry((f.id(), false))
                 .or_insert_with(|| band::axis_speeds(net, bx))
         });
+        // On a pair meeting only at shared vertices, the sides along the curve edges that end
+        // there are cut wide (module doc, "Rim strips"; row PF2470), chosen from the topology
+        // before anything is asked.
+        let at_corners: Vec<VertexId> = if shared.is_empty() {
+            corners(body, a, b).iter().map(|k| k.vertex).collect()
+        } else {
+            Vec::new()
+        };
+        let corner_wide = on_net.map(|acc| (allowed - acc).max(0.0));
+        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
         let (Some(ia_box), Some(ib_box)) = (
-            inner(a, &nets[0], ea, face_speeds[0].as_ref(), narrow[0], wide[0])
-                .and_then(|x| narrow::less(x, &ends[0])),
-            inner(b, &nets[1], eb, face_speeds[1].as_ref(), narrow[1], wide[1])
-                .and_then(|x| narrow::less(x, &ends[1])),
+            inner(
+                a,
+                &nets[0],
+                ea,
+                face_speeds[0].as_ref(),
+                narrow[0],
+                wide[0],
+                at_a,
+            )
+            .and_then(|x| narrow::less(x, &ends[0])),
+            inner(
+                b,
+                &nets[1],
+                eb,
+                face_speeds[1].as_ref(),
+                narrow[1],
+                wide[1],
+                at_b,
+            )
+            .and_then(|x| narrow::less(x, &ends[1])),
         ) else {
             // A face wholly within its strips (or its narrow ends) scores within them
             // everywhere.
@@ -1718,7 +1752,11 @@ enum Cut {
 /// `|S_v|`) over `uv` (`axes`, [`band::axis_speeds`] of `s` over `uv`: [`Surface::along`]
 /// on the three axes); `uv` whole when that bound is not finite (`axes` `None`). A sheet's
 /// free edge counts as a seam here, which cuts less. `s` is the face's surface as the pair is
-/// asked (a blend's exact net, [`as_asked`]).
+/// asked (a blend's exact net, [`as_asked`]). `corner` is `(w, vertices)`: a side whose
+/// strip at `w` holds the whole pcurve of a curve edge ending at one of `vertices` is cut
+/// at `w` where it is cut wide (module doc, "Rim strips", row `PF2470`): the same proof as
+/// the wide strip, for a pair meeting only at those vertices.
+#[allow(clippy::too_many_arguments)]
 fn inner(
     face: Face<'_>,
     s: &Surface,
@@ -1726,6 +1764,7 @@ fn inner(
     axes: Option<&band::AxisSpeeds>,
     narrow: f64,
     wide: f64,
+    corner: (f64, &[VertexId]),
 ) -> Option<Extent2d> {
     let Some(axes) = axes else {
         return Some(uv);
@@ -1745,6 +1784,41 @@ fn inner(
     };
     let (hn, hw) = (width(narrow), width(wide.max(narrow)));
     let spans = [uv.x_interval(), uv.y_interval()];
+    // Each side's wide width: `wide`, or the corner's along a curve edge ending at one of its
+    // vertices whose pcurve lies wholly in that strip.
+    let mut hw = hw.map(|w| [w; 2]);
+    let (corner_w, at_corners) = corner;
+    if !at_corners.is_empty() {
+        let hc = width(corner_w.max(wide).max(narrow));
+        for u in face.uses() {
+            let e = u.edge();
+            if !e.ends().iter().any(|v| at_corners.contains(v)) {
+                continue;
+            }
+            let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
+                (e.shape(), u.geom())
+            else {
+                continue;
+            };
+            let en = curve.enclose_over(interval.min(), interval.max());
+            for ((w, x), (along, c)) in hw
+                .iter_mut()
+                .zip(&spans)
+                .zip([(en.x, hc[0]), (en.y, hc[1])])
+            {
+                if !along.is_finite() {
+                    continue;
+                }
+                let [low, high] = w;
+                if along.hi <= x.min() + c {
+                    *low = low.max(c);
+                }
+                if along.lo >= x.max() - c {
+                    *high = high.max(c);
+                }
+            }
+        }
+    }
     let domain = s.domain();
     // Per direction, how its low and high sides may be cut: never on a face with no loop,
     // nor across a closed direction the box spans a whole period of.
@@ -1795,7 +1869,8 @@ fn inner(
                 sides.iter_mut().zip(&spans).zip(dirs).enumerate()
             {
                 let near = |h: f64| [along.lo <= x.min() + h, along.hi >= x.max() - h];
-                for (cut, wide_near) in side.iter_mut().zip(near(w)) {
+                let wide_near = [along.lo <= x.min() + w[0], along.hi >= x.max() - w[1]];
+                for (cut, wide_near) in side.iter_mut().zip(wide_near) {
                     if wide_near && *cut == Cut::Wide {
                         *cut = Cut::Narrow;
                     }
@@ -1821,12 +1896,12 @@ fn inner(
         .iter_mut()
         .zip(spans.iter().zip(sides).zip(hw.into_iter().zip(hn)))
     {
-        let by = |c: Cut| match c {
+        let by = |c: Cut, w: f64| match c {
             Cut::Wide => w,
             Cut::Narrow => h,
             Cut::Whole => 0.0,
         };
-        let (a, b) = (x.min() + by(low), x.max() - by(high));
+        let (a, b) = (x.min() + by(low, w[0]), x.max() - by(high, w[1]));
         if a > b {
             return None;
         }
@@ -2277,10 +2352,25 @@ impl Follow<'_> {
                 // [`FOLLOW_SPLITS`], the check out of budget at any limit).
                 let guess = (ta + (k - sa) / sigma).clamp(ta, tb);
                 let near = toward(self.c, self.on.point(k), guess);
-                let tk = if ta < near && near < tb { near } else { guess };
-                if ta < tk && tk < tb {
-                    stack.push(((tk, k), (tb, sb), depth));
-                    stack.push(((ta, sa), (tk, k), depth));
+                // A foot at or past an end of the piece: `on` steps back along `c` there,
+                // and the knot is that end's `s` instead of the end's own (any `s(t)`
+                // bounds the distance, and it need not be continuous at a node). The piece
+                // keeps its `t` and loses the part of its `s` beyond the knot. At the guess
+                // inside, the cut's end lay off `c`, and each later knot of `on`, cut from
+                // that end, lay further off, every piece halved to [`FOLLOW_SPLITS`]
+                // (PF2494: a traced branch crawling into a vertex, its feet back and forth
+                // by its own miss, the check out of budget at 179M units).
+                if near >= tb {
+                    stack.push(((ta, sa), (tb, k), depth));
+                    continue;
+                }
+                if near <= ta {
+                    stack.push(((ta, k), (tb, sb), depth));
+                    continue;
+                }
+                if ta < near && near < tb {
+                    stack.push(((near, k), (tb, sb), depth));
+                    stack.push(((ta, sa), (near, k), depth));
                     continue;
                 }
             }
@@ -4199,7 +4289,15 @@ mod tests {
         };
         assert!(face.surface().to_nurbs(&long).is_err());
         let axes = band::axis_speeds(face.surface(), long);
-        let cut = inner(face, face.surface(), long, axes.as_ref(), 1e-9, 1e-9);
+        let cut = inner(
+            face,
+            face.surface(),
+            long,
+            axes.as_ref(),
+            1e-9,
+            1e-9,
+            (0.0, &[]),
+        );
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
@@ -4606,6 +4704,40 @@ mod tests {
             .collect();
         let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
         let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut budget, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+    }
+
+    /// A line followed by a knot-dense copy of it that steps back along it at every other
+    /// knot, by half the allowance: the feet of its knots on the line run back and forth, so
+    /// a knot's foot can lie past the piece it cuts. That knot is joined to the piece's end
+    /// nearest its foot, within the allowance of the line there, and every piece is bounded
+    /// within two units a knot span with nothing left. With the cut at the linear guess
+    /// between the samples its end lay a knot span off the line, every later knot piece was
+    /// cut from that end and halved [`FOLLOW_SPLITS`] times, and the limit ran out (PF2494: a
+    /// traced branch crawling into a vertex, 179M units and 18 minutes, undecided).
+    #[test]
+    fn a_knot_dense_curve_stepping_back_is_bounded_at_its_knots() {
+        const SPANS: usize = 512;
+        const TOL: f64 = 1e-7;
+        let c = dense_line(1);
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=SPANS)
+            .map(|i| {
+                let s = (i - i % 2) as f64 / SPANS as f64;
+                let back = if i % 2 == 1 { 0.5 * TOL } else { 0.0 };
+                [8.0 * s - back, 0.0, 0.0]
+            })
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s, s))
+            .collect();
+        let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
+        let runs = unbounded(&c, &on, &pairs, false, TOL, &mut budget, &stop);
         assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
     }
 

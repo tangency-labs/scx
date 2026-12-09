@@ -153,6 +153,21 @@ impl Map {
             }
         }
     }
+
+    /// The image's `s` at the curve's parameter `t` (the inverse of [`Map::t`]), within
+    /// `[0, 1]`; `None` for a map with no length (no such piece is made).
+    pub(crate) fn s(&self, t: f64) -> Option<f64> {
+        let (num, den) = match *self {
+            Self::Linear { t0, t1 } => (t - t0, t1 - t0),
+            // `k (2 s - 1) = tan((t - m) / 2)`
+            Self::Arc { m, k } => (fmath::tan(0.5 * (t - m)) + k, 2.0 * k),
+            // `k (2 s - 1) = tanh((t - m) / 2)`
+            Self::Hyperbolic { m, k } => (fmath::tanh(0.5 * (t - m)) + k, 2.0 * k),
+            // `g0 + s (g1 - g0) = cos(t - base)`, whichever way the branch runs
+            Self::EdgeOn { base, g0, g1, .. } => (fmath::cos(t - base) - g0, g1 - g0),
+        };
+        (den != 0.0).then(|| (num / den).clamp(0.0, 1.0))
+    }
 }
 
 /// One piece of a curve's image.

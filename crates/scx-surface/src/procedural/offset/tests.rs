@@ -1824,3 +1824,26 @@ fn a_fold_off_the_face_region_is_passed_over() {
         Err(ProceduralError::SelfIntersecting { .. })
     ));
 }
+
+/// A strongly twisted bilinear patch (a loft side between two segments turned about 70
+/// degrees apart), offset over a box past its own: the halving follows the error's bends
+/// (`approximate` module docs). Split by the bound's own terms alone, the net took 34 by 51
+/// spans; by the bends, 17 by 50. The net is certified within the aim either way.
+#[test]
+fn a_twisted_patch_s_offset_is_halved_along_its_bends() {
+    let base = rational(
+        1,
+        1,
+        &[
+            &[([0.0, 0.0, 0.0], 1.0), ([0.0, 3.0, 40.0], 1.0)],
+            &[([6.0, 0.0, 0.0], 1.0), ([3.0, -6.0, 40.0], 1.0)],
+        ],
+    );
+    let aim = 5e-6;
+    let o = try_offset(&base, -2.0, boxed(-0.3, -0.1, 1.3, 1.1), aim).unwrap();
+    assert_eq!(o.proof(), OffsetProof::Certified);
+    assert!(o.bound() <= aim, "{}", o.bound());
+    let spans = |axis| o.net().knot_vector(axis).span_count();
+    let (nu, nv) = (spans(ParamAxis::U), spans(ParamAxis::V));
+    assert!(nu * nv <= 1000, "{nu} by {nv} spans");
+}

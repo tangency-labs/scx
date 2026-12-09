@@ -31,10 +31,11 @@ use scx_brep::{
     ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_check::{Finding, Findings, Scope};
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -102,6 +103,9 @@ struct Spec {
     normals: BTreeMap<usize, (Point3, Vec3, Vec3)>,
     /// A ring's inner loop (clockwise seen from outside), on the ring's plane.
     holes: BTreeMap<usize, Vec<usize>>,
+    /// `(ring, k)`: the use of the step from `ring[k]` to the next has a line pcurve that
+    /// ends this many millimetres short of its edge's end, its start unmoved.
+    short_uses: BTreeMap<(usize, usize), f64>,
 }
 
 impl Spec {
@@ -117,6 +121,7 @@ impl Spec {
             twin_steps: BTreeSet::new(),
             normals: BTreeMap::new(),
             holes: BTreeMap::new(),
+            short_uses: BTreeMap::new(),
         }
     }
 
@@ -234,7 +239,19 @@ impl Spec {
                         Sense::Reversed
                     };
                     let over = domain(curve);
-                    let c2 = pcurve_of(curve, &surface, over, doc.resolution()).unwrap();
+                    let mut c2 = pcurve_of(curve, &surface, over, doc.resolution()).unwrap();
+                    if let Some(&short) = self.short_uses.get(&(r, k)).filter(|_| h == 0) {
+                        let Curve2::Line(l) = &c2 else {
+                            panic!("a line's pcurve on a plane is a line: {c2:?}")
+                        };
+                        let (start, end) = (l.point(over.min()), l.point(over.max()));
+                        let along = end - start;
+                        let to = end - along * (short / along.length());
+                        let line = Line2::through(start, to).unwrap();
+                        // the same parameters as the edge: t = 0 at its start, 1 at its end
+                        assert_eq!((over.min(), over.max()), (0.0, 1.0));
+                        c2 = Curve2::Line(line);
+                    }
                     let mut u = EdgeUse::new(
                         *id,
                         sense,
@@ -1429,4 +1446,70 @@ fn two_hair_steps_within_reach_of_each_other_are_refused_off_a_face() {
     let done = run_heal(&b, OnItemFailure::Skip, u64::MAX).unwrap();
     assert_eq!(done.report.skipped.len(), 2);
     assert!(done.changes.is_empty());
+}
+
+/// A 10 mm cube whose top face's use of the edge from vertex 4 `(0, 0, 10)` to vertex 5
+/// `(10, 0, 10)` has a line pcurve ending `short` before the edge's end: its lift leaves the
+/// edge by `short` at the corner `(10, 0, 10)`, and nothing else is off. Every vertex, edge
+/// and use records `acc`; the document's resolution is `res`.
+fn cube_with_a_short_trim(short: f64, acc: f64, res: f64) -> Spec {
+    let mut s = cube();
+    s.res = res;
+    s.widen(&(0..8).collect::<Vec<_>>(), acc, acc);
+    assert_eq!(&s.rings[1][..2], &[4, 5]);
+    s.short_uses.insert((1, 0), short);
+    s
+}
+
+/// Pin `a_trim_ending_short_of_its_edge_inside_its_tolerance_keeps_a_cover_through_the_heal`
+/// (#27027): a UV trim that ends short of its edge's end inside the accuracy it was given
+/// keeps a cover through the heal. The pin's heal re-measured each edge's tolerance from its
+/// 3D curves' gaps alone, shrank both edges at the corner and then refused its own healed
+/// body at that corner; the fix measures the loop's trim gap too (`trim_loop_gap`). Here a
+/// use's lift is held by the use's own recorded bound (scx-check `gaps`: the pcurve against
+/// the edge, to `rb`), which the heal never changes; only the tightening of accuracies past
+/// the ratio limit touches edges, and it reads their curves. So at the pin's resolution
+/// (`1e-5`, the accuracies `1e-3` under the limit) the body is given back, and at `1e-7`
+/// (the accuracies past the limit) every edge and vertex is tightened while the short use
+/// keeps its bound; both are clean, under the import and the full check.
+#[test]
+fn a_trim_ending_short_of_its_edge_inside_its_accuracy_keeps_a_cover_through_the_heal() {
+    let (short, acc) = (4e-4, 1e-3);
+    for res in [1e-5, 1e-7] {
+        let b = cube_with_a_short_trim(short, acc, res).build();
+        clean(&b);
+        let done = healed(&b);
+        let h = &done.body;
+        clean(h);
+        let full = cx_run(h, u64::MAX, &Stop::new(), |cx| {
+            scx_check::check(h, cx, Scope::Full).unwrap()
+        });
+        assert!(
+            full.is_clean(),
+            "{res}: {:?} {:?}",
+            full.list,
+            full.undecided
+        );
+        only_tightened(&b, h);
+        assert!((volume(h) - 1000.0).abs() <= 1e-9, "{res}: {}", volume(h));
+        // the short use keeps the bound that covers it
+        let bounds: Vec<f64> = h
+            .faces()
+            .flat_map(|f| {
+                f.uses()
+                    .map(|u| u.bound().map_or(0.0, |r| r.acc.length().mm()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(bounds.iter().all(|&x| x >= short), "{res}: {bounds:?}");
+        let tightened = h
+            .edges()
+            .filter(|e| e.accuracy().is_some_and(|r| r.acc.length().mm() < acc))
+            .count();
+        if res * MAX_ACCURACY_RATIO <= acc {
+            assert_eq!(tightened, 12, "{res}: every edge is past the limit");
+        } else {
+            assert_eq!(tightened, 0, "{res}: given back");
+        }
+    }
 }
