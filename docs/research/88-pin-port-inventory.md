@@ -69631,6 +69631,37 @@ sampled: none. retries: none. slow-downs: none. The added work is the lookup abo
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
 
+## blend-seams-13 slice 1 as built (12-06, area-blend-seams-13-1): PF2489 step (c), the groove block and 18823's chain built on the plan across seams
+
+Carries blend-seams-11's routing (plan.rs `rolled_onto_neighbours`; insert.rs `back_over`, `end_run_on_own`,
+`uses`, `sliver_off`; `across_seams` also taken where the plain plan has an `Overflow::Off` and the plan across
+seams settles on neighbours with no overflow) and adds two insert fixes:
+- The last piece of a chained roll-on (Seam..Join, on an open edge) goes, on the face it shares with the link's
+  piece before it (Seam..Seam), to the free pieces with that piece, so `joined_on` joins the two rails into one
+  gap, end to end. It was spliced at once, before the piece that fills the gap next to it, and the wall's loop had
+  no gap ending at the piece's ends: `InsertError::Loop` on the BL16u groove block (both chains, V40-V37 and V46-V43).
+- The piece back on its link's own face that replaces the link's edge there (bs11) skips a closed round rolled
+  over creases or seams (rows PF2075, PF2381): those pieces are written together by `creased_ring`. Without it the
+  boss foot at 4.5, 6 and 9 failed with `Loop` (7 split_invariance tests).
+Results: the groove block (alpha 20, phi 60, equal chamfer 0.5 on the five wall edges), refused on main
+(`Unrolled NotLine`), builds Solid and Full-clean, volume 545.5636484282 vs the pin's 545.5636484280 (same
+recipe, pin ba1011fe0d), its rails within 1.4e-8 of the closed forms (`miss_at`). Face/edge/vertex counts are
+[19, 47, 30] vs the pin's [15, 35, 22]: the pin makes one fillet geometry per smooth sequence and splits it by
+support (`split_fillet_geom`), 5 faces; scx makes one face per run or piece, 9. 18823-chamfer-slot-wall-edge-
+running-on-into-a-round#3 now builds on the plan across seams, not the crease trim (sampled CreaseTrim on main):
+volume 4961.569335279 (main 4961.569335316), 23 faces vs the pin's 21. Both counts are parity debt cleared by
+PF2489 job 2 (one net on the joined spine, faces sharing it merged across their Join ribs). The window cases are
+unchanged (27 faces, crease trim). Fillets corpus: one count line moves, 18823-chamfer-slot...#3 built sampled
+(CreaseTrim) -> built truth; t_fillets and t_rig (SCX_RIG_ONLY=fillets/) pass.
+Tests: seam_neighbour `the_groove_blocks_blend_is_refused_by_name_as_before` removed on purpose (it pinned the
+old refusal, `Unrolled NotLine`, which the pin does not give: the pin builds the block), replaced by
+`the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin` (input counts and volume, built counts, volume
+to the pin's within 1e-5, Full check clean, every new rail on the wall or profile within 1e-6 of `miss_at`).
+Ledger: no row moves (insert routing; `create_smooth_edge_sequence` stays partial until job 2).
+Cost (instructions:u, one pinned core, best of 3, op alone): groove block scx 4169.95M vs the pin's 453.90M,
+9.19x; 15-25% in net certification (interval series, patch jets) over 9 nets where the pin has 5. SD279.
+sampled: none added (18823#3 drops its CreaseTrim). retries: none. slow-downs: the groove block 9.19x the pin
+(SD279; it was refused on main). solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`

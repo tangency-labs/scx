@@ -583,6 +583,11 @@ impl OverflowPlan {
             .any(|s| s.edge == edge && s.onto == face)
     }
 
+    /// Whether `face` is a sliver's face rolled off (row `PF2489`).
+    pub(crate) fn sliver_off(&self, face: FaceId) -> bool {
+        self.slivers.iter().any(|s| s.off == face)
+    }
+
     /// Whether `face` is a sliver's face rolled onto (row `PF1495`).
     pub(crate) fn sliver_onto(&self, face: FaceId) -> bool {
         self.slivers.iter().any(|s| s.onto == face)

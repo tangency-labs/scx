@@ -85,7 +85,7 @@
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=CreaseTrim
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built truth pin=built -
 190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
 193-paste-copies-the-fillets#3 built - pin=built -

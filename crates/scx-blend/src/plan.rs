@@ -2913,6 +2913,11 @@ fn plan_body(
         }
     }
 
+    if *tried {
+        for c in &chains {
+            rolled_over.extend(rolled_onto_neighbours(body, c));
+        }
+    }
     Ok(Plan {
         chains,
         corners,
@@ -2925,6 +2930,48 @@ fn plan_body(
         analytic,
         retried,
     })
+}
+
+/// Row `PF2489`: each run of a plan across seams that lies wholly on a smooth neighbour of
+/// its edge's face, rolled over whole off that face onto the neighbour across their seam.
+fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_roll::RolledOver> {
+    let Some(trace) = planned.trace() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (i, run) in trace.runs().iter().enumerate() {
+        if planned.seams().iter().any(|s| s.run == i || s.piece == i) {
+            continue;
+        }
+        let Some(edge) = body.edge(run.edge()) else {
+            continue;
+        };
+        let own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let faces = run.faces();
+        let (Some(&off), Some(&onto)) = (
+            own.iter().find(|f| !faces.contains(f)),
+            faces.iter().find(|f| !own.contains(f)),
+        ) else {
+            continue;
+        };
+        let seams: Vec<EdgeId> = body
+            .edges()
+            .filter(|x| {
+                let fs: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+                fs.contains(&off) && fs.contains(&onto)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        if let [far] = seams[..] {
+            out.push(crate::tangent_roll::RolledOver {
+                edge: run.edge(),
+                off,
+                onto,
+                far,
+            });
+        }
+    }
+    out
 }
 
 /// Row `PF102`: the asked arcs [`crate::tight::bridge_at`] bridges, each linked at both ends
