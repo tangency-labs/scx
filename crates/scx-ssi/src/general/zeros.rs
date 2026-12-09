@@ -3216,25 +3216,13 @@ fn told_apart(here: [f64; 2], across: [f64; 2]) -> bool {
 
 /// The groups of `boxes` that meet within `tol` (two boxes not
 /// [`Extent3d::are_disjoint`] within it are in one group, and so on through every chain of
-/// such pairs), each ascending, the groups in the order of their first members. The pairs
-/// come from a box tree ([`BoxTree::self_pairs`], the same test pair by pair), not from
+/// such pairs), each ascending, the groups in the order of their first members. They
+/// come from a box tree ([`BoxTree::groups`], the same test pair by pair), not from
 /// every pair: a tangent stretch's node squares can number in the hundreds of thousands
 /// (row PF1931: 161,840 on the six-thick shell's flare offset, whose all-pairs test was
-/// half its run).
+/// half its run), and nearly all meet, so the pairs are not listed either (row PF2340).
 pub(super) fn box_groups(boxes: &[Extent3d], tol: f64) -> Vec<Vec<usize>> {
-    let mut parent: Vec<usize> = (0..boxes.len()).collect();
-    for (i, j) in BoxTree::new(boxes).self_pairs(tol) {
-        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-        if let Some(p) = parent.get_mut(ri.max(rj)) {
-            *p = ri.min(rj);
-        }
-    }
-    // A union keeps the smaller root, so each group's root is its first member.
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for k in 0..boxes.len() {
-        groups.entry(root(&mut parent, k)).or_default().push(k);
-    }
-    groups.into_values().collect()
+    BoxTree::new(boxes).groups(tol)
 }
 
 /// A union-find root.
