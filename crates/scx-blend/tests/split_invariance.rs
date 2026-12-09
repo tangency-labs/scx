@@ -715,9 +715,7 @@ rows! {
     box_before_rail_chamfer: Box, Chamfer, [split(TOP, [0.0, 3.999, 0.0], Y)], &[];
     box_past_rail_round: Box, Round, [split(TOP, [0.0, 4.001, 0.0], Y)], &[];
     box_past_rail_chamfer: Box, Chamfer, [split(TOP, [0.0, 4.001, 0.0], Y)], &[];
-    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; gap: the pin builds it"]
     cylrim_at_rail_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 17.0], Z)], &[];
-    #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; gap: the pin builds it"]
     cylrim_at_rail_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 17.0], Z)], &[];
     lblock_at_rail_round: LBlock, Round, [split(FLOOR, [0.0, 16.0, 0.0], Y)], &[];
     lblock_at_rail_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 16.0, 0.0], Y)], &[];
