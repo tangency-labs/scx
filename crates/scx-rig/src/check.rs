@@ -1,10 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! A result checked as SolidCraft checks it.
 //!
-//! SolidCraft checks every result a feature keeps with [`scx_check::check`] at
-//! [`Scope::Feature`] (its `EachFeature` validation, the pin's `check(All)`: every test of
-//! [`Scope::Full`] but the face pairs, which the pin's `All` does not ask either; ruled 12-09,
-//! PF2573), and reads the findings by the swap's rule (ruled 12-06, PF1488):
+//! SolidCraft checks every result a feature keeps with [`scx_check::check`] (its
+//! `EachFeature` validation, the pin's `check(All)`), and reads the findings by the swap's
+//! rule (ruled 12-06, PF1488). SolidCraft's per-feature check maps to
+//! [`Scope::Feature`](scx_check::Scope::Feature), every test of [`Scope::Full`] but the face
+//! pairs (PF2573); the rig and the difftest result checks read through here keep
+//! [`Scope::Full`] on purpose (ruled 12-09), since the tests are where crossings are caught.
+//! The rule:
 //!
 //! - a definite finding fails the result, as the pin's refused check fails the feature;
 //! - [`Finding::VertexNotManifold`] alone passes, with a warning (the pin has no such test);
@@ -55,14 +58,14 @@ impl Verdict {
     }
 }
 
-/// `body` checked at [`Scope::Feature`] under `cx`'s settings and read by SolidCraft's rule.
+/// `body` checked at [`Scope::Full`] under `cx`'s settings and read by SolidCraft's rule.
 ///
 /// # Errors
 ///
 /// [`CheckError::Cancelled`] when `cx.stop` is set. Running out of budget is not an error: it
 /// reads as undecided ([`Verdict::Warned`]).
 pub fn verdict(body: &Brep, cx: &mut Cx<'_>) -> Result<Verdict, CheckError> {
-    match scx_check::check(body, cx, Scope::Feature) {
+    match scx_check::check(body, cx, Scope::Full) {
         Ok(found) => Ok(read(&found)),
         Err(CheckError::Exhausted { .. }) => Ok(Verdict::Warned {
             undecided: 0,
@@ -397,7 +400,7 @@ pub fn verdict_from(
         by_trim: 0,
         rises: Vec::new(),
     };
-    let found = match scx_check::check(body, cx, Scope::Feature) {
+    let found = match scx_check::check(body, cx, Scope::Full) {
         Ok(found) => found,
         Err(CheckError::Exhausted { .. }) => {
             return Ok(plain(Verdict::Warned {
@@ -412,7 +415,7 @@ pub fn verdict_from(
         return Ok(plain(read(&found)));
     }
     // perf: the operand is checked as well, only when the result has a finding it could inherit
-    let given = match scx_check::check(operand, cx, Scope::Feature) {
+    let given = match scx_check::check(operand, cx, Scope::Full) {
         Ok(given) => given,
         Err(CheckError::Exhausted { .. }) => return Ok(plain(read(&found))),
         Err(e) => return Err(e),

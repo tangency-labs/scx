@@ -35,7 +35,7 @@
 //!   kernel's error, else `built`).
 //!
 //! **The check** (PF2058): SolidCraft refuses a feature whose result fails
-//! `scx_check::check` at `Scope::Feature`, read by the swap's rule (`scx_rig::check::verdict`: a
+//! `scx_check::check` at `Scope::Full`, read by the swap's rule (`scx_rig::check::verdict`: a
 //! definite finding fails; undecided, out of budget, or a non-manifold vertex alone passes
 //! with a warning). Each result body of the case that a call made is checked so, at the one
 //! site [`checked`] (`checks.rs`, shared with the suites), under its budget; a body that
@@ -553,7 +553,7 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 /// not here is new: file it and add its row.
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
-    ("loft", "RadialOrder", "PF2124"),
+    ("loft", "FacesCross,RadialOrder", "PF2124"),
 ];
 
 /// The case's result bodies that a call made, each checked as SolidCraft checks it

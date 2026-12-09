@@ -1747,7 +1747,7 @@ fn a_pinched_profile_translated_round_a_corner_keeps_its_holes() {
     }
 }
 
-/// PF2058: a result read by SolidCraft's check rule (`scx_rig::check::verdict`, `Scope::Feature`):
+/// PF2058: a result read by SolidCraft's check rule (`scx_rig::check::verdict`, `Scope::Full`):
 /// a square prism is clean.
 #[test]
 fn a_square_prism_passes_solidcraft_s_check_clean() {
@@ -1787,7 +1787,7 @@ fn a_waisted_loft_through_three_circles_passes_the_check() {
 
 /// The rig's `sweeps/2570-loft-circle-to-a-non-star-shaped-comb` (PF2124): a ruled loft from
 /// a 20-edge comb at z = 0 to a circle of radius 10 about (0, 8) at z = 40 in 20 arcs, edge
-/// i with arc i. The body crosses itself, so the full check rightly fails it
+/// i with arc i. The body crosses itself, so SolidCraft's check rightly fails it
 /// (`FacesCross`). The witness, apart from the check and from how a wall pairs the points of
 /// its edge and arc: at a height `t` of the way up, the right-hand wall's section runs from
 /// the ruling through (18, 0) to the one through (18, 16) with y increasing (its edge and its
@@ -1866,19 +1866,9 @@ fn a_ruled_loft_from_a_comb_to_a_circle_crosses_itself() {
     // the pin's (SolidCraft's rig) volume for the same call
     close(volume(&b), 13_440.951_857_702_818);
     let doc = Document::default();
-    // the crossing is a face-pair finding, asked at `Scope::Full` alone; SolidCraft's check
-    // (`Scope::Feature`, PF2573) still fails the body, on its radial order
-    let full = scx_check::check(&b, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
-    assert!(
-        full.list
-            .iter()
-            .any(|f| matches!(f, scx_check::Finding::FacesCross { .. })),
-        "{:?}",
-        full.list
-    );
     let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
     assert!(
-        matches!(&v, scx_rig::check::Verdict::Fails(k) if k.iter().any(|k| k == "RadialOrder")),
+        matches!(&v, scx_rig::check::Verdict::Fails(k) if k.iter().any(|k| k == "FacesCross")),
         "{v:?}"
     );
     // the witness: the corner ruling against the right-hand wall, up to t = 0.6
