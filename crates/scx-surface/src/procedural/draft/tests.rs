@@ -51,7 +51,7 @@ fn nurbs_quarter(r: f64) -> Curve {
 }
 
 fn wall(g: &Curve, range: Extent1d, slope: f64, h: f64) -> Result<Procedural, ProceduralError> {
-    let w = DraftWall::new(g, range, UP, slope, ext(0.0, h), res())?;
+    let w = DraftWall::new(g, range, UP, slope, ext(0.0, h), res().approx())?;
     Procedural::new(w)
 }
 
@@ -221,7 +221,7 @@ fn the_fold_is_refused_at_the_least_radius() {
             UP,
             -t,
             ext(-1.05 * least / t, 0.0),
-            res()
+            res().approx()
         ),
         Err(ProceduralError::SelfIntersecting { .. })
     ));
@@ -233,17 +233,24 @@ fn bad_data_is_refused() {
     let g = circle(1.0, Sense::Forward);
     let r = ext(0.0, TAU);
     assert!(matches!(
-        DraftWall::new(&g, r, Vec3::new(0.0, 0.0, 0.0), 0.1, ext(0.0, 1.0), res()),
+        DraftWall::new(
+            &g,
+            r,
+            Vec3::new(0.0, 0.0, 0.0),
+            0.1,
+            ext(0.0, 1.0),
+            res().approx()
+        ),
         Err(ProceduralError::ZeroDirection)
     ));
     assert!(matches!(
-        DraftWall::new(&g, r, UP, f64::NAN, ext(0.0, 1.0), res()),
+        DraftWall::new(&g, r, UP, f64::NAN, ext(0.0, 1.0), res().approx()),
         Err(ProceduralError::NotFinite)
     ));
     // a line along the direction has no left
     let l = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), UP).unwrap());
     assert!(matches!(
-        DraftWall::new(&l, ext(0.0, 1.0), UP, 0.1, ext(0.0, 1.0), res()),
+        DraftWall::new(&l, ext(0.0, 1.0), UP, 0.1, ext(0.0, 1.0), res().approx()),
         Err(ProceduralError::NoNormal { .. })
     ));
 }
