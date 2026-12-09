@@ -2516,7 +2516,10 @@ fn plan_body(
                             onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, r, budget, stop)?
                                 .owing(&mut retried)
                         }
-                        (None, None) if !neighbours => {
+                        // row PF2489: across seams too, where a run on a smooth neighbour
+                        // crosses back onto its edge's own face part way to the chain's end
+                        // (18823's slope link, on the round at its middle)
+                        (None, None) => {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             read_onto_ends(body, ask, &t, k, &ls, at, &bend_of, budget, stop)?
                         }
@@ -2655,9 +2658,20 @@ fn plan_body(
                         // row PF1157: a rail rolled on part way along to the end (its
                         // piece traced there) ends with that piece, not here
                         let rolled_on = ends_to.iter().any(|(j, m, _)| *j == k && m == l);
+                        // row PF2489: across seams, a smooth crossing onto the face the next
+                        // link's run at that end lies on (a smooth neighbour of the link's
+                        // own face, so the face does not hold the join) rolls on to that run
+                        // ([`roll_on`]'s piece to the join), as onto a face that holds it
+                        let onto_next = neighbours
+                            && l.smooth()
+                            && ev.get(l.end()).is_some_and(|&v| {
+                                crate::trace::roll_on_next_on(body, t.runs(), k, l.onto(), v)
+                                    .is_some()
+                            });
                         let ends_there = match ev.get(l.end()).copied() {
                             Some(v) => {
                                 rolled_on
+                                    || onto_next
                                     || face_holds(body, l.onto(), v)
                                     || end_face_corner(body, run, l, v).is_some()
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))

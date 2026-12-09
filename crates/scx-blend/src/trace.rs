@@ -50,7 +50,8 @@ mod sections;
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
-    next_of as roll_on_next, piece as roll_on_piece, to_end as roll_on_to_end,
+    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
+    to_end as roll_on_to_end,
 };
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
