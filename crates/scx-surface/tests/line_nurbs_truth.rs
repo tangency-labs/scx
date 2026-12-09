@@ -579,3 +579,35 @@ fn a_line_in_the_hole_of_a_torus_meets_nothing() {
     .unwrap();
     assert_eq!(got, vec![]);
 }
+
+/// The pin's `a_bounded_line_crossing_near_leaf_boundary_is_single_crossing` (#25890): a
+/// bounded line crossing the exact image of a quarter torus (radii 25 and 3, `u` over a
+/// quarter turn, `v` from 150 to 230 degrees) at a slant, inside a patch near an internal split
+/// (`u` at 0.7 of the domain), where the next patch's box touches the line within the 0.02
+/// face tolerance. One crossing, where the line was built to cross, at `t = 2`. The pin's fix
+/// gave its line intersect the line's own bounded range when no cached operand range was at
+/// hand; scx's search always clips a line to the curve's extent, so the case holds as it is.
+#[test]
+fn a_bounded_line_crossing_near_a_patch_split_is_one_crossing() {
+    let f = z_frame(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let t: Surface = Torus::new(
+        f,
+        Length::from_mm(25.0),
+        Length::from_mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap()
+    .into();
+    let se = Extent2d::from_bounds(0.0, 150.0 / 360.0, 0.25, 230.0 / 360.0).unwrap();
+    let image = (Surface::from(t.to_nurbs(&se).unwrap()), se);
+    let uv = se.evaluate(0.7, 0.5);
+    let at = t.point(uv);
+    let n = Vec3::from(t.normal(uv, [scx_nurbs::Approach::Below; 2]).unwrap());
+    let d = Vec3::from((n + Vec3::new(0.0, 0.0, 0.35)).normalized().unwrap());
+    let o = at - d * 2.0;
+    let c: Curve = Line::new(o, d).unwrap().into();
+    let got = points(&hits(&c, [0.0, 10.0], &image, 0.02).unwrap());
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].2, Contact::Crossing);
+    assert!((got[0].0 - 2.0).abs() <= 1e-9, "{got:?}");
+}

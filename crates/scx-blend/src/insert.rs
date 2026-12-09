@@ -6560,6 +6560,16 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // the pin's convex N x N corner of a chord among rounds (row PF2442): its
+            // three-sided patch
+            CornerRoute::ConvexNxN => {
+                budget.charge(1)?;
+                let solved =
+                    crate::mixed::convex_nxn::corner(body, plan, &mut all, *v, tolerance, res)
+                        .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             _ => {}
         }
     }
@@ -6786,7 +6796,10 @@ fn refuse_corners(
         }
         match route {
             // a 3x2 mixed corner (row PT11e) and the concave N x N corner (rows PT67g'b1, PT67g'b2) are built
-            CornerRoute::Built(_) | CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => {}
+            CornerRoute::Built(_)
+            | CornerRoute::ThreeTwo { .. }
+            | CornerRoute::ConcaveNxN
+            | CornerRoute::ConvexNxN => {}
             CornerRoute::TurnRefused(why) => {
                 return Err(InsertError::TurnRefused {
                     vertex: *vertex,
@@ -7168,6 +7181,7 @@ fn refuse_ends(
                             CornerRoute::RailsCross { .. }
                                 | CornerRoute::ThreeTwo { .. }
                                 | CornerRoute::ConcaveNxN
+                                | CornerRoute::ConvexNxN
                                 | CornerRoute::Built(CornerEvent::End(EndKind::OnRound { .. })),
                         )
                     );
@@ -7191,6 +7205,7 @@ fn refuse_ends(
                             CornerRoute::RailsCross { .. }
                             | CornerRoute::ThreeTwo { .. }
                             | CornerRoute::ConcaveNxN
+                            | CornerRoute::ConvexNxN
                             | CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre | TurnKind::Swept)
                                 | CornerEvent::Ball

@@ -541,3 +541,28 @@ fn a_spline_doubling_back_on_its_line_is_not_straight() {
         Err(DatumError::NotStraight)
     );
 }
+
+/// The pin's `a_plane_along_a_circle_read_through_ops_faces_out` (#26950): a plane along a
+/// path whose directions are read from the curve itself, as a design's edge path is. A
+/// quarter of the way round a circle of radius 10 in XY, anticlockwise, the plane faces out
+/// of the circle.
+#[test]
+fn a_plane_along_a_circle_read_from_the_curve_faces_out() {
+    use scx_algo::geom::datum::{path_directions, plane_along_path};
+    let c = circle([0.0; 3], 10.0);
+    let over = ext(0.0, core::f64::consts::TAU);
+    let tol = tol();
+    let directions = path_directions(|s| {
+        point_at_fraction(&c, over, s, &tol)
+            .ok()
+            .map(|a| *a.tangent)
+    });
+    assert!(directions.len() > 16, "{directions:?}");
+    let at = point_at_fraction(&c, over, 0.25, &tol).expect("a quarter round");
+    let f = plane_along_path(at.point, *at.tangent, &[], &directions, &tol).expect("a plane");
+    assert!((*f.z() - Vec3::Y).length() <= 1e-9, "{f:?}");
+    assert!(
+        (*f.x() - Vec3::new(-1.0, 0.0, 0.0)).length() <= 1e-9,
+        "{f:?}"
+    );
+}

@@ -1,13 +1,19 @@
 // Written for solidcorex. Apache-2.0.
 //! A move that closes a face or carries a plane past its side, refused by name (row `PT16`,
 //! research 88 "PT16 as built"; the pin's `FaceCloses`, #19904, and `PastSide`, #18564):
-//! the face named and how far the move could go, each from its closed form.
+//! the face named and how far the move could go, each from its closed form. A band that
+//! closes and does not move itself is left out (the pin's #25602).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{hypot, sin_cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -27,16 +33,26 @@ fn at(o: [f64; 3]) -> Frame {
 }
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
-    let (settings, mut scratch, stop) = (
-        Settings::new(),
-        Scratch::new(),
-        scx_num::budget::Stop::new(),
-    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
 }
 
 /// The pin's countersunk block with the cone's wide rim at `base`: 40 x 30 x 16 from z = -3,
@@ -44,6 +60,12 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 /// `base` at z = 1.5 to radius 2 at z = 3.5. Below 4 a ring `4 - base` wide is left at
 /// z = 1.5 between the well and the cone.
 fn sunk(base: f64) -> Brep {
+    sunk_turned(base, 0.0)
+}
+
+/// [`sunk`] with the cone turned `turn` degrees about the vertical, so its seam lies at
+/// another angle than the well's and the hole's (the pin's `countersunk_block_turned`).
+fn sunk_turned(base: f64, turn: f64) -> Brep {
     let d = Document::default();
     let b = scx_make::block(
         &at([-20.0, -15.0, -3.0]),
@@ -68,8 +90,15 @@ fn sunk(base: f64) -> Brep {
     )
     .unwrap()
     .body;
+    let (sn, cs) = sin_cos(turn.to_radians());
+    let turned = Frame::new(
+        Point3::new(0.0, 0.0, 1.5),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(cs, sn, 0.0),
+    )
+    .unwrap();
     let sink = scx_make::cone(
-        &at([0.0, 0.0, 1.5]),
+        &turned,
         [mm(base), mm(2.0)],
         mm(2.0),
         &mut PlainCx::new().cx(&d),
@@ -107,30 +136,30 @@ fn ringed_cone() -> (f64, f64) {
 }
 
 #[test]
-fn a_ringed_countersinks_cone_moved_in_closes_the_ring() {
-    // The cone moved 2 into the hole meets the ring's plane at 3.99 + 2 / cos θ, past the
-    // well: the ring's inner side runs out at 1 / cos θ of the move, so the ring 0.01 wide
-    // closes at 0.01 cos θ.
-    let b = sunk(3.99);
-    let (cone, ring) = (the_cone(&b), plane_at(&b, 1.5));
-    let (_, cos) = ringed_cone();
-    let made = with_cx(|cx| offset_faces(&b, &[(cone, mm(-2.0))], Join::Extend, cx));
-    let Err(OffsetError::FaceCloses {
-        face,
-        beside,
-        largest,
-    }) = made
-    else {
-        panic!("{made:?}");
-    };
-    assert_eq!(face, ring);
-    assert!(beside.contains(&cone), "{beside:?}");
-    let want = 0.01 * cos;
-    assert!(
-        (largest.mm() - want).abs() <= 1e-12,
-        "{} != {want}",
-        largest.mm()
-    );
+fn a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out() {
+    // The pin's test (#25602). The cone moved `δ` into the hole closes the ring 0.01 wide at
+    // 0.01 cos θ; past that the ring is left out and the moved cone meets the well r 4 at
+    // `z_m = 1.5 + (δ / cos θ - 0.01) / tan θ`, the hole `2 / tan θ` above, so the block loses
+    // the hole, the well up to `z_m` and the frustum r 4 to 2 above it less its core. Turned,
+    // the cone's seam meets the ring's sides away from the well's and the hole's.
+    let side = hypot(1.99, 2.0);
+    let (cos, tan) = (2.0 / side, 1.99 / 2.0);
+    for (delta, turn) in [(0.5, 0.0), (1.0, 0.0), (2.0, 0.0), (2.0, 35.0), (1.0, 35.0)] {
+        let b = sunk_turned(3.99, turn);
+        let faces = b.faces().count();
+        let cone = the_cone(&b);
+        let made = with_cx(|cx| offset_faces(&b, &[(cone, mm(-delta))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{delta}, {turn} deg: {e:?}"));
+        let z_m = 1.5 + (delta / cos - 0.01) / tan;
+        let want = 19200.0 - 64.0 * PI - 12.0 * PI * (z_m + 3.0) - 16.0 / 3.0 * PI * 2.0 / tan;
+        let v = vol(&made.body);
+        assert!(
+            ((v - want) / want).abs() < 1e-9,
+            "{delta}, {turn} deg: {v} vs {want}"
+        );
+        assert_eq!(class(&made.body), Class::Solid, "{delta}, {turn} deg");
+        assert_eq!(made.body.faces().count(), faces - 1, "{delta}, {turn} deg");
+    }
 }
 
 #[test]
@@ -220,4 +249,42 @@ fn the_shell_keeps_its_own_routes() {
         ),
         "{made:?}"
     );
+}
+
+#[test]
+fn a_ring_between_a_turned_cone_and_its_well_deletes_to_two_arcs() {
+    // The ring the move leaves out, deleted on its own (`scx_local::delete_faces`): the cone
+    // turned 35 degrees, its seam meets the ring 35 degrees from the well's, so the cone and
+    // the well close to the circle r 4 at `z_w = 1.5 - 0.01 / tan θ` cut at both seams (the
+    // pin's `band_pairs` split). The block loses the hole, the well up to `z_w` and the
+    // frustum r 4 to 2 above it less its core.
+    let b = sunk_turned(3.99, 35.0);
+    let ring = plane_at(&b, 1.5);
+    let cut = with_cx(|cx| scx_local::delete_faces(&b, &[ring], cx)).unwrap();
+    let z_w = 1.5 - 0.01 / (1.99 / 2.0);
+    let h = 3.5 - z_w;
+    let want = 19200.0 - 64.0 * PI - 12.0 * PI * (z_w + 3.0) - (28.0 * PI * h / 3.0 - 4.0 * PI * h);
+    let v = vol(&cut.body);
+    assert!(((v - want) / want).abs() < 1e-9, "{v} vs {want}");
+    assert_eq!(class(&cut.body), Class::Solid);
+    assert_eq!(cut.body.faces().count(), b.faces().count() - 1);
+    // The new edge between the cone and the well is two arcs.
+    let cone = the_cone(&cut.body);
+    let well = cut
+        .body
+        .faces()
+        .find(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 4.0).abs() < 1e-9),
+        )
+        .unwrap()
+        .id();
+    let shared = cut
+        .body
+        .edges()
+        .filter(|e| {
+            let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            fs.contains(&cone) && fs.contains(&well)
+        })
+        .count();
+    assert_eq!(shared, 2);
 }

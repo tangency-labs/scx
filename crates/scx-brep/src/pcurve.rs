@@ -323,6 +323,32 @@ impl From<Absent> for PcurveWriteError {
 }
 
 impl Draft {
+    /// How far `edge`'s curve stands off `surface` past the edge's reach, by the exact
+    /// writer's own test: the miss of its [`PcurveWriteError::OffSurface`] refusal (the
+    /// farthest sample of [`pcurve_standing`]'s `NotOnSurface`, past the reach of the edge's
+    /// distance from its faces' surfaces). `None` when the writer would not refuse the curve
+    /// so: on or near the surface, no exact form, undecided, pending, collapsed or absent. A
+    /// heal raises the edge to this before the face is written (PF2474), so the writer writes
+    /// it once.
+    #[must_use]
+    pub fn off_surface_miss(
+        &self,
+        edge: EdgeId,
+        surface: &Surface,
+        res: Resolution,
+    ) -> Option<f64> {
+        let view = self.edge(edge)?;
+        let EdgeShape::Curve { curve, interval } = view.shape()? else {
+            return None;
+        };
+        let re = reach(off_surfaces(view.accuracy()), res.zone().mm());
+        let cause = pcurve_standing(curve, surface, *interval, res).err()?;
+        match refusal(edge, cause, re) {
+            PcurveWriteError::OffSurface { miss, .. } => Some(miss),
+            _ => None,
+        }
+    }
+
     /// The loop records of a face on `surface` whose loops run through `loops`' edges in
     /// their senses (the first loop the outer one), every use given its exact pcurve as
     /// the [module](self) says, every `bound` `None` but a recorded edge's ([`chart_gap`]) and that of
@@ -973,7 +999,7 @@ pub fn turns_past_check(
 fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
     r.filter(|r| match &r.basis {
         Basis::Certified(c) | Basis::Unproven(c) => !matches!(c.claim, Claim::EndsAtVertex(_)),
-        Basis::Measured | Basis::Stated | Basis::Sampled { .. } => true,
+        Basis::Measured | Basis::Stated | Basis::Sampled { .. } | Basis::Deferred { .. } => true,
     })
 }
 

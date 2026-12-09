@@ -890,3 +890,202 @@ fn a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened() {
         near(area, 600.0, 1e-9, "area");
     }
 }
+
+/// The pin's `u_channel_record` (#25631): a 10 mm block with a slot `slot` wide from x = 5,
+/// y = 2 to the back, every edge its own line, normals out of the material.
+fn u_channel(slot: f64) -> record::Brep {
+    let (xl, xr) = (5.0, 5.0 + slot);
+    let mut points = Vec::new();
+    for z in [0.0, 10.0] {
+        points.extend([
+            [0.0, 0.0, z],
+            [10.0, 0.0, z],
+            [10.0, 10.0, z],
+            [xr, 10.0, z],
+            [xr, 2.0, z],
+            [xl, 2.0, z],
+            [xl, 10.0, z],
+            [0.0, 10.0, z],
+        ]);
+    }
+    let cycles: [&[usize]; 10] = [
+        &[7, 6, 5, 4, 3, 2, 1, 0],
+        &[8, 9, 10, 11, 12, 13, 14, 15],
+        &[0, 1, 9, 8],
+        &[1, 2, 10, 9],
+        &[2, 3, 11, 10],
+        &[3, 4, 12, 11],
+        &[4, 5, 13, 12],
+        &[5, 6, 14, 13],
+        &[6, 7, 15, 14],
+        &[7, 0, 8, 15],
+    ];
+    faceted(
+        &points,
+        &[&cycles],
+        vec![
+            infinite(vec![0]),
+            Region {
+                shells: vec![0],
+                void: false,
+            },
+        ],
+    )
+}
+
+/// The ends at `at` of the line edges from `at` to each of `others`, each moved by its `by`:
+/// the vertex stays, the curves end off it. How many moved.
+fn pull_ends(r: &mut record::Brep, at: [f64; 3], moves: &[([f64; 3], [f64; 3])]) -> usize {
+    let v = r.vertices.iter().position(|v| v.point == at).unwrap() as u32;
+    let mut pulled = 0;
+    for e in &mut r.edges {
+        let record::Curve::Line { start, end } = &mut e.curve else {
+            continue;
+        };
+        let (here, there) = if e.vertices[0] == v {
+            (start, *end)
+        } else if e.vertices[1] == v {
+            (end, *start)
+        } else {
+            continue;
+        };
+        for &(other, by) in moves {
+            if there == other {
+                for k in 0..3 {
+                    here[k] += by[k];
+                }
+                pulled += 1;
+            }
+        }
+    }
+    pulled
+}
+
+/// The pin's #25631 U channel: the slot's top back corner at (5, 10, 10), 0.004 mm from the
+/// slot's far wall, with the two line ends there pulled 0.02 mm off it (the vertical edge
+/// down, the slot's top edge toward the floor). The exact pcurves of those lines on the
+/// corner's planes end 0.02 mm off the ones beside them, so the heal must raise the vertex
+/// before the loops are written: then the record opens, the vertex raised once to the larger
+/// end gap (0.02, `Measured`), with the block's volume less the slot to within the moved
+/// ends' sliver. Exactly, it is refused.
+#[test]
+fn line_ends_off_a_corner_near_the_slot_wall_open_by_one_raise_of_the_corner() {
+    let mut r = u_channel(0.004);
+    let corner = [5.0, 10.0, 10.0];
+    let moves = [
+        ([5.0, 10.0, 0.0], [0.0, 0.0, -0.02]),
+        ([5.0, 2.0, 10.0], [0.0, -0.02, 0.0]),
+    ];
+    assert_eq!(pull_ends(&mut r, corner, &moves), 2);
+    let e = opened(&r, Trust::Exact).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+
+    let o = opened(&r, Trust::Heal).unwrap();
+    assert_eq!(o.report.raised.len(), 1, "{:?}", o.report.raised);
+    let raise = o.report.raised[0];
+    let Entity::Vertex(v) = raise.entity else {
+        panic!("{raise:?}")
+    };
+    assert_eq!(
+        o.body.vertex(v).unwrap().point(),
+        Point3::new(corner[0], corner[1], corner[2])
+    );
+    assert_eq!(raise.before.length().mm(), 0.0);
+    near(
+        raise.after.length().mm(),
+        0.02,
+        1e-12,
+        "raised to the end gap",
+    );
+    let rec = o.body.vertex(v).unwrap().accuracy().unwrap();
+    assert_eq!(rec.basis, Basis::Measured);
+    assert_eq!(
+        o.report
+            .warnings
+            .iter()
+            .map(|w| (w.entity, w.kind))
+            .collect::<Vec<_>>(),
+        vec![(raise.entity, WarningKind::AccuracyRaised)]
+    );
+    assert!(o.changes.is_empty() && o.stitched.is_none());
+    // The pin's bar on its repaired body.
+    near(
+        measures(&o.body).0,
+        1000.0 - 0.004 * 8.0 * 10.0,
+        1e-3,
+        "volume",
+    );
+}
+
+/// A 10 mm box with edge 0 (from the origin to (0, 10, 0)) its start pulled `by` along x off
+/// its vertex: the line also leaves the plane x = 0 of its face [3, 0, 4, 7] by up to `by`.
+fn box_end_pulled_sideways(by: f64) -> (record::Brep, [f64; 3]) {
+    let mut r = boxes(&[([0.0; 3], [10.0; 3])]);
+    let record::Curve::Line {
+        start: at,
+        end: there,
+    } = r.edges[0].curve
+    else {
+        panic!("a line")
+    };
+    assert_eq!((at, there), ([0.0; 3], [0.0, 10.0, 0.0]));
+    assert_eq!(pull_ends(&mut r, at, &[(there, [by, 0.0, 0.0])]), 1);
+    (r, at)
+}
+
+/// The pin's #25631 refusal record (`by` 0.35) and one its repair snaps (0.05): the pin opens
+/// both. A heal opens both too: the corner raised to the end gap before the loops (PF2472),
+/// and the edge, whose line stands off the plane x = 0 past its reach, raised to the miss
+/// measured (PF2474), its use there projected within that. Exactly, both are refused.
+#[test]
+fn a_line_end_pulled_off_its_box_face_opens_by_raising_the_corner_and_the_edge() {
+    for by in [0.35, 0.05] {
+        let (r, at) = box_end_pulled_sideways(by);
+        let e = opened(&r, Trust::Exact).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+
+        let o = opened(&r, Trust::Heal).unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        assert_eq!(o.report.raised.len(), 2, "{by}: {:?}", o.report.raised);
+        for raise in &o.report.raised {
+            near(raise.after.length().mm(), by, 1e-12, "raised to the gap");
+            match raise.entity {
+                Entity::Vertex(v) => assert_eq!(
+                    o.body.vertex(v).unwrap().point(),
+                    Point3::new(at[0], at[1], at[2])
+                ),
+                Entity::Edge(e) => {
+                    assert_eq!(o.index.edge_of(e), Some(0));
+                    let rec = o.body.edge(e).unwrap().accuracy().unwrap();
+                    assert_eq!(rec.basis, Basis::Measured);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(o.changes.is_empty() && o.stitched.is_none());
+        // The cube less the sliver under the pulled line, within the raised reaches.
+        let (v, _) = measures(&o.body);
+        assert!((v - 1000.0).abs() <= 10.0 * by, "{by}: volume {v}");
+    }
+}
+
+/// The pin's `repair_bad_gaps_reports_refusal_for_unrepairable_endpoint_and_trim_gaps` end to
+/// end: the box record opened by a heal, then held within 0.1 mm (`scx_repair::hold_gaps`, the
+/// pin's max gap): the line, 0.35 off its face and its corner, is too far and refused by name
+/// (the pin: not kept, refused non-empty).
+#[test]
+fn the_pin_s_box_opened_by_a_heal_is_refused_past_the_gap() {
+    use scx_num::units::Length;
+    use scx_repair::{HoldCause, OnItemFailure, RepairCause, RepairError, hold_gaps};
+    let hold = |b: &Brep| run(|cx| hold_gaps(b, Length::from_mm(0.1), OnItemFailure::Stop, cx));
+
+    let o = opened(&box_end_pulled_sideways(0.35).0, Trust::Heal).unwrap();
+    // The edge raised to 0.35 is the first item held, past the gap: refused by name.
+    let e = hold(&o.body).unwrap_err();
+    let RepairError::Cause(RepairCause::Hold(
+        HoldCause::TooFar { gap, .. } | HoldCause::EndTooFar { gap, .. },
+    )) = e
+    else {
+        panic!("{e:?}")
+    };
+    assert!(gap.lower() <= 0.35 && 0.35 <= gap.upper(), "{gap:?}");
+}

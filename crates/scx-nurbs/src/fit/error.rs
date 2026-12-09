@@ -196,6 +196,21 @@ pub enum FitError {
         /// The multiplicity asked.
         multiplicity: usize,
     },
+    /// An even degree for a periodic interpolation
+    /// ([`interpolate_periodic`](super::interpolate_periodic)): on evenly spaced parameters its
+    /// system is singular for an even count of points.
+    EvenDegree {
+        /// The degree asked for.
+        degree: usize,
+    },
+    /// More points than a fit's dense solve takes
+    /// ([`MAX_PERIODIC_POINTS`](super::MAX_PERIODIC_POINTS)).
+    TooManyPoints {
+        /// The points given.
+        count: usize,
+        /// The most allowed.
+        most: usize,
+    },
     /// The certificate of a fit to a B-spline source failed.
     Deviation(DeviationError),
     /// The budget ran out.
@@ -251,7 +266,9 @@ impl FitError {
             | Self::Members { .. }
             | Self::Dimension { .. }
             | Self::Multiplicity
-            | Self::HeldKnot { .. } => ErrorKind::Refused,
+            | Self::HeldKnot { .. }
+            | Self::EvenDegree { .. }
+            | Self::TooManyPoints { .. } => ErrorKind::Refused,
         }
     }
 
@@ -292,6 +309,8 @@ impl FitError {
             Self::Dimension { .. } => "dimension",
             Self::Multiplicity => "multiplicity",
             Self::HeldKnot { .. } => "held_knot",
+            Self::EvenDegree { .. } => "even_degree",
+            Self::TooManyPoints { .. } => "too_many_points",
             Self::Deviation(_) => "deviation",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
@@ -424,6 +443,15 @@ impl fmt::Display for FitError {
                 "held knot {at} ({multiplicity} times) is not an inner knot of the source held \
                  that often"
             ),
+            Self::EvenDegree { degree } => {
+                write!(
+                    f,
+                    "degree {degree}: a periodic interpolation takes an odd degree"
+                )
+            }
+            Self::TooManyPoints { count, most } => {
+                write!(f, "{count} data points, at most {most} taken")
+            }
             Self::Deviation(e) => write!(f, "{e}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),
