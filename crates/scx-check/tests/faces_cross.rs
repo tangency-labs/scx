@@ -445,3 +445,111 @@ fn reach_size(b: &Brep) -> f64 {
             .fold(0.0, |m: f64, x| m.max(x.abs()))
     })
 }
+
+/// Whether `x` is a face-pair finding, the one kind [`Scope::Feature`] leaves to
+/// [`Scope::Full`] (PF2573).
+fn face_pair(x: &Finding) -> bool {
+    matches!(x, Finding::FacesCross { .. } | Finding::ShellsTouch { .. })
+}
+
+/// `b` with its lowest edge (the least top of its box, so on the outer box's floor)
+/// recorded `mm` wide.
+fn floor_edge_wide(b: &Brep, mm: f64) -> (Brep, EdgeId) {
+    let top = |e: &scx_brep::Edge<'_>| e.bounding_box().unwrap().max().z;
+    let e = b
+        .edges()
+        .min_by(|x, y| top(x).total_cmp(&top(y)))
+        .unwrap()
+        .id();
+    let mut d = b.edit();
+    d.edge_mut(e).unwrap().accuracy = recorded(mm);
+    (finish(d), e)
+}
+
+/// PF2573: [`Scope::Feature`] asks every test of [`Scope::Full`] but the face pairs (the
+/// pin's `CheckLevel::All` asks none). On the poking cavity, a real crossing past its reach
+/// and nothing else, Full fails on the four crossings and Feature is clean at a fraction of
+/// the work. With a floor edge of the outer box also recorded a fifth of a unit wide (past
+/// the ratio limit), Feature is not clean, and only through that edge: its findings are
+/// exactly Full's less the crossings. The void touching its wall within coincidence (a
+/// `ShellsTouch` alone) is clean under Feature as well.
+#[test]
+fn feature_asks_everything_but_the_face_pairs() {
+    let (b, _, _) = poking(10.0 * ACC);
+    let full = found(&b, Scope::Full);
+    assert_eq!(crosses(&full).len(), 4, "{:?}", full.list);
+    let feature = found(&b, Scope::Feature);
+    assert!(
+        feature.is_clean(),
+        "{:?} {:?}",
+        feature.list,
+        feature.undecided
+    );
+    assert!(feature.spent.work < full.spent.work);
+
+    let (b, e) = floor_edge_wide(&b, 0.2);
+    let full = found(&b, Scope::Full);
+    assert_eq!(crosses(&full).len(), 4, "{:?}", full.list);
+    let feature = found(&b, Scope::Feature);
+    let [Finding::WideEdge { edge, .. }] = feature.list[..] else {
+        panic!("{:?}", feature.list);
+    };
+    assert_eq!(edge, e);
+    let rest: Vec<Finding> = full
+        .list
+        .iter()
+        .filter(|x| !face_pair(x))
+        .copied()
+        .collect();
+    assert_eq!(feature.list, rest);
+    assert!(
+        feature.undecided.iter().all(|u| full.undecided.contains(u)),
+        "{:?}",
+        feature.undecided
+    );
+
+    let (b, _, _) = poking(ACC / 10.0);
+    assert!(found(&b, Scope::Full).list.iter().all(face_pair));
+    let feature = found(&b, Scope::Feature);
+    assert!(
+        feature.is_clean(),
+        "{:?} {:?}",
+        feature.list,
+        feature.undecided
+    );
+}
+
+/// PF2573: on bodies with no face pair to find, Feature and Full agree finding for finding
+/// and spend the same work but the pairs': the valid testkit bodies are clean under both,
+/// and a block with one edge recorded wide fails both on that edge alone.
+#[test]
+fn feature_and_full_agree_where_no_faces_cross() {
+    for kind in [
+        Kind::Block,
+        Kind::Cylinder,
+        Kind::Torus,
+        Kind::Holed,
+        Kind::Cavity,
+    ] {
+        let b = finish(generate(kind, 1, 1).unwrap().draft);
+        let (full, feature) = (found(&b, Scope::Full), found(&b, Scope::Feature));
+        assert!(
+            full.is_clean() && feature.is_clean(),
+            "{kind:?}: {full:?} {feature:?}"
+        );
+        assert!(feature.spent.work <= full.spent.work, "{kind:?}");
+    }
+    let (b, e) = floor_edge_wide(&finish(generate(Kind::Block, 0, 1).unwrap().draft), 0.2);
+    let (full, feature) = (found(&b, Scope::Full), found(&b, Scope::Feature));
+    assert!(!feature.list.is_empty());
+    assert_eq!(full.list, feature.list);
+    assert_eq!(full.undecided, feature.undecided);
+    assert!(
+        feature
+            .list
+            .iter()
+            .all(|x| matches!(x, Finding::WideEdge { edge, .. } if *edge == e)),
+        "{:?}",
+        feature.list
+    );
+}

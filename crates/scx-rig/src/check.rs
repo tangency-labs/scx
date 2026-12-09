@@ -1,9 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! A result checked as SolidCraft checks it.
 //!
-//! SolidCraft checks every result a feature keeps with [`scx_check::check`] at
-//! [`Scope::Full`] (its `EachFeature` validation, the pin's `check(All)`), and reads the
-//! findings by the swap's rule (ruled 12-06, PF1488):
+//! SolidCraft checks every result a feature keeps with [`scx_check::check`] (its
+//! `EachFeature` validation, the pin's `check(All)`), and reads the findings by the swap's
+//! rule (ruled 12-06, PF1488). SolidCraft's per-feature check maps to
+//! [`Scope::Feature`](scx_check::Scope::Feature), every test of [`Scope::Full`] but the face
+//! pairs (PF2573); the rig and the difftest result checks read through here keep
+//! [`Scope::Full`] on purpose (ruled 12-09), since the tests are where crossings are caught.
+//! The rule:
 //!
 //! - a definite finding fails the result, as the pin's refused check fails the feature;
 //! - [`Finding::VertexNotManifold`] alone passes, with a warning (the pin has no such test);
