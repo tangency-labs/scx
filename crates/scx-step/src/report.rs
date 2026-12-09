@@ -17,6 +17,9 @@ pub enum GapKind {
     VertexToEdge,
     /// A pcurve to its edge's curve.
     PcurveToEdge,
+    /// Two copies of one edge or vertex where the body touches itself, made one (row
+    /// PF2257, [`Note::CopiesJoined`](crate::Note::CopiesJoined)).
+    CopyToCopy,
 }
 
 impl GapKind {
@@ -27,6 +30,7 @@ impl GapKind {
             Self::EdgeToFace => "edge-to-face",
             Self::VertexToEdge => "vertex-to-edge",
             Self::PcurveToEdge => "pcurve-to-edge",
+            Self::CopyToCopy => "copy-to-copy",
         }
     }
 }
