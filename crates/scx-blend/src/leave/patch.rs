@@ -101,15 +101,37 @@ pub(super) fn root(
     let mut home = ab;
     let mut y = [t0, ab.x, ab.y];
     for round in 0..=REHOME {
+        // Newton's last point linearised and `F` there: where Newton stops on its own step
+        // there (a singular `F'` or a step not finite), not on a failed station or the reach
+        let mut last: Option<([f64; 3], [f64; 3])> = None;
         let Some(r) = newton(y, |y| {
+            last = None;
             // a step past the reach is another crossing of the surface: stop there
             if !((y[0] - t0).abs() <= 2.0 * REACH * width) {
                 return Ok(None);
             }
-            linearised(lv, across, home, y, budget)
+            let l = linearised(lv, across, home, y, budget)?;
+            last = l.map(|(f, _)| (y, f));
+            Ok::<_, TraceError>(l)
         })?
         else {
-            return Ok(None);
+            // Newton stopped on a singular `F'`: the double root of a rail running onto the
+            // surface across tangentially (a smooth seam) has one, and finding no step there
+            // is no proof that no crossing is near. Where the rail's foot already lies on the
+            // surface within the screen's reach, the point is taken on to the screen and the
+            // proof as a Newton root is (whose singular `F'` is then undecided, read by the
+            // caller across the edge's fence or iso line); elsewhere it is no root near, as
+            // before. Taken as no root near everywhere, the decision turned on the partials'
+            // last bits: an `F'` whose z row was 1e-15 from 0 stepped on, one exactly 0 did
+            // not (row PF2414: the r1 round's rail onto the G2 face, flat to its third order,
+            // its partials read tighter about a point).
+            match last {
+                Some((at, f)) if f.iter().all(|x| x.abs() <= NEAR * c.accuracy) => {
+                    y = at;
+                    break;
+                }
+                _ => return Ok(None),
+            }
         };
         y = r;
         let at = Point2::new(r[1], r[2]);

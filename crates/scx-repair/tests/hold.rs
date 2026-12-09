@@ -184,7 +184,7 @@ fn a_gap_past_the_limit_is_left_as_it_was() {
     let [s] = &done.report.skipped[..] else {
         panic!("{:?}", done.report.skipped);
     };
-    assert_eq!(s.cause.edge(), edge);
+    assert_eq!(s.cause.entity(), Entity::Edge(edge));
     assert!(off_its_face(&done.body, edge));
 
     let e = run(&b, |b, cx| {
@@ -254,7 +254,13 @@ fn heal_alone_grows_no_accuracy() {
 fn a_gap_outside_its_range_is_refused() {
     let (_, limit) = limit();
     let b = plain();
-    for g in [0.0, -1.0, limit, f64::NAN] {
+    // Past the ratio limit is taken, as the pin takes it (#25631 snaps within 0.2 mm).
+    let done = run(&b, |b, cx| {
+        hold_gaps(b, Length::from_mm(2.0 * limit), OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(done.report.raised.is_empty());
+    for g in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let e = run(&b, |b, cx| {
             hold_gaps(b, Length::from_mm(g), OnItemFailure::Stop, cx)
         })
