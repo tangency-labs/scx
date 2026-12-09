@@ -70,12 +70,14 @@
 
 use core::cell::OnceCell;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
@@ -901,6 +903,30 @@ fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2,
             .into_iter()
             .map(move |(c, d)| (Point2::new(a, c), Point2::new(b, d)))
     })
+}
+
+/// A grid's triangle bounds on its face's surface ([`Grid::on_face`]), with the bounds of the
+/// triangles' own boxes read so far.
+///
+/// The refinement asks a box's bound again and again (a cell's two triangles share one, and a
+/// triangle is asked again after its neighbour is split): 163 asks of 69 boxes on a round
+/// closed at both ends (PF2587). On one face the bound is a function of the box alone: its
+/// net is the grid's `read` or the surface's own over the box ([`net_of`]), and the scale,
+/// angle bound and poles are the grid's. So it is kept by the box's bits. The surface and
+/// grid are borrowed for the memo's whole life, so it never outlives them or sees another
+/// face's; it is never keyed by a net's address (a net read anew can reuse a freed one's).
+pub(crate) struct OnFace<'g> {
+    grid: &'g Grid,
+    surface: &'g Surface,
+    boxes: Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+}
+
+impl OnFace<'_> {
+    /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
+    /// and needs a point inside.
+    pub(crate) fn bound(&self, t: &Corners) -> Option<Held> {
+        self.grid.bound_in(self.surface, t, &self.boxes).ok()
+    }
 }
 
 /// A box `[lo, hi]` and its bounds.
@@ -1830,13 +1856,22 @@ impl Grid {
         &self.ask
     }
 
-    /// The bound on triangle `t`'s distance from the surface, or `None` when it fails a test
-    /// and needs a point inside.
-    pub(crate) fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
-        self.bound_in(surface, t).ok()
+    /// The bounds of triangles on `surface`, the surface of the face this grid is for
+    /// ([`OnFace::bound`]).
+    pub(crate) fn on_face<'g>(&'g self, surface: &'g Surface) -> OnFace<'g> {
+        OnFace {
+            grid: self,
+            surface,
+            boxes: Mutex::new(HashMap::with_hasher(FixedState)),
+        }
     }
 
-    fn bound_in(&self, surface: &Surface, t: &Corners) -> Result<Held, &'static str> {
+    fn bound_in(
+        &self,
+        surface: &Surface,
+        t: &Corners,
+        boxes: &Mutex<HashMap<[u64; 4], Option<Bend>, FixedState>>,
+    ) -> Result<Held, &'static str> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
@@ -1882,7 +1917,9 @@ impl Grid {
             Some(n) => (n, self.delta),
             None => net_of(surface, lo, hi).ok_or("net")?,
         };
-        let bend = self.over(net, lo, hi).ok_or("bend")?;
+        let key = [lo.x, lo.y, hi.x, hi.y].map(f64::to_bits);
+        let mut boxes = boxes.lock().unwrap_or_else(PoisonError::into_inner);
+        let bend = (*boxes.entry(key).or_insert_with(|| self.over(net, lo, hi))).ok_or("bend")?;
         let sag = self.sag(bend, delta, &shape).ok_or("sag")?;
         if self.turns(bend, &shape) {
             return Ok(held(sag));
@@ -2029,7 +2066,7 @@ impl Grid {
         }
         let boundary = s.segments.len();
         // Points already on a crease (lattice points, edge samples) are reused, never doubled.
-        let mut placed: std::collections::BTreeMap<(u64, u64), u32> = (0..)
+        let mut placed: BTreeMap<(u64, u64), u32> = (0..)
             .zip(&s.uv)
             .filter(|&(_, p)| self.creases.iter().any(|c| c.across(*p) == c.at))
             .map(|(i, p)| (key_of(*p), i))
@@ -2901,6 +2938,47 @@ mod tests {
             assert_eq!(format!("{read:?}"), format!("{before:?}"), "cell {i}, {j}");
             assert!(read.m <= own.m && read.turn <= own.turn, "cell {i}, {j}");
         }
+    }
+
+    /// PF2587: on one face a triangle's own box is bounded once ([`OnFace`]). Asked again, by
+    /// the same triangle or by the other triangle of its box, the bound is the one a fresh
+    /// read gives, to the bit, on a round's band at the display angle; boxes small and large,
+    /// so some hold on the cells' bounds, some on their own box's and some on neither.
+    #[test]
+    fn a_boxs_bound_asked_again_is_the_bound_read_anew() {
+        let surface = Surface::Nurbs(Arc::new(round_band(64)));
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let whole = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, whole, &spec).expect("a bound");
+        let on = grid.on_face(&surface);
+        let tri = |uv: [Point2; 3]| Corners {
+            uv,
+            at: uv.map(|q| surface.point(q)),
+            pole: [false; 3],
+        };
+        let (mut asks, mut held) = (0, 0);
+        for (k, w) in [1e-4, 1e-3, 4e-3, 2e-2, 0.1, 0.4].into_iter().enumerate() {
+            for (u, v) in [(0.013, 0.2), (0.5, 0.41), (0.9 - w, 1.0 - w)] {
+                let (u, v) = (u + 0.001 * k as f64, v);
+                let p = |du: f64, dv: f64| Point2::new(u + du * w, v + dv * w);
+                let quad = [
+                    tri([p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)]),
+                    tri([p(0.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)]),
+                ];
+                for t in quad.iter().chain(&quad) {
+                    let fresh = grid.on_face(&surface).bound(t);
+                    let kept = on.bound(t);
+                    assert_eq!(format!("{kept:?}"), format!("{fresh:?}"), "{:?}", t.uv);
+                    asks += 1;
+                    held += usize::from(kept.is_some());
+                }
+            }
+        }
+        let boxes = on.boxes.lock().map_or(0, |b| b.len());
+        assert!(boxes > 0 && boxes < asks, "{boxes} boxes of {asks} asks");
+        assert!(held > 0 && held < asks, "{held} held of {asks}");
     }
 
     /// PF1805: a quarter cylinder of radius 10 and length 100 bends round `u` only. Its
