@@ -68801,6 +68801,33 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+## heal-thin-box slice 1 as built (12-06, area-heal-thin-box-1-1): a tied fold on one surface (PF2464)
+After scx-repair heals a box thinner than its reach (truths
+`a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth`), the Full check left one
+`Undecided::FacesTangent` on the two wide faces at a collapsed side's edge. Truth: those faces are the planes x = 0
+and x = 2e-4, parallel, 2e-4 apart, inside the edge's 1e-3 reach; the heal moved neither, and the box was this thin
+before the heal, when the same pair had no shared edge and the check read it by its coincident rule, clean. So the
+heal leaves no new near-tangency: the faces are one surface to the check, and the classifier's tie (both leave the
+edge in one direction with bend 0) was asked to order faces that have no order.
+- scx-check `cross::pair`: a tied fold no longer returns at once. Where both surfaces are analytic and the closed
+  forms answer `Coincident` with a piece of width at the pair's reach (the same test the coincident rule uses), the
+  pair goes on to that rule, each face's unshared edges scored against the other's `sd`; the closed form is asked
+  once and reused. Any other tied pair (a NURBS face, surfaces not one) stays `FacesTangent`. No tolerance moves.
+- Test: the truths case now asserts nothing undecided, and that the wide faces are parallel planes the box's
+  thickness apart (fails on main: one `FacesTangent`).
+- Cost (whole truths case, heal and both checks, instructions:u, best of 3, one pinned core): 34.45M -> 43.29M. The
+  added work is the coincident scoring of the pair the check used to leave undecided; it is what the same pair cost
+  before the heal. Only pairs that were `FacesTangent` reach it.
+- retries: none. slow-downs: +8.8M on the case above, a pair now decided instead of left undecided. sampled: none.
+  solidcore bugs: none. pin-shape: none (scx-check's own classifier; the pin has no such rule).
+- CI on the first tip found what the rule now reads: four fillets_pin_tests bodies (pin test
+  `smooth_end_across_sloped_step_builds_without_crossed_faces`, both mirrors, r 5 and 15), each a
+  `FacesTangent` warning before, are `FacesCross`. The cheek's side face (plane x = 4 or 16) keeps the slope
+  segment from the step down to the round's section arc as an edge it shares with the round's end cap, and the cap
+  covers the whole lens between the corner lines and the arc. So below the step the two faces doubly cover the lens,
+  with void on both sides, up to 2.83 mm deep at r 15. That is a true overlap and the volume hides it. A pin probe of
+  the mirror r 15 body shows the pin trims the side face at the arc and caps only above the step (y >= 0). So the
+  pin is right and scx's blend is wrong: row PF2525, listed in checks::KNOWN for the four cases. No docs/12 entry.
 ## certify-knot-corner slice 1 as built (12-06, area-certify-knot-corner-1): a vertex beside two knot lines keeps its point (PF2507)
 - **Cause.** `March::certify` (`scx-ssi` `general/march/certify.rs`) cuts a span at a knot line it crosses. Where the
   corrector's solved cut lands within the resolution of an end that already lies exactly on another knot line
@@ -68897,6 +68924,30 @@ than an scx-idiom estimate type; see the report.
 - **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
+
+## PF2504 as built (12-06, area-brep-widen-1-1): a net's bound widens a gap's width once
+`standing_off` (scx-brep `pcurve.rs`), on a procedural surface read through its net (not exactly its net, gap not
+read by its definition, `2b` past `fine = zone/64`), asked `pcurve_edge_gap` for the width `fine + 2b` (PF960), and
+`pcurve_edge_gap` widens a width aim by `2b` again on the net path (`Aim::widened`, PF1648), so a straddling bracket
+could end `fine + 4b` wide. The widening that holds is PF1648's: it sits with the padding (each piece's bracket less
+and plus the net's bound) inside `pcurve_edge_gap`, which every caller shares, and its doc promises at most the width
+plus `2b`. PF960's predates it and became the duplicate. No other caller of `pcurve_edge_gap` adds the bound.
+- `standing_off` now asks `fine` (the `Aim::Decide` straddle width, and the re-search's `Aim::Width`), and re-searches
+  only a bracket wider than a search to `fine` ends at through the net (`fine + 2b`, rounded as `Aim::widened`
+  rounds). The bound stays certified: every bracket is still the net's gap less and plus the bound.
+- Reach, by a local probe printing both answers at each call: no case of the offset, blend, fillets, pcurve, taper,
+  rig, step, defeature, Booleans or cadir difftest groups reaches the branch (0 calls), nor any scx-offset or
+  scx-surface test run. Only `scx-brep pcurve::a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach` does: its
+  straddling gap past the zone goes from `[3.611e-5, 4.606e-5]` (9.95e-6 wide, past `fine + 2b` = 8.16e-6) to
+  `[3.611e-5, 4.414e-5]` (8.03e-6). Results only tighter; no case moves landing.
+- Test: that test now also bounds the refused bracket's width by `fine + 2b` and its recorded top by
+  `gap + fine + 2b` (was `gap + 2b + zone/32`); it fails with the old double widening.
+- Cost: on that test the straddling re-search reads 1025 points instead of 257 (three calls), the whole test
+  110.35M -> 354.39M instructions:u (one pinned core, three runs each, spread under 0.01%). The first, deciding search
+  is unchanged (257 and 5 points). No corpus case reaches it. Declared as a slow-down; no pin comparison (the pin has
+  no such search: scx's net bound is its own certification).
+- retries: none (the existing re-search for a bracket straddling the reach stays, asked narrower). sampled: none.
+  solidcore bugs: none. pin-shape: none.
 ## split-cyl-1 slice 2 as built (12-09, area-split-cyl-1-2): a chord lens beside a chamfered rim is taken out and put back (PF2357)
 
 - **Case.** The split-invariance suite (PF2350, recipes after the blend-track split suite by @dudedagger42): `cylrim_chord_chamfer`, the cylinder of radius 15, height 20, its top split by the plane x = 13.5 (a chord wholly inside the size-3 band), both rim pieces chamfered 3. On main it was refused `Trim` at the chord's vertex: the chord never reaches a rail's end, and `own_splits` takes such splits out for rounds only. The pin builds it: the unsplit volume, 6 faces (3 chamfer faces, the side, the bottom, one top).
@@ -69063,3 +69114,115 @@ saddle ends are made of certified pieces alone; a curve joined through a crossin
   `replace::nodes::tests::a_line_joined_from_a_loose_arc_is_loose`. Removed: none.
 - Cost: on cases that built before, `Work::loose` is empty and each piece pick adds a scan of it; no new
   evaluation. Not measured by counter. retries: none. slow-downs: none known. sampled: none. solidcore bugs: none.
+## boolean-pin-results-1 slice 2 as built (12-06, area-boolean-pin-results-1): PF2250, a closed section cut at a tangent dip's crossings
+
+- **Case.** pt-63673edb (pin test `a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair`, d = -1e-5): a y hole of r 0.9 whose axis misses an equal z hole's by 1e-5. scx built the pin's counts (8/21/14) but Full-check failed `LoopsCross` on the y hole's wall (witness y = -0.00424). In scx-boolean's own hair test only d = -1e-5 failed; -2e-5, -5e-6, 0, +1e-5, -1e-4 and 1e-3 were clean.
+- **Cause.** The y hole's seam line dips 1e-5 into the z hole's wall, within the reach. Stage 2 reads it as one tangent at y = 0 (SU6: a dip within the tolerance is one touch, a true reading: the seam stays within the reach across the dip). The two walls' section is a closed curve that crosses the seam at the dip's ends, y = +-0.00424, 8.5e-3 apart. No merged point lay on it, so stage 4 kept it whole, across the seam.
+- **Pin.** The pin intersects each face-face curve with the faces' boundary edges (`cc_insert_topology_intersections`): its body splits the seam at y = +-0.00424 (vertices 12, 13) and has two section edges between them.
+- **Change (scx-boolean `faceface`).** `dip_crossings`: for a closed section that no merged point cuts, each tangent merged point near it is read on every boundary edge through it ([`through`]). The edge's crossings with the other face's surface are found at the rounding's resolution (`zone / 1024`, where the dip's two ends are apart). Each crossing is kept only where all three hold: it lies on the section within the reach (`Cuts::at`); it has a certified foot on the edge; the edge's stretch from the tangent point to it is proved within the reach plus the point's gap of the other surface. The last two are `edge_end`'s PF1124 route, which makes the new merged point and the lying span. The section is cut at those points. Nothing is snapped to the tangent point, and SU6 is unchanged (ruled 12-09).
+- **Result.** The hair test is Full-clean at all 9 offsets. At d = -1e-5 the body has the pin's 8/21/14 and the volume is within 3e-5 of the closed form. pt-63673edb is Full-clean, and its KNOWN entry is removed.
+- **Tests.** scx-boolean `ops_cases::a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts` now also asserts the Full check is clean at every offset, plus 8/21/14 at d = -1e-5. Removed: the pt-63673edb KNOWN entry, on purpose (the case is clean).
+- **Cost.** `dip_crossings` runs only for a closed section with no cut and a tangent merged point near it, and does one curve-surface intersection per boundary edge through that point. scx-boolean's whole test binary, single-threaded on one pinned core (instructions:u), with the hair test left out (its content changed): before 5.61607e12, after 5.61579e12 (no change beyond noise).
+- Mapping: none (the pin's route is its curve-topology classifier; scx ports the effect at its stage-4 cut).
+- sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
+## ssi-field-side-2 slice 1 as built (12-06, area-ssi-field-side-2-1): NURBS pairs in one operand order, turned back; closed-patch seam ends (PF2114)
+
+- **What.** From ssi-field-side-1's WIP, without option A and without Q1. (1) NURBS against NURBS
+  is traced in one operand order (canonical `key`) also when the field path answers, and a
+  swapped answer is turned back (`Traced::turned`, `Branch::turned`: pcurves swapped, curve and
+  pcurves reversed on mirrored knots `hi - (k - lo)`, ends reversed with rims A<->B, certificate
+  sides swapped). No pair of two NURBS sides reaches the field path until option A lands, so (1)
+  changes no answer yet; it is the precondition for option A's same-bits test. (2) Q3 (ruled
+  12-09): `march::each_closed_curve_is_one_branch` accepts a Rim-Rim branch whose ends meet
+  within ON on a closed patch's two seam rims (the analytic nets' form).
+- **Q1 held (ruled 12-09, option (c)).** `at_corner` pushing a touch moved 18 booleans-corpus
+  cases (ladder/06-threads 001 002 003 005 006 008 016; threads/1250 1395 1995 2193 2209 2406
+  2822 3311 4149 4191 4726) from truth+pin to sampled `NurbsEdgeFoot`, same volumes: the Boolean
+  places the corner touch through a foot on a curved NURBS edge. The 11 crease-trim 18823 cases
+  and the fillets corpus did not move (instructions:u 94.181e9 vs 94.188e9, noise). Q1 lands with
+  PF2522 (the Boolean places such a touch certified).
+- **Mapping.** none.
+- **Tests.** `march::each_closed_curve_is_one_branch` gains the Rim-Rim arm. None removed.
+- **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ssi-tube-flare-1 slice 1 as built (12-06, area-ssi-tube-flare-1): a seam tangency kept in its extent (PF2510)
+
+scx-only (the touch end, row PF1102, has no pin function; no ledger row moves). On
+offset-fit-cert-2 slice 2's knots, `offset_tube_flare` shelled 2 was refused `Unresolved` at
+`(98, -80, 92)`: the tube round's cylinder touches the flare's offset wall there, on the
+cylinder's seam, and the two branches cross. The field path refuses that square on main too;
+main got past it because `touch_end::contact_at` proved the crossing. On the new knots its
+Newton tangency came back at `u = -6e-14`, a rounding below the seam and outside the extent
+`[0, 2 pi r]`, and the containment test dropped it. `contact_at` now moves a tangency by whole
+periods of a periodic direction into the extent (`in_extent`): the same point, with no
+tolerance and no retry.
+
+Tests (added): `general::tests::seam_tangency::a_crossing_node_on_a_cylinder_s_seam_is_kept_in_its_extent`
+(the dumped pair, `pf2510_flare_two.txt`: one crossing node within 1e-5 of the closed form and
+four transversal branches on both surfaces) and
+`touch_end::tests::a_contact_on_a_sphere_s_seam_is_found_on_either_side_of_it`. Both fail
+without the fix. Changed: `cyl_torus::a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s`
+asserted the refusal at the cylinder-seam tangency `(0, 6, 0)`. It now answers, and the test
+checks the five crossings (`(0, 6, 0)` and `(+-4 sqrt 3, 4, +-2)`, four ends each) and every
+branch against both closed-form surfaces. Removed: none.
+
+Cost (instructions:u, best of 3): the seam pair goes from 12.54e9 (refused) to 17.91e9 (built:
+the march that runs once the node is proved). `knot_fork` two thick 1.1686e9 before and after;
+`knot_fork` stalling 13.6248e9 before, 13.6243e9 after. The scx-ssi suite takes 45.7 s against
+47.3 s on main (noise). With the fix under it, `offset_tube_flare` two thick builds on
+ed20123f3 (12.7 s), and six thick and the round's section still pass.
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## blend-rails-6 port slice 1 as built (12-09, PF1664 close-out; PF2526, PF2527 found)
+
+**Gap.** On main, PF1664's own cases and its later rows all build: cylinder, sphere,
+net-round, NURBS and procedural T (PF2059, PF1987, PF2045). What was left was the T kinds no
+case reached: a sweep, in-volume or offset T, and the PT67h fill on a procedural T. Ruling
+12-09 (b) amended asked what the pin's `calc_rail_rail_interpolation_with_solvers` does on
+each.
+
+**Pin probe (ba1011fe0d).** The pin reads T through `with_nurb`.
+- Offset T: the pin's offset of a B-spline face is a B-spline, so the pin's T is NURBS and it
+  builds.
+- In-volume, curve-bounded and Step T: `with_nurb` gives None, and the pin refuses
+  `MateFaceSurfaceNotBSpline`. scx builds these through `Procedural::fit_over`, so here scx
+  goes beyond the pin.
+- Sweep T: the pin's T is a B-spline, and it builds.
+
+**What scx does.**
+- Offset T, bulge 0.8, d 0.5: K 0.3 and K 1.0 build, within 1e-5 of the pin (4.2e-6 and
+  5.9e-6) and clean under the Full check. The pin's own check finds its K 0.3 body invalid.
+- Twisted sweep T, twist 0.1:
+  - K 1.0 builds, at 899.330444751867. The pin's 899.349563507793 fails the pin's own check
+    (2.1e-5 over), so the test asserts scx's own value.
+  - K 0.3: the pin builds 898.330385663955 (valid). scx refuses at the corner's twist system,
+    `TwistsIncompatible`, residual 3.37e-7 against the bar 1e-8 x scale = 6.97e-8. This is
+    PF2526.
+- PT67h on the sweep, every edge 1.0 or 1.5: the pin builds 880.391891145413 /
+  851.580071611985 (44 faces, valid). scx refuses before the corner, in the rail trace
+  (`RailOff`, reach 5.2e-6 / 6.9e-6). This is PF2527.
+
+**What was tried for PF2526.**
+- At the corner, B's and A's normals agree with T's definition to 7e-14.
+- Option (a), accepted conditionally: refit B's round from its blend definition over the
+  corner's knot window (`Blend::to_nurbs`, within 5e-12; the face net was 9.7e-10), with the
+  gap recorded as the edge's standoff. It left the residual unchanged at 3.37e-7. The cause
+  is not the round's net accuracy, so the change was reverted under the ruling's fallback
+  (c). The next step for PF2526 is the twist system itself (`exact_fill` equations, the
+  sweep T's chart second derivatives).
+
+**Tests (scx-difftest t_blend_replay, added).**
+- `a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume`
+- `a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1`
+- `pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_is_refused`
+- `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail`
+
+The last two assert the refusals and flip to the pin's volumes when their rows are fixed.
+None removed.
+
+**Cost.** No kernel code changed, so there is no added work.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's own check
+rejects its offset K 0.3 and sweep K 1.0 bodies; noted, not catalogued). pin-shape: none.
+Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial. Left: PF2526, PF2527, and
+Hermite / eased G2 / 4x2 non-Mate as before.

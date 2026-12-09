@@ -271,7 +271,8 @@ fn every_branch_is_on_the_truth_and_covers_it() {
 #[test]
 fn each_closed_curve_is_one_branch() {
     // The tiny loops and the cylinders' two loops lie inside the extents with no seam on
-    // them: closed branches, one per truth loop. The spheres' circle crosses the seam of
+    // them: closed branches, one per truth loop (or, for `tiny_loop(0.5)`, which crosses the
+    // sphere patch's seam, one branch from one seam rim to the other at one point). The spheres' circle crosses the seam of
     // the first sphere's uv once: one branch from the seam node back to it.
     let mut cs = vec![tiny_loop(0.5), tiny_loop(1e-3), cylinders(1.0, 2.0, 0.3)];
     // The spheres' survey takes about a minute in a debug build; seam nodes are met there
@@ -296,6 +297,27 @@ fn each_closed_curve_is_one_branch() {
                     end: End::Node(j),
                 } if i == j => {
                     assert_eq!(t.nodes[i].kind, NodeKind::Seam, "{}", c.name);
+                }
+                // The field path over a planar side (row PF2114) cuts a loop where it crosses
+                // a closed patch's seam, as on any periodic net: both ends on the rim at one
+                // point, the patch's two seam rims (ruled 12-09, the analytic nets' form).
+                Ends::Open {
+                    start: End::Rim(_),
+                    end: End::Rim(_),
+                } => {
+                    let pts = b.curve.points();
+                    let (p, q) = (pts[0], pts[pts.len() - 1]);
+                    let gap = hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2]);
+                    assert!(gap <= ON, "{}: ends {gap} apart", c.name);
+                    let seam = b.pcurves.iter().any(|pc| {
+                        let Curve2::Nurbs(n) = pc else { return false };
+                        let uv = n.points();
+                        let (a, z) = (uv[0], uv[uv.len() - 1]);
+                        let across =
+                            |k: usize| (a[k] == 0.0 && z[k] == 1.0) || (a[k] == 1.0 && z[k] == 0.0);
+                        across(0) || across(1)
+                    });
+                    assert!(seam, "{}: not on the seam rims", c.name);
                 }
                 e @ Ends::Open { .. } => panic!("{}: {e:?}", c.name),
             }

@@ -1817,7 +1817,9 @@ fn a_reach_only_search_agrees_with_between_samples() {
 /// past the width asked of a gap: the bracket is no narrower than that bound, so its upper end
 /// is recorded where it is inside the edge's tube (its reach and the face's zone), and refused
 /// where it is past it, though the gap itself is inside. No tube is stretched by the net's
-/// bound.
+/// bound, and the bracket is at most the width asked plus twice the bound wide: the bound is
+/// added once, in `pcurve_edge_gap` (row PF2504; widened twice it was 9.95e-6 wide here, past
+/// the 8.16e-6 of the width and two bounds).
 #[test]
 fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
     let f = frames()[1];
@@ -1869,14 +1871,18 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
     let gap = 4.0 * zone;
     reach(&mut d, 8.0 * zone);
     let top = written(&d, gap).unwrap().unwrap();
-    assert!(gap < top && top <= gap + 2.0 * bound + zone / 32.0, "{top}");
+    // the bracket is at most the width asked (a sixty-fourth of the zone) plus twice the bound
+    // wide, never widened by the bound twice (row PF2504)
+    let widest = (gap + zone / 64.0 + 2.0 * bound) * (1.0 + 1e-12);
+    assert!(gap < top && top <= widest, "{top} vs {widest}");
     reach(&mut d, (top - zone) * (1.0 + 1e-9));
     assert_eq!(written(&d, gap), Ok(Some(top)));
     reach(&mut d, (top - zone) * (1.0 - 1e-9));
     let refused = written(&d, gap).unwrap_err();
     assert!(
         matches!(refused, PcurveWriteError::PastReach { edge, gap: g }
-            if edge == e && g.lower() <= gap && g.upper() > top * (1.0 - 1e-9)),
+            if edge == e && g.lower() <= gap && g.upper() > top * (1.0 - 1e-9)
+                && g.width() <= (zone / 64.0 + 2.0 * bound) * (1.0 + 1e-12)),
         "{refused:?}"
     );
 }
