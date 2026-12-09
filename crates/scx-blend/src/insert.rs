@@ -14734,58 +14734,11 @@ impl Insert<'_> {
     }
 
     /// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an
-    /// end of an edge there ([`vertex_curve_gap`]), where that is past the zone and past what
-    /// it records: a collapse ([`Insert::consume`]) makes the ends of a face narrower than
-    /// the reach one vertex, as a stitch raises a vertex's tolerance to the ends it joins.
+    /// end of an edge there ([`cover_ends`]): a collapse ([`Insert::consume`]) makes the
+    /// ends of a face narrower than the reach one vertex, as a stitch raises a vertex's
+    /// tolerance to the ends it joins.
     fn cover_ends(&mut self, v: VertexId) {
-        use scx_num::cert::EdgeEnd;
-        let zone = self.res.zone().mm();
-        let Some(vx) = self.draft.vertex(v) else {
-            return;
-        };
-        let p = vx.point();
-        let mut worst: Option<(f64, EdgeEnd)> = None;
-        for e in vx.edges() {
-            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-                continue;
-            };
-            let [a, z] = e.ends();
-            for (at, end, t) in [
-                (a, EdgeEnd::Start, interval.min()),
-                (z, EdgeEnd::End, interval.max()),
-            ] {
-                if at != v {
-                    continue;
-                }
-                let Ok(g) = vertex_curve_gap(p, curve, t) else {
-                    continue;
-                };
-                if g.upper() > zone && worst.is_none_or(|(w, _)| g.upper() > w) {
-                    worst = Some((g.upper(), end));
-                }
-            }
-        }
-        let Some((upper, end)) = worst else {
-            return;
-        };
-        let bound = Length::from_mm(upper);
-        let Some(acc) = Accuracy::new(bound) else {
-            return;
-        };
-        let cert = Basis::Certified(Cert {
-            claim: Claim::EndsAtVertex(end),
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        });
-        let had = vx.accuracy().copied();
-        if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
-            return;
-        }
-        let basis = had.map_or(cert, |r| r.basis.join(cert));
-        if let Some(rec) = self.draft.vertex_mut(v) {
-            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-        }
+        cover_ends(self.draft, self.res.zone().mm(), v);
     }
 
     /// The edges of `pair`, on one curve with the same ends and no longer `face`'s, made one:
@@ -16393,6 +16346,59 @@ fn homed(pc: &Curve2, piece: Extent1d, strip: (Point2, Point2)) -> Option<Curve2
     *moves.get_mut(axis)? = k;
     *periods.get_mut(axis)? = Some(l);
     scx_brep::pcurve::shifted(pc, moves, periods)
+}
+
+/// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an end
+/// of an edge there ([`vertex_curve_gap`]), where that is past `zone` and past what it
+/// records.
+pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
+    use scx_num::cert::EdgeEnd;
+    let Some(vx) = draft.vertex(v) else {
+        return;
+    };
+    let p = vx.point();
+    let mut worst: Option<(f64, EdgeEnd)> = None;
+    for e in vx.edges() {
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            continue;
+        };
+        let [a, z] = e.ends();
+        for (at, end, t) in [
+            (a, EdgeEnd::Start, interval.min()),
+            (z, EdgeEnd::End, interval.max()),
+        ] {
+            if at != v {
+                continue;
+            }
+            let Ok(g) = vertex_curve_gap(p, curve, t) else {
+                continue;
+            };
+            if g.upper() > zone && worst.is_none_or(|(w, _)| g.upper() > w) {
+                worst = Some((g.upper(), end));
+            }
+        }
+    }
+    let Some((upper, end)) = worst else {
+        return;
+    };
+    let bound = Length::from_mm(upper);
+    let Some(acc) = Accuracy::new(bound) else {
+        return;
+    };
+    let cert = Basis::Certified(Cert {
+        claim: Claim::EndsAtVertex(end),
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    });
+    let had = vx.accuracy().copied();
+    if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
+        return;
+    }
+    let basis = had.map_or(cert, |r| r.basis.join(cert));
+    if let Some(rec) = draft.vertex_mut(v) {
+        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    }
 }
 
 #[cfg(test)]

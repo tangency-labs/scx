@@ -3480,6 +3480,20 @@ fn pairs(
         )?;
 
         for &p in &found_here.points {
+            // A touch within reach of a merged point is that point: the build places it at
+            // the point's vertex (`cells::touches`), which stage 3 placed, so a foot the tests
+            // below take on a curved NURBS edge there is not built on and owes nothing (row
+            // PF2522: an SSI touch at a corner clip, PF2114 Q1, on a thread's rim where its
+            // edge already crosses the cap).
+            let point = near.iter().copied().find(|&i| {
+                merged([&found.points, added], i).is_some_and(|q| q.at.distance(p) <= reach + q.gap)
+            });
+            let feet = point.map(|_| {
+                ix.feet
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            });
             // Kept when on both faces and inside one: a point on both boundaries is where
             // their edges meet, a stage-3 point already.
             let (mut outside, mut boundary) = (false, 0);
@@ -3490,11 +3504,10 @@ fn pairs(
                     Place::Inside | Place::Near => {}
                 }
             }
+            if let Some(feet) = feet {
+                *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
+            }
             if !outside && boundary < of.len() {
-                let point = near.iter().copied().find(|&i| {
-                    merged([&found.points, added], i)
-                        .is_some_and(|q| q.at.distance(p) <= reach + q.gap)
-                });
                 out.touches.push(Touch {
                     faces: [fa, fb],
                     at: p,

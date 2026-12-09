@@ -229,10 +229,17 @@ fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom() {
 }
 
 /// Row PF2487: both caps removed at 2 and 1, an open duct, a solid smaller than the shell open
-/// at its bottom alone. scx refuses both: at 2 the shell is `Exhausted`, at 1 it refuses
-/// `TopologyChanges` on the top cap's face; the pin's engine builds both (#26579).
+/// at its bottom alone. scx refuses both: the offset's gate leaves neighbouring walls
+/// `FacesUndecided` (`AtAllowance`), held by one traced branch per pair that runs from the
+/// extended offsets' tangency near the top (`(5.70, -2.85, 18.83)` and its mirrors) down beside
+/// the corner, whose certificate (8.3e-3) is far past the allowance (row PF2533). The pin kernel
+/// refuses this loft's duct too, at 2, 1 and 0.5 and for every start segment of the slot (its
+/// own check at 2 and 0.5, an unbridged gap in an offset's loops at 1), so the refusal is
+/// parity. The pin's engine test (#26579) builds the duct from another loft of the same
+/// sketches (11808.963 against this loft's 11843.941) and asserts only a closed solid smaller
+/// than the cup.
 #[test]
-#[ignore = "PF2487: the duct open at both ends refuses at 2 and 1"]
+#[ignore = "pin refuses too (parity); PF2533"]
 fn a_slot_to_circle_loft_shells_open_at_both_ends() {
     let b = slot_to_circle();
     let (bottom, top) = (cap(&b, 0.0), cap(&b, 20.0));

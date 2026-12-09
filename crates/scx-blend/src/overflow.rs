@@ -188,6 +188,11 @@ pub enum RollWhy {
     },
     /// The round is not the analytic cylinder the roll is built on.
     NotExact,
+    /// A crease's end on rail 0 lies past the support's face, where the support's
+    /// continuation and the face across nearly coincide (row `PF2397`), and the rail's own
+    /// crossing of the support's boundary is not on the shared edge within its records: the
+    /// corner's vertex is not placed.
+    CornerApart,
     /// The ask is not a circular round of a radius (chords, chamfers and chord widths
     /// overflow in a later step).
     Section,
@@ -313,6 +318,12 @@ impl fmt::Display for RollWhy {
             Self::Blocked { .. } => write!(f, "the new boundary on the face is blocked"),
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
+            Self::CornerApart => {
+                write!(
+                    f,
+                    "a crease's end and the rail's crossing of its face are apart"
+                )
+            }
             Self::Section => write!(f, "the ask is not a circular round of a radius"),
             Self::Corner { .. } => {
                 write!(

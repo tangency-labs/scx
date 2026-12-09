@@ -412,6 +412,43 @@ fn beads_wrap_round_outside_corners_at_any_angle() {
     }
 }
 
+/// The crowned wrap's volume by Pappus (#17916, the pin's crowned outside wraps): the wrap is
+/// the bead's section, its crown arc included, turned about the corner's upright through
+/// `180 - theta` degrees, so round a corner of two beads of legs `L` and sagitta `h` (convex
+/// above 0, concave below) it is `2 A WALL + A y turn`, where `A` is the section's area, the
+/// right triangle `L^2 / 2` and the crown's segment added or taken away, and `A y` its first
+/// moment about the upright (`y` the distance from the wall): the triangle's `L / 3`, and
+/// the segment's centroid on the chord's perpendicular bisector, `d = 4 R sin^3(phi / 2) /
+/// (3 (phi - sin phi))` from the circle's centre `R - |h|` behind the chord's middle, the
+/// middle `L / 2` from the wall, the segment on the root's side where concave.
+#[test]
+fn crowned_beads_round_an_outside_corner_wrap_by_pappus() {
+    for theta in [60.0_f64, 90.0, 120.0] {
+        let part = outside(theta);
+        let edges = joints(&part, theta, false);
+        let turn = (180.0 - theta).to_radians();
+        for h in [1.0_f64, 0.4, -0.5, -1.0] {
+            let chord = L * 2.0_f64.sqrt();
+            let a = h.abs();
+            let r = (chord * chord / 4.0 + a * a) / (2.0 * a);
+            let phi = 4.0 * fmath::atan(2.0 * a / chord);
+            let segment = 0.5 * r * r * (phi - fmath::sin(phi));
+            let d =
+                4.0 * r * fmath::powi(fmath::sin(phi / 2.0), 3) / (3.0 * (phi - fmath::sin(phi)));
+            let offset = (d - (r - a)) / 2.0_f64.sqrt();
+            let sign = h.signum();
+            let area = FLAT + sign * segment;
+            let moment = FLAT * L / 3.0 + sign * segment * (L / 2.0 + sign * offset);
+            let want = 2.0 * area * WALL + moment * turn;
+            let got = one_weld(&part, &edges, h);
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "theta {theta}, h {h}: got {got}, want {want}"
+            );
+        }
+    }
+}
+
 /// Convex and concave beads join in inside corners of 60, 90 and 120 degrees, two on the
 /// floor or three with one up the walls' edge, and every weld is sound.
 #[test]

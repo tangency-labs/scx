@@ -414,6 +414,28 @@ fn selected(
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
+        // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
+        // it lies in.
+        if let Some((cell, own)) = labels.sheet_cell(ops, side, of, c)? {
+            match cells::keeps_sheet(rule, cell, own) {
+                Some(p) => {
+                    kept.insert(
+                        f,
+                        Kept {
+                            side,
+                            of,
+                            back: p.back,
+                            both: p.both,
+                            cells: [cell, cell],
+                        },
+                    );
+                }
+                None => {
+                    m.draft.remove_face(f);
+                }
+            }
+            continue;
+        }
         let back = material_back(ops.of(side), of)?;
         let sides = match (cls.lying.get(&f), c) {
             (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
