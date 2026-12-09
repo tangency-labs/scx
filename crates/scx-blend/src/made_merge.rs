@@ -173,3 +173,68 @@ pub(crate) fn merged(
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
 }
+
+/// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
+/// net (geom's group, [`crate::geom`]: the same surface by construction, the one `Arc`, never
+/// a comparison of records) removed, the two faces merged across it
+/// ([`scx_brep::Draft::merge_faces_across`]) and each end of the rib left between two edges
+/// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
+/// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
+/// faces' pcurves written anew ([`scx_brep::Draft::join_curves_at`]); `made`
+/// names each merged face by its survivor. A merge the draft refuses leaves the two faces as
+/// they are (decided per rib, as the pin's clean-up leaves an edge it cannot delete; not a
+/// retry of the blend), as does a join refused at a vertex.
+pub(crate) fn across_shared_nets(
+    draft: &mut scx_brep::Draft,
+    joined: &[EdgeId],
+    made: &mut [MadeFace],
+    cx: &Cx<'_>,
+) {
+    let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+    for &e in joined {
+        if !seen.insert(e) {
+            continue;
+        }
+        let Some((ends, a, b)) = draft.edge(e).and_then(|edge| {
+            let mut fins = edge.fins();
+            match (fins.next(), fins.next(), fins.next()) {
+                (Some(a), Some(b), None) if a.face != b.face => Some((edge.ends(), a.face, b.face)),
+                _ => None,
+            }
+        }) else {
+            continue;
+        };
+        let one_net = match (
+            draft.face(a).map(|f| f.surface().clone()),
+            draft.face(b).map(|f| f.surface().clone()),
+        ) {
+            (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
+                std::sync::Arc::ptr_eq(&p, &q)
+            }
+            _ => false,
+        };
+        if !one_net {
+            continue;
+        }
+        let Ok(m) = draft.merge_faces_across(e, &BTreeSet::new(), cx.doc) else {
+            continue;
+        };
+        into.insert(m.absorbed, m.survivor);
+        for v in ends {
+            if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                // perf: the pcurves running on are joined as they stand; only a join whose
+                // pcurves do not (refused for that, the draft unchanged) writes the faces'
+                // loops again, the one route the pin has
+                if draft.join_edges_at(v, &BTreeSet::new()).is_err() {
+                    let _kept = draft.join_curves_at(v, cx.doc);
+                }
+            }
+        }
+    }
+    for m in made.iter_mut() {
+        while let Some(&s) = into.get(&m.face) {
+            m.face = s;
+        }
+    }
+}

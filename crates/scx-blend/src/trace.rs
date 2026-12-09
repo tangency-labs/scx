@@ -42,11 +42,13 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+mod joined_run;
 mod neighbour;
 mod past_end;
 mod rest;
 mod roll_on;
 mod sections;
+pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
@@ -2792,17 +2794,42 @@ fn spine_past(
     next: EdgeId,
     size: f64,
 ) -> Result<Option<Spine>, TraceError> {
+    if !matches!(own.own(), Curve::Nurbs(_)) {
+        return Ok(None);
+    }
+    let joint = if end == 0 { ta } else { tb };
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let other = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
     let v = if end == 0 {
         edge.start().id()
     } else {
         edge.end().id()
     };
-    if !other.ends().contains(&v) {
-        return Ok(None);
-    }
-    if !matches!(own.own(), Curve::Nurbs(_)) {
+    Ok(join_link(body, e, own, joint, v, end == 1, next, size)?.map(|(joined, _)| joined))
+}
+
+/// `own`, the spine of a smooth sequence that ends at link `e`'s vertex `v` at spine
+/// parameter `joint` (past its top where `after`, else past its bottom), run on along
+/// `next`, the link across `v`: the one
+/// join of [`spine_past`] (the pin's `create_smooth_edge_sequence`, rows `PF2333`, `PF2406`),
+/// for any curve of either link, a line's or a conic's too (row `PF2489`: the groove block's
+/// wall edges are lines and conic arcs, joined into one spine per group of faces on the same
+/// two supports, [`joined_run`]). With the spine joined, the spine parameter at `next`'s far
+/// end. `None` where `next` does not end at the vertex, the two do not join there within the
+/// edges' accuracies, or they turn there by #16627's first-order angle for a blend of `size`
+/// (mm) or more.
+pub(crate) fn join_link(
+    body: &Brep,
+    e: EdgeId,
+    own: &Spine,
+    joint: f64,
+    v: VertexId,
+    after: bool,
+    next: EdgeId,
+    size: f64,
+) -> Result<Option<(Spine, f64)>, TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let other = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
+    if !edge.ends().contains(&v) || !other.ends().contains(&v) {
         return Ok(None);
     }
     let (theirs, [na, nb]) = curve_of(body, next)?;
@@ -2813,28 +2840,25 @@ fn spine_past(
         return Ok(None);
     };
     // the next edge read from the joint `v`: its start there runs forward away from it
-    let (at, forward) = if other.start().id() == v {
-        (na, true)
+    let (at, far, forward) = if other.start().id() == v {
+        (na, nb, true)
     } else {
-        (nb, false)
+        (nb, na, false)
     };
-    let (joint, from) = if end == 0 {
-        (ta, Approach::Above)
-    } else {
-        (tb, Approach::Below)
-    };
-    let gap = accuracy(body, edge) + accuracy(body, other);
-    let d_own = own.jet::<1>(joint, from).d[0];
-    let Ok(joined) = own
-        .clone()
-        .joined(end == 1, joint, theirs, at, forward, gap)
-    else {
-        return Ok(None);
-    };
-    let beyond = if end == 0 {
+    let from = if after {
         Approach::Below
     } else {
         Approach::Above
+    };
+    let gap = accuracy(body, edge) + accuracy(body, other);
+    let d_own = own.jet::<1>(joint, from).d[0];
+    let Ok(joined) = own.clone().joined(after, joint, theirs, at, forward, gap) else {
+        return Ok(None);
+    };
+    let beyond = if after {
+        Approach::Above
+    } else {
+        Approach::Below
     };
     let d_next = joined.jet::<1>(joint, beyond).d[0];
     // one spine only where it turns at the joint within #16627's first-order angle for the
@@ -2848,7 +2872,15 @@ fn spine_past(
     if !(turn < most) {
         return Ok(None);
     }
-    Ok(Some(joined))
+    let piece = if after {
+        joined.after().last()
+    } else {
+        joined.before().last()
+    };
+    let Some(far_t) = piece.map(|p| p.t(far)) else {
+        return Ok(None);
+    };
+    Ok(Some((joined, far_t)))
 }
 
 /// The piece of NURBS curve `curve` over the edge's interval `[ta, tb]`, where an end of the

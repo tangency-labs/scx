@@ -365,7 +365,9 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
 /// link whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on
 /// again fill the wall's gaps end to end with the run's rails beside them. The pin builds it
 /// (chamfer 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices,
-/// volume 545.563648 from 548.598494. The body is Full-clean, and every point of a rail on
+/// volume 545.563648 from 548.598494. The faces on one pair of supports share one net and
+/// are one face (row PF2489), but the first top's exact plane stays apart from the net
+/// beside it (16 faces). The body is Full-clean, and every point of a rail on
 /// the wall or the profile is the closed form's ([`miss_at`]).
 #[test]
 fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
@@ -387,9 +389,11 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
         .done
         .body;
     let after = vol(&out);
-    // the pin has [15, 35, 22]: its one fillet geometry per smooth sequence split by support;
-    // scx's faces on the same two supports are one per run or piece until row PF2489 merges them
-    assert_eq!(counts(&out), [19, 47, 30]);
+    // the pin has [15, 35, 22]: its one fillet geometry per smooth sequence split by support
+    // (row PF2489: scx's faces on one pair of supports share one net and merge across their
+    // Joins); scx keeps the first top's exact plane apart from the net beside it (ruled 12-09,
+    // B; row PF2540), one face more
+    assert_eq!(counts(&out), [16, 38, 24]);
     assert!((after - 545.563648).abs() < 1e-5, "{after}");
     let r = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
     assert_eq!(r.class, Class::Solid);
@@ -424,8 +428,10 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
             worst = [worst[0].max(m[0]), worst[1].max(m[1])];
         }
     }
-    // two rails a face of the 9 the blend makes
-    assert_eq!(rails, 18);
+    // two rails a face of the 6 the blend makes, the merged faces' rails joined across the
+    // removed Joins (on one curve with the faces' pcurves running on, where the loops are
+    // not written again, so the first top's net's rails are one edge each too)
+    assert_eq!(rails, 12, "rails");
     assert!(worst[0] < 1e-6 && worst[1] < 1e-6, "{worst:?}");
 }
 

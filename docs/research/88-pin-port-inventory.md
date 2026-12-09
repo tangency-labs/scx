@@ -69815,6 +69815,78 @@ Cost (instructions:u, one pinned core, best of 3, op alone): groove block scx 41
 9.19x; 15-25% in net certification (interval series, patch jets) over 9 nets where the pin has 5. SD279.
 sampled: none added (18823#3 drops its CreaseTrim). retries: none. slow-downs: the groove block 9.19x the pin
 (SD279; it was refused on main). solidcore bugs: none. pin-shape: none.
+## blend-seams-14 slice 1 as built (12-06, area-blend-seams-14-1, WORK IN PROGRESS: not merged): PF2489 job 2, one net per group of chamfer faces
+
+The pin builds one fillet geometry per smooth edge sequence (`create_smooth_edge_sequence`) and splits it into
+faces by the rails' classification intervals (`split_fillet_geom`). scx now builds the faces of consecutive links
+on one pair of supports on one shared net:
+- trace: `join_link` joins any link's curve (lines and conics too, not only NURBS) to the next across their shared
+  vertex, with the #16627 turn check; `trace::joined_run` marches the first member's run on along the spine joined
+  across the group's links (both rails on their supports, as `past_end`) to the group's far end.
+- geom (`geom/groups.rs`): a group is a maximal path of a chain's faces (runs and roll-on pieces) of different
+  links, on the same two supports (either order; a member in the other order has its rails swapped), each meeting
+  the next at a Join on the same vertex. Every face is made ready before any is built; the net is built once over
+  the group (`Ctx::shared_net`) and each member's face is built on it (`Ctx::on_shared`) over its own part, its
+  spine parameters read through the joined spine's maps. A cut end on the shared net is cut over the member's own
+  part of the net only.
+- insert (`made_merge::across_shared_nets`): faces on one shared surface (`Arc::ptr_eq`) are merged across their
+  Join ribs (`merge_faces_across`), and their rails joined at each vertex left with two edges (`join_curves_at`).
+Kept apart: a face on an exact closed form (E46's plane on the groove block: ruled 12-09 (B), a proved plane beats
+the pin's face count, one exact plane face for a provably planar group is PF2540), a pole, a mitred net, a lens,
+a cap, a spoke or crest end, a law size; a Join at a vertex a closed support's seam edge ends at (the pin splits
+there: `open_shaft_flat` keeps the pin's 6 faces); and rounds (circle sections): a grouped round drifted from the
+pin's volume by fit noise (`tangent_chain_wide_faces`, 1.2e-5 on 114, inside the 1e-6 fit tolerance but outside
+the test's 1e-6 bar to the pin), so rounds join groups only once a truth check shows the grouped round at least as
+close as the pin (PF2544, ruled 12-09). A group whose joined spine or march does not hold builds each face on its
+own net, as before (not a retry: the grouped build is not attempted).
+Results: groove block [19, 47, 30] -> [16, 40, 26] (pin [15, 35, 22]; 6 blend faces vs the pin's 5, the face
+count difference of ruling B), volume and Full check unchanged. 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 REGRESSES: built 23 faces
+on main, `Failed(blend_loop)` here (the only fillets-corpus line that moves; t_fillets pin_tests and bt pass); t_rig
+not run. Open: find which group forms there and whether the merge or the shared faces' bounds break the loop.
+Tests: seam_neighbour's groove test counts move to [16, 40, 26] and its rails to 14 (merged faces' rails joined);
+no tests removed.
+Ledger: `create_smooth_edge_sequence` note extended (joined spine over lines/conics and several links); stays
+partial (rounds, PF2544).
+Cost (instructions:u, best of 3, op alone): groove block op 4624.0M grouped vs 4183.7M with grouping off in the same binary (one host, one
+pinned core, best of 3; BS13's 4169.95M), +440M, +10.5%; vs the pin's 453.9M, 10.19x (was 9.22x on this host). The
+group's march re-traces the joined span the members' own runs already traced, the shared net certifies over the
+wider span, and the merge and rail joins are added; the nets certified fall from 9 to 6 but each is larger. SD279
+does not drop: follow-up to cut the duplicate march (build the members' faces from the joined run alone).
+sampled: none. retries: none. slow-downs: the groove block +10.5% (SD279 now 10.19x the pin, declared; the joined march repeats the members' own traces, the shared net certifies a wider span). solidcore bugs: none. pin-shape: none.
+## blend-seams-15 slice 1 as built (12-06, area-blend-seams-15-1): PF2489 job 2, a member read against its edge; the joined net cut at its joints
+
+Continues blend-seams-14 slice 1 (above), whose two blockers this slice takes.
+- **18823-chamfer-slot-wall-edge-running-on-into-a-round#3** (built 23 faces on main, `Failed(blend_loop)` on
+  blend-seams-14). The chain's three chamfer faces (the groove link's run, the round link's run, the slope link's
+  piece on the groove) form one group on the wall and the groove. The round link's edge runs the other way to the
+  joined spine, so its face's parameter, ends and rails run against its edge. Insert assumed a face's parameter runs
+  along its edge's own and turned the wall's rail uses the wrong way (a loop on face 16). `BlendFace::against` now
+  records it (set by `geom::groups` where the member's map onto the joined spine reverses it), and insert turns the
+  rails' uses that take its edge's place the other way and reads its edge's ends swapped. Now 21 faces (the three
+  chamfer faces merged into one), volume 4961.569335276 (main 4961.569335279; hand truth [4961.5659, 4961.5719]).
+- **Cost.** The shared net's first spans did not end at the joined spine's joints: `breaks::net_breaks` returned
+  nothing for a spine without NURBS domain ends (a joined spine of lines and conics), so the net certified spans
+  across a member's end, failing `Break` and bisecting to depth 12 toward each joint (35 failed spans on the groove
+  block). `net_breaks` now gives the spine's breaks (joints included) whatever its kind, its domain ends where it has
+  them. The merge across Join ribs joins the rails with `join_edges_at` where the faces' pcurves run on (most), and
+  writes the faces' loops anew (`join_curves_at`) only where they do not. On the groove block the first top's
+  net's rails, whose `join_curves_at` was refused, now join on their one curve: [16, 40, 26] -> [16, 38, 24] (pin
+  [15, 35, 22]; still 6 blend faces vs 5, ruling B), volume and Full check unchanged, 12 rails (was 14).
+Cost (instructions:u, best of 3, op alone, one host, pinned core): groove block 4619.0M grouped -> 4315.0M; with
+grouping off in the same binary 4181.7M (main's 4183.7M). Still +133M (+3.2%) over main, vs the pin's 453.9M
+9.51x (was 10.19x on blend-seams-14; main 9.22x). Left (perf diff, grouped minus ungrouped): the joined march repeats
+the members' own traces (~+56M measured by stopping after it; `trace_links`, `Tracer::march`), the two loop rewrites
+where rails do not run on (`join_curves_at` / `write_pcurves`, ~58M), the rest in insert's passes over the merged
+faces. Follow-up: stitch the joined run from the members' runs (no second march) and write only the joined use's
+pcurve.
+Tests: added t_fillets `chamfer_group_with_a_member_read_against_its_edge_builds_one_face` (18823#3: 21 faces,
+volume in the hand bracket); seam_neighbour's groove counts move to [16, 38, 24], rails to 12. No tests removed.
+Ledger: `create_smooth_edge_sequence` note extended (a member read against its edge; joints are net breaks); stays
+partial (rounds PF2544, plane member PF2540).
+sampled: none. retries: none (the merge's rail join takes `join_edges_at` where the pcurves run on and
+`join_curves_at` otherwise: a route chosen by a refusal that changes nothing, declared). slow-downs: groove block
++3.2% over main (4315.0M vs 4181.7M; SD279 9.51x the pin vs main's 9.22x), declared, down from +10.5%.
+solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`
@@ -71000,3 +71072,124 @@ more. None removed.
 
 Mapping: no pin function moved (scx's own step control; the pin's sampled trace has no such
 bound). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## forms-rechart-1 slice 1 as built (12-06, area-forms-rechart-1-1): PF2543, the body-level rechart of a singular tensor chart (SolidCraft kernel crate `fill.rs` L1-L135, `fill/rechart.rs`)
+
+- **What.** `scx_make::rechart(source, wire, tolerance, cx) -> Made<Chart>`: the source net's
+  sheet over one simple trim, on regular charts. A rectangular trim of a net with a singular
+  corner (its two inward partials within half a degree of parallel,
+  `scx_forms::fill::rechart::chart::singular_corner`) is the pole atlas: the trim cut at the net's
+  knots into Bézier cells (`atlas_domains`), each cell its exact restriction
+  (`NurbsSurface::restrict_direct`), and a cell whose own corner is singular two exact Duffy
+  triangles about it (`scx_forms::fill::rechart::triangle`), each a face whose pole side is a
+  collapsed edge (`nurbs_sheet` on the triangle net), the cells stitched by `scx_stitch::stitch`
+  (`Want::Sheets`, the document's coincidence; the pin's SMLib stitch at 1e-7). A rectangle with
+  no singular corner (a corner the caller flags another way, a pole) is quartered (`quarters`),
+  each quarter exact or its own pole atlas. Every other trim (3 to 16 points) takes one fitted
+  chart: `iso_fill` on the trim's exact sides (iso-curves, or the net on an oblique line,
+  `parameter_line::extract`, as the region sheet's edges are), G1 to the source along them
+  (`Source::frame`), through guide points of the source added worst first for up to three
+  rounds (`Source::fit`) until the sampled two-way distance is within the tolerance:
+  `Chart::Fitted { distance, basis: Sampled { owed: GuidedFit } }`. The exact routes answer
+  `Chart::Exact` and take no share of the tolerance (0 is accepted there, as the pin's
+  `recharted` accepts it). Errors are typed: `RechartError::{Tolerance, Forms, Distance, Make,
+  Patch, Stitch, Unjoined}`.
+- **Route up front, not a check-and-retry.** The pin checks each exact cell's sheet with SMLib
+  (`checked_rechart`) and recharts a cell that fails; it refits a trim whose fit failed by
+  partitioning it (depth up to 3). Here the route is read from the net before building: a cell
+  with a singular corner takes the pole charts, any other the exact sheet. With that, the pin's
+  fit-failure partition is unreachable (a rectangular trim never fits: the pin reaches the fit
+  for a rectangle only after an exact cell failed its check), so it is not ported and there is
+  no retry. Ops don't self-check (12-08 ruling): the tests hold every sheet Full-clean.
+- **Mapping.** `fill.rs rechart_tensor`, `rechart_tensor_at_depth` -> `scx_make::rechart`
+  (whole: route decided up front). `partition_tensor` -> `rechart::quartered` (whole).
+  `checked_rechart` -> not needed (the route is read from the net; tests check Full).
+  `fill/rechart.rs pole_atlas` -> `rechart::pole_atlas` (whole). `pole_triangle` ->
+  `nurbs_sheet` on `scx_forms::fill::rechart::triangle` (whole; the edges are the triangle
+  net's iso boundaries, the same curves as the pin's source parameter lines). `restricted` ->
+  `NurbsSurface::restrict_direct` (already). `fit` -> `rechart::fitted` with `Source::fit`
+  (whole). `quilt_body`, `loop_pieces`, `iso_edge`, `on_record`, `vertex_on`, `middle`,
+  `hold_gap` on the rechart path -> replaced by `iso_fill`'s own sheet on the trim's exact sides
+  (the pin builds the quilt on the region body's record edges; scx's sides are the same exact
+  curves, and the patch's border rows are those sides, certified by `IsoFaces::sides`).
+  `pole.rs triangle` -> `scx_forms::fill::rechart::triangle` (already). The pin function ledger
+  has no keys for SolidCraft's kernel crate; the survey row `fill.rs:L1-L135` (marked D) is
+  corrected in the survey to C, built here.
+- **Tests** (scx-make `tests/rechart.rs`; the pin tests these routes only through `tspline.rs`'s
+  fitted makers, slice 2):
+  - `a_singular_corner_takes_two_exact_pole_charts`: the pin test's cusped bicubic
+    (`planar_support_never_flattens…` fixture) on its box: `Chart::Exact`, two faces, two
+    collapsed pole edges, Full-clean, four open edges on the source and the box, area the net
+    sheet's to 1e-9. The pin's fixture moves the `v` tangent's control onto the `u` one; here it
+    goes halfway along it (still parallel), since with equal lengths the Duffy chart's first row
+    is point sized and scx's Full check flags it (`DegenerateRow`) where SMLib's position-based
+    row test passes it (`bug:degenerate-row-test-depends-on-position`; coord test gap).
+  - `a_diamond_trim_takes_one_fitted_chart_on_its_exact_rim`: Fitted within 0.04, Sampled
+    `GuidedFit`, Full-clean, every open edge on the source (1e-9) and on the diamond (1e-7).
+  - `an_error_budget_out_of_range_and_a_two_point_trim_are_refused`.
+  - `singular_subdivision_patches_take_exact_pole_charts_on_their_rim` and
+    `leaf_trims_of_a_singular_patch_keep_its_curves`: the patches SolidCraft's `fit_patches`
+    gives for the pin tests' cages (an open face with point 2 or 4 raised, a cube with an edge
+    dissolved, a face thickened sharp), recorded once from the pin into
+    `tests/data/rechart/*.txt`; each singular patch takes exact pole charts with its rim kept,
+    and the raised face's first patch keeps its curves under its two half trims and a diamond
+    (the pin's `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`). These
+    sheets have no finding, but the Full check leaves each pole chart's meeting with its
+    neighbour cell undecided (`SsiRefused`, unresolved at about 1e-5); the tests assert no
+    finding and only those undecided items (coord test gap).
+- **Cost.** New capability; the pin op links SMLib and is not measured. Op-only, instructions
+  (one host, minus the fixture): the cusped box (two pole charts and the stitch) 0.61 G, the
+  diamond's fitted chart 7.8 G.
+- sampled: the fitted chart, `Basis::Sampled { owed: Owed::GuidedFit }` (the pin's sampled
+  two-way distance, as `Source::fit` reads it). retries: none (the pin's SMLib check-and-recharter
+  and its fit-failure partition are not ported; the route is read up front). slow-downs: none
+  known (new capability). solidcore bugs: `degenerate-row-test-depends-on-position` (the pin's
+  equal-length cusp passes only by it). pin-shape: none (no setters, out-params or failing
+  defaults; errors typed).
+
+## forms-rechart-2 slice 1 as built (12-06, area-forms-rechart-1-1): PF2543 finished, the known DegenerateRow named
+
+- **What.** forms-rechart-1's slice 1 above, rebased on main, with its subdivision test settled
+  by the 12-09 ruling. Every singular corner of the recorded subdivision fits has its two
+  tangents parallel and of equal length (the pin test's `points[4] = points[1]` shape). On the
+  dissolved cube's four singular patches (7, 13, 16, 19; tangent 0.040) the first Duffy chart,
+  the body's face 0, has a point-sized first control row that is not its collapsed pole side,
+  and the Full check flags it: `DegenerateRow { axis: U, index: 1 }`, Sampled SurfaceHealth.
+  The pin builds the same chart and its SMLib row test passes it only by position
+  (`degenerate-row-test-depends-on-position`, docs/12, a line added for this case). Accepted
+  for parity; the regular chart for that corner is PF2551 (L). The sculpted and thickened
+  patches (tangent 0.589, the same equal-length shape) have no finding.
+- **Tests.** `singular_subdivision_patches_take_exact_pole_charts_on_their_rim` is split per
+  recording (`_raised_2`, `_raised_4`, `_dissolved_a`, `_dissolved_b`, `_thickened`; the
+  dissolved patches' Full checks take about 25 s each, so they are two tests) and counts the
+  singular patches exactly (4, 4, 2 + 2, 8). The dissolved ones assert exactly that one
+  finding on face 0 (`known_degenerate_row`); every other patch asserts no finding. The
+  undecided pole-to-neighbour `SsiRefused` items stay test gap (c). No test removed.
+- **Cost.** Unchanged from slice 1 (op-only, instructions: the cusped box 0.61 G, the
+  diamond's fitted chart 7.8 G); the change is test-only.
+- sampled: as slice 1 (`Owed::GuidedFit`). retries: none. slow-downs: none (new capability).
+  solidcore bugs: `degenerate-row-test-depends-on-position` (the dissolved patches' equal-length
+  corners). pin-shape: none.
+## blend-trim-sheet-1 slice 1 (12-06, area-blend-trim-sheet-1-1): PF1290 census, a cone wall over a chain (PF2558, PF2559; test and ledger only)
+
+Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of over three edges, StripBelowResolution), measured on main 703de1d27 against pin ba1011fe0d from the blessed count files (fillets, fillets_pin_tests, fillets_bt, blend_replay, rig) and the pin's records.
+
+| cause | pin built, scx refuses | both refuse |
+|---|---|---|
+| `RollWhy::Concave` | 0 | 8: 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5 #7, #22, #25; pin tests pt-047fc483, pt-34d9b975, pt-42331184, pt-7dcd5abb, pt-a909e066 (the pin: too large) |
+| `RollWhy::Crowded` | 0 | 3: pt-39e5ba4f (the pin: no room); 3295 tripod, three concave and three convex edges |
+| `StripBelowResolution` | 0 | none; ported by blend-port1 slice 1 |
+| cone wall | 0 | none; built by blend-trim2 slice 1 and LB61-1 |
+
+- No other `blend_unrolled` cause has a pin-built gap. The rig line `fillets/24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5` reads pin=built from the app's trace, but the pin at ba1011fe0d refuses it (too large, 0.767). Its closed-form truth builds, so it is beyond the pin.
+- The rows these causes were split into are done: PF1545, PF2014, PF1986, PF2008, PF2009, PF1996, PF1997, PF2007.
+- **A cone wall over a chain of more than one edge** (the ledger's last item) is reachable in the pin.
+  - Case (`cone_wall.rs` `arc_wedge`): the trapezoid (0, 0) (5, 0) (7.5, 5) turned 0.4 rad about y, its slanted side run on by a tangent arc of radius 3 into an upright side. The start plane's chain is the ruling (cone), the arc (torus) and the upright (cylinder).
+  - The pin (ba1011fe0d, every SolidCraft fix) builds rounds and chamfers of 0.5 to 1.4 on two and three links valid. scx builds them at the pin's volumes to about 1e-12 relative, so these do not leave the cone.
+  - Equal chamfers 1.45, 1.5 and 1.55 leave the cone over the far side. A copy of the pin with two eprintlns added (no logic changed) shows `cliff_overflow` set and `trim_sheet_into` entered. All build valid: 83.620567186233, 82.151436122785 and 80.597403609715 on three links, 89.112481409796, 88.113873496501 and 87.057470433576 on two (body 100.256561562336).
+  - scx refuses those `Unrolled{Leaves, ConeWall{cause: None}}`, because `cone_wall::cone_wall` takes one link. Row PF2558 (ruled 12-09, route (2)): they go through `crease_sheet`, the pin's route, once PF101's steps 4-6 land. `cone_wall` is not generalised to a chain of runs, so one implementation carries the multi-support sheet.
+  - Rounds of 1.45 and up are refused by both (NoRoom). So is the single ruling's chamfer 1.5 (scx `Partway`, the pin TooLarge).
+  - Found beside it: the single ruling's round at r 1.1 to 1.3 refuses `Geom RibTrace Uncertified` on the torus at the end vertex (7.5, 5). The pin builds 1.1 and 1.2 valid (97.913501682191, 97.355522748269), and its 1.3 is invalid. Row PF2559.
+- `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
+- tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
