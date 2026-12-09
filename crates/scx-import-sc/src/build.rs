@@ -515,12 +515,13 @@ pub fn build_as(
         }
         let pc = |c| BuildError::at(site, BuildCause::Pcurve(c));
         let mut heals = Vec::new();
+        let face_tol = stated(face_tolerance(body, f), zone).map(|r| r.acc.length());
         let (written, used) = write_loops(
             &mut draft,
             &ends,
             &surf,
             &mut edge_loops,
-            (&mut given, trust, &mut heals),
+            (&mut given, face_tol, trust, &mut heals),
             *doc,
             budget,
             stop,
@@ -1053,7 +1054,7 @@ fn write_loops(
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     surface: &Surface,
     loops: &mut [Vec<(EdgeId, Sense)>],
-    (given, trust, heals): (&mut [Given], Trust, &mut Vec<Accuracy>),
+    (given, face, trust, heals): (&mut [Given], Option<Length>, Trust, &mut Vec<Accuracy>),
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -1079,15 +1080,27 @@ fn write_loops(
     let mut inserted = 0usize;
     loop {
         let written = if fitting {
-            draft.fitted_loops(
-                surface,
-                loops,
-                given,
-                &doc,
-                scx_brep::op::Proofs::Prove,
-                budget,
-                stop,
-            )
+            match face {
+                Some(face) => draft.fitted_loops_in_face(
+                    surface,
+                    loops,
+                    given,
+                    face,
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    budget,
+                    stop,
+                ),
+                None => draft.fitted_loops(
+                    surface,
+                    loops,
+                    given,
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    budget,
+                    stop,
+                ),
+            }
         } else {
             draft
                 .exact_loops(surface, loops, &doc)
@@ -1121,6 +1134,31 @@ fn write_loops(
             Err(e) => return Err(Written::Pcurve(e)),
         }
     }
+}
+
+/// The tolerance (a diameter, mm) of the record face `f`, as the pin's import gives a face its
+/// own (`own_tolerances` in its record conversion): the least of its loops' edges' and its
+/// vertex loops' vertices' tolerances, at most the body's. A given trim on the face is held to
+/// its edge's reach plus half of it ([`Draft::fitted_loops_in_face`]), the pin's Edge test 13.
+fn face_tolerance(body: &Brep, f: &record::Face) -> f64 {
+    let mut t = body.tolerance;
+    for l in &f.loops {
+        match l {
+            Loop::Edges { edges } => {
+                for u in edges {
+                    if let Some(e) = body.edges.get(u.edge as usize) {
+                        t = t.min(e.tolerance);
+                    }
+                }
+            }
+            Loop::Vertex { vertex } => {
+                if let Some(v) = body.vertices.get(*vertex as usize) {
+                    t = t.min(v.tolerance);
+                }
+            }
+        }
+    }
+    t
 }
 
 /// The record's pcurves of a face whose geometry is a spline, for each use whose edge has no
