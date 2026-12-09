@@ -94,6 +94,27 @@ impl Site {
     }
 }
 
+/// The site by kind and position, as a message names it: `face 8`, `loop 0 of face 8`,
+/// `use 2 of loop 0 of face 8`, `edge 13`.
+impl fmt::Display for Site {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Body => f.write_str("the body"),
+            Self::Region(i) => write!(f, "region {i}"),
+            Self::Shell(i) => write!(f, "shell {i}"),
+            Self::Face(i) => write!(f, "face {i}"),
+            Self::Loop { face, r#loop: lp } => write!(f, "loop {lp} of face {face}"),
+            Self::Use {
+                face,
+                r#loop: lp,
+                position,
+            } => write!(f, "use {position} of loop {lp} of face {face}"),
+            Self::Edge(i) => write!(f, "edge {i}"),
+            Self::Vertex(i) => write!(f, "vertex {i}"),
+        }
+    }
+}
+
 /// A table, for the canonical-order cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Table {

@@ -21,7 +21,8 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, Touch, Tracked, UseGeom, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, Origin, Touch, Tracked, UseGeom,
+    VertexId,
 };
 use scx_check::{CheckError, Finding, Findings, Scope};
 use scx_num::frame::Sense;
@@ -200,16 +201,21 @@ fn trimmed(now: &EdgeShape, was: &EdgeShape) -> bool {
     }
 }
 
-/// Whether a wide edge `edge` reads as the operand's: kept whole (one operand edge, its own
-/// id) and only trimmed ([`trimmed`]).
-fn same_trimmed(edge: EdgeId, body: &Brep, operand: &Brep, changes: &Changes) -> bool {
-    if !kept_whole(&changes.edges, edge) {
-        return false;
-    }
-    match (body.edge(edge), operand.edge(edge)) {
-        (Some(now), Some(was)) => trimmed(now.shape(), was.shape()),
-        _ => false,
-    }
+/// The operand edge a wide edge `edge` reads as, where it is that edge only trimmed
+/// ([`trimmed`]): `edge` itself kept whole, or the one operand edge a new `edge` was made a
+/// piece of (its origins exactly that edge: a new edge's [`Origin::Edge`] is always a piece).
+/// `None` for a refit, a new edge with any other origins, or an edge made by a merge or split.
+fn trimmed_from(edge: EdgeId, body: &Brep, operand: &Brep, changes: &Changes) -> Option<EdgeId> {
+    let from = if kept_whole(&changes.edges, edge) {
+        edge
+    } else {
+        match changes.edges.origins(edge)?.as_slice() {
+            [Origin::Edge(e)] => *e,
+            _ => return None,
+        }
+    };
+    let (now, was) = (body.edge(edge)?, operand.edge(from)?);
+    trimmed(now.shape(), was.shape()).then_some(from)
 }
 
 /// Whether `now` is no worse than `was`, a finding of the same kind on the same entities: a
@@ -255,7 +261,8 @@ fn same_place(a: &Finding, b: &Finding) -> bool {
 enum Route {
     Untouched,
     Pcurve,
-    Trim,
+    /// A trim of this operand edge ([`trimmed_from`]).
+    Trim(EdgeId),
 }
 
 /// `found`, the findings of `body`, less those it inherits from `given`, the findings of
@@ -269,8 +276,10 @@ enum Route {
 /// - every entity it names is untouched by `changes`;
 /// - it is a [`Finding::TrimShape`] on an untouched edge whose face kept its surface, the
 ///   edge's uses on the face bit-identical to the operand's ([`Inherited::by_pcurve`]); or
-/// - it is a [`Finding::WideEdge`] on an edge kept whole whose curve is the operand's curve
-///   value over a sub-range of its interval, a trim and not a refit ([`Inherited::by_trim`]).
+/// - it is a [`Finding::WideEdge`] on an edge whose curve is one operand edge's curve value
+///   over a sub-range of its interval, a trim and not a refit ([`Inherited::by_trim`]): the
+///   edge kept whole, or a new edge made as a piece of that one operand edge (PF2140), matched
+///   against the operand's finding on that edge.
 ///
 /// A finding of any other kind, on a new edge, a refit or another touched entity, with no
 /// match, or worse than its match (listed in [`Inherited::rises`]) is kept.
@@ -300,15 +309,29 @@ pub fn inherited(
                 {
                     Some(Route::Pcurve)
                 }
-                Finding::WideEdge { edge, .. } if same_trimmed(edge, body, operand, changes) => {
-                    Some(Route::Trim)
+                Finding::WideEdge { edge, .. } => {
+                    trimmed_from(edge, body, operand, changes).map(Route::Trim)
                 }
                 _ => None,
             }
         });
+        // the finding as it reads on the operand's entities: a trim's on its operand edge
+        let was = match (route, *f) {
+            (
+                Some(Route::Trim(from)),
+                Finding::WideEdge {
+                    accuracy, limit, ..
+                },
+            ) => Finding::WideEdge {
+                edge: from,
+                accuracy,
+                limit,
+            },
+            _ => *f,
+        };
         let matched = route.and_then(|r| {
             free.iter()
-                .position(|w| same_place(w, f) && no_worse(w, f))
+                .position(|w| same_place(w, &was) && no_worse(w, &was))
                 .map(|at| (r, at))
         });
         if let Some((r, at)) = matched {
@@ -316,12 +339,12 @@ pub fn inherited(
             match r {
                 Route::Untouched => plain += 1,
                 Route::Pcurve => by_pcurve += 1,
-                Route::Trim => by_trim += 1,
+                Route::Trim(_) => by_trim += 1,
             }
             continue;
         }
         if route.is_some()
-            && let Some(w) = free.iter().find(|w| same_place(w, f))
+            && let Some(w) = free.iter().find(|w| same_place(w, &was))
         {
             rises.push((**w, *f));
         }
@@ -707,6 +730,76 @@ mod tests {
         d.edge_mut(e).unwrap().shape = refit;
         let (b2, _) = d.finish(&Document::default()).unwrap();
         let left = inherited(&with(&b2, vec![w(0.01)]), &b2, &given, &b, &changes);
+        assert_eq!((left.by_trim, left.kept.list.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_wide_edge_made_as_a_piece_of_one_operand_edge_is_inherited_from_it() {
+        // PF2140: a blend remakes a wide operand edge between two faces it rebuilds under a
+        // new id, a piece of that edge (`Origin::Edge`) on the same curve
+        let b = block();
+        let (f, e) = face_and_edge(&b);
+        let EdgeShape::Curve { interval, .. } = b.edge(e).unwrap().shape().clone() else {
+            panic!()
+        };
+        let mut d = b.edit();
+        let (_, piece) = d.split_edge(e, interval.mid()).unwrap();
+        let (b2, _) = d.finish(&Document::default()).unwrap();
+        assert!(b.edge(piece).is_none(), "the piece is a new edge");
+        let at = |edge: EdgeId, acc| Finding::WideEdge {
+            edge,
+            accuracy: Length::from_mm(acc),
+            limit: Length::from_mm(0.01),
+        };
+        let made = |origins: Vec<Origin>| {
+            let mut c = Changes::default();
+            c.edges.created = vec![(piece, scx_brep::Origins::new(origins))];
+            c
+        };
+        let given = with(&b, vec![at(e, 0.01)]);
+        let piece_of_e = made(vec![Origin::Edge(e)]);
+        assert_eq!(trimmed_from(piece, &b2, &b, &piece_of_e), Some(e));
+        let left = inherited(
+            &with(&b2, vec![at(piece, 0.01)]),
+            &b2,
+            &given,
+            &b,
+            &piece_of_e,
+        );
+        assert_eq!((left.by_trim, left.kept.list.len()), (1, 0));
+        // wider than the operand's: kept, and the rise names both
+        let left = inherited(
+            &with(&b2, vec![at(piece, 0.02)]),
+            &b2,
+            &given,
+            &b,
+            &piece_of_e,
+        );
+        assert_eq!((left.by_trim, left.kept.list.len()), (0, 1));
+        assert_eq!(left.rises, vec![(at(e, 0.01), at(piece, 0.02))]);
+        // the operand edge's one finding waives one of the two pieces only
+        let both = with(&b2, vec![at(e, 0.01), at(piece, 0.01)]);
+        let mut split = piece_of_e.clone();
+        split.edges.replaced = vec![(e, Touch::Geometry)];
+        let left = inherited(&both, &b2, &given, &b, &split);
+        assert_eq!((left.by_trim, left.kept.list.len()), (1, 1));
+        // made along the edge and a face: not a piece of the one edge, kept
+        let other = made(vec![Origin::Edge(e), Origin::Face(f)]);
+        assert_eq!(trimmed_from(piece, &b2, &b, &other), None);
+        let left = inherited(&with(&b2, vec![at(piece, 0.01)]), &b2, &given, &b, &other);
+        assert_eq!((left.by_trim, left.kept.list.len()), (0, 1));
+        // a piece of another operand edge, whose curve this is not: kept
+        let g = b.edges().map(scx_brep::Edge::id).find(|&x| x != e).unwrap();
+        let given_g = with(&b, vec![at(g, 0.01)]);
+        let piece_of_g = made(vec![Origin::Edge(g)]);
+        assert_eq!(trimmed_from(piece, &b2, &b, &piece_of_g), None);
+        let left = inherited(
+            &with(&b2, vec![at(piece, 0.01)]),
+            &b2,
+            &given_g,
+            &b,
+            &piece_of_g,
+        );
         assert_eq!((left.by_trim, left.kept.list.len()), (0, 1));
     }
 

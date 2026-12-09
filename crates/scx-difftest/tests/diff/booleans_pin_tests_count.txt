@@ -72,7 +72,7 @@ pin_tests/pt-0d3a2e9c5888cfad#0 built pin=built -
 pin_tests/pt-0d450c9d5366012c#0 built pin=built -
 pin_tests/pt-0d4f4f19d5b0a90d#0 built pin=built -
 pin_tests/pt-0d5823703a2fb650#0 built pin=built -
-pin_tests/pt-0d678fafbda22775#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-0d678fafbda22775#0 built pin=built -
 pin_tests/pt-0d82b8a27ceb6f4d#0 built pin=built -
 pin_tests/pt-0dc884c378287826#0 built pin=built -
 pin_tests/pt-0df8b680195a5867#0 built pin=built -
@@ -245,7 +245,7 @@ pin_tests/pt-2e013ddebb5f2413#0 built pin=built -
 pin_tests/pt-2e3a3331f5cfbe6e#0 built pin=built owed=TracedSpan
 pin_tests/pt-2e4b58f8cd524a50#0 built pin=built -
 pin_tests/pt-2e862afaf0e13bf7#0 built pin=built -
-pin_tests/pt-2eec13b2d4d623ab#0 input pin=built open: body record did not open at a face: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-2eec13b2d4d623ab#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
 pin_tests/pt-2ef29f63a95ea13b#0 built pin=built -
 pin_tests/pt-2f1578202b307385#0 built pin=built -
 pin_tests/pt-2f3539eea2d71061#0 built pin=built -
@@ -475,11 +475,11 @@ pin_tests/pt-57c3e306b8ce62ed#0 built pin=built -
 pin_tests/pt-57c3eb1f537dd07c#0 built pin=built -
 pin_tests/pt-57d3423258b3c0cb#0 built pin=built -
 pin_tests/pt-57db663b587d295b#0 built pin=built -
-pin_tests/pt-58114a79075ab354#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-58114a79075ab354#0 built pin=built -
 pin_tests/pt-58115ce62314cd34#0 built pin=built -
 pin_tests/pt-581bb01eb0c4b0b9#0 built pin=built -
 pin_tests/pt-5823115ebfc5e488#0 built pin=refused owed=CoincidentRange
-pin_tests/pt-585c9b1b837618bb#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-585c9b1b837618bb#0 built pin=built -
 pin_tests/pt-5885b0ddc9fb6c67#0 built pin=built -
 pin_tests/pt-588e974aae04377a#0 built pin=built -
 pin_tests/pt-58a6796846e4e04f#0 built pin=built -
@@ -741,7 +741,7 @@ pin_tests/pt-8b314a8c7c1bc861#0 built pin=built -
 pin_tests/pt-8b34e70b523a3b29#0 built pin=built -
 pin_tests/pt-8b6ce7a935b91727#0 built pin=built -
 pin_tests/pt-8bc7577174a1e304#0 built pin=built -
-pin_tests/pt-8bd54e39d4d67077#0 input pin=refused open: body record did not open at a face: pcurve: edge e173: its pcurve is 0.0001583967778767895 to 0.00017107236916998685 mm off its curve, not proved within its reach
+pin_tests/pt-8bd54e39d4d67077#0 input pin=refused open: body record did not open at face 64: pcurve: edge e173: its pcurve is 0.0001583967778767895 to 0.00017107236916998685 mm off its curve, not proved within its reach
 pin_tests/pt-8bd89928f9cc0235#0 built pin=built -
 pin_tests/pt-8be6eb8f7671263f#0 built pin=built -
 pin_tests/pt-8beb46b22acb1a93#0 built pin=built owed=NurbsEdgeFoot
@@ -785,7 +785,7 @@ pin_tests/pt-940c12cfbc16ca42#0 built pin=built owed=CoincidentRange
 pin_tests/pt-94314ef6fa055172#0 built pin=built -
 pin_tests/pt-94450c048be15c36#0 built pin=built -
 pin_tests/pt-949911ab90c11c39#0 built pin=built -
-pin_tests/pt-949aefc8f5dea092#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-949aefc8f5dea092#0 built pin=built -
 pin_tests/pt-94ac83c329aae30f#0 built pin=built -
 pin_tests/pt-94df3199c261e736#0 built pin=built -
 pin_tests/pt-94f025678138a096#0 built pin=built -
@@ -880,12 +880,12 @@ pin_tests/pt-a4a42217ea08738b#0 built pin=built -
 pin_tests/pt-a4da173db4256799#0 built pin=built -
 pin_tests/pt-a4dc1789043a69bb#0 built pin=built -
 pin_tests/pt-a533f09de2c8a4d2#0 built pin=built -
-pin_tests/pt-a57b99b2c6cc43cc#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-a57b99b2c6cc43cc#0 built pin=built -
 pin_tests/pt-a5a41bbe16b0c842#0 built pin=built -
 pin_tests/pt-a5d1396d12f99a53#0 built pin=built -
 pin_tests/pt-a631e9fa064872f5#0 built pin=built -
 pin_tests/pt-a67142f2d9b9f25b#0 built pin=built -
-pin_tests/pt-a67902b3068608b5#0 failed pin=built classify_seeds
+pin_tests/pt-a67902b3068608b5#0 built pin=built -
 pin_tests/pt-a6db8cbc18066bf6#0 unsupported pin=built touch_spread
 pin_tests/pt-a6f06c314613552f#0 built pin=built -
 pin_tests/pt-a6fb868052c19849#0 built pin=built -
@@ -945,7 +945,7 @@ pin_tests/pt-b3c6a58bbf958ab1#0 built pin=built -
 pin_tests/pt-b3e8feb6fccaedb0#0 built pin=built -
 pin_tests/pt-b3eef2ea60400814#0 built pin=built -
 pin_tests/pt-b40be1abbe04c2f2#0 built pin=built -
-pin_tests/pt-b41d25ac9a4930bc#0 input pin=built open: body record did not open at a face: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-b41d25ac9a4930bc#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
 pin_tests/pt-b46a92b3c56e552e#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-b477d1b7deb6d993#0 built pin=built -
 pin_tests/pt-b50937ca64157e74#0 built pin=built owed=NurbsEdgeFoot
@@ -984,7 +984,7 @@ pin_tests/pt-bc34f856ef9e0682#0 built pin=built -
 pin_tests/pt-bc5ff4bd2689fe82#0 built pin=built -
 pin_tests/pt-bcb2c9698aa185d9#0 built pin=built -
 pin_tests/pt-bccda197541be474#0 built pin=built owed=CoincidentRange
-pin_tests/pt-bce1ee38ec827d61#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-bce1ee38ec827d61#0 built pin=built -
 pin_tests/pt-bcf7b98f7c269dd0#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-bd67011eda6e61b6#0 built pin=built -
 pin_tests/pt-bd87d337dd96de53#0 built pin=built -
@@ -996,7 +996,7 @@ pin_tests/pt-be9efc23327e007a#0 built pin=built -
 pin_tests/pt-beba6b0f3e31e001#0 built pin=built -
 pin_tests/pt-bf46535083401b2b#0 built pin=built -
 pin_tests/pt-bf668de25aea90a6#0 built pin=built -
-pin_tests/pt-bf9426e326013a57#0 failed pin=built build
+pin_tests/pt-bf9426e326013a57#0 built pin=built -
 pin_tests/pt-bfdc643ea36a1b0a#0 built pin=built -
 pin_tests/pt-c01939aab96794e3#0 built pin=built -
 pin_tests/pt-c0517ddca17fc243#0 built pin=built -
@@ -1085,7 +1085,7 @@ pin_tests/pt-cd499199c8c504b8#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-cd527db23f52bfa6#0 built pin=built -
 pin_tests/pt-ce084b9a719fc2c5#0 built pin=built -
 pin_tests/pt-ceda5bf96e14534b#0 built pin=built owed=CoincidentRange
-pin_tests/pt-cf76b5d74d9e0086#0 input pin=built open: body record did not open at a face: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
+pin_tests/pt-cf76b5d74d9e0086#0 input pin=built open: body record did not open at face 0: pcurve: edge e1: its pcurve is 0.003802257453013933 to 0.003802257488983381 mm off its curve, not proved within its reach
 pin_tests/pt-cf8fc60f03bfe24c#0 built pin=built -
 pin_tests/pt-cfb58fcc71e16979#0 built pin=built -
 pin_tests/pt-cfe2a857ee8deaf0#0 built pin=built -
@@ -1123,7 +1123,7 @@ pin_tests/pt-d6ba979ee35a2554#0 built pin=built -
 pin_tests/pt-d702e5423e90adb1#0 built pin=built -
 pin_tests/pt-d719f2649c82256c#0 built pin=built -
 pin_tests/pt-d742b1ec7ee7c82e#0 built pin=built -
-pin_tests/pt-d759922ea1cfd510#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-d759922ea1cfd510#0 unsupported pin=built nurbs
 pin_tests/pt-d76a343339ba04f5#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-d78588cc5208f803#0 built pin=built -
 pin_tests/pt-d79023ca88b32a90#0 built pin=built -
@@ -1200,7 +1200,7 @@ pin_tests/pt-e67fd527f7e2ba1f#0 built pin=built -
 pin_tests/pt-e6c2a27278fea8bd#0 built pin=built -
 pin_tests/pt-e6f4360a7bc9c8c8#0 built pin=built -
 pin_tests/pt-e6f60fbbf5fed093#0 built pin=built owed=NurbsEdgeFoot
-pin_tests/pt-e734f14c221903ea#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
+pin_tests/pt-e734f14c221903ea#0 unsupported pin=built nurbs
 pin_tests/pt-e74d4e1b74f8977a#0 built pin=built -
 pin_tests/pt-e751d810366c7e39#0 built pin=built -
 pin_tests/pt-e761295312c5a9d7#0 refused pin=built thinner_than_resolution

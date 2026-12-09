@@ -2586,6 +2586,15 @@ Evidence: scx-local tests/defeature.rs `a_dome_s_own_body_is_the_ball_its_sphere
 
 Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill` (research 88, "ledger-blend-75 slice 1 as built").
 
+### `concave-nxn-fitted-t-fill-seam`
+
+**On a twisted sweep the pin's concave N x N fill meets its neighbours with a seam of up to 0.34 degrees, where an exact G1 fill exists.** The block `[-5, 15] x [-5, 5]^2` cut by the square `x` in `[-10, 5]`, `y` in `[-8, 8]` swept up `z` by 12 with twist 0.1, less the L-step; `K` rounded 0.3 or 1.0, the rest 0.5 (row PF2526).
+- The truth: the three rounds and `T` are smooth, and a corner face G1 to all four sides exists. scx's exact fill on `T`'s quintic window image (row PF2526) meets every side within 5.9e-13 rad (`K` 0.3) and 2.2e-13 rad (`K` 1.0).
+- The pin's fill (`corner_blend_4` with mean twists, then WR-547's tangency at stations), as scx ports it (`pin_fill`, `tangent_to_sides`) on the same sides: the largest normal angle along the sides is 5.9e-3 rad (0.34 degrees) at `K` 0.3 and 2.2e-4 rad at `K` 1.0. The pin's own body was not measured face by face. It builds `K` 0.3 at 898.330385663955 (valid by its check), and its `K` 1.0 body (899.349563507793) fails its own check.
+- scx: the exact fill, not the pin's: 898.332144504794 at `K` 0.3 (2.0e-6 relative over the pin's) and 899.330444761876 at `K` 1.0, both clean.
+
+Evidence: `scx-difftest t_blend_replay::pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds` and `corner_seam_angle` (research 88, "blend-twist-corner-1 slice 1 as built").
+
 ### `kraw-nan-row-dropped`
 
 **The pin's Krawczyk contraction drops a row of `C` with a NaN end, so its norm `q` can read below 1 and a box be proved that nothing bounds.** `contraction` (the fork's `sm_GnEncloseOver` order) takes `q = max_i sum_j |C_ij|` with `cmax`, which like `std::max` keeps a NaN only on its left: a NaN row met after a finite one, or an entry whose high end only is NaN (through `Ivl::mag`), is lost. A latent proof hole: no geometry case is known to reach it (over `Ivl` a NaN Jacobian entry widens its entry of `C` to the whole line), but the pin's recorded difftest inputs do, 320 of `kz_operator`'s and `kz_taylor`'s (a caller-built `C`, a Taylor model's range).

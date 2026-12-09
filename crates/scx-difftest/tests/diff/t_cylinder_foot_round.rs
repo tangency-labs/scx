@@ -92,6 +92,15 @@ fn a_cylinder_foot_round_rolls_across_the_reported_six_section_loft() {
         (v - PIN_VOLUME).abs() <= 1e-6 * PIN_VOLUME,
         "volume {v}, the pin's {PIN_VOLUME}"
     );
+    // the crease's end on face 8 lies past the loft's top, where the top's continuation and
+    // face 8 nearly coincide: rail 0 is cut at its crossing of the top's boundary and the
+    // vertex there covers the certified gap to the crease's end (row PF2397), 3.93e-5 mm
+    let widest = after
+        .vertices()
+        .filter_map(|v| v.accuracy())
+        .map(|r| r.acc.length().mm())
+        .fold(0.0, f64::max);
+    assert!(widest < 4.0e-5, "widest vertex accuracy {widest}");
     let findings = scx_check::check(&after, &mut cx, scx_check::Scope::Import).unwrap();
     assert!(findings.list.is_empty(), "{findings:?}");
     assert_eq!(findings.class, scx_check::Class::Solid);

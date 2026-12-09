@@ -189,8 +189,8 @@ fn ipow(v: Ivl, e: usize) -> Ivl {
 /// the trace refuses. Fitted a degree at a time on both, the lower key first (either order
 /// of the operands fits alike), until one has a form; that side is the field side. Sampled
 /// (`Owed::FittedForm`), for [`intersect_sampled`](super::intersect_sampled) alone. A side
-/// whose plane is proved ([`Implicit::planar`], row PF2068) is the field side first, and the
-/// answer says so (`true`): its form owes nothing.
+/// whose plane is proved ([`Implicit::planar`], row PF2068) is the field side up front
+/// ([`field_side`], row PF2114), so such a pair never comes here.
 ///
 /// Degrees 1 and 2 (planes and quadrics) are tried for every such pair; the higher ones
 /// only where `tangent` (the certified path refused at a tangency: a valley, a stall, a
@@ -210,7 +210,7 @@ pub(super) fn trace(
     tangent: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Traced, bool)>, SsiError> {
+) -> Result<Option<Traced>, SsiError> {
     if field_side([a, b], [ae, be], 0.0).is_some() {
         return Ok(None);
     }
@@ -220,18 +220,6 @@ pub(super) fn trace(
         [0, 1]
     };
     let surfaces = [(a, ae), (b, be)];
-    // A planar side (its control points on a plane within the proof's bound, row PF2068) has
-    // the plane proved, where a fit of degree 1 would only propose it: the first such side in
-    // the order is the form, proved, as the fit's first round would pick it.
-    let planar = order.iter().find_map(|&k| {
-        let (s, e) = surfaces.get(k)?;
-        Some((k, Implicit::planar(s, e)?))
-    });
-    // perf: +6.5% on the torus knot-line pair (frame from control points, more field squares), SD215.
-    if let Some((f, implicit)) = planar {
-        return form_traced(a, ae, b, be, acc, res, within, (f, implicit), budget, stop)
-            .map(|t| t.map(|t| (t, true)));
-    }
     let mut fitters: Vec<(usize, Fitter)> = order
         .iter()
         .filter_map(|&k| {
@@ -265,7 +253,6 @@ pub(super) fn trace(
         return Ok(None);
     };
     form_traced(a, ae, b, be, acc, res, within, (f, implicit), budget, stop)
-        .map(|t| t.map(|t| (t, false)))
 }
 
 /// The pair traced by the field path against side `f`'s form `implicit`. A survey or trace

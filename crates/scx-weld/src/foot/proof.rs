@@ -1755,4 +1755,105 @@ mod tests {
         // under the whole law, legs the face reaches are not decided either
         assert!(!no_toe(LegLaw::whole([30.0; 2]), 5.0));
     }
+    /// The joint along the x axis from 0 to 10, on the face of a tube of radius 20 about the
+    /// axis through (0, 0, 20) along x (a main tube's face along the pin's `tubes` tee, #23874),
+    /// its section in a station's plane a circle through the root, whose far side is 40 from
+    /// it: the body (the tube from x = -30 to 30) and its face.
+    fn tube() -> (Brep, FaceId) {
+        let doc = Document::default();
+        let frame = Frame::new(
+            Point3::new(-30.0, 0.0, 20.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let body = scx_make::cylinder(
+            &frame,
+            Length::from_mm(20.0),
+            Length::from_mm(60.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        (body, face)
+    }
+
+    /// Pin #23874 (`decided`, `reach_below`): on a main tube's face a foot whose solve did not
+    /// settle is "no toe" exactly where the face's section is proved short of the leg: the
+    /// section across the joint is a circle of diameter 40 through the root, so a leg of 45 is
+    /// no toe (as the tee's main tube answers a leg of 45, `NoToe` naming the tube's face,
+    /// tests/beads.rs), while a leg the circle reaches, 30 or 39.9, is not decided, and a leg
+    /// just past the diameter, 40.1, is. Any other miss is left as it is.
+    #[test]
+    fn no_toe_on_a_tube_is_decided_past_its_diameter() {
+        let doc = Document::default();
+        let (curve, _, wall) = surfaces();
+        let (tube_body, face) = tube();
+        let Surface::Cylinder(_) = tube_body.face(face).unwrap().surface() else {
+            panic!("the tube's face")
+        };
+        let surface = tube_body.face(face).unwrap().surface().clone();
+        let mut j = joint(&tube_body, &curve, &surface, &wall);
+        j.supports[0].face = face;
+        let missed = Miss::NotConverged {
+            residual: 1.0,
+            step: 1.0,
+            tolerance: 1e-9,
+        };
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::unlimited();
+        let mut no_toe = |leg: f64, miss: Miss| {
+            let (at, got) = j
+                .decided(5.0, 0, LegLaw::whole([leg; 2]), miss, &mut budget, &cx)
+                .unwrap();
+            assert_eq!(at, 5.0);
+            got == Miss::NoToe
+        };
+        assert!(no_toe(45.0, missed), "past the diameter");
+        assert!(no_toe(40.1, missed), "just past the diameter");
+        assert!(!no_toe(39.9, missed), "the circle reaches 39.9");
+        assert!(!no_toe(30.0, missed), "the circle reaches 30");
+        // a miss the solve ended on is no toe already; any other is left as it is
+        assert!(no_toe(45.0, Miss::NoToe));
+        assert!(!no_toe(45.0, Miss::NotProved));
+    }
+
+    /// Pin #23874 (`leg_fit`): a refusal names a size only where the legs are the joint's
+    /// own; a shaped end's zone, whose legs are shrunk below them, names none (the size of a
+    /// leg is searched at the whole legs, so a smaller leg's fit would not be the zone's).
+    /// On a square corner of legs 5 (the closed form: the leg along each face) the leg at the
+    /// joint's legs is named whole, and with the first leg shrunk to 2.5, or the other to 4,
+    /// none is.
+    #[test]
+    fn a_zone_s_shrunk_legs_name_no_size() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = cx.budget();
+        let (curve, floor, wall) = surfaces();
+        let body = body(doc);
+        let j = joint(&body, &curve, &floor, &wall);
+        let own = j.legs();
+        assert_eq!(own, [5.0; 2]);
+        for i in 0..2 {
+            let named = j.leg_size(5.0, i, own, &mut budget, &cx).unwrap();
+            assert_eq!(named, Some(Length::from_mm(5.0)), "side {i}");
+        }
+        for shrunk in [[2.5, 5.0], [5.0, 4.0], [2.5, 2.5]] {
+            for i in 0..2 {
+                let named = j.leg_size(5.0, i, shrunk, &mut budget, &cx).unwrap();
+                assert_eq!(named, None, "side {i}, legs {shrunk:?}");
+            }
+        }
+    }
 }

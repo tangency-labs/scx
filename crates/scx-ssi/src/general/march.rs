@@ -2175,7 +2175,17 @@ impl March<'_, '_> {
                 }
             }
         }
-        let at = self.state(uv)?;
+        // The arc ends at the node to the bit: the proved crossing node the touch end stands on
+        // where there is one (it is the node [`Self::made_node`] answers, row PF2110), else the
+        // end's own point (the state's evaluation lies a rounding apart).
+        let p = self
+            .nodes
+            .iter()
+            .map(|n| n.point)
+            .find(|q| (*q - t.point).length() <= NEAR * self.tol)
+            .unwrap_or(t.point);
+        let mut at = self.state(uv)?;
+        at.p = p;
         // The curve arrives along the null direction nearest `d` (the branches through a
         // tangency cross along them, as at a node); a touch along a line has none.
         let d = null_directions(&at)
@@ -2187,7 +2197,7 @@ impl March<'_, '_> {
             .unwrap_or(d);
         let [ja, jb] = at.j;
         let v = Vert {
-            p: t.point,
+            p,
             uv,
             t: d,
             vel: [ja.velocity(d)?, jb.velocity(d)?],

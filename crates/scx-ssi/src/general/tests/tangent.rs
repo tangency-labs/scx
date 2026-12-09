@@ -69,7 +69,8 @@ fn local(f: &Frame, p: Point3) -> [f64; 3] {
 }
 
 /// One curve from rim to rim along the line the trough rests on, owing nothing (the floor's
-/// proved plane answers first, row PF2068; before, its fitted form owing `FittedForm`) and
+/// proved plane is the field side up front, rows PF2068 and PF2114; before, `intersect`
+/// refused it as untraced) and
 /// the same from the tangent pass alone, owing
 /// `TangentTrace`: its
 /// samples within its bound of both surfaces (the floor's distance is `|z|`, the trough's at
@@ -82,14 +83,11 @@ fn a_trough_on_a_floor_is_one_tangent_curve() {
         for (pair, k) in [([&t, &fl], 0), ([&fl, &t], 1)] {
             let stop = Stop::new();
             let (proved, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &stop);
-            assert!(
-                matches!(proved, Err(SsiError::Untraced { .. })),
-                "{proved:?}"
-            );
-            // The floor is flat: its proved plane answers first, and the tangent pass on its
-            // own gives the same curve to its bound.
+            // The floor is flat: its proved plane is the field side up front (row PF2114),
+            // and the tangent pass on its own gives the same curve to its bound.
             let (traced, owed) = sampled.unwrap();
             assert_eq!(owed, None);
+            assert_eq!(proved.as_ref().ok(), Some(&traced));
             let (pass, owed) = trace(
                 [&pair[0].0, &pair[1].0],
                 [&pair[0].1, &pair[1].1],
