@@ -69926,7 +69926,15 @@ on main (to show drift) and on branches with `fast-mode` in the name (which it g
 main gate, on `difftest`'s build disk read-only. Unlike fast-mode-4's measurement this follows the
 callers' own proofs: only a caller passing `cx.settings.proofs` defers (the Boolean, the blend nets,
 spline_body, sweep_drum, snap), as an app's Fast call would. Test:
-`proofs::a_drivers_settings_are_the_default_but_budget_and_proofs`. Removed: none. CI time: see the
+`proofs::a_drivers_settings_are_the_default_but_budget_and_proofs`,
+`proofs::the_defer_known_list_names_each_case_once_with_its_row`. Removed: none. First run (CI, the fast
+job): 6 cases land worse under Defer, all in the fillet sides, listed in `proofs::DEFER_KNOWN` under
+PF2539 (Defer changing decisions on blend nets; the gate fails on one that stops landing worse):
+built to refused, fillets_bt 20980-...-crease-r2#8 (blend_mitre) and fillets_pin_tests
+pt-0157961e8bbe9232#0, pt-62d2bfdbe5ba0d1b#0 (blend_corner_solve); built but worse, pt-062092aada2c187e#0
+and pt-bac8e6ead49a6121#0 (owing RibTrace) and fillets_bt 20516-fillet-slot-floor-under-a-rim-round-r2-5#10.
+booleans_corpus, pin_tests_booleans, rig_corpus, fillets_corpus and blend_replay pass under Defer as
+under Prove. CI time: see the
 slice report (one more 32 vCPU job on fast-mode branches and main only; other branches and the gates
 run no more).
 sampled: none. retries: none. slow-downs: none in the kernel (test harness and CI only). solidcore

@@ -2307,7 +2307,7 @@ fn side_progress(side: &Side) {
             Some((w.next()?, (w.next()?, w.next()?)))
         })
         .collect();
-    let fails: Vec<String> = rows
+    let worse: Vec<&_> = rows
         .iter()
         .filter(|r| {
             blessed.get(r.key.as_str()).is_some_and(|(c, v)| {
@@ -2321,6 +2321,12 @@ fn side_progress(side: &Side) {
                 rank(r.scx.category(), r.verdict) < rank(c, v)
             })
         })
+        .collect();
+    // Under Proofs::Defer, a case listed in `proofs::DEFER_KNOWN` may land worse (its row is
+    // open), and one that no longer does must come off the list (PF2484).
+    let fails = worse
+        .iter()
+        .filter(|r| super::proofs::known_worse(&r.key).is_none())
         .map(|r| {
             format!(
                 "{}: lands worse than {:?} records: {}",
@@ -2328,9 +2334,21 @@ fn side_progress(side: &Side) {
                 side.count_file,
                 r.scx.why()
             )
+        });
+    let stale = rows
+        .iter()
+        .filter(|r| {
+            super::proofs::known_worse(&r.key).is_some() && !worse.iter().any(|w| w.key == r.key)
         })
-        .collect();
-    let fails: Vec<String> = fails.into_iter().chain(checks).collect();
+        .map(|r| {
+            format!(
+                "{}: listed in proofs::DEFER_KNOWN ({}) but no longer lands worse under Defer: \
+                 take it off the list",
+                r.key,
+                super::proofs::known_worse(&r.key).unwrap_or_default()
+            )
+        });
+    let fails: Vec<String> = fails.chain(stale).chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
