@@ -85,7 +85,10 @@ fn the_arch_floor_excludes_a_near_target_and_its_foot_is_the_closed_form() {
     assert!(near <= exact, "{near}");
     let f = foot(&s, p);
     assert!((f.distance - exact).abs() < 1e-12, "{f:?}");
-    assert!((s.point(f.at).distance(p) - f.distance).abs() < 1e-12, "{f:?}");
+    assert!(
+        (s.point(f.at).distance(p) - f.distance).abs() < 1e-12,
+        "{f:?}"
+    );
     assert!((f.at.y - 0.5).abs() < 1e-9, "{f:?}");
     assert!(f.at.x.min(1.0 - f.at.x) < 1e-9, "{f:?}");
 }
@@ -103,7 +106,11 @@ fn a_patch_with_a_point_within_the_target_has_a_foot_no_farther() {
             0.12396611893554604,
         ],
         [0.08583970969907223, 1.0253179032590498, -0.5613949912243834],
-        [0.8044779710024103, -0.17434933740555447, -0.09841187988082518],
+        [
+            0.8044779710024103,
+            -0.17434933740555447,
+            -0.09841187988082518,
+        ],
         [1.007550194126116, 0.8615878352372972, -0.4012642745306253],
         [2.1396832703821573, 0.17500811210056272, 0.5199135561009172],
         [1.8351039035975116, 0.9379205668584327, 0.14562033638753827],
@@ -127,7 +134,10 @@ fn a_patch_with_a_point_within_the_target_has_a_foot_no_farther() {
     let floor = s.distance_floor(p, Some(&dom), target + tol).unwrap();
     assert!(floor <= witness, "{floor} > {witness}");
     let f = foot(&s, p);
-    assert!((s.point(f.at).distance(p) - f.distance).abs() <= 1e-12, "{f:?}");
+    assert!(
+        (s.point(f.at).distance(p) - f.distance).abs() <= 1e-12,
+        "{f:?}"
+    );
     assert!(f.distance <= witness, "{f:?} > {witness}");
     assert!(f.distance >= floor, "{f:?} < {floor}");
 }
@@ -183,13 +193,18 @@ fn a_net_of_negative_weights_is_refused_and_its_point_set_has_the_real_foot() {
 fn a_far_planes_floor_is_its_distance_and_never_more() {
     let o = Point3::new(1.0e8, -3.0e7, 2.5e8);
     let z = Vec3::new(0.0, 0.0, 1.0);
-    let s = Surface::Plane(Plane::new(Frame::new(o, z, Vec3::new(1.0, 0.0, 0.0)).unwrap()));
+    let s = Surface::Plane(Plane::new(
+        Frame::new(o, z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
     for dz in [0.75, -0.75, 1e-3, 0.0] {
         let p = Point3::new(o.x + 0.3, o.y - 0.2, o.z + dz);
         // The stored difference is exact here (Sterbenz): the true distance of the stored point.
         let exact = (p.z - o.z).abs();
         let floor = s.distance_floor(p, None, 0.0).unwrap();
         assert!(floor <= exact, "{dz}: {floor} > {exact}");
-        assert!(floor >= exact * (1.0 - 1e-12) - 1e-300, "{dz}: {floor} {exact}");
+        assert!(
+            floor >= exact * (1.0 - 1e-12) - 1e-300,
+            "{dz}: {floor} {exact}"
+        );
     }
 }
