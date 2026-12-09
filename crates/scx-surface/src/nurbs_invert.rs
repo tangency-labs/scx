@@ -178,7 +178,36 @@ pub(crate) fn invert_gapped(
     };
     let foot = point_at(uv);
     let inv = invert::invert(Closest::One(foot), Periods::NONE, domain, point_at);
-    Ok((inv, gap))
+    Ok((held_in_domain(inv, n, domain, gap, point_at), gap))
+}
+
+/// `inv`, but a foot outside `domain` whose place clamped into the domain (and the surface's
+/// own) is as near to the query, within the search's certified `gap`, is that clamped foot,
+/// inside: the domain holds a nearest point. A collapsed side of the surface is one point
+/// for every parameter along it, so a foot found there at a parameter past a face's domain
+/// is the same point as one within it (the pin's near-singularity step kept in the caller's
+/// domain, `SurfPtSolveStepper::step`, #25890, by its clamp; the pin's local re-solve within
+/// the overlap is not needed, the foot being the certified global nearest already). Any
+/// other foot outside is left as it is.
+fn held_in_domain(
+    inv: Inversion<Point2>,
+    n: &NurbsSurface<3>,
+    domain: Option<&Extent2d>,
+    gap: f64,
+    point_at: impl Fn(Point2) -> invert::Foot<Point2>,
+) -> Inversion<Point2> {
+    let (Inversion::Outside(f), Some(d)) = (&inv, domain) else {
+        return inv;
+    };
+    let Some(within) = (*d).intersect(n.domain()) else {
+        return inv;
+    };
+    let held = point_at(within.clamp_point(f.at));
+    if held.distance <= f.distance + gap {
+        Inversion::Inside(held)
+    } else {
+        inv
+    }
 }
 
 /// A point of `n` near `p`, found by Newton from `start` alone (no search): its `uv` and

@@ -385,6 +385,7 @@ impl<'s> Shared<'s> {
                 certificate: Certificate {
                     curve: CurveBound::ToIntersection(dist),
                     on_surface: if swap { [on_b, on_a] } else { [on_a, on_b] },
+                    away: None,
                 },
             });
         }

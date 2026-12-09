@@ -520,3 +520,144 @@ fn a_refined_curve_of_any_degree_comes_back_with_any_kept_ends() {
         }
     }
 }
+
+/// The pin's `curve_knots` test polygon (`WAVE`).
+const WAVE: [[f64; 3]; 6] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 2.0, 0.0],
+    [2.0, -1.0, 0.0],
+    [3.0, 3.0, 0.0],
+    [4.0, 0.0, 1.0],
+    [5.0, 1.0, 0.0],
+];
+
+/// `WAVE` as a clamped cubic on uniform knots (the pin's `cv_curve(&WAVE, 3)`), plain or
+/// with the weights `w`.
+fn wave(w: Option<[f64; 6]>) -> NurbsCurve<3> {
+    let third = 1.0 / 3.0;
+    let k = kv(
+        3,
+        &[0.0, 0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0, 1.0],
+    );
+    match w {
+        None => NurbsCurve::new(k, WAVE.to_vec(), None).unwrap(),
+        Some(w) => NurbsCurve::from_homogeneous(
+            k,
+            WAVE.iter()
+                .zip(w)
+                .map(|(p, w)| [p[0] * w, p[1] * w, p[2] * w])
+                .collect(),
+            w.to_vec(),
+        )
+        .unwrap(),
+    }
+}
+
+/// The pin's `smooth_joints_come_out_and_a_corner_stays` (`curve_knots`, #27859): a smooth
+/// curve put into Bezier form (each inner knot inserted until held three times) loses every
+/// copy again under `without_smooth_joints`, plain and rational (weights not all one): the same
+/// six control points, every point within the tolerance (sampled at 1001 parameters) and the
+/// bound returned within it and above the sampled move. A joint where the curve turns a corner
+/// keeps all its copies, bound 0.
+#[test]
+fn smooth_joints_come_out_and_a_corner_stays() {
+    for c in [wave(None), wave(Some([1.0, 2.0, 0.5, 1.5, 1.0, 1.0]))] {
+        let inner: Vec<f64> = c
+            .knots()
+            .iter()
+            .copied()
+            .filter(|k| *k > 0.0 && *k < 1.0)
+            .collect();
+        let bezier = inner
+            .iter()
+            .fold(c.clone(), |b, &t| b.insert_knot(t, 2).unwrap());
+        assert_eq!(
+            bezier.points().len(),
+            3 * (inner.len() + 1) + 1,
+            "Bezier form"
+        );
+        let q = bezier.without_smooth_joints(1e-9).unwrap();
+        assert_eq!(q.curve.points().len(), 6, "{:?}", q.curve);
+        assert_eq!(q.removed, 4);
+        assert!(q.bound <= 1e-9, "{}", q.bound);
+        assert!(sampled(&c, &q.curve, 1000) <= 1e-9);
+        let moved = sampled(&bezier, &q.curve, 1000);
+        assert!(
+            moved <= q.bound,
+            "sampled {moved} past the bound {}",
+            q.bound
+        );
+    }
+    // a corner: two lines' worth of a cubic meeting at a right angle at t = 0.5
+    let corner = NurbsCurve::new(
+        kv(3, &[0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [3.0, 3.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let q = corner.without_smooth_joints(1e-9).unwrap();
+    assert_eq!((q.removed, q.bound), (0, 0.0));
+    assert_eq!(q.curve, corner);
+}
+
+/// Only joints come out: a knot held fewer than `p` times stays, though `remove_knots` would
+/// take it (the wave's own inner knots, each once, and one inserted twice). The pin's
+/// SolidCraft adapter test (`without_smooth_joints_takes_a_clamped_spline_and_refuses_the_rest`):
+/// one polynomial in two Bezier spans, plain and with every weight 3, loses its joint (four
+/// points); an unclamped curve and a bad tolerance are refused.
+#[test]
+fn only_joints_come_out_and_an_unclamped_curve_is_refused() {
+    let c = wave(None);
+    let doubled = c.insert_knot(0.5, 2).unwrap();
+    let q = doubled.without_smooth_joints(1e-9).unwrap();
+    assert_eq!((q.removed, q.bound), (0, 0.0));
+    assert!(doubled.remove_knots(1e-9, [0, 0]).unwrap().removed >= 2);
+    // (t, t^3) on [0, 2], one joint at 1 held three times
+    let third = 1.0 / 3.0;
+    let knots = kv(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [third, 0.0, 0.0],
+        [2.0 * third, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [4.0 * third, 2.0, 0.0],
+        [5.0 * third, 4.0, 0.0],
+        [2.0, 8.0, 0.0],
+    ];
+    let plain = NurbsCurve::new(knots.clone(), points.clone(), None).unwrap();
+    let weighted = NurbsCurve::from_homogeneous(
+        knots,
+        points.iter().map(|p| p.map(|x| 3.0 * x)).collect(),
+        vec![3.0; 7],
+    )
+    .unwrap();
+    for two in [plain, weighted] {
+        let q = two.without_smooth_joints(1e-9).unwrap();
+        assert_eq!(q.curve.points().len(), 4, "{:?}", q.curve);
+        assert!(sampled(&two, &q.curve, 1000) <= 1e-9);
+    }
+    let unclamped = NurbsCurve::new(
+        kv(3, &[-1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0]),
+        points,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        unclamped.without_smooth_joints(1e-9),
+        Err(NurbsError::Unclamped)
+    ));
+    for tol in [-1.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            c.without_smooth_joints(tol),
+            Err(NurbsError::Tolerance { .. })
+        ));
+    }
+}

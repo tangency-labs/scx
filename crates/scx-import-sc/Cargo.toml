@@ -24,6 +24,8 @@ scx-mass = { path = "../scx-mass" }
 scx-boolean = { path = "../scx-boolean" }
 # The full check of opened bodies (PF2119).
 scx-check = { path = "../scx-check" }
+# The pin's #25631 records opened by a heal, then held (PF2474).
+scx-repair = { path = "../scx-repair" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 

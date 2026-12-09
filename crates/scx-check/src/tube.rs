@@ -84,6 +84,29 @@ pub(crate) fn run(
 ) -> Result<Found, CheckError> {
     let res = body.resolution();
     let limit = limit(res);
+    let mut out = balls(body, scope, budget, stop)?;
+    if scope != Scope::Full {
+        for e in body.edges() {
+            let re = reach(e.accuracy(), res);
+            if re >= limit {
+                stop.check().map_err(|_| CheckError::Cancelled)?;
+                tube(body, e, re, res, budget, stop, &mut out)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every vertex ball of `body` that `scope` asks (the first part of [`run`]), on what is
+/// left of `budget`.
+pub(crate) fn balls(
+    body: &Brep,
+    scope: Scope,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    let res = body.resolution();
+    let limit = limit(res);
     let mut out = Found {
         list: Vec::new(),
         undecided: Vec::new(),
@@ -94,15 +117,6 @@ pub(crate) fn run(
         if rv >= limit && !past {
             stop.check().map_err(|_| CheckError::Cancelled)?;
             ball(body, v.id(), rv, res, budget, stop, &mut out)?;
-        }
-    }
-    if scope != Scope::Full {
-        for e in body.edges() {
-            let re = reach(e.accuracy(), res);
-            if re >= limit {
-                stop.check().map_err(|_| CheckError::Cancelled)?;
-                tube(body, e, re, res, budget, stop, &mut out)?;
-            }
         }
     }
     Ok(out)

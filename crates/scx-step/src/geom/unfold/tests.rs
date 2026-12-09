@@ -320,3 +320,108 @@ fn a_line_not_the_length_of_its_original_is_left_as_it_is() {
     unfold_line(&mut line, &original, 1e-3);
     assert_eq!(line, was);
 }
+
+/// A two-row bicubic net whose first row runs straight along y = 2 and whose second row is
+/// `row`, on the pin's knots for its #25890 test.
+fn net_with_row(row: &[[f64; 3]]) -> NurbsSurface<3> {
+    let straight = (0..6).map(|i| [f64::from(i), 2.0, 0.0]);
+    let points: Vec<[f64; 3]> = straight.chain(row.iter().copied()).collect();
+    NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(2, 6, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The pin's `an_equal_length_foldback_and_zigzag_in_control_net_are_unfolded` (#25890): an
+/// out-and-back of equal steps, and a zigzag whose step back is longer than the step before
+/// it, both within the allowance, are straightened on a bracket's chord; every point stays
+/// within the allowance of the file's, the check reads no fold, and nothing is left to
+/// unfold. An out-and-back farther than the allowance is left as it is.
+#[test]
+fn an_equal_length_foldback_and_a_zigzag_in_a_control_net_are_unfolded() {
+    let tol = accuracy(1e-3);
+    let check = |row: [[f64; 3]; 6]| {
+        let net = net_with_row(&row);
+        assert!(net_turns_back(&net), "the file's net folds: {row:?}");
+        let (unfolded, bound) = surface(&net, tol)
+            .unwrap()
+            .expect("a fold within the accuracy");
+        assert!(bound.mm() > 0.0 && bound.mm() <= 1e-3, "{bound:?}");
+        for (p, q) in unfolded.points().row(1).unwrap().iter().zip(&row) {
+            let d = Point3::from(*p).distance(Point3::from(*q));
+            assert!(d <= 1e-3 + 1e-12, "a point moved {d}");
+        }
+        assert!(!net_turns_back(&unfolded), "the check reads no fold");
+        assert!(surface(&unfolded, tol).unwrap().is_none(), "nothing left");
+    };
+    // Out and back by equal steps: x = 2 -> 2.0005 -> 2 -> 2.
+    check([
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0005, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+    ]);
+    // A zigzag whose step back is longer than the step before it.
+    check([
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0004, 0.0, 0.0],
+        [1.9997, 0.0, 0.0],
+        [2.0005, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+    ]);
+    let far = net_with_row(&[
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.002, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+    ]);
+    assert!(
+        surface(&far, tol).unwrap().is_none(),
+        "farther than the accuracy"
+    );
+}
+
+/// The pin's same test, its long case: a long polygon that zigzags farther than the allowance
+/// everywhere comes back unchanged after the bounded search. (Its overflow case, a weight of
+/// 8.988e307, is not portable: scx's curve refuses such a point when it is built, before any
+/// unfolding, `NurbsError::PointNotFinite`.)
+#[test]
+fn a_long_unfixable_polygon_is_left() {
+    let tol = accuracy(1e-3);
+    let n = 2_000_u32;
+    let long: Vec<[f64; 3]> = (0..n)
+        .map(|i| [f64::from(i) - if i % 2 == 1 { 0.5 } else { 0.0 }, 0.0, 0.0])
+        .collect();
+    let mut long_knots = vec![0.0; 4];
+    long_knots.extend((1..=n - 4).map(|i| f64::from(i) / f64::from(n - 3)));
+    long_knots.extend([1.0; 4]);
+    assert!(
+        curve(&spline(&long_knots, &long, None), tol)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The bracket pass alone: an out-and-back of equal steps inside a line is moved onto the
+/// chord of the narrowest bracket round it (here the run's two outer points, held at x = 2),
+/// and a line with nothing that turns back is left as it is.
+#[test]
+fn an_out_and_back_of_equal_steps_is_moved_onto_its_brackets_chord() {
+    let p = |x: f64| Point3::new(x, 0.0, 0.0);
+    let original = [p(0.0), p(2.0), p(2.0005), p(2.0), p(2.0), p(5.0)];
+    let mut line = original;
+    unfold_line(&mut line, &original, 1e-3);
+    assert_eq!(line, [p(0.0), p(2.0), p(2.0), p(2.0), p(2.0), p(5.0)]);
+    let straight = [p(0.0), p(1.0), p(3.0), p(5.0)];
+    let mut kept = straight;
+    unfold_line(&mut kept, &straight, 1e-3);
+    assert_eq!(kept, straight);
+}
