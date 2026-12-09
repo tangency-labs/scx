@@ -70213,3 +70213,38 @@ The pin does the same when it drops its row onto its support.
   Before the change it was refused at the rail, so this is not a regression from a build.
   Next step: find whether that side's tangent comes from the fitted pcurve (aimed at the
   tolerance), and if so how the corner should read it.
+
+## blend-twist-corner-2 slice 1 as built (12-09, area-blend-twist-corner-2-1): PF2527, `PT67h` on a twisted sweep
+
+This lands the slice 2 work above.
+- The rail pcurve is fitted by inversion on a support with no closed form.
+- `compose` sorts its cuts at patch breaks.
+
+**r 1.0 reference.** The volume gap to the pin is settled by a box split, ruled 12-09 (coordinator).
+- Unblended body, closed form 904.7703198889028: scx 904.770319888902, pin 904.770319887825.
+- Each kernel split its own blended body into six boxes of side 4 about `T`'s corners, plus the rest. The two bodies agree within 7e-11 in every box (the rest within 4e-10) except the `K` x `T` corner box, which holds the whole gap. r 1.0: 23.323611 against 23.306609. r 1.5: 22.753727 against 22.972350.
+- Every round on `T` passes a rolling-ball check within 2.2e-11 (scx) and 2.4e-11 (pin).
+- scx's corner fill is G1 within 3.4e-11 rad (r 1.0) and 9.0e-11 rad (r 1.5). The pin's kinks by 4.4e-4 and 2.7e-4 rad.
+- A corner fill has no unique truth, so scx's own values land: docs/12 `concave-nxn-fitted-t-fill-seam`. The pin builds 880.391891145404 (the probe's volume at 1e-12; the earlier ...413 differs only at its tolerance) and 851.851713991602. The 851.580071611985 quoted before for the pin did not reproduce.
+
+**r 1.5 cause.** It was not the fitted pcurve.
+- The side on `T` runs down `u` across three knots of `T`'s window image (0.0583, 0.05, 0.0417).
+- `compose` collected the crossings in descending order, and `refine` walks its breaks in order, so it kept one cut. A piece was read in one patch past that patch's edge, and the side ended 7.7e-5 off its mate (`SideLeavesTangentPlane`).
+- The pin's `sm_MxCompose` does the same: docs/12 `mx-compose-unsorted-cuts`.
+- The fix sorts the cuts before `refine`. r 1.5 builds 851.633091183988, 44 faces, Full check Solid with only the PF2536 findings.
+- Not changed, possible follow-up: `compose` finds level crossings on dehomogenised values, which is only exact for polynomial pieces. A homogeneous version changed nothing here, so it is not in this slice.
+
+Mapping: pin `sm_MxCompose` -> `scx_blend::mixed::algebra::compose`, still ported. Its ledger note now cites the docs/12 fix.
+
+**Tests.**
+- Added: `mixed::algebra::tests::compose_cuts_a_side_at_every_break_it_crosses` (scx-blend). It checks a zigzag surface against its own evaluation at 1e-14 and fails without the sort.
+- Changed: `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail` became `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds`. It asserts the scx volumes at 1e-9, an Import-clean solid, and the corner seam under `PARALLEL_ANGLE_RAD`.
+- None removed.
+
+**Cost.**
+- Before: both radii were refused.
+- After: the whole test (both radii, booleans, checks, volumes) is 2.394e11 instructions.
+- The pin's boolean plus blend is about 3.9e10 at r 1.0 and 3.3e9 at r 1.5, of which the boolean is 5.3e8.
+- Code cost: one sort of at most a few cuts per `compose` call, plus the predecessor's `spline_pcurve` fit on a support with no closed form. That fit is what the pin does.
+
+sampled: none. retries: none. slow-downs: none declared (no built case got slower; the sort is O(k log k) on k <= a few cuts). solidcore bugs: `mx-compose-unsorted-cuts` (new), `concave-nxn-fitted-t-fill-seam` (extended). pin-shape: none.
