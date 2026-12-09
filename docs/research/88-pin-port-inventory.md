@@ -67272,6 +67272,14 @@ sampled: none. retries: none (the knot mode of `valley::piece` runs once, only w
 `EdgeOn` stall on a knot side; it is a different question on the same piece, declared here). solidcore bugs: none.
 pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes from its marcher).
 
+## PF2142 owed tags as built (12-06)
+
+RMK1-3 (PF2093) ported two sampled queries with no `Owed` tag. Both now carry one on what they return.
+
+- `scx_check::largest_gap` -> `Gap.basis`, always `Basis::Sampled { owed: Owed::GapSamples }` (174). The pin (`eval::agreement::largest_gap`, #27520) takes the largest of a fixed set of samples (edge ends; each use at start, middle, end), a lower bound on the body's true largest gap, never a bound. Proof owed: an enclosure of the largest gap over whole edges and pcurves. Callers: none in the workspace besides its tests; SolidCraft reads the figure as a body's measured accuracy in a comparison table, which presents it as a result, so it is tagged Sampled rather than Measured (a Measured figure would still read as a bound to a downstream user).
+- `scx_bodyq::nearest_in_plane` (and `faces_nearest_in_section`) -> `SectionNearest::Found { basis }`, always `Basis::Sampled { owed: Owed::SectionSettled }` (175). The pin (`math::nearest_in_plane`, #27176) settles by an f64 iteration whose contraction rates are a check, not a proof. A decision reads it (an application bridges two faces at the found points), so Measured would not do. `Unsettled`, `NoAnswer` and `OffSection` claim no nearest pair and carry no basis. Proof owed: a certified enclosure of the section's nearest distance.
+- tests: + `largest_gap::a_blocks_largest_gap_is_rounding` asserts the basis; + `section_nearest::a_found_answer_is_sampled_owing_its_section_proof`. Removed: none.
+- sampled: the two sites above, now tagged (no new sampled code; results unchanged). retries: none. slow-downs: none (a constant field). solidcore bugs: none. pin-shape: none.
 ## ssi-rim-2 port slice 1 as built (12-06): PF2438 valley corner rims
 
 - Case: 1207 bar top edge and boss arc rounded together, step 3 (`blend_dropping` on `b12`): the Full check's `faces_cross` left three pairs `SsiRefused` `Unresolved`, F5/F10, F7/F10 and F8/F10. F10 is a vertex blend ending at a corner where its `u = 1` rim lies on the boss wall (F5) and its `v = 0` rim on the boss's fillet (F8), the fillet tangent to the wall there, so the blend's slope across its wall rim falls to nothing at the corner.
