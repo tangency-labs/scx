@@ -51,6 +51,19 @@
 //! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
 //! pieces takes the smaller of the two bounds each proves.
 //!
+//! **Pieces apart** (row `PF2564`). Where a band is wide against a short, bent edge (two
+//! blend nets meeting smoothly along a corner patch's edge 1.5 mm long, their bands about
+//! 2 mm deep: pt-d9128fea's F15/F32 and F31/F33), the box of a piece near one end meets the
+//! box of the other side's piece most of the edge away. Neither bound settles such a pair:
+//! the determinant is zero at the smooth joint, and the bands' sides bound `|t - t'|` only by
+//! the pieces' spread, so the bound stays a large share of the band at every count. Two
+//! pieces whose own stretches of the edge do not meet are then tried apart: the larger box's
+//! uv box halved, across or along, whichever leaves the smaller boxes, until every pair of
+//! boxes is disjoint ([`apart`], certified boxes, never samples), up to [`APART_READS`] box
+//! readings a pair. A pair proved so holds no common point; one not proved fails as before.
+//! Pieces whose stretches meet share the edge's points and are never tried. Decided from
+//! the geometry before anything is asked, not after a refusal.
+//!
 //! **Measured edges** (row `PF1483`). A record's stated accuracy can be the allowance itself
 //! (rig 1525's blend corners: 6.4e-4 on edges whose pcurve images lie within 1e-13 of the
 //! edge), and then neither the bands nor the far end of a short edge have any margin. Where
@@ -1917,6 +1930,18 @@ fn proved(
                 grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
             let db =
                 grow(Ivl::from(kb) * Ivl::from(nb) + Ivl::from(sides[1].acc) + Ivl::from(q.slack));
+            // Pieces whose own stretches do not meet, tried apart by their halved boxes
+            // where neither bound settles them (module doc, "Pieces apart").
+            // perf: row PF2564: up to APART_READS box readings for each such pair, every count.
+            let parted = p.own.1 < q.own.0 || q.own.1 < p.own.0;
+            if da.min(db) > allowed
+                && parted
+                && apart(sides[0].surface(), p.uv, sides[1].surface(), q.uv, &mut {
+                    APART_READS
+                })
+            {
+                continue;
+            }
             if da.min(db) > allowed && !ends.drop(p.own, q.own) {
                 return Some(Verdict::Not);
             }
@@ -2030,6 +2055,67 @@ fn proved(
     } else {
         Verdict::Proved(tubes, stretches)
     })
+}
+
+/// The most box readings [`apart`] takes for one pair of pieces (module doc, "Pieces apart"):
+/// a choice of method like [`MAX_PIECES`], not a tolerance; a pair not proved apart within
+/// them fails as before. The pairs pt-d9128fea decides so take 4 to 16.
+const APART_READS: usize = 64;
+
+/// Whether two band pieces' surface images over `a` and `b` are proved apart: their boxes
+/// cut in halves, the larger box's uv box along the half that shrinks it most, until every
+/// pair of boxes is disjoint; `false` past `left` box readings.
+fn apart(sa: &Surface, a: Extent2d, sb: &Surface, b: Extent2d, left: &mut usize) -> bool {
+    let (Some(ba), Some(bb)) = (sa.box_over(a), sb.box_over(b)) else {
+        return false;
+    };
+    let mut stack = vec![(a, ba, b, bb)];
+    while let Some((a, ba, b, bb)) = stack.pop() {
+        if ba.are_disjoint(&bb, 0.0) {
+            continue;
+        }
+        if *left < 4 {
+            return false;
+        }
+        *left -= 4;
+        let first = ba.max_length() >= bb.max_length();
+        let (s, x) = if first { (sa, a) } else { (sb, b) };
+        let (m, n) = (x.mid(), (x.min(), x.max()));
+        let cuts = [
+            (
+                Extent2d::from_bounds(n.0.x, n.0.y, m.x, n.1.y),
+                Extent2d::from_bounds(m.x, n.0.y, n.1.x, n.1.y),
+            ),
+            (
+                Extent2d::from_bounds(n.0.x, n.0.y, n.1.x, m.y),
+                Extent2d::from_bounds(n.0.x, m.y, n.1.x, n.1.y),
+            ),
+        ];
+        let mut best: Option<(f64, [(Extent2d, Extent3d); 2])> = None;
+        for (h0, h1) in cuts {
+            let (Some(h0), Some(h1)) = (h0, h1) else {
+                continue;
+            };
+            let (Some(b0), Some(b1)) = (s.box_over(h0), s.box_over(h1)) else {
+                return false;
+            };
+            let w = b0.max_length().max(b1.max_length());
+            if best.as_ref().is_none_or(|(bw, _)| w < *bw) {
+                best = Some((w, [(h0, b0), (h1, b1)]));
+            }
+        }
+        let Some((_, halves)) = best else {
+            return false;
+        };
+        for (h, hb) in halves {
+            stack.push(if first {
+                (h, hb, b, bb)
+            } else {
+                (a, ba, h, hb)
+            });
+        }
+    }
+    true
 }
 
 /// A tube's dropped end run's box `run` (its pcurve's enclosure over the run) as the asks
@@ -2857,5 +2943,41 @@ mod tests {
                 "{lo} {hi} {u0} {u1}"
             );
         }
+    }
+
+    /// Two band pieces whose boxes meet but whose images do not (row PF2564): two parallel
+    /// planes slanted at 45 degrees, 0.9 mm apart, over the same uv square, their boxes
+    /// overlapping at a corner. Cut in halves they are proved apart within a few readings;
+    /// planes that cross are never proved apart, and no more readings are taken than allowed.
+    #[test]
+    fn pieces_whose_boxes_meet_but_whose_images_do_not_are_apart() {
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Point3;
+        let plane = |at: f64, normal: Vec3| {
+            let n = normal
+                .normalized()
+                .unwrap_or_else(|| unreachable!())
+                .as_vec();
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, 0.0) + n * at, n, Vec3::Y)
+                    .unwrap_or_else(|| unreachable!()),
+            ))
+        };
+        let slant = Vec3::new(-1.0, 0.0, 1.0);
+        let (a, b) = (plane(0.0, slant), plane(0.9, slant));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
+        let (ba, bb) = (
+            a.box_over(uv).unwrap_or_else(|| unreachable!()),
+            b.box_over(uv).unwrap_or_else(|| unreachable!()),
+        );
+        assert!(!ba.are_disjoint(&bb, 0.0), "{ba:?} {bb:?}");
+        let mut left = APART_READS;
+        assert!(apart(&a, uv, &b, uv, &mut left));
+        assert!(left < APART_READS);
+        // Crossing planes: no cut separates them, and the readings stop at the limit.
+        let c = plane(0.0, Vec3::new(1.0, 0.0, 1.0));
+        let mut left = APART_READS;
+        assert!(!apart(&a, uv, &c, uv, &mut left));
+        assert!(left < 4);
     }
 }
