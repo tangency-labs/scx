@@ -18,6 +18,7 @@
 //! | `refit_within`, `WithinFit` (`within`) | [`fit_within`] on any [`CurveFn`], [`Fitted`] with a [`SpanBound`] per span |
 //! | `interp_knots_and_tangents` with a knot vector, its parameters on the knots' domain | [`interpolate_near_knots`] ([`NearKnots`]), [`parameters_on`] |
 //! | `approx_closed_conditions` | [`interpolate_closed`] |
+//! | `cad_nurbs::interpolation::closed_curve` (#3184; the kernel's `geom::spline_interpolation::closed_curve`), its dense pivoted solve | [`interpolate_periodic`] (`periodic`, its own dense solve: the end rows couple both ends) |
 //! | the tangent magnitudes of `interp_first_derivs` and `interp_knots_and_tangents` | [`polygon_length`], [`scaled_tangent`] |
 //! | `calc_matrix`, `cpts_with_matrix`, `cpts_from_srf_data` (one LU kept for many solves) | [`interpolate_on`] per solve: a banded factor is not kept between solves, a surface fit pushes its rows again |
 //!
@@ -34,6 +35,7 @@ mod interp;
 mod knots;
 mod lsq;
 mod param;
+mod periodic;
 mod shared;
 mod spline_bounds;
 mod within;
@@ -49,6 +51,7 @@ pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangent
 pub use knots::{approximation, averaging, averaging_repeated};
 pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
+pub use periodic::{MAX_PERIODIC_POINTS, interpolate_periodic};
 pub use shared::{HeldKnot, SharedFit, fit_shared_knots, fit_shared_knots_spaced};
 pub use spline_bounds::{FitSplineBounds, FitSplineError, fit_spline_bounds};
 pub use within::{

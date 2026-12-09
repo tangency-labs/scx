@@ -928,13 +928,7 @@ impl Reading<'_> {
         } else {
             let g = reference(id, p, 3)?;
             let same = boolean(id, p, 4)?;
-            let read = self.reader.curve(g).map_err(|x| x.within(id))?;
-            // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
-            // vertices, so the line's parameter need not be the file's.
-            let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
-            // A rational spline that is exactly a circle is that circle's arc (PF1123).
-            let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-                .unwrap_or(curve);
+            let curve = self.written_curve(id, g, ends, same, closed, rec)?;
             (g, curve, same)
         };
         self.asm.add_edge(
@@ -948,6 +942,28 @@ impl Reading<'_> {
             },
             rec.budget,
             rec.stop,
+        )
+    }
+
+    /// The curve `g` the file gives `EDGE_CURVE` `id`, which runs between `ends` its
+    /// `same_sense` way (`closed`: from one vertex round to it), as the edge is built on it.
+    fn written_curve(
+        &mut self,
+        id: u64,
+        g: u64,
+        ends: [Point3; 2],
+        same: bool,
+        closed: bool,
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<Curve> {
+        let read = self.reader.curve(g).map_err(|x| x.within(id))?;
+        // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
+        // vertices, so the line's parameter need not be the file's.
+        let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+        // A rational spline that is exactly a circle is that circle's arc (PF1123).
+        Ok(
+            geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+                .unwrap_or(curve),
         )
     }
 

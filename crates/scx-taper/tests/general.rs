@@ -1114,6 +1114,19 @@ fn a_kink_past_the_band_closes_by_tangent_planes_or_a_round_cone() {
     }
 }
 
+/// PF2477 (check-walls-5): the drafted walls' crease radial orders are decided on their
+/// definitions' partials. A kink between two cubics past the band, closed by a round cone,
+/// left the order along the joint's edge `Enclosure` while a drafted wall's normal had no
+/// enclosure; now the full check leaves nothing undecided.
+#[test]
+fn a_kinks_drafted_walls_have_their_radial_orders_decided() {
+    let (segs, ..) = kinked_d(-0.3, false);
+    let (body, _) = cornered_built(&region(segs, vec![]), 2.0, 0.2, Corner::Round);
+    let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
+
 /// PF1722: a kink between an arc and a cubic on the side where the moved segments cross
 /// (the closing side). As the pin's offset method builds it, the arc's wall is ruled from
 /// the arc to its moved arc cut at the crossing (exact rational quadratic rows, the pin's

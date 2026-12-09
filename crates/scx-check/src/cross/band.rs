@@ -198,6 +198,21 @@
 //! within one pad of each net's point. So each side's accuracy is taken with a pad more on
 //! each count, and two images measured against each other ([`images_apart`]) are a pad of
 //! each further apart. Nothing else in the proof changes; with no pad it is as before.
+//!
+//! **Procedural definitions** (row `PF2461`). Two pads and an accuracy can take the whole
+//! allowance on their own: a path sweep's walls fitted within 2.4e-6 and 5e-6 of their
+//! definitions (`scx-make` `sweep_open`, the bent chain round the quarter turn) leave no
+//! band at any count, and the ask along their crease ends unresolved at its corner. A
+//! fitted face whose definition encloses its partials over the face's box (a path sweep, an
+//! extrusion or revolution of a NURBS generator, a drafted wall of a line or NURBS
+//! generator: `Surface::along` from the definition's formula) is read here as that
+//! definition instead, whose points are the face's: no pad, and every enclosure the proof
+//! reads (speeds, partials, boxes, images) is the face's own. Its asks still read the net;
+//! the band's proof is of the face's points, which is all the asks' cut needs. Only where
+//! the two pads alone leave no band ([`pads_leave_no_band`]): elsewhere the net's tighter
+//! enclosures prove more (a drafted wall's net within 1e-6 proves its smooth joints' bands,
+//! its definition's wider partials none, which left the pairs refused). Decided from the
+//! pads and the surfaces before anything is asked (`cross`, `pair`).
 
 use core::cell::OnceCell;
 
@@ -1273,6 +1288,15 @@ fn padded(x: f64, pad: f64) -> f64 {
     } else {
         (Ivl::from(x) + Ivl::from(pad)).hi
     }
+}
+
+/// Whether a procedural pair's nets' pads leave no band on their own (module doc,
+/// "Procedural definitions"): each side's accuracy on its net holds twice its pad, so the
+/// least bound a band through an edge holds is at least [`least_of`] the two, whatever the
+/// faces' recorded accuracies.
+pub(super) fn pads_leave_no_band([pad_a, pad_b]: [f64; 2], allowed: f64) -> bool {
+    let twice = |p: f64| (Ivl::from(2.0) * Ivl::from(p)).lo;
+    (pad_a > 0.0 || pad_b > 0.0) && least_of(twice(pad_a), twice(pad_b)) >= allowed
 }
 
 /// The least bound a band through an edge holds, `2 acc + acc'` for the sides' accuracies
