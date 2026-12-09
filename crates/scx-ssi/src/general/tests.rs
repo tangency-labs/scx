@@ -533,6 +533,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
     let c = Certificate {
         curve: CurveBound::ToIntersection(mm(1e-7)),
         on_surface: [OnSurface::Exact, OnSurface::Within(mm(2e-7))],
+        away: None,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
