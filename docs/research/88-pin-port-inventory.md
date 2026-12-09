@@ -68178,6 +68178,31 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## repin-check-mesh-1 slice 2 (PF2186, check-hairline) as built (12-06)
+
+Pin ba1011fe0d #27264, #27616, #27027. Verified first by porting each pin test to scx on main.
+- #27264 `topology::vertexuse::uv_on_singular_side -> scx_step::assemble::seam::split_at_poles` (replaced). The pin's
+  face check classified a vertex at its foot, which a vertex a hair off a sphere's pole puts outside the face's u range;
+  scx-check never classifies a vertex back to its face (a vertex is a ball held by the gaps), so that refusal cannot
+  happen. The pin's octant test, written as a STEP file with the pole vertex a hair off, found the scx gap in the read
+  instead: the meridians' interval ends at the vertex's foot on the curve, a hair past the pole, so `pcurve_of` refused
+  them (`pcurve_crosses_pole`, from a hair of 1e-12), and from about 5e-8 `split_at_poles` split off an edge shorter than
+  its accuracy and the check refused that. Now an edge whose crossing lies within the allowance of a near-pole end
+  ends at the pole (`re_end`, the vertex kept: its ball covers the curve's end), counted against `MAX_SPLITS`. Builds
+  clean (import and full check) at the closed-form volume from 1e-12 to 1e-6, the octant's counts; 1e-4 (past the
+  allowance) still refused (`LoopOpen`).
+- #27616 `geom::tol::vertex_tol_covering_gap` (not needed): a scx-check gap finding needs the bracket's lower bound past
+  the allowance, and raises take certified upper bounds, so a re-measured gap cannot land a rounding above its raise.
+  The pin PR changed goldens only; no test to port.
+- #27027 `heal::heal_data::p2::trim_loop_gap`, `EdgeProps::tolerance_loop_gap_length` (not needed): a use's lift is held
+  by the use's own recorded bound, which the heal never changes; the tightening reads edge curves only. The pin test is
+  ported and passes on main (`scx-repair/tests/truths.rs`
+  `a_trim_ending_short_of_its_edge_inside_its_accuracy_keeps_a_cover_through_the_heal`, at the pin's resolution 1e-5,
+  given back, and at 1e-7, every edge and vertex tightened past the ratio limit, the short use keeping its bound).
+Tests added: `scx-step/tests/tp_step.rs` `a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face` (fails on main),
+`an_edge_from_a_vertex_a_hair_off_a_pole_starts_at_the_pole` (the start-on-pole branch, test-only follow-up),
+the truths test above. Removed: none. sampled: none. retries: none. slow-downs: none (the crossing is computed once as
+before; two curve evaluations only where a crossing is found). solidcore bugs: none. pin-shape: none.
 
 ## repin-snap-ends-3 slice 1 as built (12-09, PF2496): stale trims with no snap
 

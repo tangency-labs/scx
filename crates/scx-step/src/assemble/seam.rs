@@ -582,7 +582,34 @@ impl Assembler<'_> {
                     }
                     continue;
                 }
-                let at = match crossing(edge.interval) {
+                let first = crossing(edge.interval);
+                // An end on a pole that its interval passes by a hair (its vertex a hair off
+                // the pole, within the allowance, so the vertex's foot on the curve lies just
+                // past it): the edge ends at the pole, its vertex's ball covering the curve's
+                // end (the pin's `uv_on_singular_side`, #27264, reads such a vertex at its
+                // trim's end on the pole). Never a split there: the piece past the pole is
+                // shorter than the vertex's reach.
+                if let Some(at) = first
+                    && at > lo
+                    && at < hi
+                {
+                    let pole = edge.curve.point(at);
+                    let within = |t: f64| (edge.curve.point(t) - pole).length() <= reach;
+                    let ended = if within(hi) && near_pole(hi) && !within(lo) {
+                        Extent1d::new(lo, at)
+                    } else if within(lo) && near_pole(lo) && !within(hi) {
+                        Extent1d::new(at, hi)
+                    } else {
+                        None
+                    };
+                    if let (Some(interval), true) = (ended, splits < MAX_SPLITS) {
+                        splits += 1;
+                        self.re_end(e, interval);
+                        work.push(e);
+                        continue;
+                    }
+                }
+                let at = match first {
                     Some(at) if at > lo + eps && at < hi - eps => at,
                     None if !at_end => continue,
                     _ => {
@@ -604,6 +631,20 @@ impl Assembler<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Gives edge `id` the `interval` of its curve, its vertices kept.
+    fn re_end(&mut self, id: EdgeId, interval: Extent1d) {
+        let Some(edge) = self.edges.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        edge.interval = interval;
+        if let Some(g) = self.draft.edge_mut(id) {
+            g.shape = EdgeShape::Curve {
+                curve: edge.curve.clone(),
+                interval,
+            };
+        }
     }
 
     /// Splits edge `id` at its curve's parameter `at` into two pieces of its entity, in every
