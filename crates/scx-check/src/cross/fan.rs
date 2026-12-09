@@ -989,6 +989,7 @@ mod tests {
             kept: super::super::kept(body, a, b, ALLOWED),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: core::cell::OnceCell::new(),
         })

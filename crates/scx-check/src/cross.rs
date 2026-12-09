@@ -792,8 +792,8 @@ fn pair(
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners`] (0 where none, and where nothing is traced).
-    let (traced, runs): (Vec<Traced>, Vec<f64>) = if closed.is_some() {
-        (Vec::new(), Vec::new())
+    let (traced, runs, trims): (Vec<Traced>, Vec<f64>, Vec<(EdgeId, f64)>) = if closed.is_some() {
+        (Vec::new(), Vec::new(), Vec::new())
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -864,8 +864,11 @@ fn pair(
         // proved only where they might leave nothing to ask (`band::banded`, row PF2396).
         let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
         let refused = procedural(&nets[0]) || (!procedural(a.surface()) && procedural(&nets[1]));
-        let bands = if general::in_closed_form(a.surface(), b.surface(), res, within) {
-            Vec::new()
+        let band::Banded {
+            bands,
+            trims: banded_trims,
+        } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
+            band::Banded::default()
         } else {
             band::banded(
                 body,
@@ -986,6 +989,7 @@ fn pair(
                 allowed,
                 0.0,
                 reach,
+                &banded_trims,
             ) else {
                 continue;
             };
@@ -1049,7 +1053,7 @@ fn pair(
                 }
             }
         }
-        (all, runs)
+        (all, runs, banded_trims)
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
@@ -1120,6 +1124,7 @@ fn pair(
         kept: Vec::new(),
         corners: corners(body, a, b),
         runs,
+        trims,
         claim: fitted
             .iter()
             .map(|(_, _, c)| claim_of(*c))
@@ -2490,6 +2495,9 @@ struct Pair<'a> {
     /// search as before the asks (row `PF1983`), so a branch the asks traced in a run is
     /// decided by the ball that sized its hole.
     runs: Vec<f64>,
+    /// How far each banded shared edge's trims lie from it (`band::Banded::trims`), which
+    /// [`corner::local`] reads in place of the edge's recorded accuracy where smaller.
+    trims: Vec<(EdgeId, f64)>,
     /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is
     /// sized against.
     claim: f64,
@@ -3022,6 +3030,7 @@ impl Pair<'_> {
                         self.allowed,
                         self.claim,
                         self.runs.get(i).copied().unwrap_or(0.0),
+                        &self.trims,
                     )
                 })
                 .collect()
@@ -4021,6 +4030,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4091,6 +4101,7 @@ mod tests {
                 kept: Vec::new(),
                 corners,
                 runs: Vec::new(),
+                trims: Vec::new(),
                 claim: item.claim,
                 locals: OnceCell::new(),
             }
@@ -4518,6 +4529,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4587,6 +4599,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4673,6 +4686,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4781,6 +4795,7 @@ mod tests {
             kept: vec![(q, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4890,6 +4905,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4988,6 +5004,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };

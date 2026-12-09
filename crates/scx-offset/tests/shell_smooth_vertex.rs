@@ -147,3 +147,46 @@ fn a_drafted_box_with_r36_corners_and_an_r10_loop_shells_1mm() {
     let v = vol(&got);
     assert!((v - 39_362.030_5).abs() <= 1e-6 * 39_362.030_5, "{v}");
 }
+
+/// The shell under `Scope::Full` (rows PF2436, PF2437). The inner corner patches meet their
+/// walls and the top at smooth joints recorded at the zone, which is the allowance, so no
+/// band was proved through their recorded accuracies, and the eight wall-to-patch pairs
+/// were left Unresolved at the top corners. Their images, measured to the room the band
+/// leaves (scx-check `band` module doc, "Measured edges"), now band them, and the corner
+/// balls at the smooth vertices read those bounds. Left open: the top face against each
+/// corner patch, Unresolved beside the smooth vertex at z = 49 just past its ball.
+#[test]
+fn the_shell_checks_full_with_four_top_corner_pairs_open() {
+    use scx_check::Undecided;
+    use scx_ssi::SsiError;
+    let b = part();
+    let bottom = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                s.frame().z().as_vec().z.abs() > 1.0 - 1e-12 && s.frame().origin().z.abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let got = with_cx(|cx| shell(&b, &[bottom], mm(-1.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    let found = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(found.undecided.len(), 4, "{:?}", found.undecided);
+    for u in &found.undecided {
+        let Undecided::SsiRefused {
+            a,
+            cause: SsiError::Unresolved { at, .. },
+            ..
+        } = u
+        else {
+            panic!("{u:?}")
+        };
+        let top = got.face(*a).unwrap();
+        assert!(matches!(top.surface(), Surface::Plane(_)), "{u:?}");
+        assert!((at.z - 49.0).abs() < 1e-6, "{u:?}");
+    }
+}
