@@ -101,8 +101,11 @@
 //! slack, the pcurve's distance `off` from the side times the speed across. Where that plus
 //! the accuracy reaches the allowance (a chamfer's rail across a loft face's box, slanted
 //! 0.07 of a 0.25 wide box, mm across), no count of pieces proves it. Where either face has
-//! a narrow end, the pcurve gets a tube instead, as one running through the box does;
-//! elsewhere the pair is asked whole as before (rig 16806's shelled loft walls, which tubes
+//! a narrow end, the pcurve gets a tube instead, as one running through the box does; so
+//! too where either face is procedural, whose pair is refused unbanded before anything is
+//! asked (row `PF2404`: a round's rail on a boss cylinder dipping 0.01 mm toward the edge's
+//! vertex where the round rolls onto a plate's round, the joint's slack 1e-2 mm against an
+//! allowance of 1e-5); elsewhere the pair is asked whole as before (rig 16806's shelled loft walls, which tubes
 //! there left to asks that ran out the offset's budget). A tube may drop end runs; where the
 //! edge ends at a vertex the other face narrows to (a chamfer collapsing at a crease's top),
 //! the asks would meet the faces along the joint beyond the dropped run. Pieces of either
@@ -645,6 +648,13 @@ fn band_of(
     .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
     // Whether either face has a narrow end: only then is a slanted side tubed (below).
     let narrowed = ends.iter().any(|e| !e.is_empty());
+    // Whether either face is procedural, so that the pair without a band along a slow
+    // parting is refused before anything is asked (the `cross` module doc, "Blend faces"):
+    // then a slanted side is tubed too (below), and a band proved only by dropping failing
+    // end pieces is taken ("Failing ends").
+    let refused_unbanded = faces
+        .iter()
+        .any(|f| matches!(f.surface(), Surface::Procedural(_)));
     for ((((face, surface), bx), ends), face_speeds) in faces
         .into_iter()
         .zip(surfaces)
@@ -722,11 +732,17 @@ fn band_of(
         // each other": a side's bound is at least `e` plus its own accuracy, and `e` holds
         // the slack): where those reach the allowance no count of pieces proves it, so the
         // pcurve, slanted across the box's side, gets a tube (row `PF1811`), where either
-        // face has a narrow end the asks would otherwise meet. Elsewhere such a pair is asked
-        // whole as before: rig 16806's shelled loft walls decide so, where tubes leave asks
-        // that run out the offset's budget.
+        // face has a narrow end the asks would otherwise meet, and where either face is
+        // procedural, whose pair unbanded is refused before anything is asked (row `PF2404`).
+        // Elsewhere such a pair is asked whole as before: rig 16806's shelled loft walls
+        // decide so, where tubes leave asks that run out the offset's budget.
+        // perf: a pair refused at once is asked as nets in the tube's boxes (PF2404): whole
+        // rig +0.17% instructions, rig 12034's round +41% for 8 pairs decided, round-slot
+        // r0-9 +18%, stepped_chamfers' past-its-cylinder test +17% (docs/research/88
+        // "check-undecided-6 slice 1").
         let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
-        if off > width || (narrowed && (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed) {
+        let slanted = (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed;
+        if off > width || ((narrowed || refused_unbanded) && slanted) {
             sides.push(Side {
                 acc,
                 ends: (ends, bx),
@@ -810,13 +826,9 @@ fn band_of(
     };
     let mut first = None;
     // The first band proved only by dropping end pieces whose pairs fail (module doc,
-    // "Failing ends"): taken where no count proves one without, and only where a face is a
-    // blend's procedural surface, whose pair without the band is refused before anything is
-    // asked (the `cross` module doc, "Blend faces"); elsewhere the pair is asked whole as
-    // before, which its dropped runs' asks may not decide.
-    let refused_unbanded = faces
-        .iter()
-        .any(|f| matches!(f.surface(), Surface::Procedural(_)));
+    // "Failing ends"): taken where no count proves one without, and only where a face is
+    // procedural (`refused_unbanded`, above); elsewhere the pair is asked whole as before,
+    // which its dropped runs' asks may not decide.
     let mut failing = None;
     let mut taken = None;
     let mut n = FIRST_PIECES;

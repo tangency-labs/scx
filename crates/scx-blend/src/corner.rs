@@ -3289,7 +3289,7 @@ pub(crate) fn cap_by(
     // (a centre spine whose plane there is the edge's, a roll-on piece's to the End, holds
     // its feet as the edge's own does)
     let spine = run.blend().spine();
-    let centre = spine != curve
+    let centre = spine.single() != Some(curve)
         && spine
             .tangent_dir(t, side)
             .is_none_or(|d| Vec3::from(d).cross(out).length() > FLUSH);

@@ -88,7 +88,7 @@ impl Blend {
     /// built, so a net read back is routed as the one built.
     pub(super) fn walled(&self, along: Extent1d) -> Option<Walled> {
         let sq = self.extrusion_round()?;
-        let Curve::Nurbs(spine) = self.spine() else {
+        let Some(Curve::Nurbs(spine)) = self.spine().single() else {
             return None;
         };
         let dom = spine.domain();

@@ -29,7 +29,7 @@ use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, RailSpan, Side, Size, Support, rail_curve};
+use scx_surface::blend::{Blend, RailSpan, Side, Size, Spine, Support, rail_curve};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -431,7 +431,7 @@ fn march_piece(
     // (`ProcessRollOver`). The run's centre curve past the crossing is the ball's on the
     // support it has left, and its planes fold about the rolled ball's centre (the rollover
     // ends of `end_rail_rollover`, r 1.75). The run's own spine where the run is on the edge's.
-    let spine = if at.to == Toward::End && !free && own.spine() != edge_curve {
+    let spine = if at.to == Toward::End && !free && own.spine().single() != Some(edge_curve) {
         let side = if dir > 0.0 {
             Approach::Above
         } else {
@@ -456,7 +456,7 @@ fn march_piece(
             budget,
             stop,
         ) {
-            Some(centres) => centres.spine,
+            Some(centres) => Spine::from(centres.spine),
             None => return Ok(None),
         }
     } else {

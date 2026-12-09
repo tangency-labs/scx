@@ -72,6 +72,79 @@ pub(crate) fn face_foot(
     })
 }
 
+/// Whether `p` lies on `face` as a whole, boundary included, each piece within its own
+/// record: the face's surface within the face's accuracy where the foot's uv is inside or
+/// near its loops, else one of its edges or their end vertices within that entity's own
+/// record ([`rim_reach`]). A record counts where it is (research 98, PF2329 S3): an edge's
+/// or vertex's record reaches only about that entity, never across the face's middle.
+pub(crate) fn on_face_or_rim(
+    body: &Brep,
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let foot = face_foot(face, p, budget, stop)?;
+    match foot.side {
+        Some(UvSide::Inside | UvSide::Near) => {
+            if foot.distance <= coincidence(body, face.accuracy()) {
+                return Ok(true);
+            }
+        }
+        Some(UvSide::Outside) => {}
+        None => {
+            return Err(BodyqError::Defect(BodyqDefect::NoUvSide {
+                face: face.id(),
+            }));
+        }
+    }
+    Ok(rim_reach(body, face, p, budget, stop)?.is_some())
+}
+
+/// The coincidence of the first of `face`'s edges, then of their end vertices, that `p` lies
+/// on within that entity's own record (in use order); `None` when it lies on none. Where a
+/// test at the face's rim reads the record of the boundary entity it is at, not the largest
+/// record of the whole rim (research 98, PF2329 S3). One edge foot per edge of the face.
+pub(crate) fn rim_reach(
+    body: &Brep,
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for u in face.uses() {
+        let edge = u.edge();
+        if !seen.insert(edge.id()) {
+            continue;
+        }
+        stop.check()?;
+        // The edge's own record over its curve and its ends (as `pick_at::edge_distance`
+        // reads an edge), then each end vertex's own.
+        let ends: Vec<_> = edge
+            .ends()
+            .into_iter()
+            .filter_map(|v| body.vertex(v))
+            .collect();
+        let c = coincidence(body, recorded(edge.accuracy()));
+        let foot = edge_foot(edge, p, budget, stop)?.map(|(_, _, d)| d);
+        if foot
+            .into_iter()
+            .chain(ends.iter().map(|v| v.point().distance(p)))
+            .any(|d| d <= c)
+        {
+            return Ok(Some(c));
+        }
+        for v in ends {
+            let c = coincidence(body, recorded(v.accuracy()));
+            if v.point().distance(p) <= c {
+                return Ok(Some(c));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The edge's foot of `p` inside its interval: its parameter, point and distance; `None`
 /// for a collapsed edge or a foot outside the interval (the nearest point is then an end).
 /// One unit of work, and for a NURBS edge one more for each span the interval meets plus

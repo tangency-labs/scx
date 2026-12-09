@@ -396,3 +396,61 @@ fn any_square(z: Vec3) -> Vec3 {
 
 /// The tag a still ball read by its curvature carries.
 pub(super) const OWED: Owed = Owed::FocalSampled;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Torus;
+
+    /// Row PF2398: a canal surface about a curved core, the torus of tube radius 2 about the
+    /// circle of radius 10 in `z = 0` (the core), stored as its NURBS image so it is read by
+    /// its curvature: at every point the ball of radius 2 on the tube's inner side has its
+    /// centre on the core, the point of the core at the point's own angle, and the focal
+    /// curve's tangent there is the core's, square to the radius in `z = 0`. A ball of another
+    /// radius gets no focal reading, and on the side away from the core the face bends away.
+    #[test]
+    fn a_canal_surface_about_a_curved_core_collapses_onto_its_core() {
+        let (major, minor) = (10.0, 2.0);
+        let torus = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent2d::from_bounds(0.05, 0.1, 0.3, 0.45).unwrap();
+        let s = Surface::Nurbs(Arc::new(torus.to_nurbs(&over).unwrap()));
+        let tol = 1e-5;
+        for i in 0..=4 {
+            for j in 0..=4 {
+                let uv = Point2::new(
+                    0.05 + 0.25 * f64::from(i) / 4.0,
+                    0.1 + 0.35 * f64::from(j) / 4.0,
+                );
+                let p = s.point(uv);
+                let a = fmath::atan2(p.y, p.x);
+                let core = Point3::new(major * fmath::cos(a), major * fmath::sin(a), 0.0);
+                let along = Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0);
+                // the side of `S_u x S_v` the core is on
+                let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                let toward = if n.dot(core - p) > 0.0 { 1.0 } else { -1.0 };
+                let (centre, dir) = focal_at(&s, uv, toward, minor, tol).unwrap();
+                assert!(
+                    (centre - core).length() <= 1e-9,
+                    "{uv:?}: {centre:?} {core:?}"
+                );
+                let dir = dir.unwrap();
+                assert!(
+                    (dir.dot(along).abs() - 1.0).abs() <= 1e-9,
+                    "{uv:?}: {dir:?}"
+                );
+                // the ball's radius is the tube's: another radius past the tolerance has none
+                assert_eq!(focal_at(&s, uv, toward, minor + 10.0 * tol, tol), None);
+                // the other side bends away from a ball there
+                assert_eq!(focal_at(&s, uv, -toward, minor, tol), None);
+            }
+        }
+    }
+}

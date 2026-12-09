@@ -625,7 +625,12 @@ struct Inner<'n> {
     accuracy: f64,
     /// Per component, the floor per unit of `u` times `v`.
     density: [f64; MAX_COMPONENTS],
-    /// The surface's `v` breaks inside the face's `v` range.
+    /// The surface's `v` breaks inside the face's `v` range. None on a procedural surface
+    /// affine along `v` ([`Surface::affine_along_v`]), read from its definition: its point
+    /// is a polynomial along `v`, so its fitted net's `v` knots (the fit's, not the
+    /// definition's) break nothing it integrates, and neither the inner integrals nor the
+    /// trims are cut there (12-09, SD221). A net read in place of it ([`Local`]) keeps its
+    /// knots, which are its own.
     v_breaks: Vec<f64>,
     /// A plane's origin and axes, read once: its sample is then `O + X u + Y v` with the
     /// axes themselves as derivatives, the arithmetic of `Plane::point` and `Plane::jet`
@@ -1564,7 +1569,11 @@ fn attempt(
         short: SHORT * (v_hi - v_lo),
         accuracy: held,
         density,
-        v_breaks: surface_breaks(surface, Dir::V, v_lo, v_hi),
+        v_breaks: if evaluated.affine_along_v() {
+            Vec::new()
+        } else {
+            surface_breaks(surface, Dir::V, v_lo, v_hi)
+        },
     };
     // The inner integrals hold `u` and share their nodes in `v` between the surface's
     // breaks: a NURBS surface's bases are computed once per parameter.

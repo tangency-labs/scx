@@ -80,7 +80,9 @@ pub(super) fn seam(
         return Ok(None);
     };
     let ball = radius.mm();
-    let spine = ask.blend.spine();
+    let Some(spine) = ask.blend.spine().single() else {
+        return Ok(None);
+    };
     if !matches!(spine, Curve::Ellipse(_) | Curve::Nurbs(_)) {
         return Ok(None);
     }

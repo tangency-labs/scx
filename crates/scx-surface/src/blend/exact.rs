@@ -122,7 +122,7 @@ impl Blend {
             && law.round() == LawRound::RollingBall
             && law.varies()
         {
-            return law_cone(&self.supports, &self.spine, &law, self.section);
+            return law_cone(&self.supports, self.spine.single()?, &law, self.section);
         }
         let a = analyse(self)?;
         match (a.class, self.section) {
@@ -698,7 +698,12 @@ fn kind(s: &Surface) -> Option<(Kind, f64)> {
 
 /// The spine parameter the supports are read at: the domain's middle, or its one end.
 fn seed_param(blend: &Blend) -> f64 {
-    spine_seed(&blend.spine)
+    // a joined spine (row `PF2406`): the middle of its run from end to end
+    match (blend.spine.single(), blend.spine.ends()) {
+        (Some(own), _) => spine_seed(own),
+        (None, [Some(a), Some(b)]) => (a + b) / 2.0,
+        (None, _) => spine_seed(blend.spine.own()),
+    }
 }
 
 fn spine_seed(spine: &Curve) -> f64 {
@@ -1441,7 +1446,7 @@ pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
     if blend.section != Section::Circle || !matches!(blend.size, Size::Constant(_)) {
         return None;
     }
-    let Curve::Circle(spine) = &blend.spine else {
+    let Some(Curve::Circle(spine)) = blend.spine.single() else {
         return None;
     };
     let a = analyse(blend)?;

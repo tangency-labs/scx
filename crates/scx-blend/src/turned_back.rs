@@ -94,7 +94,7 @@ pub(crate) fn turned_back(
     let tol = tol.max(body.resolution().zone().mm());
     let blend = run.blend();
     if matches!(blend.size(), scx_surface::blend::Size::Law(_))
-        || !matches!(blend.spine(), Curve::Line(_))
+        || !matches!(blend.spine().single(), Some(Curve::Line(_)))
         || !blend
             .supports()
             .iter()
