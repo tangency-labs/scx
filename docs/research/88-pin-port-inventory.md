@@ -66134,6 +66134,31 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+### face-accuracy-5 slice 1 as built (12-09, PF2329 S3: scx-boolean classify lies_on)
+
+- `scx_boolean::classify::lies_on` (a lone piece one place with the other's face when its
+  whole box lies within the pair's coincidence): the reach was `coincidence(rim_accuracy(fa),
+  rim_accuracy(gb))`, the largest record of either face's whole rim. It is now
+  `classify::piece_reach`: each face's own accuracy joined with the records of those of its
+  rim edges and end vertices whose boxes (grown by their own records and the resolution)
+  meet the piece's box (`geom::accuracy_near`, the rule of the cross check's pair reach,
+  rulings 12-08 PF2329 S2). The piece's box corners sit near its rim, where those records
+  count; a record on a far part of either rim no longer reaches the piece.
+- `geom::accuracy_near(face, box)` is the one scx-boolean helper for "a face's accuracy over a
+  region" (slice 2 reads it at a point and along an edge); an entity's box is built only when
+  its record would raise the reach.
+- Test: scx-boolean `classify::tests::a_piece_reads_rim_records_only_where_they_are` (two unit
+  blocks, B's top edge y = 0 recorded 1e-3, its corner (1, 1, 1) recorded 2e-3: a piece about
+  the middle reads the resolution's reach, one at the edge its 1e-3, one at the corner 2e-3).
+  Fails on the old reader (checked). Removed: none.
+- Corpus: booleans corpus and booleans pin-test gates pass, no line better or worse; t_rig
+  `booleans/` (170 cases) the same as blessed, `booleans/21687-insert-intersect-chamfered-block-corner#7`
+  stays built truth (the (a1e) case: (a1e) itself, the face-accuracy change in scx-brep, was
+  not re-measured in this slice).
+- Cost (instructions:u, one pinned core, best of 3, minus a no-case run): t_rig
+  21687 360,042,330 -> 360,052,780 (+10,450, +0.003%; whole rig case incl. its check).
+- sampled: none. retries: none. slow-downs: one pass over each face's uses per lies_on call
+  (+0.003% on 21687). pin-shape: none. solidcore bugs: none.
 ## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
 
 Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
