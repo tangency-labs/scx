@@ -11,7 +11,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_tess::{IsoLine, MAX_ISOPARMS, TessError, TessRefusal, TessSpec, isoparms, plan};
-use scx_testkit::bodies::made::{Hole, block, cylinder, plate, sphere, torus};
+use scx_testkit::bodies::made::{
+    Hole, block, bowl, cut_sphere, cylinder, plate, sphere, sphere_cap, torus,
+};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -242,6 +244,111 @@ fn a_meridian_through_a_node_column_reaches_both_poles() {
                 (z[0] + 10.0).abs() < 1e-9 && (z[1] - 10.0).abs() < 1e-9,
                 "{u} at {chord}: {z:?}"
             );
+        }
+    }
+}
+
+/// Where a sphere's line may end, by the closed form: on a pole (`|z| = r`, on the axis) or
+/// on the plane `y = cut` (for a face cut there), and only so: a meridian is carried into a
+/// pole it runs to, and a run that meets a trim ends on the trim.
+fn ends_on(l: &IsoLine, r: f64, cut: Option<f64>) -> bool {
+    [l.points[0], *l.points.last().unwrap()].iter().all(|p| {
+        let pole = (p.z.abs() - r).abs() < 1e-9 && p.x.abs() + p.y.abs() < 1e-9;
+        pole || cut.is_some_and(|y| (p.y - y).abs() < 1e-9)
+    })
+}
+
+/// A point of a line on a ball's surface, within the display's sag (the chords lie inside).
+fn on_ball(p: &Point3, r: f64, chord: f64) -> bool {
+    let d = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+    (r - chord - 1e-9..=r + 1e-9).contains(&d)
+}
+
+/// A sphere cap beyond the plane y = 4 (its one loop the cut circle, no pole inside it): every
+/// line of the one spherical face ends on the cut and lies on the ball, in the cap, for odd
+/// counts too (the middle line of a chart is through a node column).
+#[test]
+fn a_sphere_caps_lines_end_on_its_cut() {
+    let doc = Document::default();
+    let made = sphere_cap(&frame(), mm(10.0), mm(4.0), &doc).unwrap();
+    let b = made.body;
+    for (u, v) in [(3, 3), (1, 1), (4, 2), (5, 0)] {
+        let all = lines(&b, 0.05, u, v);
+        let on = on_face(&all, made.faces.sphere);
+        assert!(!on.is_empty(), "{u} x {v}");
+        for l in on {
+            assert!(l.points.iter().all(|p| on_ball(p, 10.0, 0.05)), "{u} x {v}");
+            assert!(
+                l.points.iter().all(|p| p.y >= 4.0 - 1e-9),
+                "{u} x {v}: outside the cap"
+            );
+            assert!(ends_on(l, 10.0, Some(4.0)), "{u} x {v}: {l:?}");
+            // The cap holds neither pole, so no end is on one: all on the cut.
+            let ends = [l.points[0], *l.points.last().unwrap()];
+            assert!(ends.iter().all(|p| (p.y - 4.0).abs() < 1e-9), "{u} x {v}");
+        }
+    }
+}
+
+/// A ball with a cap cut off at y = 4 (the pocketed sphere: both poles on its face, the cut
+/// circle a loop inside it): its meridians still reach both poles, odd count or not, and
+/// stop on the cut where it crosses them; nothing lies past the cut.
+#[test]
+fn a_cut_spheres_lines_reach_its_poles_and_stop_at_its_cut() {
+    let doc = Document::default();
+    let made = cut_sphere(&frame(), mm(10.0), mm(4.0), &doc).unwrap();
+    let b = made.body;
+    for u in [1, 3, 5, 7] {
+        let all = lines(&b, 0.05, u, 0);
+        let on = on_face(&all, made.faces.sphere);
+        assert!(!on.is_empty(), "{u}");
+        let mut poles = [0usize; 2];
+        for l in &on {
+            assert!(l.points.iter().all(|p| on_ball(p, 10.0, 0.05)), "{u}");
+            assert!(
+                l.points.iter().all(|p| p.y <= 4.0 + 1e-9),
+                "{u}: past the cut"
+            );
+            assert!(ends_on(l, 10.0, Some(4.0)), "{u}: {l:?}");
+            for p in [l.points[0], *l.points.last().unwrap()] {
+                if p.x.abs() + p.y.abs() < 1e-9 {
+                    poles[usize::from(p.z > 0.0)] += 1;
+                }
+            }
+        }
+        // The cut leaves the poles on the face: every meridian that runs there ends in each,
+        // a whole meridian (not met by the cut: |cos u| 's side away from +y) in both.
+        assert!(
+            poles[0] >= 1 && poles[1] >= 1,
+            "{u}: poles reached {poles:?}"
+        );
+        assert_eq!(poles[0], poles[1], "{u}: {poles:?}");
+    }
+}
+
+/// A hemispherical bowl (the half sphere below z = 0: the concave seat r 8 and the convex
+/// outside r 10): each meridian runs from the rim plane z = 0 to the pole, on both, for an
+/// odd count through the middle of the chart too.
+#[test]
+fn a_bowls_meridians_run_from_the_rim_to_the_pole_on_both_halves() {
+    let doc = Document::default();
+    let made = bowl(&frame(), mm(8.0), mm(10.0), &doc).unwrap();
+    let b = made.body;
+    for u in [1, 3, 4, 5] {
+        let all = lines(&b, 0.05, u, 0);
+        for (face, r) in [(made.faces.seat, 8.0), (made.faces.outside, 10.0)] {
+            let on = on_face(&all, face);
+            assert_eq!(on.len(), u, "r {r}, {u} meridians");
+            for l in on {
+                assert!(l.points.iter().all(|p| on_ball(p, r, 0.05)), "r {r}, {u}");
+                let (a, z) = (l.points[0], *l.points.last().unwrap());
+                let (rim, pole) = if a.z.abs() < 1e-9 { (a, z) } else { (z, a) };
+                assert!(rim.z.abs() < 1e-9, "r {r}, {u}: no end on the rim: {l:?}");
+                assert!(
+                    pole.x.abs() + pole.y.abs() < 1e-9 && (pole.z + r).abs() < 1e-9,
+                    "r {r}, {u}: not into the south pole: {pole:?}"
+                );
+            }
         }
     }
 }

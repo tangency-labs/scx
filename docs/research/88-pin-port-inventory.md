@@ -71308,6 +71308,53 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
 
+## faces-cross-wedge-1 slice 1 as built (12-06, area-faces-cross-wedge-1-1): PF2547, the check scores a boundary by its foot's depth on a curved face too
+
+**The cause is in the check, not the geometry.** pt-d759922e (union, #17595's corner with the slab
+0.05 out) built at the pin's volume, but it failed Full with FacesCross F11 (corner face 6) x F16
+(slab wall B), depth [9.137e-3, 2.76e-2] against an allowance of 9.134e-3, on the
+coincident-surface path. The truth was computed independently, from face 6's spline and its top
+edge's curve in the operand record (closest point by search, not scx code). The witness
+(-120.983, 157.902, -38.95) on e38 lies 9.129e-3 off face 6's surface, and its foot lies 4.5e-4
+from F11's own top edge e22. Its depth in F11 is therefore at most 4.5e-4. F11 and F16 share e39
+(the section) and e23 (e18's 0.057 stretch on B), and they cover opposite sides of them. e38 is
+the top edge of B's hole, shared with face 4 (the bulge's top). It leaves v15 about 1.9 degrees
+from e22, with a thin wedge of face 4 between the two edges. Nothing overlaps. On a curved face
+the check scored the point by its distance in space to F11's edges (9.140e-3), and that distance
+carries the point's height off the surface. The plane case already scored the foot's depth
+(PF2399 slice 2).
+
+**What changed.** For a curved face, `Pair::score`'s `Target::Against` lowers the score's lower
+end to the foot's signed distance (`sd_k(q)`, `q` the point's foot as `face_uv` gives it; new
+`Pair::sd_foot`). The upper end stays `sd_k(p)`, and so does every piece's upper bound grown from
+it. The foot map is not 1-Lipschitz on a curved face, and `sd_k(p)` is at least the least of the
+two, so no Clean verdict can move. An Over can become Open. d759922e now reads warned (FacesCross
+undecided at Precision, beside its old PcurveOffEdge warnings) and comes off checks::KNOWN.
+Deciding it Clean needs the foot's depth bounded over a piece (a certified curvature bound and a
+ball proof): that is PF2565 (L), ruled 12-09 as option B.
+
+**Results.** All check suites in the full scx-difftest run (one host, base main vs head, same
+base): verdict counts are unchanged except booleans_pin_tests (1059/54/2 -> 1059/55/1, the d759922e
+move). blend 256/7/1, booleans 315/15/0, defeature 120/4/0, fillets_bt 145/7/0, fillets 281/21/0,
+fillets_pin_tests 1254/50/0, offset 91/0/0 and rig 873/40/1 all stay the same, so no other body's
+verdict moved.
+
+**Tests.** scx-check `cross::tests::a_boundary_beside_a_curved_face_s_edge_is_scored_by_its_foot`:
+a line beside a cylinder wall's rim, 0.95 allowances off the wall with its foot 0.4 allowances
+inside, is no longer Over (it was Over before the fix, checked by reverting the fix); a line half
+an allowance off the wall and three inside still crosses. None removed.
+
+sampled: none. retries: none. solidcore bugs: none (scx's own check). pin-shape: none.
+Mapping: none (scx's own check; no pin function).
+retries: none. slow-downs: one extra boundary distance per point scored against a curved face of
+a coincident pair (`// perf:` at the site). d759922e's check went from 1.5 s to 12.6 s, alone in
+one lane; under the full run's load it was 41 s (SD291). Check-time sums are wall seconds from
+the full scx-difftest run on one host, base -> head, with the head rerun on a newer main in
+brackets: blend 64 -> 60 (70), booleans 485 -> 640 (567), booleans_pin_tests 1024 -> 1242 (995),
+defeature 22 -> 34 (25), fillets_bt 209 -> 224 (204), fillets 562 -> 596 (557),
+fillets_pin_tests 800 -> 907 (816), offset 2 -> 3 (2), rig 580 -> 659 (617). The two head runs
+differ by up to 20%, so these sums are mostly load noise. fillets_pin_tests alone, on the newer
+main: 338 -> 365 s (+8%, one run each).
 ## test-gaps-tess-blend-1 slice 1 as built (12-09, area-test-gaps-tess-blend-1-1): TG144, TG145 covered; TG148, TG149 tests added
 
 Test only, no kernel code.
@@ -71762,3 +71809,48 @@ each torus piece the first boxes leave unsigned only; other kinds do no new work
 sampled: none (no new site; the turned box is a certified enclosure; on the test torus
 nothing is owed where main owed `SingularPiece`). retries: none. slow-downs: none (see cost). solidcore bugs: none.
 pin-shape: none. Mapping: none (scx's own proof; no pin function moves; ledger unchanged).
+## check-side-band-1 slice 2 as built (12-06, PF2564 class A)
+
+Ruled 12-09: a slanted side beside a provable side band gets a tube as wide as its certified offset from the side (`off`, no chosen factor), and rig 16806 must keep its verdict. In `band::laid_along`, when exactly one side is slanted (pcurve offset plus accuracy at least the allowance) and the other is a side band, the slanted side becomes a `Tube` with `reach = off`. Pairs where both sides are floored keep the crease's reach, as before.
+- fillets_bt 11429#6 F8/F10 (E24) is decided: the body goes from 2 undecided to 1 (F9/F10 is left, a banded pair whose ask refuses at a corner, not this row).
+- rig continuity/g1-patch-g3-at-a-corner-whose-rounds-clash#1 (stitch) goes from warned (1 undecided) to clean.
+- rig 16806 keeps its verdict: warned with 4 undecided on both sides.
+- Survey on one binary, base and head switched by env (fillets, pin tests, fillets_bt, blend replay, full rig): the fillets suites differ only in 11429#6 (2 -> 1). In the named rig run, the only difference is g1-patch, warned -> clean. In an earlier unnamed rig run the census read 873/40 base against 872/41 head. The named rerun did not reproduce that difference, and g1-patch alone gives the same result on every run. That body could not be identified.
+- Cost (instructions:u, one pinned core, best of 3, build plus check): 11429 #3 and #6 2.043e9 -> 2.061e9 (+0.9%); rig 16806 172.096e9 -> 172.111e9 (+0.01%); rig g1-patch 12.513e9 -> 11.365e9 (-9.2%).
+- tests: difftest `t_fillets::a_slanted_side_beside_a_provable_one_is_tubed` (new). None removed.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- Class B (22186 F5/F15, F15/F16) is left alone per the ruling (PF2572 looks upstream).
+## offset-fit-cert-4 slice 1 as built (12-06, area-offset-fit-cert-4-1): the final proof, not the order, is the cost (PF2467)
+OFC3's hand-off asked for `decide` to order cells by lead, or for a tighter first box. Counted first (scratch
+counters in the search, never merged), on g1414 (the random 14/14 loft shell, refused as before, PF2468):
+- The search is 70% of the op and `decide` 52%. Of `decide`'s 46,890 boxes, 40,952 are in one round: the round that
+  ends within the aim on the big side's offset, whose 9,309 cells all have a rank past the aim and must all be
+  proved, whatever the order. Rounds past the aim stop within a handful of cells either way.
+- Ordering by lead instead of rank: g1414 116.74G -> 116.72G, r16806 102.56G -> 102.30G, notch 973.2G -> 974.0G
+  (cells tightened 10,682 -> 10,672): no effect, as the count says. It is kept: it is what the lead is for, costs
+  nothing, and a round past the aim with a cell far down the rank order now ends at it.
+- In that final round the first boxes' ranks are 2 to 8000 times the aim (median about 50), the final bounds 1/256
+  to 1/2 of it (median about 1/16), and the leads a median 1.4 times the aim. Each cell is halved once or more and
+  its halves take the deep enclosures (27,825 of the 40,952 boxes).
+- Change: where the deep enclosures are costly (an offset's) and a cell's lead is within the aim, so the cell is
+  likely to close, its first box takes the deep enclosures before it is halved (`over_box(.., any_reach)`), and 89%
+  of those close there without halving. A box whose source has no deep enclosures is marked `Tight::Absent` so it
+  is not asked twice; its halves may still ask. The rank is still the first boxes' cheaper bound, asked with need 0,
+  so it does not depend on the aim and the knots do not move; every bound is the same certificate, each cell's
+  reported bound being whichever boxes closed it.
+- Also tried: every untried box taking the deep enclosures before halving (g1414 -0.3%, r16806 +0.6%: half of them
+  fail and cost a box); the lead threshold at 0.25, 0.5, 2 and 4 times the aim (2: g1414 -3.0%, r16806 -1.6%; 4:
+  worse). Within the aim is kept: it is the cell's own likely answer, no new constant.
+- Not taken: the fit's point at a corner (`at_point`, `partials_over_piece::<0>`) is 14% of the op; one expansion per
+  cell would read it cheaper but with other bits, so other bounds; left for a later perf row.
+- Cost (whole op, instructions:u, one pinned core, main ec06ae7405 -> this branch): g1414 116.77G -> 113.39G (-2.9%);
+  r16806 102.54G -> 101.27G (-1.2%); notch 973.24G -> 964.15G (-0.9%). Same face counts and outcomes.
+- Tests: `approximate::tests::a_likely_cell_s_first_box_takes_the_deep_enclosures_before_it_is_halved` (a costly
+  torus source: a cell with lead 3.0e-7 and rank 1.46e-6 closes at aim 1e-6 for 4 units of work, no point read; at
+  half its lead it is halved, 6 or more); `a_round_is_over_at_the_first_cell_past_the_aim` now gives leads apart
+  from ranks (the cell past the aim with the largest lead and smallest rank is finished first and alone). None
+  removed.
+- retries: none (the deep step bounds the same box once more with a tighter enclosure, as a half within reach does;
+  not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
+  (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
+  pin-shape: none (scx's own search; the pin's fit is sampled).
