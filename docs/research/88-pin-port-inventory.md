@@ -67449,3 +67449,14 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-group-next-1 slice 1 as built (12-06): PF2196, group crossing-ends-runs
+
+Verify first, no code. The group's two functions (pin ba1011fe0d, #16831 with the review #28058) were already taken by
+repin-fillet-gaps-1 slice 3 (PF2219): `crossing_ends::components` ported as `scx_blend::crossing_ends::components`,
+`crossing_ends::carried` replaced by `scx_blend::insert::carried`. The pin PR's 11 tests (`solidcore-ops/tests/
+blend_chamfer_corner.rs`) run on scx: 8 in `scx-blend/tests/crossing_passes.rs` (run on main: pass), and 3 as recorded
+pin cases built as the pin (`pt-0c825c6207254804`, `pt-99ea0b3cd6720f2c`, `pt-a0bad0f98e67d661` in
+`fillets_pin_tests_count.txt`). Ledger: the two rows' "verify first" notes are closed; states unchanged (ported,
+replaced). Tests added: none; removed: none. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
+none. pin-shape: none.
