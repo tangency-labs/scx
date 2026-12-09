@@ -67280,3 +67280,41 @@ RMK1-3 (PF2093) ported two sampled queries with no `Owed` tag. Both now carry on
 - `scx_bodyq::nearest_in_plane` (and `faces_nearest_in_section`) -> `SectionNearest::Found { basis }`, always `Basis::Sampled { owed: Owed::SectionSettled }` (175). The pin (`math::nearest_in_plane`, #27176) settles by an f64 iteration whose contraction rates are a check, not a proof. A decision reads it (an application bridges two faces at the found points), so Measured would not do. `Unsettled`, `NoAnswer` and `OffSection` claim no nearest pair and carry no basis. Proof owed: a certified enclosure of the section's nearest distance.
 - tests: + `largest_gap::a_blocks_largest_gap_is_rounding` asserts the basis; + `section_nearest::a_found_answer_is_sampled_owing_its_section_proof`. Removed: none.
 - sampled: the two sites above, now tagged (no new sampled code; results unchanged). retries: none. slow-downs: none (a constant field). solidcore bugs: none. pin-shape: none.
+## ssi-rim-2 port slice 1 as built (12-06): PF2438 valley corner rims
+
+- Case: 1207 bar top edge and boss arc rounded together, step 3 (`blend_dropping` on `b12`): the Full check's `faces_cross` left three pairs `SsiRefused` `Unresolved`, F5/F10, F7/F10 and F8/F10. F10 is a vertex blend ending at a corner where its `u = 1` rim lies on the boss wall (F5) and its `v = 0` rim on the boss's fillet (F8), the fillet tangent to the wall there, so the blend's slope across its wall rim falls to nothing at the corner.
+- Cause: the rim contact (`valley::rim_rise`, `rim_order`) asked `beta > ex + flat + e`, `flat` the first rows' largest magnitude. Across the wall rim the first row is the slope across it, of the same sign as the rest (1e-10 to 2e-4 at the corner squares): it only lifts `sigma g`, but it was counted as if it could pull the field down, so the band never fitted in a square and the corner squares split to the depth limit and refused the piece.
+- Built (scx-ssi `general::valley::rim_order`, one path, no tolerance raised, no retry, no depth gate, no hug): the band `((ex + below + e) / beta)^(1/k)` counts `below`, the first rows' largest coefficient against `sigma`, not their largest magnitude. Sound: `sigma g >= beta d^k - below`. The first `k` rows must still lie within the coincidence (a tangency, not a crossing), so no crossing is taken for a rim.
+- Tried and dropped: the suggested remade field (each valley square split made again about its middle, `Implicit::field_about`, as `FieldRules::about`). Its rounding does fall with the square (1e-17 at depth 14 against 9.65e-11), but it changes answers elsewhere: the sphere tangent to a plane at its pole became a branch 6e-13 long instead of a touch, and pairs within the coincidence of touching (`apart::touching_and_crossing_pairs_are_never_dropped`) moved; on F8/F10 every square was then signed past the exact threshold (the face trimmed 6.7e-7 off its rim), so the piece held no exact zero and stayed refused. The rim test's fix alone answers both pairs with the piece's own rounding.
+- Results: F5/F10 is two branches on the blend's wall rim (the line `x = sqrt 175`, `y = -15`, on the wall to 1e-5): from the corner (z 12 to 11.969) and before the patch's end (z 11.906 to 11.875); between them the rim's field is signed past the exact threshold (no exact common point there), as the field path answers any such stretch. F8/F10 is one branch along the face's edge on the fillet (within 2.6e-7 of it, by its closed form). F7/F10 is left (row PF2457). Rig 1207 together: built truth, rig=pass, unchanged.
+- Pin route: the pin answers such a rim by its boundary start points and boundary tangency (`p3::find_boundary_start_points_under`, `p2::boundary_tangency`); scx's equivalent is the rim contact (`valley::rim_rise`), whose test now decides it. Ledger: `p2::boundary_tangency` target set to `scx_ssi::general::valley::rim_rise` (state unchanged, replaced).
+- Cost: the test is the same arithmetic (one more pass over the first `k` rows); see the slice report for the per-pair figures.
+- tests: + scx-ssi `corner_rim::{wall_answers_the_corner_by_its_rim, fillet_answers_the_corner_by_its_rim}` (the corner patch of degree (10, 5) against the wall and the fillet; truth by their closed forms; both refused `Unresolved` on main); + scx-difftest `t_rig::rig_1207_together_corner_rims_are_decided` (one pair refused, F7/F10). Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+- Also moved: scx-difftest `t_fillets::a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse`, case `pt-1706c53358de6b42` (30 degrees R 1.7): the Full check's two legs-against-seam-round pairs, refused before (row PF2335), are now decided by the rim contact; the body stays Solid with no findings and the pin's volume, so the expected undecided count goes 2 -> 0.
+## ssi-contact-3 slice 2 as built (12-09, area-ssi-contact-3-2): the knot side nearest a stall (PF2444)
+
+`offset_tube_flare` two_thick after slice 1 refused `Unresolved` at its far pair (edge 22: the tube's other round, r 6
+about `x = 8, z = 8`, against the flare's other wall, knot line `u = 8`, ruled past it): its crossings stall `EdgeOn`
+1.1e-6 short of the knot line in `u`, inside the face's cell, so no stalled square lies on the knot side. Ruled 12-09:
+the route may take a stall within reach of a knot side, since the trigger only chooses the question and `knot_fork`
+still proves the node.
+- `zeros::Cell::knot_side` names the cell's side nearest the stalled square that is no rim (before: only a side the
+  square lay on). Nothing else changes: `valley::piece`'s knot mode, `valley::fork` and the node's proof are slice 1's.
+- The pin's answer (order 1): the tangent from (8,-87,2) and two crossings at the node, and a crossing from the
+  cylinder's seam node (2,-80.385,8) to the rim; scx gives the same four branches and two nodes. The knot node is at
+  the closed form's (8,-80,2) (the tangent generator `x = 8, z = 2` meets `y = -80`); the pin's lies 1.4e-5 from it.
+- Test docs of slice 1 corrected: its crossings lie within 2.2e-6 mm of the pin's (the floor, not followed, lies up to
+  2.2e-2 mm off them).
+- Op level (PF2409's stack): all three `offset_tube_flare` tests pass; two_thick builds the pin's volume (34.7 s, dev
+  profile).
+- Route census over the whole scx-ssi program (530 tests): the knot mode of `valley::piece` is now also asked in
+  `apart::touching_and_crossing_pairs_are_never_dropped` (4x), besides slice 1's two (6x); it gives no floors in any of
+  them, so their stalls stand as before. The fork acts only in the three `knot_fork` tests.
+- Cost (instructions:u, one pinned core, dev profile, best of 2): scx-ssi `general::` 1309.38G -> 1309.41G (+0.002%);
+  the far pair 19.04G (refused) -> 18.57G (answered).
+- Tests: + `knot_fork::a_crossing_pair_stalling_beside_a_knot_line_meets_the_tangent_at_one_node` (the dumped pair
+  `pf2444_flare_two_far.txt`: four branches, two nodes, the knot node within 1e-5 of the closed form, rim ends within
+  1e-5 of the pin's, 41 samples a branch on both surfaces within 1e-5). Removed: none.
+- sampled: none. retries: none (slice 1's one knot-mode pass, now asked on the nearest inner side). solidcore bugs:
+  none. pin-shape: none. Ledger: no row moves.
