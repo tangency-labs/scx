@@ -2357,6 +2357,65 @@ struct Leg {
     stall: Option<[f64; 2]>,
 }
 
+/// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
+/// the last parameter where the foot was read on its face, and the first foot after it that
+/// is read outside but only within the tolerance of the face's boundary
+/// ([`Tracer::held_on_face`]). Such a held foot is undecided: where the rail returns onto
+/// the face it was a touch and stays on the face; where it is later read past the tolerance,
+/// the exit is bracketed from the last foot on the face to the first held one, where the
+/// rail truly crossed.
+#[derive(Clone, Copy)]
+struct Track {
+    inside: f64,
+    held: Option<(f64, Station)>,
+    /// Whether a foot was read on the face in this search (else `inside` is where it began).
+    read: bool,
+}
+
+impl Track {
+    fn from(t: f64) -> Self {
+        Self {
+            inside: t,
+            held: None,
+            read: false,
+        }
+    }
+
+    /// The foot at `t` (and every one before it in the search) read on the face.
+    fn on_face(&mut self, t: f64) {
+        self.inside = t;
+        self.held = None;
+        self.read = true;
+    }
+
+    /// The foot at `t` held on the face within the tolerance of its boundary.
+    fn hold(&mut self, t: f64, at: Station) {
+        if self.held.is_none() {
+            self.held = Some((t, at));
+        }
+    }
+
+    /// The outside end of the exit's bracket for a rail proved off its face at `to`: the
+    /// first held foot since the last on the face, else `to`.
+    fn out_to(&self, to: f64, end: Station) -> (f64, Station) {
+        self.held.unwrap_or((to, end))
+    }
+}
+
+/// A rail whose march went on past a held foot ([`Track`]): the span it was held in (its
+/// knots as the march ordered them and the march's knot before it) and the number of the
+/// leg's spans before it, so that an exit proved later is bracketed in that span and the
+/// leg cut there.
+#[derive(Clone, Copy)]
+struct Held {
+    start: RailKnot,
+    a: RailKnot,
+    b: RailKnot,
+    inside: f64,
+    out: (f64, Station),
+    spans: usize,
+}
+
 /// A leg at a station its march went on from, and a closing piece certified from there
 /// ([`Closing::OffFace`]).
 struct Back {
@@ -5290,6 +5349,9 @@ fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
 /// it ends at, and the joint.
 type Crossed<'a> = (Vec<(Tracer<'a>, RailKnot, RailSpan)>, RailJoint);
 
+/// An exit search's answer: the exit's parameters and station, if it finds one.
+type Exit = Option<([f64; 2], Station)>;
+
 impl<'a> Tracer<'a> {
     fn face(&self, j: usize) -> Result<scx_brep::Face<'_>, TraceError> {
         let id = self
@@ -6151,6 +6213,8 @@ impl<'a> Tracer<'a> {
         let ahead = |t: f64| self.vanishes(dir).map(|t_end| (t_end - t).abs());
         let mut tried = ahead(k0.t());
         let mut back: Option<Back> = None;
+        // each rail's foot held on its face since its last foot read on it (ruling 12-09)
+        let mut held: [Option<Held>; 2] = [None, None];
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
             // past a knot of the spine the next piece's derivatives
@@ -6198,6 +6262,7 @@ impl<'a> Tracer<'a> {
                 };
                 let t1 = cur.t();
                 let cap = shorter.map_or(0.25 * JOINT_REACH, |(c, _)| 0.5 * c);
+                held = [None, None];
                 here = here.cross_or_shorten(
                     &mut cur,
                     &mut leg,
@@ -6247,6 +6312,7 @@ impl<'a> Tracer<'a> {
             if !here.sampled()
                 && let Err(refused) = here.knot_free(&cur, t1)
             {
+                held = [None, None];
                 here = here.cross_or_shorten(
                     &mut cur,
                     &mut leg,
@@ -6274,6 +6340,7 @@ impl<'a> Tracer<'a> {
                     stop,
                 )? {
                     Sampled::Crossed(far) => {
+                        held = [None, None];
                         here = *far;
                         continue;
                     }
@@ -6295,6 +6362,7 @@ impl<'a> Tracer<'a> {
                         ..
                     },
                 ) => {
+                    held = [None, None];
                     here = here.cross_or_shorten(
                         &mut cur,
                         &mut leg,
@@ -6441,10 +6509,60 @@ impl<'a> Tracer<'a> {
             // each open rail's exit in this span; the march is cut at the first along it,
             // and every rail whose exit is not past the cut ends there with its own bracket
             let mut found: [Option<([f64; 2], Station)>; 2] = [None, None];
+            // a rail held on its face in an earlier span and proved off it in this one: the
+            // knot the march cut there from and the leg's spans before it
+            let mut rewound: [Option<(RailKnot, usize)>; 2] = [None, None];
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
-                    *slot = match here.exit(j, &cur, &knot, &span, dir, budget, stop) {
-                        Ok(x) => x,
+                    *slot = match here.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
+                        Ok((x, track)) => {
+                            let before = held.get_mut(j).and_then(Option::take);
+                            let (ka, kb) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
+                            // the foot first held since the rail was last read on its face,
+                            // in an earlier span (`before`) or in this one
+                            let first = match (before, track.held) {
+                                (Some(h), _) if !track.read => Some(h),
+                                (_, Some(out)) => Some(Held {
+                                    start: cur,
+                                    a: ka,
+                                    b: kb,
+                                    inside: track.inside,
+                                    out,
+                                    spans: leg.spans.len(),
+                                }),
+                                (_, None) => None,
+                            };
+                            match (x, first) {
+                                // proved off past a held foot of an earlier span: the exit is
+                                // where the rail crossed before it, in that span
+                                (Some(_), Some(h)) if h.spans < leg.spans.len() => {
+                                    if let Some(r) = rewound.get_mut(j) {
+                                        *r = Some((h.start, h.spans));
+                                    }
+                                    let (to, at) = h.out;
+                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                }
+                                (Some(x), _) => Some(x),
+                                // held at the leg's limit, never read back on the face: no
+                                // touch that returned, so the rail crossed (where the leg ends,
+                                // at a join or a vertex, the march's own reading decides)
+                                (None, Some(h)) if t1 == limit && knot.t() == t1 => {
+                                    if h.spans < leg.spans.len()
+                                        && let Some(r) = rewound.get_mut(j)
+                                    {
+                                        *r = Some((h.start, h.spans));
+                                    }
+                                    let (to, at) = h.out;
+                                    Some(here.bracket(j, &h.a, &h.b, h.inside, to, at, budget)?)
+                                }
+                                (None, first) => {
+                                    if let Some(h) = held.get_mut(j) {
+                                        *h = first;
+                                    }
+                                    None
+                                }
+                            }
+                        }
                         // toward a vanishing end the exit search's halving can come within
                         // the round's zero width, where the station's Jacobian is singular
                         // and its solve is not decided (#15767's link from W down, t 2e-7
@@ -6498,6 +6616,19 @@ impl<'a> Tracer<'a> {
             h_prev = Some(Last::of(&span, asked, cut_short && knot.t() == t1));
             if let Some((j, bracket, st)) = first {
                 budget.charge(1)?;
+                // an exit bracketed in an earlier span cuts the leg there
+                if let Some(Some((start, spans))) = rewound.get(j).copied() {
+                    leg.spans.truncate(spans);
+                    cur = start;
+                    if back.as_ref().is_some_and(|b| b.spans > spans) {
+                        back = None;
+                    }
+                    for h in &mut held {
+                        if h.is_some_and(|h| h.spans >= spans) {
+                            *h = None;
+                        }
+                    }
+                }
                 let kout =
                     here.rail_knot(&st, arriving(dir))
                         .map_err(|cause| TraceError::Rail {
@@ -7029,6 +7160,7 @@ impl<'a> Tracer<'a> {
 
     /// Where rail `j` first leaves its face in the span `cur..knot` (along `dir`): the
     /// bracket and the station at its outside end, or `None` where it stays on the face.
+    /// A foot held on the face at the span's end ([`Track`]) is taken as on it.
     fn exit(
         &self,
         j: usize,
@@ -7039,11 +7171,29 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
+        Ok(self.exit_tracked(j, cur, knot, span, dir, budget, stop)?.0)
+    }
+
+    /// [`Self::exit`] with how the search read the feet ([`Track`]): where it finds no exit,
+    /// whether the span ends on a held foot.
+    #[allow(clippy::too_many_arguments)]
+    fn exit_tracked(
+        &self,
+        j: usize,
+        cur: &RailKnot,
+        knot: &RailKnot,
+        span: &RailSpan,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Exit, Track), TraceError> {
+        let mut track = Track::from(cur.t());
         let cell = span.cells().get(j).copied();
         if let Some(c) = cell
             && self.cell_side(j, c)? == UvSide::Inside
         {
-            return Ok(None);
+            track.on_face(knot.t());
+            return Ok((None, track));
         }
         let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
         // toward the vertex where the law runs to zero, the rail and the face's corner narrow
@@ -7068,39 +7218,48 @@ impl<'a> Tracer<'a> {
                 }
                 let to = self.station_at(a, b, m, budget)?;
                 let (t0, t1) = (from.t(), m);
-                let x = self.first_exit(j, a, b, t0, t1, to, CELL_DEPTH, budget, stop)?;
+                let x = self.first_exit(
+                    j,
+                    [a, b],
+                    [t0, t1],
+                    to,
+                    CELL_DEPTH,
+                    &mut track,
+                    budget,
+                    stop,
+                )?;
                 if x.is_some() {
-                    return Ok(x);
+                    return Ok((x, track));
                 }
                 from = to;
             }
-            return Ok(None);
+            return Ok((None, track));
         }
-        self.first_exit(
+        let x = self.first_exit(
             j,
-            a,
-            b,
-            cur.t(),
-            knot.t(),
+            [a, b],
+            [cur.t(), knot.t()],
             *knot.station(),
             CELL_DEPTH,
+            &mut track,
             budget,
             stop,
-        )
+        )?;
+        Ok((x, track))
     }
 
-    /// The first point of `from..to` (along the march; `from` on the face) where rail `j`
-    /// is proved outside its face, bracketed; `end` is the station at `to` where known.
+    /// The first point of `from..to` (along the march) where rail `j` is proved outside its
+    /// face, bracketed from the last foot `track` read on the face ([`Track`]); `end` is the
+    /// station at `to` where known.
     #[allow(clippy::too_many_arguments)]
     fn first_exit(
         &self,
         j: usize,
-        a: &RailKnot,
-        b: &RailKnot,
-        from: f64,
-        to: f64,
+        [a, b]: [&RailKnot; 2],
+        [from, to]: [f64; 2],
         end: Station,
         depth: u32,
+        track: &mut Track,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
@@ -7115,25 +7274,39 @@ impl<'a> Tracer<'a> {
         };
         let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
         match side {
-            UvSide::Inside => Ok(None),
-            UvSide::Outside => self.bracket(j, a, b, from, to, end, budget).map(Some),
+            UvSide::Inside => {
+                track.on_face(to);
+                Ok(None)
+            }
+            UvSide::Outside => {
+                let (out, at) = track.out_to(to, end);
+                self.bracket(j, a, b, track.inside, out, at, budget)
+                    .map(Some)
+            }
             UvSide::Near if depth == 0 => {
-                if end.t() == to
-                    && self.point_side(j, uv(&end))? == UvSide::Outside
-                    && !self.held_on_face(j, &end, budget, stop)?
-                {
-                    self.bracket(j, a, b, from, to, end, budget).map(Some)
+                if end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside {
+                    if self.held_on_face(j, &end, budget, stop)? {
+                        track.hold(to, end);
+                        return Ok(None);
+                    }
+                    let (out, at) = track.out_to(to, end);
+                    self.bracket(j, a, b, track.inside, out, at, budget)
+                        .map(Some)
                 } else {
+                    track.on_face(to);
                     Ok(None)
                 }
             }
             UvSide::Near => {
                 let m = 0.5 * (from + to);
                 let sm = self.station_at(a, b, m, budget)?;
-                if let Some(x) = self.first_exit(j, a, b, from, m, sm, depth - 1, budget, stop)? {
+                let ends = [a, b];
+                if let Some(x) =
+                    self.first_exit(j, ends, [from, m], sm, depth - 1, track, budget, stop)?
+                {
                     return Ok(Some(x));
                 }
-                self.first_exit(j, a, b, m, to, end, depth - 1, budget, stop)
+                self.first_exit(j, ends, [m, to], end, depth - 1, track, budget, stop)
             }
         }
     }
