@@ -17,6 +17,17 @@
 //! row PF2544) keeps its own net, as
 //! does every face of a group whose joined spine or march does not hold.
 //!
+//! **Planar groups** (row `PF2540`, beyond the pin, whose face is one B-spline): a group
+//! whose every member's blend [`Blend::exact`](scx_surface::blend::Blend::exact) proves a
+//! plane, the same plane, between two plane supports (the groove block's first top: the
+//! chamfer along its line edge an exact plane, along the round's and the groove's conic
+//! edges a net on that plane) is formed first, a closed form among its members too. Each
+//! member's face is built on that plane as an exact round's is ([`super::build`]), its
+//! rails the lines the plane meets the supports in, each on the line's own parameter run
+//! along the member's spine, checked against the traced rails as an analytic rail is. The
+//! faces carry the group's key and insert merges them across their Join ribs. No march and
+//! no net: the faces left over form net groups as before.
+//!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
 //! groove block's nine faces certify five nets, not nine); the members' own runs are traced
 //! as before (`perf:` the joined march repeats them, row SD279). The net's first spans end at
@@ -32,7 +43,12 @@ use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
-use super::{BlendFace, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
+use scx_curve::{Curve, Line};
+use scx_num::vector3d::Point3;
+use scx_surface::blend::ExactRound;
+use scx_surface::{Plane, Surface};
+
+use super::{BlendFace, CHECKS, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
 use crate::{Leave, Run};
 
 /// One face of a chain, made ready, before it is built.
@@ -72,6 +88,7 @@ pub(super) fn owe_leaves(face: &mut BlendFace, leaves: &[Leave], swapped: bool, 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn shared(
     body: &Brep,
+    chain: usize,
     items: &mut [Item<'_>],
     tol: f64,
     fit: NetFit,
@@ -80,7 +97,25 @@ pub(super) fn shared(
     stop: &Stop,
 ) -> Result<Vec<Option<BlendFace>>, GeomError> {
     let mut out: Vec<Option<BlendFace>> = vec![None; items.len()];
-    for path in paths(body, items) {
+    // the groups `Blend::exact` proves lie on one plane first (row PF2540): each member on
+    // that plane, no net
+    let planes: Vec<Option<Plane>> = items.iter().map(plane_of).collect();
+    for (k, path) in paths(body, items, |i| planes.get(i).copied().flatten().is_some())
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(faces) = planar(body, items, &path, (chain, k), tol, fit, res, budget, stop)? {
+            for (m, f) in path.iter().zip(faces) {
+                if let Some(slot) = out.get_mut(m.item) {
+                    *slot = Some(f);
+                }
+            }
+        }
+    }
+    let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
+    let free =
+        |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
+    for path in paths(body, items, free) {
         if let Some(faces) = group(body, items, &path, tol, fit, res, budget, stop)? {
             for (m, f) in path.iter().zip(faces) {
                 if let Some(slot) = out.get_mut(m.item) {
@@ -104,9 +139,11 @@ struct Member {
 /// mitred net), each end one the shared net carries. A run whose blend is an exact round
 /// but whose face geom builds on a net (its rails no rigid copies of its spine, as a chamfer
 /// between two planes along a conic spine) is on a net. Only a chord section (a chamfer):
-/// a round's group drifts from the pin's volume by fit noise (`tangent_chain_wide_faces`,
-/// 1.2e-5 on 114), and rounds join groups only once a truth check shows the grouped round
-/// at least as close as the pin (row PF2544, ruled 12-09).
+/// rounds stay out (row PF2544, ruled 12-09). blend-seams-16 found the grouped round of
+/// `tangent_chain_wide_faces` now meets the pin's volume to 1e-10 with the pin's 26 faces
+/// (the drift blend-seams-14 saw went with the joints as net breaks), but three
+/// `touching_pipes` rounds refuse grouped (`RibNeedsGeneral` at a member's cut end on the
+/// shared net), so rounds wait on that cut.
 fn eligible(it: &Item<'_>) -> bool {
     let r = &it.ready;
     it.net == NetBy::Fit
@@ -139,14 +176,14 @@ fn on_a_seam(body: &Brep, v: VertexId) -> bool {
 /// The Join ends of the eligible items, each `(item, end)`, by vertex and sorted supports.
 type JoinEnds = BTreeMap<(VertexId, [FaceId; 2]), Vec<(usize, usize)>>;
 
-/// The groups of `items` (module docs), each in order from one end of its path, two
-/// members or more. A Join at a vertex a closed support's seam edge ends at ([`on_a_seam`])
+/// The groups of the items of `items` that `admit` takes (module docs), each in order from
+/// one end of its path, two members or more. A Join at a vertex a closed support's seam edge ends at ([`on_a_seam`])
 /// does not join a group.
-fn paths(body: &Brep, items: &[Item<'_>]) -> Vec<Vec<Member>> {
-    // each Join end of an eligible item off a seam, by its vertex and the item's supports
+fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<Vec<Member>> {
+    // each Join end of an admitted item off a seam, by its vertex and the item's supports
     let mut at = JoinEnds::new();
     for (i, it) in items.iter().enumerate() {
-        if !eligible(it) {
+        if !admit(i) {
             continue;
         }
         for (end, e) in it.ready.ends.iter().enumerate() {
@@ -224,6 +261,175 @@ fn paths(body: &Brep, items: &[Item<'_>]) -> Vec<Vec<Member>> {
         }
     }
     out
+}
+
+/// The plane `it`'s blend is ([`Blend::exact`](scx_surface::blend::Blend::exact), a
+/// function of its definition), where it may be a planar group's member (row `PF2540`): both
+/// supports planes, on a net or a closed form but no pole, mitred net or tangent close, no
+/// cap, and each end one a group's member has. A chamfer between two planes is a plane
+/// whatever its spine (the groove block's first top: an exact plane along the line, the
+/// same plane along the round's and groove's conic edges, where its face is a net).
+fn plane_of(it: &Item<'_>) -> Option<Plane> {
+    let Some(ExactRound::Plane(p)) = it.run.exact() else {
+        return None;
+    };
+    let r = &it.ready;
+    let ok = it.net == NetBy::Fit
+        && it.run.closed().is_none_or(|c| c.pole.is_none())
+        && it.run.closes().iter().all(Option::is_none)
+        && r.caps.iter().all(Option::is_none)
+        && r.ends.iter().all(|e| {
+            matches!(
+                e,
+                EndAt::Join(..) | EndAt::Seam(..) | EndAt::Cut(..) | EndAt::Cuts(..)
+            )
+        })
+        && it
+            .run
+            .blend()
+            .supports()
+            .iter()
+            .all(|s| matches!(s.surface(), Surface::Plane(_)));
+    ok.then_some(p)
+}
+
+/// The line two planes meet in, its direction a unit vector; `None` where they are parallel.
+fn meet(a: &Plane, b: &Plane) -> Option<Line> {
+    let (n1, n2) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let d = n1.cross(n2).normalized()?.as_vec();
+    let c = n1.dot(n2);
+    let det = 1.0 - c * c;
+    if !(det > 0.0) {
+        return None;
+    }
+    // the point of both nearest a's origin: o + x n1 + y n2 on both planes
+    let o = a.frame().origin();
+    let (h1, h2) = (0.0, n2.dot(b.frame().origin() - o));
+    let (x, y) = ((h1 - c * h2) / det, (h2 - c * h1) / det);
+    Line::new(o + n1 * x + n2 * y, d).ok()
+}
+
+/// The faces of the group `path` built on one plane (row `PF2540`, module docs), in path
+/// order, each the member's own face (its run, ends and ribs) on the first member's plane,
+/// its rails the lines that plane meets the supports in, each on its own parameter (the
+/// line's, run along the member's spine). `None`, and the members built as before, where a
+/// member's supports are in the other order, its own plane faces the other way, or a rail
+/// traced does not lie on the plane's line within the run's bound and the tolerance at
+/// every station checked (as [`super::analytic_rail`] checks a closed form's rails).
+///
+/// The plane is the definition's own (every member's `Blend::exact` is a plane, the
+/// rails checked on it as an analytic rail is), so the group needs no march and no net.
+#[allow(clippy::too_many_arguments)]
+fn planar(
+    body: &Brep,
+    items: &[Item<'_>],
+    path: &[Member],
+    key: (usize, usize),
+    tol: f64,
+    fit: NetFit,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<BlendFace>>, GeomError> {
+    let Some(m0) = path.first().and_then(|m| items.get(m.item)) else {
+        return Ok(None);
+    };
+    let Some(plane) = plane_of(m0) else {
+        return Ok(None);
+    };
+    let lines = m0
+        .run
+        .blend()
+        .supports()
+        .each_ref()
+        .map(|s| match s.surface() {
+            Surface::Plane(q) => meet(&plane, q),
+            _ => None,
+        });
+    let [Some(l0), Some(l1)] = lines else {
+        return Ok(None);
+    };
+    let n = plane.frame().z().as_vec();
+    let mut readies = Vec::with_capacity(path.len());
+    for m in path {
+        let Some(it) = items.get(m.item) else {
+            return Ok(None);
+        };
+        let same = plane_of(it).is_some_and(|p| p.frame().z().as_vec().dot(n) > 0.0);
+        if it.run.faces() != m0.run.faces() || !same {
+            return Ok(None);
+        }
+        let reach = it.run.bound() + tol;
+        let r = &it.ready;
+        let mut curves = Vec::with_capacity(2);
+        let mut overs = Vec::with_capacity(2);
+        for ((s, over), line) in it
+            .run
+            .blend()
+            .supports()
+            .iter()
+            .zip(r.overs)
+            .zip([&l0, &l1])
+        {
+            budget.charge(1)?;
+            let at = |t: f64| s.surface().point(s.rail().point(t));
+            let d = line.direction();
+            let along = |p: Point3| d.dot(p - line.origin());
+            let off = |p: Point3| (p - line.point(along(p))).length();
+            let holds = (0..CHECKS).all(|k| {
+                let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;
+                off(at(t)) <= reach
+            });
+            if !holds {
+                return Ok(None);
+            }
+            // the line run along the member's spine, on its own parameter
+            let (a, b) = (along(at(over.min())), along(at(over.max())));
+            let (curve, a, b) = if a <= b {
+                (*line, a, b)
+            } else {
+                (line.reversed(), -a, -b)
+            };
+            let Some(o) = Extent1d::new(a, b).filter(|x| x.length() > 0.0) else {
+                return Ok(None);
+            };
+            curves.push(Curve::Line(curve));
+            overs.push(o);
+        }
+        let (Ok(curves), Ok(overs)) = (
+            <[Curve; 2]>::try_from(curves),
+            <[Extent1d; 2]>::try_from(overs),
+        ) else {
+            return Ok(None);
+        };
+        readies.push(Ready {
+            ends: r.ends.clone(),
+            caps: [None, None],
+            crossed: r.crossed,
+            turned: r.turned,
+            along: r.along,
+            overs,
+            exact: Some((ExactRound::Plane(plane), curves)),
+            ahead: r.ahead,
+            owed: r.owed,
+            busy: r.busy.clone(),
+        });
+    }
+    let mut out = Vec::with_capacity(path.len());
+    for (m, ready) in path.iter().zip(readies) {
+        let Some(it) = items.get(m.item) else {
+            return Ok(None);
+        };
+        let mut face = super::build(
+            body, &it.run, ready, tol, fit, it.net, it.proofs, res, budget, stop,
+        )?;
+        face.plane_group = Some(key);
+        if it.owes {
+            owe_leaves(&mut face, it.leaves, false, false);
+        }
+        out.push(face);
+    }
+    Ok(Some(out))
 }
 
 /// The largest length a blend's size names, as the joined spine's turn is judged at; `None`
