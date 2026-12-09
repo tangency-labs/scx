@@ -76,7 +76,10 @@
 //! apart cone. Any cell not read, the `λ` bound past the band, or the fan turning a whole turn
 //! leaves the corner open. The tangent case is not read (it needs both faces expanded about
 //! the pole): undecided. Both faces collapsed: open. [`widest`] does not read it (its sizing
-//! stays on the faces' own charts, and a vanishing face's as it is).
+//! stays on the faces' own charts, and a vanishing face's as it is). A pole that is one point
+//! in the Cartesian net but whose stored homogeneous points round (setback3's) is read as the
+//! surface `(P, w)`; the face as evaluated lies within [`PoleFactor::stored_gap`] of it, added
+//! to the apexes' offset and to every reach proved past.
 //!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
@@ -974,7 +977,8 @@ pub(super) fn local(
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
     let mut slope = 1.0_f64;
-    // The pole face's linear part, over the ball: within `lean r` of its quadratic bound.
+    // The pole face's linear part, over the ball: within `lean r` of its quadratic bound, and
+    // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
     for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
         .into_iter()
@@ -992,7 +996,7 @@ pub(super) fn local(
                 return Local::Open;
             }
             hmag = hmag.max(2.0 * read.kmax);
-            lean_lift = lean_lift.max(read.lean * reach_k);
+            lean_lift = lean_lift.max(read.lean * reach_k + read.gap);
             let (gx, gy) = read.grad;
             let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
             slope = slope.max(steep);
@@ -1058,7 +1062,7 @@ pub(super) fn local(
         return Local::Open;
     };
     // The pole face's linear part goes with the apexes' offset: it lifts every point of the
-    // ball by at most `lean r` past the quadratic bound (zero without a pole face).
+    // ball by at most `lean r + gap` past the quadratic bound (zero without a pole face).
     let mut e = pa
         .edges
         .iter()
@@ -1419,6 +1423,8 @@ struct PoleRead {
     /// misses a direction the fan turns less than a turn (`P`'s direction is continuous along
     /// the side and never passes the missed one).
     dirs: Dirs,
+    /// [`PoleFactor::stored_gap`]: the face as evaluated lies within it of the face read.
+    gap: f64,
 }
 
 /// The pole face's reading over the parts of its band within `reach` of the pole (module doc,
@@ -1432,16 +1438,12 @@ struct PoleRead {
 /// is not read (no reading, `|P|` not kept from zero), the `λ` bound passes 1, or `m~ . n`
 /// is not of one sign over every cell (review conditions 4, 5).
 fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
-    let apex = s.point(Point2::new(
-        match p.across() {
-            ParamAxis::U => p.end(),
-            ParamAxis::V => p.factor().domain().x_min(),
-        },
-        match p.across() {
-            ParamAxis::U => p.factor().domain().y_min(),
-            ParamAxis::V => p.end(),
-        },
-    ));
+    // The pole `A`, and how far the surface evaluated from the net's stored homogeneous
+    // points lies from the one the factor is of ([`PoleFactor::stored_gap`]): a rest of a cell
+    // is proved past `reach` of `A` with that added.
+    let [ax, ay, az] = p.apex();
+    let apex = Point3::new(ax, ay, az);
+    let gap = p.stored_gap()?;
     let (b0, b1) = p.band();
     let high = p.end() == b1;
     let into = if high {
@@ -1505,7 +1507,7 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
             } else {
                 Ivl::new(b0 + lam1 * h, b1)
             };
-            if lam1 >= 1.0 || past_reach(s, box_of(along, rest).0, apex, reach) {
+            if lam1 >= 1.0 || past_reach(s, box_of(along, rest).0, apex, reach + gap) {
                 found = Some((uv, side, read));
                 break;
             }
@@ -1532,6 +1534,7 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
                     grad: (gx, gy),
                     up,
                     dirs,
+                    gap,
                 }
             }
             Some(mut o) if o.up == up => {
@@ -1542,6 +1545,7 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
                     grad: (o.grad.0.join(gx), o.grad.1.join(gy)),
                     up,
                     dirs: o.dirs,
+                    gap,
                 }
             }
             Some(_) => return None,
