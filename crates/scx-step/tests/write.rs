@@ -1020,6 +1020,58 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
     close(measure(&built).0, 6000.0 - PI * 25.0 * 8.0, 1e-7);
 }
 
+#[test]
+fn a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary() {
+    // PF1155 (PF75 #24571): a 40 x 20 rectangle less an r 5 disc touching its right side
+    // from inside, read by `find_profiles` (a region pinched at the touch point) and extruded
+    // 10. The solid touches itself along the touch line: one edge of four fins there, whose
+    // cap vertices each loop of the cap passes. The file has the pin's form, two edges on the
+    // line, one for each wedge of material; the reader joins them (PF1070). Truth: the closed
+    // form 10 (800 - 25 pi), and the body's own faces and edges.
+    use scx_num::budget::Budget;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Segment, find_profiles};
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::from(a), Point2::from(b));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let drawing = [
+            l([0.0, 0.0], [40.0, 0.0]),
+            l([40.0, 0.0], [40.0, 10.0]),
+            l([40.0, 10.0], [40.0, 20.0]),
+            l([40.0, 20.0], [0.0, 20.0]),
+            l([0.0, 20.0], [0.0, 0.0]),
+            Segment::circle(Point2::new(35.0, 10.0), 5.0, sense),
+        ];
+        let found = find_profiles(
+            &drawing,
+            doc().resolution(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let region = found
+            .profiles
+            .iter()
+            .map(|p| &p.region)
+            .find(|r| !r.pinches().is_empty())
+            .unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        let body = scx_make::extrude(region, &at([0.0; 3]), span, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        four_uses_written(&body, "pinched");
+        let (_, built) = round_trip(&body, "pinched");
+        assert_eq!(built.faces().len(), body.faces().len(), "{sense:?}");
+        assert_eq!(built.edges().count(), body.edges().count(), "{sense:?}");
+        assert_eq!(
+            built.vertices().count(),
+            body.vertices().count(),
+            "{sense:?}"
+        );
+        close(measure(&built).0, 10.0 * (800.0 - PI * 25.0), 1e-7);
+    }
+}
+
 /// One segment of a revolved region: `(centre, start, end)`, `None` centre a line.
 type Seg = (Option<[f64; 2]>, [f64; 2], [f64; 2]);
 

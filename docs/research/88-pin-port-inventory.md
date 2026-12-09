@@ -66054,3 +66054,16 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
   618,017 (old, stops at its first assert) -> 667,737.
 - sampled: none. retries: none. slow-downs: none (three reads per edge). solidcore bugs: none.
   pin-shape: none.
+
+## pinched-profiles-1 slice 1 as built (12-06, area-pinched1-1): PF1155 truths on the pinched prism
+
+PF1155's build (find_profiles to a region pinched at a touch, prism with one four-fin edge per touch line) was already on main under PF1656's route (A) (12-06 ruling: `Region::with_pinches`, not the separate type of the 12-05 ruling) and profiles-pf75 slice 1 (#24571, all 12 variants at the pin's volume). This slice adds the truths the PF1155 plan asked for that no test held, on a 40 x 20 rectangle less two r 5 discs each touching a short side from inside, read by `find_profiles` and extruded 10 (closed form `10 (800 - 50 pi)`):
+- scx-make `pinched_prism_truth::a_pinched_prism_is_proved_with_radial_contacts_and_refused_without`: the edges of more than two fins are exactly the two touch lines, four fins each; `contract(Contacts::Radial)` proves the body and its volume enclosure holds the closed form; `Contacts::Refused` refuses `NonManifoldEdge` at a touch edge. Both senses.
+- `..._is_the_rectangles_prism_less_the_discs_prisms`: the rectangle's prism less the two discs' prisms through `scx_boolean` (BO31's tangent bore) has the closed-form volume, its four-fin edges on the same two lines, and the prism's face, edge and vertex counts.
+- `..._a_point_in_a_cusp_..._is_classified_past_the_zone`: ten zones in from each side, `classify_point` puts material at twice the circle's offset from the touch line and void at half of it, both sides; the touch line is on the four-fin edge.
+- `..._meshes_to_its_volume_with_only_the_touch_lines_pinched`: at chords 0.01, 0.1, 1 the mesh has one vertex at each end of each touch line, no violation but those sides pinched (testkit `pinched_violations`), and its volume within `chord x area` of the closed form.
+- scx-step `write::a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary`: one disc touching a side; written as two `EDGE_CURVE`s on the touch line (the pin's form, each used twice), read back joined into the edge of four uses (PF1070) with the body's faces, edges, vertices and the closed-form volume, nothing turned or found. Both senses.
+
+All passed on first run: no kernel change. PF1155 point 4 (one touch predicate): the planar side is `pinch::touches_to_rounding` (closed form to rounding, a gap above rounding refused `Pinched`), the 3D side `scx-boolean` guard's flush reading (PF506b) and `ThinnerThanResolution`; same rule, two geometries, no shared function possible across 2D segments and 3D surfaces. Point 5 (later rows): sweeps of pinched profiles built (PF1946, PF1961), screw built (`profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes`), revolve refused on purpose (docs/12 `pinched-profile-turned-loses-its-holes`). Point 2's API: `Profile.region` stays `Region`; a pinched one carries `pinches()`, and ops that cannot hold one call `unpinched()` and refuse `PlanarError::Pinched` by name.
+- retries: none. slow-downs: none added (tests only). sampled: none. solidcore bugs: none new. pin-shape: none.
+
