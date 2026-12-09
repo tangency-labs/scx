@@ -72190,6 +72190,21 @@ sampled: none. retries: none. slow-downs: one grid built per tube cut (O(boxes))
 solidcore bugs: none. pin-shape: none (one more private box grid in the workspace; a shared uv box grid in
 scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done here).
 
+## union-edge-cost-2 slice 1 as built (12-06, area-union-edge-cost-2-1): SD36, a closed rim read on its wall's own basis
+
+**Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36). Op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op), main 9f04d5bd83: scx 1.485e9; the pin ba1011fe0d 272.5e6 (88 union-edge-cost-1).
+
+**Cause.** Six of `intersect_curve_ranged`'s calls (the rims search and `contact::ef`) asked a closed elliptic rim (the plate's and ring's rims at z 0 and 1.6, either way round) against the extruded NURBS wall it lies on. `nurbs_hits::extruded::on_profile` reads such a curve in the cross-section from its two ends' feet on the profile, but a closed curve's ends are one point, so the feet fix no map (`wa == wb`) and it gave up; the search then hit the pin's coincidence check and answered by the sampled stretches (`Search::stretches`, owing `CoincidentRange`), about 1.8 ms each.
+
+**Fix.** `on_profile` reads a closed curve (first and last control points one point; decided up front, the open route unchanged) on the profile's own basis: where the projected curve's knots are the projected profile's shifted or reversed exactly, with the same degree and weights to the bit, the two differ by the NURBS of their paired control points' differences, so the curve is within the largest of them (bounded above in `Ivl`) of the profile, plus the wall's stray and height excess as before. That bound is `scx_curve::proximity::shared_basis_gap`, the map union-edge-cost-1 added for `proved_along` (`Reparam`), now shared: `Reparam::between` = `Reparam::maps` filtered by the path's ends. Where the bound is within the tolerance the answer is the overlap over all of `ce`, proved (flag false, no `CoincidentRange` owed); otherwise the search runs as before. No pin function moves (the pin's `coincident_drop` stays the fallback); ledger unchanged.
+
+**Results.** The six calls give the same overlap over `[0, 4]` as before, now proved instead of sampled (the flag the caller records `CoincidentRange` from is false). The rig case still builds 5 faces.
+
+**Cost (op alone, as above).** 6848 #2: 1.485e9 -> 1.325e9 (-10.8%); the pin 272.5e6, now 4.86x (was 5.45x). The six calls ~1.8 ms -> ~20 us each. Added work: one knot/weight comparison and one control-point gap per closed NURBS curve against an extruded wall (nine points here), none per piece. What is left in this case: `rim_curves::trace` on the coincident wall pair (rims' clipping, crossings and pcurves, then the survey over the shared region), three searches proving a rim clear of the concentric wall 1.6 away (`contact::ef`), and the plate's planes against the ring's outer wall by the field path.
+
+**Tests.** scx-surface `nurbs_hits::a_closed_rim_of_an_extruded_wall_lies_on_it_proved` (the case's ellipse wall; its rim at the bottom, between and at the top a rounding above, forward and reversed, and a copy an ulp apart, each an overlap with the flag false; one 1e-4 wider meets nothing); scx-curve `pt43_truth::a_shared_basis_bounds_a_copy_by_its_control_points` (reversed, shifted and same copies nought apart, one point 1e-3 off bounded by 1e-3, other weights or knots no shared basis). Removed: none.
+
+sampled: none added (six sampled answers become proved). retries: none (route chosen up front by closedness; where the shared-basis bound does not prove, the search is the same route the call took on main). slow-downs: none measured (6848 #2 only; case-cost is the coordinator's batch). solidcore bugs: none. pin-shape: none.
 ## SD146 cost slice 1 as built (12-06, area-sd146-cost-1-1, rebased as area-tess-grid-cost-2-1): one enclosure a grid box on a pole's line
 
 - Profile (frame pointers, display_of at 20 deg, `rounds_close_to_a_corner`): 51% of the op builds the two blend

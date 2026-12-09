@@ -2,6 +2,7 @@
 //! A line parallel to the sweep direction of an extruded NURBS patch, answered in the
 //! patch's cross-section (`PF1282`).
 
+use scx_curve::proximity::shared_basis_gap;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -161,6 +162,11 @@ pub(super) fn along_extrusion(
 /// curve's control points' heights pass the first row's highest or the last row's lowest: a
 /// top edge is at the top by rounding), so every point of `c` is within `d + e + h` of the
 /// patch: an overlap where that is within `tol`.
+///
+/// A closed curve (its first and last control points one point) has no such map from its
+/// ends' feet; it is read on the profile's own basis ([`shared_basis_gap`]): where the
+/// projected curve's basis is the projected profile's, shifted or reversed, `d` is the
+/// largest distance of their paired control points, and the rest is as above.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn on_profile(
     c: &Curve,
@@ -244,6 +250,18 @@ pub(super) fn on_profile(
     let degree = curve.degree();
     if profile.degree() != degree {
         return Ok(None);
+    }
+    // A closed curve's two ends are one point, whose feet fix no map onto the profile: it is
+    // read on the profile's own basis instead, where its basis is the profile's shifted or
+    // reversed (a closed wall's rim, or its copy on the next wall, written either way round;
+    // SD36). The two then differ by the NURBS of their paired control points' differences,
+    // so `d` is the largest of those ([`shared_basis_gap`]), and nothing is searched.
+    if curve.points().first() == curve.points().last() {
+        budget
+            .charge(curve.points().len() as u64)
+            .map_err(SurfaceError::Exhausted)?;
+        let on = shared_basis_gap(&curve, &profile).is_some_and(|d| d + stray + past <= tol);
+        return Ok(on.then(|| vec![CurveSurfaceHit::Overlap { t: *ce }]));
     }
     // perf: two feet of the curve's ends on the profile, for a NURBS curve of the profile's
     // degree in the patch's band of heights only
