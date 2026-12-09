@@ -65816,3 +65816,56 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - **Cost** (instructions:u, one pinned core, best of 3, the whole case through `t_fillets` with `SCX_FILLETS_ONLY`, main a7c96eac2 against the branch, same host). The octahedron case's 12 calls: 3.782G -> 6.249G. That is the two new builds, plus #23/#26 running on to `geom_crossing` before they refuse. The pin's op for #8/#11 was not measured (no pin probe for the blend-track corpus yet; recorder op-cost not run). PT calls (each a whole case, the no-match run is about 11M): pt-39e5ba4f 70.57M -> 80.19M (+13.6%; refused on both sides, it now refuses later, at the roll), pt-24665c65 1.5953G -> 1.5953G, pt-2ed11842 28.991G -> 28.991G, pt-4de5d014 526.7M -> 522.1M, pt-da9de2e4 50.76M -> 48.65M. The added work on every leave at a station is one station solve and a few dot products, and only where a rail leaves through a corner of its face with an end face across.
 - **Next (slice 2, not built).** The other six calls (#17 to #38: the upper and lower edges, each ending on the mitre of two equator chamfers) refuse `geom_crossing` at `round_cuts`. The end chain's shared edge (the two chamfers' ridge `x = 8, y = 0`) is crossed by the new chamfer past the rails' ends along the spine (at `(8, 0, 0)`, `sqrt 2` before the edge's start). `round_cuts` searches the round's box, and grows it only across the width (`re.expanded_vec(0, size.y)`, PT11g), so it never reaches along the spine. 16936 r1#5 (PF2360) is refused at the same site.
 - sampled: none. retries: none (both tests are closed-form classifications, decided up front). slow-downs: pt-39e5ba4f (refused on both sides) costs +13.6% as a whole case: it runs on to the roll. The octahedron case costs more because it now builds; the pin's op was not measured. solidcore bugs: none. pin-shape: none.
+### face-accuracy-4 slice 1 as built (12-09, PF2329 S3: scx-bodyq project and still_names)
+
+- A record counts where it is (12-08 PF2329 rulings; research 98 §8 item 3). New helpers in
+  `scx_bodyq::geom`: `on_face_or_rim` (a point on a face as a whole: the surface within the
+  face's own accuracy where the foot's uv is inside or near its loops, else an edge of the
+  face within that edge's record over its curve and ends, else an end vertex within its own)
+  and `rim_reach` (the coincidence of the boundary entity the point is at).
+- `scx_bodyq::project` (IN4 sampled trim and fitter): `sampled_cuts`, `keep` and the fitter's
+  intersector accuracy read `Face::accuracy`, not `Face::rim_accuracy`. The image lies on the
+  face's surface and its cuts are placed by the pcurves, whose bounds the face's accuracy
+  holds; an edge's record no longer stops the bisection at that record.
+- `scx_bodyq::still::lies_on` (a stored face reference): `on_face_or_rim` instead of the
+  trimmed distance against the whole rim's reach.
+- Tests: scx-bodyq `project_onto_body::a_sampled_cut_is_bisected_to_the_face_not_its_edges_record`
+  (a parabola onto a plate's top, side x = 10 recorded 1e-3: run ends at (0, 6.125, 2) and
+  (10, 6.125, 2) within 1e-5), `still_names::a_face_reference_is_on_its_face_within_its_own_accuracy_not_its_edges_record`
+  (unit cube, top edge recorded 1e-3: 5e-4 above the top's middle Moved, was Names; 5e-4 above
+  the edge's middle Names through the edge's record). Both fail on the old readers. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, same host, the test binary run on main's
+  readers and on this slice's, minus a run matching no test): the new projection test's op
+  944,501 -> 893,563; the still_names test's 995,410 -> 909,506 (on main both panic after the
+  op, so the paths differ). Whole files: `project_onto_body::` 304,062,962 -> 304,000,483,
+  `still_names::` 8,237,058 -> 8,163,867. Work added where a rim holds records: a finer
+  bisection (to the face's coincidence, at most the 64 halvings it had) and, in still_names,
+  one edge foot per edge of the face only when the face's own foot misses.
+- sampled: none. retries: none. slow-downs: none measured (the finer bisection and rim_reach's
+  edge feet are added work on faces whose rim records exceed the face's; not met in these
+  files' bodies). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 2 as built (12-09, PF2329 S3: scx-bodyq measure and rays)
+
+- `scx_bodyq::measure::normal_on` (face_normal_at, material_sides_at, classify_with_normals):
+  a point is on the face's surface within the face's own coincidence, else within the
+  coincidence of the rim edge or vertex it lies at (`geom::rim_reach`, slice 1), which is then
+  the band it reports; never the whole rim's largest record.
+- `measure::flat_over` (face_plane_normal of a NURBS or procedural face) recognizes the plane
+  within the face's own accuracy (the pin's `IsPlanar` at the face tolerance, which takes no
+  edge records); `face_square_level`'s tolerance is the face's own coincidence.
+- `scx_bodyq::rays::cast_in`: a face hit is a clean crossing past the face's own coincidence;
+  edges and vertices near the ray were already read on their own records (unclean cast).
+- Tests: scx-bodyq `measure::a_face_s_normal_and_level_read_its_own_accuracy_not_its_edges_record`
+  (10 mm cube, top edge recorded 1e-3: no normal 5e-4 above the top's middle, was +z; +z 5e-4
+  above the edge's middle; level tolerance < 1e-4, was 1e-3+), `tests::a_face_hit_is_clean_past_its_own_accuracy_not_its_edges_record`
+  (a ray up from 5e-4 below the unit cube's top crosses cleanly from the solid; was unclean).
+  Both fail on the old readers. `flat_over` has no test of its own (a NURBS face within 1e-3
+  of a plane bounded by a recorded edge): test-gaps line. Removed: none.
+- Cost (as slice 1): the measure test's op 1,117,411 -> 1,457,641 (+30%: the point 5e-4 off
+  the top's middle now reads four edge feet in `rim_reach` before it is refused; the old
+  reader stopped at the face's foot), whole `measure::` 14,201,856 -> 14,532,612 (+2.3%); the
+  ray test 1,953,649 -> 1,882,528; the crate's unit tests 1,543,613,220 -> 1,537,128,122.
+- sampled: none. retries: none. slow-downs: `normal_on` reads up to one edge foot per edge of
+  the face when a point misses the face's own coincidence (+30% on the test's op above; nothing
+  on points on the face). solidcore bugs: none. pin-shape: none.

@@ -28,8 +28,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 
 use crate::error::{BodyqError, BodyqRefusal};
-use crate::geom::{coincidence, recorded};
-use crate::pick_at::{edge_distance, face_distance};
+use crate::geom::{coincidence, on_face_or_rim, recorded};
+use crate::pick_at::edge_distance;
 
 /// A stored reference: an entity of an earlier body, and a point on it when it was made.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,10 +195,9 @@ fn lies_on(
 ) -> Result<bool, BodyqError> {
     match e {
         Entity::Face(id) => match body.face(id) {
-            Some(f) => {
-                let (d, _) = face_distance(body, f, p, budget, stop)?;
-                Ok(d <= coincidence(body, f.rim_accuracy()))
-            }
+            // The face's own accuracy over its middle, each edge's and vertex's record about
+            // that entity (research 98, PF2329 S3).
+            Some(f) => on_face_or_rim(body, f, p, budget, stop),
             None => Ok(false),
         },
         Entity::Edge(id) => match body.edge(id) {
