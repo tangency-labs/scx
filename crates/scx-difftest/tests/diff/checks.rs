@@ -53,11 +53,6 @@ const KNOWN: &[Known] = &[
         kinds: "TrimShape:Sharp",
         row: "PF2137",
     },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
-        kinds: "LoopsCross",
-        row: "PF2250",
-    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).

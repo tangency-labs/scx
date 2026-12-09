@@ -21,7 +21,23 @@
 //!   line, all along, than the zone, the station's bound and the lines' own tolerances. Both
 //!   are lines along the edge, so their least distance is in closed form.
 //!
-//! The blend then runs once, on a copy with the two faces merged and each end edge joined to
+//! **Strips in a row (row `PF2351`).** Where the face beyond is itself a strip of the same
+//! surface (two or three splits inside the band), the walk goes on across its far split, and
+//! the next, to the face the contact lies inside; every split it crosses must be unasked and
+//! clear of the contact's line as above. Split invariance (the suite after @dudedagger42's
+//! solidcraft-blend-track): the solid is the same with or without the splits, so the blend is
+//! the unsplit body's. The pin's closed-form section looks one face past the split only, and
+//! refuses these too.
+//!
+//! **About an axis (row `PF2351`).** A circular edge between faces turned about its axis
+//! (a cylinder's rim on its disc, a boss's foot on its plate; [`crate::meridian::coaxial`]) has
+//! the same section in every plane through the axis, so the same decision holds there: the
+//! contact read at one station, and each split, a circle about the same axis, one point of the
+//! section, farther from the contact's point there than the zone, its bound and the
+//! tolerances. A band of a closed surface ends at its seam's one vertex on a split, where its
+//! two seam pieces are joined.
+//!
+//! The blend then runs once, on a copy with the faces merged and each end edge joined to
 //! the one that carries it on. The rail lies past the split all along, so the split lies in
 //! what the blend takes and is not put back. A contact within the zone of the split, short of
 //! it, or past the face beyond takes the blend as it is (the round off its face, refused as
@@ -39,8 +55,9 @@
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Fin, UvSide, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
@@ -64,6 +81,12 @@ pub(crate) struct Merged {
 struct Strip {
     /// At each of the split's ends, the vertex and the strip's own edge there.
     ends: [(VertexId, EdgeId); 2],
+}
+
+/// A split a merge takes out, and the vertices at its ends where the edges left are joined.
+pub(crate) struct Crossed {
+    pub(crate) split: EdgeId,
+    pub(crate) joins: Vec<VertexId>,
 }
 
 /// [`Merged`] for `asks` on `body` where an asked edge's contact lies past a split of its
@@ -92,23 +115,16 @@ pub(crate) fn ahead(
             continue;
         }
         for &edge in &ask.edges {
-            let Some(faces) = sides(body, edge) else {
+            let Some((faces, across)) = sides(body, edge) else {
                 continue;
             };
             for face in faces {
-                let Some((split, strip)) = beside(body, edge, face) else {
+                let read = past(body, edge, (face, across), ask, &asked, budget, cx)?;
+                retried = retried.or(read.retried);
+                let Some(crossed) = read.value else {
                     continue;
                 };
-                if asked(split.id()) {
-                    continue;
-                }
-                let read = past(body, edge, face, &split, ask, budget, cx)?;
-                retried = retried.or(read.retried);
-                if !read.value {
-                    continue;
-                }
-                let joins = strip.ends.map(|(v, _)| v);
-                if let Some(on) = merged(body, asks, split.id(), &joins, asked, cx) {
+                if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                     return Ok(Retried {
                         value: Some(on),
                         retried,
@@ -123,23 +139,47 @@ pub(crate) fn ahead(
     })
 }
 
-/// The two faces of straight edge `edge` where each is a plane or a cylinder, the pin's
-/// section ([`ahead`]); `None` otherwise.
-fn sides(body: &Brep, edge: EdgeId) -> Option<[FaceId; 2]> {
+/// The section every split is read in: square to a straight edge, or through the axis of a
+/// circular one.
+#[derive(Clone, Copy)]
+enum Across {
+    /// A straight edge along `d` between planes and cylinders: the pin's section.
+    Line(Vec3),
+    /// A circular edge about the axis through `o` along the unit `a`, between faces turned
+    /// about it (planes square to it, coaxial cylinders and cones): every meridian section is
+    /// the same (row `PF2351`).
+    Turn(Point3, Vec3),
+}
+
+/// The two faces of `edge` and the section they are read in ([`Across`]): a straight edge
+/// where each is a plane or a cylinder, the pin's section, or a circle where each is turned
+/// about its axis ([`crate::meridian::coaxial`]); `None` otherwise.
+fn sides(body: &Brep, edge: EdgeId) -> Option<([FaceId; 2], Across)> {
     let e = body.edge(edge)?;
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
-    line_of(curve, *interval, fine(body))?;
     let fins: Vec<Fin> = e.fins().collect();
     let &[a, b] = fins.as_slice() else {
         return None;
     };
-    let prismatic = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+    if a.face == b.face {
+        return None;
+    }
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let (sa, sb) = (surface(a.face)?, surface(b.face)?);
+    let across = if let Some((_, d)) = line_of(curve, *interval, fine(body)) {
+        let prismatic = |s: &Surface| matches!(s, Surface::Plane(_) | Surface::Cylinder(_));
+        (prismatic(sa) && prismatic(sb)).then_some(Across::Line(d))?
+    } else if let Curve::Circle(c) = curve {
+        let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+        let tol = fine(body);
+        let turned = |s: &Surface| crate::meridian::coaxial(s, o, z, tol);
+        (turned(sa) && turned(sb)).then_some(Across::Turn(o, z))?
+    } else {
+        return None;
     };
-    (a.face != b.face && prismatic(a.face) && prismatic(b.face)).then_some([a.face, b.face])
+    Some(([a.face, b.face], across))
 }
 
 /// The tolerance a line is read within: a net within a thousandth of the body's zone of one.
@@ -147,19 +187,35 @@ fn fine(body: &Brep) -> f64 {
     1e-3 * body.resolution().zone().mm()
 }
 
-/// Whether the ball of `ask` on `edge` touches the surface of `face` inside the face beyond
-/// `split`, with the split farther from the contact's line than the zone, the contact's
-/// bound and the two lines' tolerances (module docs).
+/// The splits the ball of `ask` on `edge` lies past on the surface of `face`, nearest first,
+/// each with the vertices at its ends: the far edge of `face` (a strip, [`beside`]) and of
+/// each strip beyond it on the same surface (row `PF2351`), up to the face the contact lies
+/// inside. `None` where the walk meets a face that is no strip, a split that is asked, or a
+/// split nearer the contact's line than the zone, the contact's bound and the two lines'
+/// tolerances (module docs).
 #[allow(clippy::too_many_arguments)]
 fn past(
     body: &Brep,
     edge: EdgeId,
-    face: FaceId,
-    split: &Edge<'_>,
+    (face, across): (FaceId, Across),
     ask: &BlendAsk,
+    asked: &impl Fn(EdgeId) -> bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Retried<bool>, InsertError> {
+) -> Result<Retried<Option<Vec<Crossed>>>, InsertError> {
+    // the first strip and its split, before any contact is read
+    let Some((first, _)) = beside(body, edge, face) else {
+        return Ok(Retried {
+            value: None,
+            retried: None,
+        });
+    };
+    if asked(first.id()) {
+        return Ok(Retried {
+            value: None,
+            retried: None,
+        });
+    }
     let tolerance = cx.doc.resolution().approx();
     let read = crate::trace::contact(
         body,
@@ -177,7 +233,7 @@ fn past(
         }) => (c, retried),
         Ok(Retried { retried, .. }) => {
             return Ok(Retried {
-                value: false,
+                value: None,
                 retried,
             });
         }
@@ -185,7 +241,7 @@ fn past(
         Err(_) => return Err(InsertError::Stopped),
     };
     let no = Retried {
-        value: false,
+        value: None,
         retried,
     };
     let station = contact.station;
@@ -195,75 +251,132 @@ fn past(
     let (Some(&uv), Some(&foot)) = (station.uv().get(k), station.feet().get(k)) else {
         return Ok(no);
     };
-    let Some(beyond) = split.fins().map(|f| f.face).find(|f| *f != face) else {
-        return Ok(no);
-    };
-    let Some(beyond) = body.face(beyond) else {
-        return Ok(no);
-    };
-    if crate::trace::side_on(beyond, uv, None).ok() != Some(UvSide::Inside) {
-        return Ok(no);
-    }
     let fine = fine(body);
-    let along = |e: &Edge<'_>| match e.shape() {
-        EdgeShape::Curve { curve, interval } => line_of(curve, *interval, fine)
-            .map(|l| (l, curve.point(interval.min()), curve.point(interval.max()))),
-        EdgeShape::Collapsed => None,
-    };
-    let (Some(((_, d), _, _)), Some((_, a, b))) =
-        (body.edge(edge).and_then(|e| along(&e)), along(split))
-    else {
-        return Ok(no);
-    };
-    let off = |p: Point3| {
-        let w = p - foot;
-        w - d * w.dot(d)
-    };
-    // the offset from the contact's line changes linearly along the split
-    let (a, b) = (off(a), off(b));
-    let span = b - a;
-    let dd = span.dot(span);
-    let t = if dd > 0.0 {
-        (-a.dot(span) / dd).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
     let zone = body.resolution().zone().mm();
-    Ok(Retried {
-        value: (a + span * t).length() > zone + station.bound() + 2.0 * fine,
-        retried,
-    })
+    let far = zone + station.bound() + 2.0 * fine;
+    // whether the split lies farther from the contact than the zone, the contact's bound and
+    // the two curves' tolerances, all along, in the section
+    let clear = |split: &Edge<'_>| {
+        let EdgeShape::Curve { curve, interval } = split.shape() else {
+            return false;
+        };
+        let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+        match across {
+            Across::Line(d) => {
+                if line_of(curve, *interval, fine).is_none() {
+                    return false;
+                }
+                // the offset from the contact's line changes linearly along the split
+                let off = |p: Point3| {
+                    let w = p - foot;
+                    w - d * w.dot(d)
+                };
+                let (a, b) = (off(a), off(b));
+                let span = b - a;
+                let dd = span.dot(span);
+                let t = if dd > 0.0 {
+                    (-a.dot(span) / dd).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (a + span * t).length() > far
+            }
+            Across::Turn(o, z) => {
+                // a circle about the axis is one point of the meridian section: its height
+                // along the axis and its distance from it
+                let meridian = |p: Point3| {
+                    let w = p - o;
+                    let h = w.dot(z);
+                    (h, (w - z * h).length())
+                };
+                let Curve::Circle(c) = curve else {
+                    return false;
+                };
+                let (h, r) = meridian(a);
+                let coaxial = [b, curve.point(interval.mid()), c.frame().origin()]
+                    .into_iter()
+                    .zip([r, r, 0.0])
+                    .all(|(p, want)| {
+                        let (hp, rp) = meridian(p);
+                        (hp - h).abs() <= fine && (rp - want).abs() <= fine
+                    });
+                let (hf, rf) = meridian(foot);
+                coaxial && scx_num::fmath::hypot(h - hf, r - rf) > far
+            }
+        }
+    };
+    let mut crossed = Vec::new();
+    let (mut near, mut on) = (edge, face);
+    // each face is crossed at most once: a walk longer than the body's faces has turned back
+    for _ in 0..body.faces().count() {
+        let Some((split, strip)) = beside(body, near, on) else {
+            return Ok(no);
+        };
+        if asked(split.id()) || !clear(&split) {
+            return Ok(no);
+        }
+        let Some(beyond) = split.fins().map(|f| f.face).find(|f| *f != on) else {
+            return Ok(no);
+        };
+        let Some(next) = body.face(beyond) else {
+            return Ok(no);
+        };
+        crossed.push(Crossed {
+            split: split.id(),
+            // a band of a closed surface ends at its seam's one vertex on the split
+            joins: {
+                let [(v, _), (w, _)] = strip.ends;
+                if v == w { vec![v] } else { vec![v, w] }
+            },
+        });
+        if crate::trace::side_on(next, uv, None).ok() == Some(UvSide::Inside) {
+            return Ok(Retried {
+                value: Some(crossed),
+                retried,
+            });
+        }
+        (near, on) = (split.id(), beyond);
+    }
+    Ok(no)
 }
 
-/// The copy of `body` with the faces across `split` merged and the two edges left at each of
-/// `joins` joined (a strip's end edges joined to those that carry them on), and `asks` on it;
-/// `None` where an edge to join is asked for, is not carried on by one edge on its own curve,
-/// or the merge would take another edge with it.
+/// The copy of `body` with the faces across each of `crossed`'s splits merged, in order, and
+/// the two edges left at each split's end joined (a strip's end edges joined to those that
+/// carry them on), and `asks` on it; `None` where an edge to join is asked for, is not
+/// carried on by one edge on its own curve, or a merge would take another edge with it.
 pub(crate) fn merged(
     body: &Brep,
     asks: &[BlendAsk],
-    split: EdgeId,
-    joins: &[VertexId],
+    crossed: &[Crossed],
     asked: impl Fn(EdgeId) -> bool,
     cx: &Cx<'_>,
 ) -> Option<Merged> {
     let mut draft = body.edit();
-    let made = draft
-        .merge_faces_across(split, &std::collections::BTreeSet::new(), cx.doc)
-        .ok()?;
-    if made.removed != [split] {
-        return None;
-    }
-    for &v in joins {
-        let made = draft.join_edges_at_anew(v, cx.doc).ok()?;
-        if asked(made.absorbed) || asked(made.survivor) {
+    // each absorbed face and the face that took it, in the order of the merges
+    let mut took: Vec<(FaceId, FaceId)> = Vec::with_capacity(crossed.len());
+    for c in crossed {
+        let made = draft
+            .merge_faces_across(c.split, &std::collections::BTreeSet::new(), cx.doc)
+            .ok()?;
+        if made.removed != [c.split] {
             return None;
+        }
+        took.push((made.absorbed, made.survivor));
+        for &v in &c.joins {
+            let made = draft.join_edges_at_anew(v, cx.doc).ok()?;
+            if asked(made.absorbed) || asked(made.survivor) {
+                return None;
+            }
         }
     }
     let (body, changes) = draft.finish(cx.doc).ok()?;
     let kept = |f: FaceId| {
-        if f == made.absorbed { made.survivor } else { f }
+        took.iter().fold(
+            f,
+            |f, &(absorbed, survivor)| if f == absorbed { survivor } else { f },
+        )
     };
+    let face = kept(took.last()?.1);
     let asks = asks
         .iter()
         .map(|a| BlendAsk {
@@ -279,7 +392,7 @@ pub(crate) fn merged(
         body,
         changes,
         asks,
-        face: made.survivor,
+        face,
     })
 }
 

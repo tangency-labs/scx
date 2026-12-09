@@ -56,7 +56,9 @@ pub fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<Form, N
                     }
                     let owed = match p.proof() {
                         NetProof::Certified { .. } => None,
-                        NetProof::Unproven { .. } => Some(Owed::DisplayNet),
+                        NetProof::Unproven { .. } | NetProof::Deferred { .. } => {
+                            Some(Owed::DisplayNet)
+                        }
                     };
                     Form::nurbs(Arc::clone(net), bound, owed)
                 }

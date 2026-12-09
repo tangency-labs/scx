@@ -517,7 +517,7 @@ pub(super) trait Rules: Sized {
     /// rounding is of the square's size rather than the cell's (row `PF2043`); `None` keeps
     /// the square's own. The square's edges and corners are then read on this field too
     /// ([`Memo::locals`]).
-    fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<(Bounded, Bounded)> {
+    fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<Remade> {
         None
     }
 
@@ -530,6 +530,15 @@ pub(super) trait Rules: Sized {
     fn edge_exact(&self, _k: usize) -> Option<f64> {
         None
     }
+}
+
+/// A square's field made again about its middle ([`Rules::about`], row `PF2043`): the field,
+/// its weight power and its exact band, how far (in units of the weight power) the exact
+/// surfaces' field may be from it (row `PF2450`).
+pub(super) struct Remade {
+    pub(super) g: Bounded,
+    pub(super) wk: Bounded,
+    pub(super) exact: f64,
 }
 
 /// A square refused: why, where (its middle, or a port, in uv), its size and its box when
@@ -1117,8 +1126,10 @@ enum Class {
     /// at one point.
     Node(Extent3d),
     /// A proved saddle within the margin whose field and weight power are made again about it
-    /// ([`Rules::about`]), to be classified on those.
-    About(Bounded, Bounded),
+    /// ([`Rules::about`]), to be classified on those; `true` where the remade field lies within
+    /// its exact band everywhere, so what is read from it is sampled (`Owed::BandNode`, row
+    /// PF2450).
+    About(Bounded, Bounded, bool),
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
@@ -1325,6 +1336,9 @@ pub(super) struct CellOut {
     /// The squares [`Cell::about`] proved a saddle, each holding one node at most, in the
     /// surface's uv: where a floor's end may join the crossing chain (row PF2415).
     pub(super) abouts: Vec<Extent2d>,
+    /// Some square was read on a remade field within its exact band (`Owed::BandNode`,
+    /// row PF2450): the cell's answer is sampled there.
+    pub(super) banded: bool,
 }
 
 impl<R: Rules> Cell<'_, R> {
@@ -1564,7 +1578,15 @@ impl<R: Rules> Cell<'_, R> {
         if !(edge_on && diagonal(b) > self.tol) && q.floor_span(b, sides).is_some() {
             return None;
         }
-        let (g, wk) = self.rules.about(self, q)?;
+        let Remade { g, wk, exact } = self.rules.about(self, q)?;
+        // Owed::BandNode (row PF2450, ruled 12-09 (b)): a remade field within its exact band
+        // everywhere certifies nothing of the exact surfaces' signs there (ruling PF2444 (c)):
+        // its rounding is the square's, but the band is the nets' and the form's, which no
+        // remaking shrinks, and the exact field may be zero anywhere in the square. At a
+        // tangent crossing node (Viviani's, 26766's) it always is. The square is still read on
+        // the remade field, as the pin's march reads the node from its samples; the answer is
+        // marked Sampled, owing the exact surfaces' branch count at the node.
+        let banded = super::field::within(&g, &wk, exact);
         let remade = Square {
             g,
             wk: Some(wk),
@@ -1576,7 +1598,7 @@ impl<R: Rules> Cell<'_, R> {
         if !ok {
             return None;
         }
-        Some(Class::About(remade.g, remade.wk?))
+        Some(Class::About(remade.g, remade.wk?, banded))
     }
 
     /// The first edge of `q` on the rim along which the field is within the rules' margin:
@@ -2926,6 +2948,8 @@ pub(super) struct Trace {
     saddle: bool,
     /// The squares made again about them ([`Class::About`]), in the surface's uv.
     abouts: Vec<Extent2d>,
+    /// One of them was within its exact band ([`CellOut::banded`]).
+    banded: bool,
 }
 
 impl Trace {
@@ -3009,7 +3033,8 @@ impl Trace {
             Class::Touch(n) => self.touches.push(((q.i, q.j, q.level), n)),
             Class::Node(b) => self.nodes.push((q, b)),
             // The carried Hessian bounds are of the field it replaces: dropped.
-            Class::About(g, wk) => {
+            Class::About(g, wk, banded) => {
+                self.banded |= banded;
                 self.memo.add_local(&q, g.clone());
                 self.abouts.extend(cell.square_uv(&q));
                 let q = Square {
@@ -3069,6 +3094,7 @@ impl Trace {
                         .map(|(_, r)| r)
                         .collect(),
                     abouts: std::mem::take(&mut self.abouts),
+                    banded: self.banded,
                 }));
             }
             Assembled::Refused(b) => {

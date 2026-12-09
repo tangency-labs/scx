@@ -449,6 +449,9 @@ impl<'a> Writer<'a> {
         let (bound, within_aim) = match p.proof() {
             NetProof::Certified { bound } => (bound, true),
             NetProof::Unproven { bound, .. } => (bound, false),
+            // a net built under `Proofs::Defer` states an estimate, not a bound: as a
+            // sampled net's, refused below (the caller proves the body first, research 99 §7)
+            NetProof::Deferred { .. } => (f64::INFINITY, false),
         };
         if !bound.is_finite() {
             return Err(WriteError::Unbounded { face });

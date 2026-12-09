@@ -26,6 +26,14 @@
 //! other end is joined too where it is a vertex of the same kind (three edges, the other two
 //! not asked).
 //!
+//! **A lens** (row `PF2357`, ruled 12-09). A face beside an asked edge whose one loop is
+//! that edge and one split of its surface (not asked, not along its seam) ending at the edge's
+//! two ends ([`lens_split`]): a chord that cuts a lens off a closed rim's top. The split is
+//! merged out the same way, with no edges joined (the asked edge's pieces keep their
+//! vertices), and its curve imprinted back. A chord wholly in the band puts nothing back: the
+//! top is one face, as the pin's; the chamfer stays cut at the rim's vertices, three faces
+//! where the pin has three too. A chord past the band is put back outside it.
+//!
 //! **Nothing to put back.** Where the split's curve cuts nothing of that face (the imprint's
 //! certified [`CutRefusal::Misses`]: the whole split lay in what the blend took, or along its
 //! rail), the blend stands as built, with no split, as [`crate::split_support`] leaves none.
@@ -46,7 +54,7 @@ use scx_num::extent1d::Extent1d;
 use crate::corner::BlendOptions;
 use crate::insert::{blend_placed, reported};
 use crate::plan::BlendAsk;
-use crate::split_support::{Merged, merged, splits_at};
+use crate::split_support::{Crossed, Merged, merged, splits_at};
 use crate::{Blended, InsertError};
 
 /// The body with a split taken out, and the split's curve to put back.
@@ -160,7 +168,8 @@ fn split_vertex(body: &Brep, v: VertexId, asked: &impl Fn(EdgeId) -> bool) -> Op
 }
 
 /// [`PutBack`] for `asks` on `body` (module docs); `None` where no split ends on a corner's
-/// sharp edge within reach, or the merge is not made.
+/// sharp edge within reach and none cuts a lens beside an asked edge, or the merge is not
+/// made.
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
@@ -211,7 +220,8 @@ pub(crate) fn ahead(
                     {
                         joins.push(w);
                     }
-                    if let Some(on) = merged(body, asks, split, &joins, asked, cx) {
+                    let crossed = [Crossed { split, joins }];
+                    if let Some(on) = merged(body, asks, &crossed, asked, cx) {
                         return Some(PutBack {
                             on,
                             curve: curve.clone(),
@@ -220,6 +230,66 @@ pub(crate) fn ahead(
                     }
                 }
             }
+        }
+    }
+    // a lens beside an asked edge: a split of its face's surface that ends where the edge
+    // ends (row PF2357)
+    // perf: each asked edge's faces' loops read once; where it applies, a merge and one
+    // imprint
+    for ask in asks {
+        for &a in &ask.edges {
+            let Some(split) = lens_split(body, a, &asked) else {
+                continue;
+            };
+            let s = body.edge(split)?;
+            let EdgeShape::Curve { curve, interval } = s.shape() else {
+                continue;
+            };
+            let crossed = [Crossed {
+                split,
+                joins: Vec::new(),
+            }];
+            if let Some(on) = merged(body, asks, &crossed, asked, cx) {
+                return Some(PutBack {
+                    on,
+                    curve: curve.clone(),
+                    interval: *interval,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Row `PF2357`: the split that, with asked edge `a`, bounds a face beside `a` (one loop of
+/// the two): a split of the face's surface, not asked and not along its seam ([`on_seam`]),
+/// that ends where `a` ends, as a chord cuts a lens off a closed rim's face. `None` where no
+/// face beside `a` is one.
+fn lens_split(body: &Brep, a: EdgeId, asked: &impl Fn(EdgeId) -> bool) -> Option<EdgeId> {
+    let edge = body.edge(a)?;
+    let mut ends = edge.ends();
+    ends.sort_unstable();
+    for fin in edge.fins() {
+        let face = body.face(fin.face)?;
+        if face.loops().len() != 1 {
+            continue;
+        }
+        let uses: Vec<EdgeId> = face.uses().map(|u| u.record().edge).collect();
+        let s = match *uses.as_slice() {
+            [x, y] if x == a && y != a => y,
+            [x, y] if y == a && x != a => x,
+            _ => continue,
+        };
+        if asked(s) {
+            continue;
+        }
+        let Some(split) = splits_at(body, ends[0]).find(|e| e.id() == s) else {
+            continue;
+        };
+        let mut at = split.ends();
+        at.sort_unstable();
+        if at == ends && !on_seam(body, split) {
+            return Some(s);
         }
     }
     None

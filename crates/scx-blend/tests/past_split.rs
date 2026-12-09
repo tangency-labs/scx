@@ -20,7 +20,6 @@ use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -343,10 +342,12 @@ fn a_split_at_the_contact_builds_wherever_it_lies() {
     }
 }
 
-/// One split is taken out: a second one past the contact stays, and a second one short of it
-/// is refused as before.
+/// One split is taken out: a second one past the contact stays. Two short of it, a strip
+/// beyond a strip, are both taken out (row `PF2351`, the split suite after @dudedagger42's
+/// solidcraft-blend-track): the body is the unsplit one's, sound, to the same volume. It was
+/// refused before, as the pin refuses it (its section looks one face past the split).
 #[test]
-fn a_second_split_stays_or_refuses() {
+fn a_second_split_stays_or_both_go() {
     let want = H * (area() + added(2.5));
     let base = part(&[0.1, SPLIT]);
     let out = blended(&base, line_at(&base, on(corner())), radius(2.5)).unwrap();
@@ -355,8 +356,12 @@ fn a_second_split_stays_or_refuses() {
     let kept = line_at(&base, on(0.1));
     assert!(out.done.body.edge(kept).is_some());
     let base = part(&[0.3, 0.8]);
-    let refused = blended(&base, line_at(&base, on(corner())), radius(2.5)).unwrap_err();
-    assert_eq!(refused.kind(), ErrorKind::Unsupported);
+    let out = blended(&base, line_at(&base, on(corner())), radius(2.5)).unwrap();
+    sound(&out.done.body);
+    assert!((vol(&out.done.body) - want).abs() <= 1e-11 * want);
+    let unsplit = part(&[]);
+    let whole = blended(&unsplit, line_at(&unsplit, on(corner())), radius(2.5)).unwrap();
+    assert_eq!(counts(&out.done.body), counts(&whole.done.body));
 }
 
 /// Row `PF975`: the plate 8 high and the cylinder 11, whose wall is one closed face with its

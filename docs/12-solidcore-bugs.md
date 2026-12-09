@@ -2732,3 +2732,13 @@ Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_cross
 - scx: a point goes when it and every point dropped beside it lie within `eps` of the chord left, `fit_loop`'s own contract; one cone, proven, in about 2 s.
 
 Evidence: scx-mesh extrusion.rs `a_rounded_side_is_one_side_and_a_bow_is_not`; row PF2449, research 88 "mesh-cone-perf-1 slice 2 as built". Current pin.
+
+### `step-shell-in-pieces-built`
+
+**The pin's STEP read builds a closed shell written in two pieces that touch nowhere, as one shell its own check fails.**
+- Input: one `MANIFOLD_SOLID_BREP` whose `CLOSED_SHELL` holds two boxes 2 mm apart ([0, 1] x [0, 10] x [0, 10] and [3, 13] x [0, 10] x [-1, 0]), each with its own vertices and edges.
+- Truth: a closed shell is a connected face set (ISO 10303-42 `connected_face_set`); faces in two pieces that share no vertex are no one shell, and the body has no reading as written.
+- solidcore (ba1011fe0d, probe): `read_solids` gives one record (16 vertices, 24 edges, 12 faces, one shell), `Body::from_record` builds it, trusted or not (volume 200), and its check fails `SmShell` tests #22 and #23 twice (the shell's face uses and vertices).
+- scx: refused at assembly, `ShellNotConnected`. Where the two pieces touch along a line with a copy of it each (split ends), scx builds the lumps and joins the copies (one edge of four fins, check clean, volume 200), the pin's healed read makes the vertices one; see row PF2514.
+
+Evidence: scx-step tests/analytic.rs `a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected`; research 88, "PF2514 as built". Current pin.

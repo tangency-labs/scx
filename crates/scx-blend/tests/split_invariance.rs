@@ -741,41 +741,23 @@ rows! {
     bossfoot_1in_1out_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.5], Z), split(BOSS, [0.0, 0.0, 18.0], Z)], &[];
 
     // two and three strips inside the band
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_2strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_round: Box, Round, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_3strips_chamfer: Box, Chamfer, [split(TOP, [0.0, 1.0, 0.0], Y), split(TOP, [0.0, 2.0, 0.0], Y), split(TOP, [0.0, 3.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_2strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.0], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_2strips_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.0], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_3strips_side_round: CylRim, Round, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     cylrim_3strips_side_chamfer: CylRim, Chamfer, [split(SIDE, [0.0, 0.0, 19.0], Z), split(SIDE, [0.0, 0.0, 18.2], Z), split(SIDE, [0.0, 0.0, 17.5], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 17.5, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_round: LBlock, Round, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_3strips_floor_chamfer: LBlock, Chamfer, [split(FLOOR, [0.0, 19.0, 0.0], Y), split(FLOOR, [0.0, 18.0, 0.0], Y), split(FLOOR, [0.0, 17.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_round: LBlock, Round, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     lblock_2strips_wall_chamfer: LBlock, Chamfer, [split(WALL, [0.0, 0.0, 11.0], Z), split(WALL, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_2strips_cyl_round: BossFoot, Round, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 12.0], Z)], &[];
-    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_2strips_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 12.0], Z)], &[];
-    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_3strips_cyl_round: BossFoot, Round, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 11.8], Z), split(BOSS, [0.0, 0.0, 12.5], Z)], &[];
-    #[ignore = "PF2352: a strip in the boss wall band: Unrolled Concave; parity: the pin fails too"]
     bossfoot_3strips_cyl_chamfer: BossFoot, Chamfer, [split(BOSS, [0.0, 0.0, 11.0], Z), split(BOSS, [0.0, 0.0, 11.8], Z), split(BOSS, [0.0, 0.0, 12.5], Z)], &[];
 
     // a slanted split the rail crosses partway
@@ -808,14 +790,13 @@ rows! {
     box_across_short_round: Box, Round, [split(TOP, [39.7, 0.0, 0.0], X)], BOX_SHORT;
     box_across_short_chamfer: Box, Chamfer, [split(TOP, [39.7, 0.0, 0.0], X)], BOX_SHORT;
     cylrim_chord_round: CylRim, Round, [split(DISC, [13.5, 0.0, 0.0], X)], RIM_E2;
-    #[ignore = "PF2357: a chord of the top in the rim band; gap: the pin builds it"]
     cylrim_chord_chamfer: CylRim, Chamfer, [split(DISC, [13.5, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_round: CylRim, Round, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_chamfer: CylRim, Chamfer, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E2;
     cylrim_across_top_1pick_round: CylRim, Round, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E;
     cylrim_across_top_1pick_chamfer: CylRim, Chamfer, [split(DISC, [5.0, 0.0, 0.0], X)], RIM_E;
     cylrim_two_chords_round: CylRim, Round, [split(DISC, [13.0, 0.0, 0.0], X), split([13.8, 0.0, 20.0], [14.0, 0.0, 0.0], X)], RIM_E2;
-    #[ignore = "PF2357: a chord of the top in the rim band; parity: the pin fails too"]
+    #[ignore = "PF2357: two chords of the top in the rim band: Trim at the second chord once the lens is taken out (was Unrolled Blocked); parity: the pin fails too (TooLarge 0.99)"]
     cylrim_two_chords_chamfer: CylRim, Chamfer, [split(DISC, [13.0, 0.0, 0.0], X), split([13.8, 0.0, 20.0], [14.0, 0.0, 0.0], X)], RIM_E2;
 
     // two bands
@@ -872,7 +853,6 @@ rows! {
     bossfoot_none_chamfer2: BossFoot, Chamfer2, [], &[];
     bossfoot_1strip_chamfer2: BossFoot, Chamfer2, [split(BOSS, [0.0, 0.0, 11.5], Z)], &[];
     cylrim_none_chamfer2: CylRim, Chamfer2, [], &[];
-    #[ignore = "PF2372: the chamfer's along face, a strip of the split side, is lost by the plan (NotAlong); parity: the pin fails too"]
     cylrim_1strip_chamfer2: CylRim, Chamfer2, [split(SIDE, [0.0, 0.0, 18.5], Z)], &[];
     #[ignore = "PF2353: a split circle on the cylinder wall: AtSeam; parity: the pin fails too"]
     cylrim_slant_side_chamfer2: CylRim, Chamfer2, [split(SIDE, [0.0, 0.0, 17.0], [-0.05, 0.0, 1.0])], &[];
@@ -1171,4 +1151,70 @@ fn setback3_has_the_pin_s_volume_and_area() {
         "{volume}"
     );
     assert!((area - 5_043.442_619).abs() <= 1e-6, "{area}");
+}
+
+/// The plane faces and all faces of `base` split by `splits` and blended as `kind` on
+/// `picks`, and its outcome.
+fn faces_built(
+    base: Base,
+    splits: &[Split],
+    picks: &[[f64; 3]],
+    kind: Kind,
+) -> ([usize; 2], Outcome) {
+    let body = split_body(base, splits);
+    let edges = picked_sized(&body, picks, &[], size_of(base));
+    let made = blended(&body, &edges, kind, toward(base));
+    let faces = made.as_ref().map_or([0, 0], |m| {
+        let b = &m.done.body;
+        let planes = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count();
+        [planes, b.faces().len()]
+    });
+    (faces, outcome(made))
+}
+
+/// Row `PF2357` (the lens, `split_back`): the chord of the rim's top that lies wholly in the
+/// chamfer's band, cutting a lens off the top, is taken out for the blend and nothing of it
+/// is put back: the unsplit volume, the top one face. The rim keeps its two vertices, so the
+/// chamfer is three faces (cut there and at the side's seam): six faces, as the pin's.
+#[test]
+fn a_chord_in_the_chamfer_band_is_not_put_back() {
+    let (faces, got) = faces_built(
+        Base::CylRim,
+        &[split(DISC, [13.5, 0.0, 0.0], X)],
+        RIM_E2,
+        Kind::Chamfer,
+    );
+    let Outcome::Built { volume, .. } = got else {
+        panic!("not built: {got:?}");
+    };
+    let want = closed(Base::CylRim, Kind::Chamfer).unwrap();
+    assert!(
+        (volume - want).abs() <= 1e-9 * want,
+        "{volume}, want {want}"
+    );
+    assert_eq!(faces, [2, 6], "planes, faces");
+}
+
+/// Row `PF2357`: a chord across the top, past the chamfer's band, is taken out for the blend
+/// and its stretch outside the band put back: the top in two faces.
+#[test]
+fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
+    let (faces, got) = faces_built(
+        Base::CylRim,
+        &[split(DISC, [5.0, 0.0, 0.0], X)],
+        RIM_E2,
+        Kind::Chamfer,
+    );
+    let Outcome::Built { volume, .. } = got else {
+        panic!("not built: {got:?}");
+    };
+    let want = closed(Base::CylRim, Kind::Chamfer).unwrap();
+    assert!(
+        (volume - want).abs() <= 1e-9 * want,
+        "{volume}, want {want}"
+    );
+    assert_eq!(faces, [3, 7], "planes, faces");
 }

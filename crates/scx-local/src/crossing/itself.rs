@@ -339,6 +339,7 @@ fn resolve_face(
         sampled: None,
         fits: BTreeMap::new(),
         noded: Vec::new(),
+        node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
     };

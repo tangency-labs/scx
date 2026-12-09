@@ -179,27 +179,9 @@ mod tests {
     use crate::write::{Body, WriteOptions, write_bodies};
     use crate::{ReadOptions, import};
 
-    /// scx-repair's compressed-domain case: a sheet in `z = 0` bounded by a quarter circle of
-    /// radius `0.05` drawn as a cubic on `[0, 8e-5]` and two lines. The cubic's speed is so
-    /// high that test 14 fails it; reparametrizing it to `[0, 1]` is exact, so it heals at
-    /// the import's own accuracy.
-    fn compressed_sheet() -> Brep {
-        const R: f64 = 0.05;
-        const K: f64 = 0.552_284_749_8;
-        let t = 8e-5;
-        let knots = KnotVector::new(3, vec![0., 0., 0., 0., t, t, t, t]).unwrap();
-        let points = vec![
-            [0.0, 0.0, 0.0],
-            [R * K, 0.0, 0.0],
-            [R, R * (1.0 - K), 0.0],
-            [R, R, 0.0],
-        ];
-        let first = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-        let corners = [
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(R, R, 0.0),
-            Point3::new(0.0, R, 0.0),
-        ];
+    /// A sheet in `z = 0` bounded by `first` (from `corners[0]` to `corners[1]` over `over`)
+    /// and lines back through the other corners; no accuracy recorded (an import's).
+    fn sheet(first: &Curve, over: Extent1d, corners: &[Point3]) -> Brep {
         let mut d = Draft::new();
         let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
         let vs: Vec<VertexId> = corners
@@ -210,11 +192,12 @@ mod tests {
             Frame::new(Point3::ORIGIN, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.)).unwrap();
         let surface = Surface::Plane(Plane::new(frame));
         let res = Document::default().resolution();
+        let n = corners.len();
         let mut uses = Vec::new();
-        for k in 0..3 {
-            let (a, b) = (k, (k + 1) % 3);
+        for k in 0..n {
+            let (a, b) = (k, (k + 1) % n);
             let (curve, over) = if k == 0 {
-                (first.clone(), Extent1d::new(0.0, t).unwrap())
+                (first.clone(), over)
             } else {
                 let line = Line::new(corners[a], corners[b] - corners[a]).unwrap();
                 (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
@@ -248,6 +231,99 @@ mod tests {
             .0
     }
 
+    /// scx-repair's compressed-domain case: a sheet in `z = 0` bounded by a quarter circle of
+    /// radius `0.05` drawn as a cubic on `[0, 8e-5]` and two lines. The cubic's speed is so
+    /// high that test 14 fails it; reparametrizing it to `[0, 1]` is exact, so it heals at
+    /// the import's own accuracy.
+    fn compressed_sheet() -> Brep {
+        const R: f64 = 0.05;
+        const K: f64 = 0.552_284_749_8;
+        let t = 8e-5;
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., t, t, t, t]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [R * K, 0.0, 0.0],
+            [R, R * (1.0 - K), 0.0],
+            [R, R, 0.0],
+        ];
+        let first = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        sheet(
+            &first,
+            Extent1d::new(0.0, t).unwrap(),
+            &[
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(R, R, 0.0),
+                Point3::new(0.0, R, 0.0),
+            ],
+        )
+    }
+
+    /// scx-repair's narrow bump (PF2258): the edge from `(0, 0, 0)` to `(10, 0, 0)` a cubic on
+    /// `[0, 1]` with a bump of `2e-6` in `y` over knots `1e-6` apart about `1/2`, within the
+    /// zone (`1e-5`); its radius there (about `2.5e-5`) fails test 14 (tolerance about
+    /// `1e-3`), and the trim's test 13. Only a refit mends it at the import's accuracy.
+    fn bump_sheet() -> Brep {
+        let (a, w) = (2e-6, 1e-6);
+        let lerp = |t: f64| [10.0 * t, 0.0, 0.0];
+        let bump = |t: f64, dy: f64| [10.0 * t, dy, 0.0];
+        let knots = [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.25,
+            0.5 - 2.0 * w,
+            0.5 - w,
+            0.5,
+            0.5 + w,
+            0.5 + 2.0 * w,
+            0.75,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+        ];
+        let points = vec![
+            lerp(0.0),
+            lerp(0.08),
+            lerp(0.20),
+            lerp(0.35),
+            bump(0.5 - w, 0.3 * a),
+            bump(0.5, a),
+            bump(0.5 + w, 0.3 * a),
+            lerp(0.65),
+            lerp(0.80),
+            lerp(0.92),
+            lerp(1.0),
+        ];
+        let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+        let first = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
+        sheet(
+            &first,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            &[
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(10.0, 10.0, 0.0),
+                Point3::new(0.0, 10.0, 0.0),
+            ],
+        )
+    }
+
+    /// `body` written to a file and imported with healing, its one body.
+    fn round_trip(body: &Brep, cx: &mut Cx<'_>) -> Built {
+        let w = write_bodies(
+            "part",
+            &[Body::new("sheet", body)],
+            &WriteOptions::default(),
+            cx,
+        )
+        .unwrap();
+        let ex = scx_p21::parse(&w.text).unwrap().exchange;
+        let read = import(&ex, &ReadOptions::default().healing(), cx).unwrap();
+        read.built.into_iter().next().unwrap()
+    }
+
     /// PF2127: the sheet written and read back keeps its test 14 failure. Its import check is
     /// clean, so an import with healing on leaves it as built (a clean import is never read by
     /// the shape tests); the cusp step a faulty import runs heals it: fewer shape failures on
@@ -257,17 +333,7 @@ mod tests {
         let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
         let mut scratch = Scratch::default();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let body = compressed_sheet();
-        let w = write_bodies(
-            "part",
-            &[Body::new("arc", &body)],
-            &WriteOptions::default(),
-            &mut cx,
-        )
-        .unwrap();
-        let ex = scx_p21::parse(&w.text).unwrap().exchange;
-        let read = import(&ex, &ReadOptions::default().healing(), &mut cx).unwrap();
-        let b = read.built.into_iter().next().unwrap();
+        let b = round_trip(&compressed_sheet(), &mut cx);
         assert!(b.findings.list.is_empty(), "{:?}", b.findings);
         assert!(
             b.notes
@@ -291,5 +357,54 @@ mod tests {
         assert!(!after.list.iter().any(cusp), "{after:?}");
         assert!(h.findings.list.is_empty(), "{:?}", h.findings);
         assert_eq!(h.edges.len(), 3);
+    }
+
+    /// PF2258, a refit at the import's accuracy: the narrow bump written and read back keeps
+    /// its test 14 failure (the import check is clean, so the cusp step is run as a faulty
+    /// import runs it). No exact edit mends it (the interval is the edge's length, a split
+    /// leaves sharp pieces), so the refit within the zone takes the bump out and the trim
+    /// sync gives the use the candidate's own pcurve: fewer shape failures on the edge, the
+    /// shapes clean after, no import finding, the edge kept (not split) with a new curve.
+    /// Refused on main: no fit of the pin's traces followed the refit within the zone.
+    #[test]
+    fn a_refit_at_import_accuracy_heals_with_its_trim() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = round_trip(&bump_sheet(), &mut cx);
+        assert!(b.findings.list.is_empty(), "{:?}", b.findings);
+        let shapes = scx_check::shapes(&b.body, &[], &mut cx).unwrap();
+        assert!(shapes.list.iter().any(cusp), "{shapes:?}");
+        let before: Vec<Curve> = b
+            .body
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+                EdgeShape::Collapsed => None,
+            })
+            .collect();
+        let h = cusps_healed(b, &mut cx);
+        let note = h
+            .notes
+            .iter()
+            .find_map(|n| match *n {
+                Note::CuspsHealed { before, after } => Some((before, after)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(note.1 < note.0, "{note:?}");
+        let after = scx_check::shapes(&h.body, &[], &mut cx).unwrap();
+        assert!(after.is_clean(), "{after:?}");
+        assert!(h.findings.list.is_empty(), "{:?}", h.findings);
+        assert_eq!(h.body.edges().len(), 4);
+        let changed = h
+            .body
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, .. } => !before.contains(curve),
+                EdgeShape::Collapsed => false,
+            })
+            .count();
+        assert_eq!(changed, 1);
     }
 }

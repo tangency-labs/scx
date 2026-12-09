@@ -672,24 +672,33 @@ fn across_seams_the_groove_s_link_starts_from_its_join_on_the_round_s_run() {
     }
 }
 
-/// Row `PF2489`: the chain alone planned across smooth seams, every crossing settled, as the
-/// pin's ordinary blend builds it (27 faces with the window). Today the plan refuses where the
-/// slope's link, traced on the round beside it at its middle, leaves onto the slope across
-/// their seam, and the insert builds no plan across seams.
+/// Row `PF2489`: the chain alone planned across smooth seams, walked from either end, every
+/// crossing settled. The slope's link is traced on the round beside the slope at its middle
+/// (its foot off the slope there); its round rail crosses back onto the slope part way to the
+/// chain's open end, and rolls on there to that end (row `PF1157`'s part-way roll-on, which
+/// the plan across seams did not read, so it refused `RollOn` onto the slope); toward the
+/// round's link it crosses onto the groove, where the round's link's run lies, and rolls on
+/// to that run at their join (no overflow, as onto a face that holds the join).
 #[test]
-#[ignore = "PF2489: the plan across seams of 18823's chain refuses RollOn on the slope's link"]
 fn across_seams_the_chain_is_planned_whole() {
     let (s, top) = (1.65, 5.1);
     let b = part(s, top);
-    let (edges, _) = links(&b);
-    let ask = BlendAsk {
-        edges: edges.to_vec(),
-        size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
-        section: Section::Chord,
-    };
+    let ([slope, round, groove], _) = links(&b);
     let tol = Document::default().resolution().approx();
-    let plan =
-        scx_blend::plan_across_seams(&b, &[ask], tol, &mut Budget::unlimited(), &Stop::new())
-            .unwrap();
-    assert!(plan.overflows().is_empty(), "{:?}", plan.overflows());
+    for edges in [vec![slope, round, groove], vec![groove, round, slope]] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
+            section: Section::Chord,
+        };
+        let plan =
+            scx_blend::plan_across_seams(&b, &[ask], tol, &mut Budget::unlimited(), &Stop::new())
+                .unwrap_or_else(|e| panic!("{edges:?}: {e:?}"));
+        assert!(
+            plan.overflows().is_empty(),
+            "{edges:?}: {:?}",
+            plan.overflows()
+        );
+        assert!(plan.on_neighbours(), "{edges:?}");
+    }
 }

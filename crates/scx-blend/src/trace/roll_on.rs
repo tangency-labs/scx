@@ -856,14 +856,26 @@ pub(crate) fn to_end(
 /// `runs[k]`'s piece past `at` rolls on to ([`piece`]); `None` where there is none. No
 /// marching: the piece itself is traced only when the chain's own faces are built.
 pub(crate) fn next_of(body: &Brep, runs: &[Run], k: usize, at: Crossing) -> Option<usize> {
+    next_on(body, runs, k, at.onto, at.vertex)
+}
+
+/// [`next_of`] for a crossing onto `onto` toward `vertex`: the run of the chain's other link
+/// at `vertex` that lies on `onto`.
+pub(crate) fn next_on(
+    body: &Brep,
+    runs: &[Run],
+    k: usize,
+    onto: FaceId,
+    vertex: VertexId,
+) -> Option<usize> {
     let run = runs.get(k)?;
     runs.iter().enumerate().position(|(i, r)| {
         i != k
             && r.edge() != run.edge()
-            && r.faces().contains(&at.onto)
+            && r.faces().contains(&onto)
             && body
                 .edge(r.edge())
-                .is_some_and(|x| x.ends().contains(&at.vertex))
+                .is_some_and(|x| x.ends().contains(&vertex))
     })
 }
 

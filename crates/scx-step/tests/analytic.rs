@@ -19,7 +19,9 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Document, EdgeShape, FaceSide, PcurveWriteError, UseGeom};
+use scx_brep::{
+    Document, EdgeShape, FaceSide, FinishCause, PcurveWriteError, StructureCause, UseGeom,
+};
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
 use scx_mass::{RelAccuracy, area, volume};
@@ -4096,4 +4098,194 @@ fn the_barrel_halves_on_their_nets_are_one_revolution() {
     let flatter = walls([([20.0, 0.0], 1.0), ([22.0, 15.0], 1.0), ([20.0, 30.0], 1.0)]);
     assert_eq!(flatter.len(), 2);
     assert!(!same(&barrel[0], &flatter[0]));
+}
+
+/// A wall [0, 1] x [0, 10] x [0, 10] and a floor plate [1, 11] x [0, 10] x [-1, 0] written as
+/// one closed shell touching itself along the line x = 1, z = 0, the way a system that keeps a
+/// self-touch's two sides apart writes it: each box with an `EDGE_CURVE` of its own along the
+/// line, between the same two `VERTEX_POINT`s. With `respelled` the plate's copy is on a
+/// `LINE` of its own through (1, -5, 0), the same line in another parameterisation, so the
+/// copies are not one curve over one interval (PF1070's exact copies); else both copies are
+/// written alike.
+fn pinched(respelled: bool, shared: bool) -> Exchange {
+    let mut w = W::default();
+    // A box's corner `i` is its VERTEX_POINT `first + 2 (i + 1)` (a point, then the vertex).
+    let vertex = |first: u64, i: u64| first + 2 * (i + 1);
+    let wall_first = w.n;
+    let mut faces = box_faces(
+        &mut w,
+        [0., 0., 0.],
+        [1., 10., 10.],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let plate_first = w.n;
+    let plate = box_faces(
+        &mut w,
+        [1., 0., -1.],
+        [11., 10., 0.],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let line = if respelled {
+        let o = w.pt([1., -5., 0.]);
+        let d = w.dir([0., 1., 0.]);
+        let v = w.add(format!("VECTOR('',#{d},1.)"));
+        Some(w.add(format!("LINE('',#{o},#{v})")))
+    } else {
+        None
+    };
+    // The wall's corners (1, 0, 0) and (1, 10, 0) are its 1 and 3, the plate's 4 and 6.
+    let ends = [
+        (vertex(plate_first, 4), vertex(wall_first, 1)),
+        (vertex(plate_first, 6), vertex(wall_first, 3)),
+    ];
+    let mut s = String::new();
+    for text in w.s.lines() {
+        let mut text = text.to_owned();
+        if text.contains("EDGE_CURVE") {
+            let copy = text.contains(&format!(",#{},#{},", ends[0].0, ends[1].0));
+            if shared {
+                for (p, q) in ends {
+                    text = text.replace(&format!(",#{p},"), &format!(",#{q},"));
+                }
+            }
+            if let (true, Some(l)) = (copy, line) {
+                let (head, tail) = text.rsplit_once(",#").unwrap();
+                let (_, sense) = tail.split_once(',').unwrap();
+                text = format!("{head},#{l},{sense}");
+            }
+        }
+        s.push_str(&text);
+        s.push('\n');
+    }
+    w.s = s;
+    faces.extend(plate);
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('pinched',#{shell})"));
+    w.file(&[solid])
+}
+
+/// PF2257 (the pin's `glue_self_touching_edges`, which every pin Boolean runs on its
+/// operands): a solid written with two copies of the line it touches itself along is built as
+/// scx spells it, one edge of four fins, and the full check finds no edge held twice: 12
+/// faces, 23 edges, 14 vertices, volume 100 + 100. Copies written alike are one edge as they
+/// are read (PF1070); copies on two spellings of the line are joined after the assembly
+/// ([`scx_stitch::join_touching`]), noted [`Note::CopiesJoined`].
+#[test]
+fn a_solid_written_with_two_copies_of_its_touch_line_is_one_edge_of_four_fins() {
+    for respelled in [false, true] {
+        let b =
+            try_built(&pinched(respelled, true)).unwrap_or_else(|e| panic!("{respelled}: {e:?}"));
+        assert_eq!(counts(&b)[2..], [12, 23, 14], "{respelled}");
+        assert!(
+            b.findings.list.is_empty(),
+            "{respelled}: {:?}",
+            b.findings.list
+        );
+        assert_eq!(b.body.edges().filter(|e| e.fins().len() == 4).count(), 1);
+        let full = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap()
+        };
+        assert!(full.list.is_empty(), "{respelled}: {:?}", full.list);
+        let joined = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::CopiesJoined { .. }))
+            .count();
+        assert_eq!(joined, usize::from(respelled), "{respelled}: {:?}", b.notes);
+        // Both copies' entities name the one edge.
+        let line: Vec<_> = b
+            .edges
+            .iter()
+            .filter(|e| b.body.edge(e.1).is_some_and(|g| g.fins().len() == 4))
+            .collect();
+        assert_eq!(line.len(), 2, "{respelled}: {line:?}");
+        near(vol(&b), 200.0);
+    }
+}
+
+/// PF2514: #26967's wall and plate as one closed shell whose two sides each keep their own
+/// `VERTEX_POINT`s at the ends of the touch line and their own copy of it (split ends), the
+/// copy written alike or respelled. As written the shell is in pieces; the pin's healed read
+/// makes the vertices one (12 faces, 24 edges, 14 vertices, its check clean, volume 200).
+/// Each piece is built as a lump and the copies joined: one edge of four fins, 12 faces,
+/// 23 edges, 14 vertices, the import and the full check clean, volume 100 + 100.
+#[test]
+fn a_shell_in_pieces_touching_along_a_line_with_split_ends_is_one_edge_of_four_fins() {
+    for respelled in [false, true] {
+        let b =
+            try_built(&pinched(respelled, false)).unwrap_or_else(|e| panic!("{respelled}: {e:?}"));
+        assert_eq!(counts(&b), [3, 3, 12, 23, 14], "{respelled}");
+        assert!(
+            b.findings.list.is_empty(),
+            "{respelled}: {:?}",
+            b.findings.list
+        );
+        assert_eq!(b.body.edges().filter(|e| e.fins().len() == 4).count(), 1);
+        let full = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&b.body, &mut cx, scx_check::Scope::Full).unwrap()
+        };
+        assert!(full.list.is_empty(), "{respelled}: {:?}", full.list);
+        let joined = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::CopiesJoined { .. }))
+            .count();
+        assert_eq!(joined, 1, "{respelled}: {:?}", b.notes);
+        // Both sides' vertices at each end name one vertex.
+        let mut at: Vec<_> = b.vertices.iter().map(|v| v.1).collect();
+        at.sort_unstable();
+        at.dedup();
+        assert_eq!((b.vertices.len(), at.len()), (16, 14), "{respelled}");
+        near(vol(&b), 200.0);
+    }
+}
+
+/// PF2514's negatives, two boxes written as one closed shell, each with its own vertices:
+/// refused as a shell in pieces, as before. Apart (the plate 2 mm off the wall), the pieces
+/// touch nowhere and nothing is split (the pin builds it with its own check failing the
+/// shell's tests). Meeting at a corner only, the pieces touch and are built as lumps, but
+/// there is no copy to join, so the join links nothing and the build refuses the shell.
+#[test]
+fn a_shell_in_pieces_not_touching_along_a_line_is_refused_as_not_connected() {
+    for (name, plate) in [("apart", [3., 0., -1.]), ("corner", [1., 10., -1.])] {
+        let mut w = W::default();
+        let mut faces = box_faces(
+            &mut w,
+            [0., 0., 0.],
+            [1., 10., 10.],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let far = [plate[0] + 10., plate[1] + 10., plate[2] + 1.];
+        faces.extend(box_faces(
+            &mut w,
+            plate,
+            far,
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        ));
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('{name}',#{shell})"));
+        let r = try_built(&w.file(&[solid]));
+        assert!(
+            matches!(
+                r,
+                Err(BuildError::Unfinished(FinishCause::Structure(
+                    StructureCause::ShellNotConnected { .. }
+                )))
+            ),
+            "{name}: {:?}",
+            r.map(|b| counts(&b))
+        );
+    }
 }
