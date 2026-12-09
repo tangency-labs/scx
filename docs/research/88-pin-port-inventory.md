@@ -69086,6 +69086,14 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape:
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
 
+## split-band-1 slice 3 as built (12-06, area-split-band-1-3): a split put back across a G2 rail (PF2351)
+
+- **Cause.** box_slant_g2: `split_back` takes the slanted split out for the G2 round and imprints its line back on the top (`scx_boolean::imprint_curves`). The G2 round's rail on the top is a curved NURBS edge, and the plane route's merged points refused a point placed on such an edge through its foot (`Unsupported Nurbs EdgeFoot`, "not read here yet"). The Boolean itself already places such points and records what it builds from them owing `Owed::NurbsEdgeFoot` (80 `BO23k`), as the pin drops the point on the curve.
+- **Change (scx-boolean `imprint_curves`).** `merged` keeps the foot on a curved NURBS edge and collects that edge; `imprint_kept` passes the set to stage 5 as the face pair's `feet`, so `Imprint::record_sampled` records the pieces owing `NurbsEdgeFoot`, exactly as the Boolean does. The uv route passes none (it places no edge feet).
+- **Lines moved (split suite).** box_slant_g2 built, Full-clean, at the closed form (parity row: the pin fails it). corner3_slant_top_chamfer2 is ruled a parity refusal (12-09, coordinator): the split ends on an asked edge and is kept for a chamfer; own_splits for chamfers goes beyond the pin and is in PF2509 (tier L). PF2351 has no other row left.
+- Mapping: none (the pin's sampled edge-foot drop, already the Boolean's; no ledger row moves).
+- Tests: box_slant_g2 un-ignored; + scx-blend `split_invariance::the_slanted_split_put_back_across_a_g2_rail_owes_its_foot` (the body has an edge owing `NurbsEdgeFoot`). None removed.
+- sampled: scx-boolean imprint_curves.rs `merged` (edge foot on a curved NURBS edge), `Owed::NurbsEdgeFoot` (existing tag, the same proof the Boolean owes: a point dropped on a curved NURBS edge, pin's foot drop); cases box_slant_g2. A certified foot exists, but what stage 5 builds through it is not proved, as in the Boolean. retries: none. slow-downs: none (a refused case now builds; one edge foot per merged point, as before). solidcore bugs: none. pin-shape: none.
 ## PF2487 as built (12-09, area-shell-slot-loft-1): a loose branch refused only where it is taken
 The pin's #26579 engine case (a 40x20 slot lofted to a circle r8 at z 20, shelled with the bottom open) refused at
 t 2 with `Replace` `Section { edge 2, cause: Uncertified }`. Traced to its decision:

@@ -30,6 +30,7 @@
 //!    inside the face; each kept stretch a section with its pcurve; stage 5 cuts the face.
 
 use core::f64::consts::TAU;
+use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Face, UseGeom, UvSide, VertexId};
@@ -168,7 +169,7 @@ pub(super) fn imprint_uv(
         }
     }
     let points = merged(body, view, &marks);
-    imprint_kept(body, face, points, &kept, cx, budget)
+    imprint_kept(body, face, (points, BTreeSet::new()), &kept, cx, budget)
 }
 
 /// Each curve's span and pcurve on the face's surface.
