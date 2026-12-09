@@ -133,7 +133,9 @@
 //! and has it on its right seen along `n` (row `PF1502`, the smooth joints at rig 17346's
 //! corner patches). Two domains
 //! on opposite sides of two curves meet only between the curves, and each trim lies within
-//! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened): a point
+//! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened; where the
+//! pair's band along `E` was proved with both trims measured closer, the larger of those
+//! certified bounds, `band` module doc, "Measured edges", row `PF2436`): a point
 //! of both faces off that band would have to lie over both domains, which do not meet there.
 //! A point over the band is within `2 acc` of `E`'s projection in the plane, so within
 //! `acc + 2 acc g` of `E` in space, `g` the larger slope bound `sqrt(1 + |grad h|^2)`. The
@@ -842,11 +844,14 @@ fn edge_ball(
     cone: &Dirs,
     m: Reach,
     centred: &dyn Fn() -> Option<f64>,
+    trims: &[(EdgeId, f64)],
 ) -> Option<Local> {
     let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
+    let measured = trims.iter().find(|(e, _)| *e == id).map(|&(_, t)| t);
     let band = body
         .edge(id)
         .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+        .map(|b| measured.map_or(b, |t| t.min(b)))
         .filter(|b| b.is_finite())?;
     let bound = |slope: f64| {
         let b = m
@@ -909,6 +914,7 @@ pub(super) fn local(
     allowed: f64,
     claim: f64,
     least: f64,
+    trims: &[(EdgeId, f64)],
 ) -> Local {
     // The room the inner disc's bound has (module doc, "The inner disc").
     let room = allowed - gap;
@@ -1114,6 +1120,7 @@ pub(super) fn local(
             &all,
             reach,
             &centred,
+            trims,
         ) {
             return ball;
         }
@@ -1247,6 +1254,7 @@ pub(super) fn local(
         &cone_dirs,
         reach,
         &centred,
+        trims,
     ) {
         return ball;
     }
@@ -2473,6 +2481,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
+                &[],
             )
         };
         let Some(&q0) = quads.first() else {
@@ -2534,6 +2543,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 least,
+                &[],
             );
             let Local::Ball { r, inner, .. } = l else {
                 panic!("no ball at least {least:e}: {l:?}")
@@ -2582,6 +2592,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
+            &[],
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -2642,6 +2653,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
+            &[],
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -2862,6 +2874,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
+                &[],
             ) {
                 Local::Ball { inner, .. } => {
                     assert!(inner <= 1e-5, "{inner:e}");

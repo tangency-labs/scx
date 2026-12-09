@@ -739,6 +739,12 @@ pub(crate) fn run(
             let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
             let (t_end, how) = match first {
                 Some(h) => {
+                    if !left_past_tolerance(ask, rail, &hits, h, dir, &cands, bound, budget, stop)?
+                    {
+                        // a dip within the tolerance may be a touch (the grazing rule, row
+                        // `PF2434`): the general trace decides it, holding its feet there
+                        return Ok(None);
+                    }
                     if pole.is_some() {
                         // a rail that leaves its face while the other stands at a pole:
                         // the face's end there is not built in closed form
@@ -1779,6 +1785,46 @@ fn crossings(
         }
     }
     Ok(Some(out))
+}
+
+/// Whether rail `rail`, crossing out of its face at `h` (along `dir`), is certified past the
+/// tolerance of the face's boundary before it comes back (ruling 12-09 on grazing touches,
+/// row `PF2434`): an exit counts only where a foot is past the tolerance. Where a later hit
+/// along `dir` brings the rail back, the rail's point halfway between is read against every
+/// candidate edge `cands`: within the tolerance, the run's `bound` and the edge's accuracy of
+/// one of them (the foot of its curve, inside its interval or not), the dip is not certified
+/// past it. A rail with no later hit leaves for good.
+#[allow(clippy::too_many_arguments)]
+fn left_past_tolerance(
+    ask: &Ask<'_, '_>,
+    rail: &Curve,
+    hits: &[Crossing],
+    h: &Crossing,
+    dir: f64,
+    cands: &[&Candidate<'_>],
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let back = hits
+        .iter()
+        .filter(|x| dir * (x.t - h.t) > x.delta + h.delta)
+        .min_by(|a, b| (dir * a.t).total_cmp(&(dir * b.t)));
+    let Some(back) = back else {
+        return Ok(true);
+    };
+    let p = rail.point(0.5 * (h.t + back.t));
+    for c in cands {
+        budget.charge(1)?;
+        let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
+            return Ok(false);
+        };
+        let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
+        if !(inv.foot().distance > ask.tol + bound + c.accuracy) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The crossing a hit at an open limit of `reach` stands for, where that lies inside it.

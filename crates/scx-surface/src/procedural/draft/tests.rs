@@ -476,3 +476,39 @@ fn an_iso_u_line_reads_the_jet_bit_for_bit() {
         }
     }
 }
+
+/// The cubic Bézier side of the L-step profile of row `PF2052` (bulge 2), from `(5, -8)` to
+/// `(5, 8)`.
+fn step_cubic() -> Curve {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let s = 241f64.sqrt();
+    let pts = vec![
+        [5.0, -8.0, 0.0],
+        [7.0, -8.0, 0.0],
+        [5.0 + 30.0 / s, 8.0 - 8.0 / s, 0.0],
+        [5.0, 8.0, 0.0],
+    ];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// The definition is affine in `v`, so the net is one span in `v`, its two rows the bottom
+/// and top lines, and only `u` is split (module docs). Row `PF2052`: the enclosures over a
+/// wide first box held `n(u)` as the whole line, its `v` partials too, and the search halved
+/// `v` as well (29 spans on the L-step's cubic, every later round 29 times the cells).
+#[test]
+fn the_net_is_one_span_in_height() {
+    let walls = [
+        wall(&step_cubic(), ext(0.0, 1.0), -fmath::tan(0.05), 12.0).unwrap(),
+        wall(&step_cubic(), ext(0.0, 1.0), 0.0, 12.0).unwrap(),
+        wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap(),
+        wall(&ellipse(4.0, 2.0, Sense::Forward), ext(0.0, TAU), 0.3, 3.0).unwrap(),
+        wall(&nurbs_quarter(3.0), ext(0.0, 1.0), 0.4, 5.0).unwrap(),
+    ];
+    for s in &walls {
+        let v = s.net().knots(ParamAxis::V);
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(matches!(s.proof(), NetProof::Certified { .. }));
+        assert!(s.bound() <= res().approx().mm());
+        net_within(s);
+    }
+}
