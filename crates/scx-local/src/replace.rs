@@ -3221,6 +3221,9 @@ impl Work<'_, '_> {
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
         cands.sort_by_key(|(rank, c, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
+        // told apart first by how far each lies past the faces' own domains (row PF2571).
+        let touching = self.touching_at(&faces, old)?;
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // Two hits as far from the old point as each other (a line cutting a circle either
@@ -3243,7 +3246,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                match self.hit_contact(c, &s, (old, run.as_ref()), &prefer, corners) {
+                match self.hit_contact(c, &s, (old, run.as_ref()), (&prefer, &touching), corners) {
                     Ok(Some((p, HitContact::Crossing))) => {
                         found = Some(p);
                         break 'cands;
@@ -3465,7 +3468,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, (old, None), prefer.as_slice(), corners)?
+            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[]), corners)?
             .map(|(p, _)| p))
     }
 
@@ -3474,17 +3477,53 @@ impl Work<'_, '_> {
     /// the interval of an unchanged edge of a curved face that stays, hits on the run come
     /// first: a surface that crosses the face's arc cuts the face back there (a plane turned
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
+    /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
+    /// whose lead in nearness is less than how much farther it lies past those faces' own
+    /// domains gives way first (row PF2571).
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
         (old, run): (Point3, Option<&Extent1d>),
-        prefer: &[Point3],
+        (prefer, touching): (&[Point3], &[FaceId]),
         corners: &[Point3; 8],
     ) -> Result<Option<(Point3, HitContact)>, LocalError> {
-        let Some(hits) = self.crossings(c, s, old, corners)? else {
+        let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
+        // Where two moved faces touch at the vertex their offsets' meet is near tangent, and
+        // the faces' continuations past their sides can meet it again beside it (a second
+        // strand joined to the meet's in a V at the continuations' joint, the slot loft's
+        // corner rulings at the open bottom, PF2571): both strands cross the vertex's third
+        // surface close together, and nearness to the old point cannot tell them apart. The
+        // rule, in mm: a hit gives way to another that lies less far past the two faces' own
+        // domains (the larger of the two faces' overruns, `Self::past_own`) by more than the
+        // resolution, when its lead in nearness to the old point is less than that extra
+        // overrun. A hit far nearer than it overruns stays (a vertex the move carries past
+        // its faces' old domains, the tee's round, PF2571), and hits that overrun alike all
+        // stay: the order below decides among the rest as before (on the run, nearest the
+        // old point, `prefer`).
+        if !touching.is_empty() && hits.len() > 1 {
+            let mut past = Vec::with_capacity(hits.len());
+            for (_, p, _) in &hits {
+                let mut worst = 0.0_f64;
+                for &f in touching {
+                    worst = worst.max(self.past_own(f, *p)?);
+                }
+                past.push((worst, p.distance(old)));
+            }
+            let tol = self.tol;
+            let gives_way = |&(over, near): &(f64, f64)| {
+                past.iter()
+                    .any(|&(o, n)| over - o > tol && n - near < over - o)
+            };
+            let mut keep = past
+                .iter()
+                .map(|x| !gives_way(x))
+                .collect::<Vec<_>>()
+                .into_iter();
+            hits.retain(|_| keep.next().unwrap_or(true));
+        }
         let mut on_run = Vec::new();
         let points: Vec<(Point3, HitContact)> = hits
             .into_iter()
@@ -3521,6 +3560,57 @@ impl Work<'_, '_> {
             by = q;
         }
         Ok(best)
+    }
+
+    /// The two moved faces of `faces` (those given new surfaces) where they are exactly two
+    /// and their old surfaces are tangent at the old vertex `old` (the sine between their
+    /// normals within [`SQUARE`], as [`Self::run_against_faces`] reads a touch); else none.
+    fn touching_at(
+        &mut self,
+        faces: &BTreeSet<FaceId>,
+        old: Point3,
+    ) -> Result<Vec<FaceId>, LocalError> {
+        let moved: Vec<FaceId> = faces
+            .iter()
+            .copied()
+            .filter(|f| self.new.contains_key(f))
+            .collect();
+        let &[a, b] = moved.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let mut normal = |f: FaceId| -> Result<Option<Vec3>, LocalError> {
+            let Some(s) = self.body.face(f).map(|x| x.surface().clone()) else {
+                return Ok(None);
+            };
+            let (uv, _) = self.foot(&s, old)?;
+            Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+        };
+        let (Some(na), Some(nb)) = (normal(a)?, normal(b)?) else {
+            return Ok(Vec::new());
+        };
+        Ok(if na.cross(nb).length() <= SQUARE {
+            moved
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// How far `p` lies past face `f`'s own domain on its new surface, in mm: its foot's
+    /// overrun of the face's uv box along each parameter, times the surface's speed there.
+    fn past_own(&mut self, f: FaceId, p: Point3) -> Result<f64, LocalError> {
+        let Some(bx) = self.body.face(f).and_then(Face::uv_box) else {
+            return Ok(0.0);
+        };
+        let s = self.surface_of(f)?.clone();
+        let (uv, _) = self.foot(&s, p)?;
+        let j = s.jet::<1>(uv, SIDES);
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            return Ok(0.0);
+        };
+        let d = s.domain();
+        let du = overrun(uv.x, (bx.x_min(), bx.x_max()), d.u.period());
+        let dv = overrun(uv.y, (bx.y_min(), bx.y_max()), d.v.period());
+        Ok(du * su.length() + dv * sv.length())
     }
 
     /// Every point where `c` crosses `s` over the work box, nearest `old` first (overlaps
@@ -4261,6 +4351,19 @@ pub(crate) fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d
         ParamDomain::AtLeast { from, .. } => Extent1d::new(from, (hi + m).max(from + m)),
         ParamDomain::AtMost { to, .. } => Extent1d::new((lo - m).min(to - m), to),
         ParamDomain::Unbounded => Extent1d::new(lo - m, hi + m),
+    }
+}
+
+/// How far `t` lies outside `[lo, hi]`, taken round `period` where the parameter repeats (the
+/// nearest turn of `t` to the interval).
+fn overrun(t: f64, (lo, hi): (f64, f64), period: Option<f64>) -> f64 {
+    let past = |t: f64| (lo - t).max(t - hi).max(0.0);
+    match period {
+        Some(p) if p > 0.0 => {
+            let t = lo + (t - lo).rem_euclid(p);
+            past(t).min(past(t - p))
+        }
+        _ => past(t),
     }
 }
 

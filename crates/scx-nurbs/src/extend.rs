@@ -529,4 +529,161 @@ mod tests {
         let (_, none) = curves.extended_bounded(ext(0.0, 0.3), 1e-9).unwrap();
         assert_eq!(none, 1e-9);
     }
+
+    /// An exact fraction (`i128` over a positive `i128`), for the continuation's blossom in
+    /// rational arithmetic.
+    #[derive(Clone, Copy)]
+    struct Frac(i128, i128);
+
+    fn gcd(a: i128, b: i128) -> i128 {
+        if b == 0 { a.abs() } else { gcd(b, a % b) }
+    }
+
+    impl Frac {
+        fn new(n: i128, d: i128) -> Self {
+            let g = gcd(n, d).max(1) * d.signum();
+            Self(n / g, d / g)
+        }
+
+        /// The exact value of a double of few bits (the tests' data are dyadic fractions).
+        fn of(x: f64) -> Self {
+            if x == 0.0 {
+                return Self::new(0, 1);
+            }
+            let bits = x.to_bits();
+            let exp = i32::try_from((bits >> 52) & 0x7ff).unwrap();
+            let frac = i128::from(bits & ((1 << 52) - 1));
+            let (mant, e) = if exp == 0 {
+                (frac, -1074)
+            } else {
+                (frac | (1 << 52), exp - 1075)
+            };
+            let mant = if x < 0.0 { -mant } else { mant };
+            if e >= 0 {
+                Self::new(mant << e, 1)
+            } else {
+                Self::new(mant, 1_i128 << (-e))
+            }
+        }
+
+        fn add(self, o: Self) -> Self {
+            Self::new(self.0 * o.1 + o.0 * self.1, self.1 * o.1)
+        }
+
+        fn sub(self, o: Self) -> Self {
+            self.add(Self(-o.0, o.1))
+        }
+
+        fn mul(self, o: Self) -> Self {
+            Self::new(self.0 * o.0, self.1 * o.1)
+        }
+
+        fn div(self, o: Self) -> Self {
+            Self::new(self.0 * o.1, self.1 * o.0)
+        }
+
+        /// The nearest double (the fractions here are of a few bits over small denominators).
+        #[allow(clippy::cast_precision_loss)]
+        fn to_f64(self) -> f64 {
+            self.0 as f64 / self.1 as f64
+        }
+    }
+
+    /// The blossom at `args` of the polynomial with Bezier coefficients `h` on `[lo, hi]`, in
+    /// exact arithmetic: `sum_j h_j e_j(s)`, `e_j` the sum over the `j`-subsets of
+    /// the arguments of the product of `s_i` over the subset and `1 - s_i` outside it,
+    /// `s_i = (args_i - lo) / (hi - lo)`. No de Boor recurrence.
+    fn exact_blossom(h: &[Frac], lo: f64, hi: f64, args: &[f64]) -> Frac {
+        let p = args.len();
+        let one = Frac::new(1, 1);
+        let s: Vec<Frac> = args
+            .iter()
+            .map(|&t| {
+                Frac::of(t)
+                    .sub(Frac::of(lo))
+                    .div(Frac::of(hi).sub(Frac::of(lo)))
+            })
+            .collect();
+        let mut total = Frac::new(0, 1);
+        for mask in 0..1_usize << p {
+            let mut term = one;
+            for (i, &si) in s.iter().enumerate() {
+                term = term.mul(if mask >> i & 1 == 1 { si } else { one.sub(si) });
+            }
+            let j = mask.count_ones() as usize;
+            total = total.add(term.mul(h[j]));
+        }
+        total
+    }
+
+    /// A rational Bezier piece of `degree` on `[0, 0.75]` continued past both ends: every
+    /// new homogeneous point (`w P` and `w`, as stored) is the polynomial's blossom at its
+    /// knot window, in exact rational arithmetic, within the running bound; the old net is
+    /// kept bit for bit. The piece's length is not a power of two, so the de Boor levels
+    /// round.
+    #[test]
+    fn a_rational_continuation_is_the_exact_blossom_within_the_bound() {
+        let cases: [(usize, Vec<[f64; 2]>, Vec<f64>); 2] = [
+            // a conic
+            (
+                2,
+                vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                vec![1.0, 0.5, 1.0],
+            ),
+            (
+                3,
+                vec![[0.0, 0.0], [0.5, 1.5], [2.0, 1.0], [3.0, -0.25]],
+                vec![1.0, 0.875, 1.125, 1.0],
+            ),
+        ];
+        for (degree, points, weights) in cases {
+            let (lo, hi) = (0.0, 0.75);
+            let mut knots = vec![lo; degree + 1];
+            knots.extend(vec![hi; degree + 1]);
+            let c = NurbsCurve::new(
+                KnotVector::new(degree, knots).unwrap(),
+                points,
+                Some(weights),
+            )
+            .unwrap();
+            let (wp, w) = (c.weighted_points().unwrap(), c.weights().unwrap());
+            // the homogeneous coefficients of each coordinate, and of the weight
+            let hom: Vec<Vec<Frac>> = (0..3)
+                .map(|k| {
+                    (0..=degree)
+                        .map(|i| Frac::of(if k < 2 { wp[i][k] } else { w[i] }))
+                        .collect()
+                })
+                .collect();
+            for (to, err) in [
+                (ext(-0.5, 1.0), 0.0),
+                (ext(0.0, 1.125), 1e-9),
+                (ext(-0.5, 0.75), 0.0),
+            ] {
+                let curves = CompatibleCurves::from_curves(core::slice::from_ref(&c)).unwrap();
+                let (x, bound) = curves.extended_bounded(to, err).unwrap();
+                let e = x.curve(0).unwrap();
+                assert!(bound >= err && bound < 1e-6, "{degree} {to:?}: {bound}");
+                let u = e.knots();
+                let (ewp, ew) = (e.weighted_points().unwrap(), e.weights().unwrap());
+                let mut worst = 0.0_f64;
+                for i in 0..ew.len() {
+                    // the knot window of point `i`
+                    let args = &u[i + 1..=i + degree];
+                    let got = [ewp[i][0], ewp[i][1], ew[i]];
+                    for (k, g) in got.iter().enumerate() {
+                        let want = exact_blossom(&hom[k], lo, hi, args).to_f64();
+                        worst = worst.max((g - want).abs());
+                        assert!(
+                            (g - want).abs() <= bound + 4.0 * f64::EPSILON * want.abs(),
+                            "{degree} {to:?} point {i} coordinate {k}: {g} against {want} (bound {bound})"
+                        );
+                    }
+                }
+                assert!(worst <= bound, "{degree} {to:?}: {worst} against {bound}");
+                // the weights stay positive (a conic's denominator) over the new domain
+                assert!(ew.iter().all(|&w| w > 0.0));
+            }
+        }
+    }
 }
