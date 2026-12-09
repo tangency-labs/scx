@@ -68,6 +68,7 @@ mod seam_hair;
 mod seam_past_top;
 mod seam_slits;
 mod seam_start;
+mod seam_vertex_ball;
 mod section;
 mod section_regions;
 mod shifted_corner;
