@@ -28,16 +28,23 @@
 //! ([`crate::geom::on_surfaces`], [`scx_surface::pcurve_edge_gap`]), which it records on
 //! that use. Nothing is sampled.
 //!
+//! **Inside** ([`CreaseSheet::inside`], step 2): the pin splits each sheet face by the
+//! body's faces it crosses and keeps the pieces in material. Here that is one cellular
+//! Boolean of the body and the sheet ([`combine`]) keeping no cell solid and only the
+//! sheet's pieces with the body's material on both sides: the merge cuts each sheet face
+//! where the body's faces cross it, certified as any Boolean's section is.
+//!
 //! **Refused** (`None`): more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
 //! proved within the tolerance of the later piece, and a sheet the draft does not finish.
 
 use std::sync::Arc;
 
+use scx_boolean::{BooleanError, Faces, Membership, Rule, combine};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2, Line2};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -50,7 +57,7 @@ use scx_surface::blend::NetFit;
 
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
-use crate::{BlendAsk, GeomError, InsertError, PlanError};
+use crate::{Bend, BlendAsk, GeomError, InsertError, PlanError};
 
 /// The intervals of each run's reach it is marched at to find its swaps (as the crease trim's
 /// first stations).
@@ -105,6 +112,8 @@ impl SheetFace {
 pub struct CreaseSheet {
     body: Brep,
     faces: Vec<SheetFace>,
+    /// The chain's bend: a convex round's sheet lies in the material it takes off.
+    bend: Bend,
 }
 
 impl CreaseSheet {
@@ -118,6 +127,35 @@ impl CreaseSheet {
     #[must_use]
     pub fn faces(&self) -> &[SheetFace] {
         &self.faces
+    }
+
+    /// The sheet split by the faces of `body` it meets, the pieces inside `body` kept (the
+    /// pin's `trim_sheet_into`, step 2; module docs): a lamina, or `None` where the
+    /// Boolean is refused or keeps no piece, and for a concave chain's sheet.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
+        // a concave round's sheet lies in the void it fills (the pin keeps its pieces outside
+        // the body); not taken here, as the crease trim takes no concave chain
+        if self.bend != Bend::Convex {
+            return Ok(None);
+        }
+        let never = |_: Membership| false;
+        // a piece of the sheet with the body's material on both sides (whatever the merge
+        // names the sheet's sides); no face of the body has it on both
+        let within = |m: Membership, o: Membership| m.intersection(o).contains(0);
+        let rule = Rule {
+            solid: &never,
+            faces: Faces::Where(&within),
+        };
+        match combine(body, &self.body, &rule, cx) {
+            Ok(done) if done.body.faces().len() > 0 => Ok(Some(done.body)),
+            Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
+            Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
+            Ok(_) | Err(_) => Ok(None),
+        }
     }
 }
 
@@ -201,7 +239,7 @@ pub(crate) fn sheet_of(
         }
         placed.extend(these);
     }
-    written(placed, tol, budget, cx)
+    written(placed, planned.bend(), tol, budget, cx)
 }
 
 /// `piece`'s certified net, turned to agree with its first support, as a [`Placed`] taken
@@ -268,9 +306,11 @@ fn line(from: Point2, dir: Vec2) -> Option<Curve2> {
     Line2::new(from, dir).ok().map(Curve2::Line)
 }
 
-/// The pieces `placed`, in chain order, written as one lamina (the module docs).
+/// The pieces `placed`, in chain order, written as one lamina of a chain of bend `bend`
+/// (the module docs).
 fn written(
     placed: Vec<Placed>,
+    bend: Bend,
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -449,7 +489,7 @@ fn written(
             bound,
         })
         .collect();
-    Ok(Some(CreaseSheet { body, faces }))
+    Ok(Some(CreaseSheet { body, faces, bend }))
 }
 
 /// `uses` (two sections and two rails, any order and sense) put head to tail as one loop,

@@ -15,7 +15,9 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::bezier::patches_over;
 pub use scx_nurbs_surface::hull::{Hull, Hulls};
 
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::nurbs_invert::{Hb, Patch, halved, patches, split_at};
 
@@ -91,6 +93,43 @@ impl Surface {
                 .map(|patch| BezierPatch { patch, pad })
                 .collect(),
         )
+    }
+}
+
+impl Surface {
+    /// An interval holding the distance from the axis through `o` across which `x` and `y`
+    /// are a unit basis (`hypot((S - o) . x, (S - o) . y)`, `x` and `y` as given) of every
+    /// point of a NURBS or procedural surface over `uv` (a face's uv box, which holds the
+    /// face): the union over its Bézier patches clipped to `uv` of each patch's certified
+    /// range ([`BezierPatch::radius_range`]), exact to rounding on a rational arc about the
+    /// axis (PF1846; the pin's `face_nurbs_radial_bounds` reads each piece's box, which
+    /// reaches an arc's control apex). `None` for the analytic kinds, where no patch meets
+    /// `uv`, or where a patch's range is not certified.
+    #[must_use]
+    pub fn radius_range(&self, uv: &Extent2d, o: Point3, x: Vec3, y: Vec3) -> Option<Ivl> {
+        let mut out: Option<Ivl> = None;
+        for b in self.bezier_patches_over(uv)? {
+            let r = b.clipped(uv).unwrap_or(b).radius_range(o, x, y)?;
+            out = Some(out.map_or(r, |a| a.hull(r)));
+        }
+        out
+    }
+}
+
+impl BezierPatch {
+    /// An interval holding the distance of every point of the patch from the axis through
+    /// `o` across which `x` and `y` are a unit basis (taken as given): the square root of
+    /// [`Patch::radial_sq_range`](scx_nurbs_surface::bezier::Patch::radial_sq_range), widened
+    /// by the pad. `None` where that range is not certified.
+    #[must_use]
+    pub fn radius_range(&self, o: Point3, x: Vec3, y: Vec3) -> Option<Ivl> {
+        let r = self.patch.radial_sq_range(o, x, y)?.sqrt();
+        let out = if self.pad > 0.0 {
+            Ivl::checked((r.lo - self.pad).max(0.0), r.hi + self.pad)
+        } else {
+            r
+        };
+        out.is_finite().then_some(out)
     }
 }
 

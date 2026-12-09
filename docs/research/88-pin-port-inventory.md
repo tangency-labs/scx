@@ -65960,6 +65960,18 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - **Cost** (instructions:u, one pinned core, best of 3, the whole case through `t_fillets` with `SCX_FILLETS_ONLY`, main a7c96eac2 against the branch, same host). The octahedron case's 12 calls: 3.782G -> 6.249G. That is the two new builds, plus #23/#26 running on to `geom_crossing` before they refuse. The pin's op for #8/#11 was not measured (no pin probe for the blend-track corpus yet; recorder op-cost not run). PT calls (each a whole case, the no-match run is about 11M): pt-39e5ba4f 70.57M -> 80.19M (+13.6%; refused on both sides, it now refuses later, at the roll), pt-24665c65 1.5953G -> 1.5953G, pt-2ed11842 28.991G -> 28.991G, pt-4de5d014 526.7M -> 522.1M, pt-da9de2e4 50.76M -> 48.65M. The added work on every leave at a station is one station solve and a few dot products, and only where a rail leaves through a corner of its face with an end face across.
 - **Next (slice 2, not built).** The other six calls (#17 to #38: the upper and lower edges, each ending on the mitre of two equator chamfers) refuse `geom_crossing` at `round_cuts`. The end chain's shared edge (the two chamfers' ridge `x = 8, y = 0`) is crossed by the new chamfer past the rails' ends along the spine (at `(8, 0, 0)`, `sqrt 2` before the edge's start). `round_cuts` searches the round's box, and grows it only across the width (`re.expanded_vec(0, size.y)`, PT11g), so it never reaches along the spine. 16936 r1#5 (PF2360) is refused at the same site.
 - sampled: none. retries: none (both tests are closed-form classifications, decided up front). slow-downs: pt-39e5ba4f (refused on both sides) costs +13.6% as a whole case: it runs on to the roll. The octahedron case costs more because it now builds; the pin's op was not measured. solidcore bugs: none. pin-shape: none.
+## blend-roll-strip-3 slice 1 as built (12-09, area-blend-roll-strip-3-1): a round ending on a chain whose shared edges lie past its rails' ends finds their crossing on its continuation (PF2359 rest, PF2360)
+
+- **Cases.** blend-track's `13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449` (by @dudedagger42) calls #17 to #38: each upper or lower edge of the octahedron ends on two earlier equator chamfers meeting along a ridge (the chamfer `x + z = 8` ends on `x + y = 8` and `x - y = 8`, whose ridge `x = 8, y = 0` it crosses at `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine). `16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#5` ends the same way. All nine were refused `geom_crossing` at `Ctx::round_cuts`: it searches the round's box, which ends at the rails' ends, and grows it only across the width (PT11g), never along the spine.
+- **Change.** Two routes, each decided up front from the body:
+  - A net round (`ready`'s `ahead`): an `EndAt::Cuts` end of an End corner whose rails end at one station (their spine points within `tol`) and whose chain's shared edges all lie strictly past that station along the spine (`chain_past`: a segment's ends, a NURBS curve's control points, else its box's corners, ahead of the plane square to the spine there) is run on before the net is built, as rows PF953/PF1008 do (the pin's trace past the end, `extend_before`/`extend_after`). The net, and the procedural face on it, then span the crossing, so `round_cuts` finds it in the net's own domain and the cut's pcurve stays inside the face's domain. Rails that end apart (a skew end face, `15505-chamfer-end-cap-on-one-cylinder-face#3`) already hold the chain's crossing between their ends on the net over the run, and are left as they were: running that one on traced its rib (`owed=RibTrace`) where main builds it exact.
+  - A plane round (a chamfer between planes, the scx-blend test's octahedron): `round_cuts`' grown box also runs along `u` to the farthest corner of the chain edges' boxes past the rails' ends (`toward_chain`; the chart is affine, `u` along the spine).
+- pin -> scx: no ledger row moves; this is the pin's own trace run-on (already ported for PF953/PF1008) taken at one more kind of end.
+- **Results.** fillets_bt: 13706 #17, #20 and #23-#38 unsupported -> built (8 calls), volumes equal to the pin's record to all printed digits (`1164`, `3400/3`, ... `2944/3`; #38 against truth). 16936 r1#5 unsupported -> built, `V = 10736.699542`, the pin's. 16936 r5#10 (pin refused) moves from `geom_crossing` to `BL7n: geom_rib_needs_general`, still refused. fillets_corpus and fillets_pin_tests do not move. scx-blend's whole test program passes.
+- **Tests.** scx-blend `octahedron_mitres::upper_and_lower_chamfers_end_on_two_earlier_chamfers`: the four equator chamfers, then the eight upper/lower edges in the case's order, each checked Full-clean (Solid, contract, no owed proofs), its face count, and its volume against the closed form to 1e-9 (`1164` down to `2944/3`). Fails on main with `Crossing { edge 2, other 20 }`. Removed: none.
+- **Cost** (instructions:u, one pinned core, best of 3, the whole case through `t_fillets::bt_fillets_progress` with `SCX_FILLETS_ONLY`, main 22d04c697 against the branch, same host; each includes the harness's Full check of every built body; a no-match run is 2.8M). 13706 edges one after another (12 calls): 6.189G -> 24.506G (8 calls now build). 16936 r1: 4.806G -> 32.847G (#5 now builds, `w=38288`). 16936 r5 (refused both sides): 30.791G -> 31.873G (+3.5%). 15505 end cap: 3.518G -> 3.518G. The pin's op (probe `blend_ordered` on the case's recorded input, op run minus load-only run): 13706 #17 51.1M, #20 54.5M, #23 49.9M, #26 51.8M, #29 50.4M, #32 52.7M, #35 55.1M, #38 58.3M; 16936 r1#5 1.067G. scx's op alone was not split from the harness's check; the case totals put the new builds at about 2.3G per octahedron call and about 28G for 16936 r1#5, far above the pin's op (see slow-downs).
+- sampled: none. retries: none (both routes are decided before anything is built). slow-downs: the nine new builds cost well above the pin's op (case totals above, which include the harness's Full check); 16936 r5#10 (refused both sides) +3.5% as a whole case. solidcore bugs: none. pin-shape: none.
+
 ### face-accuracy-4 slice 1 as built (12-09, PF2329 S3: scx-bodyq project and still_names)
 
 - A record counts where it is (12-08 PF2329 rulings; research 98 §8 item 3). New helpers in
@@ -66076,6 +66088,7 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports` checks the piece count, the slope link's three pieces meeting at shared parameters with the wall kept and the other support changed, every net within the tolerance, every corner on a support of its face within the bound, and neighbours sharing one edge each. Also `crease_sheet::tests::a_loop_of_four_uses_is_put_head_to_tail`. None removed.
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::crease_sheet` (partial: step 1 only; left: split by the creases and keep in material, take-off and extensions, sew and reroute).
 - sampled: none. retries: none. slow-downs: none on any route (new code not called by any route yet). solidcore bugs: none. pin-shape: none.
+
 ## repin-trace-refit-1 slice 2 as built (12-06, area-repin-trace-refit-2): a traced family refitted compact (PF2150, #28389)
 
 - **What.** `scx_nurbs::fit::fit_shared_knots_spaced` (the pin's knot floor: no source knot added closer than `min_span` to a knot of the fit or an end; `fit_shared_knots` is it with 0), and `scx_surface::trace_refit::refit_trace` (the pin's `refit_trace`, `fit_family`, `corners`, `inside`): the 3D curve and the uv curves fitted as one family (uv lifted to height 0, so one call gives one knot vector), ends and end derivatives kept, corners (a first-derivative jump over the pin's `CORNER_JUMP`) held, each uv member within `min(g, budget / L)` in uv, `g` the pin's `GROW_SHARE` of its extent and `L` the image speed over its control box grown by `g` and cut to the surface's domain; then the fit's runs under the floor collapsed (slice 1). `image_speed` now bounds an analytic or procedural surface through its exact net over the box (`Surface::to_nurbs`, same parameters).
@@ -66134,6 +66147,13 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+### mass / bodyq slice 3 as built (12-09, mass-perf-8, area-mass-perf8-3): SD252, the helical and twisted walls' error floor
+
+- **Found.** The volume error of twist, screw, tri, axis, coil and coil10 is flat at m6 and m9 (twist 2.37e-8 at both). It is the closure's tube `pi w^2 L` over the uses that record their wall's net bound (PF2371, PF2389). That bound is the model's own geometric error, not a loose certificate. The net's gap from its definition, sampled on 20001 points of each row, equals the certified bound to 1e-7 relative, 4.757e-6 on all six cases. Measuring the cells to the end gives 5.08e-6. It lies along `z`, 19% (twist) to about 100% (screw bottom) normal to the wall. The nets are fitted to the document's approximation tolerance, so finer mass cannot beat the body's accuracy (coordinator ruling 12-09: no tighter row edges, no tighter nets).
+- **Truth.** At m6 and m9 the stated error covers the closed forms: 440 pi, 41.6 pi, 54 pi, 480 pi^2, 200 pi^2 and 4000.
+- **Cost found, not fixed.** The strips cost a fixed amount, the same at m6 and m9: twist +50M of 112.6M, screw +156M, tri +150M, axis +66M, coil +57M, coil10 +97M (instructions:u, with vs without closing). About a quarter of it is one rule per window between the edge's knots. Those edges are degree 2 with double knots (C0), so the strip's integrand, which reads the edge's derivative, jumps there and the cuts stay. Cutting only below C2 was built and measured: it changed nothing (bit-identical, every knot is C0). The u-knot experiment was a loss: no u breaks on faces affine along `v` was 4-15x slower (screw m6 556M -> 2.48G).
+- Tests (test-only): scx-paths helix `screwed_profiles_hold_pappus_at_each_accuracy` (a triangle 41.6 pi, a rectangle on the axis 54 pi and a disc 480 pi^2, at 1e-6 and 1e-9) and scx-make sweep_along `a_twisted_square_s_error_covers_the_prism_at_each_accuracy` (4000 within the stated error, and the error holds the tube). Removed: none.
+- sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
 ## sc-hangs-1 slice 2 as built (12-08, area-hangs-1-2): a stitch takes a refined or split fit of an edge from its control points (PF2391)
 
 - Cause: `edges::tightened` runs `curve_curve_gap` to 1e-9 for every joined pair of curved edges. Two fits of one edge answer from their control points only when they share one net shape (`shared_net_bound`, PF1773). Sheets refined beside unrefined ones carry the same edge as a Bezier on one side and, on the other, the Bezier with knots inserted, or split in two (the middle knot `p` times, each half its own edge). Those pairs fell through to the search, and each one cost about a second. Two stitches of 260 and 164 sheets took 80 s and 197 s on main (release), and about 92% of that was this search.
@@ -66170,6 +66190,29 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
   21687 360,042,330 -> 360,052,780 (+10,450, +0.003%; whole rig case incl. its check).
 - sampled: none. retries: none. slow-downs: one pass over each face's uses per lies_on call
   (+0.003% on 21687). pin-shape: none. solidcore bugs: none.
+
+### face-accuracy-5 slice 2 as built (12-09, PF2329 S3: scx-boolean met, trim pick, net place)
+
+- `scx_boolean::imprint::met` (a draft edge's coincidence with the other operand's face, read
+  by the loop writer's off-surface record and `build`'s plane runs), `trim::picked_regions`
+  (the ambiguous-pick coincidence of the two nearest regions' faces) and `faceface::place`'s
+  early Outside on a NURBS face (a sample past the net's rim) read `Face::rim_accuracy`, the
+  whole rim's largest record. Each now reads `geom::accuracy_near` (slice 1) at the place it
+  tests: met over the edge's enclosure grown by its own record and its ends' gap (an edge that
+  cannot be boxed reads the whole rim, as before); the pick at each face's own picked foot;
+  place at the sample. A sample in a vertex's ball or by a recorded edge still reads that
+  record (the Near branch's end test is unchanged).
+- Tests (each fails on the old reader, checked): `imprint::met_tests::an_edge_meets_a_face_by_the_rim_records_near_it`,
+  `trim::pick_tests::a_pick_reads_rim_records_only_where_its_feet_are`,
+  `faceface::place_tests::a_sample_off_a_net_reads_rim_records_only_near_them` (unit blocks,
+  a far top edge recorded 1e-3; the NURBS case writes the top as its NURBS image). Removed: none.
+- Corpus: scx-boolean's test program passes (870); booleans corpus and pin-test gates pass, no
+  line better or worse; t_rig `booleans/` (170 cases) the same as blessed.
+- Cost (instructions:u, one pinned core, one run): `booleans_corpus_progress` 2,946.634G ->
+  2,946.404G (-0.008%, noise).
+- sampled: none. retries: none. slow-downs: none measured (met boxes one edge per off-surface
+  record; place and pick one pass over a face's uses per read). pin-shape: none. solidcore
+  bugs: none.
 ## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
 
 Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
@@ -66271,3 +66314,109 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - Mapping: none (scx's own check; the factor is PF971/PF1106's port). No ledger row moves.
 - sampled: none. retries: none. slow-downs: +562M instructions on setback3's check (above; SD row requested). solidcore bugs: none. pin-shape: none.
 - Still open: review condition 7 (the tangent branch, both faces expanded about `A`). Setback3 does not need it, because its pairs decide on the shared-edge path. Reader B (PF2335).
+## blend-seams-3 slice 2 as built (12-06, area-blend-seams-3-2): PF101's sheet split by the body, the pieces in material kept
+
+- **Built.** `CreaseSheet::inside` (pin `trim_sheet_into` step 2: each sheet face split along its creases, the pieces outside the body deleted). It is one cellular Boolean of the body and the sheet (`scx_boolean::combine`). The rule keeps no cell solid. It keeps only the faces with operand 0's material on both sides (`m.intersection(o).contains(0)`, whatever the merge names the sheet's sides). The merge cuts each sheet face where the body's faces cross it, certified as any Boolean's section is. A concave chain's sheet (the pin keeps its pieces in the void) is refused (`None`), as `crease_trim` takes no concave chain. The sheet now carries its chain's `Bend`.
+- **On the 10 apart rows of 18823**: the sheet has 5 faces and 5 are kept on every row. The piece run past the chain's end out of the part is cut where it leaves and that end dropped.
+- **Cost** (instructions:u, side-channel counter, release, one pinned core, called at the top of `crease_trim` beside the old steps). On every row the sheet (slice 1) is 379M and `inside` is 1.61-1.72G. The old route's sheet + slab + `loft ∩ slab` is 0.38-0.40G and its `B \ W` 0.66-0.70G. So `inside` as one merge costs 2.4 times the `B \ W` it is meant to replace. It intersects the sheet with every face of the body whose box meets it, the supports included, and the sheet touches the supports along its rails. The pin sections only the faces that do not hold a rail. Not on a route: no count line moves. Next: section the sheet only by the faces that hold no rail (the pin's `edge_on_surface` test), through `split_faces` with those faces as a sheet tool, and classify the pieces, before routing.
+- Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_keeps_its_pieces_inside_the_part` checks that a piece of the sheet lies outside the part, that the kept lamina has no solid region and keeps as many faces as the sheet, and that each kept face's inner point classifies inside the part. None removed.
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::CreaseSheet::inside` (partial: steps 1-2; left: rounds keeping a length, edges onto creases and imprint, take-off and extensions, sew and reroute).
+- sampled: none. retries: none. slow-downs: none on any route (`inside` is called by no route; its own cost is above and is not to be routed as is). solidcore bugs: none. pin-shape: none.
+## sc-hangs-3 slice 2 as built (12-06, area-sc-hangs-3-2): a chorded Boolean reads its chords' ends as drawn (PF2427)
+
+`boolean_chorded` on two sheet outlines sharing many cut-outs whose sides are degree-7 Béziers (an application test of folded sheet cuts: 94 calls over 0.5 s, the slowest 13.7 s and 7.0 s, each answering one piece). Not a port; a cost in scx's restore of exact curves after the chorded arrangement.
+
+- **Cause.** After the arrangement, each traced loop's lines are matched to the chords they lie on (`profiles::exact_loop_on` -> `on_chords` -> `nearest_on`, three times per line: middle, start, end). `nearest_on` scanned every chord of both operands and evaluated the curve at both chord ends (`at(seg, s0)`, `at(seg, s1)`: an interval Bernstein evaluation of the Bézier) for each one: lines x chords x 6 Bézier evaluations, 95% of the call.
+- **Fix.** `Origin::Chord` carries `ends`, the chord's two points as drawn when the chord was made (`at(seg, s0)` and `at(seg, s1)`, the same function on the same arguments), and `nearest_on` and `chord_heading` read them. The answer is bit-identical (the repros' full `Debug` output compared: same md5 before and after).
+- **Cost (instructions:u, one core, op alone = probe less the probe that skips the call).** 13.7 s repro (Intersect): 315.0 G -> 4.05 G (18.0 s -> 0.41 s wall). 7.0 s repro (Union): 160.2 G -> 3.28 G (9.35 s -> 0.35 s). What is left is mostly `Region::new`'s contact check of the answer (`region::contacts`, the Béziers' enclosures); the chord scan itself is now ~6% (linear in chords per line, kept).
+- Tests: `boolean_chorded::shared_bezier_holes_come_back_exact_in_an_intersection` (own shape: 12 holes, each the cubic bump raised to degree 7, in both operands; area by closed form 38 x 24 - 12 x 4.5, twelve holes each with one exact Bézier). None removed.
+- sampled: none new (the chorded basis stays `Owed::ChordArrangement`). retries: none. solidcore bugs: none.
+- slow-downs: none; one `[Point2; 2]` more per chord in `Origin` (memory only).
+- pin-shape: none.
+## repair-cusps-4 slice 1 as built (12-09, area-repair-cusps4-1): PF2407 the shape check's radius search on a vertical control pair
+
+- **Cause.** The PF2407 curve (an 11-point planar cubic, a vertical control pair at `x = 10 (1/2 - 1e-6)` and its mirror, knots `1e-6` and `2e-7` apart about `1/2`) is slow just past the knot `1/2 - 1e-6` (speed `3.6e-3`) and inflects `2.2e-11` further on, so `tol κ - 1` crosses zero twice `3e-15` apart there (exact rational evaluation of its hodographs). The radius search reads each piece through `Curve::enclose_derivs_over`, whose second derivative is the interval evaluator's basis form met with the span's hodograph hull. Over a piece one float wide the basis form's `C''` grows as `|P| / Δk^2` times the piece's share of the span (`|P| = 5`, `Δk = 8e-7`): 900 wide where its value is 120; the hull is the whole span's (`[-120, ...]`). The cross product then held zero on every piece of `[a, a + 3e-8]`, so the search halved that stretch at the floats' resolution: hundreds of millions of pieces, one budget unit each, with the default unlimited budget (>40 min, not a loop without end but no bound in practice).
+- **Fix.** `scx_nurbs::NurbsCurve::jet_centred_over` (new beside `jet_over`, through the same `centred`, which already met the point with `C(m) + C'(u)(u - m)`) also meets each derivative `C^(k)`, `k < K`, with `C^(k)(m) + C^(k+1)(u)(u - m)`, highest first, where `C^(k)` is continuous over `u` (every inner knot in `[lo, hi]` held at most `p - k` times; the mean value theorem). The middle's jet is taken only where some order's basis enclosure is wider than the next order's size times `u`'s width (otherwise the centred form cannot narrow it). `scx_curve::Curve::enclose_derivs_centred` is `enclose_derivs_over` read through it, and the property search's `frame_over` (the one reader that halves pieces to the floats) now reads that. `jet_over` and `enclose_derivs_over` are unchanged for every other caller: a first version narrowed them for all callers and CI failed six blend tests (three scx-blend `all` volume or trace tests, `t_blend_replay::blend_replay_progress`, two `t_fillets`), whose traces branch on those enclosures' widths; which of those answers moved for the better was not looked into (a lead for whoever makes the blend reads width-robust).
+- **Answer.** `ShapeCheck::failures` on the curve: one test 14 failure at `t = 0.4993699` (exact: the radius falls to `1e-3` at `0.49936990`), 57,702 pieces, 0.7 s (release). `scx_check::shapes` on the one-face sheet (accuracy `1e-3`): that finding alone, nothing undecided, 1.0 s in the test profile.
+- **Not a pin port.** No ledger row moves (`centred` is scx's own evaluator). The pin reads the radius by sampling (`GlobalPropertyAnalysis`); it is not measured on this curve.
+- **Tests.** + scx-nurbs `eval_over::tests::derivatives_over_a_short_piece_are_centred` (the curve's `C''` over a one-float piece within a unit, was 900 wide; every enclosure holds the `f64` jet at the ends from inside and the middle from both sides; a piece across a knot held twice keeps both sides' `C''`). + scx-curve `tests/shape_check.rs` `a_vertical_pair_over_close_knots_is_decided_in_bounded_work` (in `2^16` units, test 14 at the exact parameter). + scx-repair `tests/cusps.rs` `a_vertical_control_pair_is_decided` (the PF2407 sheet, `shapes` with default settings). Changed: `a_3d_cusp_beyond_tolerance_is_refused` is no longer ignored (54 s in the test profile on main, 7.4 s now) and asserts what it returns on main too: the 3D refusal (`StillFails`) and, since repair-cusps-3 slice 3, the 2D path's refusal of the same edge's sharp pcurve (`TrimFails`). It failed on main under `--run-ignored` (it asserted one skip). Removed: none.
+- **Cost** (`instructions:u`, best of 3, one core, test programs built from main and from this branch, the new tests skipped). `a_3d_cusp_beyond_tolerance_is_refused` 244.4G -> 17.6G (-93%); `a_drifted_pcurve_follows_the_refit` 9.75G -> 9.33G (-4%); `a_foldback_hook_heals_its_curve_and_trim` 16.31G -> 16.30G; `a_2d_trim_spike_near_a_collapsed_pole_heals_without_dog_leg` 29.77G -> 29.77G; `a_callers_full_check_findings_heal` 15.92G -> 16.03G (+0.7%); `a_sharp_hairpin_is_refused` 14.84G -> 15.53G to 16.27G (+5% to +10%, the branch's runs vary); scx-curve `shape_check` 192M -> 225M (+17%); `property_truth` 72.8M -> 74.2M (+2%); scx-check `curve_shape::` 2.49G -> 2.84G (+14%); `trim_shape::` 849M -> 845M; `pin_validation::` 32.4M -> 32.4M. These counts are of the first version (every `jet_over` centred); the property search alone now pays it, so the cusp heals' changes above are at most these. The added work is the middle's jet in `centred` where a derivative's basis enclosure is wider than the centred form would make it (`// perf:` at the site; an SD row, number from the coordinator).
+- sampled: none. retries: none. slow-downs: the middle's jet in `NurbsCurve::jet_centred_over`, property search only (measured on the first version: +14% to +17% on the shape-check suites, up to +10% on one cusp heal; `// perf:` at the site). solidcore bugs: none. pin-shape: none.
+## sc-hangs-3 slice 1 as built (12-06, area-sc-hangs-3-1): faces_contact between a hole and its plate's side ends (PF2425)
+
+An application call that never returned, on the plate-with-holes body of PF2393: `faces_contact` from a hole's wall to a side face of its plate (and to the side's straight edges) at Width(7.3e-12). Not a port; a hang in scx's own certified search, fixed at the cause as SH1-1 did for two holes side by side.
+
+- **Cause.** The hole's axis is parallel to the side, so the nearest points form a whole line. The bounds that applied close only in second order as cells shrink: boxes and ranges along the line between box middles, and `axial_gap`, which pairs an axial profile with a plane only when the plane is nearly square to the axis (`|n . d| >= 0.5`), and with a straight edge square to the axis only through the edge's chord in the half-plane less its offset `h` (negative here). The pairs needed grew like (length / sqrt(width)): 22 million units in 20 s on main for each of the four sides, the bracket still 5e-9 wide.
+- **`profile::flat_tube_gap`.** Every point of an axial profile lies within its tube's radius of its axis segment (`tube`, SH1-1); that segment's height over a plane is linear along it, so where both ends are on one side the part is at least the nearer end's height less the radius from the plane. Exact to rounding for a cylinder whose axis is parallel to the plane. Paired as `max_of(axial_gap, flat_tube_gap)` both ways round.
+- **`profile::line_tube_gap`.** A line's piece is a tube of no radius: the axis segment's distance to it (as `tube_gap`, projected both ways) less the tube's radius. Exact for a straight edge square to the axis beside a hole. Paired as `max_of(axial_gap, line_tube_gap)`.
+- **Cost, repro (instructions:u, one core, whole probe incl. reading the record, 20 s cap on main).** Wall to each side face: main 435-476 G instructions and still running at the cap (19.7-22.3 M units) -> 6.3-13.7 M instructions (11-68 units). Two holes side by side (SH1-1's pair): 362.85 M -> 362.85 M (3,700 units both). Wall to top and bottom faces: 11.007 M / 9.943 M -> 11.006 M / 9.943 M (47 units both).
+- Tests: `profile::tests::a_tube_beside_a_plane_or_an_edge_is_its_nearer_reach_less_its_radius` (closed forms: a side 12 from the axis, a leaning plane, an edge 17 from the axis, a crossing plane gives nothing); `contact::a_hole_to_each_side_of_its_plate_is_its_axis_height_less_its_radius` (own plate 50 x 30, turned off the world axes so no box is exact; all four sides at 1e-13 of its size and at the zone, under 1,000 units each; on main it fails, `Short` at 1,000,000 units). None removed.
+- sampled: none. retries: none. solidcore bugs: none (scx-only search).
+- slow-downs: one more bound per pair of a round part and a plane cell or a line piece in `contact::lower` (a few dozen flops); the repro pairs above did not get slower.
+- pin-shape: none.
+
+
+## sc-hangs-2 slice 2 as built (12-06, area-sc-hangs-2-2): shaping on a wall drawn at an aspect (PF2395)
+
+- Cause: `shape::points` read a boundary segment's diametral circle in the face's scaled `uv`. Since PF1805 a NURBS face's lattice may be drawn at an aspect (up to 64), so that frame is not isometric: a long thin triangle on a curved side, short in space and long in the frame, had its space circumcentre land inside the segment's circle there, and the segment was cut in every cut round, the triangles on it as sharp as before. The cuts doubled the segments each round (work doubling, past a 2^32 budget at 480 s on the SolidCraft body).
+- Fix: the ball is read in space, `(p - a).(p - b) < 0` at the point on the surface, as the pin's `encroaches` does (`p.dist(mid) < 0.5 |ab|`); the "beyond" test stays in `uv`. One surface point per sharp triangle that reaches the segment scan, which the add needed anyway.
+- With the cuts gone, the chord's rounds after each shaping round ran on the face's one count (`curved::ROUNDS`, 32), and a face shaped over many rounds of a few centroids each (5 rounds first, then 0-2 a shaping round) ended `Defect(Refinement)`. The count stays 32 for the face; once shaping has begun, a face whose rounds run out ends at its last triangulation held to the chord (kept before each shaping round), named unshaped with `ShapeLimit::Points`, where the pin's `shape` (mesher/shape.rs, one queue for sag, length and angle under `MAX_MESH_REFINE` points) ends. perf: one copy of the triangles a shaping round.
+- Test: `scx-tess/tests/shape.rs::a_wall_drawn_at_an_aspect_is_shaped_in_bounded_work` (own one-face cubic-by-linear NURBS sheet): on main Exhausted at 2e7 units; now about 7e5, the face meshed, any face left sharper named.
+## offset-extend-1 port slice 2 as built (12-09): PF2410, the holed block rounded all round
+
+- **Bug:** the holed block (30 x 20 x 10 less a hole with a cubic wall) rounded r1 on every edge in one ask: scx refused `Plan(Trace ContinuesTangentially)`, the pin builds it (5425.8630851739). The concave hole edges go first (BL11); the convex pass's first plan, read before BL32's `wraps` adds the concave rounds' arcs, refused in two places:
+  - the rim of the x = 10 wall: its rail reaches the seam with the concave round exactly in the End's plane (`at_cap`), but `section_end` cut only where the edge beyond is straight, and here it is the round's arc. A crossing on the cap plane is now cut where the edge beyond links two asked chains (the arc BL32 wraps; anywhere else it still runs on, BL16v); past the plane the straight-and-longer test stays (PF117).
+  - the rim of the cubic wall: its rail crosses the concave round's seam, a straight spline (a blend's seam, not a `Line`). `fence::ruling_normal` and the NURBS fence took only a `Line`; they now take a spline straight to the edge's accuracy (`line_within`, as the plane support already does, PF898/PF2002).
+- **Tests:** `scx-blend` `holed_block_round::every_edge_of_the_holed_block_rounds_in_one_ask`: volume within 1e-8 of the pin's answer (not a closed form), Solid, contract clean.
+- **Left:** the shell inward by 2 of that body refuses `Unsupported(Blend { why: Chain })` (PF2414). The obround-slot variant is unchanged (the pin gave no answer).
+- **Ledger:** note on `fillet_cliff_overflow::on_section_plane`.
+- **sampled:** none. **retries:** none. **slow-downs:** see the slice report. **solidcore bugs:** none. **pin-shape:** none.
+
+## check-undecided-9 slice 1 as built (12-09, area-check-undecided-9-1): a side band cut short stops at the edge's end images (PF2420)
+
+scx-only; the pin has no band proof (it intersects each face pair whole), so no ledger row moves.
+- **Cause.** In rig `drafted-box-r36` #9, four of the shell's smooth joints (edges 56 and 62 among them) and four of the
+  part's (edges 10, 12, 16, 22) are side bands where the face's box runs on past the pcurve's end at the start vertex,
+  so the band is cut there (PF1629). The cut was taken at the pieces' interval enclosures of the pcurve. Through the
+  cylinder's chart these overshoot the pcurve's own end image by about 1.9 pieces' lengths at every count (`high`
+  12.6128 at 8 pieces down to 12.2391 at 512, against the end image 12.2354). The end piece's `over` then stayed at
+  about 3.7e-3 at 512 pieces, a slack of 1.0e-2 against an allowance of 1e-5. The pair failed at every count, was asked
+  whole and refused `Unresolved`.
+- **Rule.** At a cut end the stretch is the hull of the pcurve's images at the cut points. The along coordinate is
+  continuous in the parameter, so every value between those images is reached in some piece. Each piece's reach is cut
+  to that stretch and still covers it, and the strip past it is asked with the rest of the box (`Band::beyond`), as
+  for a short edge. The rule is decided from the enclosures before anything is asked. It adds no tolerance and no retry.
+- **Result.** All eight joints are proved at 16 pieces with nothing dropped. #9's undecided items go from 6 to 4; the
+  4 left are the class B pairs (PF2419: face 19's side band against face 28's rest, Nurbs vs tilted cylinder,
+  refused in `scx_ssi::general::field::traced`).
+- **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
+  of both box ends, is proved with no drops and the stretch at the end images. It failed before.
+## contact-bounds-1 port slice 1 as built (12-06, PF1846)
+
+Branch `area-contact-bounds-1`. The pin's `query::contact::face_nurbs_radial_bounds` reads each Bezier piece's box, and
+`body_inside_cylinder` a curve edge's box. Over a rational quarter arc either box takes in the arc's control apex
+(`r sqrt 2` on the axis), so a peg whose wall and rims are rational circles reads `r sqrt 2.5` (wall pieces) or
+`r sqrt 2` (rims), no tighter than the whole box, and a loft peg clearing its bore was `Interiors::Undecided`
+(scx-make `tests/peg_nurbs_bore.rs`, r 0.8 in R 1); the analytic peg is `Disjoint`. Beyond the pin (truth over pin).
+
+- `scx_nurbs::radial::radial_sq_range` (new): a certified range of a rational Bezier piece's squared distance from an
+  axis, curve (`q = 0`) or patch: `N / D` with `N = a^2 + b^2`, `D = w^2` raised to degree `(2p, 2q)` by the Bernstein
+  product rule, the range between the least and greatest coefficient quotients (`D_k > 0` with positive weights). On a
+  circle about the axis `N = r^2 D` identically, so it is `r^2` to rounding (width 1e-14 on the loft's patches, 3.6e-13
+  on a quintic circle). Its upper end is never above the convex hull's. Interval arithmetic throughout.
+- `NurbsCurve::<3>::radial_sq_range(lo, hi, ..)`: per knot-span piece, from the enclosed blossoms that
+  `piece_bounds` already made (factored into `piece_coefficients`, no change to `piece_bounds`' result).
+- `scx_nurbs_surface::bezier::Patch::radial_sq_range`, `scx_surface::BezierPatch::radius_range` (pad carried) and
+  `Surface::radius_range(uv, ..)` (patches clipped to the face's uv box, joined).
+- `scx_bodyq::contact::cylinder`: `patch_radii` meets a NURBS or procedural face's box range with its patches' range
+  where the boxes alone do not prove it (`radii_hold`); `edge_radii` meets a NURBS edge's box range with its spans'.
+- Test un-ignored: `peg_nurbs_bore::a_peg_with_a_spline_wall_clearing_the_bore_is_disjoint` (now `Disjoint`, gap
+  bracket holds 0.2). Added: `scx-nurbs radial::tests::a_rational_circle_is_its_radius` (quadratic, quartic,
+  quintic; whole and a part inside a span; off-axis samples held), `scx-nurbs-surface radial::tests::{a_rational_arc_is_its_radius,
+  off_axis_range_holds_samples}` (off-axis upper end at most the hull's). Removed: none. The pin has no focused test.
+
+sampled: none. retries: none (the patch and span ranges are a second certified bound met with the boxes', computed only
+where the boxes leave a face unproved: a fixed order, not a retry after a refusal). slow-downs: work added only on a
+NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
+products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
+undecided). pin-shape: none.

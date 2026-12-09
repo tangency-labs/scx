@@ -200,3 +200,72 @@ fn the_exact_boolean_still_refuses_a_curve_by_name() {
     );
     assert!(matches!(r, Err(RegionBooleanError::GeneralCurve)));
 }
+
+/// The cubic's controls raised to degree 7 (the same curve): each raise takes
+/// `q_i = i/(n+1) p_(i-1) + (1 - i/(n+1)) p_i`.
+fn raised_to_7(c: [Point2; 4]) -> Vec<Point2> {
+    let mut pts = c.to_vec();
+    while pts.len() < 8 {
+        let n = pts.len() - 1;
+        let k = (n + 1) as f64;
+        let mut up = vec![pts[0]];
+        for i in 1..=n {
+            let a = i as f64 / k;
+            let (x, y) = (pts[i - 1], pts[i]);
+            up.push(p(a * x.x + (1.0 - a) * y.x, a * x.y + (1.0 - a) * y.y));
+        }
+        up.push(pts[n]);
+        pts = up;
+    }
+    pts
+}
+
+/// The bump of [`bump`] at `(x, y)`, its top a degree-7 Bézier: area 4.5.
+fn bump_hole(x: f64, y: f64) -> Vec<Segment> {
+    let q = |a: f64, b: f64| p(x + a, y + b);
+    let top = raised_to_7([q(3.0, 1.0), q(2.0, 2.0), q(1.0, 2.0), q(0.0, 1.0)]);
+    vec![
+        Segment::line(q(0.0, 0.0), q(3.0, 0.0)),
+        Segment::line(q(3.0, 0.0), q(3.0, 1.0)),
+        Segment::Bezier(scx_planar::Bezier::new(&top).unwrap()),
+        Segment::line(q(0.0, 1.0), q(0.0, 0.0)),
+    ]
+}
+
+/// Two operands sharing many Bézier holes (PF2427's shape: a sheet's cut-outs, each in both
+/// operands): the intersection is the smaller outline less every hole, the holes put back
+/// as the exact Béziers. Each traced line of the answer is matched to the chords it lies on
+/// from the chords' ends as drawn, not by evaluating the curve again at both ends of every
+/// chord for every line (14 s for one such Boolean before).
+#[test]
+fn shared_bezier_holes_come_back_exact_in_an_intersection() {
+    let holes: Vec<Vec<Segment>> = (0..4)
+        .flat_map(|i| {
+            (0..3).map(move |j| bump_hole(5.0 + 8.0 * f64::from(i), 4.0 + 6.0 * f64::from(j)))
+        })
+        .collect();
+    let outline = |x0: f64, y0: f64, x1: f64, y1: f64| -> Vec<Segment> {
+        let pts = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
+        (0..4)
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+            .collect()
+    };
+    let a = Region::new(outline(0.0, 0.0, 60.0, 30.0), holes.clone(), res()).unwrap();
+    let b = Region::new(outline(2.0, 1.0, 40.0, 25.0), holes, res()).unwrap();
+    let pieces = run(&a, &b, RegionOp::Intersect);
+    assert_eq!(pieces.len(), 1);
+    let truth = 38.0 * 24.0 - 12.0 * 4.5;
+    assert!(
+        close(pieces[0].region.area(), truth),
+        "{}",
+        pieces[0].region.area()
+    );
+    let region = &pieces[0].region;
+    assert_eq!(region.holes().len(), 12);
+    // every hole's top is one exact Bézier again
+    for h in region.holes() {
+        let curves: Vec<_> = h.segments().iter().filter(|s| s.is_general()).collect();
+        assert_eq!(curves.len(), 1, "{:?}", h.segments());
+        assert!(matches!(curves[0], Segment::Bezier(_)));
+    }
+}

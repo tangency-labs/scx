@@ -123,3 +123,44 @@ fn equator_chamfers_end_on_the_earlier_chamfers_square_to_them() {
         assert_eq!(b.faces().count(), faces);
     }
 }
+
+/// Row `PF2359`: after the four equator chamfers, the upper and lower edges are chamfered in
+/// the case's order (13706 calls #17 to #38). Each one's end runs onto two earlier chamfers
+/// meeting along a ridge (the first, `x + z = 8`, onto `x + y = 8` and `x - y = 8`, whose ridge
+/// `x = 8, y = 0` it crosses at `(8, 0, 0)`, past its rails' ends along its spine). They were
+/// refused `GeomError::Crossing` (the crossing was searched only across the round's width);
+/// they build to the closed form, as the pin builds them, down to the case's `2944/3`.
+#[test]
+fn upper_and_lower_chamfers_end_on_two_earlier_chamfers() {
+    let mut b = octahedron();
+    for m in [
+        p(5.0, 5.0, 0.0),
+        p(4.5, -5.5, 0.0),
+        p(-5.5, 4.5, 0.0),
+        p(-5.0, -5.0, 0.0),
+    ] {
+        b = chamfer(&b, m);
+    }
+    // each edge's midpoint on the body it is chamfered on, and the volume after it: the
+    // octahedron less every chamfer's half-space (module docs), the sections' areas
+    // quadratic in `z` between whole numbers
+    for (m, want, faces) in [
+        (p(4.0, 0.0, 6.0), 1164.0, 13),
+        (p(4.0, 0.0, -6.0), 3400.0 / 3.0, 14),
+        (p(-4.5, 0.0, 5.5), 3316.0 / 3.0, 15),
+        (p(-4.5, 0.0, -5.5), 3232.0 / 3.0, 16),
+        (p(0.0, 5.0, 5.0), 3160.0 / 3.0, 17),
+        (p(0.0, 5.0, -5.0), 3088.0 / 3.0, 18),
+        (p(0.0, -5.0, 5.0), 3016.0 / 3.0, 19),
+        (p(0.0, -5.0, -5.0), 2944.0 / 3.0, 20),
+    ] {
+        b = chamfer(&b, m);
+        sound(&b);
+        let v = vol(&b);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "at {m:?}: {v} against {want}"
+        );
+        assert_eq!(b.faces().count(), faces, "at {m:?}");
+    }
+}

@@ -1145,6 +1145,22 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
 }
 
+/// Whether edge `o`, run on into at `v`, runs on smoothly at its other end into an asked
+/// edge of `bend_of`: a link between two asked chains (row PF2410, BL32's wrapped arc).
+fn links_asked(body: &Brep, o: EdgeId, v: VertexId, bend_of: &BTreeMap<EdgeId, Bend>) -> bool {
+    let Some(w) = body
+        .edge(o)
+        .and_then(|x| x.ends().into_iter().find(|&w| w != v))
+    else {
+        return false;
+    };
+    body.vertex(w).is_some_and(|x| {
+        x.edges().any(|g| {
+            g.id() != o && bend_of.contains_key(&g.id()) && continues_at(body, o, g.id(), w)
+        })
+    })
+}
+
 /// Row PF117: whether the smooth crossing `l` of a rail of `run`, read with the run (a
 /// fence's, [`crate::leave`]), is cut by the round's section end at the smooth vertex `v`
 /// (the pin's WR-674 open end, `FilletCorner::drop_end_rib` with `runs_on_past_fillet`): an
@@ -1153,7 +1169,8 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// at `v` (its rails' ends' farthest distance from `v`). The rail runs alongside that edge and
 /// never meets it, so the round is cut by its section through `v` and nothing rolls on, as
 /// [`onto_ends`] caps a crossing read only there. A curved continuation bends away from the
-/// round (the pin's WR-303), which runs on past it: not cut here.
+/// round (the pin's WR-303), which runs on past it: not cut here. A crossing on the End's
+/// plane ([`at_cap`]) is cut where the edge beyond links two asked chains (row PF2410).
 #[allow(clippy::too_many_arguments)]
 fn section_end(
     body: &Brep,
@@ -1185,6 +1202,16 @@ fn section_end(
             retried,
         });
     };
+    // row PF2410: a crossing on the End's plane where the edge beyond is a link between two
+    // asked chains (a concave round's arc between two convex rims, which BL32 wraps after
+    // this plan): the cap cuts the rail where it reaches its seam. An edge beyond that leads
+    // anywhere else is run on into (BL16v), as below
+    if at_cap(body, run, v, l) && links_asked(body, o, v, bend_of) {
+        return Ok(Retried {
+            value: true,
+            retried,
+        });
+    }
     let at = vertex.point();
     let Some(far) = edge
         .ends()
