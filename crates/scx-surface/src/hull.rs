@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Certified convex-hull ranges of a surface's Bézier pieces (research 73 §20): a NURBS
 //! surface's own ([`NurbsSurface::hulls`], built once and kept on the surface, SD48) and a
-//! procedural surface's net's, each control point widened by the net's bound.
+//! procedural surface's net's, each control point widened by how far the surface lies from
+//! its net ([`Procedural::net_pad`](crate::Procedural::net_pad): 0 for a blend, which is its net).
 //!
 //! The hulls themselves ([`Hull`], [`Hulls`]) and the certified Bézier extraction they read
 //! ([`scx_nurbs_surface::bezier`]) live with the NURBS surface, which keeps them.
@@ -23,7 +24,8 @@ use crate::surface::Surface;
 impl Surface {
     /// The certified hulls of a NURBS surface's Bézier patches ([`Hulls`]), kept on the
     /// surface and shared by every later call ([`NurbsSurface::hulls`]), and of a procedural
-    /// surface's net's, each control point widened by the net's bound so they hold the
+    /// surface's net's, each control point widened by its pad from the net
+    /// ([`Procedural::net_pad`](crate::Procedural::net_pad)) so they hold the
     /// definition over the net's box (built at each call); `None` for the analytic kinds
     /// (their rational images round their data, so their ranges come from their own
     /// formulas), or where a weight of the extraction is not provably positive or a value is
@@ -32,7 +34,7 @@ impl Surface {
     pub fn hulls(&self) -> Option<Arc<Hulls>> {
         match self {
             Self::Nurbs(n) => n.hulls(),
-            Self::Procedural(p) => Hulls::of_net(p.net(), p.bound()).map(Arc::new),
+            Self::Procedural(p) => Hulls::of_net(p.net(), p.net_pad()).map(Arc::new),
             _ => None,
         }
     }
@@ -40,12 +42,12 @@ impl Surface {
 
 impl Surface {
     /// The Bézier patches of a NURBS surface's knot spans, or of a procedural surface's
-    /// net's with the net's bound carried; `None` for the analytic kinds.
+    /// net's with its pad from the net carried; `None` for the analytic kinds.
     #[must_use]
     pub fn bezier_patches(&self) -> Option<Vec<BezierPatch>> {
         let (n, pad) = match self {
             Self::Nurbs(n) => (&**n, 0.0),
-            Self::Procedural(p) => (p.net(), p.bound()),
+            Self::Procedural(p) => (p.net(), p.net_pad()),
             _ => return None,
         };
         Some(
@@ -71,7 +73,7 @@ impl Surface {
     pub fn hulls_over(&self, uv: &Extent2d) -> Option<Hulls> {
         match self {
             Self::Nurbs(n) => n.hulls_over(uv),
-            Self::Procedural(p) => Hulls::of_net_over(p.net(), uv, p.bound()),
+            Self::Procedural(p) => Hulls::of_net_over(p.net(), uv, p.net_pad()),
             _ => None,
         }
     }
@@ -92,12 +94,12 @@ impl Surface {
     }
 }
 
-/// A NURBS surface's net with no pad, a procedural surface's with its bound; `None` for the
+/// A NURBS surface's net with no pad, a procedural surface's with its pad; `None` for the
 /// analytic kinds.
 fn net_of(s: &Surface) -> Option<(&NurbsSurface<3>, f64)> {
     match s {
         Surface::Nurbs(n) => Some((&**n, 0.0)),
-        Surface::Procedural(p) => Some((p.net(), p.bound())),
+        Surface::Procedural(p) => Some((p.net(), p.net_pad())),
         _ => None,
     }
 }

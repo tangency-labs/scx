@@ -214,6 +214,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 - [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
 - [`u-rim-roll-on-across-a-seam`](#u-rim-roll-on-across-a-seam): a round along the whole rim of a U slot cut through a block rounded all over, whose ball rolls from the slot's inner corner rounds onto the block's rounds, is refused (fillet corner error) though it is valid; scx builds it.
+- [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
 
 **Suspected**
 
@@ -1947,6 +1948,10 @@ Evidence: `crates/scx-blend/tests/g2_turn_mitre.rs`; research 88, "ledger-blend-
 
 Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_rolling_ball_s_volume`; research 88, "ledger-blend-63 slice 2 as built". Current pin.
 
+### `near-coincident-conics-meet-not-overlap`
+
+**Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2202,9 +2207,12 @@ Evidence: the pin's source at the current pin, read with `create_canonical`'s kn
 
 ### `concave-nxn-chamfer-k-refuses`
 
-**The pin refuses every concave N x N corner whose opposite edge `K` is a chamfer.** For a `Linear` opposite edge, `calc_rail_rail_interpolation_with_solvers` (`fillet_geom/p2.rs`) makes the side on `T` the line between the two mates (`create_line_segment`). At an `NByNConcave` corner it then calls `test_rail_rail_interpolation_curve` (`fillet_corner/p1.rs`) on that line, which unitizes the curve's second derivative at the corner vertex's foot. A line has none, so the unitize refuses (`Vec3::unitize: zero-length vector`, surfacing as `corner_edges_not_computed` / `EdgeGeometryNotCalculated`), and the corner never builds. The `Linear` branch is dead at this corner.
+**The pin refuses a concave N x N corner on a plane `T` whose opposite edge `K` is a chamfer.** (Narrowed 12-09, blend-rails-3: on a curved `T` the pin builds it, below.) For a `Linear` opposite edge, `calc_rail_rail_interpolation_with_solvers` (`fillet_geom/p2.rs`) makes the side on `T` the line between the two mates (`create_line_segment`). At an `NByNConcave` corner it then calls `test_rail_rail_interpolation_curve` (`fillet_corner/p1.rs`) on that line, which unitizes the curve's second derivative at the corner vertex's foot. A line has none, so the unitize refuses (`Vec3::unitize: zero-length vector`, surfacing as `corner_edges_not_computed` / `EdgeGeometryNotCalculated`), and the corner never builds. The `Linear` branch is dead at this corner.
 - The truth: such a corner exists (a straight side on the plane `T`, the chamfer's cut, the rounds' sections) and could be filled; the refusal is a defect of the corner test, not of the shape.
 - scx (row `PF1288`, blend-rails2 slice 1): refuses the same corners by name, up front from the asks: `ConcaveNxNStep::ChamferK` (`concave_nxn_chamfer_k`, kind Unsupported). Building it would be beyond the pin (a chamfer patch for `K` and a G1 fill to a ruled side), left for after parity.
+
+- On a curved `T` (not a plane, both ends `Mate`) the same branch makes the line in `T`'s own (u, v) between the mates, lifted onto `T`: a curve with curvature (on a cylinder a helix piece), so the corner test passes and the corner builds. Pin probe at ba1011fe0d (blend-rails-3), only the three edges at the corner blended, `A` and `B` rounded 0.5, `K` chamfered 0.3 (`curved_step`'s block, side radius 20): built, `check_brep` Level2 valid, 883.940473675201 (rounded `K` 0.3: 883.806105084618); with `A` 0.1, `B` 2, `K` 0.05: 880.759960046561; the sphere side of radius 20: 866.929949898401. The plane notch (`[-5, 5]^3` less `[0, 6]^3`) still refuses at `calc_corner_edge_geom`. scx refuses both up front (`ChamferK`); the curved-`T` build is a parity gap, row `PF2421`. With every edge rounded 0.5 but the seam (`curved_step` with `K` chamfered 0.3) the pin builds 878.373593549770 at side radius 20 and 852.830596508967 at 8.
+- The pin's curved-`T` side is not tangent to the rails: `Linear` sets no derivatives, so the side leaves each mate across `A`'s or `B`'s rail. No surface is then G1 to both the round and `T` at the mate, so the pin's corner face has a crease there that WR-547 meets only at its stations. The probed side (radius 20) is a helix piece to about 6e-6: its angle is linear in `z` to 1e-6 relative. Ruled 12-09 (`PF2421`, option (b), on purpose): scx is to take the tangent interpolant on `T`, `K`'s flat strip and the exact G1 fill, so its volumes differ from the pin's by the sliver between the two sides.
 
 Evidence: pin probe (blend-rails2), `FilletSession::prepare_per_edge_constant_radius` with `Linear` on `K`: `box_diff_cyl`'s body with the groove's end arcs chamfered 0.05 to 1.5 over the other edges rounded 0.1, and an L-shaped step (`[-5, 5]^3` less `[0, 6]^3`) with its step edge chamfered 0.3 and 1.0 over 0.5 rounds: all refuse at `calc_corner_edge_geom`. The same bodies with `K` rounded build (953.650086638743 for the groove at 1.0; 868.590427536917 for the step at 0.3 over 0.5).
 
