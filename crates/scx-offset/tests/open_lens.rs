@@ -520,6 +520,7 @@ fn nurbs_rim_part(big: f64, r: f64) -> Brep {
             &loops,
             &given,
             &doc,
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )

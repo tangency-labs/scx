@@ -1079,7 +1079,15 @@ fn write_loops(
     let mut inserted = 0usize;
     loop {
         let written = if fitting {
-            draft.fitted_loops(surface, loops, given, &doc, budget, stop)
+            draft.fitted_loops(
+                surface,
+                loops,
+                given,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                budget,
+                stop,
+            )
         } else {
             draft
                 .exact_loops(surface, loops, &doc)

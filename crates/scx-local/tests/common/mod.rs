@@ -110,7 +110,7 @@ pub fn with_nurbs_image_over(body: &Brep, f: FaceId, pad: f64) -> Brep {
     let doc = doc();
     let mut d = body.edit();
     d.face_mut(f).unwrap().surface = n;
-    d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+    d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
         .unwrap();
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }

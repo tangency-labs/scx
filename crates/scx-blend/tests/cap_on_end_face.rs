@@ -108,7 +108,13 @@ fn straight_nurbs(body: &Brep, pick: impl Fn(EdgeId) -> bool) -> Brep {
     }
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0
@@ -142,7 +148,13 @@ fn cusped_nurbs(body: &Brep, pick: impl Fn(EdgeId) -> bool) -> Brep {
     }
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0

@@ -48,6 +48,7 @@
 
 use scx_algo::krawczyk::{Invert, krawczyk_region, solve4};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -128,9 +129,10 @@ fn contact_at(
     feet: [Point2; 2],
 ) -> Option<(TouchEnd, Contact)> {
     let (ua, ub) = tangency([a, b], feet)?;
-    if !(ae.contains_point(ua, 0.0) && be.contains_point(ub, 0.0)) {
-        return None;
-    }
+    // A tangency on a periodic side's seam is found on either side of it by Newton's
+    // rounding (row PF2510: a tube round's cylinder touching a flare's offset on its seam,
+    // found a rounding below `u = 0`); it is the same point a period on, in the extent.
+    let (ua, ub) = (in_extent(a, ae, ua)?, in_extent(b, be, ub)?);
     let (pa, pb) = (a.point(ua), b.point(ub));
     let p = pa + (pb - pa) * 0.5;
     let scale = [pa, pb]
@@ -157,6 +159,29 @@ fn contact_at(
         err: reach,
     };
     Some((end, contact([a, b], [ua, ub])))
+}
+
+/// `uv` on `s` inside the extent `e`: as it is, or moved by whole periods along a periodic
+/// direction of `s` to where it lies in `e` (the same point of the surface); `None` where no
+/// such move puts it there.
+fn in_extent(s: &Surface, e: &Extent2d, uv: Point2) -> Option<Point2> {
+    let d = s.domain();
+    let along = |x: f64, lo: f64, hi: f64, axis: ParamDomain| -> Option<f64> {
+        if lo <= x && x <= hi {
+            return Some(x);
+        }
+        let p = axis.period()?;
+        // The whole periods that may carry `x` into `[lo, hi]`: either rounding of the step.
+        let k = (lo - x) / p;
+        [k.floor(), k.ceil()]
+            .into_iter()
+            .map(|k| x + k * p)
+            .find(|y| lo <= *y && *y <= hi)
+    };
+    Some(Point2::new(
+        along(uv.x, e.x_min(), e.x_max(), d.u)?,
+        along(uv.y, e.y_min(), e.y_max(), d.v)?,
+    ))
 }
 
 /// How the two surfaces meet at a common tangency, by their relative second fundamental
@@ -512,6 +537,34 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(c, Contact::Point);
+    }
+
+    /// A sphere resting on the plane at its seam (its `u = 0` meridian through the contact):
+    /// the tangency Newton finds lies on the seam within its rounding, on either side of it.
+    /// One a period on is the same point; it is kept in the extent and the contact proved
+    /// (row PF2510: a cylinder's seam tangency found at `u = -6e-14` was refused outside its
+    /// extent `[0, 2 pi r]`). Main refused some of these squares.
+    #[test]
+    fn a_contact_on_a_sphere_s_seam_is_found_on_either_side_of_it() {
+        // Radius 1 about (3, 2, 1), its axis along y and its seam (x axis) pointing down.
+        let f = Frame::new(
+            Point3::new(3.0, 2.0, 1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let e = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::TAU, 1.0).unwrap();
+        for k in -20..=20 {
+            let at = Point3::new(3.0 + f64::from(k) * 1e-7, 2.0 + 3e-7, 0.0);
+            let (t, c) = on_ground(&ball, &e, at).unwrap_or_else(|| panic!("{k}: no contact"));
+            assert!(e.contains_point(t.uv[1], 0.0), "{t:?}");
+            assert!(
+                (t.point - Point3::new(3.0, 2.0, 0.0)).length() < 1e-9,
+                "{t:?}"
+            );
+            assert_eq!(c, Contact::Point);
+        }
     }
 
     #[test]

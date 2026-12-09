@@ -5982,3 +5982,140 @@ fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
         }
     }
 }
+
+/// The cubic wall (`cubic_wall`) with its cubic face offset outward by `d`
+/// (`scx_offset::offset_faces`): a procedural offset `T` in scx. The pin's offset of a
+/// B-spline face is a B-spline, so the pin's `T` there is a NURBS face.
+fn offset_wall(bulge: f64, d: f64) -> Brep {
+    let wall = cubic_wall(bulge);
+    let side = wall
+        .faces()
+        .find(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.start().point()))
+                .all(|p| p.x > 4.9)
+        })
+        .map(|f| f.id())
+        .unwrap();
+    let doc = Document::default();
+    scx_offset::offset_faces(
+        &wall,
+        &[(side, mm(d))],
+        scx_offset::Join::Extend,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The square `x` in `[-10, 5]`, `y` in `[-8, 8]` at `z = -6` swept up `z` by 12 with twist
+/// `tw` (`scx_make::sweep`): its side walls are procedural sweeps in scx (B-splines in the
+/// pin).
+fn twisted_wall(tw: f64) -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let profile = vec![
+        Segment::line(p(-10.0, -8.0), p(5.0, -8.0)),
+        Segment::line(p(5.0, -8.0), p(5.0, 8.0)),
+        Segment::line(p(5.0, 8.0), p(-10.0, 8.0)),
+        Segment::line(p(-10.0, 8.0), p(-10.0, -8.0)),
+    ];
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    let path = scx_make::Path::new(
+        &[scx_make::Piece::Line {
+            from: Point3::new(0.0, 0.0, -6.0),
+            to: Point3::new(0.0, 0.0, 6.0),
+        }],
+        doc.resolution(),
+    )
+    .unwrap();
+    let shape = scx_make::Shape {
+        twist: tw,
+        ..scx_make::Shape::PLAIN
+    };
+    scx_make::sweep(
+        &region,
+        &frame(0.0, 0.0, -6.0),
+        &path,
+        &scx_make::PathFrame::Shaped(shape),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// `done` is a solid with no findings at the import scope and its volume is within `rel`
+/// (relative) of `want`.
+fn clean_solid_near(done: &Brep, at: &str, want: f64, rel: f64) {
+    let doc = Document::default();
+    let f = scx_check::check(done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Import).unwrap();
+    assert_eq!(f.class, scx_check::Class::Solid, "{at}");
+    assert!(f.is_clean(), "{at}: {f:?}");
+    let v = scx_volume(done).unwrap();
+    assert!((v - want).abs() <= rel * want, "{at}: {v} against {want}");
+}
+
+/// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on an offset `T`, the
+/// `curved_step` L-step cut into the block `[-5, 15] x [-5, 5]^2` against `offset_wall(0.8,
+/// 0.5)`. scx builds through `OwnChart::procedural` (the offset's certified fit over the
+/// corner's window); the pin builds on its B-spline offset (probe at ba1011fe0d), whose
+/// own check finds `K` 0.3 invalid. Both volumes within `1e-5` of the pin's (4.2e-6, 5.9e-6).
+#[test]
+fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
+    for (k, pin) in [(0.3, 969.800_956_686_176), (1.0, 970.976_603_514_265)] {
+        let done = curved_side(
+            &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+            &offset_wall(0.8, 0.5),
+            k,
+            0.5,
+        )
+        .unwrap_or_else(|e| panic!("offset {k}: {e}"));
+        clean_solid_near(&done, &format!("offset {k}"), pin, 1e-5);
+    }
+}
+
+/// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on a twisted sweep `T`
+/// (`twisted_wall(0.1)`) with `K` 1.0 builds; scx's own volume is asserted, because the pin's
+/// 899.349563507793 (probe at ba1011fe0d) fails the pin's own check, 2.1e-5 over.
+#[test]
+fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
+    let done = curved_side(
+        &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+        &twisted_wall(0.1),
+        1.0,
+        0.5,
+    )
+    .unwrap_or_else(|e| panic!("sweep 1.0: {e}"));
+    clean_solid_near(&done, "sweep 1.0", 899.330_444_751_867, 1e-9);
+}
+
+/// Row `PF2526` (open): the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955
+/// (valid; probe at ba1011fe0d); scx refuses at the corner's twists (`TwistsIncompatible`,
+/// residual 3.4e-7 against the bar 7.0e-8; B's round refitted within 5e-12 changes nothing).
+/// This assertion flips to the pin's volume when the row is fixed.
+#[test]
+fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_is_refused() {
+    let e = curved_side(
+        &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+        &twisted_wall(0.1),
+        0.3,
+        0.5,
+    )
+    .expect_err("PF2526 builds: assert the pin's volume");
+    assert!(e.contains("TwistsIncompatible"), "sweep 0.3: {e}");
+}
+
+/// Row `PF2527` (open): `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
+/// rounded 1.0 or 1.5. The pin builds 880.391891145413 / 851.580071611985 (44 faces, valid;
+/// probe at ba1011fe0d); scx refuses before the corner, in the rail trace (`RailOff`, reach
+/// 5.2e-6 / 6.9e-6). This assertion flips to the pin's volumes when the row is fixed.
+#[test]
+fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail() {
+    let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
+    let side = twisted_wall(0.1);
+    for r in [1.0, 1.5] {
+        let e =
+            curved_side(&blk, &side, r, r).expect_err("PF2527 builds: assert the pin's volumes");
+        assert!(e.contains("RailOff"), "PT67h sweep {r}: {e}");
+    }
+}

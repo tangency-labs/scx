@@ -53,11 +53,6 @@ const KNOWN: &[Known] = &[
         kinds: "TrimShape:Sharp",
         row: "PF2137",
     },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
-        kinds: "LoopsCross",
-        row: "PF2250",
-    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).
@@ -84,6 +79,16 @@ const KNOWN: &[Known] = &[
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
     },
+    // The sloped step's smooth-end round (pin test smooth_end_across_sloped_step_builds_
+    // without_crossed_faces, both mirrors, r 5 and 15): the cheek's side face keeps the slope
+    // segment above the round's section arc, and the end cap covers the whole lens, so the two
+    // doubly cover the lens below the step (void on both sides). Read since PF2464 (a tied fold
+    // on one plane); the pin trims the side face at the arc and caps only above the step.
+    Known {
+        case: "fillets_pin_tests:pt-0a4b738d70c42f4a#0",
+        kinds: "FacesCross",
+        row: "PF2525",
+    },
     Known {
         case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
         kinds: "SurfaceFlaw:NearlySingular",
@@ -100,9 +105,24 @@ const KNOWN: &[Known] = &[
         row: "PF2122",
     },
     Known {
+        case: "fillets_pin_tests:pt-a0512a39dbdc302e#0",
+        kinds: "FacesCross",
+        row: "PF2525",
+    },
+    Known {
         case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
         kinds: "WideEdge",
         row: "PF2140",
+    },
+    Known {
+        case: "fillets_pin_tests:pt-db652d229c288211#0",
+        kinds: "FacesCross",
+        row: "PF2525",
+    },
+    Known {
+        case: "fillets_pin_tests:pt-e6c65d5958312ddd#0",
+        kinds: "FacesCross",
+        row: "PF2525",
     },
 ];
 

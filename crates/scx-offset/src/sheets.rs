@@ -449,10 +449,15 @@ fn sheet_of(
         let written = if route == Route::Revolved {
             // A fitted meridian's revolution: a fitted edge's use takes its image's pcurve and
             // record; a closed-form image's use is fitted onto the surface.
-            let fitted =
-                sheet
-                    .draft
-                    .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop);
+            let fitted = sheet.draft.fitted_loops(
+                &surface,
+                &loops,
+                &sheet.given,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                budget,
+                stop,
+            );
             if let Ok((_, fits)) = &fitted
                 && fits.iter().any(|f| f.raise.is_some())
             {
@@ -466,7 +471,15 @@ fn sheet_of(
             // A procedural offset: every curve edge's use takes its rail's pcurve and record.
             sheet
                 .draft
-                .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop)
+                .fitted_loops(
+                    &surface,
+                    &loops,
+                    &sheet.given,
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    budget,
+                    stop,
+                )
                 .map(|(records, _)| records)
         } else {
             sheet.draft.exact_loops(&surface, &loops, &doc)

@@ -502,6 +502,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 fits: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
+                loose: Vec::new(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
             },
@@ -2488,7 +2489,7 @@ fn build(
         if plan.fitted.contains(f) {
             let mut budget = cx.budget();
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, &mut budget, cx.stop)
+                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),

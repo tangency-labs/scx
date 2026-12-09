@@ -588,8 +588,14 @@ mod tests {
             })
         });
         for f in [top, front] {
-            d.write_pcurves_fitting(f, &doc, &mut Budget::unlimited(), &stop)
-                .unwrap();
+            d.write_pcurves_fitting(
+                f,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
         }
         let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
         let x = Vec3::new(10.0, 0.0, drop[1] - drop[0]);

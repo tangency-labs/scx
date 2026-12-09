@@ -3895,6 +3895,19 @@ fn sections(
         })
     });
     cuts.extend(oblique);
+    // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
+    // the dip's crossings (PF2250, [`dip_crossings`]).
+    if closed && cuts.is_empty() {
+        let crossed = dip_crossings(
+            ops, ix, points, near, of, &on_curve, reach, acc, budget, stop,
+        )?;
+        for (t, end) in crossed {
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
+            beside.extend(end.spans.iter().copied());
+            fresh.push(end);
+        }
+    }
     // A closed B-spline's end is its start: a cut found at (or within rounding of) the
     // end is the cut at the start, else the piece across the closing point would run on
     // past the domain (73 §27). So is a cut within rounding of the start: [`turned`] keeps
@@ -4807,6 +4820,99 @@ struct EdgeEnd {
     spans: Vec<Span>,
     /// The pair of faces whose section ended there.
     faces: [FaceId; 2],
+}
+
+/// The crossings a tangent merged point stands for on a closed section that no merged point
+/// cuts (PF2250): each a new merged point on the boundary edge through the point and on the
+/// other face ([`edge_end`]), with the section's parameter there.
+///
+/// Stage 2 reads an edge that dips into the other face's surface by no more than the reach as
+/// one touch at the dip's middle, a true reading where the edge runs within the reach of the
+/// surface across the whole dip. But the two faces' section crosses the edge at the dip's two
+/// ends, and a closed section no merged point lies on is kept whole, so it crossed the edge's
+/// face's boundary there (`pin_tests` `a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair`,
+/// 1e-5: a seam line 1e-5 inside the other hole's wall, its crossings 8.5e-3 apart, left a
+/// closed section across the seam, `LoopsCross`). The pin intersects the section with the
+/// face's boundary edges and cuts it there; here the edge's crossings with the other surface
+/// are found at the rounding's resolution, where the dip's two ends are apart, and each one is
+/// kept only where it is certified on the section (its foot within the reach), on the edge
+/// (a certified foot) and joined to the tangent point by a stretch of the edge proved within
+/// the reach and the point's gap of the other surface ([`edge_end`]); the edge's stretch is
+/// that end's span, lying on the other face. Nothing is snapped: the points are the
+/// crossings, not the tangent point.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn dip_crossings(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    on_curve: &Cuts<'_>,
+    reach: f64,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
+    let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
+    // The rounding's resolution: a dip deeper than it has two crossings apart.
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+        return Ok(out);
+    };
+    for &i in near {
+        let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+            continue;
+        };
+        let within = reach + q.gap;
+        for (side, on) in Side::BOTH.into_iter().zip(&q.on) {
+            let [oa, ob] = *of;
+            let (mine, other) = if side == Side::A { (oa, ob) } else { (ob, oa) };
+            for (edge, _) in through(mine, on) {
+                let Some(ed) = ops.of(side).edge(edge) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+                    continue;
+                };
+                let Some(uv) = other.face.uv_box() else {
+                    continue;
+                };
+                budget.charge(1)?;
+                let hits = scx_surface::intersect_curve(
+                    e,
+                    interval,
+                    other.face.surface(),
+                    &uv,
+                    fine,
+                    budget,
+                    stop,
+                )
+                .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.face.id()))?;
+                for h in hits {
+                    let scx_surface::CurveSurfaceHit::Point {
+                        point: p,
+                        contact: scx_surface::Contact::Crossing,
+                        ..
+                    } = h
+                    else {
+                        continue;
+                    };
+                    if p.distance(q.at) <= within
+                        || out.iter().any(|(_, x)| x.point.at.distance(p) <= reach)
+                    {
+                        continue;
+                    }
+                    let Some(t) = on_curve.at(p, reach) else {
+                        continue;
+                    };
+                    if let Some(end) = edge_end(ops, ix, points, of, (p, None), acc, budget, stop)?
+                    {
+                        out.push((t, end));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `c` is a band's ruling (PF670): a line the closed form placed off both walls,

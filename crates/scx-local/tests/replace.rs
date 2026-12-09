@@ -338,7 +338,7 @@ fn block_with_a_nurbs_side() -> (scx_make::Made<scx_make::BlockFaces>, Brep) {
     let doc = Document::default();
     let mut d = m.body.edit();
     d.face_mut(side).unwrap().surface = n;
-    d.write_pcurves_fitting(side, &doc, &mut budget, &stop)
+    d.write_pcurves_fitting(side, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
         .unwrap();
     let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
     (m, b)
@@ -718,7 +718,7 @@ fn pyramid(nets: bool) -> Brep {
         let net = Net::new(2, 2, pts).unwrap();
         d.face_mut(w).unwrap().surface =
             Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
-        d.write_pcurves_fitting(w, &doc, &mut budget, &stop)
+        d.write_pcurves_fitting(w, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
     d.finish(&doc).map_err(|u| u.cause).unwrap().0

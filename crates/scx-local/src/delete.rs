@@ -546,6 +546,7 @@ pub(crate) fn delete_facing(
         fits: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
+        loose: Vec::new(),
         held: Held::WORLD,
         open: BTreeSet::new(),
     };
@@ -7734,7 +7735,7 @@ fn pcurves(
 ) -> Result<(), LocalError> {
     if fitted(draft, f, plan) {
         let fit = draft
-            .write_pcurves_fitting(f, cx.doc, budget, cx.stop)
+            .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match cx.stop.check() {
                 Err(_) => LocalError::Stopped,
                 Ok(()) => LocalDefect::Pcurves(e).into(),
