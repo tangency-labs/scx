@@ -70576,3 +70576,60 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
   (surface only, no boundary read), one per merged component for `apart`, and the beside test per
   widened cut. solidcore bugs: none. pin-shape: `classify_edge_interval`'s two-zone intersection
   tolerance is read in scx as one reach plus the foot on the face (ledger note).
+
+## ssi-slot-tangent-1 slice 1 as built (12-06, area-ssi-slot-tangent-1-1): a touch on both nets' knot corner (PF2542)
+
+- **Cause.** `shell_slot_loft` shelled 1 inward on PF2409's extension: the slot's line and arc walls are tangent along the bottom of their corner ruling, so their offsets touch at the walls' corners, which are knot corners of both nets (mult-3 knots of the cubic nets at the face/extension joints, C0 in the parameters, G1 to within `5e-6` in the normals). The section continued below the open bottom runs through that touch. scx refused it three ways: (1) `touch_end`'s Newton from the feet reads one quadrant's polynomial per step and lands on a tangency of the extension pieces `1.7e-5` away (gap above the resolution), and its Krawczyk box cannot be proved at a C0 corner; (2) a second refusal `0.036` down the ruling (the pin's `NearTangent` arm there) is past a touch's reach cap `sqrt(res * size) = 0.014`; (3) the march (slice 2, PF2546).
+- **What.** scx-ssi `general/touch_end/corner.rs`: a square whose middle lies within its size (plus the resolution) of a crease corner of each net, the corners within the resolution of each other, is that corner pair, decided from the knots before any Newton step. Its certificate is read from one-sided (per-quadrant) jets only: in the common tangent plane's coordinates `x`, along a segment from the corner, the heights' difference obeys `|f(x)| <= gap + 2 slope |x| + max |x^T (H_A - H_B) x| / 2 + sum k J |x|`, the maximum over the quadrant pairs the segment may lie in (`height_hessian_over` on each quadrant's ball box, its side only), the sum over the curved knot lines it may cross (a ruling, second derivative enclosed as zero, is never crossed; a curved one only within `kappa r` of its ray): `J` the normals' turn across the line, enclosed from both pieces' own formulas over pieces halved toward the room left (`joint_jump`, at most 1024), `k` the line's degree along it (the most crossings a segment from the corner makes). The bound is anisotropic: a square is covered where it is within the resolution over all of it. `touch_end` makes the corner end where the bound covers its square, else under the old cap with each quadrant's tangent plane within the resolution over the reach (the cap stays where the bound is not proved). The survey's node judge accepts a refusal that a proved corner end covers (`touch_end::covered`). The contact is per sector (the plane cut by both nets' knot rays, one quadrant of each in a sector): `Crossing` where the leading form `d^T (H_A - H_B) d` is proved positive along one direction and negative along another (continuous around the corner, since both quadrants restrict to one curve along a knot line); else undecided (a point contact is never claimed; it refuses as undecided does).
+- **G1 from the net is not used.** The arc wall's control legs at its extension joint are 3.7 degrees apart (cos 0.9979; the joint is fitted, G1 only to `5e-6` geometrically), so the turn is enclosed from the surface, not read from the net.
+- **The slot.** Both touches (the bottom node `N` and the top `T`) are corner pairs and `Crossing`; the refusal `0.036` down the ruling certifies at `8.3e-6` (resolution `1e-5`): the ruling is a null direction of the relative form (`H_A - H_B` about `(1e-4, 0.007, -0.009)` beside the extensions, `(0.109, -0.063, 0.037)` beside the arc face, both nearly singular along it). The survey now passes; the march stalls `6e-5` from `T` on the branch leaving it along a near-tangent arm (step below the resolution): PF2546. The pin's own curves start about `8.6e-5` from `T`.
+- **Pin.** ba1011fe0d answers 7 curves (both orders, tol 1e-6 and 1e-5), four through `N`; rechecked on the current pin. The pin's survey has no node judge; its march skips the touching seeds.
+- Tests: scx-ssi `general::tests::slot_corner::the_touches_are_the_knot_corners_and_cross` (both corners, uv exact, `Crossing`), `the_corner_covers_its_ruling_but_not_across_it` (the ruling refusal covered; the same distance across the ruling toward the arc face, where the nets part faster, not covered: the negative; toward the extensions covered), and `the_offset_walls_meet_through_their_touch_below_the_bottom` (the whole pair, still ignored: PF2546).
+- Cost (side-channel counters in `touch_end` and `covered`, not committed; scx-ssi + scx-boolean + scx-offset suites, 2,176 tests, all pass): 501 `touch_end` calls each scan both nets' crease knots (3 find a corner pair, all in the slot tests, 3 corner ends); 209 judge `covered` calls, 206 stop at the crease check, 3 build a corner (2 covered). Counted, not timed.
+- sampled: none. retries: none. slow-downs: a crease-corner scan per `touch_end` call and per judged refusal beside a touch end (counts above), `// perf:` at the scan. solidcore bugs: none. pin-shape: none.
+## defer-blend-1 slice 1 as built (12-06, area-fast-mode-defer-blend-1-1): a turn mitre's nets are proved under Defer (PF2539)
+
+- **Cause.** The dual-mode gate's first run (fast-mode-5 slice 2) listed six fillet cases that land
+  worse under `Proofs::Defer`. Traced one by one (a local probe printing each refusal and corner
+  route): three are turn mitres (`CornerRoute::Built(Turn(Mitre))`) whose solve decides on the two
+  nets as surfaces. Under Defer the nets are the pin's sampled fit (fast-mode-2, research 99 §9.1a
+  (b)): within the allowance, but not as near as a certified net, which refines past it.
+  - 20980-...-crease-r2#8: `net_mitre`'s general intersection of the two nets came back
+    `Uncertified` and the side march then refused (`blend_mitre`); under Prove the same route builds,
+    sampled `SideFaceTurn`.
+  - pt-0157961e8bbe9232#0, pt-62d2bfdbe5ba0d1b#0: `stepped_mitre`'s rails on a shared support met
+    0.00089 and 0.00051 apart, past the zone (`blend_corner_solve` Apart); under Prove they meet
+    within it.
+  - pt-062092aada2c187e#0, pt-bac8e6ead49a6121#0 (`net_mitre`'s intersection uncertified, marched
+    rib owing RibTrace) were fixed meanwhile by CRC3-1 (PF2521) and came off the list in TGB1-1;
+    they stay as under Prove with this slice.
+- **What.** "That site always proves" (research 99 §3: a decision caller is hard-wired to Prove).
+  `insert` sorts the runs at a Turn(Mitre) corner: at a mitre of two net rounds (`round_mitre`) they
+  keep the pin's sampled fit in both modes as before (row `BL61b`); at any other turn mitre
+  (`turned`) their nets are built under Prove whatever the caller asks. `geom::chain_faces` takes a
+  `NetPlan { mitred, turned, proofs }` in place of its `mitred` and `proofs` arguments;
+  `NetPlan::of(edge)` gives each run's fit and proofs, and `NetPlan::PROVED` serves `faces` (whose
+  callers read bounds to decide). Under Prove nothing changes.
+- **Left.** 20516-fillet-slot-floor-under-a-rim-round-r2-5#10 stays in `DEFER_KNOWN`, relabelled a
+  value within its deferred bound (ruled 12-09): the same topology and decisions as Prove, its volume
+  off the truth (rel 1e-9) by rel 1.4e-9 from the deferred nets. Checking Defer values against each
+  body's declared Deferred estimate is PF2545.
+- **Tests.** scx-blend geom `a_turn_mitre_s_nets_are_proved_under_defer` (NetPlan per run, both
+  proofs). The dual-mode gate: 20980#8, pt-0157961e8bbe9232#0 and pt-62d2bfdbe5ba0d1b#0 off
+  `DEFER_KNOWN` (each now lands as its count file records under Defer). Removed: none.
+- Mapping: none (scx's own fast mode; no pin function ported); no ledger row moves.
+- **Cost** (instructions:u, op only: scx-check's `gaps` and `check_proved` emptied by fast-mode-5's
+  measurement kit, never committed; one pinned P-core, one host; base = main at 88f6b5995b, head =
+  this branch):
+
+  | test | Prove (head) | Defer base | Defer head | Defer vs Prove, base -> head |
+  |---|---|---|---|---|
+  | fillets_corpus_progress | 1897.60G (base 1897.52G) | 1150.33G | 1156.24G (+0.51%) | -39.4% -> -39.1% |
+  | pin_tests_fillets_progress | 12082.81G | 6019.05G | 6331.23G (+5.19%) | -50.2% -> -47.6% |
+  | bt_fillets_progress | 2610.77G | 1693.57G | 1740.95G (+2.80%) | -35.1% -> -33.3% |
+
+  Part of the Defer rise is the two pin tests and 20980#8 now building as under Prove (they refused
+  early on base); the rest is the turn mitres' nets proved. Prove is unchanged (noise, +0.004%).
+  Booleans are not reached (the change is inside the blend's net plan); not measured.
+- sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
+  the Defer gain (table). solidcore bugs: none. pin-shape: none.

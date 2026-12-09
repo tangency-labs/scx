@@ -577,28 +577,30 @@ fn settled(
         // the survey with that error (the answer never depends on the budget).
         let mut ended: Option<SsiError> = None;
         let planned = {
-            let mut node = |at: Point3, size: f64, budget: &mut Budget| match touch_end(
-                [a, b],
-                [ae, be],
-                at,
-                size,
-                res,
-                budget,
-                stop,
-            ) {
-                Ok(Some((t, touch_end::Contact::Crossing))) => {
-                    if !ends
-                        .iter()
-                        .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
-                    {
-                        ends.push(t);
-                    }
-                    true
+            let mut node = |at: Point3, size: f64, budget: &mut Budget| {
+                // A refusal beside a proved corner end, where the nets are proved within the
+                // resolution of each other (row PF2542).
+                if ends
+                    .iter()
+                    .any(|o| touch_end::covered([a, b], o, at, size, res))
+                {
+                    return true;
                 }
-                Ok(_) => false,
-                Err(e) => {
-                    ended.get_or_insert(e);
-                    false
+                match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
+                    Ok(Some((t, touch_end::Contact::Crossing))) => {
+                        if !ends
+                            .iter()
+                            .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                        {
+                            ends.push(t);
+                        }
+                        true
+                    }
+                    Ok(_) => false,
+                    Err(e) => {
+                        ended.get_or_insert(e);
+                        false
+                    }
                 }
             };
             survey.plans_with(&mut node, budget, stop)
