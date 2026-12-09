@@ -5406,9 +5406,13 @@ fn passes(
     // the pin's concave N x N corner (`SmFilletCorner::Create`'s `ConcaveNByN`, row PF1712):
     // where every Mixed corner is one whose two alike rounds are concave, the pin blends
     // every round in its one call and fills each such corner with its patch; chosen up front
-    // from the plan, never after a refusal. Two convex rounds there keep BL11's passes, where
-    // BL32 wraps the convex round around the concave one (its closed-form truth)
-    if (concave_pair_corners(plan, routes) || chamfered_concave_corners(plan, asks, routes))
+    // from the plan, never after a refusal. Also two convex rounds about a concave chamfer
+    // (row PF2421), or of two radii about a concave round (row PF2424). A Mixed corner that is not the pin's
+    // concave N x N corner (`one_pass` gives `None`) keeps BL11's passes, where BL32 wraps
+    // the convex round around the concave one (its closed-form truth)
+    if (concave_pair_corners(plan, routes)
+        || chamfered_concave_corners(plan, asks, routes)
+        || rounded_k_corners(plan, asks, routes))
         && let Some(routes) = one_pass(plan, asks, routes)
     {
         let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
@@ -5771,6 +5775,41 @@ fn chamfered_concave_corners(
                 .collect();
             matches!(concave[..], [e] if corner::ask_of(plan, asks, e)
                 .is_some_and(|a| a.section == scx_surface::blend::Section::Chord))
+        })
+}
+
+/// Whether some Mixed corner of `plan` is two convex rounds of different radii and one
+/// concave round `K` (row `PF2424`): the pin's one call fills it as its concave N x N corner,
+/// decided up front from the plan and the asks. BL11's passes would end the larger convex
+/// round at the smooth vertex where its edge runs on into `K`'s arc, since BL32's wrap
+/// carries one radius around that arc. Convex rounds of one radius keep BL32's wrap, the
+/// closed-form truth the pin also builds (`mixed_wrap`'s L-block, brep-bench
+/// `l-block-end-mixed-corner`), which this corner's one pass misses at `r` 2. Work: topology.
+fn rounded_k_corners(plan: &Plan, asks: &[BlendAsk], routes: &[(VertexId, CornerRoute)]) -> bool {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
+        .any(|(c, _)| {
+            let bends: Vec<Option<Bend>> = c
+                .blended()
+                .iter()
+                .map(|&e| corner::bend_of(plan, e))
+                .collect();
+            let convex: Vec<EdgeId> = c
+                .blended()
+                .iter()
+                .zip(&bends)
+                .filter(|(_, b)| **b == Some(Bend::Convex))
+                .map(|(&e, _)| e)
+                .collect();
+            c.blended().len() == 3
+                && c.blended()
+                    .iter()
+                    .all(|&e| corner::ball_round(plan, asks, e))
+                && convex.len() == 2
+                && bends.iter().filter(|b| **b == Some(Bend::Concave)).count() == 1
+                && !corner::equal_sizes(plan, asks, &convex)
         })
 }
 
