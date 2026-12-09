@@ -1612,16 +1612,6 @@ pub(super) fn starts_on(plane: &Frame, path: &Path, zone: f64) -> Result<bool, M
     Ok(on_start(plane, &first, zone))
 }
 
-/// Whether `plane` stands at `path`'s start (within `zone`) with its plane holding the start's
-/// tangent (its normal square to it by the frames' G1 rule): such a chain's walls are built by
-/// kind (module `walls`, kc-make8), each arc's the exact revolution, not procedurally here.
-/// Read off the first piece ([`super::placed::start_of`]); a helix start never holds.
-pub(super) fn holds(plane: &Frame, path: &Path, zone: f64) -> bool {
-    super::placed::start_of(path).is_some_and(|(at, t)| {
-        plane.origin().distance(at) <= zone && plane.z().as_vec().dot(t).abs() <= G1_TANGENTS
-    })
-}
-
 /// The carry of a profile by `shape` along `path` (its first station `first`), once the
 /// orientation's limits hold over every piece in closed form: a parallel profile crossed by
 /// the least angle, an upright direction kept off the tangent by the least sine
