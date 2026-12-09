@@ -71603,3 +71603,37 @@ Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base 
 - Cost (instructions:u, one pinned core, best of 3, build plus check): pt-d9128fea 179.43e9 -> 161.94e9 (-9.7%); 22186-free-caps 68.892e9 -> 68.890e9 (0%); 11429 #3 and #6 2.050e9 -> 2.073e9 (+1.1%, apart tried on failing far pairs; `// perf:` at the site).
 - tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
 - sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
+## offset-fit-cert-4 slice 1 as built (12-06, area-offset-fit-cert-4-1): the final proof, not the order, is the cost (PF2467)
+OFC3's hand-off asked for `decide` to order cells by lead, or for a tighter first box. Counted first (scratch
+counters in the search, never merged), on g1414 (the random 14/14 loft shell, refused as before, PF2468):
+- The search is 70% of the op and `decide` 52%. Of `decide`'s 46,890 boxes, 40,952 are in one round: the round that
+  ends within the aim on the big side's offset, whose 9,309 cells all have a rank past the aim and must all be
+  proved, whatever the order. Rounds past the aim stop within a handful of cells either way.
+- Ordering by lead instead of rank: g1414 116.74G -> 116.72G, r16806 102.56G -> 102.30G, notch 973.2G -> 974.0G
+  (cells tightened 10,682 -> 10,672): no effect, as the count says. It is kept: it is what the lead is for, costs
+  nothing, and a round past the aim with a cell far down the rank order now ends at it.
+- In that final round the first boxes' ranks are 2 to 8000 times the aim (median about 50), the final bounds 1/256
+  to 1/2 of it (median about 1/16), and the leads a median 1.4 times the aim. Each cell is halved once or more and
+  its halves take the deep enclosures (27,825 of the 40,952 boxes).
+- Change: where the deep enclosures are costly (an offset's) and a cell's lead is within the aim, so the cell is
+  likely to close, its first box takes the deep enclosures before it is halved (`over_box(.., any_reach)`), and 89%
+  of those close there without halving. A box whose source has no deep enclosures is marked `Tight::Absent` so it
+  is not asked twice; its halves may still ask. The rank is still the first boxes' cheaper bound, asked with need 0,
+  so it does not depend on the aim and the knots do not move; every bound is the same certificate, each cell's
+  reported bound being whichever boxes closed it.
+- Also tried: every untried box taking the deep enclosures before halving (g1414 -0.3%, r16806 +0.6%: half of them
+  fail and cost a box); the lead threshold at 0.25, 0.5, 2 and 4 times the aim (2: g1414 -3.0%, r16806 -1.6%; 4:
+  worse). Within the aim is kept: it is the cell's own likely answer, no new constant.
+- Not taken: the fit's point at a corner (`at_point`, `partials_over_piece::<0>`) is 14% of the op; one expansion per
+  cell would read it cheaper but with other bits, so other bounds; left for a later perf row.
+- Cost (whole op, instructions:u, one pinned core, main ec06ae7405 -> this branch): g1414 116.77G -> 113.39G (-2.9%);
+  r16806 102.54G -> 101.27G (-1.2%); notch 973.24G -> 964.15G (-0.9%). Same face counts and outcomes.
+- Tests: `approximate::tests::a_likely_cell_s_first_box_takes_the_deep_enclosures_before_it_is_halved` (a costly
+  torus source: a cell with lead 3.0e-7 and rank 1.46e-6 closes at aim 1e-6 for 4 units of work, no point read; at
+  half its lead it is halved, 6 or more); `a_round_is_over_at_the_first_cell_past_the_aim` now gives leads apart
+  from ranks (the cell past the aim with the largest lead and smallest rank is finished first and alone). None
+  removed.
+- retries: none (the deep step bounds the same box once more with a tighter enclosure, as a half within reach does;
+  not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
+  (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
+  pin-shape: none (scx's own search; the pin's fit is sampled).
