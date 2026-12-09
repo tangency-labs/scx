@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Document, RegionId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 
 use super::face_face::{X, Z, cyl};
 use super::whole::{area, checked, face_from, near, volume};
@@ -29,7 +30,7 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let stop = Stop::new();
     let mut i = run(&a, &b).unwrap();
     let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
-    let m = imprint(ops, &i, &f, doc, &mut budget, &stop).unwrap();
+    let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &stop).unwrap();
     let c = classify(ops, &f, &m, &mut budget, &stop).unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks
     // nothing: the plate's two disks in the hole, bounded by the cut alone, go unchecked.

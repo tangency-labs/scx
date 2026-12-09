@@ -50,7 +50,7 @@ use scx_bodyq::{
     BodyqError, BodyqUnsupported, Contact as Met, ContactError, Flush, FlushDoubt, Interiors,
     PointClass, Witness, classify_point, closest_to_point, contact, flush_contact,
 };
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Proofs};
 use scx_brep::{Brep, Document, FaceId, Operand, Region};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -253,7 +253,7 @@ fn shared(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let (met, _) = meet(ops, &Incidences::NONE, doc, budget, stop)?;
+    let (met, _) = meet(ops, &Incidences::NONE, doc, Proofs::Prove, budget, stop)?;
     let built = build(
         ops,
         met.imprinted,

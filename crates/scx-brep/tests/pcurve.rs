@@ -1096,6 +1096,93 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
     );
 }
 
+/// PF2481 (fast mode, given trims): under [`Proofs::Defer`](scx_brep::op::Proofs) a given
+/// pcurve seen at most `s` off its edge, with `2 s` within the tube a given trim is held to
+/// (the edge's reach plus the face's tolerance, the pin's Edge test 13, as PF2240 holds it),
+/// records `2 s` as `Deferred { PcurveEdgeGap }` (the pin's #27716 rule) and skips the search;
+/// by truth (a circle `off` from the edge's circle everywhere) the stated bound is at least the
+/// distance and at most twice it. One seen nearer the tube records what Prove certifies, and
+/// one past the tube is refused alike: the refusal is always proved. A face whose own tolerance
+/// is wider ([`Draft::fitted_loops_in_face`]) widens the tube for the deferral as for the proof.
+#[test]
+fn a_given_pcurve_under_defer_states_twice_what_it_saw() {
+    use scx_brep::op::Proofs;
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let flat = Plane::new(f)
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let flat = Surface::Nurbs(flat.into());
+    let ring = Curve::Circle(Circle::new(f, mm(1.0), FWD).unwrap());
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring, span(0.0, TAU), [v, v]);
+    let zone = doc().resolution().zone().mm();
+    // The edge has no record, so its reach is the zone, and with no face tolerance stated the
+    // tube is the reach plus the zone.
+    let tube = 2.0 * zone;
+    let written = |off: f64, face: Option<f64>, proofs| {
+        let pcurve = Curve2::Circle(Circle2::new(Frame2::WORLD, mm(1.0 + off), FWD).unwrap());
+        let given = Given {
+            edge: e,
+            sense: FWD,
+            pcurve,
+            interval: span(0.0, TAU),
+            bound: None,
+        };
+        let (loops, given) = (&[vec![(e, FWD)]], &[given]);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        match face {
+            None => d.fitted_loops(&flat, loops, given, &doc(), proofs, budget, stop),
+            Some(t) => {
+                d.fitted_loops_in_face(&flat, loops, given, mm(t), &doc(), proofs, budget, stop)
+            }
+        }
+        .map(|(recs, fitted)| {
+            assert!(fitted.is_empty());
+            recs[0].uses[0].bound.clone()
+        })
+    };
+    let deferred = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let defers = |off: f64, face: Option<f64>, tube: f64| {
+        let r = written(off, face, Proofs::Defer).unwrap().unwrap();
+        let got = r.acc.length().mm();
+        assert_eq!(r.basis, deferred, "{off} {face:?}: {r:?}");
+        assert!(
+            got >= off * (1.0 - 1e-6) && got <= 2.0 * off + 1e-12 && got <= tube,
+            "{off} {face:?}: {got}"
+        );
+    };
+    let proves = |off: f64, face: Option<f64>| {
+        let fast = written(off, face, Proofs::Defer);
+        assert_eq!(fast, written(off, face, Proofs::Prove), "{off} {face:?}");
+        assert!(
+            matches!(fast, Ok(Some(ref r)) if matches!(r.basis, Basis::Certified(_))),
+            "{off} {face:?}: {fast:?}"
+        );
+    };
+    for off in [0.0, 1e-9, 3e-6, 0.4 * zone, 0.45 * tube] {
+        defers(off, None, tube);
+    }
+    // Seen past half the tube: proved, as under Prove.
+    for off in [0.6 * tube, 0.75 * tube] {
+        proves(off, None);
+    }
+    let off = 1.5 * tube;
+    let got = written(off, None, Proofs::Defer).unwrap_err();
+    assert!(
+        matches!(got, PcurveWriteError::PastReach { edge, .. } if edge == e),
+        "{got:?}"
+    );
+    assert_eq!(Err(got), written(off, None, Proofs::Prove));
+    // A face tolerance of three zones: the tube is four zones, so a trim seen 0.75 of the
+    // default tube off (proved above) is deferred, and past half the wider tube it is proved.
+    let wide = zone + 3.0 * zone;
+    defers(0.75 * tube, Some(3.0 * zone), wide);
+    proves(0.6 * wide, Some(3.0 * zone));
+}
+
 /// Research 98 §4 piece 2 (PF2329): an edge record that only says where the curve ends
 /// against a vertex ([`Claim::EndsAtVertex`]) is no distance from the surfaces, so it does not
 /// widen the reach a pcurve is held to; a record that bounds the curve off its surfaces does

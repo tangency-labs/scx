@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, MergeFaces, Report};
+use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report};
 use std::collections::BTreeSet;
 
 use scx_brep::{
@@ -272,7 +272,14 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let (met, found) = meet(ops, facts, *cx.doc, &mut budget, cx.stop)?;
+    let (met, found) = meet(
+        ops,
+        facts,
+        *cx.doc,
+        cx.settings.proofs,
+        &mut budget,
+        cx.stop,
+    )?;
     let Meet {
         imprinted,
         classes,
@@ -327,6 +334,7 @@ pub(crate) fn meet(
     ops: Operands<'_>,
     facts: &Incidences,
     doc: Document,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
@@ -338,7 +346,8 @@ pub(crate) fn meet(
         Err(e) => return Err(found.after_feet(e)),
     };
     given.judge_faces(&ff)?;
-    let imprinted = imprint(ops, &found, &ff, doc, budget, stop).map_err(|e| ff.after_feet(e))?;
+    let imprinted =
+        imprint(ops, &found, &ff, doc, proofs, budget, stop).map_err(|e| ff.after_feet(e))?;
     let classes = classify(ops, &ff, &imprinted, budget, stop).map_err(|e| ff.after_feet(e))?;
     let met = Meet {
         imprinted,

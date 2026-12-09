@@ -366,7 +366,15 @@ pub fn split_faces(
             .collect(),
         ..FaceFace::default()
     };
-    let mut m = stage5(ops, &found, &ff, doc, &mut budget, cx.stop)?;
+    let mut m = stage5(
+        ops,
+        &found,
+        &ff,
+        doc,
+        cx.settings.proofs,
+        &mut budget,
+        cx.stop,
+    )?;
     // 5. Lineage: each cut's edge, and each new vertex it ends at, from its tools' faces.
     if m.sections.len() != cuts.len() {
         return Err(defect());

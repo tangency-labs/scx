@@ -195,7 +195,15 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
-        let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop).map_err(at)?;
+        let (met, _) = meet(
+            ops,
+            &Incidences::NONE,
+            doc,
+            cx.settings.proofs,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(at)?;
         let Built {
             body,
             changes,
@@ -223,8 +231,15 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
         a: left.get(),
         b: tool.get(),
     };
-    let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop)
-        .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
+    let (met, _) = meet(
+        ops,
+        &Incidences::NONE,
+        doc,
+        cx.settings.proofs,
+        &mut budget,
+        cx.stop,
+    )
+    .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
     Ok(Merged {
         wires,
         meet: met,

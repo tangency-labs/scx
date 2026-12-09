@@ -69,7 +69,15 @@ pub fn imprint(
         ff.lying
             .retain(|l| !(l.side == Side::B && l.along.is_none()));
     }
-    let m = stage5(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
+    let m = stage5(
+        ops,
+        &found,
+        &ff,
+        *cx.doc,
+        cx.settings.proofs,
+        &mut budget,
+        cx.stop,
+    )?;
     finish_target(m, cx, &budget)
 }
 
