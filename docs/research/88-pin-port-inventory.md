@@ -70528,3 +70528,49 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
 - Tests: scx-ssi `general::tests::slot_corner::the_touches_are_the_knot_corners_and_cross` (both corners, uv exact, `Crossing`), `the_corner_covers_its_ruling_but_not_across_it` (the ruling refusal covered; the same distance across the ruling toward the arc face, where the nets part faster, not covered: the negative; toward the extensions covered), and `the_offset_walls_meet_through_their_touch_below_the_bottom` (the whole pair, still ignored: PF2546).
 - Cost (side-channel counters in `touch_end` and `covered`, not committed; scx-ssi + scx-boolean + scx-offset suites, 2,176 tests, all pass): 501 `touch_end` calls each scan both nets' crease knots (3 find a corner pair, all in the slot tests, 3 corner ends); 209 judge `covered` calls, 206 stop at the crease check, 3 build a corner (2 covered). Counted, not timed.
 - sampled: none. retries: none. slow-downs: a crease-corner scan per `touch_end` call and per judged refusal beside a touch end (counts above), `// perf:` at the scan. solidcore bugs: none. pin-shape: none.
+## defer-blend-1 slice 1 as built (12-06, area-fast-mode-defer-blend-1-1): a turn mitre's nets are proved under Defer (PF2539)
+
+- **Cause.** The dual-mode gate's first run (fast-mode-5 slice 2) listed six fillet cases that land
+  worse under `Proofs::Defer`. Traced one by one (a local probe printing each refusal and corner
+  route): three are turn mitres (`CornerRoute::Built(Turn(Mitre))`) whose solve decides on the two
+  nets as surfaces. Under Defer the nets are the pin's sampled fit (fast-mode-2, research 99 §9.1a
+  (b)): within the allowance, but not as near as a certified net, which refines past it.
+  - 20980-...-crease-r2#8: `net_mitre`'s general intersection of the two nets came back
+    `Uncertified` and the side march then refused (`blend_mitre`); under Prove the same route builds,
+    sampled `SideFaceTurn`.
+  - pt-0157961e8bbe9232#0, pt-62d2bfdbe5ba0d1b#0: `stepped_mitre`'s rails on a shared support met
+    0.00089 and 0.00051 apart, past the zone (`blend_corner_solve` Apart); under Prove they meet
+    within it.
+  - pt-062092aada2c187e#0, pt-bac8e6ead49a6121#0 (`net_mitre`'s intersection uncertified, marched
+    rib owing RibTrace) were fixed meanwhile by CRC3-1 (PF2521) and came off the list in TGB1-1;
+    they stay as under Prove with this slice.
+- **What.** "That site always proves" (research 99 §3: a decision caller is hard-wired to Prove).
+  `insert` sorts the runs at a Turn(Mitre) corner: at a mitre of two net rounds (`round_mitre`) they
+  keep the pin's sampled fit in both modes as before (row `BL61b`); at any other turn mitre
+  (`turned`) their nets are built under Prove whatever the caller asks. `geom::chain_faces` takes a
+  `NetPlan { mitred, turned, proofs }` in place of its `mitred` and `proofs` arguments;
+  `NetPlan::of(edge)` gives each run's fit and proofs, and `NetPlan::PROVED` serves `faces` (whose
+  callers read bounds to decide). Under Prove nothing changes.
+- **Left.** 20516-fillet-slot-floor-under-a-rim-round-r2-5#10 stays in `DEFER_KNOWN`, relabelled a
+  value within its deferred bound (ruled 12-09): the same topology and decisions as Prove, its volume
+  off the truth (rel 1e-9) by rel 1.4e-9 from the deferred nets. Checking Defer values against each
+  body's declared Deferred estimate is PF2545.
+- **Tests.** scx-blend geom `a_turn_mitre_s_nets_are_proved_under_defer` (NetPlan per run, both
+  proofs). The dual-mode gate: 20980#8, pt-0157961e8bbe9232#0 and pt-62d2bfdbe5ba0d1b#0 off
+  `DEFER_KNOWN` (each now lands as its count file records under Defer). Removed: none.
+- Mapping: none (scx's own fast mode; no pin function ported); no ledger row moves.
+- **Cost** (instructions:u, op only: scx-check's `gaps` and `check_proved` emptied by fast-mode-5's
+  measurement kit, never committed; one pinned P-core, one host; base = main at 88f6b5995b, head =
+  this branch):
+
+  | test | Prove (head) | Defer base | Defer head | Defer vs Prove, base -> head |
+  |---|---|---|---|---|
+  | fillets_corpus_progress | 1897.60G (base 1897.52G) | 1150.33G | 1156.24G (+0.51%) | -39.4% -> -39.1% |
+  | pin_tests_fillets_progress | 12082.81G | 6019.05G | 6331.23G (+5.19%) | -50.2% -> -47.6% |
+  | bt_fillets_progress | 2610.77G | 1693.57G | 1740.95G (+2.80%) | -35.1% -> -33.3% |
+
+  Part of the Defer rise is the two pin tests and 20980#8 now building as under Prove (they refused
+  early on base); the rest is the turn mitres' nets proved. Prove is unchanged (noise, +0.004%).
+  Booleans are not reached (the change is inside the blend's net plan); not measured.
+- sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
+  the Defer gain (table). solidcore bugs: none. pin-shape: none.

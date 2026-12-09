@@ -6389,17 +6389,25 @@ fn once_routed(
         None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
     };
     // the runs at a mitre of two net rounds, whose rib is sampled (row `BL61b`): their nets
-    // are the pin's sampled fit
-    let mitred: Vec<EdgeId> = plan
-        .corners()
-        .iter()
-        .zip(routes)
-        .filter(|(c, (_, r))| {
-            *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
-                && crate::turn::round_mitre(body, plan, c)
-        })
-        .flat_map(|(c, _)| c.blended().iter().copied())
-        .collect();
+    // are the pin's sampled fit; at any other turn mitre the solve decides on the nets
+    // themselves, so they are proved under any proofs (row PF2539)
+    let mut mitred: Vec<EdgeId> = Vec::new();
+    let mut turned: Vec<EdgeId> = Vec::new();
+    for (c, (_, r)) in plan.corners().iter().zip(routes) {
+        if *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) {
+            let into = if crate::turn::round_mitre(body, plan, c) {
+                &mut mitred
+            } else {
+                &mut turned
+            };
+            into.extend(c.blended().iter().copied());
+        }
+    }
+    let nets = crate::geom::NetPlan {
+        mitred: &mitred,
+        turned: &turned,
+        proofs: cx.settings.proofs,
+    };
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
@@ -6407,15 +6415,7 @@ fn once_routed(
         let (got, blends) = match closed {
             Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
-                body,
-                plan,
-                chain,
-                tolerance,
-                opts.fit,
-                &mitred,
-                cx.settings.proofs,
-                budget,
-                cx.stop,
+                body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
             )
             .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
