@@ -95,6 +95,7 @@ pub(crate) fn cuts_the_part(
         asks,
         tolerance,
         stop: cx.stop,
+        rims: crate::closed::Rims::new(body),
         unjudged: false,
     };
     let mut all: Vec<Sections> = Vec::new();
@@ -244,12 +245,15 @@ fn scaled(size: &Size, f: f64) -> Option<Size> {
     }
 }
 
-/// What a section is judged in: the body, the asks, the trace's tolerance and the stop.
+/// What a section is judged in: the body, the asks, the trace's tolerance and the stop, and
+/// the rims every station reads the body's faces through, which keep what one station reads
+/// for the next (row `PF2412`).
 struct Judge<'a> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
     tolerance: Length,
     stop: &'a Stop,
+    rims: crate::closed::Rims<'a>,
     /// A section was not judged: the pin finds none there.
     unjudged: bool,
 }
@@ -391,6 +395,7 @@ impl Judge<'_> {
             &asked,
             budget,
             self.stop,
+            &self.rims,
             |c| {
                 got.push(match c {
                     crate::trace::At::Contact(c) => Some(*c),
