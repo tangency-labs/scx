@@ -9,8 +9,8 @@
 
 use crate::error::MeshRefusal;
 use crate::geometry::{bounds_of, boxes_overlap};
+use crate::winding;
 use scx_num::vector3d::{Point3, Vec3};
-use std::collections::BTreeMap;
 
 type Tri = [u32; 3];
 
@@ -26,80 +26,38 @@ fn vertices(points: &[Point3], [a, b, c]: Tri) -> Result<[Vec3; 3]> {
     Ok([get(a)?, get(b)?, get(c)?])
 }
 
-fn edges([a, b, c]: Tri) -> [(u32, u32); 3] {
-    [(a, b), (b, c), (c, a)]
-}
-
-fn reverse([a, b, c]: Tri) -> Tri {
-    [a, c, b]
-}
-
 /// The triangles with each edge-connected sheet oriented consistently, each sheet the way
-/// its first triangle runs. Only a closed component is then flipped as a whole, to enclose a
-/// positive volume; the sign of the volume of an open sheet is not meaningful.
+/// its first triangle runs ([`winding::orient_sheets`]). Only a closed component is then
+/// flipped as a whole, to enclose a positive volume; the sign of the volume of an open sheet
+/// is not meaningful.
 ///
 /// # Errors
 ///
 /// [`MeshRefusal::Invalid`] for a corner that is not finite or a triangle naming a missing
-/// corner.
+/// corner; [`MeshRefusal::Limit`] for more triangles than sides can be numbered in a `u32`.
 pub fn orient(points: &[Point3], triangles: &[Tri]) -> Result<Vec<Tri>> {
-    let mut triangles = triangles.to_vec();
     if !points.iter().all(|p| p.is_finite()) {
         return Err(MeshRefusal::Invalid);
     }
-    let key = |(a, b): (u32, u32)| (a.min(b), a.max(b));
-    let mut uses: BTreeMap<_, Vec<usize>> = BTreeMap::new();
-    for (i, &tri) in triangles.iter().enumerate() {
-        vertices(points, tri)?;
-        for edge in edges(tri) {
-            uses.entry(key(edge)).or_default().push(i);
-        }
+    for &t in triangles {
+        vertices(points, t)?;
     }
-    let mut seen = vec![false; triangles.len()];
-    for start in 0..triangles.len() {
-        if std::mem::replace(seen.get_mut(start).ok_or(MeshRefusal::Invalid)?, true) {
-            continue;
+    let oriented = winding::orient_sheets(triangles.to_vec(), |facets, members, _, closed| {
+        if !closed {
+            return Ok(false);
         }
-        let mut stack = vec![start];
-        let mut members = Vec::new();
-        let mut closed = true;
-        while let Some(at) = stack.pop() {
-            members.push(at);
-            for edge in edges(*triangles.get(at).ok_or(MeshRefusal::Invalid)?) {
-                let Some(&[one, other]) = uses.get(&key(edge)).map(Vec::as_slice) else {
-                    closed = false;
-                    continue;
-                };
-                let next = if one == at { other } else { one };
-                if std::mem::replace(seen.get_mut(next).ok_or(MeshRefusal::Invalid)?, true) {
-                    continue;
-                }
-                let n = triangles.get_mut(next).ok_or(MeshRefusal::Invalid)?;
-                if edges(*n).contains(&edge) {
-                    *n = reverse(*n);
-                }
-                stack.push(next);
-            }
+        // Use source order both for choosing the reference point and summing.
+        members.sort_unstable();
+        let mut origin = None;
+        let mut volume = 0.;
+        for &i in members.iter() {
+            let [a, b, c] = vertices(points, *facets.get(i as usize).ok_or(MeshRefusal::Invalid)?)?;
+            let o = *origin.get_or_insert(a);
+            volume += (a - o).dot((b - o).cross(c - o));
         }
-        if closed {
-            // Use source order both for choosing the reference point and summing.
-            members.sort_unstable();
-            let mut origin = None;
-            let mut volume = 0.;
-            for &i in &members {
-                let [a, b, c] = vertices(points, *triangles.get(i).ok_or(MeshRefusal::Invalid)?)?;
-                let o = *origin.get_or_insert(a);
-                volume += (a - o).dot((b - o).cross(c - o));
-            }
-            if volume < 0. {
-                for i in members {
-                    let t = triangles.get_mut(i).ok_or(MeshRefusal::Invalid)?;
-                    *t = reverse(*t);
-                }
-            }
-        }
-    }
-    Ok(triangles)
+        Ok(volume < 0.)
+    })?;
+    Ok(oriented.triangles)
 }
 
 /// The triangles whose doubled area is above `minimum`, in order: run after sewing their
@@ -478,7 +436,7 @@ mod tests {
     fn orient_turns_a_closed_sheet_outwards_and_slivers_go() {
         // Not upstream: a tetrahedron given inside out, one face also the wrong way round.
         let (points, faces) = tetra(0.);
-        let inward: Vec<Tri> = faces.iter().map(|&t| reverse(t)).collect();
+        let inward: Vec<Tri> = faces.iter().map(|&[a, b, c]| [a, c, b]).collect();
         let mut mixed = inward.clone();
         mixed[2] = faces[2];
         let oriented = orient(&points, &mixed).unwrap();

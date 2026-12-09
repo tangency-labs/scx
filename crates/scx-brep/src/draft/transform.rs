@@ -393,7 +393,7 @@ impl Bounds {
 
     /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s for geometry the map
     /// carried exactly, `None` where the map changed it and took it within the resolution
-    /// (never for a Sampled record: dropping it would read as a bound; never for a certificate
+    /// (never for a Sampled or Deferred record: dropping it would read as a bound; never for a certificate
     /// a similarity keeps: the identity keeps it at any size, module docs).
     fn map(
         &self,
@@ -407,7 +407,7 @@ impl Bounds {
         Ok(image.filter(|r| {
             !changed
                 || r.acc.length().mm() > self.zone.mm()
-                || r.basis.owed().is_some()
+                || r.basis.owes().is_some()
                 || matches!(r.basis, Basis::Certified(_))
         }))
     }
