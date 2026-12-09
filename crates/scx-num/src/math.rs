@@ -1741,6 +1741,48 @@ pub fn left_normal_between_2d(from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], 
     unit_between_2d(from, to).map(left_2d)
 }
 
+/// Not upstream: the middle of the shorter piece the circle about `c` of radius `|r|` is cut
+/// into by a crossing `x` and its mirror image across the line from `c` towards `toward`: the
+/// piece that faces `toward` when the crossings lie within a right angle of it (two pieces as
+/// long included), else the one facing away. Where two circles cross, the piece of one inside
+/// the other faces the other's centre (the pin's `math::shorter_piece_middle_2d`, #27724, for
+/// a sketch fillet on two crossing circles).
+///
+/// The side is the exact sign of `(x - c) . (toward - c)`, so a crossing a hair either side of
+/// the right angle picks its own piece; the pin reads that sign through the rounded unit
+/// direction. The point is `c + |r| u` (or `c - |r| u`) in plain `f64`, for `u` =
+/// [`unit_between_2d`]`(c, toward)`, as the pin's `along_2d` writes it.
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`]; [`ArcRefusal::Coincident`] for `toward == c`;
+/// [`ArcRefusal::Unrepresentable`] when the point is beyond the doubles.
+pub fn shorter_piece_middle_2d(
+    c: [f64; 2],
+    r: f64,
+    toward: [f64; 2],
+    x: [f64; 2],
+) -> Result<[f64; 2], ArcRefusal> {
+    if !r.is_finite() {
+        return Err(ArcRefusal::NotFinite);
+    }
+    arc_finite(&[c, toward, x])?;
+    let u = unit_between_2d(c, toward)?;
+    let [xx, xy] = exact_sub_2d(x, c);
+    let [tx, ty] = exact_sub_2d(toward, c);
+    let k = if xx.mul(&tx).add(&xy.mul(&ty)).sign() >= 0 {
+        r.abs()
+    } else {
+        -r.abs()
+    };
+    let p = [c[0] + k * u[0], c[1] + k * u[1]];
+    if p.iter().all(|v| v.is_finite()) {
+        Ok(p)
+    } else {
+        Err(ArcRefusal::Unrepresentable)
+    }
+}
+
 /// Not upstream: the circle through `from` and `other` that touches the direction `dir` at
 /// `from` (any length: only its direction counts).
 ///
