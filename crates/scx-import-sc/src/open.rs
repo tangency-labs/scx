@@ -122,6 +122,9 @@ pub struct Opened {
     pub stitched: Option<StitchReport>,
     /// The faces whose geometry is their form.
     pub forms: Vec<FormFace>,
+    /// The faces (positions in the record) whose side proof left a piece unread, with what
+    /// it owes ([`crate::build::Built::owed`]).
+    pub owed: Vec<(u32, scx_num::cert::Owed)>,
     /// The definitions kept as data.
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
@@ -261,6 +264,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 draft,
                 index,
                 forms,
+                owed,
                 stored,
                 fitted,
                 raised: built_raised,
@@ -268,7 +272,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
             } = built;
             raised.extend(built_raised);
             match settle(draft, trust, doc, &mut raised, &mut reversed) {
-                Ok(body) => Some((body, index, forms, stored, fitted, turned)),
+                Ok(body) => Some((body, index, forms, owed, stored, fitted, turned)),
                 Err(FinishCause::Structure(_)) if heal => None,
                 Err(cause) => return Err(refuse(&index, cause)),
             }
@@ -284,8 +288,8 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
         }
         Err(e) => return Err(e.into()),
     };
-    let (body, index, forms, stored, fitted, turned, changes, stitched, mut report) =
-        if let Some((body, index, forms, stored, fitted, turned)) = exact {
+    let (body, index, forms, owed, stored, fitted, turned, changes, stitched, mut report) =
+        if let Some((body, index, forms, owed, stored, fitted, turned)) = exact {
             // Copies of one line where the body touches itself, each end a vertex of its
             // own (the pin's saved self-touch, #26967), are one edge of four fins: the
             // join is made here, once, so that operands are finished bodies.
@@ -298,7 +302,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 None => (body, Changes::default(), Report::empty(0)),
             };
             (
-                body, index, forms, stored, fitted, turned, changes, None, report,
+                body, index, forms, owed, stored, fitted, turned, changes, None, report,
             )
         } else {
             // Built again as sheets, stitched and oriented. The ids are the same in both
@@ -309,6 +313,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 draft,
                 index,
                 forms,
+                owed,
                 stored,
                 fitted,
                 raised: built_raised,
@@ -330,6 +335,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 sewn.done.body,
                 index,
                 forms,
+                owed,
                 stored,
                 fitted,
                 Vec::new(),
@@ -362,6 +368,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
         report,
         stitched,
         forms,
+        owed,
         stored,
         fitted,
         turned,

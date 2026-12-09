@@ -95,6 +95,10 @@ pub enum BuildCause {
     FormDirection,
     /// A line form whose ends do not run forward along the line. Refused.
     FormBackward,
+    /// A form whose normals are not proved to take one side against its label's over the
+    /// face (row `PF2537`): a form folded over its label, or one shorter than the allowance
+    /// across and turned from it, whose loops bound no one side of the label. Refused.
+    FormSide,
     /// An intersection curve: a traced curve with only its leader. Unsupported (86 Q13).
     IntersectionCurve,
     /// An open (sheet) shell's face used backward that could not be turned over
@@ -141,7 +145,8 @@ impl BuildCause {
             | Self::DegeneratePlane
             | Self::FormOffLabel { .. }
             | Self::FormDirection
-            | Self::FormBackward => ErrorKind::Refused,
+            | Self::FormBackward
+            | Self::FormSide => ErrorKind::Refused,
         }
     }
 
@@ -161,6 +166,7 @@ impl BuildCause {
             Self::FormOffLabel { .. } => "form_off_label",
             Self::FormDirection => "form_direction",
             Self::FormBackward => "form_backward",
+            Self::FormSide => "form_side",
             Self::IntersectionCurve => "intersection_curve",
             Self::BackwardSheetFace { .. } => "backward_sheet_face",
             Self::SharedFace => "shared_face",
@@ -194,6 +200,9 @@ impl fmt::Display for BuildCause {
                 f.write_str("a conic's form turns counter-clockwise, at most once round")
             }
             Self::FormBackward => f.write_str("a line's form runs forward along the line"),
+            Self::FormSide => {
+                f.write_str("a form's normals take one side of its label's over the face")
+            }
             Self::IntersectionCurve => {
                 f.write_str("an intersection curve has no constructor from its leader")
             }

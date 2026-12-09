@@ -38,6 +38,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -92,6 +93,52 @@ impl Forward {
         })
     }
 
+    /// The natural normal field of the analytic surface `exact` as built, in any sense: its
+    /// kind's forward field and whether `exact`'s sense turns it (`true`), so the surface's
+    /// normal is a positive multiple of the field, or of its negative, at every point off the
+    /// kind's singular set (a plane carries no sense; the others' normal is the forward one
+    /// times the sense, a cone's forward field read about its axis as the sense turns it).
+    /// `None` for a surface of any other kind.
+    pub(super) fn natural(exact: &Surface) -> Option<(Self, bool)> {
+        let axis = |f: &scx_num::frame::Frame| (f.origin(), f.z().as_vec());
+        let turned = |s: Sense| s == Sense::Reversed;
+        Some(match exact {
+            Surface::Plane(k) => (
+                Self::Plane {
+                    z: k.frame().z().as_vec(),
+                },
+                false,
+            ),
+            Surface::Sphere(k) => (
+                Self::Sphere {
+                    c: k.frame().origin(),
+                },
+                turned(k.sense()),
+            ),
+            Surface::Cylinder(k) => {
+                let (o, z) = axis(k.frame());
+                (Self::Cylinder { o, z }, turned(k.sense()))
+            }
+            Surface::Cone(k) => {
+                let (o, z) = axis(k.frame());
+                let z = z * k.sense().sign();
+                (Self::Cone { o, z, k: k.slope() }, turned(k.sense()))
+            }
+            Surface::Torus(k) => {
+                let (o, z) = axis(k.frame());
+                (
+                    Self::Torus {
+                        o,
+                        z,
+                        big: k.major().mm(),
+                    },
+                    turned(k.sense()),
+                )
+            }
+            _ => return None,
+        })
+    }
+
     /// A box holding a positive multiple of the field at every point of `p`.
     fn over(self, p: Vec3<Ivl>) -> Vec3<Ivl> {
         let iv = |v: Vec3| v.map(Ivl::from);
@@ -117,17 +164,18 @@ impl Forward {
     }
 }
 
-/// The side the given surface's normals take against the recognised kind's, and what the
+/// The side the given surface's normals take against an analytic kind's, and what the
 /// proof left unread.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Side {
-    /// Whether the given normals oppose the kind's forward normal.
-    pub(super) opposed: bool,
+pub struct NormalSide {
+    /// Whether the given normals oppose the kind's normal (its forward field inside this
+    /// module; the surface's own, in its sense, from [`super::normals_oppose`]).
+    pub opposed: bool,
     /// [`Owed::SingularPiece`] and [`Owed::UnreadSpan`], each where its exception applied.
-    pub(super) owed: Vec<Owed>,
+    pub owed: Vec<Owed>,
 }
 
-/// The [`Side`] of the given surface's normals over `over` against `forward`, or `None`
+/// The [`NormalSide`] of the given surface's normals over `over` against `forward`, or `None`
 /// where they are not proved to take one side: module docs. One unit of `budget` per piece.
 ///
 /// # Errors
@@ -140,7 +188,7 @@ pub(super) fn opposed(
     forward: Forward,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Side>, SurfaceError> {
+) -> Result<Option<NormalSide>, SurfaceError> {
     let (lo, hi) = (over.min(), over.max());
     if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
         return Ok(None);
@@ -200,7 +248,7 @@ pub(super) fn opposed(
         .into_iter()
         .filter_map(|(applied, kind)| applied.then_some(kind))
         .collect();
-    Ok(side.map(|opposed| Side { opposed, owed }))
+    Ok(side.map(|opposed| NormalSide { opposed, owed }))
 }
 
 /// The sides of the extent that are one point exactly: `v` low and high (the iso-line along

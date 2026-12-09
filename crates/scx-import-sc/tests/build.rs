@@ -319,7 +319,7 @@ fn world(f: &Frame, a: f64, b: f64, c: f64) -> [f64; 3] {
 /// the kernel's surface.
 fn agrees(s: Surface, p: &dyn Fn(f64, f64) -> [f64; 3], samples: &[(f64, f64)], what: &str) {
     let (surf, kept) = surface(&face_of(s), 1e-9).unwrap();
-    assert_eq!(kept, Kept::Exact, "{what}");
+    assert_eq!(kept, Kept::Exact { owed: vec![] }, "{what}");
     for &(u, v) in samples {
         let (point, n) = natural_normal(p, u, v);
         let at = Point3::new(point[0], point[1], point[2]);
@@ -498,7 +498,7 @@ fn a_label_the_kernel_refuses_is_a_name_for_its_form() {
         panic!("{s:?}")
     };
     assert_eq!(c.radius().mm(), 2.0);
-    assert_eq!(kept, Kept::Exact);
+    assert_eq!(kept, Kept::Exact { owed: vec![] });
     // A torus whose tube reaches the axis keeps its form.
     face.surface = Surface::Torus {
         frame: Frame {
@@ -529,6 +529,156 @@ fn a_wall_whose_form_is_off_its_cylinder_is_refused() {
         BuildCause::FormOffLabel { distance, .. } => near(distance, 0.01, 1e-6, "distance"),
         other => panic!("{other:?}"),
     }
+}
+
+/// Row `PF2537`: the wall's form turned along its axis (`u` up, `v` round) has the inward
+/// normal over the whole face, so the cylinder is built reversed, its normal the form's.
+#[test]
+fn a_wall_whose_form_runs_the_other_way_is_its_cylinder_reversed() {
+    let rec = cylinder(2.0, 3.0);
+    let mut face = rec.faces[0].clone();
+    let Some(Surface::RationalSpline {
+        u_knots,
+        v_knots,
+        homogeneous,
+    }) = face.nurbs.clone()
+    else {
+        panic!()
+    };
+    let swapped: Vec<Vec<[f64; 4]>> = (0..homogeneous[0].len())
+        .map(|j| homogeneous.iter().map(|row| row[j]).collect())
+        .collect();
+    face.nurbs = Some(Surface::RationalSpline {
+        u_knots: v_knots,
+        v_knots: u_knots,
+        homogeneous: swapped,
+    });
+    face.domain = [[0.0, 3.0], [0.0, 4.0]];
+    let (s, kept) = surface(&face, 1e-9).unwrap();
+    assert_eq!(kept, Kept::Exact { owed: vec![] });
+    let scx_surface::Surface::Cylinder(c) = &s else {
+        panic!("{s:?}")
+    };
+    assert_eq!(c.sense(), scx_num::frame::Sense::Reversed);
+}
+
+/// Row `PF2537`: a wall whose form runs three quarters round and then back over the last
+/// quarter lies on its cylinder exactly, and its normal at the middle of its domain is the
+/// outward one; over the last quarter it is inward. One point read the outward side for the
+/// whole face; the side is proved over the face, and a form folded over its label is refused.
+#[test]
+fn a_wall_whose_form_folds_back_over_its_cylinder_is_refused() {
+    let rec = cylinder(2.0, 3.0);
+    let mut face = rec.faces[0].clone();
+    let (r, w) = (2.0, std::f64::consts::FRAC_1_SQRT_2);
+    let ring = |z: f64| -> Vec<[f64; 4]> {
+        [
+            [r, 0.0, 1.0],
+            [r, r, w],
+            [0.0, r, 1.0],
+            [-r, r, w],
+            [-r, 0.0, 1.0],
+            [-r, -r, w],
+            [0.0, -r, 1.0],
+            [-r, -r, w],
+            [-r, 0.0, 1.0],
+        ]
+        .iter()
+        .map(|p| [p[0] * p[2], p[1] * p[2], z * p[2], p[2]])
+        .collect()
+    };
+    face.nurbs = Some(Surface::RationalSpline {
+        u_knots: vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        v_knots: vec![0., 0., 3., 3.],
+        homogeneous: ring(0.0)
+            .into_iter()
+            .zip(ring(3.0))
+            .map(|(a, b)| vec![a, b])
+            .collect(),
+    });
+    assert_eq!(
+        surface(&face, 1e-9).unwrap_err().cause,
+        BuildCause::FormSide
+    );
+    // The first three quarters alone take one side.
+    face.domain = [[0., 3.], [0., 3.]];
+    assert_eq!(
+        surface(&face, 1e-9).unwrap().1,
+        Kept::Exact { owed: vec![] }
+    );
+}
+
+/// Row `PF2537`: a form within the allowance of its cylinder but square to it (a strip
+/// narrower than the allowance across, in a plane through the axis) has no side against it.
+#[test]
+fn a_form_square_to_its_cylinder_within_the_allowance_is_refused() {
+    let rec = cylinder(2.0, 3.0);
+    let mut face = rec.faces[0].clone();
+    let d = 2.5e-7;
+    face.nurbs = Some(Surface::Spline {
+        u_knots: vec![0., 0., 1., 1.],
+        v_knots: vec![0., 0., 1., 1.],
+        points: vec![
+            vec![[2.0 - d, 0.0, 0.0], [2.0 - d, 0.0, 3.0]],
+            vec![[2.0 + d, 0.0, 0.0], [2.0 + d, 0.0, 3.0]],
+        ],
+    });
+    face.domain = [[0., 1.], [0., 1.]];
+    assert_eq!(
+        surface(&face, 1e-6).unwrap_err().cause,
+        BuildCause::FormSide
+    );
+}
+
+/// Row `PF2537`: a sphere's face trimmed a hair (`6e-8`, `1.1e-5`) off its form's poles, as
+/// the pin's rim round tests write it (`a_round_on_a_sphere_s_rim_with_its_poles_beside_the_
+/// rim_builds`, `a_round_on_a_turned_spheres_rim_builds`), has a normal too short near its
+/// sides to enclose; the extent runs on to the poles, whose mean-value form is read, and the
+/// side is proved there. The sphere is built as is.
+#[test]
+fn a_sphere_face_a_hair_off_its_forms_pole_takes_its_side() {
+    let fr =
+        scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::new(0., 0., 1.), Vec3::new(1., 0., 0.))
+            .unwrap();
+    let k = scx_surface::Surface::Sphere(
+        scx_surface::Sphere::new(fr, Length::from_mm(0.975), scx_num::frame::Sense::Forward)
+            .unwrap(),
+    );
+    let n = k
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let (w, p) = (n.weights().unwrap(), n.weighted_points().unwrap());
+    let homogeneous: Vec<Vec<[f64; 4]>> = p
+        .rows()
+        .zip(w.rows())
+        .map(|(ps, ws)| {
+            ps.iter()
+                .zip(ws)
+                .map(|(q, &w)| [q[0], q[1], q[2], w])
+                .collect()
+        })
+        .collect();
+    let d = n.domain();
+    let mut face = face_of(Surface::Sphere {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius: 0.975,
+    });
+    face.nurbs = Some(Surface::RationalSpline {
+        u_knots: n.knots(ParamAxis::U).to_vec(),
+        v_knots: n.knots(ParamAxis::V).to_vec(),
+        homogeneous,
+    });
+    face.domain = [
+        [d.x_min(), d.x_max()],
+        [d.y_min() + 6e-8, d.y_max() - 1.1e-5],
+    ];
+    let (s, kept) = surface(&face, 1e-6).unwrap();
+    assert!(matches!(kept, Kept::Exact { .. }), "{kept:?}");
+    assert!(matches!(s, scx_surface::Surface::Sphere(_)), "{s:?}");
 }
 
 #[test]
@@ -1431,7 +1581,7 @@ fn a_placed_revolution_keeps_its_form_only_where_it_is_no_quadric() {
     let built = build_it(&rec).unwrap();
     assert!(built.forms.is_empty() && built.stored.is_empty());
     let (s, kept) = surface(&rec.faces[0], 1e-9).unwrap();
-    assert_eq!(kept, Kept::Exact);
+    assert_eq!(kept, Kept::Exact { owed: vec![] });
     assert!(matches!(s, scx_surface::Surface::Cylinder(_)));
     let v = measures(&finished(&rec)).0;
     near(v, PI * 4.0 * 3.0, 1e-7, "volume");
