@@ -69853,6 +69853,40 @@ group's march re-traces the joined span the members' own runs already traced, th
 wider span, and the merge and rail joins are added; the nets certified fall from 9 to 6 but each is larger. SD279
 does not drop: follow-up to cut the duplicate march (build the members' faces from the joined run alone).
 sampled: none. retries: none. slow-downs: the groove block +10.5% (SD279 now 10.19x the pin, declared; the joined march repeats the members' own traces, the shared net certifies a wider span). solidcore bugs: none. pin-shape: none.
+## blend-seams-15 slice 1 as built (12-06, area-blend-seams-15-1): PF2489 job 2, a member read against its edge; the joined net cut at its joints
+
+Continues blend-seams-14 slice 1 (above), whose two blockers this slice takes.
+- **18823-chamfer-slot-wall-edge-running-on-into-a-round#3** (built 23 faces on main, `Failed(blend_loop)` on
+  blend-seams-14). The chain's three chamfer faces (the groove link's run, the round link's run, the slope link's
+  piece on the groove) form one group on the wall and the groove. The round link's edge runs the other way to the
+  joined spine, so its face's parameter, ends and rails run against its edge. Insert assumed a face's parameter runs
+  along its edge's own and turned the wall's rail uses the wrong way (a loop on face 16). `BlendFace::against` now
+  records it (set by `geom::groups` where the member's map onto the joined spine reverses it), and insert turns the
+  rails' uses that take its edge's place the other way and reads its edge's ends swapped. Now 21 faces (the three
+  chamfer faces merged into one), volume 4961.569335276 (main 4961.569335279; hand truth [4961.5659, 4961.5719]).
+- **Cost.** The shared net's first spans did not end at the joined spine's joints: `breaks::net_breaks` returned
+  nothing for a spine without NURBS domain ends (a joined spine of lines and conics), so the net certified spans
+  across a member's end, failing `Break` and bisecting to depth 12 toward each joint (35 failed spans on the groove
+  block). `net_breaks` now gives the spine's breaks (joints included) whatever its kind, its domain ends where it has
+  them. The merge across Join ribs joins the rails with `join_edges_at` where the faces' pcurves run on (most), and
+  writes the faces' loops anew (`join_curves_at`) only where they do not. On the groove block the first top's
+  net's rails, whose `join_curves_at` was refused, now join on their one curve: [16, 40, 26] -> [16, 38, 24] (pin
+  [15, 35, 22]; still 6 blend faces vs 5, ruling B), volume and Full check unchanged, 12 rails (was 14).
+Cost (instructions:u, best of 3, op alone, one host, pinned core): groove block 4619.0M grouped -> 4315.0M; with
+grouping off in the same binary 4181.7M (main's 4183.7M). Still +133M (+3.2%) over main, vs the pin's 453.9M
+9.51x (was 10.19x on blend-seams-14; main 9.22x). Left (perf diff, grouped minus ungrouped): the joined march repeats
+the members' own traces (~+56M measured by stopping after it; `trace_links`, `Tracer::march`), the two loop rewrites
+where rails do not run on (`join_curves_at` / `write_pcurves`, ~58M), the rest in insert's passes over the merged
+faces. Follow-up: stitch the joined run from the members' runs (no second march) and write only the joined use's
+pcurve.
+Tests: added t_fillets `chamfer_group_with_a_member_read_against_its_edge_builds_one_face` (18823#3: 21 faces,
+volume in the hand bracket); seam_neighbour's groove counts move to [16, 38, 24], rails to 12. No tests removed.
+Ledger: `create_smooth_edge_sequence` note extended (a member read against its edge; joints are net breaks); stays
+partial (rounds PF2544, plane member PF2540).
+sampled: none. retries: none (the merge's rail join takes `join_edges_at` where the pcurves run on and
+`join_curves_at` otherwise: a route chosen by a refusal that changes nothing, declared). slow-downs: groove block
++3.2% over main (4315.0M vs 4181.7M; SD279 9.51x the pin vs main's 9.22x), declared, down from +10.5%.
+solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`

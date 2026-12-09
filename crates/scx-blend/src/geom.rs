@@ -146,6 +146,11 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it.
     pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
+    /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
+    /// member read backwards on the joined spine its shared net is built on, its ends then in
+    /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
+    /// place (or a far edge's read along its edge) the other way.
+    pub(crate) against: bool,
 }
 
 impl BlendFace {
@@ -3732,6 +3737,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            against: false,
         })
     }
 
@@ -3849,6 +3855,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            against: false,
         })
     }
 
@@ -6287,6 +6294,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            against: false,
         })
     }
 }

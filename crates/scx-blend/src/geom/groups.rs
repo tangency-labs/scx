@@ -19,7 +19,8 @@
 //!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
 //! groove block's nine faces certify five nets, not nine); the members' own runs are traced
-//! as before.
+//! as before (`perf:` the joined march repeats them, row SD279). The net's first spans end at
+//! the joined spine's joints, so no span is certified across a member's end.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -433,6 +434,7 @@ fn group(
         let mut face = mine.on_shared(&net, wide, along, overs, ends, true, budget)?;
         face.edge = it.run.edge();
         face.turned = turned;
+        face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for (slot, owed) in slots.iter_mut().zip(owed) {
                 if slot.is_none() {

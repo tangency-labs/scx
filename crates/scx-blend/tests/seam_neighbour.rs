@@ -393,7 +393,7 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
     // (row PF2489: scx's faces on one pair of supports share one net and merge across their
     // Joins); scx keeps the first top's exact plane apart from the net beside it (ruled 12-09,
     // B; row PF2540), one face more
-    assert_eq!(counts(&out), [16, 40, 26]);
+    assert_eq!(counts(&out), [16, 38, 24]);
     assert!((after - 545.563648).abs() < 1e-5, "{after}");
     let r = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
     assert_eq!(r.class, Class::Solid);
@@ -429,9 +429,9 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
         }
     }
     // two rails a face of the 6 the blend makes, the merged faces' rails joined across the
-    // removed Joins; on the first top's net the rails stay two edges each (their join is
-    // refused, the vertex kept), so 14
-    assert_eq!(rails, 14);
+    // removed Joins (on one curve with the faces' pcurves running on, where the loops are
+    // not written again, so the first top's net's rails are one edge each too)
+    assert_eq!(rails, 12, "rails");
     assert!(worst[0] < 1e-6 && worst[1] < 1e-6, "{worst:?}");
 }
 

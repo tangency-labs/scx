@@ -178,7 +178,9 @@ pub(crate) fn merged(
 /// net (geom's group, [`crate::geom`]: the same surface by construction, the one `Arc`, never
 /// a comparison of records) removed, the two faces merged across it
 /// ([`scx_brep::Draft::merge_faces_across`]) and each end of the rib left between two edges
-/// joined ([`scx_brep::Draft::join_curves_at`]), as [`merged`] does after its merges; `made`
+/// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
+/// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
+/// faces' pcurves written anew ([`scx_brep::Draft::join_curves_at`]); `made`
 /// names each merged face by its survivor. A merge the draft refuses leaves the two faces as
 /// they are (decided per rib, as the pin's clean-up leaves an edge it cannot delete; not a
 /// retry of the blend), as does a join refused at a vertex.
@@ -221,7 +223,12 @@ pub(crate) fn across_shared_nets(
         into.insert(m.absorbed, m.survivor);
         for v in ends {
             if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
-                let _kept = draft.join_curves_at(v, cx.doc);
+                // perf: the pcurves running on are joined as they stand; only a join whose
+                // pcurves do not (refused for that, the draft unchanged) writes the faces'
+                // loops again, the one route the pin has
+                if draft.join_edges_at(v, &BTreeSet::new()).is_err() {
+                    let _kept = draft.join_curves_at(v, cx.doc);
+                }
             }
         }
     }
