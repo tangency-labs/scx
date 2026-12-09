@@ -28,10 +28,11 @@
 //! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
 //! Otherwise it halves spans, per direction. Every cell has a *rank*, a bound of its distance
-//! that does not depend on the aim, split into a `u` share and a `v` share. A `u` span's rank
-//! is the largest `u` share over its column of cells, a `v` span's the largest `v` share over
-//! its row. Every span of either direction whose rank is at least [`SPLIT`] times the largest
-//! is halved at its middle. Several knots a round, so the rounds grow as the logarithm of the
+//! that does not depend on the aim, and a *lead*, the size of its error the knots follow (at
+//! most the rank, and not depending on the aim either), split into a `u` share and a `v`
+//! share. A `u` span's rank is the largest `u` share over its column of cells, a `v` span's the
+//! largest `v` share over its row. Every span of either direction whose rank is at least
+//! [`SPLIT`] times the largest is halved at its middle. Several knots a round, so the rounds grow as the logarithm of the
 //! spans, not as the spans (FT3's one knot a round, squared by the second direction, would
 //! make the work cubic in the spans). Where those knots would take the net past the cap, the
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
@@ -123,6 +124,15 @@
 //! The centre's term is the error's own bend there, but alone it can be near zero by chance;
 //! the mean of the two keeps both. Only the knots move: every bound is the same certificate
 //! (88 "offset-fit-cert slice 1 as built").
+//!
+//! The cell's lead is the largest `|g|` at that box's corners plus its two bends, at most the
+//! rank: the bound's form with each term's enclosure width met by the error's own bend at the
+//! centre. Where the cheaper enclosures are much wider than the error (an offset's
+//! first boxes, which do not take the deep ones), the rank of a cell already far within any
+//! aim can be hundreds of times its error, and halving by ranks then refined thousands of such
+//! cells a round while the one cell past the aim, whose rank was tighter, waited three rounds
+//! (a random 14-gon loft's side offset). A cell whose lead is not positive gives its rank.
+//! Again only the knots move (88 "offset-fit-cert slice 2 as built").
 //!
 //! A round needs only its answer, whether every cell is within the aim, and the ranks, so it
 //! takes every cell's first boxes before it halves any. If a cell is then surely past the aim
@@ -652,14 +662,16 @@ impl Limits {
     };
 }
 
-/// A cell measured: its bound so far, its rank (aim-independent, at least the bound) and the
-/// two directions' terms the rank is split by (a certified cell's bends, module docs), and
-/// the widest point enclosure taken in it.
-/// The rank and its split are the first boxes' and [`Measure::tighten`] leaves them.
+/// A cell measured: its bound so far, its rank (aim-independent, at least the bound), its lead
+/// (the size the knots follow, at most the rank) and the two directions' terms the lead is
+/// split by (a certified cell's bends, module docs), and the widest point enclosure taken in
+/// it. The rank, the lead and its split are the first boxes' and [`Measure::tighten`] leaves
+/// them.
 #[derive(Debug)]
 struct Measured {
     bound: Bound,
     rank: f64,
+    lead: f64,
     eu: f64,
     ev: f64,
     width: f64,
@@ -1001,11 +1013,13 @@ fn search<const D: usize>(
         if floor.is_some_and(|f| f > within) || at_rounding {
             return done(Ended::Floor, &mut measured, budget);
         }
-        // The spans' ranks, each the largest share of its column (u) or row (v).
+        // The spans' ranks, each the largest share of a cell's lead over its column (u) or row
+        // (v); a cell whose lead is not positive gives its rank instead.
         let mut ru = vec![0.0_f64; nu];
         let mut rv = vec![0.0_f64; nv];
         for (k, (_, m)) in measured.iter().enumerate() {
-            let (su, sv) = shares(m.rank, m.eu, m.ev);
+            let lead = if m.lead > 0.0 { m.lead } else { m.rank };
+            let (su, sv) = shares(lead, m.eu, m.ev);
             if let Some(r) = ru.get_mut(k / nv) {
                 *r = r.max(su);
             }
@@ -1741,12 +1755,17 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         };
         let Piece {
             upper,
+            g,
             bend: (eu, ev),
             ..
         } = first;
+        // The lead (module docs): the corners' `|g|` and the bends, within the rank.
+        let corner = g.iter().fold(0.0_f64, |m, c| m.max(c.mag()));
+        let lead = upper.min(corner + eu + ev);
         Ok(Measured {
             bound: certified(upper),
             rank: upper,
+            lead,
             eu,
             ev,
             width,
@@ -1975,6 +1994,7 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
         Ok(Measured {
             bound: Bound::Unproven { sampled: largest },
             rank: largest,
+            lead: largest,
             eu,
             ev,
             width: 0.0,

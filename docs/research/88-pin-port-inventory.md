@@ -70881,7 +70881,7 @@ it), and with nothing conceded the whole pair refused. On main the same branch c
   `Proved { on: [direct; 2], dist: direct }` (`direct` = `e` plus the hull's farthest point from the node, already
   computed for the node bounds). The split is still tried first; the concession only replaces the refusal. It holds
   as far as `e` does: `e` is the node's reach from the surfaces' quadratic parting (`NodeRec::err`), not an
-  enclosure, the same `e` every node bound in `span` already reads. No bar, tolerance or budget changes; a
+  enclosure, the same `e` every node bound in `span` already reads; certifying it is PF2555 (tier L). No bar, tolerance or budget changes; a
   concession, not a retry (ruled 12-09).
 - Outcomes (count files blessed at both sides, main 7ab80fe860 vs this branch): booleans corpus, booleans pin tests,
   fillets corpus, offset replay and rig corpus all unchanged, row for row. With slice 2 on top, the slot loft builds
@@ -71063,6 +71063,51 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 `circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
+
+## offset-fit-cert slice 2 as built (12-06, area-offset-fit-cert-2-2): halving follows each cell's lead (PF2467)
+After slice 1, the random 14/14 loft shell (which now builds, with PF2495) still spent its largest fit in rounds that
+did not move the error. Counted per round on its side offset: a cell's rank (its first boxes' bound) was a median
+600 to 1100 times its final bound in the cells already within the aim, and 40 to 300 times in the cells past it. The
+first boxes of an offset take only the cheaper enclosures (`deep_is_costly`), whose width, not the error, sets the
+rank. Over rounds 21 to 23 the dense error stayed at 9.7 times the aim while about 2,300 to 2,600 cells a round were
+halved, 98% of them already within it. The cell holding the error had a rank of 0.18 to 0.35 of the largest
+(between 265th and 2015th in rank order), so its spans were not halved for two rounds.
+- Each cell now has a *lead*: the largest `|g|` at its first box's corners plus that box's two bends (slice 1), at
+  most the rank. Spans are halved by the leads instead of the ranks, split by the bends as before. A cell whose lead
+  is not positive gives its rank. The lead depends only on the fit, so a looser aim's knots are still among a
+  tighter one's (the `ladder` tests pass unchanged).
+- No bound, aim, tolerance or retry changes. `decide` still orders cells by rank, and every cell is certified as
+  before; only the knots move.
+- Also tried: the first boxes taking the deep enclosures on a costly source (g1414 -3%, but each first box costs
+  more); and halving by the decided bound where a cell was finished (the knots would depend on the aim; no gain,
+  since `decide` mostly stops at the first cell past the aim).
+- Cost (whole op, instructions:u on one pinned core, pair -> slice 2): g1414 142.4G -> 116.8G
+  (-18%); p1212 34.8G -> 33.2G (-4.5%); p1224 25.27G -> 25.13G (-0.5%); star14 57.44G -> 57.61G (+0.3%); rail 403.3G
+  -> 404.9G (+0.4%); notch 979.2G -> 951.8G (-2.8%); l3495 126.2G -> 127.1G (+0.7%); r16806 107.3G -> 99.4G (-7.3%);
+  r3669 not run (its fits close in the first round). Same face counts in every case. The lead is one sum per cell from
+  values the first box already has; no evaluation is added.
+- Test: `procedural::offset::tests::halving_follows_the_error_where_the_enclosures_are_loose` (a loft side turned
+  about 40 degrees, offset by 1.5: 27 by 27 spans by ranks, 26 by 16 by leads; the biquadratic, offset by 0.3: 23
+  by 23 by ranks, 18 by 18 by leads; certified within the aim either way). Slice 1's twisted patch goes from 17 by
+  50 to 17 by 33.
+- The tube-flare shell (`offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends`) and
+  the slot loft (`shell_slot_loft`) were refused with these knots on the base before OFC3-2 (PF2548: a gap span off
+  the surfaces keeps its node's bound); on it, both build.
+- The spline plate's draft (`pin_move_pm1_4c::a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch`, the
+  pin's #26774) missed its closed form by rel 1.13e-9 with these knots (bar 1e-9; 9.8e-10 before). Measured, the
+  closed form holds (the plate and the plate with bosses meet it at 1e-9), and each drafted wall's net was within
+  its certified bound of the drafted surface both ways (bounds 4.7e-6 to 5.0e-6; net from definition 0.4e-6 to
+  3.4e-6 before, 1.1e-6 to 3.6e-6 after, worst at the wall's top row). The bound was the aim: scx fitted a wall to
+  half the zone (`Resolution::approx`), the pin to a tenth of it (`wall_target`, its rows to a quarter of that),
+  and the pin's own test of the case meets its bar at rel 7.2e-12. A drafted wall now aims at the pin's tenth of
+  the zone (`draft::wall::WALL_TARGET`), and its certified bound goes to the replace as an offset's net's does
+  (`Work::fits`, PF2557; the draft passed none). That is a tighter aim on one surface kind, the pin's own; no bar,
+  tolerance or retry moves.
+- Cost of the draft's tighter aim (scx-offset's 45 draft tests, instructions:u on one pinned core, main 19809f2882
+  -> this branch): 890.2G -> 916.7G (+3.0%), all of it in the two spline walls, the only drafted NURBS walls in the
+  suite: `a_spline_extrusions_side_drafts` 41.7G -> 61.6G (+48%), the spline plate 18.5G -> 25.2G (+36%); every other
+  draft test unchanged to 0.1%. scx-local's draft tests 0.848G both ways.
+- retries: none. slow-downs: star14 +0.3%, rail +0.4%, l3495 +0.7% (other knots, no added work per cell; declared); a drafted spline wall +36% to +48% (the pin's aim, five times tighter; declared). sampled: none. solidcore bugs: none. pin-shape: none.
 ## trace-first-span-1 slice 1 as built (12-06, area-trace-first-span-1-1): PF2552, a span cut short does not seed the next step
 
 **Cause.** `Tracer::march` sized each step after the first by `grow` from the last span's
