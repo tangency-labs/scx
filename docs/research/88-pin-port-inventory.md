@@ -66377,3 +66377,16 @@ where the boxes leave a face unproved: a fixed order, not a retry after a refusa
 NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
+
+
+## sc-hangs-3 slice 3 as built (12-06, area-sc-hangs-3-3): a followed branch's knot cuts are put where the edge meets them (PF2426)
+
+`check(Full)` of a sheet body (an application's folded sheet with a round cut-out through the bend) never returned: two cross pairs, each a bend cylinder against the cut-out's ruled wall, stayed undecided `Exhausted` at any limit (1e5 units 0.96 s, 1e6 10 s, 1e7 103 s). Not a port; a cost in scx's check of a traced branch against the shared edge it follows.
+
+- **Cause.** Each pair traces one branch along the shared edge (22,606 control points, a knot span every few microns). `unshared` -> `followed_at` -> `unbounded` bounds the edge's distance from the branch piece by piece, cutting at each of the branch's knots. The cut's `t` on the edge was the linear guess from the two neighbouring samples (an eighth of the edge apart), paired with the knot `s = k` itself. The branch's parameter runs unevenly along the edge, so the guess's point lay up to 1.7e-3 from `on(k)` against an allowance of 2.5e-5. A piece's bound is at least its ends' gaps, so halving never brought such a piece under the allowance: every knot piece was halved `FOLLOW_SPLITS` (12) times, about half the pieces had an end over the allowance, and the budget ran out.
+- **Fix.** The cut's `t` is where the edge comes nearest `on(k)`: `toward` (three Newton steps, as for the halvings' `s`) from the linear guess, kept only when it stays strictly inside the piece (else the guess, as before). Any `t` paired with `s = k` keeps the bound sound (`s(t)` is any parametrisation, module doc of `unbounded`), and the knot cut still makes `g` smooth on each piece.
+- **Cost (units, budget 3e5).** Before: both pairs undecided `Exhausted`, 182,962 units spent (most of it in the two pairs: over 40,000 pieces each, about half with an end over the allowance). After: 60,924 units, 0.62 s, nothing undecided; each pair's follow is about 15,460 units, one piece per knot span, all decided at depth 0. One Newton solve more per knot cut (three jets of the edge).
+- Tests: `cross::tests::an_unevenly_run_knot_dense_curve_is_bounded_at_its_knots` (own shape: a line followed by a 512-span copy of it parametrised by `8 s^2`; no runs within two units a span; before the fix it ran out of that limit, and unlimited ran over 16 minutes in a debug build). None removed.
+- sampled: none. retries: none. solidcore bugs: none (scx's own follow bound).
+- slow-downs: none; a cheaper follow wherever the parametrisations differ.
+- pin-shape: none.

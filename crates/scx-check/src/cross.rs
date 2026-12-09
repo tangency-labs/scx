@@ -2110,7 +2110,15 @@ impl Follow<'_> {
             if sigma != 0.0
                 && let Some(k) = first_knot_in(self.on, sa.min(sb), sa.max(sb))
             {
-                let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
+                // The cut's `t` is where `c` comes nearest `on(k)` (Newton's method from the
+                // linear guess), not the guess itself: where `s` runs unevenly along `t`
+                // between the samples, the guess's `c(t)` lies further than `tol` from
+                // `on(k)`, and no halving lowers a piece's bound below that end's gap
+                // (PF2426: every knot piece of a knot-dense traced branch halved to
+                // [`FOLLOW_SPLITS`], the check out of budget at any limit).
+                let guess = (ta + (k - sa) / sigma).clamp(ta, tb);
+                let near = toward(self.c, self.on.point(k), guess);
+                let tk = if ta < near && near < tb { near } else { guess };
                 if ta < tk && tk < tb {
                     stack.push(((tk, k), (tb, sb), depth));
                     stack.push(((ta, sa), (tk, k), depth));
@@ -4216,6 +4224,34 @@ mod tests {
         let r = unbounded(&c, &on, &pairs, false, 1e-7, &mut fresh, &stop);
         assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
         assert_eq!(fresh.used(), 0);
+    }
+
+    /// A line followed by a knot-dense copy of it whose parameter runs unevenly (its foot of
+    /// `c(t)` is `sqrt(t)`): each knot cut is put where the line comes nearest the knot's
+    /// point, so every piece is bounded at once, within two units a knot span, and nothing
+    /// is left unbounded. With the cut at the linear guess between the samples its end lay
+    /// far off the line, each knot piece was halved [`FOLLOW_SPLITS`] times and left a run,
+    /// and the limit ran out (PF2426: unlimited, over 16 minutes in a debug build).
+    #[test]
+    fn an_unevenly_run_knot_dense_curve_is_bounded_at_its_knots() {
+        const SPANS: usize = 512;
+        let c = dense_line(1);
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=SPANS)
+            .map(|i| i as f64 / SPANS as f64)
+            .map(|s| [8.0 * s * s, 0.0, 0.0])
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s * s, s))
+            .collect();
+        let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
+        let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut budget, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
     }
 
     /// What of `c` follows none of `rim`.
