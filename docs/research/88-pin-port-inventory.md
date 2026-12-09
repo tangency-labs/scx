@@ -71592,6 +71592,47 @@ Row PF2559: `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded r 1.1, 1.2 an
 - Mapping: none. `in_face_box` is scx's own (BL7s), and no pin function moves. Ledger unchanged.
 - Cost: SD293 (docs/13). The general intersector's loose trace, which main already paid before refusing, is 1.4 s of 1.9 s at r 1.1. Branch op over the pin: 11.2x (1.1), 16.2x (1.2), 3.4x (1.3). Main refused all three at 20.5e9, 31.5e9 and 4.3e9 instructions. `in_face_box`'s added work is two surface points per vertex off the box, on the refused path only.
 - tests: `cone_wall::the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume` (new: r 1.1, 1.2, 1.3, Full-check Solid, the pin's volumes within 1e-9). Removed: none. sampled: no new site; the marched rib was already Sampled, `Owed::RibTrace`. retries: none new (the march after a loose certified cut is the existing RD63 route). slow-downs: SD293. pin-shape: none.
+## hlr-cover-cost-1 slice 1 as built (12-06): the cover test scales (PF2569)
+
+RNH1-2's cover step (`scx_hlr::visibility::Work::cover`, the pin's `cover`) made a SolidCraft drawing
+of 1,025 placed cylinders seen straight down their axes take 720 s in one call. The cause is not
+span pairs (the span grid already finds each rim's one twin) but chords: a covered conic span is
+halved into chords within an eighth of the zone of its arc (about 8,000 for a 5 mm circle at
+1e-5), its twin likewise into bands, and `part_covered` judged every chord against every band, so
+each coincident rim pair cost about 64 million segment tests.
+
+- Now the coverers' bands for a span are put in a grid (`cover::Grid`, the same grid that finds the
+  candidate spans, generalised to any boxes), each band by its segment's box grown by its reach and
+  the zone. A piece of the span (a segment, or one chord of a conic arc) is judged by `covered` on
+  the bands whose grown box meets its box. A band outside that box is farther than its reach plus
+  the zone from every point of the piece, and `covered` accepts only within the reach less a margin,
+  so the left-out bands hold none of its points and every verdict is the one judged against all bands.
+  Boxes that are not finite are in every cell, and a query box that is not finite gets every band.
+- Verdicts unchanged: every span's visibility and cover over the named parts (the primitives and
+  the Booleans, six views each, 29,256 spans, 11,351 of them `Under`) are identical before and after
+  (a one-off dump, not committed). The budget is charged as before (one unit per candidate span).
+
+Cost (instructions:u, one core, the main box; the whole test program for the named test):
+
+| scene | before (304c3761) | after |
+|---|---|---|
+| row of 64 cylinders down their axes | 6.97e11 (56.1 s) | 4.52e9 (0.41 s) |
+| row of 256 | 2.79e12 (366 s) | 1.83e10 (1.6 s) |
+| row of 1,025 (SolidCraft's scene) | 1.116e13 (1385 s) | 7.73e10 (5.6 s) |
+| plate of 24 holes, both axis views | 5.22e11 (42.8 s) | 3.58e9 (0.38 s) |
+| scx-hlr drawings tests (the 20 earlier ones) | 5.54e10 | 5.41e10 (-2.4%) |
+
+Tests: `scx-hlr/tests/drawings.rs` `a_row_of_cylinders_seen_down_their_axes_draws_each_far_rim_under`
+(64 placements, each far rim `Under` its near rim, nothing uncertain) and
+`each_holes_far_rim_lies_under_its_near_rim_seen_along_the_axes` (a 6 x 4 holed plate seen from
+above and below; truth: coaxial rims of one radius are one circle on the sheet);
+`visibility::cover::tests::a_segment_is_covered_by_the_bands_near_it_as_by_all_of_them` (20,000
+segments near and far from a 600-chord polygon, both verdicts met, grid and full scan agree, a
+non-finite band and segment included). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (every measured case is cheaper; the per-span band
+grid is O(bands) extra work, under the 2.4% saving on the small drawings). solidcore bugs: none.
+pin-shape: none (the pin samples against its own grid; this is scx's closed-form test, indexed).
 ## check-side-band-1 slice 1 as built (12-06, PF2564)
 
 scx-check's own band proof (no pin route; the pin has no Full check of this shape). Survey of the five PF2564 pairs with env-gated prints (not committed), on main c06bacc720:
