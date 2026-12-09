@@ -70653,7 +70653,11 @@ segments are held to `u32::MAX / 4` (`edge.rs`).
   of more points than the budget has left (the triangulation charges a unit a point, so it would
   run out) as `TessError::Exhausted`, before laying the rest; past the index it is `FaceTooFine`
   (`grid::too_many` names which).
-- **Cost:** no case under the old cap changes (the check is one comparison per cell). The forty-turn
+- **Cost:** no case under the old cap changes (the check is one comparison per cell). instructions:u
+  of every scx-tess test program, main against this branch, one pinned core: all 16 integration
+  programs within 0.03% (noise; `face` 328.64M against 328.64M, `curved` 54.31G against 54.30G); the
+  unit program is +16.5% only for the two new lattice tests, and 73 886 098 416 against
+  73 886 056 594 (-0.00006%) with those two skipped. There is no tess difftest. The forty-turn
   pipe: 57 s, 3.5 GB peak, 11.2M points, against the pin's 150 000 (chord not held).
 - **Tests:** `grid.rs` `a_lattice_of_more_than_four_million_points_is_laid`,
   `a_lattice_past_the_budget_is_refused_without_laying_past_it`; `scx-make/tests/helix_tess.rs`
@@ -70661,4 +70665,5 @@ segments are held to `u32::MAX / 4` (`edge.rs`).
   area of the closed form; a budget of 1e6 runs out). 22 s.
 - sampled: none. retries: none. slow-downs: the forty-turn pipe, 11.2M points against the pin's
   capped 150 000 (declared; the pin's does not hold the chord). solidcore bugs: the pin's silent
-  grid thinning (`Cap::GridThinned` is recorded, the chord is not held). pin-shape: none.
+  grid thinning (`Cap::GridThinned` is recorded, the chord is not held; entry
+  `grid-thinned-chord-not-held` in docs/12; slow-down SD286). pin-shape: none.
