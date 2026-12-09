@@ -628,3 +628,160 @@ fn a_plane_brought_onto_a_line_tilts_the_least_and_holds_it() {
         DatumError::NotFinite,
     );
 }
+
+// ---- a plane along a path (the pin's #26950 tests) ---------------------------------------
+
+/// [`plane_along_path`] on the directions [`path_directions`] reads from `direction_at`.
+fn along(
+    origin: Point3,
+    tangent: Vec3,
+    walls: &[Vec3],
+    direction_at: impl FnMut(f64) -> Option<Vec3>,
+) -> Result<Frame> {
+    plane_along_path(
+        origin,
+        tangent,
+        walls,
+        &path_directions(direction_at),
+        &tol(),
+    )
+}
+
+/// The direction `s` of the way round the unit circle in XY from (1, 0, 0): anticlockwise
+/// about +Z, or clockwise.
+fn round(s: f64, anticlockwise: bool) -> Vec3 {
+    let (sin, cos) = fmath::sin_cos(core::f64::consts::TAU * s);
+    if anticlockwise {
+        v(-sin, cos, 0.0)
+    } else {
+        v(-sin, -cos, 0.0)
+    }
+}
+
+#[test]
+fn a_plane_along_a_circle_faces_out_whichever_way_round() {
+    let ccw = along(p(1.0, 0.0, 0.0), Y, &[], |s| Some(round(s, true))).expect("anticlockwise");
+    assert_close(*ccw.z(), X, 1e-12);
+    assert_close(*ccw.x(), Y, 1e-12);
+    let cw = along(p(1.0, 0.0, 0.0), -Y, &[], |s| Some(round(s, false))).expect("clockwise");
+    assert_close(*cw.z(), X, 1e-12);
+    assert_close(*cw.x(), -Y, 1e-12);
+    // A quarter of the way round, at (0, 1, 0), running along -X.
+    let quarter =
+        along(p(0.0, 1.0, 0.0), -X, &[], |s| Some(round(s, true))).expect("a quarter round");
+    assert_close(*quarter.z(), Y, 1e-12);
+    assert_at(quarter.origin(), p(0.0, 1.0, 0.0), 0.0);
+}
+
+#[test]
+fn a_plane_along_an_s_stands_square_to_the_plane_it_bends_in() {
+    // y = sin 2πx for x from 0 to 1 bends one way and then the other as much: at its middle
+    // (an inflection) the plane holds the tangent and stands square to XY.
+    let tau = core::f64::consts::TAU;
+    let tangent = v(1.0, -tau, 0.0);
+    let f = along(p(0.5, 0.0, 0.0), tangent, &[], |s| {
+        Some(v(1.0, tau * fmath::cos(tau * s), 0.0))
+    })
+    .expect("an S has a plane");
+    let n = *f.z();
+    assert!(n.z.abs() < 1e-12 && n.dot(tangent).abs() < 1e-12, "{f:?}");
+}
+
+#[test]
+fn a_straight_path_has_no_plane_to_lie_in() {
+    assert_refuses(along(ORIGIN, X, &[], |_| Some(X)), DatumError::NoDirection);
+    assert_refuses(
+        along(p(1.0, 0.0, 0.0), Vec3::ZERO, &[], |s| Some(round(s, true))),
+        DatumError::NoDirection,
+    );
+    // A path with no direction anywhere reads none, and turns in no plane either.
+    assert!(path_directions(|_| None).is_empty());
+    assert_refuses(along(ORIGIN, X, &[], |_| None), DatumError::NoDirection);
+    // A direction of no length is left out like none.
+    assert!(path_directions(|_| Some(Vec3::ZERO)).is_empty());
+}
+
+#[test]
+fn a_tangent_square_to_the_paths_plane_is_refused() {
+    assert_refuses(
+        along(p(1.0, 0.0, 0.0), Z, &[], |s| Some(round(s, true))),
+        DatumError::LineSquareToPlane,
+    );
+}
+
+#[test]
+fn a_plane_along_a_path_refuses_a_coordinate_not_finite() {
+    assert_refuses(
+        along(p(f64::NAN, 0.0, 0.0), Y, &[], |s| Some(round(s, true))),
+        DatumError::NotFinite,
+    );
+    assert_refuses(
+        along(p(1.0, 0.0, 0.0), v(0.0, f64::INFINITY, 0.0), &[], |s| {
+            Some(round(s, true))
+        }),
+        DatumError::NotFinite,
+    );
+}
+
+#[test]
+fn a_plane_along_a_holes_rim_faces_out_of_the_material() {
+    // The circle as a hole's rim: the hole's wall faces in, towards the axis (-X at
+    // (1, 0, 0)), so the plane against it faces in too. A face more than 60° from the plane's
+    // normal (the part's top face, Z, or one 70° off) does not decide, nor does one not
+    // finite.
+    let hole = along(p(1.0, 0.0, 0.0), Y, &[Z, -X, v(f64::NAN, 0.0, 0.0)], |s| {
+        Some(round(s, true))
+    })
+    .expect("a hole's rim");
+    assert_close(*hole.z(), -X, 1e-12);
+    let (s70, c70) = fmath::sin_cos(70f64.to_radians());
+    let steep = along(p(1.0, 0.0, 0.0), Y, &[v(-c70, 0.0, s70)], |s| {
+        Some(round(s, true))
+    })
+    .expect("a face far off");
+    assert_close(*steep.z(), X, 1e-12);
+    // Of two walls within 60°, the nearer to the normal decides: 50° out against 10° in.
+    let (s50, c50) = fmath::sin_cos(50f64.to_radians());
+    let (s10, c10) = fmath::sin_cos(10f64.to_radians());
+    let two = along(
+        p(1.0, 0.0, 0.0),
+        Y,
+        &[v(c50, 0.0, s50), v(-c10, 0.0, s10)],
+        |s| Some(round(s, true)),
+    )
+    .expect("two walls");
+    assert_close(*two.z(), -X, 1e-12);
+}
+
+/// The direction `s` of the way round a stadium (a 100 × 2 slot: straight sides along X at
+/// y = ±1, half circles of radius 1 at x = ±50) from (-50, -1, 0), anticlockwise about +Z, by
+/// length.
+fn stadium(s: f64) -> Vec3 {
+    let pi = core::f64::consts::PI;
+    let l = s.clamp(0.0, 1.0) * (200.0 + 2.0 * pi);
+    let arc = |a: f64| {
+        let (sin, cos) = fmath::sin_cos(a);
+        v(-sin, cos, 0.0)
+    };
+    if l < 100.0 {
+        X
+    } else if l < 100.0 + pi {
+        arc(l - 100.0 - pi / 2.0)
+    } else if l < 200.0 + pi {
+        -X
+    } else {
+        arc(l - 200.0 - pi + pi / 2.0)
+    }
+}
+
+#[test]
+fn a_plane_along_a_slot_faces_out_though_an_end_turns_within_one_step() {
+    // Each half circle (π long of 200 + 2π) turns half a turn within one of the first even
+    // steps, which reads no way round until the step is halved.
+    let ccw = along(p(0.0, -1.0, 0.0), X, &[], |s| Some(stadium(s))).expect("anticlockwise");
+    assert_close(*ccw.z(), -Y, 1e-12);
+    let cw = along(p(0.0, -1.0, 0.0), -X, &[], |s| Some(-stadium(1.0 - s))).expect("clockwise");
+    assert_close(*cw.z(), -Y, 1e-12);
+    // The halving stops at the read cap: never more than PATH_READS_MAX directions.
+    assert!(path_directions(|s| Some(stadium(s))).len() <= PATH_READS_MAX);
+}

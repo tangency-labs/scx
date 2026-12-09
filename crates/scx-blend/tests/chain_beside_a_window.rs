@@ -23,7 +23,10 @@
     clippy::disallowed_methods
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chain, Chamfer, InsertError, Size, TraceEnd, TurnChoice, blend_with,
+    trace_across_seams,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -589,4 +592,104 @@ fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
         }
     }
     assert_eq!(past, 1);
+}
+
+/// The chain's three links, the slope's, the round's and the groove's, and the vertex `q`
+/// where the round's link meets the groove's.
+fn links(b: &Brep) -> ([EdgeId; 3], scx_brep::VertexId) {
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let edges = [
+        edge(b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(b, p, q),
+        edge(b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let at = Point3::new(q[0], q[1], q[2]);
+    let v = b
+        .vertices()
+        .find(|v| (v.point() - at).length() < 1e-3)
+        .unwrap()
+        .id();
+    (edges, v)
+}
+
+/// Row `PF101` (ruled 12-09, step (b)), the chain alone traced across smooth seams
+/// (`trace_across_seams`) walked from either end. The groove's link is off the wall at its
+/// middle and at both quarters; the round's link is traced on the groove and the wall, the
+/// groove's own two faces, joined at both its ends. So the groove's link starts from its join
+/// with the round, where the two runs go on as one on the same faces (as at a split of its
+/// faces, row `PF1906`), traced once the round's link is: before this the trace was refused
+/// at the groove's link, off the wall. Every run is certified within the tolerance. Building
+/// the chain on this trace is row `PF2489`.
+#[test]
+fn across_seams_the_groove_s_link_starts_from_its_join_on_the_round_s_run() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let ([slope, round, groove], q) = links(&b);
+    let tol = Document::default().resolution().approx();
+    let faces_of = |e: EdgeId| {
+        let mut f: Vec<_> = b.edge(e).unwrap().fins().map(|x| x.face).collect();
+        f.sort_unstable();
+        f
+    };
+    let sorted = |mut f: [scx_brep::FaceId; 2]| {
+        f.sort_unstable();
+        f.to_vec()
+    };
+    let size = Size::Chamfer(Chamfer::Equal(mm(0.4)));
+    for edges in [[slope, round, groove], [groove, round, slope]] {
+        let chain = Chain::new(&b, &edges).unwrap();
+        let t = trace_across_seams(
+            &b,
+            &chain,
+            &size,
+            Section::Chord,
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{edges:?}: {e:?}"));
+        let runs = t.runs();
+        assert_eq!(runs.len(), 3, "{edges:?}");
+        let run = |e: EdgeId| runs.iter().find(|r| r.edge() == e).unwrap();
+        let joined_at_q = |e: EdgeId| {
+            run(e)
+                .ends()
+                .iter()
+                .all(|rail| rail.contains(&TraceEnd::Join { vertex: q }))
+        };
+        // the round's link on the groove's two faces, joined at q
+        assert_eq!(sorted(run(round).faces()), faces_of(groove), "{edges:?}");
+        assert!(joined_at_q(round), "{edges:?}");
+        // the groove's link on its own faces, from q
+        assert_eq!(sorted(run(groove).faces()), faces_of(groove), "{edges:?}");
+        assert!(joined_at_q(groove), "{edges:?}");
+        for r in runs {
+            assert!(r.bound() <= tol.mm(), "{:?}: {}", r.edge(), r.bound());
+        }
+    }
+}
+
+/// Row `PF2489`: the chain alone planned across smooth seams, every crossing settled, as the
+/// pin's ordinary blend builds it (27 faces with the window). Today the plan refuses where the
+/// slope's link, traced on the round beside it at its middle, leaves onto the slope across
+/// their seam, and the insert builds no plan across seams.
+#[test]
+#[ignore = "PF2489: the plan across seams of 18823's chain refuses RollOn on the slope's link"]
+fn across_seams_the_chain_is_planned_whole() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let (edges, _) = links(&b);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
+        section: Section::Chord,
+    };
+    let tol = Document::default().resolution().approx();
+    let plan =
+        scx_blend::plan_across_seams(&b, &[ask], tol, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    assert!(plan.overflows().is_empty(), "{:?}", plan.overflows());
 }

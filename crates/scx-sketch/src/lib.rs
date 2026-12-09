@@ -26,8 +26,8 @@
 pub mod arc {
     pub use scx_num::math::{
         ArcCircle2, ArcPoint2, ArcRefusal, ThreePointArc2, arc_third_point_2d, bisector_centre_2d,
-        circumcentre_2d, is_square_to_radius_2d, left_normal_between_2d, tangent_arc_centre_2d,
-        three_point_circle_2d, unit_2d, unit_between_2d,
+        circumcentre_2d, is_square_to_radius_2d, left_normal_between_2d, shorter_piece_middle_2d,
+        tangent_arc_centre_2d, three_point_circle_2d, unit_2d, unit_between_2d,
     };
 }
 
