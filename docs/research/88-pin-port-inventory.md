@@ -67711,6 +67711,40 @@ sampled: none. retries: none (the limit-refused edge is not tried again: the sna
 planned once, and the refusal stands unless that snap is kept). slow-downs: vertex_clearance on
 bodies with a vertex at or past the ratio limit, +0.95% and +1.4% on the two refused tests (over
 the 0.5% bar, declared). solidcore bugs: none. pin-shape: none.
+
+## repin-snap-ends-2 slice 2 as built (12-09, PF2161): snapped edges on faces that are not planes
+
+What was left of #25631 after slice 1: a snapped edge on a face that is not a plane was refused
+(`EndKind`), and a record's stale pcurve at the snapped vertex on a NURBS face was left.
+- `scx_repair::snap::snap_edge` splits an edge's uses into plane uses (pcurves written there as
+  before: exact) and other faces; the new curve's gap from each other face is certified
+  (`curve_surface_gap`) and enters the edge's need with the plane gaps.
+- `snap::refit` (new, the pin's `rebuild_edgeuse_trim` off planes and its loop trim rebuild at
+  the vertex): each such face is written again by the draft's writer, `Draft::fitted_loops`
+  (exact form where one exists, else a certified B-spline fit), for the snapped edges' uses and
+  each use at the vertex whose record pcurve carries a bound past the zone (held by the
+  vertex's raised reach, which the snap lowers); every other use is kept as given (`Given`).
+  A writer refusal, or a fit unproven or past its edge's reach and the zone (the writer's
+  raise), is `HoldCause::EndPcurve` (new). The snap is kept only when the draft finishes and the
+  vertex is clear, which replaces the pin's loop failure counts before and after.
+- `EndKind` now means only a curve that is neither a line nor a clamped NURBS curve.
+- Carried here from slice 1's ruling: the deferred-Limit comment ("one planned snap, and the
+  refusal stands otherwise") and the SD270 `// perf:` note at the vertex clearance.
+Left (ledger partial): the pin's pass 4c on a NURBS face with no snap (a stale record pcurve
+held by its use bound is a valid body in scx); a non-plane face at the vertex that no snapped
+edge bounds is not rewritten (its uses at the vertex keep their pcurves; finish refuses the
+snap if they no longer meet the lowered vertex, `VertexFinish`).
+Tests (`scx-repair/tests/snap_ends.rs`): `an_end_on_nurbs_faces_is_snapped_and_its_pcurves_written_again`
+(a line on three NURBS faces), `a_stale_trim_at_the_snapped_vertex_on_a_nurbs_face_is_written_again`
+(the pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`, here at a snapped vertex on
+a NURBS face), `nurbs_ends_off_a_vertex_on_planes_are_snapped` (the NURBS branch on planes, test
+gap line 1, with degree-1 forms rather than a degree-2 arc), `a_nurbs_end_on_nurbs_faces_is_snapped`.
+Removed: none. Test gap line 2 (NotClear/VertexLimit refusals) still open.
+sampled: none (fits are certified; an unproven one is refused). retries: none in this diff; the
+writer's own fit loop (`Fitter::fit`, widening once by a certified off-surface gap) is existing
+scx-brep code reached here. slow-downs: new work only on snaps with a non-plane face (a gap
+bracket and a face rewrite per face); main refused those (EndKind), so there is no main figure.
+solidcore bugs: none. pin-shape: none.
 ## repin-step-half-rim-1 slice 1 as built (12-06, area-step-half-rim-1): a half rim with no curve is the half its loops leave (PF2172)
 
 - **Verify first** (main 3e7fd7bd3, the group's pin tests in scx form):
