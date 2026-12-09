@@ -68169,6 +68169,24 @@ and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## PF2199 surface-skew-plane as built (12-06, area-repin-group-next-2-1)
+
+Pin ba1011fe0d `surface::from_parameters::skew_plane` (#27785, 24 loc): a record plane whose axes are skew (a
+sheared part's) was read as its bilinear spline over the face's box grown by an eighth, so the record's own pcurves stay
+valid; before, the pin refused it. Verified first on scx main: nothing to port.
+- `pin surface::from_parameters::skew_plane -> scx_import_sc::build::geom::plane (replaced by scx design)`: scx builds
+  a record plane of any skew as its exact `Plane` (normal `u x v`, x along u) and never reads the record's uv: every use
+  gets its pcurve on the built surface from the exact pcurve writer. The plane is exact, the pin's spline is the same
+  point set in a different parametrisation; no grown net is needed since the plane has no box. Covered by
+  `scx-import-sc/tests/build.rs` ("however long and skew the axes", Plane and PlaneThrough).
+- The pin's sheared L-block through its record (`a_sheared_body_has_its_solidcore_ops_form`): scx's plane record is a
+  frame, so a sheared body never holds a skew plane. Covered by `scx-brep/tests/transform.rs`
+  `a_planar_body_takes_any_regular_map`; added `scx-record/tests/roundtrip.rs`
+  `a_sheared_planar_body_keeps_its_planes_and_round_trips` (the pin's shear on block, prism, holed: plane faces, round
+  trip to the bit). The pin's from_parameters unit tests (`skew_reads_as_its_bilinear_spline`) check the pin's
+  parametrisation, which scx does not keep on purpose: not portable.
+Cost: no kernel code changed. Removed: none. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+pin-shape: none.
 ## repin-net-hlr port slice 1 as built (12-06)
 
 face-net-read (PF2191, pin #26261; 4 rows, 92 pin loc). Verified first: scx had no read of a trimmed face's net and no
