@@ -138,7 +138,11 @@
 //! order and the run's asks find them apart anyway, as "Runs within the ball" has it; so too
 //! where they part within the rim's least ball (rig 16806's walls, left at their first count).
 //! Decided from the sides, not after a refusal. Only where both sides are floored: one
-//! floored side beside a provable one is asked whole as before.
+//! floored side beside a provable one is asked whole as before. The accuracies are those
+//! measured again where they leave no band ("Measured edges", row `PF2436`): where that
+//! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
+//! linked through their images where those lie closer than the two accuracies together;
+//! where it leaves none, floored tubes are linked so and other tubes are asked whole.
 //!
 //! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
 //! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
@@ -1017,8 +1021,23 @@ fn band_of(
     // against each other"): where that reaches the allowance the images are linked instead,
     // and where they cannot be, no count of pieces proves the bands.
     let least = least_of(a.acc, b.acc);
+    // Tubes are linked so only where both sides were floored (module doc, "Floored sides"):
+    // elsewhere a tube's pair is asked whole as before (`split_invariance` `dprism_none_round`:
+    // a round's tubes linked there leave a dropped run the asks do not decide).
+    let tubed = [&a, &b].iter().any(|s| matches!(s.kind, Kind::Tube(_)));
     let via = if least >= allowed {
+        if tubed && !floored {
+            return None;
+        }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
+    } else if floored {
+        // Floored tubes are linked through the images wherever that is the closer link, also
+        // where the refit accuracies ("Measured edges") leave the least bound just under the
+        // allowance: a tube's bound holds the link and its own accuracy, which the refit
+        // alone can leave past the allowance (15513's middle crease: 3.3e-6 and 3.4e-6
+        // against images 3.3e-6 apart).
+        Images::of(&a, &b, (t0, t1), closed, allowed, budget)
+            .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
     } else {
         None
     };
@@ -1479,7 +1498,7 @@ struct Images<'a> {
 impl<'a> Images<'a> {
     /// The link for sides `a` and `b`, side bands or tubes (row `PF1541`: a tube's pieces are
     /// its pcurve's images moved across, as a side band's are, so the link through the
-    /// images holds for either); `None` where the images are not proved closer than the
+    /// images holds for either; taken for tubes only at floored sides, `band_of`); `None` where the images are not proved closer than the
     /// allowance less the smaller accuracy (no side's bound can be within the allowance then).
     fn of(
         a: &Side<'a>,

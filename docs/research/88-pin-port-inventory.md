@@ -67169,8 +67169,9 @@ scx-only; the pin has no band or ball proof, so no ledger row moves.
   reads the difference of the two gradients. `widest` still reads the first face's tangent plane (unchanged).
   Where a face is still no graph the ball stays `Open` as before (no new named reason).
 - **Rule (b), `band`.** Where both sides of an edge are floored (the certified offset at the speed across plus the
-  accuracy reaches the allowance, `slanted`), both pcurves get tubes. `Images::of` now links tubes as it does side
-  bands (a tube's pieces are its pcurve's images moved across). At a smooth joint, finer counts up to `MAX_FINER` are
+  accuracy reaches the allowance, `slanted`), both pcurves get tubes. `Images::of` now links these tubes as it does side
+  bands (a tube's pieces are its pcurve's images moved across); other tubes are not linked (linking every tube pair
+  left `split_invariance::dprism_none_round` with an undecided dropped run). At a smooth joint, finer counts up to `MAX_FINER` are
   tried while a dropped run reaches past the ball its corner sizes (`corner::ball_size`), the finest proved taken; not
   where the faces part within the rim's least ball (16806's walls, whose balls are 5.8e-4 mm: refining them there cost
   3x for nothing) and not at a crease. No constant, no tolerance, no retry.
