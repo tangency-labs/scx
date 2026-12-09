@@ -6,6 +6,8 @@
 //! resolution (32611 units at `1e-6` for an ellipse moved `1e-11`, 33 million at `1e-9`; a
 //! near tangency 3.7 million at `1e-6`). Rolle now settles it from `F'` and `F''`, in tens
 //! of units at either resolution, with the same meets. Every expected place is a closed form.
+//! solidcore reads these pairs as one overlap instead:
+//! bug:near-coincident-conics-meet-not-overlap.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
