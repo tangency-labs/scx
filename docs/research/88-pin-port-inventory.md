@@ -69887,6 +69887,42 @@ sampled: none. retries: none (the merge's rail join takes `join_edges_at` where 
 `join_curves_at` otherwise: a route chosen by a refusal that changes nothing, declared). slow-downs: groove block
 +3.2% over main (4315.0M vs 4181.7M; SD279 9.51x the pin vs main's 9.22x), declared, down from +10.5%.
 solidcore bugs: none. pin-shape: none.
+## blend-seams-16 slice 1 as built (12-06, area-blend-seams-16-1): PF2540, a seam group proved on one plane is one exact plane face; PF2544 measured, not landed
+
+Builds on blend-seams-14/15 (PF2489 job 2, above; this branch carries their commits).
+- **PF2540 (beyond the pin).** `geom::groups::planar`: before the net groups, a group is formed over the items
+  whose blend `Blend::exact` proves a plane between two plane supports (`plane_of`: on a net or a closed form, no
+  pole, mitred net, tangent close or cap, ends Join/Seam/Cut/Cuts). Every member must have the first member's
+  supports in the same order and its own exact plane facing the same way. The rails are the lines the first
+  member's plane meets the two support planes in (`meet`), each checked against every member's traced rail at
+  `CHECKS` stations within the run's bound plus the tolerance (the check `analytic_rail` makes for a closed form's
+  rails). Each member's face is built as an exact round's (`build` with `Ready::exact` set to the plane and the
+  lines), each line on its own parameter, run along the member's spine (`over` = the traced end feet projected on
+  the line). The faces carry `BlendFace::plane_group` (chain, group). Insert records the Join ribs of such faces
+  (`Insert::planar`), and `made_merge::across_shared_nets` merges two faces across a Join rib when both name the
+  same group and lie on the same plane: keyed by construction, as a shared net is by its `Arc`. A group that fails
+  the checks is built as before; that is decided before anything is built, not tried and undone. The items left over
+  form net groups as before. A planar group needs no joined march and no net.
+- **Groove block** (chamfer 0.5, alpha 20, phi 60): [16, 38, 24] -> [15, 35, 22], the pin's counts. The first top's
+  (top1, wall) group (E46's exact plane, E47/E48's nets on conic spines) is one exact plane face; the pin's face is
+  one B-spline. Volume and Full check unchanged (545.563648 within 1e-5, Full-clean); every rail point on the closed
+  form within 1e-6; 10 rails (two per blend face).
+- **PF2544 (rounds in groups), not landed.** With rounds admitted to net groups, `tangent_chain_wide_faces` builds
+  the pin's 26 faces (31 ungrouped). Removed volume is 114.0452454863 grouped, equal to the pin's to 1e-10. The
+  same definition at a tenth of the resolution (bodies made at zone 1e-7) gives 114.0452454863 grouped and
+  114.0452454862 ungrouped. So the grouped round is as close to truth as the pin. blend-seams-14's 1.2e-5 drift is
+  gone: it came from the shared net being certified across its members' ends, which blend-seams-15's joints-as-breaks
+  removed. But three `touching_pipes` rounds (`the_arc_whole_and_cut_deep`, `cut_near_the_end_builds_a_lens_past_the_end`,
+  `pieces_of_the_quartic_on_curves_of_their_own`) then refuse with `RibNeedsGeneral` (edge 18, face 31 on the first)
+  at a member's cut end on the shared net. Rounds stay out until that cut is built (PF2544 stays open).
+- **Cost** (instructions:u, op alone, best of 3, one pinned core, same host and binary build for both): groove
+  block 4416.0M (blend-seams-15 tip) -> 4316.6M (-99.4M, -2.3%). The top1 group no longer marches a joined span or
+  certifies a net. vs the pin's 453.9M: 9.51x (SD279 stays).
+- Tests: seam_neighbour's groove block test asserts [15, 35, 22], two more plane faces than the input (the first
+  top's group and the second top's last run), and 10 rails. No tests removed.
+- Ledger: `create_smooth_edge_sequence` note extended; stays partial (rounds PF2544; `spine_past` only for a NURBS link).
+sampled: none (the line rails are checked at stations as `analytic_rail` checks every closed form's rails; no new
+Owed site). retries: none. slow-downs: none (-2.3% on the groove block). solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`
