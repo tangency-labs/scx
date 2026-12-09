@@ -22,8 +22,10 @@
 //! doubling steps either way while the limit stays under the ball's radius, then by golden
 //! section ([`refine`]).
 //!
-//! A station whose section is not found is not judged (the pin's `Unjudged`), and proves
-//! nothing. A varying law's balls are judged by [`Blend::balls_fold`] instead. Where the
+//! Each station is judged at Newton's section there, unproved, as the pin judges its `f64`
+//! section (row `PF2500`): whether a station is judged does not hang on Krawczyk's proof of
+//! its root. A station whose section is not found is not judged (the pin's `Unjudged`), and
+//! proves nothing. A varying law's balls are judged by [`Blend::balls_fold`] instead. Where the
 //! trace's own first station is not found the scan adds nothing: the march refuses that
 //! station as before (a ball wider than a face by its definition, else the station itself).
 //!
@@ -72,10 +74,10 @@ use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Blend, Section, Size, Station};
+use scx_surface::blend::{Blend, FeetNear, Section, Size};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{ABOVE, FOCAL, Tracer, curvature_toward, round_of};
+use super::{ABOVE, FOCAL, SETTLED, Tracer, curvature_toward, round_of};
 use crate::TraceError;
 
 /// The pin's `STEPS`: the stations of the scan along the edge.
@@ -153,10 +155,10 @@ impl Irregular {
 
 /// The station `s` of `blend` judged (the pin's `judge_ball_at`); `rolls` for one constant
 /// ball, `tol` the feet's least distance apart for the progress to be judged.
-fn judge(blend: &Blend, s: &Station, rolls: bool, tol: f64) -> Judged {
+fn judge(blend: &Blend, s: &FeetNear, rolls: bool, tol: f64) -> Judged {
     let mut j = Judged {
         check: Check::Unjudged,
-        radius: s.radius(),
+        radius: s.offsets[0],
         face: 0,
         fits: f64::INFINITY,
         enclosed: f64::INFINITY,
@@ -165,11 +167,11 @@ fn judge(blend: &Blend, s: &Station, rolls: bool, tol: f64) -> Judged {
     for (k, ((support, uv), (foot, offset))) in blend
         .supports()
         .iter()
-        .zip(s.uv())
-        .zip(s.feet().into_iter().zip(s.offsets()))
+        .zip(s.uv)
+        .zip(s.feet.into_iter().zip(s.offsets))
         .enumerate()
     {
-        let kk = curvature_toward(support.surface(), uv, s.centre() - foot);
+        let kk = curvature_toward(support.surface(), uv, s.centre - foot);
         let margin = 1.0 - offset * kk;
         if margin < j.enclosed {
             j.enclosed = margin;
@@ -196,7 +198,7 @@ fn judge(blend: &Blend, s: &Station, rolls: bool, tol: f64) -> Judged {
         return j;
     }
     j.check = Check::Regular;
-    let [f0, f1] = s.feet();
+    let [f0, f1] = s.feet;
     // a focal station, or feet that meet, judge nothing further
     if !rolls || j.enclosed <= FOCAL || !((f1 - f0).length() > tol) {
         return j;
@@ -210,9 +212,14 @@ fn judge(blend: &Blend, s: &Station, rolls: bool, tol: f64) -> Judged {
     j
 }
 
-/// The station of `blend` at `t` (the pin's `ball_section_at`): Newton started at the edge's
-/// point there dropped on each support, or at `near` on a support where it drops to no foot.
-/// `None` where no section is found (not judged).
+/// The section of `blend` at `t` (the pin's `ball_section_at`): Newton started at
+/// [`seed_at`]'s contacts. `None` where Newton finds no section, or leaves more than
+/// [`SETTLED`] of `tol` of its system (not judged).
+///
+/// The section is Newton's, unproved, as the pin judges its `f64` section (row `PF2500`):
+/// whether a scan's station is judged does not hang on Krawczyk's proof of its root, which a
+/// face's tighter enclosure can make or break at a knife edge (fillets `f3e98520`). The dip
+/// pass alone asks for the proof ([`proved_section_at`]).
 ///
 /// # Errors
 ///
@@ -221,9 +228,50 @@ fn section_at(
     blend: &Blend,
     t: f64,
     near: [Point2; 2],
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Station>, TraceError> {
+) -> Result<Option<FeetNear>, TraceError> {
+    let seed = seed_at(blend, t, near, budget, stop)?;
+    Ok(blend
+        .feet_from(t, seed)
+        .ok()
+        .filter(|n| n.residual <= SETTLED * tol))
+}
+
+/// [`section_at`]'s section where Krawczyk's test proves it (its values as Newton left
+/// them), for the dip pass: near the radius past which no section is found the section's
+/// two contact solutions merge, and Newton settles on roots there that prove nothing (row
+/// `PF2330`; scx's design, where the pin takes its `f64` section). `None` where it is not
+/// proved.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn proved_section_at(
+    blend: &Blend,
+    t: f64,
+    near: [Point2; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FeetNear>, TraceError> {
+    let seed = seed_at(blend, t, near, budget, stop)?;
+    Ok(blend.station_from(t, seed).ok().map(|s| s.near()))
+}
+
+/// Newton's start for the section of `blend` at `t` (the pin's `seed_guesses`): the edge's
+/// point there dropped on each support, or `near` on a support where it drops to no foot.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn seed_at(
+    blend: &Blend,
+    t: f64,
+    near: [Point2; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Point2; 2], TraceError> {
     let p = blend.spine().point(t);
     let mut seed = near;
     for (s, slot) in blend.supports().iter().zip(&mut seed) {
@@ -237,7 +285,7 @@ fn section_at(
         }
     }
     budget.charge(1)?;
-    Ok(blend.station_from(t, seed).ok())
+    Ok(seed)
 }
 
 /// Whether the ball's section is one section moved along its edge (the pin's
@@ -368,6 +416,8 @@ fn scan(
     let Ok(first) = blend.station_from(tm, seeds) else {
         return Ok(None);
     };
+    // judged as every station is, at Newton's values (`section_at`)
+    let first = first.near();
     // perf: a section moved rigidly along the edge is the same at every station, so the
     // first station judges them all (the pin scans its 32 stations all the same)
     if rigid {
@@ -375,7 +425,7 @@ fn scan(
         let works = if at.regular() {
             return Ok(None);
         } else if rolls {
-            limit_at(tracer, tm, &at, first.uv(), budget, stop)?
+            limit_at(tracer, tm, &at, first.uv, budget, stop)?
         } else if at.check == Check::NotEnclosed {
             at.fits
         } else {
@@ -406,10 +456,10 @@ fn scan(
         for j in range {
             stop.check()?;
             let Some(&t) = ts.get(j) else { break };
-            let Some(s) = section_at(blend, t, seed, budget, stop)? else {
+            let Some(s) = section_at(blend, t, seed, tracer.tol, budget, stop)? else {
                 continue;
             };
-            seed = s.uv();
+            seed = s.uv;
             if j == mid {
                 from_mid = seed;
             }
@@ -449,7 +499,7 @@ fn scan(
     // and still is, wherever the scan's stations found their sections
     let at = judge(blend, &first, rolls, tracer.tol);
     if at.check == Check::NotEnclosed {
-        fail_at(&at, tm, first.uv(), &mut worst, budget)?;
+        fail_at(&at, tm, first.uv, &mut worst, budget)?;
     }
     // every station regular: each margin's least between the stations about its least one,
     // unless every section is the same one moved along the edge (pin lines 1360-1470)
@@ -473,7 +523,7 @@ fn scan(
                 t_at(j + 1, hi_t),
             );
             let margin = |t: f64, budget: &mut Budget| -> Result<Option<Judged>, TraceError> {
-                Ok(section_at(blend, t, seed, budget, stop)?
+                Ok(section_at(blend, t, seed, tracer.tol, budget, stop)?
                     .map(|s| judge(blend, &s, rolls, tracer.tol)))
             };
             let value_of = |j: Option<Judged>| j.map_or(f64::INFINITY, |j| j.margin(m));
@@ -555,7 +605,7 @@ fn regular_at(
     ) else {
         return Ok((false, None));
     };
-    let Some(s) = section_at(&trial, t, seed, budget, stop)? else {
+    let Some(s) = section_at(&trial, t, seed, tracer.tol, budget, stop)? else {
         return Ok((false, None));
     };
     let j = judge(&trial, &s, true, tracer.tol);
@@ -642,11 +692,11 @@ fn refine(
     };
     let limit = |t: f64, budget: &mut Budget| -> Result<f64, TraceError> {
         let t = wrap(t);
-        let Some(s) = section_at(&tracer.blend, t, seed, budget, stop)? else {
+        let Some(s) = section_at(&tracer.blend, t, seed, tracer.tol, budget, stop)? else {
             return Ok(f64::INFINITY);
         };
         let at = judge(&tracer.blend, &s, true, tracer.tol);
-        limit_at(tracer, t, &at, s.uv(), budget, stop)
+        limit_at(tracer, t, &at, s.uv, budget, stop)
     };
     let (mut da, mut db) = (worst, worst);
     for side in [-1.0, 1.0] {
@@ -834,15 +884,15 @@ fn dip_trial(
     ) else {
         return Ok(trial);
     };
-    let Some(s) = section_at(&ball, t, *near, budget, stop)? else {
+    let Some(s) = proved_section_at(&ball, t, *near, budget, stop)? else {
         return Ok(trial);
     };
     let at = judge(&ball, &s, true, tracer.tol);
-    trial.centre = Some(s.centre());
+    trial.centre = Some(s.centre);
     match at.check {
         Check::Regular => {
             trial.good = true;
-            *near = s.uv();
+            *near = s.uv;
         }
         // a fold read in `f64` stands only where the station's series prove it (row
         // `PF2330`): near the radius past which no section is found, the section's solve

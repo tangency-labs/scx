@@ -890,6 +890,7 @@ fn the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above() {
         let mut cache = StationCache::new();
         for t in [0.0, 1.0, 2.5, 4.0] {
             let s = b.station_in(t, &mut cache).unwrap();
+            let s = s.near();
             let what = format!("{big} {r} {hole} {t}");
             let p = b.progress(&s, true).unwrap();
             assert!((p - least / (rho * rho)).abs() < 1e-9, "{what}: {p}");

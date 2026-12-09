@@ -501,12 +501,17 @@ impl Blend {
 /// ([`Blend::feet_from`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeetNear {
+    /// The spine parameter.
+    pub t: f64,
     /// The feet's parameters on the two supports.
     pub uv: [Point2; 2],
     /// The feet.
     pub feet: [Point3; 2],
     /// The ball's centre.
     pub centre: Point3,
+    /// How far the centre stands off each support, as [`Station::offsets`]: the radius twice
+    /// for a ball, the two offsets for [`Size::Offsets`].
+    pub offsets: [f64; 2],
     /// The largest component of the station's system left at the feet: 0 at a station.
     pub residual: f64,
 }
@@ -523,6 +528,7 @@ pub struct Station {
     offsets: [f64; 2],
     proved: [Ivl; 4],
     bound: f64,
+    residual: f64,
 }
 
 impl Station {
@@ -576,6 +582,20 @@ impl Station {
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
+    }
+
+    /// Its values as Newton left them, without the proof ([`Blend::feet_from`] from the same
+    /// start gives the same): for a caller that judges a section in `f64` (row `PF2500`).
+    #[must_use]
+    pub const fn near(&self) -> FeetNear {
+        FeetNear {
+            t: self.t,
+            uv: self.uv,
+            feet: self.feet,
+            centre: self.centre,
+            offsets: self.offsets,
+            residual: self.residual,
+        }
     }
 }
 

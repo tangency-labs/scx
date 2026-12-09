@@ -7,7 +7,7 @@ pt-00d896bac967b809#0 built - pin=built -
 pt-00f22040f090ad83#0 built - pin=built -
 pt-00f46baa24a6ffc1#0 refused - pin=refused blend_too_large
 pt-013a0a0f3d764773#0 built - pin=built -
-pt-0157961e8bbe9232#0 setback - pin=built NotPlanar
+pt-0157961e8bbe9232#0 built sampled pin=built owed=RibTrace
 pt-01a99365b71ed8b2#0 built - pin=built -
 pt-01b838cbca0dcddc#0 built - pin=built -
 pt-020485a2c6639763#0 built - pin=built -
@@ -650,7 +650,7 @@ pt-626207d036cc74a0#0 built - pin=built -
 pt-629037fc819560e5#0 built - pin=built -
 pt-629f6e9d2876bc65#0 refused - pin=refused blend_dropping_sizes_not_one_per_edge
 pt-62c67dde22cea517#0 built - pin=built -
-pt-62d2bfdbe5ba0d1b#0 setback - pin=built NotPlanar
+pt-62d2bfdbe5ba0d1b#0 built sampled pin=built owed=RibTrace
 pt-62d2d7a475f36bfc#0 built - pin=built -
 pt-62db2f7d2a4d230d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
