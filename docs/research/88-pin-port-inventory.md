@@ -66493,6 +66493,13 @@ NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extrac
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
 
+## mesh-bores-2 slice 1 as built (12-06, area-mesh-bores-2-1): stl::read carries its rounding (PF1831 API)
+
+- Change (ruled 12-09): `scx_mesh::stl::read` returns `Facets { facets, accuracy }`. `accuracy` is how far each coordinate may lie from the value it stands for: binary, half the `f32` ulp of the largest magnitude read (`stl::f32_accuracy`, exact by the exponent; 0 for no facets or all zeros); ASCII, 0 (the text is the writer's value). One entry point; every caller moved (`.facets`): scx-mesh tests `stl.rs`, `outcome.rs`, `crossed.rs`, difftest `t_mesh.rs`. Nothing reads the accuracy yet; slice 2 welds it onto the mesh.
+- Mapping: no pin function moves (the pin's STL reader drops the rounding; `IO/lib.rs` reads into f64 with no bound). No ledger keys changed.
+- Tests: new `read_carries_the_rounding_it_read` (binary 2^-20 for a largest 30, 2^-19 at 32, 2^-18 for a value just under 64 that rounds up, every coordinate within it; ASCII 0; empty 0; zeros 0; subnormal 2^-150). None removed.
+- Cost: one max per coordinate on binary read; not measured (no op cost changes outside the reader).
+- sampled: none. retries: none. slow-downs: one `f32` max per coordinate in `read_binary` (not measured; the reader's 1M-facet figure was 22-42 ms). solidcore bugs: none. pin-shape: none.
 ## sc-hangs-4 slice 1 as built (12-09, area-sc-hangs-4-2): a pair refused whatever its bands proves none (PF2396)
 
 scx-only; the pin has no band proof, so no ledger row moves.

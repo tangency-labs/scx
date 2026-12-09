@@ -288,7 +288,7 @@ fn through_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (Fo
         .map(|c| c.map(|i| t.positions[i as usize]))
         .collect();
     let bytes = stl::write(&soup, Format::Binary).unwrap();
-    let rounded = stl::read(&bytes).unwrap();
+    let rounded = stl::read(&bytes).unwrap().facets;
     // f32 does round: the soup read back is not the soup written, so it is welded as the
     // pin welds (within the fit, 0.05), not exactly.
     assert_ne!(rounded, soup);
