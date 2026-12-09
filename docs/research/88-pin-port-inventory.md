@@ -66266,3 +66266,15 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## sc-hangs-3 slice 2 as built (12-06, area-sc-hangs-3-2): a chorded Boolean reads its chords' ends as drawn (PF2427)
+
+`boolean_chorded` on two sheet outlines sharing many cut-outs whose sides are degree-7 Béziers (an application test of folded sheet cuts: 94 calls over 0.5 s, the slowest 13.7 s and 7.0 s, each answering one piece). Not a port; a cost in scx's restore of exact curves after the chorded arrangement.
+
+- **Cause.** After the arrangement, each traced loop's lines are matched to the chords they lie on (`profiles::exact_loop_on` -> `on_chords` -> `nearest_on`, three times per line: middle, start, end). `nearest_on` scanned every chord of both operands and evaluated the curve at both chord ends (`at(seg, s0)`, `at(seg, s1)`: an interval Bernstein evaluation of the Bézier) for each one: lines x chords x 6 Bézier evaluations, 95% of the call.
+- **Fix.** `Origin::Chord` carries `ends`, the chord's two points as drawn when the chord was made (`at(seg, s0)` and `at(seg, s1)`, the same function on the same arguments), and `nearest_on` and `chord_heading` read them. The answer is bit-identical (the repros' full `Debug` output compared: same md5 before and after).
+- **Cost (instructions:u, one core, op alone = probe less the probe that skips the call).** 13.7 s repro (Intersect): 315.0 G -> 4.05 G (18.0 s -> 0.41 s wall). 7.0 s repro (Union): 160.2 G -> 3.28 G (9.35 s -> 0.35 s). What is left is mostly `Region::new`'s contact check of the answer (`region::contacts`, the Béziers' enclosures); the chord scan itself is now ~6% (linear in chords per line, kept).
+- Tests: `boolean_chorded::shared_bezier_holes_come_back_exact_in_an_intersection` (own shape: 12 holes, each the cubic bump raised to degree 7, in both operands; area by closed form 38 x 24 - 12 x 4.5, twelve holes each with one exact Bézier). None removed.
+- sampled: none new (the chorded basis stays `Owed::ChordArrangement`). retries: none. solidcore bugs: none.
+- slow-downs: none; one `[Point2; 2]` more per chord in `Origin` (memory only).
+- pin-shape: none.
