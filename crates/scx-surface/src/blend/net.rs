@@ -111,7 +111,9 @@ use super::breaks;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Over, SizeAt};
-use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose};
+use super::{
+    Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
+};
 use crate::Surface;
 
 mod coarse;
@@ -960,35 +962,36 @@ fn radius_at(blend: &Blend, t: f64, seeds: &Seeds) -> f64 {
 /// station or its series is not had.
 fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
     let s = seeds.station(blend, t).ok()?;
-    progress_of(blend, &s, true).map(|(least, _)| least)
+    progress_of(blend, &s.near(), true).map(|(least, _)| least)
 }
 
 impl Blend {
-    /// The least progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` at the station `s`, over
+    /// The least progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` at the section `s`, over
     /// `|c'|^2` (the pin's `judge_ball_at`, its check 3: `f_tt / |c'|^2` on the section, row
     /// `PF1292`): over the feet, and with `arc` over the touch circle's arc between them too
     /// (the pin reads the arc for a circular section only). The envelope of the balls folds
-    /// back on itself where it is not above zero. Read in `f64` at the station, as the pin
-    /// reads it. `None` where the station's series is not had or the centre does not move
+    /// back on itself where it is not above zero. Read in `f64` at Newton's section, unproved,
+    /// as the pin reads it (row `PF2500`: whether a section is judged does not hang on its
+    /// proof). `None` where the section's series is not had or the centre does not move
     /// (`c' = 0`).
     #[must_use]
-    pub fn progress(&self, s: &Station, arc: bool) -> Option<f64> {
+    pub fn progress(&self, s: &FeetNear, arc: bool) -> Option<f64> {
         progress_of(self, s, arc).map(|(least, cp2)| least / cp2)
     }
 
-    /// A certified upper bound on the least progress at the station `s`, the numerator of
-    /// [`Self::progress`] (`|c'|^2 > 0`, so its sign is the verdict's): below zero, the balls'
-    /// envelope is proved to fold back at `s` (row `PF2330`). The progress is enclosed over
-    /// the station's proved series at each foot, and with `arc` at the point of the touch
+    /// A certified upper bound on the least progress at the section `s` (its feet as given),
+    /// the numerator of [`Self::progress`] (`|c'|^2 > 0`, so its sign is the verdict's): below
+    /// zero, the balls' envelope is proved to fold back at `s` (row `PF2330`). The progress is
+    /// enclosed over the section's series at each foot, and with `arc` at the point of the touch
     /// circle's arc where [`Self::progress`] reads its least: a point taken on the arc
     /// between the feet in the enclosed frame (a non-negative mix of the radii to the feet,
     /// scaled to the circle), so the true least is no more than any of them. `None` where the
     /// series is not had or does not enclose the progress.
     #[must_use]
-    pub fn progress_below(&self, s: &Station, arc: bool) -> Option<f64> {
-        let x = station_x(s);
-        let ov = station::over(self, Ivl::from(s.t()), Approach::Above, x)?;
-        let sol = station_solved(self, Ivl::from(s.t()), Approach::Above, x, &ov, 3)?;
+    pub fn progress_below(&self, s: &FeetNear, arc: bool) -> Option<f64> {
+        let (t, x) = (s.t, feet_x(s));
+        let ov = station::over(self, Ivl::from(t), Approach::Above, x)?;
+        let sol = station_solved(self, Ivl::from(t), Approach::Above, x, &ov, 3)?;
         let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
         let feet = &sol.feet;
         let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
@@ -1031,13 +1034,12 @@ impl Blend {
 }
 
 /// [`Blend::progress`]: the least progress and `|c'|^2`.
-fn progress_of(blend: &Blend, s: &Station, arc: bool) -> Option<(f64, f64)> {
-    let t = s.t();
-    let x = station_x(s);
+fn progress_of(blend: &Blend, s: &FeetNear, arc: bool) -> Option<(f64, f64)> {
+    let (t, x) = (s.t, feet_x(s));
     let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
     let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
     let mid = |v: Vec3<Ser>, k: usize| Vec3::new(v.x.at(k).mid(), v.y.at(k).mid(), v.z.at(k).mid());
-    let (c, r, [f0, f1]) = (s.centre() - Point3::ORIGIN, s.radius(), s.feet());
+    let (c, [r, _], [f0, f1]) = (s.centre - Point3::ORIGIN, s.offsets, s.feet);
     let (f0, f1) = (f0 - Point3::ORIGIN, f1 - Point3::ORIGIN);
     let cp = mid(sol.feet.c, 1);
     let cpp = mid(sol.feet.c, 2) * 2.0;
@@ -1521,6 +1523,12 @@ struct Side {
 
 fn station_x(s: &Station) -> [f64; 4] {
     let [p, q] = s.uv();
+    [p.x, p.y, q.x, q.y]
+}
+
+/// [`station_x`] of an unproved section.
+fn feet_x(s: &FeetNear) -> [f64; 4] {
+    let [p, q] = s.uv;
     [p.x, p.y, q.x, q.y]
 }
 

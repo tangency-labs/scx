@@ -294,9 +294,11 @@ pub(super) fn feet_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<FeetNe
         return Err(undecided);
     }
     Ok(FeetNear {
+        t,
         uv: uvs(x),
         feet,
         centre,
+        offsets: v.radii,
         residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
     })
 }
@@ -387,6 +389,7 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         offsets: [r1, r2],
         proved: proof.root,
         bound,
+        residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
     })
 }
 

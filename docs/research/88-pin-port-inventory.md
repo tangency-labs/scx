@@ -68623,6 +68623,41 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
 
+## ball-judge-1 port slice 1 as built (12-06): PF2500, the scan judges Newton's section
+The pin's `ball_is_regular_scan` judges each station at its `f64` section (`ball_section_at`, then `judge_ball_at`);
+scx's scan took `station_from(..).ok()`, so a station whose Krawczyk proof failed was never judged, and whether the scan
+judged a station hung on the proof (a face's tighter enclosure, PF2475, proves knife-edge stations main leaves
+unproved). Now:
+- `scx_blend::trace::ball_regular::section_at` gives Newton's unproved section (`Blend::feet_from`, kept where at most
+  `SETTLED` of the tolerance is left of its system, as `sections.rs` keeps an unproved section); `judge` reads a
+  `FeetNear`. The scan's stations, `regular_at`/`limit_at`, `refine` and the margins' golden section all judge it.
+- The dip pass keeps the proof (`proved_section_at`): judging its trials on unproved sections moved the cross hole's named
+  size off the pin's (pt-053f3c996fecb966, pt-4af65457f7922955: 1.1087 against the pin's 0.6444 + the fit margin; the
+  pin probe names 0.6443571595102549): past the radius where the contacts' offsets touch, Newton settles on roots there
+  that prove nothing (PF2330's design). scx-idiom note, not a pin shape: the pin takes the `f64` section there too.
+- `FeetNear` carries `t` and `offsets`; `Station` keeps Newton's residual and gives its values as `Station::near`;
+  `Blend::progress` and `Blend::progress_below` read a `FeetNear` (one implementation for both callers).
+Mapping: pin `ball_regular::ball_section_at -> scx_blend::trace::ball_regular::section_at (whole: f64 section)`;
+`judge_ball_at -> judge (whole: f64 section)`; `seed_guesses -> seed_at (whole)`.
+Counts (fillets pin tests): pt-0157961e8bbe9232#0 and pt-62d2bfdbe5ba0d1b#0 setback NotPlanar -> built sampled (RibTrace;
+pin built). fillets corpus, fillets_bt, blend_replay: no change. pt-f3e98520707d64ab builds on main with this slice; under
+the PF2475 reference enclosure (area-offset-enclosure-1-1, SCX_OE=new) it still refuses trace_ball_folds: the margins'
+golden section closes on t = 0.85507428815 of that edge (NURBS spine, NURBS support extended to u = -1.83), where
+`Blend::progress` reads -4.37 while 3e-9 either side reads +0.96 and +0.11: a jump in the progress's series (read at
+the point through the support's patch), not a knife-edge radius. That is PF2475's to settle (its enclosure of the point
+series), not the judge's.
+Tests: `scx-surface` `blend::tests::unproved_feet_are_the_stations` (t, offsets and `Station::near` against
+`feet_from`, a ball and unequal offsets); `blend_exact::the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above`
+now reads `progress`/`progress_below` on the station's `near()`. Removed: none.
+retries: none (section_at's `.ok().filter(..)` and proved_section_at's `.ok()` are the pin's "no section: not judged", a
+route, not a retry). sampled: none new (the scan's refusals keep Owed::BallsFold / BallNotEnclosed). solidcore bugs: none.
+pin-shape: none.
+Cost (instructions:u, whole case incl. record load and checks, one pinned core, best of 3; main 3e7fd7bd3 -> slice):
+pt-053f3c996fecb966 (refused, scan + dip) 2,682,130,344 -> 2,682,011,744; pt-f3e98520707d64ab 220.352G -> 219.943G;
+pt-45445d632c949c75 193.968G -> 193.827G; pt-0157961e8bbe9232 335.928G -> 334.234G (now built); pt-62d2bfdbe5ba0d1b
+314.394G -> 312.600G (now built). An unproved section costs about a fifth of a proved one; the scan now also judges
+stations whose proof failed (their progress series), which these cases do not show. slow-downs: none measured (all five
+at or under main). The pin's op: not measured for this slice (no change of route; the scan is the pin's).
 ## split-band-1 slice 1 as built (12-06, area-split-band-1-1): strips of one surface in a row inside the band (PF2351)
 
 - **Cause.** The split suite (PF2350, after @dudedagger42's solidcraft-blend-track) splits the support face two or three times inside the round's band. `split_support::ahead` (PF996) merged a split out only where the ball's contact lay inside the face just past it. With two splits the face past the first is itself a strip, the contact lies one face farther, nothing was merged, the round was off the first strip and its face ran on smoothly into the next: `Unrolled { Off, Rollover }`. The pin's `cylinder_rollover_supports` also looks one face past the split, and fails these rows too (parity rows).
