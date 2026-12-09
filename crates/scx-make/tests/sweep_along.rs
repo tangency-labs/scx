@@ -598,3 +598,46 @@ fn a_plain_profile_off_an_arc_turns_about_its_axis() {
         "{e:?}"
     );
 }
+
+/// PF2461 (check-walls-4) on a region's procedural walls: a square (half-width 2) tilted
+/// `0.1` from the quarter bend's tangent at its start is carried from where it lies on the
+/// plain procedural walls (PF1046). Its walls are fitted within a few `1e-6` of their
+/// definitions, so two neighbours' pads alone can leave no band along the crease they share;
+/// the bands there read the walls' definitions, whose points are the faces' (scx-check
+/// `band` module doc, "Procedural definitions"), and the check finds nothing. (The tilted
+/// chain's walls round a bend, which drove this before, are now exact revolutions, SD55.)
+#[test]
+fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
+    let n = Vec3::new(0.0, 1.0, 0.1).normalized().unwrap().as_vec();
+    let made = sweep(
+        &region(square(2.0), Vec::new()),
+        &Frame::new(p(30.0, 0.0, 0.0), n, Vec3::X).unwrap(),
+        &bend(),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    let pads: Vec<f64> = made
+        .body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => Some(p.bound()),
+            _ => None,
+        })
+        .collect();
+    // the walls' fits: neighbours `1.5e-6` and `5e-6` from their definitions, twice each pad
+    // and the smaller once more past the allowance `1e-5` (`band::pads_leave_no_band`)
+    let [a, b, c, d] = <[f64; 4]>::try_from(pads).unwrap();
+    for (x, y) in [(a, b), (b, c), (c, d), (d, a)] {
+        assert!(2.0 * (x + y + x.min(y)) >= 1e-5, "{x:e} {y:e}");
+    }
+    let found = scx_check::check(
+        &made.body,
+        &mut PlainCx::new().cx(&doc()),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}

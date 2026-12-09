@@ -82,7 +82,7 @@ impl NurbsSurface<3> {
         for l in 0..samples {
             #[allow(clippy::cast_precision_loss, reason = "a few samples")]
             let t = a + (b - a) * (l as f64 + 0.5) / samples as f64;
-            ders_basis(ov, kk, q, Ivl::from(t), &mut ders, &mut work);
+            ders_basis(ov, kk, q, 1, Ivl::from(t), &mut ders, &mut work);
             let zero = [Ivl::from(0.0); 4];
             let [mut before, mut on, mut after, mut along] = [zero; 4];
             for jj in 0..w {

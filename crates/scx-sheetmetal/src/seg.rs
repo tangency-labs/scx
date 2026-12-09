@@ -685,8 +685,10 @@ pub(crate) fn spans(seg: &Segment) -> Vec<Vec<Hom>> {
 /// ends, its control points, its pieces either side of a parameter, its box, its area term
 /// and its length, each with a proved bound where it is a measure.
 pub trait SegMeasure {
-    /// Its point at `t` (0 to 1) by [`Segment::point_at`]'s parameter: exactly its start at 0
-    /// and its end at 1 (the ends are data, so joints stay exact through every map).
+    /// Its point at `t` (0 to 1) by [`Segment::point_at`]'s parameter, in plain arithmetic
+    /// ([`Segment::points`], as the pin's `Seg2::point_at`): exactly its start at 0 and its end
+    /// at 1 (the ends are data, so joints stay exact through every map). A loop over many
+    /// points of one segment prepares [`Segment::points`] once instead.
     fn at(&self, t: f64) -> Point2;
 
     /// Every point it holds: its ends, and a curve's control points, an arc's centre, a
@@ -705,17 +707,7 @@ pub trait SegMeasure {
 
 impl SegMeasure for Segment {
     fn at(&self, t: f64) -> Point2 {
-        if t == 0.0 {
-            return self.start();
-        }
-        if t == 1.0 {
-            return self.end();
-        }
-        // perf: Segment::point_at builds an interval Param per call; the sheet-metal test
-        // programs run 1.0-2.1x the pin's instructions (seg 2.15x, chart 1.78x, lib 1.26x,
-        // partly new tests). Declared in docs/research/88 "sheet1 port slice 1"; the fix is a
-        // point-only evaluator in scx-planar (follow-up row), not a private copy here. SD85.
-        self.point_at(t)
+        self.points().point(t)
     }
 
     fn control_points(&self) -> Vec<Point2> {
