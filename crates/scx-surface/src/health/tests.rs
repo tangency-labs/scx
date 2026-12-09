@@ -218,14 +218,38 @@ fn coincident_points_at_a_knot_are_a_pole() {
 }
 
 #[test]
-fn collapsed_interior_row_is_flagged() {
+fn collapsed_interior_row_off_the_surface_is_cleared() {
     // degree 2 in u over one interior knot: row 1 collapses but row 2 does not, so no iso
-    // line at the knot is a point; the row is degenerate
+    // line at the knot is a point. The row is off the surface (its basis function stays
+    // below 1), `S_v = (1 - N_1(u)) (0, 1, 0)` vanishes nowhere and x grows with u, so the
+    // normal vanishes nowhere: proved regular, the row is not a flaw (PF2123)
     let s = surface(clamped(2, &[0.5]), clamped(1, &[]), |i, j| {
         #[allow(clippy::cast_precision_loss)]
         let (x, y) = (i as f64, j as f64);
         if i == 1 { [1.0, 0.5, 1.0] } else { [x, y, 0.0] }
     });
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+}
+
+#[test]
+fn collapsed_interior_row_that_pinches_the_surface_is_flagged() {
+    // a quadratic Bezier in u whose middle row is the point (1, 1/2, 1) and whose last row
+    // runs back along y: S(1/2, v) = (1, 1/2, 1/2) for every v, so the iso line u = 1/2 is
+    // one point and the normal vanishes along it; no interior knot carries it (no pole)
+    let s = surface(clamped(2, &[]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let y = j as f64;
+        match i {
+            0 => [0.0, y, 0.0],
+            1 => [1.0, 0.5, 1.0],
+            _ => [2.0, 1.0 - y, 0.0],
+        }
+    });
+    let a = s.point([0.5, 0.0], [Approach::Above; 2]).unwrap();
+    let b = s.point([0.5, 1.0], [Approach::Above; 2]).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a, [1.0, 0.5, 0.5]);
     assert_eq!(
         nurbs_health(&s).flaws,
         vec![Flaw::DegenerateRow {

@@ -206,6 +206,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
+- [`loft-comb-to-circle-crosses-itself`](#loft-comb-to-circle-crosses-itself): a ruled loft from a comb outline to a circle is built, and passes the check, though its walls pass through each other.
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
@@ -1341,8 +1342,8 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - Input: a small row of control points near the origin, or a collapsed row away from it.
 - Truth: the row's own extent.
 - solidcore: compares the largest absolute coordinate, so it flags the first and misses the second.
-- scx: uses the extent.
-- Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44".
+- scx: uses the extent, and clears the row where the surface is proved regular (its normal vanishes nowhere), so an off-surface row pinches nothing (PF2123: the smooth loft through circles of radii 20, 10, 20 has its middle row on the axis; the pin passes it only because that point is 20 from the origin).
+- Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44" and "check-loft-1 slice 1".
 - Seen: earlier pin.
 
 ### `planar-region-accepts-crossing-loops`
@@ -2682,3 +2683,13 @@ Evidence: scx-offset tests/offset_drop.rs `a_triangle_hole_grown_onto_the_inset_
 - scx: as above, held to the oracle at its middle.
 
 Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_fixed_offsets_volume`; row PF1377, research 88 "blend-oracles-3 slice 1 as built".
+
+### `loft-comb-to-circle-crosses-itself`
+
+**A ruled loft from a comb outline to a circle is built, and passes the check, though its walls pass through each other.**
+
+- Input: the rig's `sweeps/2570-loft-circle-to-a-non-star-shaped-comb`: a 20-edge comb at z = 0 (teeth 4 wide, slots from y 6 to 16) to a circle of radius 10 about (0, 8) at z = 40 in 20 arcs, edge i with arc i, degree 1, capped.
+- Truth: the walls cross. The ruling through the comb's corner (14, 6) starts inside the right-hand wall (x = 18) and at 0.6 of the way up lies right of every point of that wall's section (x 11.16 against at most 11.09), its height between the wall's ends all the way: it passes through that wall, whichever way the wall pairs the points of its edge and arc. The sections are self-crossing from about 0.58 to 0.70 of the way up.
+- solidcore: builds it (13440.951857702818 mm3, 22 faces) and SolidCraft's check on it passes.
+- scx: builds the same solid (the rig's volume to 1e-6); the Full check finds `FacesCross` (and `RadialOrder`), so SolidCraft would refuse the feature. As with crossing circle lofts (`loft-crosses-its-own-end`), the op builds what was asked and the caller's check judges it.
+- Evidence: scx-rig tests/ops.rs `a_ruled_loft_from_a_comb_to_a_circle_crosses_itself`; research 88, "check-loft-1 slice 1". Current pin.
