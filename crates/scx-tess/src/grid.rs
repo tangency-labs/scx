@@ -73,6 +73,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Face, UseGeom};
+use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -85,8 +86,10 @@ use scx_surface::{Procedural, Surface};
 use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
+use crate::error::{TessError, TessRefusal};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use scx_nurbs::{Approach, Coarse};
+use scx_tess_model::FaceIndex;
 
 /// How many times a span's box is quartered to prove its weights positive.
 const DEPTH: u32 = 4;
@@ -127,8 +130,11 @@ pub(crate) const MERGE: f64 = 1.0 / 128.0;
 /// The most a merged net's normals may lean from the face's under an angle bound, radians.
 const MAX_TILT: f64 = 0.05;
 
-/// The most lattice points one face may be given before it is too fine.
-const MAX_POINTS: f64 = 4.0e6;
+/// The most lattice points one face may be given: what a mesh's `u32` indices leave room for,
+/// with the rest of the body beside it (as an edge's segments, [`crate::edge`]). The face's
+/// own work is the budget's: a lattice past what the budget has left would run it out in the
+/// triangulation, one unit a point, so it is not laid ([`Grid::lattice`]).
+const MAX_POINTS: f64 = (u32::MAX / 4) as f64;
 
 /// The fewest steps of the chord [`scale`] measures along each axis (its count since the
 /// NURBS faces were first meshed).
@@ -663,6 +669,29 @@ fn bend_over(
     turn: Option<Apart>,
     poles: &[Pole],
 ) -> Option<Bend> {
+    bend_of(net, &seconds_over(net, lo, hi, scale)?, scale, turn, poles)
+}
+
+/// The part of [`bend_over`] read from the second partials alone: the box clamped to the
+/// domain, `m`, what `m` reaches and the axes' bounds. [`Grid::tight`] ranks its halvings by
+/// `m`, so it reads this first and the turn only of the halves it keeps (SD12).
+#[derive(Clone, Copy, Debug)]
+struct Seconds {
+    lo: Point2,
+    hi: Point2,
+    m: f64,
+    reached: f64,
+    q: [f64; 3],
+}
+
+/// The [`Seconds`] of `net` over the box `[lo, hi]` in the scaled `uv`, or `None` where they
+/// cannot be enclosed or `m` is not finite (where [`bend_over`] is `None` too).
+fn seconds_over(
+    net: &NurbsSurface<3>,
+    lo: Point2,
+    hi: Point2,
+    scale: (f64, f64),
+) -> Option<Seconds> {
     // A box past the domain by a pcurve's rounding is read at the domain's edge: the
     // partials there are the edge span's, continued.
     let d = net.domain();
@@ -670,7 +699,6 @@ fn bend_over(
     let lo = Point2::new(lo.x.clamp(dl.x, dh.x), lo.y.clamp(dl.y, dh.y));
     let hi = Point2::new(hi.x.clamp(dl.x, dh.x), hi.y.clamp(dl.y, dh.y));
     let uv = [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)];
-    let jet = || net.partials_over::<2>(uv, 0, About::Middle).ok();
     let (a, b) = scale;
     // The largest eigenvalue of the form `[[uu, uv], [uv, vv]]` on `(|d_u|, |d_v|)`.
     let m_of = |[uu, uv, vv]: [f64; 3]| {
@@ -680,7 +708,7 @@ fn bend_over(
     let (m, reached, most) = if let Some([most, some]) = net.second_partials_most(uv) {
         (m_of(most), m_of(some), most)
     } else {
-        let j = jet()?;
+        let j = net.partials_over::<2>(uv, 0, About::Middle).ok()?;
         let most = [norm(j.get(2, 0)?), norm(j.get(1, 1)?), norm(j.get(0, 2)?)];
         (m_of(most), 0.0, most)
     };
@@ -688,12 +716,39 @@ fn bend_over(
         return None;
     }
     let up = 1.0 + 16.0 * f64::EPSILON;
-    let [suu, suv, svv] = [
+    let q = [
         most[0] / (a * a) * up,
         most[1] / (a * b) * up,
         most[2] / (b * b) * up,
     ];
-    let q = [suu, suv, svv];
+    Some(Seconds {
+        lo,
+        hi,
+        m,
+        reached,
+        q,
+    })
+}
+
+/// [`bend_over`] from the box's [`Seconds`].
+fn bend_of(
+    net: &NurbsSurface<3>,
+    s: &Seconds,
+    scale: (f64, f64),
+    turn: Option<Apart>,
+    poles: &[Pole],
+) -> Option<Bend> {
+    let Seconds {
+        lo,
+        hi,
+        m,
+        reached,
+        q,
+    } = *s;
+    let uv = [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)];
+    let (a, b) = scale;
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    let [suu, suv, svv] = q;
     let Some(apart) = turn else {
         return Some(Bend {
             m,
@@ -704,7 +759,7 @@ fn bend_over(
             r: [f64::INFINITY; 2],
         });
     };
-    let j = jet()?;
+    let j = net.partials_over::<2>(uv, 0, About::Middle).ok()?;
     let su = j.get(1, 0)?.map(|c| c.times_point(1.0 / a));
     let sv = j.get(0, 1)?.map(|c| c.times_point(1.0 / b));
     let n = cross(su, sv);
@@ -816,6 +871,9 @@ fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2,
 
 /// A box `[lo, hi]` and its bounds.
 type Part = (Point2, Point2, Bend);
+
+/// A box's two halves, each with its [`Seconds`].
+type Halves = [(Point2, Point2, Seconds); 2];
 
 /// A triangle in the scaled `uv`: its smallest enclosing circle's squared radius, its sides'
 /// absolute `(du, dv)`, and its box's widths.
@@ -1422,6 +1480,12 @@ impl Grid {
         bend_over(net, lo, hi, self.scale, turn, &self.poles)
     }
 
+    /// [`Grid::over`] from the box's [`Seconds`].
+    fn of_seconds(&self, net: &NurbsSurface<3>, s: &Seconds) -> Option<Bend> {
+        let turn = self.angle.map(|_| self.apart);
+        bend_of(net, s, self.scale, turn, &self.poles)
+    }
+
     /// The bounds of `net` over the box `[lo, hi]`, quartered up to `depth` times where they
     /// fail, each part onto `parts`.
     fn boxes(
@@ -1472,20 +1536,35 @@ impl Grid {
                 break;
             }
             let (u, v) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
-            // The halves across `u` or across `v`, whichever brings the bound down more.
-            let halves = [
+            // The halves across `u` or across `v`, whichever brings the bound down more, of
+            // those whose bounds both hold. They are ranked by `m`, read from the second
+            // partials alone; the turn (the first partials' enclosure, most of the cost) is
+            // read only for the halves taken, and for the others only where those fail.
+            // The same halves as reading every bound whole: `min_by` keeps the first least.
+            let mut halves: Vec<(f64, Halves)> = [
                 (Point2::new(u, b.y), Point2::new(u, a.y)),
                 (Point2::new(b.x, v), Point2::new(a.x, v)),
             ]
             .into_iter()
             .filter_map(|(to, from)| {
-                Some([
-                    (a, to, self.over(net, a, to)?),
-                    (from, b, self.over(net, from, b)?),
-                ])
+                let pair = [
+                    (a, to, seconds_over(net, a, to, self.scale)?),
+                    (from, b, seconds_over(net, from, b, self.scale)?),
+                ];
+                let m = pair.iter().fold(Bend::ZERO.m, |m, h| m.max(h.2.m));
+                Some((m, pair))
             })
-            .min_by(|x, y| largest(x).m.total_cmp(&largest(y).m));
-            let Some(halves) = halves else { break };
+            .collect();
+            // A stable sort: of equal `m`, the halves across `u` first, as `min_by` took.
+            halves.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let Some(halves) = halves.iter().find_map(|(_, [(a0, b0, s0), (a1, b1, s1)])| {
+                Some([
+                    (*a0, *b0, self.of_seconds(net, s0)?),
+                    (*a1, *b1, self.of_seconds(net, s1)?),
+                ])
+            }) else {
+                break;
+            };
             parts.swap_remove(worst);
             parts.extend(halves);
         }
@@ -1506,7 +1585,8 @@ impl Grid {
     /// parts already bounded stand, as in [`Grid::tight`].
     // perf: one point bound per span where the turn binds, plus up to `SPLITS` halvings
     // (four box bounds each) on a span whose rate is loose; PF631's round face is meshed in
-    // about 19 s of grid bounds where main refused it (docs/88 PF fixes 14 slice 2).
+    // about 19 s of grid bounds where main refused it (docs/88 PF fixes 14 slice 2). Since
+    // the sharper rates (PF1784, PF1808) that face's spans make no halving here (SD12, 12-09).
     fn tight_turn(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2, parts: &mut Vec<Part>) {
         let (su, sv) = self.scale;
         let span = ((hi.x - lo.x) * su).max((hi.y - lo.y) * sv);
@@ -2066,7 +2146,18 @@ impl Grid {
 
     /// The face's inner points: a staggered lattice in each knot span of its box, at the
     /// side the span's `M` allows, each point clear of the boundary.
-    pub(crate) fn lattice(&self, surface: &Surface, s: &mut Points) -> Result<(), f64> {
+    ///
+    /// # Errors
+    ///
+    /// The count the lattice needs, at least, when it is more than a mesh indexes or more than
+    /// `budget` has left (the triangulation charges a unit a point): [`too_many`] names which.
+    pub(crate) fn lattice(
+        &self,
+        surface: &Surface,
+        s: &mut Points,
+        budget: &Budget,
+    ) -> Result<(), f64> {
+        let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
         let nu = self.us.len().saturating_sub(1);
         let mut count = 0.0;
@@ -2098,7 +2189,7 @@ impl Grid {
                 let (du, dv) = (side / su, ROW * side / sv);
                 let (nu, nv) = (((u1 - u0) / du).ceil(), ((v1 - v0) / dv).ceil());
                 count += nu * nv;
-                if count.is_nan() || count >= MAX_POINTS {
+                if count.is_nan() || count > most {
                     return Err(count);
                 }
                 let (du, dv) = ((u1 - u0) / nu, (v1 - v0) / nv);
@@ -2131,6 +2222,18 @@ impl Grid {
             }
         }
         Ok(())
+    }
+}
+
+/// The refusal for a lattice that needs `needed` points at least ([`Grid::lattice`]): the
+/// budget's where it has fewer left, else the face's too fine for a mesh's index.
+pub(crate) fn too_many(face: FaceIndex, needed: f64, budget: &Budget) -> TessError {
+    if needed > budget.remaining() as f64 {
+        TessError::Exhausted {
+            limit: budget.limit(),
+        }
+    } else {
+        TessError::Refused(TessRefusal::FaceTooFine { face, needed })
     }
 }
 
@@ -2516,6 +2619,64 @@ mod tests {
         assert!(cells <= MAX_CELLS / 8, "{cells} cells");
     }
 
+    /// SD12: [`Grid::tight`] ranks its halvings by `m` from the second partials alone and reads
+    /// the turn only of the halves it keeps. Its parts are, to the bit, those of reading every
+    /// half's bounds whole (the rule before), on a span of the round's section, where it halves.
+    #[test]
+    fn tight_keeps_the_halves_whole_bounds_would() {
+        let net = round_band(640);
+        let surface = Surface::Nurbs(Arc::new(net.clone()));
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        let us = cuts(&net, ParamAxis::U, 0.0, 1.0);
+        let (lo, hi) = (Point2::new(us[0], 0.0), Point2::new(us[1], 1.0));
+        let mut parts = Vec::new();
+        grid.boxes(&net, lo, hi, DEPTH, &mut parts).unwrap();
+        let first = parts.len();
+        let mut whole = parts.clone();
+        let m = grid.tight(&net, lo, hi, &mut parts);
+        // The rule before, every half's bounds read whole.
+        let (su, sv) = grid.scale;
+        if grid.side(largest(&whole)) < ((hi.x - lo.x) * su).max((hi.y - lo.y) * sv) {
+            for _ in 0..SPLITS {
+                let at = largest(&whole).reached;
+                let (worst, &(a, b, bend)) = whole
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, x), (_, y)| x.2.m.total_cmp(&y.2.m))
+                    .unwrap();
+                if at >= TIGHT * TIGHT * bend.m {
+                    break;
+                }
+                let (u, v) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+                let halves = [
+                    (Point2::new(u, b.y), Point2::new(u, a.y)),
+                    (Point2::new(b.x, v), Point2::new(a.x, v)),
+                ]
+                .into_iter()
+                .filter_map(|(to, from)| {
+                    Some([
+                        (a, to, grid.over(&net, a, to)?),
+                        (from, b, grid.over(&net, from, b)?),
+                    ])
+                })
+                .min_by(|x, y| largest(x).m.total_cmp(&largest(y).m));
+                let Some(halves) = halves else { break };
+                whole.swap_remove(worst);
+                whole.extend(halves);
+            }
+            if grid.angle.is_some() {
+                grid.tight_turn(&net, lo, hi, &mut whole);
+            }
+        }
+        assert!(parts.len() > first, "{} parts, {first} before", parts.len());
+        assert_eq!(format!("{parts:?}"), format!("{whole:?}"));
+        assert_eq!(m.m.to_bits(), largest(&whole).m.to_bits());
+    }
+
     /// A coil of `turns` turns about `z`, `u` its turn (four quarter arcs a turn), `v` from
     /// radius 4 to 5, rising `pitch` a turn: a screw wall of many turns read as one face.
     fn coil(turns: usize, pitch: f64) -> Surface {
@@ -2664,12 +2825,63 @@ mod tests {
         assert!(grid.aspect <= 1.0 / 16.0, "aspect {}", grid.aspect);
         let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         let mut stretched = polygon(&surface, &ring);
-        grid.lattice(&surface, &mut stretched).unwrap();
+        grid.lattice(&surface, &mut stretched, &Budget::unlimited())
+            .unwrap();
         grid.set_aspect(1.0);
         let mut even = polygon(&surface, &ring);
-        grid.lattice(&surface, &mut even).unwrap();
+        grid.lattice(&surface, &mut even, &Budget::unlimited())
+            .unwrap();
         let (a, b) = (stretched.uv.len(), even.uv.len());
         assert!(4 * a < b, "{a} points stretched, {b} even");
+    }
+
+    /// The grid of the cylinder of `a_cylinders_lattice_is_stretched_along_its_straight_direction`,
+    /// `length` long, under `chord`, and its ring of `uv` corners.
+    fn finer_cylinder(chord: f64, length: f64) -> (Surface, Grid) {
+        let surface = quarter_cylinder(&[0.0, length]);
+        let spec = TessSpec::new(Length::from_mm(chord), Resolution::default())
+            .unwrap()
+            .with_angle(20f64.to_radians())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        (surface, grid)
+    }
+
+    const RING: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+    /// PF2432: a face is laid with every point its chord asks, past the 4e6 it was once
+    /// refused at (a cap of the lattice, not of the mesh's index): the budget alone bounds it.
+    #[test]
+    fn a_lattice_of_more_than_four_million_points_is_laid() {
+        let (surface, grid) = finer_cylinder(1e-4, 1e5);
+        let mut s = polygon(&surface, &RING);
+        grid.lattice(&surface, &mut s, &Budget::unlimited())
+            .unwrap();
+        assert!(s.uv.len() > 4_000_000, "{} points", s.uv.len());
+    }
+
+    /// PF2432: a lattice the budget cannot pay for (a unit a point, in the triangulation) is
+    /// refused as the budget running out, with no more laid than the budget holds.
+    #[test]
+    fn a_lattice_past_the_budget_is_refused_without_laying_past_it() {
+        let (surface, grid) = finer_cylinder(1e-4, 100.0);
+        let mut s = polygon(&surface, &RING);
+        let before = s.uv.len();
+        let budget = Budget::new(1000);
+        let needed = grid.lattice(&surface, &mut s, &budget).unwrap_err();
+        assert!(needed > 1000.0, "{needed}");
+        // Nothing past the budget is laid.
+        assert!(s.uv.len() - before <= 1000, "{} laid", s.uv.len() - before);
+        assert!(matches!(
+            too_many(FaceIndex::new(0), needed, &budget),
+            TessError::Exhausted { limit: 1000 }
+        ));
+        // With the budget for it the same lattice is laid.
+        let mut s = polygon(&surface, &RING);
+        grid.lattice(&surface, &mut s, &Budget::new(u64::MAX))
+            .unwrap();
+        assert!(s.uv.len() as f64 >= needed);
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.

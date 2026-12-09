@@ -1016,11 +1016,11 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// the mitre plane and the runs stitched, where the two runs meet on one curve of it.
 ///
 /// A chain drawn part way along the path, its plane crossing it, is carried back to the start
-/// as [`sweep`]'s plain profile is (KC-2); one still not square at the start along a smooth
-/// open path is carried rigidly from where it lies on the procedural walls (PF1046, module
-/// `along`: KC-18 item 2), as SolidCraft sweeps it where it lies. Along a path of lines
-/// with corners a chain tilted at the start (its plane through the start, not holding the
-/// tangent) is swept where it lies too: each line's walls the section moved along it, cut
+/// as [`sweep`]'s plain profile is (KC-2); one still not square at the start is carried
+/// rigidly from where it lies (KC-18 item 2), as SolidCraft sweeps it where it lies, on the
+/// walls by kind (module `walls`) along smooth paths too, not the procedural walls (SD55).
+/// Along a path of lines a chain tilted at the start (its plane through the start, not
+/// holding the tangent) is swept where it lies: each line's walls the section moved along it, cut
 /// exactly on each mitre plane, where the runs meet whatever the tilt (module `walls`,
 /// kc-make6); an arc in the chain sweeps an elliptic cylinder, ruled between its exact
 /// forms. An arc piece of such a path, or of a closed one, turns the carried section about
@@ -1085,9 +1085,12 @@ pub fn sweep_open(
         None => (profile, plane),
     };
     // A chain drawn part way along the path, its plane crossing it, is carried back to the
-    // start as a region's is (KC-2); one still off the start along a smooth open path is
-    // carried from where it lies on the procedural walls (PF1046, module `along`), as
-    // SolidCraft's `sweep_sheet` sweeps it from where it lies.
+    // start as a region's is (KC-2). One still off the start, or tilted from the path there,
+    // is swept from where it lies, as SolidCraft's `sweep_sheet` sweeps it: along a path of
+    // lines and arcs the walls by kind (module `walls`, kc-make7), each arc's wall the exact
+    // revolution of the segment's form, as the pin builds them (SD55: the procedural walls'
+    // certified fit cost 72x the app's round a quarter bend; a helix piece is refused there
+    // as on the procedural walls).
     let carried = if along::starts_on(plane, path, zone)? {
         None
     } else {
@@ -1100,34 +1103,6 @@ pub fn sweep_open(
         Some((moved, start)) => (moved, start),
         None => (profile, plane),
     };
-    // (a plane holding the path's direction: its walls by kind below, kc-make8)
-    if smooth_open(path, res)
-        && !along::starts_on(plane, path, zone)?
-        && !along::holds(plane, path, zone)
-    {
-        if profile.resolution() != res {
-            return Err(MakeError::Refused(Refusal::Resolution {
-                region: profile.resolution(),
-                document: res,
-            }));
-        }
-        // perf: round an arc the procedural walls' certified net fit dominates: the bent
-        // chain tilted 0.1 round a quarter bend costs 370.8M instructions against the app's
-        // 5.1M SMLib revolution (72x; up a line 1.7M against 7.4M); SD55 (KC-18 item
-        // 2). The pin's per-piece exact extrusions and revolutions would remove it.
-        let frame = PathFrame::Shaped(Shape::PLAIN);
-        let at = fractions(path, &frame, doc)?;
-        let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
-        let placed = placements(path, plane.z(), &frame, &stops, doc)?;
-        return along::build(
-            walls::Profile::Chain(profile),
-            plane,
-            path,
-            &Shape::PLAIN,
-            (&at, &placed),
-            *doc,
-        );
-    }
     if cornered::takes(path, res) {
         return cornered::open(profile, plane, path, cx);
     }

@@ -247,22 +247,8 @@ pub(crate) fn imprint(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Imprint, BooleanError> {
-    let mut b = Build {
-        ops,
-        doc,
-        draft: ops.a.edit(),
-        at: Vec::with_capacity(found.points.len()),
-        bv: BTreeMap::new(),
-        edges: BTreeMap::new(),
-        cut: BTreeMap::new(),
-        cuts: Vec::new(),
-        sections: Vec::new(),
-        lying: Vec::new(),
-        made: Vec::new(),
-        pieces: BTreeMap::new(),
-        given: BTreeMap::new(),
-        proofs,
-    };
+    let mut b = Build::new(ops, doc, proofs);
+    b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
     b.sections(ff)?;
@@ -423,6 +409,28 @@ struct Build<'a> {
     given: BTreeMap<(Side, FaceId), Vec<Given>>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481).
     proofs: Proofs,
+}
+
+impl<'a> Build<'a> {
+    /// An imprint of `ops` not yet started: `a`'s draft with nothing found.
+    fn new(ops: Operands<'a>, doc: Document, proofs: Proofs) -> Self {
+        Self {
+            ops,
+            doc,
+            draft: ops.a.edit(),
+            at: Vec::new(),
+            bv: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            cut: BTreeMap::new(),
+            cuts: Vec::new(),
+            sections: Vec::new(),
+            lying: Vec::new(),
+            made: Vec::new(),
+            pieces: BTreeMap::new(),
+            given: BTreeMap::new(),
+            proofs,
+        }
+    }
 }
 
 impl Build<'_> {
@@ -2767,6 +2775,9 @@ impl ChordFrame {
         Some((along, (h1 * h1 + h2 * h2).sqrt()))
     }
 }
+
+#[cfg(test)]
+mod next_tests;
 
 #[cfg(test)]
 mod unbounded_tests {

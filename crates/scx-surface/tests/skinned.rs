@@ -376,6 +376,70 @@ fn rings_along_a_straight_spine_skin_the_cylinder() {
     }
 }
 
+/// A half circle of radius `r` about the origin in the plane `z = 0`, from `(r, 0, 0)` towards
+/// `+y`, on the domain `[0, 1]`: rational quadratic on five points.
+fn half_circle(r: f64) -> NurbsCurve<3> {
+    let s = FRAC_1_SQRT_2;
+    NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [r, 0.0, 0.0],
+            [r, r, 0.0],
+            [0.0, r, 0.0],
+            [-r, r, 0.0],
+            [-r, 0.0, 0.0],
+        ],
+        Some(vec![1.0, s, 1.0, s, 1.0]),
+    )
+    .unwrap()
+}
+
+/// TG148: circles of radius 1 drawn in the frame's `y z` plane (the spine's tangent on `x`),
+/// placed along a half circle of radius 3 in `z = 0`: the skin is a torus segment, so a point
+/// of it is `1` from the spine's circle, `hypot(hypot(x, y) - 3, z) = 1`, and the first and last
+/// sections lie exactly on it at their ends of the skin. The placed sections ride the Sampled
+/// carried frame (`Owed::SpineFrame`), so the middle of the skin holds the torus only to the
+/// skin's own interpolation error (measured 2.4e-4 with 17 sections; the spine skin's unit test
+/// `rational_profiles_placed_round_a_circle_spine_skin_a_torus` holds the same 5e-4 for its end
+/// derivatives). A frame
+/// that turned about the spine's tangent (the circles are round) cannot move a point off it, but
+/// one that left the tangent would: the points then leave the torus by far more.
+#[test]
+fn rings_along_a_circular_spine_skin_a_torus() {
+    let (big, small) = (3.0, 1.0);
+    let spine = half_circle(big);
+    let count = 17_usize;
+    let cs: Vec<_> = (0..count).map(|_| ring(0, 0.0, small)).collect();
+    let params: Vec<f64> = (0..count).map(|k| k as f64 / (count - 1) as f64).collect();
+    let how = SkinnedOptions {
+        guides: Guides::Spine {
+            spine: &spine,
+            params: &params,
+        },
+        ..free(3)
+    };
+    let out = skinned_surface(&cs, &how).unwrap();
+    assert_eq!(out.owed, Some(Owed::SpineFrame));
+    let off_torus = |p: P| (fmath::hypot(fmath::hypot(p[0], p[1]) - big, p[2]) - small).abs();
+    let mut worst: f64 = 0.0;
+    grid(&out.skinned.surface, |_, p| worst = worst.max(off_torus(p)));
+    assert!(worst < 5e-4, "worst distance off the torus {worst}");
+    // The skin runs along the half circle: its section at the start is at the circle's start,
+    // its section at the end at the circle's end, each a unit circle about its centre.
+    let sur = &out.skinned.surface;
+    let d = sur.domain();
+    let (u, v) = (d.x_interval(), d.y_interval());
+    for (at, centre) in [(u.min(), [big, 0.0, 0.0]), (u.max(), [-big, 0.0, 0.0])] {
+        for i in 0..=16 {
+            let t = v.min() + (v.max() - v.min()) * f64::from(i) / 16.0;
+            let p = sur.point([at, t], AT).unwrap();
+            assert!(off_torus(p) < 1e-9, "end section {p:?}");
+            let r = fmath::hypot(fmath::hypot(p[0] - centre[0], p[1] - centre[1]), p[2]);
+            assert!((r - small).abs() < 1e-9, "section radius {r} at {at}");
+        }
+    }
+}
+
 /// Each section's distinct knots and their value on the first section's domain: the affine
 /// map, ends exact.
 #[test]

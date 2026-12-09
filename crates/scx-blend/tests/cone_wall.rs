@@ -610,3 +610,173 @@ fn blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes() {
         }
     }
 }
+
+/// The trapezoid's slanted side run on by a tangent arc of radius 3 into an upright side,
+/// turned 0.4 rad: the start plane's edge chain is the ruling (on the cone), the arc (on a
+/// torus) and the upright line (on a cylinder), each G1 into the next.
+fn arc_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
+    use scx_num::frame::Sense;
+    let s5 = 5.0f64.sqrt();
+    let ra = 3.0;
+    let c = Point2::new(7.5 - 2.0 * ra / s5, 5.0 + ra / s5);
+    let top = Point2::new(c.x + ra, c.y);
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+        Segment::line(p(5.0, 0.0), p(7.5, 5.0)),
+        Segment::arc(c, p(7.5, 5.0), top, Sense::Forward),
+        Segment::line(top, p(top.x, 10.0)),
+        Segment::line(p(top.x, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let turn = Turn::Partial { from: 0.0, to: 0.4 };
+    let body = revolve(&region, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    // the arc's middle: half way between its end directions from the centre, (2, -1) / sqrt 5
+    // and (1, 0)
+    let (mx, my) = (2.0 / s5 + 1.0, -1.0 / s5);
+    let ml = (mx * mx + my * my).sqrt();
+    let pts = [
+        Point3::new(6.25, 2.5, 0.0),
+        Point3::new(c.x + ra * mx / ml, c.y + ra * my / ml, 0.0),
+        Point3::new(top.x, 0.5 * (c.y + 10.0), 0.0),
+    ];
+    let edges = pts
+        .iter()
+        .map(|q| {
+            body.edges()
+                .find(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        (curve.point(interval.mid()) - *q).length() < 1e-9
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .unwrap()
+                .id()
+        })
+        .collect();
+    (body, edges)
+}
+
+/// Row PF1290 (blend-trim-sheet-1): blends on a chain whose first link is a cone wall's ruling
+/// (`arc_wedge`, the ruling and the arc, or all three links), at the pin's volumes (pin
+/// ba1011fe0d, `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid.
+/// None of these leaves the cone. The pin's equal chamfers 1.45, 1.5 and 1.55 on these chains
+/// leave it over the far side and are trimmed at their creases (`trim_sheet_into`); scx
+/// refuses them (`ConeWall`: `cone_wall` takes one link): row PF2558, to come through
+/// `crease_sheet` (the pin's route) once PF101's steps 4-6 land.
+#[test]
+fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
+    let doc = Document::default();
+    let (body, edges) = arc_wedge(doc);
+    let volume = |b: &Brep| {
+        scx_mass::volume(
+            b,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let before = volume(&body);
+    assert!(
+        (before - 100.256_561_562_336).abs() < 1e-9 * before,
+        "{before}"
+    );
+    // (links, chamfer, size, the pin's volume)
+    for (links, chamfer, d, pin) in [
+        (3, false, 0.5, 99.617_687_759_915),
+        (3, false, 1.1, 96.644_765_750_828),
+        (3, false, 1.4, 93.863_392_134_221),
+        (3, true, 0.5, 98.755_938_939_967),
+        (3, true, 1.1, 91.685_845_395_209),
+        (3, true, 1.4, 85.003_559_897_140),
+        (2, false, 1.1, 97.858_377_976_521),
+        (2, false, 1.4, 95.989_433_453_192),
+        (2, true, 1.1, 94.556_802_854_425),
+        (2, true, 1.4, 90.050_948_356_601),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges[..links].to_vec(),
+            size: if chamfer {
+                Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d)))
+            } else {
+                Size::Radius(Length::from_mm(d))
+            },
+            section: if chamfer {
+                Section::Chord
+            } else {
+                Section::Circle
+            },
+        };
+        let what = format!("links {links} chamfer {chamfer} {d}");
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+        let v = volume(&done);
+        assert!(
+            (v - pin).abs() < 1e-9 * before,
+            "{what}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// Row PF2559 (blend-ribtrace-1): the round of `arc_wedge`'s ruling alone, ending at the
+/// arc's start (7.5, 5) where the torus face meets the cone tangentially, at the pin's
+/// volumes (pin ba1011fe0d, `blend` with every SolidCraft fix) within 1e-9 relative, Solid
+/// under the full check. The rail on the cone ends on the seam with the torus face within
+/// the march's reach, its foot just short of the face's uv box, and the marched rib was
+/// refused there (`RibTrace` `Uncertified`, the general intersector's loose piece standing).
+/// At r 1.3 the pin's body fails its own check only on a near-cusp in one of its 2D B-spline
+/// pcurves (`SmBSplineCurve` test 13, offset 1.13e-4 against 1.17e-4); scx's passes, at the
+/// pin's volume.
+#[test]
+fn the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume() {
+    let doc = Document::default();
+    let (body, edges) = arc_wedge(doc);
+    let volume = |b: &Brep| {
+        scx_mass::volume(
+            b,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let before = volume(&body);
+    for (r, pin) in [
+        (1.1, 97.913_501_682_191),
+        (1.2, 97.355_522_748_269),
+        (1.3, 96.711_670_316_587),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges[..1].to_vec(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "r {r}: {report:?}");
+        let v = volume(&done);
+        assert!(
+            (v - pin).abs() < 1e-9 * before,
+            "r {r}: {v} against the pin's {pin}"
+        );
+    }
+}

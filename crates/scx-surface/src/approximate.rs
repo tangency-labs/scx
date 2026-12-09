@@ -28,10 +28,11 @@
 //! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
 //! Otherwise it halves spans, per direction. Every cell has a *rank*, a bound of its distance
-//! that does not depend on the aim, split into a `u` share and a `v` share. A `u` span's rank
-//! is the largest `u` share over its column of cells, a `v` span's the largest `v` share over
-//! its row. Every span of either direction whose rank is at least [`SPLIT`] times the largest
-//! is halved at its middle. Several knots a round, so the rounds grow as the logarithm of the
+//! that does not depend on the aim, and a *lead*, the size of its error the knots follow (at
+//! most the rank, and not depending on the aim either), split into a `u` share and a `v`
+//! share. A `u` span's rank is the largest `u` share over its column of cells, a `v` span's the
+//! largest `v` share over its row. Every span of either direction whose rank is at least
+//! [`SPLIT`] times the largest is halved at its middle. Several knots a round, so the rounds grow as the logarithm of the
 //! spans, not as the spans (FT3's one knot a round, squared by the second direction, would
 //! make the work cubic in the spans). Where those knots would take the net past the cap, the
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
@@ -101,7 +102,15 @@
 //!
 //! Where they cost several boxes of the cheaper ([`SurfaceFn::deep_is_costly`]; an offset's
 //! do), a cell's first boxes do not take them, since most small fits close without, and a half
-//! takes them only within [`COSTLY_REACH`] of what is needed (88 "PF655 as built").
+//! takes them only within [`COSTLY_REACH`] of what is needed (88 "PF655 as built"). The first
+//! boxes' bounds from the cheaper ones are then far past the error (40 to 1100 times the final
+//! bound on a loft side's offset), and the round that ends within the aim halves every cell's
+//! first box once or more to prove it, its halves taking the deep enclosures: on a random
+//! 14-gon loft's shell that proof was half of the op. Where the cell's lead is within the aim,
+//! so the cell is likely to close, a first box takes the deep enclosures before it is halved,
+//! and most then close without halving (88 "offset-fit-cert-4 slice 1 as built"). The rank is
+//! still the cheaper bound's (the deep one is asked for only past the first boxes, with the
+//! aim), so the knots do not move.
 //!
 //! What a box takes of the source, these and the cheaper ones, does not depend on the fit and
 //! is kept, so a box the next round meets again (its cell's knots unchanged) takes it with the
@@ -124,12 +133,25 @@
 //! the mean of the two keeps both. Only the knots move: every bound is the same certificate
 //! (88 "offset-fit-cert slice 1 as built").
 //!
+//! The cell's lead is the largest `|g|` at that box's corners plus its two bends, at most the
+//! rank: the bound's form with each term's enclosure width met by the error's own bend at the
+//! centre. Where the cheaper enclosures are much wider than the error (an offset's
+//! first boxes, which do not take the deep ones), the rank of a cell already far within any
+//! aim can be hundreds of times its error, and halving by ranks then refined thousands of such
+//! cells a round while the one cell past the aim, whose rank was tighter, waited three rounds
+//! (a random 14-gon loft's side offset). A cell whose lead is not positive gives its rank.
+//! Again only the knots move (88 "offset-fit-cert slice 2 as built").
+//!
 //! A round needs only its answer, whether every cell is within the aim, and the ranks, so it
 //! takes every cell's first boxes before it halves any. If a cell is then surely past the aim
-//! the round is over. Otherwise the cells are finished from the largest rank down (the first
-//! in order where two tie), and the round is over at the first that ends past the aim. The
-//! cells left open have their ranks already, so the next knots are the same as if every cell
-//! had been finished. Near the rounding, where a finished cell's bound may stop the search,
+//! the round is over. Otherwise the cells are finished from the largest lead down (a lead
+//! that is not positive giving the rank, as for the halving; then the larger rank, then the
+//! first in order where two tie), and the round is over at the first that ends past the aim:
+//! the lead is the cell's likely error, so a cell past the aim tends to come first. The order
+//! decides only how much is finished: a round is within the aim when every cell's branch and
+//! bound ends within it, whatever the order, and the cells left open have their leads and
+//! ranks already, so the next knots are the same as if every cell had been finished (88
+//! "offset-fit-cert-4 slice 1 as built"). Near the rounding, where a finished cell's bound may stop the search,
 //! every cell is finished ([`NEAR_FLOOR`]; 88 "PF719 as built").
 //!
 //! The halving also stops once the cell is surely past the aim: the lower end of `|g|` at one
@@ -652,14 +674,16 @@ impl Limits {
     };
 }
 
-/// A cell measured: its bound so far, its rank (aim-independent, at least the bound) and the
-/// two directions' terms the rank is split by (a certified cell's bends, module docs), and
-/// the widest point enclosure taken in it.
-/// The rank and its split are the first boxes' and [`Measure::tighten`] leaves them.
+/// A cell measured: its bound so far, its rank (aim-independent, at least the bound), its lead
+/// (the size the knots follow, at most the rank) and the two directions' terms the lead is
+/// split by (a certified cell's bends, module docs), and the widest point enclosure taken in
+/// it. The rank, the lead and its split are the first boxes' and [`Measure::tighten`] leaves
+/// them.
 #[derive(Debug)]
 struct Measured {
     bound: Bound,
     rank: f64,
+    lead: f64,
     eu: f64,
     ev: f64,
     width: f64,
@@ -756,8 +780,17 @@ fn decide<const D: usize>(
     }
     let mut order: Vec<usize> = (0..measured.len()).collect();
     if !all {
-        let rank = |k: usize| measured.get(k).map_or(0.0, |(_, m)| m.rank);
-        order.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));
+        // The largest lead first (a lead that is not positive gives the rank, as for the
+        // halving), then the largest rank, then the first in order (module docs).
+        let key = |k: usize| {
+            measured.get(k).map_or((0.0, 0.0), |(_, m)| {
+                (if m.lead > 0.0 { m.lead } else { m.rank }, m.rank)
+            })
+        };
+        order.sort_by(|&a, &b| {
+            let ((la, ra), (lb, rb)) = (key(a), key(b));
+            lb.total_cmp(&la).then(rb.total_cmp(&ra)).then(a.cmp(&b))
+        });
     }
     for k in order {
         let Some((cell, m)) = measured.get_mut(k) else {
@@ -1001,11 +1034,13 @@ fn search<const D: usize>(
         if floor.is_some_and(|f| f > within) || at_rounding {
             return done(Ended::Floor, &mut measured, budget);
         }
-        // The spans' ranks, each the largest share of its column (u) or row (v).
+        // The spans' ranks, each the largest share of a cell's lead over its column (u) or row
+        // (v); a cell whose lead is not positive gives its rank instead.
         let mut ru = vec![0.0_f64; nu];
         let mut rv = vec![0.0_f64; nv];
         for (k, (_, m)) in measured.iter().enumerate() {
-            let (su, sv) = shares(m.rank, m.eu, m.ev);
+            let lead = if m.lead > 0.0 { m.lead } else { m.rank };
+            let (su, sv) = shares(lead, m.eu, m.ev);
             if let Some(r) = ru.get_mut(k / nv) {
                 *r = r.max(su);
             }
@@ -1175,9 +1210,21 @@ struct Certified<'a, S, const D: usize> {
     last: BTreeMap<[u64; 4], Taken<D>>,
     /// The source at each point [`Self::at_point`] read this round, by the point's bits, and
     /// each of the last round's not met yet in this one: neighbouring cells share their
-    /// corners, and a refit keeps most knots. The source's alone, as [`Self::taken`] is.
-    points: HashMap<[u64; 2], [Ivl; D]>,
-    points_last: HashMap<[u64; 2], [Ivl; D]>,
+    /// corners, and a refit keeps most knots. The source's alone, as [`Self::taken`] is; the
+    /// fit's point there is kept beside it for the fit it was read on ([`Point`]).
+    points: HashMap<[u64; 2], Point<D>>,
+    points_last: HashMap<[u64; 2], Point<D>>,
+    /// The fit [`Self::at_point`] reads now: a [`Point`]'s fit point read on an earlier one is
+    /// not used.
+    fit_count: u64,
+}
+
+/// What [`Certified::at_point`] read at a point: the source there and, where it was read on
+/// the fit numbered `fit` ([`Certified::fit_count`]), that fit's point.
+#[derive(Debug, Clone, Copy)]
+struct Point<const D: usize> {
+    source: [Ivl; D],
+    fit: Option<(u64, [Ivl; D])>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -1200,6 +1247,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             last: BTreeMap::new(),
             points: HashMap::new(),
             points_last: HashMap::new(),
+            fit_count: 0,
             cuts: [
                 cut(ParamAxis::U, domain.x_min(), domain.x_max()),
                 cut(ParamAxis::V, domain.y_min(), domain.y_max()),
@@ -1212,30 +1260,47 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         self.points_last = core::mem::take(&mut self.points);
     }
 
-    /// `|F - S|` enclosed at a point of the cell. `F` there is read once ([`Self::points`]):
-    /// the same bits whichever cell or round asks.
+    /// `|F - S|` enclosed at a point of a cell. `F` there is read once ([`Self::points`]): the
+    /// same bits whichever cell or round asks. `S` there is read once per fit, on the piece the
+    /// knot vectors give the point ([`KnotVector::span`], from above): the same bits whichever
+    /// cell asks, so the cells that share a corner share its read (SD296). The fit is
+    /// continuous, so on a knot line each piece's point is the fit's, and its enclosure holds
+    /// it: the cell's own piece is not needed for the bound to hold.
     fn at_point(
         &mut self,
         fit: &NurbsSurface<D>,
-        spans: [usize; 2],
         (u, v): (f64, f64),
         budget: &mut Budget,
     ) -> Result<Ivl, ApproximateError> {
         budget.charge(1)?;
         let key = [u.to_bits(), v.to_bits()];
-        let (u, v) = (Ivl::from(u), Ivl::from(v));
+        let (iu, iv) = (Ivl::from(u), Ivl::from(v));
         let source = self.source;
-        let f = match self.points.entry(key) {
-            HashEntry::Occupied(e) => *e.get(),
-            HashEntry::Vacant(e) => *e.insert(
-                self.points_last
-                    .remove(&key)
-                    .unwrap_or_else(|| source.eval(u, v)),
-            ),
+        let now = self.fit_count;
+        let at = match self.points.entry(key) {
+            HashEntry::Occupied(e) => e.into_mut(),
+            HashEntry::Vacant(e) => {
+                e.insert(self.points_last.remove(&key).unwrap_or_else(|| Point {
+                    source: source.eval(iu, iv),
+                    fit: None,
+                }))
+            }
         };
-        let s = fit
-            .partials_over_piece::<0>(spans, [u, v], About::Origin)?
-            .point();
+        let f = at.source;
+        let s = match at.fit {
+            Some((n, s)) if n == now => s,
+            _ => {
+                let spans = [
+                    fit.knot_vector(ParamAxis::U).span(u, Approach::Above)?,
+                    fit.knot_vector(ParamAxis::V).span(v, Approach::Above)?,
+                ];
+                let s = fit
+                    .partials_over_piece::<0>(spans, [iu, iv], About::Origin)?
+                    .point();
+                at.fit = Some((now, s));
+                s
+            }
+        };
         let mut g = f;
         for (x, y) in g.iter_mut().zip(s) {
             *x = *x - y;
@@ -1244,9 +1309,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     }
 
     /// A box's bound from the enclosures over it, at its centre, and of `|g|` at its corners.
-    /// Past `need` (and within [`REACH`] of it), the Taylor form from the source's deep
-    /// enclosures is met with the first unless `tight`, the parent's outcome, is
-    /// [`Tight::Failed`] (module docs).
+    /// Past `need` (and within [`REACH`] of it, or however far past it where `any_reach`),
+    /// the Taylor form from the source's deep enclosures is met with the first unless
+    /// `tight`, the parent's outcome, is [`Tight::Failed`] (module docs).
     #[allow(clippy::too_many_arguments)]
     fn over_box(
         &mut self,
@@ -1256,6 +1321,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         corners: [Ivl; 4],
         need: f64,
         tight: Tight,
+        any_reach: bool,
         budget: &mut Budget,
     ) -> Result<Piece, ApproximateError> {
         budget.charge(2)?;
@@ -1326,11 +1392,12 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         };
         let mut out = bound_of(&SurfaceJet::from_fn(|i, j| diff(f.get(i, j), s.get(i, j))));
         let mut tight = tight;
-        let in_reach = if source.deep_is_costly() {
-            out.0 <= COSTLY_REACH * need
-        } else {
-            need == 0.0 || out.0 <= REACH * need
-        };
+        let in_reach = any_reach
+            || if source.deep_is_costly() {
+                out.0 <= COSTLY_REACH * need
+            } else {
+                need == 0.0 || out.0 <= REACH * need
+            };
         if out.0 > need && tight != Tight::Failed && in_reach {
             if taken.deep.is_none() {
                 taken.deep = source.partials_over_deep(u, v).map(|over| {
@@ -1372,6 +1439,8 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                 } else {
                     Tight::Failed
                 };
+            } else if any_reach {
+                tight = Tight::Absent;
             }
         }
         let (upper, eu, ev) = out;
@@ -1612,6 +1681,9 @@ enum Tight {
     /// Taken, and left the bound above [`TIGHTEN`] of the cheaper: the halves do not take
     /// them.
     Failed,
+    /// Asked for, and the source had none for this box: the halves may still ask, as an
+    /// untried box's do.
+    Absent,
 }
 
 impl PartialEq for Piece {
@@ -1659,6 +1731,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
     fn refitted(&mut self) {
         self.last = core::mem::take(&mut self.taken);
         self.next_points();
+        self.fit_count += 1;
     }
 
     fn sample(&self, u: f64, v: f64) -> [f64; D] {
@@ -1702,7 +1775,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         let mut nodes = Vec::with_capacity(us.len() * vs.len());
         for &u in &us {
             for &v in &vs {
-                nodes.push(self.at_point(fit, cell.spans, (u, v), budget)?);
+                nodes.push(self.at_point(fit, (u, v), budget)?);
             }
         }
         let node = |k: usize, l: usize| nodes.get(k * vs.len() + l).copied();
@@ -1730,6 +1803,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     // Need 0: the first boxes give the rank, which is not to depend on the aim.
                     0.0,
                     Tight::Untried,
+                    false,
                     budget,
                 )?);
             }
@@ -1741,12 +1815,17 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         };
         let Piece {
             upper,
+            g,
             bend: (eu, ev),
             ..
         } = first;
+        // The lead (module docs): the corners' `|g|` and the bends, within the rank.
+        let corner = g.iter().fold(0.0_f64, |m, c| m.max(c.mag()));
+        let lead = upper.min(corner + eu + ev);
         Ok(Measured {
             bound: certified(upper),
             rank: upper,
+            lead,
             eu,
             ev,
             width,
@@ -1782,6 +1861,9 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             largest,
             least,
         } = open;
+        // A cell whose lead is within the aim is likely to close: where the deep enclosures
+        // are costly, its first boxes, which did not take them, take them before halving.
+        let likely = self.source.deep_is_costly() && measured.lead <= within;
         let width = &mut measured.width;
         let mut finished = true;
         while let Some(&top) = heap.peek() {
@@ -1797,6 +1879,28 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             let (a, b) = top.u;
             let (c, d) = top.v;
             let [gac, gbc, gad, gbd] = top.g;
+            if likely && top.tight == Tight::Untried {
+                // A first box of a cell likely to close (module docs): the deep enclosures
+                // before it is halved. Not a retry: the same box, its bound met with a
+                // tighter enclosure, as a half within reach takes it.
+                heap.pop();
+                let mut again = self.over_box(
+                    fit,
+                    cell.spans,
+                    (a, b, c, d),
+                    top.g,
+                    within.max(close),
+                    Tight::Untried,
+                    true,
+                    budget,
+                )?;
+                again.upper = again.upper.min(top.upper);
+                if again.tight == Tight::Untried {
+                    again.tight = Tight::Absent;
+                }
+                heap.push(again);
+                continue;
+            }
             let by_u = top.eu >= top.ev;
             let split = match (by_u, middle(a, b), middle(c, d)) {
                 (true, Some(m), _) | (false, Some(m), None) => Some((true, m)),
@@ -1807,8 +1911,8 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             heap.pop();
             let need = within.max(close);
             let (x, y) = if along_u {
-                let lo = self.at_point(fit, cell.spans, (m, c), budget)?;
-                let hi = self.at_point(fit, cell.spans, (m, d), budget)?;
+                let lo = self.at_point(fit, (m, c), budget)?;
+                let hi = self.at_point(fit, (m, d), budget)?;
                 let x = self.over_box(
                     fit,
                     cell.spans,
@@ -1816,6 +1920,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [gac, lo, gad, hi],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 let y = self.over_box(
@@ -1825,6 +1930,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [lo, gbc, hi, gbd],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 *largest = largest.max(lo.mag()).max(hi.mag());
@@ -1832,8 +1938,8 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 *width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             } else {
-                let lo = self.at_point(fit, cell.spans, (a, m), budget)?;
-                let hi = self.at_point(fit, cell.spans, (b, m), budget)?;
+                let lo = self.at_point(fit, (a, m), budget)?;
+                let hi = self.at_point(fit, (b, m), budget)?;
                 let x = self.over_box(
                     fit,
                     cell.spans,
@@ -1841,6 +1947,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [gac, gbc, lo, hi],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 let y = self.over_box(
@@ -1850,6 +1957,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [lo, hi, gad, gbd],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 *largest = largest.max(lo.mag()).max(hi.mag());
@@ -1975,6 +2083,7 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
         Ok(Measured {
             bound: Bound::Unproven { sampled: largest },
             rank: largest,
+            lead: largest,
             eu,
             ev,
             width: 0.0,

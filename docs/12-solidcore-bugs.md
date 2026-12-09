@@ -116,6 +116,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
+- [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 
 **Curves and surfaces**
 
@@ -1236,6 +1237,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - Evidence: a pin probe of `solidcore_tess::plan` at each chord, each triangle on the small sphere tested against the sphere's normal at its centroid; the mesh oracle of `scx-testkit` on scx's mesh; research 88, "tess-pole1 port slice 1 as built".
 - Seen: pin `303f928276`.
 
+### `grid-thinned-chord-not-held`
+
+**A face whose lattice would pass 150 000 points is thinned to that many and meshed, recording `Cap::GridThinned` but not holding the chord.**
+
+- Input: brep-bench `sweep/helical-pipe-forty-turns`, a pipe swept forty turns along a helix, meshed at the runner's chord of 2.5e-4; its wall is a NURBS face of about 300 000 lattice points a turn (11.2M in all).
+- Truth: the closed-form volume of the pipe, and the sag of a triangle against the face: a mesh at chord c is within c of the face everywhere.
+- solidcore (`ba1011fe0d`): `grid::thin` cuts the grid to `MAX_FACE_GRID` (150 000 points) after `uv::divide` has chosen its lines (at most `MAX_LINES`, 8192), and records `Cap::GridThinned`. The mesh is built, with no error, but its triangles are far longer than the chord asked, so the sag is over it and nothing in the answer says which bound holds.
+- scx: the lattice is bounded by the work budget and the `u32` index (`u32::MAX / 4` points), not by a cap; the face is meshed at its chord (57 s and 3.5 GB for the forty-turn pipe), or refused as `TessError::Exhausted` when the budget runs out, or `FaceTooFine` past the index. The slowdown against the pin is SD286.
+- Evidence: scx-tess grid.rs `a_lattice_of_more_than_four_million_points_is_laid`, `a_lattice_past_the_budget_is_refused_without_laying_past_it`; scx-make tests/helix_tess.rs; research 88, "PF2432 as built". Row PF2432.
+- Seen: current pin, by its source.
+
 ## Curves and surfaces
 
 ### `deform-kept-tangent-turns-end-over`
@@ -2112,6 +2124,8 @@ Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 1
 ### `cone-wall-round-curves-fail-check`
 
 **A round along a ruling of a cone, wide enough for its rail to leave the cone over the far side edge, is built at the right volume but fails the pin's own check.** The body is the trapezoid (0, 0) (5, 0) (10, 10) (0, 10), turned TURN rad about y, with its ruling (5, 0, 0)-(10, 10, 0) between the cone and the start cap rounded r. The pin (its `blend`, every upstream fix) returns Ok for TURN 0.2 r 1.2, 1.5, 2; 0.3 r 1.5, 2; 0.4 r 1.8, 2, 2.5; 0.6 r 2, 3. Its `check(All)` finds four failures on each: B-spline curves with coincident inner control points (test 15) and a 2D curve with a near-cusp (test 13). The volumes match a separate integration within its 1e-4 resolution (0.2 r 1.5: 50.877664 against 50.87780; 0.4 r 2: 100.739469 against 100.74050). That integration is the body less the corner under the envelope of the balls whose centres run where the offset plane meets the offset cone, continued past both faces. Where the rail stays on the cone (0.2 r 1, 0.4 r 1.5), the pin's body is valid at the same truth. At 0.4 r 3 and 4, where the centres fold back on the edge itself, the pin collapses to 4 faces and fails the check too; scx refuses those `ConeWall` `Folds`. scx builds them by the stitched cone-wall region (`scx_blend::cone_wall`, row `PF1174`, ruling (a)), passing `scx_check` within 3e-9 of a smooth quadrature (research 88, "fillet corner p7 port slice 1"): 0.2 r 1.5, 0.4 r 1.8, and 0.1 r 1, where the pin refuses. 0.2 r 1.2 and 0.3 r 1.5 still refuse in the Boolean (`PF1217`), as do 0.2 r 2, 0.3 r 2, 0.4 r 2 and 0.6 r 2 (`PF1229`). 0.4 r 2.5 stays refused (`Folds`): its centres fold back within the end face's height, so slices there have no ball. Chamfers on the same ruling (row PF1290) do the same: the pin builds the equal chamfers 0.5 to 2 at TURN 0.2, 0.3, 0.4 and 0.6, and its check fails 0.2 d 0.5, 1.5 and 2, 0.3 d 1, 1.5 and 2, 0.4 d 0.5 and 2, and 0.6 d 1 and 2; at 0.4 d 2.5 and 3 it collapses to 4 or 5 faces and fails it too. scx builds the chamfers by the same cone-wall region, valid, within 1e-9 of the pin's volumes, and refuses 2.5 and 3 `ConeWall` `Folds` (`crates/scx-blend/tests/cone_wall.rs`, research 88 "blend-trim2 port slice 1"). Evidence: a pin probe on the pin's `blend` and research 88. Current pin.
+
+- The same near-cusp where the rail stays on the cone (row PF2559): `cone_wall.rs`'s `arc_wedge` (the trapezoid (0, 0) (5, 0) (7.5, 5) turned 0.4 rad, its slanted side run on by a tangent arc of radius 3), the ruling alone rounded r 1.3. The pin (ba1011fe0d) builds 96.711670316587, and its `check(All)` fails once: a 2D B-spline curve, test 13, offset 1.126e-4 against 1.171e-4. At r 1.1 and 1.2 its bodies pass. scx builds all three at the pin's volumes within 1.4e-12 relative, clean under `Scope::Full` (`cone_wall::the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume`; research 88, "blend-ribtrace-1 slice 1"). No independent truth of that volume yet.
 
 ### `meridian-crossing-turned-into-a-folded-surface`
 

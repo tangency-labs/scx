@@ -2,7 +2,7 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_cage/projection.rs` (pin 08ddd4cd09), which has no upstream.
 // Changes: points and the origin are `Point3`, the direction a `Vec3`; the covariance
 // eigensystem is `scx_num::matrix::Matrix::eigen_system_jacobi` (the pin's `geom::matrix`), its
-// errors kept as `FormsError::Num`.
+// errors kept as `CageError::Num`.
 //! Orthogonal projection onto authored or least-squares line and plane axes.
 //!
 //! | pin (`geom::form_cage::projection`) | here |

@@ -314,8 +314,15 @@
 //! `sd`. The projection is 1-Lipschitz, so the foot's depth is as `sd` on the plane, and a
 //! piece's bound from it is its middle's plus the piece's reach, with no slack for the
 //! height; every other bound on a piece (its edge distance, the cells in uv, the corners)
-//! bounds `sd_k(p)` and so the least. A curved face keeps `sd` alone: its foot map
-//! stretches by up to `1 / (1 - kappa d)` at height `d`, which a bound would carry.
+//! bounds `sd_k(p)` and so the least. On a curved face the point is scored by the least of
+//! `sd_k(p)` and `sd_k(q)` too, `q` its foot on the surface (row PF2547), but only at the
+//! point: the foot map stretches by up to `1 / (1 - kappa d)` at height `d`, so a piece's
+//! upper bound still grows from `sd_k(p)`, which is at least the least. Without it a
+//! boundary lying just inside the allowance off the face beside the face's own edge scored
+//! its height, not a depth: pt-d759922e's slab wall, whose hole edge on the corner's top
+//! leaves the section's top vertex about 1.9 degrees from face 6's top edge, lies 9.129e-3 off
+//! face 6 at 0.28 along with its foot 4.5e-4 from that edge, and read as crossing at
+//! [9.137e-3, 2.76e-2] against an allowance of 9.134e-3.
 //!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
@@ -380,7 +387,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, face_uv};
+use scx_bodyq::{BodyqError, FaceUv, face_uv};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
@@ -2943,6 +2950,19 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Ivl, f64, Option<usize>), Halt> {
+        self.sd_foot(k, p, budget, stop)
+            .map(|(signed, gap, beside, _)| (signed, gap, beside))
+    }
+
+    /// [`Self::sd`], and `p`'s foot on face `k`'s surface (in its uv box) with where it lies
+    /// against the face.
+    fn sd_foot(
+        &self,
+        k: usize,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Ivl, f64, Option<usize>, FaceUv), Halt> {
         let Some(face) = self.faces.get(k) else {
             return Err(Halt::Enclosure);
         };
@@ -2953,7 +2973,7 @@ impl Pair<'_> {
         let cut = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside))
             && 2.0 * foot.gap.mm() <= self.allowed;
         let beside = nearest.filter(|_| !cut || lo <= self.settles);
-        Ok((signed, foot.gap.mm(), beside))
+        Ok((signed, foot.gap.mm(), beside, foot))
     }
 
     /// The distance from `x` to face `k`'s boundary edges, signed by `side` (where `x`'s foot
@@ -3078,7 +3098,7 @@ impl Pair<'_> {
                 )
             }
             Target::Against(k) => {
-                let (mut s, g, n) = self.sd(k, p, budget, stop)?;
+                let (mut s, g, n, on) = self.sd_foot(k, p, budget, stop)?;
                 // Only a point within the allowance of face `k`'s surface is scored (module
                 // doc, "Coincident surfaces", PF2399): `g`, the foot's distance, is at least
                 // `p`'s from the surface, so within it `p` is proved scored; past it, nothing
@@ -3092,6 +3112,15 @@ impl Pair<'_> {
                 {
                     s = Ivl::new(s.lo.min(f.lo), s.hi.min(f.hi));
                     foot = Some(f.hi);
+                } else if self.offset == 0.0 && self.kept.is_empty() && g > 0.0 {
+                    // On a curved face the foot's depth only lowers the score's lower end
+                    // (module doc, "Coincident surfaces", PF2547): the foot map is not
+                    // 1-Lipschitz there, so the upper end, which the piece's bound grows
+                    // from, stays `p`'s own `sd`, which is at least the least of the two.
+                    // perf: one more boundary distance per point scored against a curved
+                    // face of a coincident pair.
+                    let (f, _, _) = self.signed(k, on.point, on.side, budget, stop)?;
+                    s = Ivl::new(s.lo.min(f.lo), s.hi);
                 }
                 if self.offset == 0.0 && round_up_by(g) > self.allowed {
                     s = Ivl::new(f64::NEG_INFINITY, s.hi);
@@ -5637,6 +5666,90 @@ mod tests {
         let got = verdict(&across);
         assert!(
             matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > 0.2),
+            "{got:?}"
+        );
+    }
+
+    /// A boundary scored against a curved face is scored by its foot's depth in the face
+    /// too, at the point (module doc, "Coincident surfaces", row PF2547). Beside a cylinder
+    /// wall's rim: a short line 0.95 of the allowance off the wall, its foot 0.4 of it inside
+    /// the rim, lies about 1.03 allowances from the rim edge in space, which proved it
+    /// crossing; its foot's depth is under the allowance, so it is no longer found so. A line
+    /// half the allowance off the wall three allowances inside the rim still crosses. From
+    /// pt-d759922e, whose slab wall's hole edge lies 9.129e-3 off the corner's face 6 at the
+    /// face's top edge and was found crossing it [9.137e-3, 2.76e-2] deep at 9.134e-3.
+    #[test]
+    fn a_boundary_beside_a_curved_face_s_edge_is_scored_by_its_foot() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let (Some(cap), Some(wall)) = (
+            body.faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_))),
+            body.faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_))),
+        ) else {
+            panic!("a cap and a wall")
+        };
+        let (Some(bc), Some(bw)) = (bounds(cap), bounds(wall)) else {
+            panic!("both faces have edges")
+        };
+        let allowed = 1e-2;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, wall],
+            bounds: [bc, bw],
+            caps: [cap, wall].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let Some(uv) = wall.uv_box() else {
+            panic!("the wall's uv box")
+        };
+        let s = wall.surface();
+        let u = 0.5 * (uv.min().x + uv.max().x);
+        // A line along the rim's tangent through the point `off` off the wall, `inside` below
+        // the rim along it, `0.2 allowed` long.
+        let beside = |off: f64, inside: f64| {
+            let at = Point2::new(u, uv.max().y - inside);
+            let Some(n) = s.normal(at, [Approach::Above; 2]) else {
+                panic!("the wall's normal")
+            };
+            let h = 1e-6;
+            let t = s.point(Point2::new(u + h, at.y)) - s.point(Point2::new(u - h, at.y));
+            let t = t * (0.2 * allowed / t.length());
+            let from = s.point(at) + n.as_vec() * off - t * 0.5;
+            let Ok(l) = scx_curve::Line::new(from, t) else {
+                panic!("a line")
+            };
+            Curve::Line(l)
+        };
+        let verdict = |curve: &Curve| {
+            let items = [Item {
+                target: Target::Against(1),
+                ..Item::on(curve, 0.0, 1.0)
+            }];
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            pair.search(&items, allowed, &mut budget, &stop)
+        };
+        let got = verdict(&beside(0.95 * allowed, 0.4 * allowed));
+        assert!(
+            matches!(got, Ok(Outcome::Clean | Outcome::Open { .. })),
+            "{got:?}"
+        );
+        let got = verdict(&beside(0.5 * allowed, 3.0 * allowed));
+        assert!(
+            matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > allowed),
             "{got:?}"
         );
     }

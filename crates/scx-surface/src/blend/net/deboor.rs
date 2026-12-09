@@ -14,22 +14,51 @@
 //! give no width at all (research 80, `BL8n` decision 2).
 
 use scx_num::ring::Ring;
+
+use super::ser::{D1, Ser};
+
+/// The two operations of de Boor's triangle: the ratio of a parameter on a knot interval
+/// and the step between two points. A plain number takes the ring's; series duals keep
+/// their exact zero partials exact ([`D1::ratio`], [`D1::lerp`], row SD4).
+pub(super) trait Triangle: Ring {
+    /// `(t - lo) / (hi - lo)`.
+    fn ratio(t: Self, lo: f64, hi: f64) -> Self {
+        (t - Self::lift(lo)) / (Self::lift(hi) - Self::lift(lo))
+    }
+
+    /// `b + alpha (c - b)`.
+    fn lerp(b: Self, alpha: Self, c: Self) -> Self {
+        b + alpha * (c - b)
+    }
+}
+
+impl Triangle for f64 {}
+
+impl Triangle for D1<Ser> {
+    fn ratio(t: Self, lo: f64, hi: f64) -> Self {
+        D1::ratio(t, lo, hi)
+    }
+
+    fn lerp(b: Self, alpha: Self, c: Self) -> Self {
+        D1::lerp(b, alpha, c)
+    }
+}
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 /// de Boor's ratios on span `span` of `kv` at `t`, in the order [`de_boor`] reads them: one
 /// set serves every row of a net.
-fn ratios<T: Ring>(kv: &KnotVector, span: usize, t: T) -> Option<Vec<T>> {
+fn ratios<T: Triangle>(kv: &KnotVector, span: usize, t: T) -> Option<Vec<T>> {
     let p = kv.degree();
     let k = kv.knots();
     let first = span.checked_sub(p)?;
     let mut out = Vec::with_capacity(p * (p + 1) / 2);
     for r in 1..=p {
         for i in (r..=p).rev() {
-            let lo = T::lift(*k.get(first + i)?);
-            let hi = T::lift(*k.get(span + 1 + i - r)?);
-            out.push((t - lo) / (hi - lo));
+            let lo = *k.get(first + i)?;
+            let hi = *k.get(span + 1 + i - r)?;
+            out.push(T::ratio(t, lo, hi));
         }
     }
     Some(out)
@@ -37,7 +66,11 @@ fn ratios<T: Ring>(kv: &KnotVector, span: usize, t: T) -> Option<Vec<T>> {
 
 /// de Boor's triangle of degree `p` over the points `d` (the span's `p + 1`, overwritten)
 /// with the parameter's [`ratios`], in difference form: the point there.
-fn de_boor<T: Ring, const N: usize>(p: usize, ratios: &[T], d: &mut [[T; N]]) -> Option<[T; N]> {
+fn de_boor<T: Triangle, const N: usize>(
+    p: usize,
+    ratios: &[T],
+    d: &mut [[T; N]],
+) -> Option<[T; N]> {
     let mut ratio = ratios.iter();
     for r in 1..=p {
         for i in (r..=p).rev() {
@@ -45,7 +78,7 @@ fn de_boor<T: Ring, const N: usize>(p: usize, ratios: &[T], d: &mut [[T; N]]) ->
             let prev = *d.get(i - 1)?;
             let cur = d.get_mut(i)?;
             for (c, &b) in cur.iter_mut().zip(&prev) {
-                *c = b + alpha * (*c - b);
+                *c = T::lerp(b, alpha, *c);
             }
         }
     }
@@ -60,13 +93,13 @@ fn de_boor<T: Ring, const N: usize>(p: usize, ratios: &[T], d: &mut [[T; N]]) ->
 /// range encloses each coordinate with the weight's width times the coordinate's size, so
 /// about the world's origin a piece far from it was enclosed that many times wider than its
 /// own variation, and every coefficient of a series through it more so (row `SD1b`).
-pub(super) fn point<T: Ring>(n: &NurbsSurface<3>, home: Point2, u: T, v: T) -> Option<[T; 3]> {
+pub(super) fn point<T: Triangle>(n: &NurbsSurface<3>, home: Point2, u: T, v: T) -> Option<[T; 3]> {
     let c = point_about::<f64>(n, home, home.x, home.y, [0.0; 3])?;
     point_about(n, home, u, v, c)
 }
 
 /// [`point`] with the triangle run about `c`.
-fn point_about<T: Ring>(
+fn point_about<T: Triangle>(
     n: &NurbsSurface<3>,
     home: Point2,
     u: T,
@@ -104,7 +137,7 @@ fn point_about<T: Ring>(
 
 /// The triangles over the piece's net `at(i, j)`: along `v` for each row, then along `u`,
 /// each axis as its degree and [`ratios`].
-fn net_point<T: Ring, const N: usize>(
+fn net_point<T: Triangle, const N: usize>(
     (p, ru): (usize, &[T]),
     (q, rv): (usize, &[T]),
     at: impl Fn(usize, usize) -> Option<[T; N]>,

@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap};
 use scx_ssi::general::CurveBound;
-use scx_surface::{Closed, Cylinder, Plane, Surface, SurfaceKind};
+use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::widened;
@@ -726,7 +726,9 @@ fn read(
     let (Some(acc), Ok(view)) = (Accuracy::new(res.approx()), face_surface(body, face.id())) else {
         return Ok(None);
     };
-    let found = match view.recognized(acc, budget, stop) {
+    // Only a plane or a cylinder is read ([`placed`]), so the kinds after them in the
+    // recognizer's order (a cone, a torus) are not tried: no answer changes (SD13).
+    let found = match view.recognized_kinds(acc, RecognizeKinds::UpToCylinder, budget, stop) {
         Ok(Some(r)) if r.deviation <= acc.length() => r,
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),

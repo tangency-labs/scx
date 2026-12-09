@@ -85,7 +85,7 @@ pub(crate) fn run(
     let res = body.resolution();
     let limit = limit(res);
     let mut out = balls(body, scope, budget, stop)?;
-    if scope != Scope::Full {
+    if !scope.own_result() {
         for e in body.edges() {
             let re = reach(e.accuracy(), res);
             if re >= limit {
@@ -113,7 +113,7 @@ pub(crate) fn balls(
     };
     for v in body.vertices() {
         let rv = reach(v.accuracy(), res);
-        let past = scope == Scope::Full && rv > PAST_RATIO * limit;
+        let past = scope.own_result() && rv > PAST_RATIO * limit;
         if rv >= limit && !past {
             stop.check().map_err(|_| CheckError::Cancelled)?;
             ball(body, v.id(), rv, res, budget, stop, &mut out)?;

@@ -1,11 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_cage.rs` (pin 08ddd4cd09), which has no upstream.
 // Changes: the pin's inline tests, over `Point3`; the face-budget test matches
-// `FormsError::TooLarge`.
+// `CageError::TooLarge`.
 //! The pin's inline tests of the primitive cages.
 
 use super::*;
-use crate::pipe::sweep::transport;
 
 fn p(v: Vec3) -> Point3 {
     v.to_point()
@@ -46,7 +45,7 @@ fn pipe_face_budget_counts_the_end_caps_and_side_grids() {
     let path: Vec<_> = (0..17).map(|i| p(Vec3::Z * f64::from(i))).collect();
     assert!(matches!(
         build(Primitive::Pipe, [8.0; 3], [16, 16, 1], [0.0; 2], &path),
-        Err(FormsError::TooLarge { op: "cage" })
+        Err(CageError::TooLarge { op: "cage" })
     ));
     let valid = build(Primitive::Pipe, [8.0; 3], [16, 13, 1], [0.0; 2], &path).unwrap();
     assert_eq!(valid.faces.len(), 2 * 32 * 32 + 4 * 32 * 13 * 16);
@@ -189,33 +188,4 @@ fn pipe_transport_keeps_the_planar_limit_proper_without_changing_its_initial_see
         )
         .is_err()
     );
-}
-
-/// The pin's `spline_interpolation::cubic_tensor_reproduces_an_affine_patch_and_keeps_axis_order`,
-/// over the ops `fit_cubic_tensor`: controls in net order, row `i` the `u` index.
-#[test]
-fn cubic_tensor_reproduces_an_affine_patch_and_keeps_axis_order() {
-    use scx_nurbs_surface::ParamAxis;
-    let parameter = [0.0, 0.25, 0.75, 1.0];
-    let at = |u: f64, v: f64| Point3::new(u, 2.0 * v, 3.0 * u - v);
-    let samples: Vec<_> = parameter
-        .into_iter()
-        .flat_map(|u| parameter.map(|v| at(u, v)))
-        .collect();
-    let fit = fit_cubic_tensor(&samples, &parameter).unwrap();
-    for axis in [ParamAxis::U, ParamAxis::V] {
-        assert_eq!(
-            fit.knot_vector(axis).knots(),
-            [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
-        );
-    }
-    for i in 0..4 {
-        for j in 0..4 {
-            let control = fit.points().get(i, j).unwrap();
-            let expected = at(f64::from(i as u8) / 3.0, f64::from(j as u8) / 3.0);
-            assert!((Point3::from(*control) - expected).length() < 1e-12);
-        }
-    }
-    assert!(fit_cubic_tensor(&samples[1..], &parameter).is_err());
-    assert!(fit_cubic_tensor(&samples[..9], &parameter[..3]).is_err());
 }
