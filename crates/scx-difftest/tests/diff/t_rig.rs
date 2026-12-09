@@ -175,7 +175,7 @@ fn call(
     doc: &Document,
 ) -> Result<Vec<Brep>, scx_rig::Land> {
     let params = tree(params).map_err(scx_rig::Land::Input)?;
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -910,7 +910,12 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
 /// wall rim falls to nothing at the corner. The rim contact's test now counts only the first
 /// rows' coefficients against the rest's sign (a slope of that sign only lifts the field), so
 /// it decides the corner squares on both rims: F5/F10 and F8/F10 are answered on the blend's
-/// rims. Three pairs were refused `Unresolved`; the one left, F7/F10, is row PF2457.
+/// rims. Three pairs were refused `Unresolved`; the one left was F7/F10 (row PF2457).
+/// PF2503/PF2515: F7/F10 share a smooth joint (edge 21) from F10's pole corner (VertexId 10)
+/// to VertexId 12. Its band, failing at its ends, is taken with the ends dropped, and the
+/// corner balls decide the dropped runs: F10 is read at its pole by its factor, and the
+/// shared edge's band is bounded with the lesser of the two faces' slopes. Clean by truth
+/// (both kernels join within the G1 target) and by the pin's check: nothing is refused.
 #[test]
 fn rig_1207_together_corner_rims_are_decided() {
     let (found, refused) = round_then_cross(
@@ -919,16 +924,8 @@ fn rig_1207_together_corner_rims_are_decided() {
         3,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
-    assert_eq!(refused.len(), 1, "{:?}", found.undecided);
-    let pairs: Vec<(usize, usize)> = found
-        .undecided
-        .iter()
-        .filter_map(|u| match u {
-            scx_check::Undecided::SsiRefused { a, b, .. } => Some((a.index(), b.index())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(pairs, [(7, 10)], "{:?}", found.undecided);
+    assert!(refused.is_empty(), "{:?}", found.undecided);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
 /// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its

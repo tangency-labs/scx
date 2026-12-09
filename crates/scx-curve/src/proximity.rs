@@ -1122,8 +1122,13 @@ impl Curve {
     /// tangent. Each difference is widened by the `asin` of its points' rounding over its
     /// length. A difference no longer than its rounding has no direction known (a circle's
     /// piece that ends one rounding past a quarter turn): a circle or ellipse takes its end
-    /// tangents then. Returns `None` for a piece of no length, such a difference on another
-    /// curve, or a cone of a quarter turn or more.
+    /// tangents then. A NURBS curve's end piece all of whose differences are that short
+    /// (`[a, b]` ends within the rounding of a knot, row `PF2521`) is one point with the
+    /// knot: it is left out, and its points' spread is added to the rounding, so the ends
+    /// and every chord from its points are held as a rounded point's are. Its own tangent
+    /// (across a knot the curve may turn at) is not held: it matters only to two points
+    /// closer than the rounding, which are one point. Returns `None` for a piece of no
+    /// length, such a difference on another curve, or a cone of a quarter turn or more.
     #[must_use]
     pub fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone> {
         if !(a.is_finite() && b.is_finite() && a < b) {
@@ -1134,9 +1139,31 @@ impl Curve {
         for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
             pieces.push(piece_points(self, x, y)?);
         }
+        let mut rounding = pieces.iter().fold(0.0_f64, |m, (_, e)| m.max(*e)) * 3.0_f64.sqrt();
+        if matches!(self, Self::Nurbs(_)) {
+            let spread = |points: &[Point3]| {
+                points
+                    .iter()
+                    .flat_map(|p| points.iter().map(move |q| (*q - *p).length()))
+                    .fold(0.0_f64, f64::max)
+            };
+            let mut extra = 0.0_f64;
+            for at_end in [false, true] {
+                let end = if at_end {
+                    pieces.len().wrapping_sub(1)
+                } else {
+                    0
+                };
+                let s = pieces.get(end).map_or(f64::INFINITY, |(p, _)| spread(p));
+                if pieces.len() > 1 && s <= 2.0 * rounding {
+                    extra = extra.max(s + 2.0 * rounding);
+                    pieces.remove(end);
+                }
+            }
+            rounding += extra;
+        }
         let first = *pieces.first()?.0.first()?;
         let last = *pieces.last()?.0.last()?;
-        let rounding = pieces.iter().fold(0.0_f64, |m, (_, e)| m.max(*e)) * 3.0_f64.sqrt();
         let chord = last - first;
         let length = chord.length();
         if length.is_nan() || length <= 2.0 * rounding {

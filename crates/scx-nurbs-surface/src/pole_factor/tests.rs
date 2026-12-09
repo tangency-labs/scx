@@ -291,14 +291,17 @@ fn the_reduced_normal_over_a_pole_holds_the_normal_and_its_limit() {
                     let uu = u[0] + (u[1] - u[0]) * f64::from(a) / 4.0;
                     let vv = v[0] + (v[1] - v[0]) * f64::from(b) / 4.0;
                     let mf = p.normal_at([uu, vv], side).unwrap();
-                    for (x, e) in mf.iter().zip(m) {
+                    // `m` is in the frame
+                    let in_frame = |x: [f64; 3]| p.frame().map(|e| dot(x, e));
+                    for (x, e) in in_frame(mf).iter().zip(m) {
                         assert!(e.lo - 1e-12 <= *x && *x <= e.hi + 1e-12, "{uu} {vv}");
                     }
                     let pt = s.point([uu, vv], side).unwrap();
                     let c = cross(mf, pt);
                     assert!(dot(c, c).sqrt() < 1e-9 * dot(mf, mf).sqrt(), "{uu} {vv}");
+                    let f = in_frame(pt);
                     let along =
-                        m[0] * Ivl::from(pt[0]) + m[1] * Ivl::from(pt[1]) + m[2] * Ivl::from(pt[2]);
+                        m[0] * Ivl::from(f[0]) + m[1] * Ivl::from(f[1]) + m[2] * Ivl::from(f[2]);
                     assert!(along.lo > 0.0 || along.hi < 0.0, "{uu} {vv}: {along:?}");
                 }
             }
@@ -306,12 +309,93 @@ fn the_reduced_normal_over_a_pole_holds_the_normal_and_its_limit() {
     }
 }
 
-/// Row `PF2382`: a side whose control points are one point only to the tolerance is factored
-/// (the offset reads it), but its readings over boxes are not given: the true surface is not
-/// `A + λ R` there, its height has a part that does not vanish at the pole.
-#[test]
-fn a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes() {
+/// Every sampled point of `s` over a grid of boxes of `p`'s band, the first `frac` of the band
+/// from the side, lies within the box's readings (row `PF2515`): its height over the pole's
+/// plane within `ratio ρ² + lean ρ` of the surface read, moved by at most
+/// [`super::PoleFactor::face_gap`] in each of its distance and its height; `m~` is read over
+/// every box. Returns the largest `lean` read.
+fn readings_hold(s: &NurbsSurface<3>, p: &super::PoleFactor, frac: f64) -> f64 {
     use scx_num::interval::Ivl;
+    let gap = p.face_gap().unwrap();
+    let [e1, e2, n] = p.frame();
+    let apex = p.apex();
+    let (b0, b1) = p.band();
+    let high = p.end() == b1;
+    let dom = s.domain();
+    let (lo, hi) = match p.across() {
+        ParamAxis::U => (dom.y_min(), dom.y_max()),
+        ParamAxis::V => (dom.x_min(), dom.x_max()),
+    };
+    let into = if high {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let steps = 8;
+    let mut most = 0.0_f64;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| k as f64 / steps as f64;
+    for i in 0..steps {
+        for j in 0..steps / 2 {
+            let along = [lo + (hi - lo) * at(i), lo + (hi - lo) * at(i + 1)];
+            let w = (b1 - b0) * frac;
+            let across = if high {
+                [b1 - w * at(j + 1) * 2.0, b1 - w * at(j) * 2.0]
+            } else {
+                [b0 + w * at(j) * 2.0, b0 + w * at(j + 1) * 2.0]
+            };
+            let (bx, side) = match p.across() {
+                ParamAxis::U => (
+                    [Ivl::new(across[0], across[1]), Ivl::new(along[0], along[1])],
+                    [into, Approach::Above],
+                ),
+                ParamAxis::V => (
+                    [Ivl::new(along[0], along[1]), Ivl::new(across[0], across[1])],
+                    [Approach::Above, into],
+                ),
+            };
+            let read = p.plane_reading_over(bx, side).unwrap();
+            assert!(p.reduced_over(bx, side).is_some());
+            most = most.max(read.lean);
+            let kmax = read.ratio.mag();
+            for a in 0..=4 {
+                for b in 0..=4 {
+                    let t = along[0] + (along[1] - along[0]) * f64::from(a) / 4.0;
+                    let c = across[0] + (across[1] - across[0]) * f64::from(b) / 4.0;
+                    if c == p.end() {
+                        continue;
+                    }
+                    let uv = match p.across() {
+                        ParamAxis::U => [c, t],
+                        ParamAxis::V => [t, c],
+                    };
+                    let d = sub(s.point(uv, side).unwrap(), apex);
+                    let (x, y, h) = (dot(d, e1), dot(d, e2), dot(d, n));
+                    let rho = (x * x + y * y).sqrt();
+                    // the surface read is within `gap` of the point: its distance and height
+                    let far = rho + gap;
+                    let tol = 1e-12 + gap + read.lean * far + kmax * (far * far - rho * rho);
+                    let (r_lo, r_hi) = (read.ratio.lo * rho * rho, read.ratio.hi * rho * rho);
+                    assert!(
+                        r_lo.min(r_hi) - tol <= h && h <= r_lo.max(r_hi) + tol,
+                        "{uv:?}: {h} {:?} rho {rho} lean {} gap {gap}",
+                        read.ratio,
+                        read.lean
+                    );
+                }
+            }
+        }
+    }
+    most
+}
+
+/// Row `PF2515` (on purpose, replacing PF2382's "not read" test): a side whose control points
+/// are one point only to the tolerance is read over boxes, the side's spread carried as the
+/// face's gap from the surface read ([`super::PoleFactor::face_gap`]), a few ulps: the true
+/// surface is `A + λ R` plus the zeroed side coefficient's term, which does not vanish at the
+/// pole but is that small.
+#[test]
+fn a_pole_collapsed_only_to_the_tolerance_is_read_within_its_spread() {
     let c = core::f64::consts::FRAC_1_SQRT_2;
     let up = 1.0 + f64::EPSILON;
     let s = rational(
@@ -337,28 +421,88 @@ fn a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes() {
     );
     let poles = s.pole_factors();
     assert_eq!(poles.len(), 1);
-    let box_ = [Ivl::new(0.25, 0.5), Ivl::new(0.0, 0.125)];
-    let side = [Approach::Above; 2];
-    assert!(poles[0].plane_reading_over(box_, side).is_none());
-    assert!(poles[0].reduced_over(box_, side).is_none());
+    let gap = poles[0].face_gap().unwrap();
+    assert!(gap > 0.0 && gap < 1e-14, "{gap}");
+    let lean = readings_hold(&s, &poles[0], 0.5);
+    assert!(lean < 1e-12, "{lean}");
 }
 
-/// Row `PF2382` (review finding 4): with two spans across, the factor is of the band's rows
-/// as knot insertion recomputes them, rounded, not of the face's own: the pole is factored but
-/// its readings over boxes are not given. One span across (the octant itself) they are.
+/// Row `PF2515` (on purpose, replacing PF2382's review finding 4 test): with two spans
+/// across, the band's rows are knot insertion's, rounded; the pole is read over the band with
+/// the insertion bound as the face's gap, a few ulps. One span across (the octant itself)
+/// the gap is zero.
 #[test]
-fn a_pole_with_more_than_one_span_across_is_not_read_over_boxes() {
-    use scx_num::interval::Ivl;
+fn a_pole_with_more_than_one_span_across_is_read_within_the_insertion_bound() {
     let s = sphere_octant().insert_knot(ParamAxis::V, 0.5, 1).unwrap();
     let poles = s.pole_factors();
     assert_eq!(poles.len(), 1);
-    let box_ = [Ivl::new(0.25, 0.5), Ivl::new(0.0, 0.125)];
-    let side = [Approach::Above; 2];
-    assert!(poles[0].plane_reading_over(box_, side).is_none());
-    assert!(poles[0].reduced_over(box_, side).is_none());
+    assert_eq!(poles[0].band(), (0.0, 0.5));
+    let gap = poles[0].face_gap().unwrap();
+    assert!(gap > 0.0 && gap < 1e-13, "{gap}");
+    let lean = readings_hold(&s, &poles[0], 1.0);
+    assert!(lean < 1e-12, "{lean}");
     let one = &sphere_octant().pole_factors()[0];
-    assert!(one.plane_reading_over(box_, side).is_some());
-    assert!(one.reduced_over(box_, side).is_some());
+    assert_eq!(one.face_gap(), Some(0.0));
+}
+
+/// Row `PF2515`: a fan leaning off its plane by `δ` (the octant's middle row lifted at its
+/// first column off the pole) has no smooth factor, the pin's `gamma(64)` rule, but a leaning
+/// one: its readings hold every sampled point, the part off the plane in `lean`, which is of
+/// the order of `δ` over the leaving directions' length and vanishes with `δ`.
+#[test]
+fn a_leaning_fan_is_factored_for_readers_of_the_residual() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let lifted = |d: f64| {
+        rational(
+            2,
+            2,
+            &[
+                &[
+                    ([0.0, 0.0, 1.0], 1.0),
+                    ([1.0, 0.0, 1.0], c),
+                    ([1.0, 0.0, 0.0], 1.0),
+                ],
+                &[
+                    ([0.0, 0.0, 1.0], c),
+                    ([1.0, 1.0, 1.0 + d], c * c),
+                    ([1.0, 1.0, 0.0], c),
+                ],
+                &[
+                    ([0.0, 0.0, 1.0], 1.0),
+                    ([0.0, 1.0, 1.0], c),
+                    ([0.0, 1.0, 0.0], 1.0),
+                ],
+            ],
+        )
+    };
+    let mut last = f64::INFINITY;
+    for d in [1e-4, 1e-6] {
+        let s = lifted(d);
+        assert!(s.pole_factors().is_empty(), "{d}");
+        let poles = s.leaning_pole_factors();
+        assert_eq!(poles.len(), 1, "{d}");
+        assert!(poles[0].residual() >= 0.5 * d * c * c, "{d}");
+        let lean = readings_hold(&s, &poles[0], 0.5);
+        assert!(lean > 0.0 && lean < 64.0 * d, "{d}: {lean}");
+        assert!(lean < last, "{d}: {lean}");
+        last = lean;
+    }
+    // the plane fan is the same either way
+    let p = &sphere_octant().leaning_pole_factors()[0];
+    assert_eq!(p, &sphere_octant().pole_factors()[0]);
+}
+
+/// Row `PF2515`: a cone's apex is factored as a leaning fan; its readings, certified, still
+/// hold every sampled point, the half-angle in `lean` (at least `sin` of the leaving
+/// directions' largest angle off the widest pair's plane).
+#[test]
+fn a_cone_apex_leaning_reading_holds_its_points() {
+    let s = cone();
+    assert!(s.pole_factors().is_empty());
+    let poles = s.leaning_pole_factors();
+    assert_eq!(poles.len(), 1);
+    let lean = readings_hold(&s, &poles[0], 1.0);
+    assert!(lean > 0.1, "{lean}");
 }
 
 /// Row `PF2382` (review finding 8): `|P|²` is an even square, so a box whose `P_x` straddles
@@ -406,7 +550,7 @@ fn setback3_patch() -> NurbsSurface<3> {
 /// Row `PF2382` (the 12-09 ruling): a side that is one point in the Cartesian net is an exact
 /// pole of the surface `(P, w)` though its stored `fl(A w)` round (setback3's
 /// `20 / sqrt 2` does). The pole is read over boxes, its apex is that point, and the stored
-/// surface lies within [`PoleFactor::stored_gap`], a few ulps, of the one read: every sampled
+/// surface lies within [`PoleFactor::face_gap`], a few ulps, of the one read: every sampled
 /// point's height over the plane lies within the reading, `lean ρ` and that gap.
 #[test]
 fn a_side_one_point_in_the_cartesian_net_is_an_exact_pole() {
@@ -426,7 +570,7 @@ fn a_side_one_point_in_the_cartesian_net_is_an_exact_pole() {
     let p = &poles[0];
     assert_eq!(p.apex(), [4.0, 4.0, 20.0]);
     assert_eq!(p.across(), ParamAxis::V);
-    let gap = p.stored_gap().unwrap();
+    let gap = p.face_gap().unwrap();
     assert!(gap > 0.0 && gap < 1e-13, "{gap}");
     let [e1, e2, n] = p.frame();
     let side = [Approach::Above, Approach::Below];
@@ -508,4 +652,62 @@ fn a_pole_s_frame_is_right_handed_whichever_way_its_normal_points() {
         normals.push(n);
     }
     assert!(dot(normals[0], normals[1]) < -1.0 + 1e-12, "{normals:?}");
+}
+
+/// A fan whose leaving directions all but stop turning at both ends of its side (row
+/// `PF2515`, the shape of rig 1207's corner patch F10): `S = v d(u) + v² e_z` over the
+/// origin, `d` turning from `x` to `y` along a smoothstep whose end slopes are `3 ε`.
+fn stalling_fan() -> NurbsSurface<3> {
+    let eps = 1e-6;
+    let rows: Vec<Vec<([f64; 3], f64)>> = [0.0, eps, 1.0 - eps, 1.0]
+        .iter()
+        .map(|&t| {
+            let d = [1.0 - t, t, 0.0];
+            vec![
+                ([0.0; 3], 1.0),
+                (d.map(|x| 0.5 * x), 1.0),
+                ([d[0], d[1], 1.0], 1.0),
+            ]
+        })
+        .collect();
+    let refs: Vec<&[([f64; 3], f64)]> = rows.iter().map(Vec::as_slice).collect();
+    rational(3, 2, &refs)
+}
+
+/// Row `PF2515`: over a box at an end of the side, read about its corner there, `m~` is
+/// held at every sampled point, the corner included, and kept from the pole's plane, which
+/// the form about the box's middle does not do; a box whose `along` is not one of its ends
+/// is not read about it.
+#[test]
+fn a_box_at_an_end_of_the_side_is_read_about_its_corner() {
+    use scx_num::interval::Ivl;
+    let s = stalling_fan();
+    let p = &s.pole_factors()[0];
+    assert_eq!(p.across(), ParamAxis::V);
+    let side = [Approach::Above; 2];
+    let in_frame = |x: [f64; 3]| p.frame().map(|e| dot(x, e));
+    let w = 1.0 / 16.0;
+    for (t, u) in [(0.0, [0.0, w]), (1.0, [1.0 - w, 1.0])] {
+        let uv = [Ivl::new(u[0], u[1]), Ivl::new(0.0, 1.0 / 16.0)];
+        let c = p.reduced_about_corner(uv, side, t).unwrap();
+        let m = c.sum();
+        assert!(
+            m[2].lo > 0.0 || m[2].hi < 0.0,
+            "{t}: {m:?} {:?}",
+            p.reduced_over(uv, side)
+        );
+        for a in 0..=8 {
+            for b in 0..=8 {
+                let uu = u[0] + (u[1] - u[0]) * f64::from(a) / 8.0;
+                let vv = f64::from(b) / 128.0;
+                let mf = in_frame(p.normal_at([uu, vv], side).unwrap());
+                for (x, e) in mf.iter().zip(m) {
+                    assert!(e.lo - 1e-15 <= *x && *x <= e.hi + 1e-15, "{uu} {vv}");
+                }
+            }
+        }
+        let middle = p.reduced_over(uv, side).unwrap();
+        assert!(middle[2].lo < 0.0 && middle[2].hi > 0.0, "{t}: {middle:?}");
+        assert!(p.reduced_about_corner(uv, side, 0.5).is_none());
+    }
 }

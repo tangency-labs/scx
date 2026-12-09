@@ -706,7 +706,7 @@ fn scx_build(src: &Src, doc: &Document) -> Result<Brep, Land> {
         Land::Unsupported(w) if w.starts_with("earlier ") => Land::Unsupported(w),
         l => Land::Unsupported(format!("earlier {} {}", l.category(), l.why())),
     };
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -745,7 +745,7 @@ fn scx_run(c: &Call) -> Land {
             Err(l) => return l,
         }
     }
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);

@@ -458,7 +458,7 @@ fn blend_body(
     opts: &BlendOptions,
 ) -> Result<Brep, Result<InsertError, Out>> {
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
