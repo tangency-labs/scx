@@ -1872,7 +1872,12 @@ fn a_ruled_loft_from_a_comb_to_a_circle_crosses_itself() {
         "{v:?}"
     );
     // the witness: the corner ruling against the right-hand wall, up to t = 0.6
-    let circle = |a: f64| [10.0 * scx_num::fmath::cos(a), 8.0 + 10.0 * scx_num::fmath::sin(a)];
+    let circle = |a: f64| {
+        [
+            10.0 * scx_num::fmath::cos(a),
+            8.0 + 10.0 * scx_num::fmath::sin(a),
+        ]
+    };
     let ruling = |c: [f64; 2], a: f64, t: f64| {
         let q = circle(a);
         [(1.0 - t) * c[0] + t * q[0], (1.0 - t) * c[1] + t * q[1]]

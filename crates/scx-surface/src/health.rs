@@ -525,8 +525,7 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
 // perf: runs only on a net test 3 flags (one in the rig, the r20-r10-r20 loft); the
 // per-patch `X'^4` forms of `certify_regular`, as test 5's clearing (PF1532).
 fn proved_regular(s: &NurbsSurface<3>) -> bool {
-    s.certify_regular()
-        .is_ok_and(|r| r == Regularity::Regular)
+    s.certify_regular().is_ok_and(|r| r == Regularity::Regular)
 }
 
 /// Whether `s` is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]), the
