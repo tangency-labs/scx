@@ -27,17 +27,34 @@
 //! ([`LoftRefusal::BackThroughEnd`]). The pin keeps such a skin (`bug:loft-crosses-its-own-end`);
 //! its check refuses the body after, where it finds the crossing (#24030).
 //!
+//! **Proved closer (#27281).** The control points overstate a skin's reach: a plane-distance
+//! skin whose net swings out can still lie closer to the sections than a chord-length skin that
+//! does leave the slab. Where the nets do not show the heights reaching less far, the walls are
+//! read on certified hulls instead ([`Slab::certified_closer`]): each Bézier patch cut into
+//! eighths across the sections, the heights' skin proved within the zone of the slab
+//! everywhere, its reach out of the slab and the sections' box bounded above, and a point of the
+//! chord-length skin (a patch corner, which is on the surface) proved farther out of the slab
+//! than that bound; the heights' skin must also be proved regular, as it can stay in the box and
+//! pinch to a point. Circles widening sharply over the first step (SolidCraft#27243) are kept
+//! between their end planes so.
+//!
 //! **Chord lengths.** The parameters are the mean over the columns of control points. A closed
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
 //! corner before the first one given, as in the pin.
 
+use std::sync::Arc;
+
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::Param;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::grid_parameters;
+use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::skin::Skinned;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
+use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 
@@ -96,7 +113,9 @@ pub(super) fn skinned(
     };
     let sections = corners(wires.points());
     let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
-    if reach(&level) < reach(&chords) {
+    if reach(&level) < reach(&chords)
+        || slab.certified_closer(&chords.surface, &level.surface, sections, zone)
+    {
         return Ok((slab.heights, level));
     }
     if slab.crosses(wires, &chords.surface, &v, zone) {
@@ -115,6 +134,9 @@ struct Slab {
     last: f64,
     /// Each plane's height over the last's.
     heights: Vec<f64>,
+    /// A point and the outward unit normal of each end plane, the first's and the last's own
+    /// (each within [`PARALLEL_PLANES`] of `n`; a last section that is a point takes `n`).
+    ends: [(Point3, Vec3); 2],
 }
 
 impl Slab {
@@ -133,6 +155,10 @@ impl Slab {
             })
             .collect::<Option<_>>()?;
         let last = *h.last()?;
+        let toward = if last < 0.0 { -n } else { n };
+        let &(end, m) = planes.last()?;
+        let m: Vec3 = m.and_then(Vec3::normalized).map_or(toward, Into::into);
+        let m = if m.dot(toward) < 0.0 { -m } else { m };
         let ordered = h.windows(2).all(|w| matches!(w, [a, b] if b > a))
             || h.windows(2).all(|w| matches!(w, [a, b] if b < a));
         (ordered && last.is_finite()).then(|| Self {
@@ -140,7 +166,62 @@ impl Slab {
             n,
             last,
             heights: h.iter().map(|x| x / last).collect(),
+            ends: [(origin, -toward), (end, m)],
         })
+    }
+
+    /// An interval holding how far beyond either end plane a point in the box `p` lies (the
+    /// larger of its signed distances past them, negative inside).
+    fn beyond(&self, p: &[Ivl; 3]) -> Ivl {
+        let [a, b] = self.ends.map(|(o, n)| {
+            let [x, y, z] = p;
+            (*x - Ivl::from(o.x)) * Ivl::from(n.x)
+                + (*y - Ivl::from(o.y)) * Ivl::from(n.y)
+                + (*z - Ivl::from(o.z)) * Ivl::from(n.z)
+        });
+        Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
+    }
+
+    /// Whether the skin `level` (at the heights) is proved to lie within `zone` of the slab, to
+    /// reach less far out of it and of the box `(lo, hi)` than `chords` (at the chord lengths)
+    /// reaches out of the slab at a point of its own, and to be regular (the [module](self)'s
+    /// "Proved closer"; the pin's `SectionPlanes::certified_closer`). Read on the certified
+    /// hulls of each surface's Bézier patches cut into eighths across the sections; `false` is
+    /// no answer.
+    fn certified_closer(
+        &self,
+        chords: &NurbsSurface<3>,
+        level: &NurbsSurface<3>,
+        (lo, hi): (Point3, Point3),
+        zone: f64,
+    ) -> bool {
+        let Some(hulls) = strip_hulls(level) else {
+            return false;
+        };
+        let mut reach = 0.0_f64;
+        for p in hulls.iter().flat_map(Hull::points) {
+            let past = self.beyond(p).hi;
+            if past.is_nan() || past > zone {
+                return false;
+            }
+            let [x, y, z] = p;
+            reach = reach
+                .max(past)
+                .max(outside(*x, lo.x, hi.x))
+                .max(outside(*y, lo.y, hi.y))
+                .max(outside(*z, lo.z, hi.z));
+        }
+        let bound = reach.max(zone);
+        // A corner control point of a Bézier patch is a point of the surface.
+        let witnessed = strip_hulls(chords).is_some_and(|hulls| {
+            hulls.iter().any(|h| {
+                corners_of(h.points().len(), chords)
+                    .into_iter()
+                    .filter_map(|k| h.points().get(k))
+                    .any(|p| self.beyond(p).lo > bound)
+            })
+        });
+        witnessed && matches!(level.certify_regular(), Ok(Regularity::Regular))
     }
 
     /// Whether the skin `s` of `wires` at `v` is proved to come back through its first or its last
@@ -233,6 +314,44 @@ impl Slab {
                 .max(out(p.z, lo.z, hi.z))
         })
     }
+}
+
+/// The eighths of a skin's span across the sections (`v`) at which [`strip_hulls`] cuts its
+/// patches: a cubic can dip and come back within the first quarter (the pin's `skin_strips`).
+const STRIPS: u32 = 8;
+
+/// The certified hulls of `s`'s Bézier patches, each cut at the [`STRIPS`] across the sections;
+/// `None` where one has none (a weight not proved positive, a value not finite).
+fn strip_hulls(s: &NurbsSurface<3>) -> Option<Vec<Hull>> {
+    let surface = Surface::Nurbs(Arc::new(s.clone()));
+    let d = s.domain();
+    let (v0, v1) = (d.y_min(), d.y_max());
+    let at = |k: u32| v0 + (v1 - v0) * f64::from(k) / f64::from(STRIPS);
+    let mut out = Vec::new();
+    for patch in surface.bezier_patches()? {
+        for k in 0..STRIPS {
+            let strip = Extent2d::from_bounds(d.x_min(), at(k), d.x_max(), at(k + 1))?;
+            if let Some(part) = patch.clipped(&strip) {
+                out.push(part.hull()?);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The indices of a Bézier patch's four corner control points in its hull's points
+/// (`i (q + 1) + j`), `q` the degree of `s` in `v`.
+fn corners_of(count: usize, s: &NurbsSurface<3>) -> [usize; 4] {
+    let row = s.degree(ParamAxis::V) + 1;
+    let last = count.saturating_sub(1);
+    [0, row - 1, last + 1 - row, last]
+}
+
+/// An upper bound of how far the interval `x` reaches outside `[lo, hi]`, 0 within it.
+fn outside(x: Ivl, lo: f64, hi: f64) -> f64 {
+    let below = Ivl::from(lo) - x;
+    let above = x - Ivl::from(hi);
+    below.hi.max(above.hi).max(0.0)
 }
 
 /// The control point at which the last of the curves' pieces, each 1 long, starts.

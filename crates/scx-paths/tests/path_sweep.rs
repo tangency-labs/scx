@@ -1646,3 +1646,118 @@ fn a_region_translated_round_corners_is_the_exact_sweep() {
         solid(&body);
     }
 }
+
+/// The cubic Beziers of the centripetal Catmull-Rom spline through `fit`, its ends mirrored
+/// (`P(-1) = 2 P(0) - P(1)`), computed apart from `scx_paths::catmull_rom` (the pin test's
+/// `catmull_rom_beziers`): between `P1` and `P2` the points `P1`, `P1 + m1 h / 3`,
+/// `P2 - m2 h / 3`, `P2`, with knots `t(i+1) = t(i) + |P(i+1) - P(i)|^(1/2)`.
+fn catmull_rom_oracle(fit: &[Point3]) -> Vec<[Point3; 4]> {
+    let n = fit.len();
+    let at = |i: isize| -> Point3 {
+        if i < 0 {
+            fit[0] + (fit[0] - fit[1])
+        } else if (i as usize) < n {
+            fit[i as usize]
+        } else {
+            fit[n - 1] + (fit[n - 1] - fit[n - 2])
+        }
+    };
+    let step = |a: Point3, b: Point3| a.distance(b).sqrt();
+    (0..n - 1)
+        .map(|k| {
+            let k = k as isize;
+            let (p0, p1, p2, p3) = (at(k - 1), at(k), at(k + 1), at(k + 2));
+            let (a, h, c) = (step(p0, p1), step(p1, p2), step(p2, p3));
+            let m1 = (p1 - p0) * (1.0 / a) - (p2 - p0) * (1.0 / (a + h)) + (p2 - p1) * (1.0 / h);
+            let m2 = (p2 - p1) * (1.0 / h) - (p3 - p1) * (1.0 / (h + c)) + (p3 - p2) * (1.0 / c);
+            [p1, p1 + m1 * (h / 3.0), p2 - m2 * (h / 3.0), p2]
+        })
+        .collect()
+}
+
+/// A cubic Bezier's length by Simpson's rule on its speed over 2000 intervals.
+fn bezier_length(b: &[Point3; 4]) -> f64 {
+    let speed = |s: f64| {
+        let w = [
+            3.0 * (1.0 - s) * (1.0 - s),
+            6.0 * (1.0 - s) * s,
+            3.0 * s * s,
+        ];
+        let d = (b[1] - b[0]) * w[0] + (b[2] - b[1]) * w[1] + (b[3] - b[2]) * w[2];
+        d.length()
+    };
+    let n = 2000_u32;
+    let mut sum = speed(0.0) + speed(1.0);
+    for i in 1..n {
+        sum += speed(f64::from(i) / f64::from(n)) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum / (3.0 * f64::from(n))
+}
+
+/// The pin's `a_circle_along_a_spline_with_a_bend_between_its_radius_and_its_control_polygon_builds`
+/// (solidcore#27261, SolidCraft#20501): a circle of radius 2 along a 3D drawn spline whose
+/// tightest bend (radius 2.624) lies between the circle's radius and its control polygon's
+/// corners (2 sqrt 2). The wall's corner rows turn back while the wall does not; scx's check
+/// proves the wall unfolded (PF1532) where the pin inserts knots along the profile. Truth:
+/// `pi r^2 L`, the sections discs square to the path below its least radius of curvature. The
+/// same at a quarter and at four times the size and far from the origin, a radius of 1, and a
+/// radius of 3, past the bend, refused.
+#[test]
+fn a_circle_along_a_spline_with_a_bend_between_its_radius_and_its_control_polygon_builds() {
+    const FIT: [[f64; 3]; 10] = [
+        [0.0, 0.0, 0.0],
+        [0.0, 6.45, 0.0],
+        [-4.3408, 10.85, -0.7195],
+        [-32.8404, 10.85, -5.4436],
+        [-48.625, -5.15, -8.06],
+        [-48.625, -139.2158, -8.06],
+        [-62.3017, -153.15, -5.3933],
+        [-85.7631, -153.15, -0.8188],
+        [-89.655, -149.1848, -0.06],
+        [-89.655, -145.18, -0.06],
+    ];
+    let tube = |radius: f64, scale: f64, by: f64| {
+        let fit: Vec<Point3> = FIT
+            .iter()
+            .map(|p| Point3::new(p[0] * scale + by, p[1] * scale + by, p[2] * scale + by))
+            .collect();
+        let length: f64 = catmull_rom_oracle(&fit).iter().map(bezier_length).sum();
+        let path = PointPath {
+            pieces: vec![PathPiece::Spline {
+                fit: fit.clone(),
+                reversed: false,
+            }],
+        };
+        let r = radius * scale;
+        let start = plane(fit[0], Vec3::new(0.0, 1.0, 0.0));
+        (
+            sweep(&circle(r), &start, &path, Shape::PLAIN),
+            PI * r * r * length,
+        )
+    };
+    // the oracle's length, against the pin test's own figure: L = 254.7384982
+    let (_, unit) = tube(1.0, 1.0, 0.0);
+    near(unit, PI * 254.738_498_2, 1e-9, "pi L");
+    for (radius, scale, by) in [
+        (2.0, 1.0, 0.0),
+        (2.0, 0.25, 0.0),
+        (2.0, 4.0, 0.0),
+        (2.0, 1.0, 5000.0),
+        (1.0, 1.0, 0.0),
+    ] {
+        let what = format!("radius {radius} at scale {scale}, moved by {by}");
+        let (made, expected) = tube(radius, scale, by);
+        let (body, basis, _) = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(basis, SAMPLED, "{what}");
+        solid(&body);
+        let got = volume(&body);
+        eprintln!("{what}: rel {:e}", (got - expected).abs() / expected);
+        // perf/accuracy gap, declared: the pin reaches 1e-6 of pi r^2 L; scx's sampled wall is
+        // 3.5e-6 off at every scale (test-gaps: sweep-spline-volume).
+        near(got, expected, 1e-5, &what);
+    }
+    let (folded, _) = tube(3.0, 1.0, 0.0);
+    let Err(PathSweepCause::Make(MakeError::Refused(Refusal::TightArc { .. }))) = folded else {
+        panic!("a radius past the tightest bend: {folded:?}");
+    };
+}
