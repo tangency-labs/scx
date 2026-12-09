@@ -10,7 +10,8 @@ use scx_nurbs_surface::ParamAxis;
 use super::super::traced::{Away, CurveBound};
 use super::{
     Approach, Arc, Certificate, Corr, Fix, Hermite, Ivl, Length, March, OnSurface, Point2, Point3,
-    SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, set_coord, solve4, span_length, up,
+    SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
+    span_length, up,
 };
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
@@ -1004,8 +1005,7 @@ impl March<'_, '_> {
             }
         };
         let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
-        let near = (256.0 * self.tol).max(2.0 * gamma(64).sqrt() * reach);
-        let cap = near.max((self.tol * reach).sqrt());
+        let (near, cap) = node_reach(self.tol, reach);
         let k = if a.node.is_some() || b.node.is_some() {
             None
         } else {

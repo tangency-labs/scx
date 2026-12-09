@@ -64,32 +64,207 @@ fn pair() -> Result<Traced, SsiError> {
 /// tangent corner moved along their one normal).
 const NODE: [f64; 3] = [-20.000_002, -9.047_885, -0.305_741];
 
-/// The pin (ba1011fe0d, `global_surface_intersect`, both orders) answers seven curves, four
-/// of them ending at the node: the corner curve up to the top (`Crossing`), a lens crossing up
-/// to the arc wall's extent, the bottom rim along the line wall (`NearTangent`) and the corner
-/// ruling's line below the bottom (`NearTangent`).
+/// The distance from `b`'s curve to `q`: the nearest of `4096` points along it, refined
+/// by golden section between its neighbours (the distance is unimodal there).
+fn distance(b: &super::super::Branch, q: Point3) -> f64 {
+    let d = b.curve.domain();
+    let (lo, hi) = (d.min(), d.max());
+    let n = 4096_u32;
+    let at = |s: f64| {
+        b.curve
+            .point(s.clamp(lo, hi), scx_nurbs::Approach::Above)
+            .map_or(f64::INFINITY, |p| (point(p) - q).length())
+    };
+    let step = (hi - lo) / f64::from(n);
+    let i = (0..=n)
+        .map(|i| (i, at(lo + step * f64::from(i))))
+        .fold((0, f64::INFINITY), |b, x| if x.1 < b.1 { x } else { b })
+        .0;
+    let (mut x0, mut x1) = (
+        lo + step * (f64::from(i) - 1.0),
+        lo + step * (f64::from(i) + 1.0),
+    );
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    for _ in 0..100 {
+        let (c, e) = (x1 - g * (x1 - x0), x0 + g * (x1 - x0));
+        if at(c) < at(e) {
+            x1 = e;
+        } else {
+            x0 = c;
+        }
+    }
+    at(0.5 * (x0 + x1))
+}
+
+/// The ends of `b` within `r` of `at`.
+fn ends_at(b: &super::super::Branch, at: Point3, r: f64) -> usize {
+    let d = b.curve.domain();
+    [
+        (d.min(), scx_nurbs::Approach::Above),
+        (d.max(), scx_nurbs::Approach::Below),
+    ]
+    .iter()
+    .filter_map(|&(s, side)| b.curve.point(s, side).ok())
+    .filter(|&p| (point(p) - at).length() <= r)
+    .count()
+}
+
+/// The walls' height difference about the node, read from the walls themselves (Newton on
+/// the one-sided jets, [`height`]) over the plane of the line wall's normal there: `f(r,
+/// theta)` at radius `r` from the corners' middle and angle `theta` from the line wall's
+/// `u` direction toward `n x u`. With the frame's origin and the unit vectors.
+struct Heights {
+    a: Surface,
+    b: Surface,
+    p0: Point3,
+    e1: scx_num::vector3d::Vec3,
+    e2: scx_num::vector3d::Vec3,
+    n: scx_num::vector3d::Vec3,
+}
+
+impl Heights {
+    fn new() -> Self {
+        use scx_num::vector2d::Point2;
+        let [(a, _), (b, _)] = walls();
+        let (ca, cb) = (Point2::new(0.0, 0.0), Point2::new(4.0, 0.0));
+        let p0 = a.point(ca) + (b.point(cb) - a.point(ca)) * 0.5;
+        let j = a.jet::<1>(ca, [scx_nurbs::Approach::Above; 2]);
+        let su = j.get(1, 0).unwrap_or_else(|| panic!("a u partial"));
+        let e1 = scx_num::vector3d::Vec3::from(su.normalized().unwrap_or_else(|| panic!("unit")));
+        let n = a
+            .normal(ca, [scx_nurbs::Approach::Above; 2])
+            .unwrap_or_else(|| panic!("a normal"))
+            .as_vec();
+        let e2 = n.cross(e1);
+        Self {
+            a,
+            b,
+            p0,
+            e1,
+            e2,
+            n,
+        }
+    }
+
+    fn at(&self, r: f64, th: f64) -> Point3 {
+        self.p0 + (self.e1 * cos(th) + self.e2 * sin(th)) * r
+    }
+
+    fn f(&self, r: f64, th: f64) -> f64 {
+        use scx_num::vector2d::Point2;
+        let q = self.at(r, th);
+        height(&self.a, Point2::new(0.0, 0.0), q, self.n)
+            - height(&self.b, Point2::new(4.0, 0.0), q, self.n)
+    }
+
+    /// The least `f` at radius `r` over the angles `30` to `90` degrees (about the corner
+    /// ruling, `59.7` degrees), by golden section: its angle and value.
+    fn least(&self, r: f64) -> (f64, f64) {
+        let (mut x0, mut x1) = (30.0_f64.to_radians(), 90.0_f64.to_radians());
+        let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+        for _ in 0..80 {
+            let (c, d) = (x1 - g * (x1 - x0), x0 + g * (x1 - x0));
+            if self.f(r, c) < self.f(r, d) {
+                x1 = d;
+            } else {
+                x0 = c;
+            }
+        }
+        let t = 0.5 * (x0 + x1);
+        (t, self.f(r, t))
+    }
+
+    /// The radius where the least `f` about the ruling first reaches zero (bisection between
+    /// `1e-2` and `5e-2`): the hairpin where the two upward strands meet, its angle and point.
+    fn turn(&self) -> (f64, f64, Point3) {
+        let (mut lo, mut hi) = (1e-2, 5e-2);
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if self.least(mid).1 > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (t, _) = self.least(lo);
+        (lo, t, self.at(lo, t))
+    }
+}
+
+/// The truth about the node (row PF2550), from the walls alone: along the corner ruling
+/// upward the walls stay within about `2.3e-8` of each other, `f` positive (the one-sided
+/// slope term, about `4e-6`, against the quadratic parting, about `-1.8e-4 r^2`), out to
+/// `r* = 0.0219`, where the two upward strands (`4.5` degrees apart at `r = 0.05`) meet in a
+/// hairpin of radius of curvature about `2.7e-5` (`a / 2c` from `f`'s slope `a` along the
+/// ruling there and its curvature `c` across it). On every ring about the node within `r*`,
+/// `f` changes sign twice only: two arcs reach the node (the bottom rim along the line
+/// wall, at `0` degrees, and the ruling below, at `237`), and the upward pair does not.
 #[test]
-#[ignore = "PF2550: certify finds no vertex on the corner curve's last span into the bottom node, which turns back inside the coincidence"]
+fn the_upward_strands_turn_back_short_of_the_node() {
+    let h = Heights::new();
+    for r in [1e-3, 3e-3, 1e-2, 1.6e-2, 2e-2] {
+        let (_, m) = h.least(r);
+        assert!(m > 0.0 && m < 3e-8, "r {r:e}: least f {m:e}");
+        let mut changes = 0;
+        let ring = 7200;
+        let mut last = h.f(r, 0.0);
+        for i in 1..=ring {
+            let th = core::f64::consts::TAU * f64::from(i) / f64::from(ring);
+            let x = h.f(r, th);
+            if (x < 0.0) != (last < 0.0) {
+                changes += 1;
+            }
+            last = x;
+        }
+        assert_eq!(changes, 2, "r {r:e}");
+    }
+    assert!(h.least(5e-2).1 < 0.0);
+    let (r, th, _) = h.turn();
+    assert!((r - 0.0219).abs() < 2e-4, "r* {r:e}");
+    assert!(
+        (th.to_degrees() - 59.68).abs() < 0.05,
+        "{}",
+        th.to_degrees()
+    );
+    // The radius of curvature at the hairpin: f ~ -a s + c w^2 about it.
+    let ds = 1e-4;
+    let a = (h.f(r - ds, th) - h.f(r + ds, th)) / (2.0 * ds);
+    let w = 2e-4;
+    let c = (h.f(r, th + w / r) + h.f(r, th - w / r) - 2.0 * h.f(r, th)) / (2.0 * w * w);
+    let radius = a / (2.0 * c);
+    assert!(
+        radius > 2e-5 && radius < 4e-5,
+        "a {a:e} c {c:e} radius {radius:e}"
+    );
+}
+
+/// The pin (ba1011fe0d, `global_surface_intersect`, both orders, tolerance `1e-6` and
+/// `1e-5`) answers seven curves, but joins them about the node at points the tolerance
+/// and order move (a junction `6.5e-3` up the ruling at `1e-6`, `1.1e-2` at `1e-5`, ends
+/// `2.6e-4` from the node in the other order). The truth
+/// ([`the_upward_strands_turn_back_short_of_the_node`]) is two arcs at the node, the bottom
+/// rim along the line wall and the corner ruling's line below the bottom, and one curve up
+/// the corner ruling to the top (`Crossing`) that turns back in a hairpin `0.022` above the
+/// node into the lens crossing up to the arc wall's extent. Row PF2550: this test asserted
+/// four arcs at the node before; the two upward ones do not reach it, a deliberate change.
+#[test]
 fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
     let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
-    let at_node = t
+    let node = point(NODE);
+    let at_node: usize = t.branches.iter().map(|b| ends_at(b, node, 1e-5)).sum();
+    assert_eq!(at_node, 2, "{} branches", t.branches.len());
+    let (_, _, turn) = Heights::new().turn();
+    let through: Vec<_> = t
         .branches
         .iter()
-        .filter(|b| {
-            let d = b.curve.domain();
-            [
-                (d.min(), scx_nurbs::Approach::Above),
-                (d.max(), scx_nurbs::Approach::Below),
-            ]
-            .iter()
-            .filter_map(|&(s, side)| b.curve.point(s, side).ok())
-            .any(|p| {
-                let [x, y, z] = [p[0] - NODE[0], p[1] - NODE[1], p[2] - NODE[2]];
-                (x * x + y * y + z * z).sqrt() <= 1e-5
-            })
-        })
-        .count();
-    assert_eq!(at_node, 4, "{} branches", t.branches.len());
+        .filter(|b| distance(b, turn) <= 1e-5)
+        .collect();
+    assert_eq!(through.len(), 1, "{} branches", t.branches.len());
+    let u = through[0];
+    assert_eq!(ends_at(u, node, 1e-2), 0);
+    assert_eq!(ends_at(u, point(TOP), 1e-5), 1);
+    let nearest = distance(u, node);
+    assert!(nearest > 0.02, "{nearest:e}");
 }
 
 /// The top of the corner ruling, where the offsets touch again (the circle's end).
