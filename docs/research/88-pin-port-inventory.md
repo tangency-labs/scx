@@ -68178,6 +68178,49 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## blend-seams-9 slice 1 as built (12-06, area-blend-seams-9-1): PF101 18823's chain traced whole across smooth seams
+
+- **Found.** Traced across smooth seams (`trace_across_seams`), 18823's chain alone (slope link 61, round link 65, groove
+  link 63) refused at the groove's link: it is off the wall at its middle and at both quarters, and its join with the
+  round (vertex q) was not a start, since the edge is not split there on its own faces (row `PF1906`). The round's link
+  is traced on the groove and the wall, the groove link's own two faces, joined at both its ends: the chain's run goes
+  on past q onto the groove's link, as at a split of its faces.
+- **Built (step (a)).** `starts` also gives the quarter in from an end with no join, after the quarter toward the join,
+  in a trace across seams only (an end link whose feet are off at its middle and its inner quarter can be on near its
+  open end). The plain trace's stations are unchanged.
+- **Built (step (b)).** In a trace across seams, a join of a link whose start finds no station off the joins waits
+  (`LinkAsk::waits`, `Begun::Waits`) when the link across it is in the chain and not traced yet, and the edge is not split
+  there on its own faces. `trace_links` traces every other link first, then starts each waiting link from those joins
+  (`started_at_join`); `run`'s join gate (row `PF1906`) also passes where the link across was traced on this link's own
+  two faces, joined there, and runs on smoothly into it (`on_beside`). Where no waiting join starts the link, the first
+  waiting link's refusal at its middle is the trace's, as before. Each station is still tried once: the join waits, it is
+  not tried again.
+- **On 18823 (s1p65, top 5.1), both walk orders:** all three links trace. The groove's link from q on (groove, wall),
+  its groove rail running out and its wall rail leaving across the wall's edge onto the slot's back; the round's whole on
+  (groove, wall), joined at p and q; the slope's from its middle on the neighbour pair. Every run certified.
+- **Not built (step (c), now row `PF2489`, tier P):** the plan across seams of this trace refuses
+  `RollOn{61, boundary 26, face 9}`: the slope link's round rail leaves onto the slope across their seam with no link
+  there. The insert builds no plan across seams, so 18823 still builds the ordinary way (25 faces alone, 26 with the
+  window; the pin 27).
+- **Reach in the corpora** (the fillet rig, the pin's fillet tests, blend-track; counted with a side-channel probe):
+  two calls reach the new paths, both refused on both sides and still refused with the same category:
+  `24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9` (the open quarter and a waiting join) and
+  `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2` (the open quarter). Cost
+  (instructions:u, the whole case file's run under its progress test, the test profile, one pinned core, 3 runs within
+  0.01%; main 3e7fd7bd3 -> this slice, same host): 24318 2443.1M -> 2614.9M (+171.7M, +7.0%: the waiting join's link
+  traced after the others, then refused as before); 21937 2241.7M -> 2247.4M (+5.7M, +0.25%: one more station). No
+  other call of the three corpora reaches the new paths; the plain trace does no new work.
+- Tests: + `chain_beside_a_window::across_seams_the_groove_s_link_starts_from_its_join_on_the_round_s_run` (both walk
+  orders, three runs, the groove's and the round's on the groove's faces and joined at q, each certified);
+  + `chain_beside_a_window::across_seams_the_chain_is_planned_whole` (`#[ignore]`, row `PF2489`); the unit test
+  `trace::tests::an_end_link_is_started_a_quarter_in_from_its_open_end_too` (both modes). Removed: none.
+- Mapping: `fillet_solver::p4::c3_trace_start -> scx_blend::trace::{started, starts, started_at_join}` (already ported;
+  the pin starts a link at a station on its faces wherever the chain's run reaches it, here the join after the link
+  across). Ledger: no key changes state.
+- sampled: none. retries: none (a waiting join is tried once, after the other links, instead of in turn; no station is
+  tried twice). slow-downs: across seams only: the open-end quarter is one more station where the others are off, and a
+  link left waiting lets the later links trace before the trace refuses (measured above). solidcore bugs: none.
+  pin-shape: none.
 ## repin-group-next-1 slice 2 as built (12-06): PF2197, group blend-mesh-face
 
 Pin `fillet_geom::p5::FilletBrep::section_trim_on_other_round` (#27081, T-4812, 40 loc): where two rounds of a tangent
