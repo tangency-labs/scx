@@ -437,33 +437,35 @@ fn chamfer_corners_off_the_closed_forms_are_routed_by_name() {
             ..
         }
     ));
-    // a chamfer meeting rounds: no plane meets a ball tangentially
+    // a chamfer meeting rounds at every edge: no plane meets a ball tangentially, so the
+    // pin's three-sided patch through the three crossings (row `PF2442`); with an edge left
+    // sharp, the setback fill
     let round = BlendAsk {
         edges: vec![y, z],
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     };
-    for asks in [
-        vec![equal(vec![x], 1.0), round.clone()],
-        vec![
-            equal(vec![x], 1.0),
-            BlendAsk {
-                edges: vec![y],
-                ..round
-            },
-        ],
-    ] {
-        assert!(
-            matches!(
-                route(&body, &asks, &facet()),
-                CornerRoute::ViaSetback {
-                    why: SetbackWhy::Section,
-                    ..
-                }
-            ),
-            "{asks:?}"
-        );
-    }
+    assert_eq!(
+        route(&body, &[equal(vec![x], 1.0), round.clone()], &facet()),
+        CornerRoute::ConvexNxN
+    );
+    let asks = vec![
+        equal(vec![x], 1.0),
+        BlendAsk {
+            edges: vec![y],
+            ..round
+        },
+    ];
+    assert!(
+        matches!(
+            route(&body, &asks, &facet()),
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::Section,
+                ..
+            }
+        ),
+        "{asks:?}"
+    );
 }
 
 #[test]

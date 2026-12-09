@@ -433,6 +433,14 @@ pub fn step_has_direction(p: Point3, q: Point3) -> bool {
     (q - p).length() > step_within_rounding(p, q)
 }
 
+/// The rounding bound of the step from `p` to `q`, two Euclidean control points, within which
+/// test 5 takes the step as no step ([`step_has_direction`]). A reader that compares a run of
+/// steps against rounding scales this one.
+#[must_use]
+pub fn step_rounding(p: Point3, q: Point3) -> f64 {
+    step_within_rounding(p, q)
+}
+
 /// Whether the polyline `line` turns back (`closed`: also across its closing step, from its
 /// last step to its first). A step within the rounding of its two points carries no
 /// direction and is passed over; the last step that had one is compared with the next.

@@ -10,6 +10,7 @@ mod axial_section;
 mod blend_exact;
 mod blend_offset;
 mod blend_tp;
+mod bounded_solve;
 mod chart_parameters;
 mod closed_nets;
 mod curves_on_surfaces;

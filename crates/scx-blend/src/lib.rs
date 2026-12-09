@@ -190,8 +190,8 @@ pub use insert::{
 pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};
 pub use mixed::{
-    ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
-    mixed_vertices,
+    ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
+    ThreeTwoStep, mixed_vertices,
 };
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{OverflowPlan, Roll, RollWhy, WallCause, plan_overflow};
