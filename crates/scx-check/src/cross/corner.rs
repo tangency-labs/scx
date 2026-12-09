@@ -156,6 +156,7 @@
 //! search goes on as without the ball.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -167,7 +168,7 @@ use scx_nurbs_surface::{ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
-use super::{Bound, box_lower};
+use super::{Bound, box_lower, line_apart};
 
 /// The least angle, in degrees, at which a branch leaving the vertex is taken to part from a
 /// face's rim (module doc, "The ball"): past the ball such a branch lies outside the face by
@@ -355,7 +356,7 @@ struct Passage {
 /// `PF2380`), that piece is halved, its first half kept, while it is longer than the first:
 /// a finer cut of the same edge, each piece still proved by its own box.
 fn leaving(
-    curve: &scx_curve::Curve,
+    curve: &Curve,
     over: scx_num::extent1d::Extent1d,
     at_start: bool,
     v: Point3,
@@ -1779,7 +1780,7 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
 
 /// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower
 /// bound on the distance from `v` to every boundary edge in `bounds` (both faces') that does
-/// not end at `vertex`, from the edges' certified boxes.
+/// not end at `vertex` ([`edge_lower`]).
 fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f64 {
     let ends_here = |bd: &Bound<'_>| {
         body.edge(bd.edge)
@@ -1789,8 +1790,25 @@ fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f
         .iter()
         .flat_map(|x| x.iter())
         .filter(|bd| !ends_here(bd))
-        .map(|bd| box_lower(v, &bd.bx))
+        .map(|bd| edge_lower(v, bd.curve, &bd.bx))
         .fold(f64::INFINITY, f64::min)
+}
+
+/// A lower bound on the distance from `v` to an edge on `curve` whose certified box is `bx`:
+/// the box's, and for a line the larger of that and the line's own distance (row `PF2439`).
+/// A straight edge running across the axes has a box far wider than itself, which may hold
+/// a vertex well off it: a straight wall of a groove's round, patterned about an axis, held
+/// its neighbour edge's far vertex in one copy's box and not in the others', so that copy's
+/// ball reached nowhere and the pair spent its budget in the asks the ball would have cut.
+/// perf: one interval distance to a line per straight edge read for a cap; a private
+/// patterned groove body's Full check 16,899,905 units with two pairs left `Exhausted`
+/// -> 3,056,328, all decided (docs/research/88 "sc-hangs-4 slice 3").
+fn edge_lower(v: Point3, curve: &Curve, bx: &[Ivl; 3]) -> f64 {
+    let boxed = box_lower(v, bx);
+    match curve {
+        Curve::Line(line) => boxed.max(line_apart(line, &[v], 0.0)),
+        _ => boxed,
+    }
 }
 
 /// A uv box of face `f` (of uv box `uv`) about `vertex`'s foot whose image lies within `r`
@@ -2127,6 +2145,23 @@ fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Ex
 mod tests {
     use super::*;
 
+    /// A straight edge across the axes (row `PF2439`): its box holds a point 0.7 off it,
+    /// where the box's distance is nothing; the line's own distance bounds it, rounded down.
+    #[test]
+    fn a_straight_edge_s_distance_is_its_line_s_not_its_box_s() {
+        let line = scx_curve::Line::new(Point3::ORIGIN, Vec3::new(10.0, 10.0, 0.0)).unwrap();
+        let curve = Curve::Line(line);
+        let p = curve.enclose_over(0.0, 1.0);
+        let bx = [p.x, p.y, p.z];
+        let v = Point3::new(0.0, 1.0, 0.0);
+        assert_eq!(box_lower(v, &bx), 0.0);
+        let d = edge_lower(v, &curve, &bx);
+        let exact = core::f64::consts::FRAC_1_SQRT_2;
+        assert!(d <= exact && d > exact - 1e-12, "{d}");
+        let off = Point3::new(12.0, 13.0, 0.0);
+        assert!(edge_lower(off, &curve, &bx) >= box_lower(off, &bx));
+    }
+
     const DEG: f64 = core::f64::consts::PI / 180.0;
 
     /// A ball's pole has no first-order ellipse; the ball turned about it holds the same
@@ -2309,9 +2344,7 @@ mod tests {
             Vec3::new(fmath::cos(h), fmath::sin(h), 0.0),
         )
         .unwrap();
-        let c = scx_curve::Curve::Circle(
-            Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap(),
-        );
+        let c = Curve::Circle(Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap());
         let (t0, r) = (0.009_165_103_672_965_842, 0.049_428_304_547_603_22);
         let v = c.point(t0);
         let over = Extent1d::new(t0, 5.585_053_606_381_854).unwrap();

@@ -66735,3 +66735,26 @@ scx-only; the pin has no band or ball proof, so no ledger row moves.
 - sampled: none. retries: none. slow-downs: one more corner ball proved at each vertex where a side band is cut
   short (PF1503/PF1629 edges); counts above. solidcore bugs: none. pin-shape: none.
 - **Left.** The six slowly separating pairs (about 1.4M units on the loft body); see the slice report.
+## sc-hangs-4 slice 3 as built (12-09, area-sc-hangs-4-4): a straight edge's distance is its line's, not its box's (PF2439)
+
+scx-only; the pin has no corner ball, so no ledger row moves.
+- **Repro.** A private SolidCraft body: a groove and its round, patterned about an axis. One Full check took 180 s
+  (about 3x since 3b40889bf) and ended with two pairs `Exhausted`, a straight wall face and its round in two of the
+  copies, depth bracket about [1.5e-7, 1.7e-4] against an allowance of 1e-5.
+- **Cause.** The wall and the round share an edge whose tube drops a run at each end, so the corner balls there
+  decide the touch near the vertices (rows PF1653, PF2307). A ball's reach is capped by the nearest boundary edge not
+  ending at its vertex (`corner::cap`), whose distance was read from the edge's axis-aligned box. The wall's far
+  straight side runs across the axes, and in two copies its box held the near side's vertex, 0.57 mm off the line:
+  cap 0, no ball, and the asks the ball would have cut went to the intersector and spent the pair's budget. In the
+  other copies the turned box missed the vertex and the ball was proved.
+- **Rule.** `corner::edge_lower`: for a line, the larger of the box's distance and the line's own certified distance
+  (`line_apart`, interval arithmetic, the same bound the coincident-boundary score reads). Both bound the distance
+  from below. Other curves keep the box. No tolerance, no retry, no constant.
+- **Cost (one core, whole probe incl. reading the record, budget 1e8; one binary, the rule off and on).** Groove
+  body: 16,899,905 units with two pairs `Exhausted` -> 3,056,328, none undecided; wall 29.8 s -> 9.7 s. Slice 1's
+  pattern body (545,015) and slice 2's loft body (1,009,045): unchanged.
+- **Test.** `corner::tests::a_straight_edge_s_distance_is_its_line_s_not_its_box_s` (a line across the axes whose box
+  holds a point 0.7 off it: the box's distance is 0, the edge's is the line's, rounded down). None removed.
+- **Bisect.** Not run: the body's record is newer than 3b40889bf reads, and the trace gave the cause.
+- sampled: none. retries: none. slow-downs: one interval line distance per straight edge read for a cap.
+  solidcore bugs: none. pin-shape: none.
