@@ -70692,3 +70692,69 @@ solidcore bugs: none. pin-shape: none.
 Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::sections oblique cut
 + spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
 scx_boolean::geom::Operands::capture.
+
+## cone-round-cost-1 port slice 1 as built (12-09, area-cone-round-cost-1-1): the paired path steered by a local foot (SD8, PF1231)
+
+**Where the cone-wall op goes now** (main 85daea8f, perf on one case, 0.4 r1.5, dev profile): the
+op is far below the 12-05 figures (9.47 G against 121.5 G), because Boolean work since then
+cut `B \ W` from about 10 s to about 0.16 s. What is left, by phase (wall time 0.47 s): the
+plan past both faces 5%, the round's certified net (`geom::square_ended` -> `Blend::nurbs`,
+span certification `net::certify`/`knot`) 27%, `W ∩ slab` 7%, `B \ W` 36%, and the room
+check 17%. The room check's whole share is the debug-only `BL28` neighbour invariant (the
+end face y = 0 and the side plane against the Blend face, each budgeted at `NEIGHBOUR_WORK`);
+a release build does not ask it. In `B \ W` the costly pairs are the two tangent ones
+(the cone and the plane z = 0 against the Blend face: 39 ms and 30 ms, nearly all
+`faceface::runs_along` -> `Curve::proved_along`) and the end planes against the Blend face
+(13-15 ms each); the one real crossing (the side plane) is 2.5 ms.
+
+**The change.** `Curve::proved_along` (the pin's `curves_stay_within`) placed each new node's
+parameter on `other` by `foot_on`, a certified global drop (`nurbs_invert`, Bernstein
+splitting) over the piece's stretch. That foot only steers which monotone path is bounded:
+any parameter in the stretch keeps the path monotone, and the proof is the nodes' enclosures
+and the piece bounds. The pin seeds a local `drop_point` at the straight path's parameter
+and takes the straight one where the solve fails. scx now does the same (`steer_foot`):
+Newton steps on `(C - p) . C' = 0` from the straight parameter, kept in the stretch,
+stopping where the slope is not positive; the foot where it is no farther than the straight
+point, else the straight point. `proved_along` no longer draws on its budget (the
+parameter stays for its callers) and no longer returns `Exhausted`.
+
+- pin solidcore::curve::curve::p8::curves_stay_within -> scx_curve::proximity::Curve::proved_along (whole, as before; the node's steering now as the pin's local drop)
+
+**Cost** (instructions:u, one pinned core, op alone: the run less the run that only makes the
+body; dev profile; main 85daea8f -> this slice; the pin ba1011fe0d's op, release, best of 3):
+| case | main | slice | pin |
+|---|---|---|---|
+| round 0.1 r1 | 5,555M | 5,285M | 1,425M |
+| round 0.2 r1 | 7,228M | 6,803M | 2,224M |
+| round 0.2 r1.5 | 9,058M | 8,594M | 2,073M |
+| round 0.4 r1 (no cone wall region) | 2,749M | 2,749M | 1,018M |
+| round 0.4 r1.5 | 9,465M | 8,681M | 2,186M |
+| round 0.4 r1.8 | 10,392M | 9,611M | 2,411M |
+| round 0.2 r1.2 | 8,702M | 8,278M | 2,483M |
+| round 0.3 r1.5 | 10,080M | 9,452M | 2,265M |
+| round 0.2 r2 | 9,847M | 9,283M | 1,178M |
+| round 0.3 r2 | 10,638M | 9,941M | 2,657M |
+| round 0.4 r2 | 10,650M | 9,810M | 2,793M |
+| round 0.6 r2 | 10,937M | 9,847M | 3,498M |
+| round 0.4 r2.5 (refused Folds both) | 233M | 233M | 3,379M (pin builds, check fails) |
+| chamfer 0.4 d1.5 | 4,539M | 4,197M | 893M |
+| chamfer 0.6 d1.5 | 2,604M | 2,604M | 490M |
+
+A release build of main (no debug invariants, as the pin's probe) takes 7,366M for 0.4 r1.5
+(3.4x the pin), 7,533M for 0.2 r2 (6.4x), 8,923M for 0.6 r2 (2.6x), 2,953M and 1,424M for
+the chamfers (3.3x, 2.9x). No refused case runs further: 0.4 r2.5 refuses at 233M (the pin
+spends 3.4 G building a body that fails its own check).
+
+**What is left is proof.** The net is certified span by span (the pin skins its sheet
+through sampled sections; scx's `How::samples` path is the pin's fit, not taken here), and
+`B \ W` proves each tangent contact runs along the rail and traces the general pairs. The
+pin trims its sheet at the creases with no Boolean and no certificate. Together these are
+about 2.3 G (net) and 2.9 G (`B \ W`) of the 7.4 G release op. Removing them means dropping
+a proof; this slice stops there (SD8 stays open: main in release 2.1-6.4x the pin on the cone-wall rounds, this slice in dev 2.8-7.9x).
+
+Tests: none added or removed: a steering change, covered by the paired-path tests that
+already exist (scx-curve `meetings::overlaps_found_are_proved_along_their_paired_ends`, the
+circle against the NURBS circle over a whole turn, which a bracket-only first draft failed;
+`circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
+
+- sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
