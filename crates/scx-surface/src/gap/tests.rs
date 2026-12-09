@@ -514,6 +514,107 @@ fn nurbs_curves_of_one_net_are_bounded_by_their_points() {
     assert!(free(&a, &b, Aim::Width(W)).is_err());
 }
 
+/// Two fits of one edge where one is the other with knots inserted (PF2391: a refined sheet
+/// stitched beside an unrefined one): the coarser net refined to the finer's knots bounds
+/// the gap with no search (no budget), forwards and backwards, polynomial or stored with one
+/// weight throughout. Knot vectors that are not refinements of each other search.
+#[test]
+fn a_refined_fit_of_one_edge_is_bounded_by_its_points() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let xy = [(0.0, 0.0), (0.4, 1.0), (0.8, -1.0), (1.6, 0.0)];
+    let net = |lift: f64| -> Vec<[f64; 3]> {
+        xy.iter()
+            .map(|&(x, y)| {
+                let p = at(&f, x, y, lift);
+                [p.x, p.y, p.z]
+            })
+            .collect()
+    };
+    let bezier = |lift: f64, w: Option<Vec<f64>>| {
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k, net(lift), w).unwrap()
+    };
+    let free = |a: &Curve, b: &Curve, aim: Aim| {
+        curve_curve_gap(
+            a,
+            &over(0.0, 1.0),
+            b,
+            &over(0.0, 1.0),
+            aim,
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    let lift = 4e-10;
+    for w in [None, Some(vec![2.0; 4])] {
+        let a = Curve::Nurbs(Arc::new(bezier(0.0, w.clone())));
+        // the lifted copy with 0.25 and 0.5 inserted, or split at 0.5 (0.5 three times): the
+        // same curve on a finer net
+        let refine = |c: NurbsCurve<3>, split: bool| {
+            if split {
+                c.insert_knot(0.5, 3)
+            } else {
+                c.insert_knot(0.5, 1).and_then(|c| c.insert_knot(0.25, 1))
+            }
+        };
+        for split in [false, true] {
+            let fine = refine(bezier(lift, w.clone()), split).unwrap();
+            // and run backwards: reversed points on the reflected knots
+            let mut pts = fine.points().to_vec();
+            pts.reverse();
+            let knots: Vec<f64> = fine.knots().iter().rev().map(|u| 1.0 - u).collect();
+            let back = NurbsCurve::new(
+                KnotVector::new(3, knots).unwrap(),
+                pts,
+                fine.weights().map(<[f64]>::to_vec),
+            )
+            .unwrap();
+            for b in [fine, back] {
+                let b = Curve::Nurbs(Arc::new(b));
+                holds(free(&a, &b, Aim::Width(W)).unwrap(), lift);
+                holds(free(&b, &a, Aim::Width(W)).unwrap(), lift);
+            }
+        }
+    }
+    // an edge split in two beside its whole fit: each half of the split curve against the
+    // half's own Bezier, lifted, either way round
+    let split = bezier(0.0, None).insert_knot(0.5, 3).unwrap();
+    for (range, run) in [((0.0, 0.5), 0..4), ((0.5, 1.0), 3..7)] {
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let normal = *f.z();
+        let pts = split.points()[run]
+            .iter()
+            .map(|q| {
+                [
+                    q[0] + normal.x * lift,
+                    q[1] + normal.y * lift,
+                    q[2] + normal.z * lift,
+                ]
+            })
+            .collect();
+        let half = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+        let whole = Curve::Nurbs(Arc::new(split.clone()));
+        let one = |a: &Curve, ao: (f64, f64), b: &Curve, bo: (f64, f64)| {
+            curve_curve_gap(
+                a,
+                &over(ao.0, ao.1),
+                b,
+                &over(bo.0, bo.1),
+                Aim::Width(W),
+                &mut Budget::new(0),
+                &Stop::new(),
+            )
+        };
+        holds(one(&half, (0.0, 1.0), &whole, range).unwrap(), lift);
+        holds(one(&whole, range, &half, (0.0, 1.0)).unwrap(), lift);
+    }
+    // knots that are not a refinement of one another: a search (no budget here)
+    let a = Curve::Nurbs(Arc::new(bezier(0.0, None).insert_knot(0.5, 1).unwrap()));
+    let b = Curve::Nurbs(Arc::new(bezier(lift, None).insert_knot(0.25, 1).unwrap()));
+    assert!(free(&a, &b, Aim::Width(W)).is_err());
+}
+
 /// The control-point bound against sampled distance (PF1773): a curve and a copy whose
 /// points are moved by different amounts below the width, the same way round and backwards.
 /// The bound, answered with no search, is at least every sampled distance between

@@ -3232,6 +3232,15 @@ pub fn curve_curve_gap(
             return Ok(bracket);
         }
     }
+    // Two fits of one edge where one is the other with knots inserted or the edge split in
+    // two (a refined sheet beside an unrefined one, PF2391): the same bound on the pieces,
+    // the coarser net refined to the finer's knots.
+    if let Some(upper) = refined_net_bound(a, (lo, hi), b, b_range) {
+        let bracket = Bracket { lower: 0.0, upper };
+        if aim.met(bracket) {
+            return Ok(bracket);
+        }
+    }
     let scale = [a.point(lo), a.point(hi)]
         .iter()
         .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
@@ -3313,6 +3322,196 @@ fn shared_net_bound(
         (Some(x), Some(y)) => Some(x.min(y)),
         (x, y) => x.or(y),
     }
+}
+
+/// [`shared_net_bound`] for two polynomial NURBS curves of one degree, each over a piece
+/// that starts and ends at its domain's ends or at a knot of multiplicity at least the
+/// degree (an edge's fit and a fit of the same edge split in two, PF2391). Each piece is a
+/// curve of its own: a run of its control points on its knots between the ends, padded,
+/// carried to `[0, 1]` exactly (refused where a knot does not map exactly). Where one
+/// piece's knots are the other's or the other's with knots inserted, either way round (`b`
+/// run backwards: its knots reflected, its points reversed), the coarser net is refined to
+/// the finer's by Boehm's insertion carried in intervals: the same curve on the same knots,
+/// so as there the farthest corresponding pair of points bounds the gap. A curve stored
+/// rational with one weight throughout is polynomial. `None` for any other pair.
+fn refined_net_bound(
+    a: &Curve,
+    (lo, hi): (f64, f64),
+    b: &Curve,
+    b_range: (f64, f64),
+) -> Option<f64> {
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (a, b) else {
+        return None;
+    };
+    let p = a.degree();
+    if p != b.degree() {
+        return None;
+    }
+    let (ka, na) = piece(a, (lo, hi))?;
+    let (kb, nb) = piece(b, b_range)?;
+    let forwards = refined_farthest(p, &ka, &na, &kb, &nb);
+    let flipped = kb
+        .iter()
+        .rev()
+        .map(|&u| exact_sub(1.0, u))
+        .collect::<Option<Vec<f64>>>();
+    let backwards = flipped.and_then(|k| {
+        let reversed: Vec<[Ivl; 3]> = nb.iter().rev().copied().collect();
+        refined_farthest(p, &ka, &na, &k, &reversed)
+    });
+    match (forwards, backwards) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The piece of a polynomial NURBS curve over `(lo, hi)` as a curve of its own on `[0, 1]`
+/// ([`refined_net_bound`]): its knots and the net it is evaluated from (a rational curve's
+/// stored `w P` over its one weight, each point enclosed). `None` where an end is neither a
+/// domain end nor a knot of multiplicity at least the degree, the weights differ, or a knot
+/// does not map to `[0, 1]` exactly.
+fn piece(c: &NurbsCurve<3>, (lo, hi): (f64, f64)) -> Option<(Vec<f64>, Vec<[Ivl; 3]>)> {
+    let p = c.degree();
+    let k = c.knots();
+    let (pts, w) = match (c.weighted_points(), c.weights()) {
+        (Some(wp), Some(w)) => {
+            let first = *w.first()?;
+            if !(first > 0.0 && w.iter().all(|&x| x == first)) {
+                return None;
+            }
+            (wp, Ivl::from(first))
+        }
+        _ => (c.points(), Ivl::from(1.0)),
+    };
+    // `lo`'s last copy and `hi`'s first, each at least `p` copies (the domain's ends have
+    // `p + 1`): the piece's points run from `last - p` to `first - 1`.
+    let last = k.iter().rposition(|&u| u == lo)?;
+    let first = k.iter().position(|&u| u == hi)?;
+    let copies = |u: f64| k.iter().filter(|&&x| x == u).count();
+    if lo >= hi || copies(lo) < p || copies(hi) < p || last < p || first <= last - p {
+        return None;
+    }
+    let span = exact_sub(hi, lo)?;
+    let map = |u: f64| exact_div(exact_sub(u, lo)?, span);
+    let inner = k.get(last + 1..first)?;
+    let mut knots = vec![0.0; p + 1];
+    for &u in inner {
+        knots.push(map(u)?);
+    }
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    let net: Vec<[Ivl; 3]> = pts
+        .get(last - p..first)?
+        .iter()
+        .map(|q| q.map(|x| Ivl::from(x) / w))
+        .collect();
+    (net.len() + p + 1 == knots.len()).then_some((knots, net))
+}
+
+/// `a - b` where floating point gives it exactly (its two-sum error is zero), else `None`.
+fn exact_sub(a: f64, b: f64) -> Option<f64> {
+    let (d, err) = scx_num::eft::two_sum(a, -b);
+    (d.is_finite() && err == 0.0).then_some(d)
+}
+
+/// `a / b` where floating point gives it exactly (the fused residual `q b - a` is zero),
+/// else `None`.
+fn exact_div(a: f64, b: f64) -> Option<f64> {
+    let q = a / b;
+    (q.is_finite() && scx_num::eft::fma(q, b, -a) == 0.0).then_some(q)
+}
+
+/// The farthest corresponding pair of two nets of degree `p` once the coarser is refined
+/// to the finer's knots ([`refined_net_bound`]), rounded up; `None` when neither knot
+/// vector holds the other.
+fn refined_farthest(
+    p: usize,
+    ka: &[f64],
+    na: &[[Ivl; 3]],
+    kb: &[f64],
+    nb: &[[Ivl; 3]],
+) -> Option<f64> {
+    let (coarse, fine) = if ka.len() < kb.len() {
+        ((ka, na), (kb, nb))
+    } else {
+        ((kb, nb), (ka, na))
+    };
+    let extra = inserted(coarse.0, fine.0)?;
+    let mut knots = coarse.0.to_vec();
+    let mut pts = coarse.1.to_vec();
+    for u in extra {
+        (knots, pts) = boehm(p, &knots, &pts, u)?;
+    }
+    if knots.as_slice() != fine.0 || pts.len() != fine.1.len() {
+        return None;
+    }
+    let mut upper = 0.0_f64;
+    for (q, r) in pts.iter().zip(fine.1) {
+        let ([qx, qy, qz], [rx, ry, rz]) = (*q, *r);
+        let (x, y, z) = (qx - rx, qy - ry, qz - rz);
+        let len = (x * x + y * y + z * z).sqrt();
+        if !len.is_finite() {
+            return None;
+        }
+        // The square root rounds to nearest: one step up keeps the bound.
+        upper = upper.max(round_up(len.hi));
+    }
+    Some(upper)
+}
+
+/// The knots of `fine` not matched in `coarse` (both sorted, multiplicity counted), when
+/// every knot of `coarse` is matched; `None` otherwise.
+fn inserted(coarse: &[f64], fine: &[f64]) -> Option<Vec<f64>> {
+    let mut extra = Vec::new();
+    let mut c = coarse.iter().peekable();
+    for &u in fine {
+        if c.peek().is_some_and(|&&k| k == u) {
+            c.next();
+        } else {
+            extra.push(u);
+        }
+    }
+    c.next().is_none().then_some(extra)
+}
+
+/// Boehm's insertion of `u` once into the degree-`p` net `pts` on `knots`, carried in
+/// intervals: each new point encloses the exact convex combination. `None` where `u` is not
+/// strictly inside the domain or a span has no length.
+fn boehm(p: usize, knots: &[f64], pts: &[[Ivl; 3]], u: f64) -> Option<(Vec<f64>, Vec<[Ivl; 3]>)> {
+    let n = pts.len();
+    let (first, last) = (*knots.get(p)?, *knots.get(n)?);
+    if !(first < u && u < last) {
+        return None;
+    }
+    // the span: knots[k] <= u < knots[k + 1], p <= k < n
+    let k = (p..n)
+        .rev()
+        .find(|&k| knots.get(k).is_some_and(|&x| x <= u))?;
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let q = if i + p <= k {
+            *pts.get(i)?
+        } else if i > k {
+            *pts.get(i - 1)?
+        } else {
+            let (ui, uip) = (*knots.get(i)?, *knots.get(i + p)?);
+            if uip <= ui {
+                return None;
+            }
+            let alpha = (Ivl::from(u) - Ivl::from(ui)) / (Ivl::from(uip) - Ivl::from(ui));
+            let beta = (Ivl::from(uip) - Ivl::from(u)) / (Ivl::from(uip) - Ivl::from(ui));
+            let (pi, pm) = (pts.get(i)?, pts.get(i - 1)?);
+            let ([ix, iy, iz], [mx, my, mz]) = (*pi, *pm);
+            [
+                alpha * ix + beta * mx,
+                alpha * iy + beta * my,
+                alpha * iz + beta * mz,
+            ]
+        };
+        out.push(q);
+    }
+    let mut kn = knots.to_vec();
+    kn.insert(k + 1, u);
+    Some((kn, out))
 }
 
 /// The largest acute angle between the unit normals of two NURBS sides along `curve` over
