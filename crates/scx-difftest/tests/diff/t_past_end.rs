@@ -318,9 +318,13 @@ fn the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume() {
     assert!(!rounds.is_empty(), "no round face");
     let mut band = 0.0;
     for f in &rounds {
+        // the round's own fit bound, on its uses (research 98 (a1e): `Face::accuracy` skips
+        // a use bound its edge's record already holds)
         let acc = f
-            .accuracy()
-            .map_or_else(|| made.resolution().zone().mm(), |a| a.length().mm());
+            .uses()
+            .filter_map(|u| u.bound().map(|r| r.acc.length().mm()))
+            .reduce(f64::max)
+            .unwrap_or_else(|| made.resolution().zone().mm());
         let area = scx_mass::face_area(
             *f,
             scx_mass::RelAccuracy::new(1e-9).unwrap(),
