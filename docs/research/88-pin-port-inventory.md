@@ -68317,3 +68317,44 @@ slow-downs: none. solidcore bugs: none. pin-shape: none.
 - **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
 - **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
 - Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## PF2495 as built (12-06, area-offset-fit-cert-2-1): a given certified record of the same pcurve is kept
+On a procedural offset, `offset_sheets` makes each edge's image as its rail: the certified fit of the offset's
+definition along the use's pcurve under the uv map, given to the fitting writer with its certified record (the pin's
+`offset_surface_rail`, row PF1107). The writer also found an exact form of the curve on the surface, the same line
+pcurve, and took that branch, which ignored the given record and searched the gap through the offset's net
+(`standing_off`). A bracket read through a net within its bound `b` is at least `2b` wide, and on the tight-corner
+patch's offset the reach is `1e-5 = 2b`, so the search can only decide a gap of nought: with slice 1's knots
+(offset-fit-cert slice 1) the -0.5 offset's edge 0 straddled at `[0, 2.0e-5]` and was refused `PastReach`.
+- Where the writer would search an exact form's gap (it stands off the surface, `Standing::Near`, and no edge record
+  or near-mode proof bounds it), an exact form equal bit for bit to a given pcurve whose record is certified keeps
+  that record; no search runs. Every other use is written as before (an exact form on the surface keeps no record).
+- Also found: `standing_off` asks a width of `fine + 2b` and `pcurve_edge_gap` widens it by `2b` again (PF960 then
+  PF1648), so a straddling bracket through a net may end `fine + 4b` wide. Asked `fine` alone, edge 0's bracket is
+  `[0, 1.012e-5]`: still past the reach, so it is not this fix; reported to the coordinator.
+- Test: `scx-brep pcurve::a_given_exact_form_keeps_its_certified_record` (an offset of a plane held by a net 0.3
+  zone off, its boundary rows as edges: the row given with a certified record keeps it, bit for bit; given with no
+  record or a measured one, the search's record as before; fails without the fix). The case itself is
+  `shell_tight_corner::tight_corner_face_offsets_in_both_directions` with slice 1's knots (it passes on main either way).
+- retries: none. slow-downs: none (a search is skipped where a record is kept). sampled: none. solidcore bugs: none.
+
+## offset-fit-cert slice 1 as built (12-09, area-offset-fit-cert-1-1): the rank split by bends (PF2467)
+SolidCraft's random 14/14 loft shell spends most of its time in `approximate` over offset sources. Measured first:
+the final certified bounds there are 1.3 to 4.8 times the dense true error, so the certificate is not loose where
+the fit stops. The cost is one fit of a strongly twisted side's offset that took 26 rounds and 239 by 142 spans (210k
+of the op's 221k box bounds); the sampled search closes the same face at 67 by 66. Its rounds refined `u` from 6 to
+30 spans while the dense error did not move: the rank was split between the directions by the bound's own terms,
+`hu^2/8 sup|g_uu|` and `hv^2/8 sup|g_vv|`, and the enclosure of `g_uu` over the box carries `g_uuv` times the box's
+`v` width, which halving `u` does not shrink.
+- The rank (the first boxes' largest bound, at least the certified bound) is unchanged; only its split between `u`
+  and `v` moves. Each direction's share is now the geometric mean of the bound's term and the same term at the box's
+  centre alone (`hu^2/8 |g_uu(m)|`, from the mean-value form's centre jet, no new evaluation). The centre term alone
+  was tried too: it misled where `g_uu(m)` is near zero by chance (rail +7%); an arithmetic mix changed nothing.
+- No bound, aim, tolerance or retry changes: the knots move, every cell is certified as before.
+- Cost (whole op, instructions:u, one pinned core, before -> after): g1414 109.4G -> 89.1G (box bounds 221k -> 157k;
+  refused the same way before and after, PF2468); p1212 36.7G -> 34.7G; p1224 27.1G -> 26.2G; star14 59.5G -> 58.1G;
+  rail 556G -> 510G; notch 995G -> 985G; l3495 154.2G -> 154.5G (+0.2%); r16806 106.5G -> 109.0G (+2.3%); reg14 and
+  r3669 unchanged (their fits close in the first round, before any halving). Every case builds or refuses as before,
+  with the same face counts.
+- Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
+  about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
