@@ -830,14 +830,14 @@ rows! {
     corner3_strip_far_round: Corner3, Round, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
     corner3_strip_far_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 6.0, 0.0], Y)], C3_FAR;
     corner3_strip_top_round: Corner3, Round, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
+    #[ignore = "PF2509: an equal chamfer keeps the split in the corner band (TooLarge 1.99); parity: the pin fails too (BlendFailed)"]
     corner3_strip_top_chamfer: Corner3, Chamfer, [split(TOP, [0.0, 2.0, 0.0], Y)], C3_TOP;
     corner3_strip_front_round: Corner3, Round, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
+    #[ignore = "PF2509: an equal chamfer keeps the split in the corner band (TooLarge 1.99); parity: the pin fails too (BlendFailed)"]
     corner3_strip_front_chamfer: Corner3, Chamfer, [split(FRONT, [0.0, 0.0, 18.0], Z)], C3_FRONT;
     corner3_through_vertex_round: Corner3, Round, [split(TOP, [0.0; 3], [1.0, -1.0, 0.0])], &[];
     corner3_slant_top_round: Corner3, Round, [SLANT_TOP], C3_TOP;
-    #[ignore = "PF2355: a split vertex in a corner band: TooLarge 1.99; parity: the pin fails too"]
+    #[ignore = "PF2509: an equal chamfer keeps the split in the corner band (TooLarge 1.99); parity: the pin fails too (TooLarge 2.21)"]
     corner3_slant_top_chamfer: Corner3, Chamfer, [SLANT_TOP], C3_TOP;
 
     // a Join
