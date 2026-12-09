@@ -739,8 +739,11 @@ pub(super) struct Banded {
     /// is proved or not: each side's accuracy, recorded or measured (module doc, "Measured
     /// edges"), a certified bound on its pcurve's image's distance from the edge over its
     /// whole span (row PF2541).
-    pub(super) trims: Vec<(EdgeId, [f64; 2])>,
+    pub(super) trims: Trims,
 }
+
+/// Each laid edge's two trims' distances from it, the faces' in order ([`Banded::trims`]).
+pub(super) type Trims = Vec<(EdgeId, [f64; 2])>;
 
 /// The two faces' sides along a shared edge, laid before anything is proved: each a side of
 /// its face's box or a tube along its pcurve, with the edge's curve, parameters and parting.
