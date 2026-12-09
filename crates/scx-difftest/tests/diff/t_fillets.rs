@@ -3110,6 +3110,43 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
     }
 }
 
+/// Row PF2564: pt-d9128fea's corner patches meet their neighbouring blend nets smoothly along
+/// edges about 1.5 mm long with bands about 2 mm deep, so a piece's box near one end of the
+/// edge meets the other side's piece's box most of the edge away, where neither band bound
+/// settles the pair. Those pieces are now proved apart by their halved boxes (`band` module
+/// doc, "Pieces apart"), the bands are taken, and F15/F32 and F31/F33 are no longer left
+/// undecided (before: refused unbanded, a procedural operand). The other pairs the check
+/// leaves are other rows' (PF2563's tubes, the corner balls).
+#[test]
+fn smooth_net_joints_whose_band_pieces_meet_far_along_are_banded() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-d9128fea1f75aa7b"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let read = scx_built(c, |body, _, _, cx, _| {
+        let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+            .map_err(|e| format!("check {e:?}"))?;
+        if !found.list.is_empty() {
+            return Err(format!("{}: {:?}", found.class.name(), found.list));
+        }
+        let joint = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                if matches!((a.index(), b.index()), (15, 32) | (32, 15) | (31, 33) | (33, 31)))
+        };
+        if found.undecided.iter().any(joint) {
+            return Err(format!("undecided {:?}", found.undecided));
+        }
+        Ok(())
+    });
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => panic!("{why}"),
+        Err(land) => panic!("{} {}", land.category(), land.why()),
+    }
+}
+
 /// Blend-track stand-ins (credit @dudedagger42) where scx built a wrong body and the pin
 /// refuses: each now refuses too. 20516 #3 (row `PF2366`): the 3x2 corner's crossing lies past
 /// the side face's 7.5r extension (the pin's `IntersectionEndsOffFace`); 20980 r4 #8 (row

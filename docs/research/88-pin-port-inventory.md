@@ -71602,3 +71602,55 @@ Row PF2559: `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded r 1.1, 1.2 an
 - **The stack after this:** every section of shell_slot_loft at `t = 1` is made. The shell refuses later in scx-offset, `TopologyChanges { faces: [0, 3] }`. At `t = 2` it refuses at `(-5.703, -2.851, 18.833)`, Uncertified (PF2533, tier P by the 12-09 ruling).
 - Mapping: none (scx's own touch judge); no ledger row moves.
 - sampled: none. retries: none. slow-downs: one crease-knot scan per touch found from the feet (373 in the suites), and a corner's form where a pair is held (1); `// perf:` at the site. solidcore bugs: none. pin-shape: none.
+## hlr-cover-cost-1 slice 1 as built (12-06): the cover test scales (PF2569)
+
+RNH1-2's cover step (`scx_hlr::visibility::Work::cover`, the pin's `cover`) made a SolidCraft drawing
+of 1,025 placed cylinders seen straight down their axes take 720 s in one call. The cause is not
+span pairs (the span grid already finds each rim's one twin) but chords: a covered conic span is
+halved into chords within an eighth of the zone of its arc (about 8,000 for a 5 mm circle at
+1e-5), its twin likewise into bands, and `part_covered` judged every chord against every band, so
+each coincident rim pair cost about 64 million segment tests.
+
+- Now the coverers' bands for a span are put in a grid (`cover::Grid`, the same grid that finds the
+  candidate spans, generalised to any boxes), each band by its segment's box grown by its reach and
+  the zone. A piece of the span (a segment, or one chord of a conic arc) is judged by `covered` on
+  the bands whose grown box meets its box. A band outside that box is farther than its reach plus
+  the zone from every point of the piece, and `covered` accepts only within the reach less a margin,
+  so the left-out bands hold none of its points and every verdict is the one judged against all bands.
+  Boxes that are not finite are in every cell, and a query box that is not finite gets every band.
+- Verdicts unchanged: every span's visibility and cover over the named parts (the primitives and
+  the Booleans, six views each, 29,256 spans, 11,351 of them `Under`) are identical before and after
+  (a one-off dump, not committed). The budget is charged as before (one unit per candidate span).
+
+Cost (instructions:u, one core, the main box; the whole test program for the named test):
+
+| scene | before (304c3761) | after |
+|---|---|---|
+| row of 64 cylinders down their axes | 6.97e11 (56.1 s) | 4.52e9 (0.41 s) |
+| row of 256 | 2.79e12 (366 s) | 1.83e10 (1.6 s) |
+| row of 1,025 (SolidCraft's scene) | 1.116e13 (1385 s) | 7.73e10 (5.6 s) |
+| plate of 24 holes, both axis views | 5.22e11 (42.8 s) | 3.58e9 (0.38 s) |
+| scx-hlr drawings tests (the 20 earlier ones) | 5.54e10 | 5.41e10 (-2.4%) |
+
+Tests: `scx-hlr/tests/drawings.rs` `a_row_of_cylinders_seen_down_their_axes_draws_each_far_rim_under`
+(64 placements, each far rim `Under` its near rim, nothing uncertain) and
+`each_holes_far_rim_lies_under_its_near_rim_seen_along_the_axes` (a 6 x 4 holed plate seen from
+above and below; truth: coaxial rims of one radius are one circle on the sheet);
+`visibility::cover::tests::a_segment_is_covered_by_the_bands_near_it_as_by_all_of_them` (20,000
+segments near and far from a 600-chord polygon, both verdicts met, grid and full scan agree, a
+non-finite band and segment included). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (every measured case is cheaper; the per-span band
+grid is O(bands) extra work, under the 2.4% saving on the small drawings). solidcore bugs: none.
+pin-shape: none (the pin samples against its own grid; this is scx's closed-form test, indexed).
+## check-side-band-1 slice 1 as built (12-06, PF2564)
+
+scx-check's own band proof (no pin route; the pin has no Full check of this shape). Survey of the five PF2564 pairs with env-gated prints (not committed), on main c06bacc720:
+- pt-d9128fea F15/F32 and F31/F33 (both blend nets, smooth joint, refused unbanded as procedural): the bands are ~2 mm deep against a ~1.5 mm bent edge, so a piece's box near one end meets the other side's piece most of the edge away. Cramer has det 0 and `sided` bounds `|t - t'|` only by the spread, so `k |alpha|` stayed 0.3-0.5 mm at every count. Fixed here: pieces whose own stretches do not meet are tried apart by halving the larger certified box's uv box (`band::apart`, at most `APART_READS` = 64 readings a pair, a choice of method). Both pairs decided; pt-d9128fea goes 8 -> 6 undecided (the other 6 are other rows').
+- fillets_bt 11429#6 F8/F10 (E24): not this class. F8's pcurve lies 0.149 mm off its box side (`slanted`), F10's side is clean, so not `floored`, and neither face is narrow nor procedural, so no tube: the pair is asked whole and refuses at (29.70, 2.0, 20.0). Next step needs a ruling: tube a slanted side beside a provable one (the module doc keeps this whole because of rig 16806's shelled loft walls).
+- fillets 22186-free-caps#0 F5/F15 (E21) and F15/F16 (E42): not this class either. `proved` is Failing at every count (middle proved, end pieces fail: F15's accuracy 3.7e-5 against an allowance of 4.03e-5 leaves no room near the ends); the failing band is taken only for procedural faces or a net pole end (`at_pole`), so the pair is asked whole and refuses at the corner (-11, 41, 48.000003). Next step needs a ruling: take the failing band at more smooth joints (the module doc names `touching_flat`, where that made dropped runs' asks refuse).
+
+Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base vs head in one binary): 87 warned bodies both sides, the only change pt-d9128fea 8 -> 6. No body clean -> warned.
+- Cost (instructions:u, one pinned core, best of 3, build plus check): pt-d9128fea 179.43e9 -> 161.94e9 (-9.7%); 22186-free-caps 68.892e9 -> 68.890e9 (0%); 11429 #3 and #6 2.050e9 -> 2.073e9 (+1.1%, apart tried on failing far pairs; `// perf:` at the site).
+- tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
+- sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
