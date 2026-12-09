@@ -107,11 +107,6 @@ const KNOWN: &[Known] = &[
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
     },
-    Known {
-        case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
-        kinds: "WideEdge",
-        row: "PF2140",
-    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

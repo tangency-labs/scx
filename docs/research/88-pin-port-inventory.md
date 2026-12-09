@@ -69385,6 +69385,26 @@ for the measurement only).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
 Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
 use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
+
+## PF2487 slice 2 as built (12-09, area-shell-slot-loft-2): the loose-branch guard by type
+Slice 1 kept a loose branch in `Work::loose` and asked each pick site to call `Work::certified`; a new pick site
+could forget it. Now (coordinator's ask, 12-09) the guard is the type:
+- A section with a loose branch is `NewCurve::Kept(kept::Kept)`, made only by `Work::edge_section`; its pieces are
+  private to `replace/kept.rs`. Every other section is `NewCurve::Pieces` as before, certified by construction
+  (`section`, `section_of` refuse a loose branch).
+- Pick sites reach pieces through `NewCurve::picks() -> Picks`, for `Pieces` and `Kept` alike: `Picks::pick(e,
+  choose)` hands `choose` all pieces (certified first) and gives back the chosen one, or the `Section` `Uncertified`
+  refusal where it is loose; `Picks::certified` holds the certified pieces alone (joints, saddle ends);
+  `Picks::loose` is the refusal left over where no piece is found.
+- The five sites (edge curve, vertex candidates, leaving point, cap, split) go through `pick`. `Work::loose`,
+  `Work::loose_at` and `Work::certified` are gone. The replacement's per-pair section cache holds the `NewCurve`
+  itself, so a cached `Kept` stays `Kept`.
+- One behaviour change, stricter: a vertex candidate that is a loose branch is now refused where it is picked as a
+  candidate, not only where it places the vertex. Every case that holds a loose branch refused before slice 1;
+  the slot loft at 2 still builds at the same volume, and the scx-local and scx-offset suites pass unchanged.
+- Test: `replace::kept::tests::a_loose_piece_is_refused_where_it_is_picked`. Removed: none.
+- Cost: none added (the same searches; the cache clones a `NewCurve` where it cloned its pieces). Not measured by
+  counter. retries: none. slow-downs: none. sampled: none. solidcore bugs: none.
 ## blend-end-sheet-1 port slice 1 as built (12-06, area-blend-end-sheet-1): a smooth end across a step (PF2525)
 Truth: in the pin test `smooth_end_across_sloped_step_builds_without_crossed_faces` (both mirrors, r 5 and 15) the
 round ends at a smooth vertex whose cap plane (x = 4 or 16) is flush with a step face of the cheek. scx's `add_cap`
@@ -69467,3 +69487,42 @@ and the 1e-4 trim is refused. None removed.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 Mapping: pin solidcore_convert::brep::own_tolerances -> scx_import_sc::build::face_tolerance
 (the face part; edges and vertices keep their stated accuracy, no body tolerance, as before).
+## check-fails-2 slice 1 as built (12-06, area-cfails2-1): a wide edge remade as a piece of one operand edge is inherited (PF2140)
+
+**Case.** fillets_pin_tests pt-a0537c98ef42b37e#0 is the pin test
+`a_chamfer_past_a_bevelled_foot_s_corner_facet_builds_at_an_imported_tolerance` at the part
+tolerance 0.02. Every operand edge states accuracy 0.01, which is the ratio limit at the
+default resolution (1000 zones). So the operand already holds 21 WideEdge findings. The pin
+passes its check(All) because its limit is 1000 times the body tolerance. scx reads the
+result less what it inherits (`scx_rig::check::inherited`). That waived 12 untouched edges
+and 4 trimmed ones, and left two, edges 23 and 26. The chamfer rebuilds faces 3, 5, 6 and 8
+under new ids, so operand edges 13 and 20, which lie between rebuilt faces, come back as new
+edges with origins exactly `[Edge(13)]` and `[Edge(20)]`. Each is the operand edge's curve
+value over a sub-range of its interval, at the same stated 0.01. The op widens nothing, and
+the body is no worse than its input.
+
+**Fix (scx-rig, the exemption).** The trim route (`trimmed_from`, which replaces
+`same_trimmed`) now also takes a new edge whose origins are exactly one operand edge. A new
+edge's `Origin::Edge` is always a piece (scx-brep changes.rs). The finding is matched against
+the operand's WideEdge on that edge, with an accuracy no wider, and each operand finding
+still waives only one result finding. Merges, splits, refits, other origins and wider
+accuracies are still kept and still fail. This is the 12-08 ruling's "pure trim of one
+operand edge" applied to an edge the op renumbered. No kernel code changed.
+
+**Tests.** Added `a_wide_edge_made_as_a_piece_of_one_operand_edge_is_inherited_from_it`
+(scx-rig). It checks that:
+- a split piece is inherited from its operand edge;
+- a wider piece is kept, with its rise recorded;
+- one operand finding waives only one of two pieces;
+- an edge whose origins are an edge and a face is kept;
+- a piece whose curve belongs to another operand edge is kept.
+
+Removed on purpose: the checks::KNOWN entry for pt-a0537c98ef42b37e (PF2140). The case now
+reads clean (12 inherited untouched, 6 by trim).
+
+**Cost.** One origins lookup and one curve comparison per result WideEdge that is not
+untouched. No check is added: the operand check already ran for these results.
+
+sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
+measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
+pin-shape: none.
