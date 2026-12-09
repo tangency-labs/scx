@@ -8707,6 +8707,26 @@ impl Insert<'_> {
                         .filter(|k| (k.chain, k.face, k.rail) == (chain, i, j))
                         .map(|k| (k.t, k.vertex)),
                 );
+                // row PF2402: where the rail crosses a split of its own surface on its way to
+                // a free end, a vertex on the split at the crossing
+                let split = if is_piece {
+                    None
+                } else {
+                    corner::planned_of(self.plan, f.edge())
+                        .and_then(|p| p.split_cross(f.edge(), j))
+                        .copied()
+                        .filter(|c| over.min() < c.t && c.t < over.max())
+                };
+                let split_at = match split {
+                    Some(c) => {
+                        let at = r.curve().point(c.t);
+                        let id = self.vertex_at(c.vertex, at, Some(r.face()))?;
+                        self.vertex_at(c.vertex, at, Some(c.onto))?;
+                        inner.push((c.t, id));
+                        Some((c, id))
+                    }
+                    None => None,
+                };
                 inner.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let mut knots = vec![(over.min(), first)];
                 for (t, id) in inner {
@@ -8806,6 +8826,41 @@ impl Insert<'_> {
                     new.bound = piece_bound;
                     news.push(new);
                     slot.push((id, [v0, v1], piece));
+                }
+                // row PF2402: the part past the split's crossing goes in the face across's
+                // loop, as a roll-on piece's rail to a free end does (row PF953); the rest
+                // stays the support's
+                if let Some((c, id)) = split_at {
+                    let m = slot
+                        .iter()
+                        .position(|p| p.1[1] == id)
+                        .map(|k| k + 1)
+                        .ok_or(InsertError::Loop { face: c.onto })?;
+                    // the uses up to the crossing, and those past it
+                    let after = news.split_off(m);
+                    let (onto, rest) = if c.end == 0 {
+                        (core::mem::take(&mut news), after)
+                    } else {
+                        (after, core::mem::take(&mut news))
+                    };
+                    let span = if c.end == 0 { [first, id] } else { [id, last] };
+                    // the rail's end there is on the face across, for the end's re-ends
+                    let (at, key) = if c.end == 0 {
+                        (over.min(), ends[0])
+                    } else {
+                        (over.max(), ends[1])
+                    };
+                    self.vertex_at(key, r.curve().point(at), Some(c.onto))?;
+                    let onto = self.in_split_window(c.onto, c.seam, r.curve(), c.t, onto)?;
+                    self.free_pieces.push((c.onto, onto, span, c.vertex));
+                    news = rest;
+                    if news.len() > 1 {
+                        self.splits
+                            .push((r.face(), news.iter().map(|u| u.edge).collect()));
+                    }
+                    let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    self.replace_use(r.face(), old, &news, against)?;
+                    continue;
                 }
                 let handed = crate::handoff::split_off(
                     self.draft, self.plan, *ends, r, &mut news, slot, self.reach,
@@ -9813,6 +9868,76 @@ impl Insert<'_> {
             self.draft.derive(id, Origin::Face(face))?;
         }
         Ok(())
+    }
+
+    /// Row `PF2402`: the uses `news` of a rail's part past its crossing of the split `seam`
+    /// at the spine's `t` (the rail's 3-D `curve`), moved by whole periods into the window
+    /// the split's own use on `onto` lies in: the two faces hold one surface, but each its
+    /// own turn of a periodic one.
+    fn in_split_window(
+        &self,
+        onto: FaceId,
+        seam: EdgeId,
+        curve: &Curve,
+        t: f64,
+        mut news: Vec<EdgeUse>,
+    ) -> Result<Vec<EdgeUse>, InsertError> {
+        let bad = || InsertError::Loop { face: onto };
+        let face = self.draft.face(onto).ok_or_else(bad)?;
+        let domain = face.surface().domain();
+        let periods = [domain.u.period(), domain.v.period()];
+        if periods == [None, None] {
+            return Ok(news);
+        }
+        let Some((pc, over)) =
+            face.record()
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .find_map(|u| match (&u.geom, u.edge == seam) {
+                    (UseGeom::Pcurve { curve, interval }, true) => Some((curve.clone(), *interval)),
+                    _ => None,
+                })
+        else {
+            return Err(bad());
+        };
+        // the split's use near the crossing, and the rail's first use there
+        let Some(EdgeShape::Curve {
+            curve: seam_curve, ..
+        }) = self.draft.edge(seam).map(|e| e.geometry().shape.clone())
+        else {
+            return Err(bad());
+        };
+        let at = curve.point(t);
+        let s = match seam_curve.invert(at, Some(&over)) {
+            Ok(Inversion::Inside(f)) => f.at,
+            _ => return Err(bad()),
+        };
+        let theirs = pc.point(s);
+        let Some(UseGeom::Pcurve {
+            curve: ours,
+            interval,
+        }) = news.first().map(|u| &u.geom)
+        else {
+            return Err(bad());
+        };
+        let near = if (interval.min() - t).abs() <= (interval.max() - t).abs() {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let gap = theirs - ours.point(near);
+        let w = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
+        let m = [w(gap.x, periods[0]), w(gap.y, periods[1])];
+        if m == [0.0, 0.0] {
+            return Ok(news);
+        }
+        for u in &mut news {
+            if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
+                *curve = scx_brep::pcurve::shifted(curve, m, periods).ok_or_else(bad)?;
+            }
+        }
+        Ok(news)
     }
 
     /// A roll-on piece's rail (row `BL47b`) put in its support's loop: between the two uses

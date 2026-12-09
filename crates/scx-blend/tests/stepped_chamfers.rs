@@ -362,13 +362,13 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
 }
 
 /// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
-/// split in two. The blend's rail on the cove runs on over the split to the free end, a
-/// roll-on piece on the cove's lower face (row `PF953` B), and the split is trimmed back to
-/// the rail. Volumes: the pin's, and an integral computed apart from both kernels (for a
-/// chamfer of the removed sections, for a round of the region under the ball's envelope).
-/// Faces, edges and vertices: the pin's 16, 38 and 24 at the other join, where the links meet
-/// at the crossing's section as the pin's (88, "PF1017 as built"); and one face, two edges and
-/// a vertex more for the piece past the split (its rib, and the knot on the other rail there).
+/// split in two. The blend's rail on the cove runs on over the split to the free end, and the
+/// split is trimmed back to the rail. Volumes: the pin's, and an integral computed apart from
+/// both kernels (for a chamfer of the removed sections, for a round of the region under the
+/// ball's envelope). Faces, edges and vertices: the pin's 16, 38 and 24, the links meeting at
+/// the other join at the crossing's section as the pin's (88, "PF1017 as built"); the two
+/// faces of the cove hold one surface, so the round runs on over the split whole, its rail
+/// split at the crossing, as the pin's (row `PF2402`).
 #[test]
 fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
     // the size, then for the chamfer and for the round the pin's volume and the integral
@@ -418,7 +418,7 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.edges().count(),
                     out.vertices().count(),
                 ];
-                assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
+                assert_eq!(counts, [16, 38, 24], "{shown}");
                 // the round within what its faces claim (the resolution times the area the
                 // blend made, as in the test below); the chamfer within what the kernel
                 // claims of its faces and edges
@@ -522,7 +522,7 @@ fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
 /// on over the split to the free end, and the end is cut by the chain round the vertex less
 /// the cove: the top and the front. Volumes: the pin's, and for the chamfer of 1 an integral
 /// computed apart from both kernels. Faces, edges and vertices: those of the smaller sizes
-/// above, and the piece past the split, its rib and the rail's knot there.
+/// above, the pin's (row `PF2402`: the round runs on over the split of one surface whole).
 ///
 /// This is the test of the up-front run-on at a Cuts end with a face beyond (`geom.rs`
 /// `Ready::ahead`, row `PF953`): the branch fires in these blends, and with it switched off
@@ -553,7 +553,7 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
+            assert_eq!(counts, [16, 38, 24], "{shown}");
             // the round within what its faces claim (the resolution times the area the blend
             // made: row PF968's marched curves moved the round of 1 by 4.5e-7 from the pin's,
             // row PF1009); the chamfer within what the kernel claims of its faces and edges
@@ -1218,25 +1218,42 @@ fn the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone() {
 /// made there) with 16 faces, 38 edges and 24 vertices: its one spine through the chain
 /// (`create_smooth_edge_sequence`) carries the slope's round on past the vertex to where its
 /// rail leaves the cove (the Join's `RailXEdgeuse`). scx gives the pin's volume (within 1e-8)
-/// with one face more, 17, 40 and 25: on this part the slope's edge is not a fitted spline, so
-/// the joined spine of row `PF2333` is not built and a roll-on piece stays. Held to scx's
-/// counts until `PF2402` lands.
+/// and its counts: the cove's two faces hold one stored surface with one side out, so the
+/// slope's round runs on over their split whole, its cove rail split at the crossing (row
+/// `PF2402`, ruled 12-09, option (a)), where it was a roll-on piece, one face more. The
+/// volumes are checked against the pin's and, where computed, the integral apart from both
+/// kernels (the tests above), within what the kernel claims of the faces and edges it made:
+/// the chamfer of 0.5 stands 1.08e-8 from the pin's and 1.74e-8 from the integral, between
+/// the two.
 #[test]
-fn the_slope_and_up_edges_are_the_pins_volume_with_one_face_more_until_pf2402() {
+fn the_slope_and_up_edges_are_the_pins_blend() {
     let part = part();
-    // the size, the pin's volume
-    let rows = [
-        (round(0.5), 33_231.618_128_714),
-        (round(1.0), 33_230.798_149_785),
-        (chamfer(0.5), 33_231.239_523_269),
-        (chamfer(1.0), 33_229.355_110_950),
+    // the size, the pin's volume and the integral where there is one
+    let rows: [(Size, &[f64]); 4] = [
+        (round(0.5), &[33_231.618_128_714_4, 33_231.618_128_734_9]),
+        (round(1.0), &[33_230.798_149_784_99]),
+        (chamfer(0.5), &[33_231.239_523_268_5, 33_231.239_523_296_7]),
+        (
+            chamfer(1.0),
+            &[33_229.355_110_949_524, 33_229.355_111_091_5],
+        ),
     ];
-    for (size, pin) in rows {
+    for (size, truths) in rows {
         let asks = set_ask(&part, &[SLOPE, UP], size.clone());
         let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
         sound(&out);
-        assert_eq!(counts(&out), [17, 40, 25], "{size:?}");
-        let v = vol(&out);
-        assert!((v - pin).abs() <= 1e-8, "{size:?}: {v} against {pin}");
+        assert_eq!(counts(&out), [16, 38, 24], "{size:?}");
+        let (v, off) = if matches!(size, Size::Radius(_)) {
+            let zone = out.resolution().zone().mm();
+            (vol(&out), zone * super::roll_on::new_area(&part, &out))
+        } else {
+            vol_within_claim(&out, &part, TURN)
+        };
+        for truth in truths {
+            assert!(
+                (v - truth).abs() <= off,
+                "{size:?}: {v} against {truth}, {off:e}"
+            );
+        }
     }
 }
