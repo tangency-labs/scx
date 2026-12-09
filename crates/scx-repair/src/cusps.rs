@@ -34,9 +34,11 @@
 //!    cusps; least-squares cubics on 8, 16 and 32 spans). The uses follow the new curve as
 //!    the pin's `sync_trims_for_replaced_3d_curve` (PF2083 slice 5, [`synced`]): a use whose
 //!    pcurve's lift is not certified within the edge's tolerance of the candidate, or whose
-//!    trim failed a shape test before, is given the first fit of [`trim2d`] against the
-//!    candidate that passes the trim shape tests and whose lift is certified within it (the
-//!    pin's `validate_2d_uv_trim_candidate` order); the others keep their pcurves. A candidate
+//!    trim failed a shape test before, is given the candidate's exact pcurve on a plane
+//!    (PF2258; the pin fits there too, which an import's accuracy refuses), else the first fit
+//!    of [`trim2d`] against the candidate, either only where it passes the trim shape tests
+//!    and its lift is certified within the tolerance (the pin's
+//!    `validate_2d_uv_trim_candidate` order); the others keep their pcurves. A candidate
 //!    with such a use and no such fit is refused (the pin's `Ok(false)`).
 //!
 //! **The 2D path** (PF2083 slice 3, the pin's `heal_2d_uv_trim_cusps`), after every edge:
@@ -418,13 +420,15 @@ fn split(d: &mut Draft, body: &Brep, e: EdgeId, params: &[f64]) -> Option<Vec<Ed
 /// certified within the tolerance of the candidate at the same parameter
 /// ([`trim2d::lift_within`], the pin's `trim_same_parameter_gap_bound_within`), or whose
 /// trim is in `faulty` (failed a shape test before, the pin's `check_bspline`), is given the
-/// first fit of [`trim2d::candidates`] against the candidate (no failing parameter, as the
-/// pin's) that passes the finish's checks of that one use under `res` (`Use::offered`: the
+/// candidate's exact pcurve where the surface has one in closed form ([`exact_pcurve`]; the
+/// pin fits a trace here too, which cannot follow a candidate whose parameter crowds into a
+/// knot cluster within the tolerance: PF2258), else the first fit of [`trim2d::candidates`]
+/// against the candidate (no failing parameter, as the pin's), either only where it passes the finish's checks of that one use under `res` (`Use::offered`: the
 /// pin's periodic jump and pole dog-leg reads), the trim shape tests
 /// ([`scx_check::trim_shape`], the pin's `check_bspline`), all in the pin's
 /// `validate_2d_uv_trim_candidate`, and whose lift is certified within the tolerance, in the
 /// pin's order: a fit that fails any of them is passed over for the next. `false` where such
-/// a use has no NURBS pcurve or no fit passes: the candidate is refused, as the pin's
+/// a use has no NURBS pcurve, or its exact pcurve or every fit fails: the candidate is refused, as the pin's
 /// `Ok(false)`.
 fn synced(
     trial: &mut Draft,
@@ -498,7 +502,15 @@ fn synced(
             fit = Some(pc);
             Ok(true)
         };
-        if !trim2d::candidates(&src, old, &[], traces, stop, &mut take)? {
+        // The candidate's own pcurve where the surface gives it in closed form (the exact
+        // writer's `pcurve_of`, as every exact pcurve in scx is written); the pin's fits
+        // of its traces only where it has none. Chosen by the pair, before either is
+        // offered: an exact form refused is not followed by the fits.
+        let taken = match exact_pcurve(cand, &surface, ivl, res) {
+            Some(c) => take(c)?,
+            None => trim2d::candidates(&src, old, &[], traces, stop, &mut take)?,
+        };
+        if !taken {
             return Ok(false);
         }
         let Some(pc) = fit else {
@@ -518,6 +530,26 @@ fn synced(
         });
     }
     Ok(true)
+}
+
+/// `curve`'s exact pcurve on `surface` over `ivl` as a NURBS curve, where the pair has one in
+/// closed form ([`scx_surface::pcurve_of`], within `res`'s approximation tolerance): today a
+/// NURBS curve on a plane, through the plane's affine uv (a plane has no period, so no window
+/// to move it into). `None` elsewhere (a chart form on a curved surface, a free-form surface,
+/// a curve off the surface within the edge's tolerance), which leaves the pin's fits.
+fn exact_pcurve(
+    curve: &Curve,
+    surface: &scx_surface::Surface,
+    ivl: Extent1d,
+    res: scx_num::Resolution,
+) -> Option<NurbsCurve<2>> {
+    if !matches!(surface, scx_surface::Surface::Plane(_)) {
+        return None;
+    }
+    match scx_surface::pcurve_of(curve, surface, ivl, res).ok()? {
+        Curve2::Nurbs(c) => Some(Arc::unwrap_or_clone(c)),
+        _ => None,
+    }
 }
 
 /// The trim shape failures of `found` on `edges`, as `(face, edge)` pairs.
