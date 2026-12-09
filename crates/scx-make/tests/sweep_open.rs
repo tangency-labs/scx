@@ -516,6 +516,29 @@ fn a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies() {
     }
 }
 
+/// PF1620 (check-walls-2): the tilted chain's two walls up `z` are procedural path sweeps
+/// whose nets lie within about `3e-13` of their definitions. The full check asks their pair as
+/// those nets, every strip and band carrying the bound, and decides it: no pair is refused
+/// (before, the walls' pair was refused `SsiRefused`, `Procedural`).
+#[test]
+fn a_tilted_chains_sweep_walls_are_asked_as_their_nets() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    for back in [false, true] {
+        let (body, _) = swept_procedural(&bent, &tilted(back), &[up]);
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{found:?}");
+        assert!(
+            !found
+                .undecided
+                .iter()
+                .any(|u| matches!(u, scx_check::Undecided::SsiRefused { .. })),
+            "back {back}: {:?}",
+            found.undecided
+        );
+    }
+}
+
 /// KC-18 item 2 with KC-2: a chain drawn part way along the path, its plane crossing it, is
 /// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
 /// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to

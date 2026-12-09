@@ -222,8 +222,8 @@
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
 //! placed net (its points are the net's at the same parameters), so a blend face is asked
-//! as that NURBS net: the same points, no tolerance added. Other procedural surfaces (fits
-//! within a bound) are still refused. The rim strips and the bands read the net too (its
+//! as that NURBS net: the same points, no tolerance added. Other procedural surfaces are asked
+//! as their nets within a bound ("Procedural faces as their nets"). The rim strips and the bands read the net too (its
 //! speeds and partials), so the strips, the bands and the asks are of the same points
 //! (PF1579). A blend face whose pair shares an edge it parts from slowly (a smooth joint, as
 //! a blend meets its supports) is asked as its net only where the bands along every such
@@ -232,17 +232,24 @@
 //! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
 //! PF1487).
 //!
-//! **Revolution and extrusion faces** (PF1620). A procedural revolution (a NURBS or conic
-//! generator turned about an axis: a spindle's wall) or extrusion (a generator moved along a
-//! vector) is not its net, but its net is the definition's exact rational form with rounded
-//! controls, within `Procedural::bound` of it at the same parameters (a few ulps of its
-//! size). Such a face is asked as that net, the same way as a blend's (the strips and bands
-//! read it too), with its accuracy as asked grown by the bound, and each branch's distance
-//! from the intersection, and from the surfaces, grown by both faces' bounds. Other
-//! procedural surfaces are still refused: a sweep's, a draft wall's, an offset's and an
-//! in-volume net are fits or approximations (their bound is of the fit, not of rounding),
-//! which the strips and bands, reading the net at the face's recorded accuracy, do not
-//! carry.
+//! **Procedural faces as their nets** (PF1620). A procedural face other than a blend's is not
+//! its net, but its net is within `Procedural::bound` of it at the same parameters, a
+//! certified bound: for a revolution or extrusion (a spindle's wall, a generator moved along
+//! a vector) the definition's exact rational form with rounded controls, a few ulps of its
+//! size; for a screw the exact net of its approximate turn, the bound adding the turn's
+//! certified gap; for a path sweep, a draft wall, an offset and an in-volume surface a fit,
+//! the bound the fit's certificate. Such a face is asked as that net, the same way as a
+//! blend's, with its accuracy as asked grown by the bound, and each branch's distance from the
+//! intersection, and from the surfaces, grown by both faces' bounds. The strips, the narrow
+//! ends and the bands read the net too (its speeds, partials and images), so every distance
+//! they bound runs between two points of the net, each within the bound (the pad) of the
+//! face's point at the same parameters: each such reader takes the face's accuracy as its own
+//! plus twice the pad, and the narrow strip as narrower by twice the pad (`net_accuracy`). A
+//! face whose bound is not finite (a fit whose certificate failed) is still refused, and so is
+//! a pair with a face whose accuracy on its net reaches the allowance: nothing read on that
+//! net can settle anything under it (a tapered extrusion's draft walls, fitted at about half
+//! the allowance, whose pairs asked so were left at the allowance, `Why::AtAllowance`, for
+//! more work than the refusal).
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -352,7 +359,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
-    Aim, Bracket, Closed, Definition, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
+    Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
 
 use crate::error::CheckError;
@@ -801,14 +808,14 @@ fn pair(
             out.undecided.push(open(Why::Exhausted));
             return Ok(());
         }
-        let narrow = allowed * RIM / 3.0;
         // Each face's surface as the general intersector is asked it: a blend as its exact
         // net (module doc, "Blend faces"), whose speeds and partials the strips and bands
         // read too, so all three are of the same points.
         let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
         let nets = [net_a, net_b];
-        // A revolution's net is within its bound of the face's surface (module doc,
-        // "Revolution and extrusion faces"): each face's accuracy as asked carries it. A face whose
+        let pads = [pad_a, pad_b];
+        // A procedural face's net is within its bound of the face's surface (module doc,
+        // "Procedural faces as their nets"): each face's accuracy as asked carries it. A face whose
         // grown accuracy is no accuracy is refused as its surface would be (PF1632).
         let asked_accs = match grown(accs, [pad_a, pad_b]) {
             Ok(asked) => asked,
@@ -821,21 +828,42 @@ fn pair(
                 return Ok(());
             }
         };
+        // Each face's strips, narrow ends and bands are read on its net, so every distance
+        // they bound ends a pad from the face's points at each end (module doc, "Procedural
+        // faces as their nets"): each narrow strip is narrower by twice its face's pad, and
+        // each face's accuracy on its net is its own plus twice the pad (0 for a face asked as
+        // itself or as its exact net).
+        let narrow = pads.map(|pad| net_room(allowed * RIM, pad) / 3.0);
+        let on_net = [(accs[0], pad_a), (accs[1], pad_b)]
+            .map(|(acc, pad)| net_accuracy(acc.length().mm(), pad));
+        // A face whose accuracy on its net reaches the allowance leaves no room under it:
+        // no strip, band or claim read on the net can settle anything, so the pair is refused
+        // as its surface would be, decided from the bounds before anything is asked (a draft
+        // wall's fit at half the allowance: module doc, "Procedural faces as their nets").
+        if let Some(operand) = [(pad_a, on_net[0]), (pad_b, on_net[1])]
+            .iter()
+            .position(|&(pad, acc)| pad > 0.0 && acc >= allowed)
+        {
+            out.undecided.push(Undecided::SsiRefused {
+                a: ia,
+                b: ib,
+                cause: SsiError::Procedural { operand },
+            });
+            return Ok(());
+        }
         // Wide strips only beside a slow parting, where the faces part too slowly for the
         // search to separate them at the narrow strip's rim (module doc).
-        let wide = accs.map(|acc| {
+        let wide = [(on_net[0], narrow[0]), (on_net[1], narrow[1])].map(|(acc, narrow)| {
             if slow {
-                allowed - acc.length().mm()
+                (allowed - acc).max(0.0)
             } else {
                 narrow
             }
         });
         // Each face's narrow ends (module doc, "Narrow ends"), decided from the geometry
         // before anything is asked: no common point with its parameters there crosses.
-        let ends = [(a, &nets[0], ea, 0), (b, &nets[1], eb, 1)].map(|(f, net, bx, k)| {
-            let acc = asked_accs.get(k).map_or(allowed, |x| x.length().mm());
-            narrow::ends(f, net, bx, allowed - acc, budget)
-        });
+        let ends = [(a, &nets[0], ea, on_net[0]), (b, &nets[1], eb, on_net[1])]
+            .map(|(f, net, bx, acc)| narrow::ends(f, net, bx, (allowed - acc).max(0.0), budget));
         // Each face's speeds over its box, as asked (the same net and box in every pair).
         let face_speeds = [(a, &nets[0], ea), (b, &nets[1], eb)].map(|(f, net, bx)| {
             *speeds
@@ -843,9 +871,9 @@ fn pair(
                 .or_insert_with(|| band::axis_speeds(net, bx))
         });
         let (Some(ia_box), Some(ib_box)) = (
-            inner(a, &nets[0], ea, face_speeds[0].as_ref(), narrow, wide[0])
+            inner(a, &nets[0], ea, face_speeds[0].as_ref(), narrow[0], wide[0])
                 .and_then(|x| narrow::less(x, &ends[0])),
-            inner(b, &nets[1], eb, face_speeds[1].as_ref(), narrow, wide[1])
+            inner(b, &nets[1], eb, face_speeds[1].as_ref(), narrow[1], wide[1])
                 .and_then(|x| narrow::less(x, &ends[1])),
         ) else {
             // A face wholly within its strips (or its narrow ends) scores within them
@@ -879,6 +907,7 @@ fn pair(
                 [&ba, &bb],
                 &shared,
                 face_speeds,
+                pads,
                 allowed,
                 refused.then_some(ia_box),
                 budget,
@@ -1036,7 +1065,7 @@ fn pair(
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
                 // A net within a bound of its face widens each branch's distance from the
-                // faces' intersection by both bounds (module doc, "Revolution and extrusion faces").
+                // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
@@ -1440,16 +1469,13 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
             // The face's own net, shared (AR-6): no copy, and its hulls built once for the
             // face, not once a pair (SD48).
             (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::clone(net))), 0.0),
-            // perf: a revolution's or an extrusion's pairs were refused at once; now they
-            // are asked (row PF1620, docs/research/88 "check14 slice 1", "check16 slice 2").
-            (None, Definition::Revolution(_) | Definition::Extrusion(_))
-                if p.bound().is_finite() =>
-            {
-                (
-                    Cow::Owned(Surface::Nurbs(Arc::clone(p.shared_net()))),
-                    p.bound(),
-                )
-            }
+            // perf: a procedural face's pairs were refused at once; now they are asked (row
+            // PF1620: revolutions and extrusions, docs/research/88 "check14 slice 1",
+            // "check16 slice 2"; fits and screws, "check-walls-2 slice 1").
+            (None, _) if p.bound().is_finite() => (
+                Cow::Owned(Surface::Nurbs(Arc::clone(p.shared_net()))),
+                p.bound(),
+            ),
             _ => (Cow::Borrowed(s), 0.0),
         },
         _ => (Cow::Borrowed(s), 0.0),
@@ -1457,7 +1483,7 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
 }
 
 /// Each face's accuracy grown by its asked net's bound from its surface (module doc,
-/// "Revolution and extrusion faces"), or the first operand (0 or 1) whose grown accuracy is not one (the
+/// "Procedural faces as their nets"), or the first operand (0 or 1) whose grown accuracy is not one (the
 /// sum is not finite): that face cannot be asked as its net, so the pair is refused as the
 /// procedural surface itself is ([`SsiError::Procedural`]), never asked at the ungrown
 /// accuracy (row PF1632).
@@ -1473,7 +1499,7 @@ fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
 
 /// `t` with each crossing branch's distance from the intersection, and its pcurves' distance
 /// from the surfaces, widened by `pad`: the asked nets' bounds from the faces' surfaces
-/// (module doc, "Revolution and extrusion faces"). Exact where `pad` is zero.
+/// (module doc, "Procedural faces as their nets"). Exact where `pad` is zero.
 fn widened(mut t: Traced, pad: f64) -> Traced {
     if pad == 0.0 {
         return t;
@@ -1489,6 +1515,27 @@ fn widened(mut t: Traced, pad: f64) -> Traced {
         });
     }
     t
+}
+
+/// A face's accuracy as its net's strips, narrow ends and bands read it, in mm: its own `acc`
+/// plus twice `pad`, its net's bound from its surface (module doc, "Procedural faces as their
+/// nets"): a distance read between two points of the net is one between the face's points
+/// within a pad of each. Rounded up.
+pub(crate) fn net_accuracy(acc: f64, pad: f64) -> f64 {
+    if pad == 0.0 {
+        return acc;
+    }
+    (Ivl::from(acc) + Ivl::from(2.0) * Ivl::from(pad)).hi
+}
+
+/// `room` less twice `pad` (as [`net_accuracy`]), rounded down, and at least 0.
+fn net_room(room: f64, pad: f64) -> f64 {
+    if pad == 0.0 {
+        return room;
+    }
+    (Ivl::from(room) - Ivl::from(2.0) * Ivl::from(pad))
+        .lo
+        .max(0.0)
 }
 
 /// Whether no shell of face `a` (on either side) is one of face `b`'s.
@@ -3942,6 +3989,28 @@ mod tests {
         };
         assert!(boxes_apart([&a, &a], [&uv, &side], 1.4));
         assert!(!boxes_apart([&a, &a], [&uv, &side], 1.6));
+    }
+
+    /// PF1620 (module doc, "Procedural faces as their nets"): a face read on its net takes
+    /// twice the net's bound on its accuracy, rounded up, and the narrow strip's room loses
+    /// as much, rounded down and never below 0; with no bound both are unchanged.
+    #[test]
+    fn a_net_read_carries_its_bound_at_each_end() {
+        assert_eq!(net_accuracy(4e-6, 0.0), 4e-6);
+        assert_eq!(net_room(1e-5, 0.0), 1e-5);
+        let acc = net_accuracy(4e-6, 2.5e-6);
+        assert!(
+            (9e-6..=9e-6 * (1.0 + 4.0 * f64::EPSILON)).contains(&acc),
+            "{acc}"
+        );
+        let room = net_room(1e-5, 2.5e-6);
+        assert!(
+            (5e-6 * (1.0 - 4.0 * f64::EPSILON)..=5e-6).contains(&room),
+            "{room}"
+        );
+        assert_eq!(net_room(1e-5, 6e-6), 0.0);
+        // A draft wall's fit at half the allowance leaves no room on its net.
+        assert!(net_accuracy(5e-6, 5e-6) >= 1e-5);
     }
 
     /// PF1632: a face's accuracy grown by its net's bound is either an accuracy or the pair
