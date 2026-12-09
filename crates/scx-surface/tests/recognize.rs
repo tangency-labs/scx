@@ -198,6 +198,11 @@ fn cone_thresholds() {
     check(&steep, &band, &r, 5.0001e-4);
     let r = rec(&steep, &band, 4.9999e-4).unwrap();
     assert!(matches!(r.surface, Surface::Cone(_)), "{:?}", r.surface);
+    // Row `PF2065`: reversed, the plane still faces the cone's normal.
+    let reversed = Surface::Cone(Cone::new(tilted(), mm(5.0), 1.5, Sense::Reversed).unwrap());
+    let r = rec(&reversed, &band, 5.0001e-4).unwrap();
+    assert!(matches!(r.surface, Surface::Plane(_)), "{:?}", r.surface);
+    check(&reversed, &band, &r, 5.0001e-4);
 }
 
 /// The other analytic kinds are themselves.
@@ -1249,4 +1254,65 @@ fn an_extruded_arc_split_by_simple_knots_is_its_cylinder_on_its_trim() {
         ),
         "{wider:?}"
     );
+}
+
+/// The side band of an extruded rational cubic: the plan's four controls (weights `1, 1/3,
+/// 1/3, 1`) at `z0` and `z1`.
+fn band(plan: [(f64, f64); 4], z0: f64, z1: f64) -> (Surface, Extent2d) {
+    let w = [1.0, 1.0 / 3.0, 1.0 / 3.0, 1.0];
+    let rows: Vec<Vec<[f64; 4]>> = plan
+        .iter()
+        .zip(w)
+        .map(|(&(x, y), w)| vec![[x * w, y * w, z0 * w, w], [x * w, y * w, z1 * w, w]])
+        .collect();
+    homogeneous(
+        &rows,
+        (3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+    )
+}
+
+/// Asserts the normal of `r` at the foot of each of `given`'s points over `over` (a 9 x 9
+/// grid) is within a sixth of a turn of `given`'s own there.
+fn assert_normals_agree(name: &str, given: &Surface, over: &Extent2d, r: &Recognized) {
+    for (uv, p) in grid(given, over, 9) {
+        let n0 = *given.normal(uv, ABOVE).unwrap();
+        let (_, n) = foot_normal(&r.surface, p);
+        assert!(
+            n.dot(n0) > 0.5,
+            "{name}: normal {n:?} against {n0:?} at {uv:?}: {:?}",
+            r.surface
+        );
+    }
+}
+
+/// Row `PF2065` (SolidCraft's #26882, a 0.078 x 0.058 x 0.0104 part in a file stating 0.01):
+/// its side bands, vertical extruded rational cubics 0.010368 tall, lie within the stated 0.01
+/// of the horizontal plane through their middle, so that plane was proved within the accuracy
+/// and replaced faces whose normals are horizontal everywhere: a quarter turn. The bands'
+/// normals are square to the plane's, so their sign against it is never proved and the plane
+/// is refused; each band is then the sphere through its arc (its normals with the band's,
+/// within the band's turn of the sphere's latitude), reversed with it when its plan runs the
+/// other way. The band from the file (#27982), and two half-circle bands on its diameter.
+#[test]
+fn a_band_shorter_than_the_accuracy_is_not_the_plane_across_it() {
+    let (x0, x1, y0, y1): (f64, f64, f64, f64) = (
+        0.237549337276,
+        0.287549337276,
+        -0.431793911029,
+        -0.489293911029,
+    );
+    let (z0, z1) = (-0.0025, 0.007868);
+    let xc = x0 + (y0 - y1).abs();
+    for plan in [
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+        [(x0, y0), (xc, y0), (xc, y1), (x0, y1)],
+        [(x0, y1), (xc, y1), (xc, y0), (x0, y0)],
+    ] {
+        let (s, over) = band(plan, z0, z1);
+        let r = rec(&s, &over, 0.01).unwrap();
+        assert!(!matches!(r.surface, Surface::Plane(_)), "{:?}", r.surface);
+        check(&s, &over, &r, 0.01);
+        assert_normals_agree("band", &s, &over, &r);
+    }
 }

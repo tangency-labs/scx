@@ -62,7 +62,11 @@
 //! the extent to the recognised one. It adds `16 eps` of the frame's size for the rounding of
 //! the frame's axes.
 //!
-//! The normal of the result agrees with the given surface's at the middle of the extent.
+//! The normals of the result agree with the given surface's over the whole extent, proved
+//! ([`agree`], row `PF2065`): the result is reversed where they all oppose, and a candidate
+//! whose normals are not proved to take one side (a band shorter than the accuracy read as
+//! the plane across it, a quarter turn from its own normal) is refused like one the
+//! certificate does not prove.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -92,6 +96,7 @@ use crate::sphere::Sphere;
 use crate::surface::Surface;
 use crate::torus::Torus;
 
+mod agree;
 mod shape;
 
 pub use shape::{RevolvedShape, RuledShape, Rulings, SurfaceShape, surface_shape};
@@ -437,12 +442,13 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
 /// hyperboloid whose meridian `sqrt(s^2 + x^2)` lies within `s` of the chord through its
 /// ends, the meridian being convex); and `16 eps` of the frame's size for rounding. A cone
 /// nearly a cylinder over the generator's heights is that cylinder ([`recognize`]'s closed
-/// form for a cone), adding its own bound. The normal agrees with the given surface's at the
-/// middle of `over`.
+/// form for a cone), adding its own bound. The normals agree with the given surface's over
+/// `over`, proved ([`agree`]).
 ///
 /// `None` for any other surface, a generator that is not straight within `accuracy`, one
 /// whose controls lie on both sides of the axis (the two nappes), one square to the axis (a
-/// plane, which this does not read), or where the bound is beyond `accuracy`.
+/// plane, which this does not read), where the bound is beyond `accuracy`, or where the
+/// normals are not proved to take one side (row `PF2065`).
 #[must_use]
 pub fn recognize_revolution(
     surface: &Surface,
@@ -543,9 +549,18 @@ pub fn recognize_revolution(
     if !(deviation <= acc) {
         return None;
     }
-    let mid = over.mid();
+    // a leaf read with no budget of its own: the sign proof is bounded by its splits
+    let surface = oriented(
+        built,
+        &local,
+        surface,
+        over,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .ok()??;
     Some(Recognized {
-        surface: oriented(built, &local, surface, mid),
+        surface,
         deviation: Length::from_mm(deviation),
     })
 }
@@ -642,8 +657,19 @@ fn nurbs(
                 && let Some(built) = build(kind, &theta, norm)
                 && let Some(deviation) = certify(n, &built, acc, budget, stop)?
             {
-                let mid = Point2::new(over.x_interval().mid(), over.y_interval().mid());
-                let surface = oriented(built.surface, &built.placed.local, whole, mid);
+                // a candidate whose normals are not proved to take one side is refused
+                // (row `PF2065`), as one the certificate does not prove
+                let Some(surface) = oriented(
+                    built.surface,
+                    &built.placed.local,
+                    whole,
+                    over,
+                    budget,
+                    stop,
+                )?
+                else {
+                    break;
+                };
                 return Ok(Some(Recognized {
                     surface,
                     deviation: Length::from_mm(deviation),
@@ -1271,52 +1297,32 @@ fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
     })
 }
 
-/// `built`'s surface, reversed where its normal at the foot of the given surface's middle
-/// point opposes the given normal there.
-fn oriented(built: Surface, local: &Local, given: &Surface, mid: Point2) -> Surface {
-    let Some(n) = given.normal(mid, ABOVE) else {
-        return built;
+/// `built`'s surface, reversed where the given surface's normals oppose its own over the
+/// whole of `over`; `None` where they are not proved to take one side ([`agree`]).
+fn oriented(
+    built: Surface,
+    local: &Local,
+    given: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, SurfaceError> {
+    let Some(forward) = agree::Forward::of(&built, local) else {
+        return Ok(None);
     };
-    let p = given.point(mid);
-    // The kind's forward normal at `p`'s foot: away from the axis, centre or core circle.
-    let forward = match (local, &built) {
-        (Local::Plane, Surface::Plane(k)) => k.frame().z().as_vec(),
-        (Local::Sphere { .. }, Surface::Sphere(k)) => p - k.frame().origin(),
-        (Local::Cylinder { .. }, Surface::Cylinder(k)) => {
-            let z = k.frame().z().as_vec();
-            let w = p - k.frame().origin();
-            w - z * w.dot(z)
-        }
-        (Local::Cone { k: slope, .. }, Surface::Cone(k)) => {
-            let z = k.frame().z().as_vec();
-            let w = p - k.frame().origin();
-            let radial = w - z * w.dot(z);
-            radial
-                .normalized()
-                .map_or(z * -1.0, |r| r.as_vec() - z * *slope)
-        }
-        (Local::Torus { big, .. }, Surface::Torus(k)) => {
-            let z = k.frame().z().as_vec();
-            let w = p - k.frame().origin();
-            let radial = w - z * w.dot(z);
-            let core = radial.normalized().map_or(z * 0.0, |r| r.as_vec() * *big);
-            w - core
-        }
-        _ => return built,
-    };
-    if forward.dot(n.as_vec()) < 0.0 {
-        match built {
+    Ok(match agree::opposed(given, over, forward, budget, stop)? {
+        None => None,
+        Some(false) => Some(built),
+        Some(true) => match built {
             // The plane's normal is its frame's z: the frame turned over, x kept.
             Surface::Plane(k) => {
                 let f = k.frame();
                 Frame::new(f.origin(), f.z().as_vec() * -1.0, f.x().as_vec())
-                    .map_or(Surface::Plane(k), |f| Surface::Plane(Plane::new(f)))
+                    .map(|f| Surface::Plane(Plane::new(f)))
             }
-            other => other.reversed(ParamAxis::U).0,
-        }
-    } else {
-        built
-    }
+            other => Some(other.reversed(ParamAxis::U).0),
+        },
+    })
 }
 
 /// The bound of the deviation of `n` from `built`, proved, or `None` (refuted or not
