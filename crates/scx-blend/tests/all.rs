@@ -98,6 +98,7 @@ mod hole_rim;
 mod hole_rim_mitre;
 mod hole_rim_on_chamfer;
 mod hole_rims_far_apart;
+mod holed_block_round;
 mod hollow;
 mod identify;
 mod insert;
