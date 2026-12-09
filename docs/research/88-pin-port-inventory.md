@@ -67449,3 +67449,25 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-bounded-solve-1 port slice 1 as built (12-06, PF2178): bounded-solve-proof verified, no code
+Ledger group bounded-solve-proof (9 rows, 203 pin loc, #26476 at pin ba1011fe0d). The pin's change: its bounded
+surface-point solve (used only by curve_class's `surface_global_point_solve` under `get_cci_surface_gaps`) may drop a
+candidate beyond its target only with a certified lower bound of the whole domain's distance
+(`surface_solve_distance_lower_bound`), and keeps the candidate otherwise; the caller checks the bound excludes its whole
+acceptance band (`check_target_omission`). The certifier moved from `query::distance_bound` to `surface::distance_bound`
+and took over the goldens' plane bound. Verified first on main 3e7fd7bd3: scx's route was certified already.
+- `Surface::invert` on a NURBS surface (`nurbs_invert`) is a branch and bound that drops a part only by its certified hull
+  bound, so there is no uncertified omission to certify or retain; `get_cci_surface_gaps` was already replaced by
+  `scx_boolean::points::merge`. The four solve rows and `check_target_omission` are replaced by it.
+- `surface_distance_lower_bound` is `Surface::distance_floor` (ported at ledger-offset-10 under the old key);
+  `plane_distance_lower_bound` is its Plane arm in outward-rounded intervals; the wrapper dispatch has no counterpart (scx
+  has no CurveBounded/Step kinds); `validate_distance_request`'s point check is distance_floor's `None`, and its want is a
+  stop goal (`f64::INFINITY` asks for the exhaustive floor), so it is not refused; `pieces_about` is `hull::BezierPatch`.
+- Pin tests in scx form, `scx-surface/tests/bounded_solve.rs` (4): the arch (target 9 excluded by the floor, never past
+  `sqrt(100.25)`; foot exact); the #20483 patch (`matrix_0069`: foot no farther than the witness within 1.847, no floor
+  proves that band empty); all-negative weights (scx refuses the net at construction, its point set has the real foot 2
+  away); a plane far from the origin (floor within rounding of the distance, never more). Not portable: the 15 goldens
+  rows of `intersect_curve_class_p1` (scx has no curve_class unit goldens; its caller is replaced) and
+  `a_target_omission_must_exclude_the_whole_acceptance_band` (a unit of `check_target_omission`, not needed).
+Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
