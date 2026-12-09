@@ -453,11 +453,7 @@ impl Strip {
     pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
             Self::Side(b, _) => b.beyond(bx),
-            Self::Tube(t, _, _) => t.iter().fold(vec![bx], |left, &hole| {
-                left.into_iter()
-                    .flat_map(|x| super::corner::less(x, hole))
-                    .collect()
-            }),
+            Self::Tube(t, _, _) => super::corner::less_all(bx, t),
         }
     }
 

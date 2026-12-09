@@ -1538,6 +1538,130 @@ pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
     .collect()
 }
 
+/// `bx` less every box of `holes`, as few boxes as a sweep across either axis gives
+/// (row `SD249`): the box is cut into slabs at the holes' sides along one axis, each slab's
+/// free stretches across it are what the holes crossing it leave, and a stretch carried on
+/// unchanged from one slab to the next is one box. The axis giving fewer boxes is taken
+/// (`u` on a tie). A tube's pieces along a pcurve leave about two boxes a piece, where
+/// cutting the box by each hole in turn ([`less`]) leaves more. The boxes are disjoint but
+/// for shared sides and cover `bx` less the holes' insides exactly.
+pub(super) fn less_all(bx: Extent2d, holes: &[Extent2d]) -> Vec<Extent2d> {
+    let cut: Vec<Extent2d> = holes
+        .iter()
+        .filter_map(|h| h.intersect(bx))
+        .filter(|h| h.x_min() < h.x_max() && h.y_min() < h.y_max())
+        .collect();
+    if cut.is_empty() {
+        return vec![bx];
+    }
+    fewest([0, 1].map(|axis| swept(bx, &cut, axis, false)))
+}
+
+/// The union of `boxes` as disjoint boxes (but for shared sides), as few as the sweep of
+/// [`less_all`] across either axis gives (row `SD249`): a stretch the boxes cover carried on
+/// unchanged from one slab to the next is one box. Empty boxes are left out.
+pub(super) fn union_of(boxes: &[Extent2d]) -> Vec<Extent2d> {
+    let kept: Vec<Extent2d> = boxes
+        .iter()
+        .copied()
+        .filter(|h| h.x_min() < h.x_max() && h.y_min() < h.y_max())
+        .collect();
+    let Some(hull) = kept.iter().copied().reduce(Extent2d::union) else {
+        return Vec::new();
+    };
+    fewest([0, 1].map(|axis| swept(hull, &kept, axis, true)))
+}
+
+/// The shorter of the two sweeps, the first on a tie.
+fn fewest([by_u, by_v]: [Vec<Extent2d>; 2]) -> Vec<Extent2d> {
+    if by_v.len() < by_u.len() { by_v } else { by_u }
+}
+
+/// The sweep of [`less_all`] along `axis` (0 for `u`), with `boxes` within `bx` and not empty:
+/// the stretches the boxes leave free in each slab, or those they cover when `covered`.
+fn swept(bx: Extent2d, boxes: &[Extent2d], axis: usize, covered: bool) -> Vec<Extent2d> {
+    // (along, across) of a box: its range along the sweep and across it
+    let span = |e: &Extent2d| {
+        if axis == 0 {
+            ((e.x_min(), e.x_max()), (e.y_min(), e.y_max()))
+        } else {
+            ((e.y_min(), e.y_max()), (e.x_min(), e.x_max()))
+        }
+    };
+    let make = |(a0, a1): (f64, f64), (c0, c1): (f64, f64)| {
+        if axis == 0 {
+            Extent2d::from_bounds(a0, c0, a1, c1)
+        } else {
+            Extent2d::from_bounds(c0, a0, c1, a1)
+        }
+    };
+    let (along, across) = span(&bx);
+    let mut cuts: Vec<f64> = boxes
+        .iter()
+        .flat_map(|h| {
+            let (a, _) = span(h);
+            [a.0, a.1]
+        })
+        .chain([along.0, along.1])
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut done = Vec::new();
+    // the stretches open from earlier slabs: (across, where the box began along)
+    let mut open: Vec<((f64, f64), f64)> = Vec::new();
+    for (&s0, &s1) in cuts.iter().zip(cuts.iter().skip(1)) {
+        // the boxes over this slab (every box's sides are cuts, so it covers it whole)
+        let mut over: Vec<(f64, f64)> = boxes
+            .iter()
+            .map(&span)
+            .filter(|(a, _)| a.0 < s1 && a.1 > s0)
+            .map(|(_, c)| c)
+            .collect();
+        over.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // the covered stretches, overlapping ones joined
+        let mut held: Vec<(f64, f64)> = Vec::new();
+        for (c0, c1) in over {
+            match held.last_mut() {
+                Some(last) if c0 <= last.1 => last.1 = last.1.max(c1),
+                _ => held.push((c0, c1)),
+            }
+        }
+        let stretches = if covered {
+            held
+        } else {
+            let mut free = Vec::new();
+            let mut at = across.0;
+            for (c0, c1) in held {
+                if c0 > at {
+                    free.push((at, c0));
+                }
+                at = at.max(c1);
+            }
+            if at < across.1 {
+                free.push((at, across.1));
+            }
+            free
+        };
+        let next: Vec<((f64, f64), f64)> = stretches
+            .into_iter()
+            .map(|f| {
+                (
+                    f,
+                    open.iter().find(|(o, _)| *o == f).map_or(s0, |&(_, b)| b),
+                )
+            })
+            .collect();
+        for &(o, b) in &open {
+            if !next.iter().any(|(f, _)| *f == o) {
+                done.extend(make((b, s0), o));
+            }
+        }
+        open = next;
+    }
+    done.extend(open.into_iter().filter_map(|(o, b)| make((b, along.1), o)));
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2275,6 +2399,90 @@ mod tests {
         }
         assert_eq!(less(whole, bx(5.0, 0.0, 6.0, 1.0)).len(), 1);
         assert!(less(whole, bx(-1.0, -1.0, 5.0, 3.0)).is_empty());
+    }
+
+    /// A tube's pieces along a pcurve (row `SD249`): the box less all of them, swept, tiles
+    /// the box with the holes, with no area twice and nothing inside a hole, in about two
+    /// boxes a piece where cutting by each piece in turn leaves more; their union, swept,
+    /// tiles the holes in fewer boxes than the pieces; overlapping holes, holes past the box
+    /// and none at all are taken too.
+    #[test]
+    fn a_box_less_a_tubes_pieces_and_their_union_are_tiled_in_few_boxes() {
+        let bx = |a: f64, b: f64, c: f64, d: f64| {
+            Extent2d::from_bounds(a, b, c, d).unwrap_or_else(|| panic!("a box"))
+        };
+        let area = |e: &Extent2d| (e.x_max() - e.x_min()) * (e.y_max() - e.y_min());
+        let meet = |p: &Extent2d, q: &Extent2d| p.intersect(*q).map_or(0.0, |z| area(&z).max(0.0));
+        let whole = bx(0.0, 0.0, 10.0, 4.0);
+        // a tube along a diagonal pcurve as `tube` lays it: each run's box overlapping the
+        // last, the last past the box, made disjoint by cutting each by those before
+        let stairs = (0..12).fold(Vec::<Extent2d>::new(), |done, i| {
+            let x = f64::from(i);
+            let fresh = done
+                .iter()
+                .fold(vec![bx(x, 0.3 * x, x + 1.4, 0.3 * x + 0.6)], |l, &d| {
+                    l.into_iter().flat_map(|y| less(y, d)).collect()
+                });
+            done.into_iter().chain(fresh).collect()
+        });
+        let overlapping = [
+            bx(1.0, 1.0, 3.0, 2.0),
+            bx(2.0, 1.5, 4.0, 3.0),
+            bx(-1.0, 3.5, 11.0, 5.0),
+        ];
+        for holes in [&stairs[..], &overlapping[..], &[]] {
+            let parts = less_all(whole, holes);
+            let union = union_of(holes);
+            // every cell middle of a fine grid lies in one part, or in a hole and no part,
+            // and in one box of the holes' union where it is in a hole
+            let n = 400;
+            for i in 0..n {
+                for j in 0..n {
+                    let (x, y) = (
+                        10.0 * (f64::from(i) + 0.5) / f64::from(n),
+                        4.0 * (f64::from(j) + 0.5) / f64::from(n),
+                    );
+                    let inside = |e: &Extent2d| {
+                        e.x_min() < x && x < e.x_max() && e.y_min() < y && y < e.y_max()
+                    };
+                    let held = parts.iter().filter(|p| inside(p)).count();
+                    let holed = holes.iter().any(inside);
+                    assert_eq!(held, usize::from(!holed), "({x}, {y})");
+                    let unite = union.iter().filter(|p| inside(p)).count();
+                    assert_eq!(unite, usize::from(holed), "({x}, {y}) in the union");
+                }
+            }
+            for (i, p) in parts.iter().enumerate() {
+                assert!(
+                    p.x_min() >= 0.0 && p.x_max() <= 10.0 && p.y_min() >= 0.0 && p.y_max() <= 4.0
+                );
+                for q in &parts[i + 1..] {
+                    assert_eq!(meet(p, q), 0.0, "{p:?} {q:?}");
+                }
+                for h in holes {
+                    assert_eq!(meet(p, h), 0.0, "{p:?} in {h:?}");
+                }
+            }
+        }
+        let turns = stairs.iter().fold(vec![whole], |left, &h| {
+            left.into_iter().flat_map(|x| less(x, h)).collect()
+        });
+        let swept = less_all(whole, &stairs);
+        assert!(swept.len() <= 2 * 12 + 1, "{}", swept.len());
+        assert!(
+            swept.len() < turns.len(),
+            "{} against {}",
+            swept.len(),
+            turns.len()
+        );
+        assert_eq!(less_all(whole, &[]), [whole]);
+        assert!(
+            union_of(&stairs).len() < stairs.len(),
+            "{} {}",
+            union_of(&stairs).len(),
+            stairs.len()
+        );
+        assert!(union_of(&[]).is_empty());
     }
 
     #[test]
