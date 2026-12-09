@@ -71271,3 +71271,51 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
+
+## faces-cross-wedge-1 slice 1 as built (12-06, area-faces-cross-wedge-1-1): PF2547, the check scores a boundary by its foot's depth on a curved face too
+
+**The cause is in the check, not the geometry.** pt-d759922e (union, #17595's corner with the slab
+0.05 out) built at the pin's volume, but it failed Full with FacesCross F11 (corner face 6) x F16
+(slab wall B), depth [9.137e-3, 2.76e-2] against an allowance of 9.134e-3, on the
+coincident-surface path. The truth was computed independently, from face 6's spline and its top
+edge's curve in the operand record (closest point by search, not scx code). The witness
+(-120.983, 157.902, -38.95) on e38 lies 9.129e-3 off face 6's surface, and its foot lies 4.5e-4
+from F11's own top edge e22. Its depth in F11 is therefore at most 4.5e-4. F11 and F16 share e39
+(the section) and e23 (e18's 0.057 stretch on B), and they cover opposite sides of them. e38 is
+the top edge of B's hole, shared with face 4 (the bulge's top). It leaves v15 about 1.9 degrees
+from e22, with a thin wedge of face 4 between the two edges. Nothing overlaps. On a curved face
+the check scored the point by its distance in space to F11's edges (9.140e-3), and that distance
+carries the point's height off the surface. The plane case already scored the foot's depth
+(PF2399 slice 2).
+
+**What changed.** For a curved face, `Pair::score`'s `Target::Against` lowers the score's lower
+end to the foot's signed distance (`sd_k(q)`, `q` the point's foot as `face_uv` gives it; new
+`Pair::sd_foot`). The upper end stays `sd_k(p)`, and so does every piece's upper bound grown from
+it. The foot map is not 1-Lipschitz on a curved face, and `sd_k(p)` is at least the least of the
+two, so no Clean verdict can move. An Over can become Open. d759922e now reads warned (FacesCross
+undecided at Precision, beside its old PcurveOffEdge warnings) and comes off checks::KNOWN.
+Deciding it Clean needs the foot's depth bounded over a piece (a certified curvature bound and a
+ball proof): that is PF2565 (L), ruled 12-09 as option B.
+
+**Results.** All check suites in the full scx-difftest run (one host, base main vs head, same
+base): verdict counts are unchanged except booleans_pin_tests (1059/54/2 -> 1059/55/1, the d759922e
+move). blend 256/7/1, booleans 315/15/0, defeature 120/4/0, fillets_bt 145/7/0, fillets 281/21/0,
+fillets_pin_tests 1254/50/0, offset 91/0/0 and rig 873/40/1 all stay the same, so no other body's
+verdict moved.
+
+**Tests.** scx-check `cross::tests::a_boundary_beside_a_curved_face_s_edge_is_scored_by_its_foot`:
+a line beside a cylinder wall's rim, 0.95 allowances off the wall with its foot 0.4 allowances
+inside, is no longer Over (it was Over before the fix, checked by reverting the fix); a line half
+an allowance off the wall and three inside still crosses. None removed.
+
+sampled: none. retries: none. solidcore bugs: none (scx's own check). pin-shape: none.
+Mapping: none (scx's own check; no pin function).
+retries: none. slow-downs: one extra boundary distance per point scored against a curved face of
+a coincident pair (`// perf:` at the site). d759922e's check went from 1.5 s to 12.6 s, alone in
+one lane; under the full run's load it was 41 s (SD291). Check-time sums are wall seconds from
+the full scx-difftest run on one host, base -> head, with the head rerun on a newer main in
+brackets: blend 64 -> 60 (70), booleans 485 -> 640 (567), booleans_pin_tests 1024 -> 1242 (995),
+defeature 22 -> 34 (25), fillets_bt 209 -> 224 (204), fillets 562 -> 596 (557),
+fillets_pin_tests 800 -> 907 (816), offset 2 -> 3 (2), rig 580 -> 659 (617). The two head runs
+differ by up to 20%, so these sums are mostly load noise. fillets_pin_tests alone, on the newer
+main: 338 -> 365 s (+8%, one run each).
