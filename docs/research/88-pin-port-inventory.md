@@ -69576,9 +69576,14 @@ ledger rows move.
   reads every cell of F10's band at every reach up to 0.119. The pin's `smooth_pole_boundary`
   gamma(64) rejects F10's pole, so the reader goes past the pin (12-09 PF2503 ruling: a certified
   bound read from the net, no tolerance raised).
-- PF2503 band change (a): `band.rs` takes a band proved only by dropping failing end pieces also at
-  a smooth joint (`refused_unbanded || smooth`, both sites). The dropped runs end at the corner
-  balls at V10 and V12.
+- PF2503 band change (a): `band.rs` also takes a band proved only by dropping failing end pieces at
+  a smooth joint that ends where a face's NURBS side collapses to the vertex and
+  `corner::pole_at_foot` reads it (`refused_unbanded || at_pole()`, both sites; new
+  `corner::pole_side_at`, read lazily and only when a Failing verdict comes up). The dropped runs end
+  at the corner balls at V10 and V12. CI on the first version, `|| smooth` at every smooth joint,
+  failed `touching_flat::a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii` at r 11
+  (sphere ball F29/F30 refused, where main's whole ask decided it). The narrowing is decided up front
+  from the geometry; it is not a retry.
 - Why edge_ball declined edge 21 at both ends: its band bound `acc (1 + 2 g)`, `g` the larger
   face's `sqrt(1 + |grad h|^2)`, is at least `3 acc`; with the trims measured within 3.33e-6 that is
   0.999 of the 1e-5 allowance, so V12 missed by 0.3% (g 1.0063) and V10 by far (g 288: F10's
@@ -69601,11 +69606,11 @@ ledger rows move.
   within its spread" and "read within the insertion bound".
 sampled: none. retries: none. slow-downs: SD281 (instructions:u, best of 3, one pinned core,
 against main 58f5f8ff). `rig_1207_together_corner_rims_are_decided` (round + check) went from 58.63G
-to 132.36G (2.26x): main refused F7/F10 at its first whole ask, and the branch decides the pair. In
+to 132.36G (2.26x; 132.42G re-taken after the `at_pole` narrowing): main refused F7/F10 at its first whole ask, and the branch decides the pair. In
 the branch profile the SSI asks over the dropped runs and the rest of the band take about 25-30%,
 band `fitted` / `image_tangent` about 10%, and `corner::local` + `pole_read` about 2-4%. The other
 rig 1207/1525 tests moved by +0.01% or less. The scx-check `cross::corner::` unit tests went from
 429.8M to 593.1M (+38%), from the corner-form pole reading. The band change can take more
 dropped-run bands at smooth joints elsewhere, which means more corner balls and asks there; the
 coordinator's case-cost run measures it. The `// perf: SD281` comment at band.rs's failing-band site
-lands with the next slice. solidcore bugs: none. pin-shape: none.
+is in. solidcore bugs: none. pin-shape: none.

@@ -470,6 +470,13 @@ fn leaving(
     })
 }
 
+/// Whether face `f` (read as `s`) is a net with a side collapsed to `vertex` that is read by
+/// its pole factor there ([`pole_at_foot`], Reader A): the corner ball at `vertex` reads that
+/// face from its factor (row `PF2503`).
+pub(super) fn pole_side_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
+    matches!(s, Surface::Nurbs(_)) && foot(f, vertex).is_some_and(|x| pole_at_foot(s, x).is_some())
+}
+
 /// The foot of `vertex` on face `f`: the parameters, on the out edge's pcurve, of the first
 /// pass of the face's loops through it; `None` where no loop passes it or that edge has no
 /// pcurve.

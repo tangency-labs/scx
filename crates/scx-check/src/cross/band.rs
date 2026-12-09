@@ -179,11 +179,14 @@
 //! there, whose hole takes them out of the asks where the ball is proved (`corner` module
 //! doc, "Spheres": the ball at a pole is read on the sphere turned so the vertex is on its
 //! equator). A band proved so is taken only where no count proves one without such drops,
-//! and only where a face is a blend's procedural surface or the edge is a smooth joint:
-//! without the band a procedural pair is refused before anything is asked, and a pair whole
-//! along a smooth joint is asked across the joint itself, where the faces touch all along
-//! (row `PF2503`: rig 1207's F7 and F10, whose whole ask the intersector refuses at the
-//! joint's pole end; the dropped runs end at corner balls, which decide them). Elsewhere the
+//! and only where a face is a blend's procedural surface or the edge is a smooth joint ending
+//! where a face's net side collapses to the vertex, read there by its pole factor: without
+//! the band a procedural pair is refused before anything is asked, and a pair whole along
+//! such a joint is asked across the joint up to the pole (row `PF2503`: rig 1207's F7 and
+//! F10, whose whole ask the intersector refuses at the joint's pole end; the dropped runs
+//! end at corner balls, which read the net by its factor and decide them). Not at every
+//! smooth joint: a round's ball against its neighbour (`touching_flat` at radius 11) is
+//! decided whole, and its dropped runs' asks are refused. Elsewhere the
 //! pair is asked whole as before (sphere against torus at the same balls: the whole ask
 //! decides it, the dropped runs' asks beside the joint do not). Decided at each count from
 //! the pieces before anything is asked, never after a refusal.
@@ -1087,9 +1090,24 @@ fn band_of(
         [None; 2]
     };
     let mut first = None;
+    // A smooth joint ending where a face's net side collapses to the vertex, read there by
+    // its pole factor (row `PF2503`), read only where a failing band comes up.
+    let pole_end = OnceCell::new();
+    let at_pole = || {
+        *pole_end.get_or_init(|| {
+            smooth
+                && [edge.start().id(), edge.end().id()].into_iter().any(|v| {
+                    faces
+                        .iter()
+                        .zip(surfaces)
+                        .any(|(f, s)| super::corner::pole_side_at(*f, s, v))
+                })
+        })
+    };
     // The first band proved only by dropping end pieces whose pairs fail (module doc,
     // "Failing ends"): taken where no count proves one without, and only where a face is
-    // procedural (`refused_unbanded`, above) or the edge a smooth joint (row `PF2503`);
+    // procedural (`refused_unbanded`, above) or the edge is a smooth joint ending at a net's
+    // collapsed side (`at_pole`, row `PF2503`);
     // elsewhere the pair is asked whole as before, which its dropped runs' asks may not
     // decide.
     let mut failing = None;
@@ -1111,8 +1129,11 @@ fn band_of(
         // for one proved without, and the dropped runs leave corner-ball asks; with the balls
         // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
         // `touching_flat` costs up to 2.4 s more at some radii (row PF2297).
+        // perf: SD281, a smooth joint ending at a net's collapsed side (`at_pole`) takes the
+        // failing band too, and its dropped runs' asks decide what was refused whole: rig
+        // 1207's `together` case costs 2.26x main.
         if let Verdict::Failing(tubes, stretches) = v {
-            if refused_unbanded || smooth {
+            if refused_unbanded || at_pole() {
                 failing.get_or_insert((n, tubes, stretches));
             }
         } else if let Verdict::Proved(tubes, stretches) = v {
@@ -1210,7 +1231,7 @@ fn band_of(
     // A graded cut drops for failing pairs only where the band first proved may (above).
     let finer = match graded_band {
         Verdict::Proved(t, st) => Some((t, st)),
-        Verdict::Failing(t, st) if refused_unbanded || smooth => Some((t, st)),
+        Verdict::Failing(t, st) if refused_unbanded || at_pole() => Some((t, st)),
         Verdict::Failing(..) | Verdict::Not => None,
     };
     if let Some((finer, finer_stretches)) = finer {
