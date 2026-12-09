@@ -5790,3 +5790,88 @@ fn a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds() {
     .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 16, 894.466_910_412_561);
 }
+
+/// Row `PF2424`: the probe body of blend-rails-3, only `A`, `B` and `K` rounded (`ra`, `rb`,
+/// `rk`). `notch`: `box_diff_cyl`'s block `[-5, 5]^3` less the octant `[0, 6]^3`, `T` its top
+/// `z = 5`, `A` along `x` and `B` along `y` there, `K` the notch's upright edge. `curved` /
+/// `sphere`: `curved_step` / `sphere_step`'s body (side radius `rr`), `A` the side's edge
+/// on `y = 1`, `B` its edge on `z = 0`, `K` the step's edge along `x`.
+fn three_rounds(shape: &str, rr: f64, [ra, rb, rk]: [f64; 3]) -> Result<Brep, String> {
+    let b0 = bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]);
+    let (b, ends) = if shape == "notch" {
+        let b = minus(&b0, &bx([0.0, 0.0, 0.0], [6.0, 6.0, 6.0]));
+        (b, [[2.5, 0.0, 5.0], [0.0, 2.5, 5.0], [0.0, 0.0, 2.5]])
+    } else {
+        let sphere = shape == "sphere";
+        let side = if sphere {
+            scx_make::sphere(
+                &frame(5.0 - rr, 0.0, 0.0),
+                mm(rr),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .body
+        } else {
+            cyl([5.0 - rr, 0.0, -6.0], rr, 12.0)
+        };
+        let b = minus(
+            &op(&b0, &side, BooleanOp::Intersect),
+            &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]),
+        );
+        let x =
+            |y: f64, z: f64| 5.0 - rr + (rr * rr - y * y - if sphere { z * z } else { 0.0 }).sqrt();
+        (
+            b,
+            [
+                [x(1.0, 2.5), 1.0, 2.5],
+                [x(3.0, 0.0), 3.0, 0.0],
+                [2.5, 1.0, 0.0],
+            ],
+        )
+    };
+    let mut asks = Vec::with_capacity(3);
+    for (p, r) in ends.into_iter().zip([ra, rb, rk]) {
+        let e = edge_at(&b, p).map_err(|e| format!("{e:?}"))?;
+        asks.push(round(&[e], r));
+    }
+    blend_body(&b, &asks, &BlendOptions::default())
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+}
+
+/// Row `PF2424`: two convex rounds of different radii (`A` 0.1, `B` 2) about a concave round
+/// `K` (0.05) at a vertex where every edge is rounded: the pin's one call fills the corner as
+/// its concave N x N corner, so the gate sends it there up front, and on rails of two sizes
+/// the corner face is the pin's fill (the exact fill bulged: face area 3.7 against the pin's
+/// 1.14 on the same four sides, ruling 12-09; PF2448 holds its fix). It was refused at a smooth
+/// vertex of BL11's second pass on the curved sides, and built by BL32's wrap on the plane
+/// notch at 870.742943367315. A solid with no findings, within `2e-5` of the pin's volume
+/// (ba1011fe0d probe; the corner face's interior is not the pin's): cylinder 20 +1.25e-5, 8
+/// +6.2e-6, sphere 20 +1.72e-5, notch +6.1e-6. With `A` and `B` one radius (notch 0.5) the
+/// exact fill stays, at the pin's volume.
+#[test]
+fn two_convex_rounds_of_two_radii_about_a_concave_round_take_the_pins_fill() {
+    for (shape, rr, radii, pin) in [
+        ("curved", 20.0, [0.1, 2.0, 0.05], 880.719_247_150_380),
+        ("curved", 8.0, [0.1, 2.0, 0.05], 854.370_573_169_510),
+        ("sphere", 20.0, [0.1, 2.0, 0.05], 863.087_092_697_789),
+        ("notch", 0.0, [0.1, 2.0, 0.05], 870.715_356_365_052),
+        ("notch", 0.0, [0.5, 0.5, 0.5], 874.733_849_142_708),
+    ] {
+        let at = format!("{shape} {rr} {radii:?}");
+        let done = three_rounds(shape, rr, radii).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let doc = Document::default();
+        let f = scx_check::check(
+            &done,
+            &mut PlainCx::new().cx(&doc),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{at}");
+        assert!(f.is_clean(), "{at}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 2e-5 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+    }
+}
