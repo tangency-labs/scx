@@ -61,6 +61,23 @@
 //! allowance of the tangent plane, so the band is graded to there and the asks left near `V`
 //! meet faces that part by about the allowance. Sizing only: nothing is proved from it.
 //!
+//! **A face collapsed to the vertex** (row `PF2382`, Reader A; its adversarial review of
+//! 12-09). A NURBS patch with a side collapsed to `V` (a
+//! setback corner's patch, PF2377) has `S_u x S_v = 0` there, so neither its Hessian nor its
+//! normal is read at its foot. Where the side is a smooth exact pole of one span across
+//! ([`scx_nurbs_surface::PoleFactor`], [`pole_at_foot`]), the face is read from its factor
+//! `S - A = λ R` instead ([`pole_read`]): the plane is the pole's own (its `n`, the limit of
+//! the normals), over which the face's height is within `c ρ² + lean ρ` of zero about the
+//! pole, `c` enclosed over cells of the band ([`PoleFactor::plane_reading_over`]); its
+//! orientation and gradient come from `m~` ([`PoleFactor::reduced_over`]), which is along
+//! `S_u x S_v` wherever `λ > 0` and proved of one sign along `n` over every cell. That gives
+//! the face's sector orientation, its slope over the ball, `2 max |c|` for the inner disc's
+//! lift (the linear part `lean r` added to the apexes' offset), and its gradient for the
+//! apart cone. Any cell not read, the `λ` bound past the band, or the fan turning a whole turn
+//! leaves the corner open. The tangent case is not read (it needs both faces expanded about
+//! the pole): undecided. Both faces collapsed: open. [`widest`] does not read it (its sizing
+//! stays on the faces' own charts, and a vanishing face's as it is).
+//!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
 //! another, neither a seam nor collapsed (a collapsed edge at `V`, a sphere's pole, is part
 //! of the vertex: the pass runs from the use before it to the use after it, row `PF2297`);
@@ -136,9 +153,11 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
@@ -172,7 +191,7 @@ pub(super) enum Local {
 }
 
 /// A set of directions in the plane, as bins round a turn.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Dirs(Vec<bool>);
 
 impl Dirs {
@@ -664,13 +683,29 @@ fn meet_reach(
     [fa, fb]: [Point2; 2],
     frame: [Vec3; 3],
     beat: f64,
+    [ka, kb]: [Option<f64>; 2],
 ) -> Option<(f64, f64)> {
-    let ha = hessian(sa, oa, fa, beat, frame)?;
-    let hb = hessian(sb, ob, fb, beat, frame)?;
+    // A face read by its pole factor (module doc, "A face collapsed to the vertex") sizes
+    // with `2 max |c|` in every entry: its height is `c(θ) ρ²` about the pole, sizing only.
+    let pole = |k: f64| {
+        let x = Ivl::new(-2.0 * k, 2.0 * k);
+        [x, x, x]
+    };
+    let ha = match ka {
+        Some(k) => pole(k),
+        None => hessian(sa, oa, fa, beat, frame)?,
+    };
+    let hb = match kb {
+        Some(k) => pole(k),
+        None => hessian(sb, ob, fb, beat, frame)?,
+    };
     let [m0, m1, m2] = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
     let k = (m0.mag() * m0.mag() + 2.0 * m1.mag() * m1.mag() + m2.mag() * m2.mag()).sqrt();
-    let nb = sb.normal(fb, [Approach::Above; 2])?.as_vec();
     let [e1, e2, n] = frame;
+    let nb = match kb {
+        Some(_) => n,
+        None => sb.normal(fb, [Approach::Above; 2])?.as_vec(),
+    };
     let (gx, gy) = (nb.dot(e1), nb.dot(e2));
     let g = (gx * gx + gy * gy).sqrt() / nb.dot(n).abs();
     let reach = 2.0 * beat / (g + (g * g + 2.0 * k * beat).sqrt());
@@ -873,7 +908,7 @@ pub(super) fn local(
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
-    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex) else {
+    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true) else {
         return Local::Open;
     };
     let [sa, sb] = at.surfaces([sa, sb]);
@@ -882,13 +917,32 @@ pub(super) fn local(
         feet,
         own,
         frame: [e1, e2, n],
+        ref poles,
         ..
     } = at;
     // The ball (module doc, "The ball"): past the rim angle's radius and four times the
     // reach out to which the faces may stay within the claim and allowance of each other,
     // cut to the nearest boundary edge that does not end at the vertex.
     let beat = claim + allowed;
-    let Some((reach, kappa)) = meet_reach([sa, sb], own, feet, [e1, e2, n], beat) else {
+    // A face read by its pole factor sizes from its reading over the same reach (sizing only;
+    // every cell read, else the corner is open).
+    let mut sized = [None, None];
+    for (k, (p, (s, o, foot))) in poles
+        .iter()
+        .zip([(sa, own[0], feet[0]), (sb, own[1], feet[1])])
+        .enumerate()
+    {
+        if let Some(p) = p {
+            let off = (s.point(foot) - v).length();
+            let Some(read) = pole_read(s, p, o, beat + off) else {
+                return Local::Open;
+            };
+            if let Some(x) = sized.get_mut(k) {
+                *x = Some(read.kmax);
+            }
+        }
+    }
+    let Some((reach, kappa)) = meet_reach([sa, sb], own, feet, [e1, e2, n], beat, sized) else {
         return Local::Open;
     };
     #[allow(clippy::cast_precision_loss)]
@@ -920,11 +974,37 @@ pub(super) fn local(
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
     let mut slope = 1.0_f64;
+    // The pole face's linear part, over the ball: within `lean r` of its quadratic bound.
+    let mut lean_lift = 0.0_f64;
     for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
         .into_iter()
         .enumerate()
     {
         let reach_k = r + (s.point(foot) - v).length();
+        if let Some(p) = poles.get(k).and_then(Option::as_ref) {
+            // Reader A (module doc, "A face collapsed to the vertex"): orientation and gradient
+            // from `m~`, the height within `kmax ρ² + lean ρ` of the plane about the pole; a
+            // fan turning a whole turn or more is not a graph over the plane.
+            let Some(read) = pole_read(s, p, o, reach_k) else {
+                return Local::Open;
+            };
+            if read.dirs.0.iter().all(|&x| x) {
+                return Local::Open;
+            }
+            hmag = hmag.max(2.0 * read.kmax);
+            lean_lift = lean_lift.max(read.lean * reach_k);
+            let (gx, gy) = read.grad;
+            let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+            slope = slope.max(steep);
+            if let (Some(c), Some(g), Some(l)) =
+                (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k))
+            {
+                *c = read.up;
+                *g = (gx, gy);
+                *l = steep * (s.point(foot) - v).length();
+            }
+            continue;
+        }
         let Some(bx) = chart_box(s, o, foot, reach_k) else {
             return Local::Open;
         };
@@ -977,12 +1057,15 @@ pub(super) fn local(
     ) else {
         return Local::Open;
     };
+    // The pole face's linear part goes with the apexes' offset: it lifts every point of the
+    // ball by at most `lean r` past the quadratic bound (zero without a pole face).
     let mut e = pa
         .edges
         .iter()
         .chain(&pb.edges)
         .map(|x| x.1)
-        .fold(0.0_f64, f64::max);
+        .fold(0.0_f64, f64::max)
+        + lean_lift;
     // The inner disc (module doc, "The inner disc"): the widest radius `x` past the apexes'
     // offset `e` whose bound `(x + hmag x^2 / 2 + e + gap)(1 + 16 eps)` is within the
     // allowance, the larger root of `hmag x^2 / 2 + x = room'`, rounded down.
@@ -1041,7 +1124,12 @@ pub(super) fn local(
         e = e.max((lifts[0] + lifts[1]) / least);
         false
     } else {
-        // Not apart: the common tangency nearest the feet is the apex.
+        // Not apart: the common tangency nearest the feet is the apex. A face read by its
+        // pole factor has no Taylor form about it (both faces would be expanded about the
+        // pole, review condition 7, not built): undecided.
+        if poles.iter().any(Option::is_some) {
+            return Local::Tangent { vertex, at: v, r };
+        }
         let Some((ta, tb)) = general::tangency([sa, sb], feet) else {
             return Local::Tangent { vertex, at: v, r };
         };
@@ -1151,6 +1239,9 @@ struct At {
     /// A face's surface charted afresh about the vertex ([`regular_chart`], a sphere's);
     /// `None` where the face's own is read.
     charts: [Option<Surface>; 2],
+    /// A face read by its pole factor at the vertex ([`pole_at_foot`], Reader A); the plane is
+    /// then that pole's.
+    poles: [Option<PoleFactor>; 2],
 }
 
 impl At {
@@ -1197,9 +1288,29 @@ fn at_vertex(
     [a, b]: [Face<'_>; 2],
     [sa, sb]: [&Surface; 2],
     vertex: VertexId,
+    read_poles: bool,
 ) -> Option<At> {
     let v = body.vertex(vertex)?.point();
     let mut feet = [foot(a, vertex)?, foot(b, vertex)?];
+    let poles = if read_poles {
+        [pole_at_foot(sa, feet[0]), pole_at_foot(sb, feet[1])]
+    } else {
+        [None, None]
+    };
+    if let [Some(_), Some(_)] = &poles {
+        return None;
+    }
+    if let Some(p) = poles.iter().flatten().next() {
+        let [e1, e2, n] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
+        return Some(At {
+            v,
+            feet,
+            own: [a.uv_box(), b.uv_box()],
+            frame: [e1, e2, n],
+            charts: [None, None],
+            poles,
+        });
+    }
     let mut own = [a.uv_box(), b.uv_box()];
     let mut charts = [None, None];
     for (k, s) in [sa, sb].into_iter().enumerate() {
@@ -1225,7 +1336,219 @@ fn at_vertex(
         own,
         frame: [e1, n.cross(e1), n],
         charts,
+        poles,
     })
+}
+
+/// The one smooth exact pole of `s` whose side holds `foot` (Reader A, row `PF2382`): `s` a
+/// NURBS surface, `foot`'s parameter across that pole's side its end. `None` where none does,
+/// or two do (a foot at a corner of two collapsed sides).
+fn pole_at_foot(s: &Surface, foot: Point2) -> Option<PoleFactor> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let mut on = net.pole_factors().into_iter().filter(|p| {
+        let c = match p.across() {
+            ParamAxis::U => foot.x,
+            ParamAxis::V => foot.y,
+        };
+        c == p.end()
+    });
+    let one = on.next()?;
+    on.next().is_none().then_some(one)
+}
+
+/// How many cells along its side a pole's band is read over ([`pole_read`]). A choice of
+/// method: each cell's reading is an enclosure, and a cell not read leaves the corner open.
+const POLE_CELLS: u32 = 32;
+
+/// The runs `[0, λ1]` from a pole's side [`pole_read`] tries, shortest first.
+const POLE_RUNS: [f64; 5] = [1.0 / 256.0, 1.0 / 64.0, 1.0 / 16.0, 1.0 / 4.0, 1.0];
+
+/// Whether every point of `s` over `bx` lies past `reach` of `c`, from image enclosures of
+/// `bx` halved up to [`NEAR_HALVINGS`] times each way (the cells left at the last halving
+/// must each be proved past). A sizing search over proved boxes: no claim but each cell's.
+fn past_reach(s: &Surface, bx: [Ivl; 2], c: Point3, reach: f64) -> bool {
+    let Some(bx) = Extent2d::from_bounds(bx[0].lo, bx[1].lo, bx[0].hi, bx[1].hi) else {
+        return false;
+    };
+    let mut cells = vec![(bx, 0_u32)];
+    while let Some((cell, depth)) = cells.pop() {
+        let past = s.box_over(cell).is_some_and(|img| {
+            let b = [
+                Ivl::new(img.x_min(), img.x_max()),
+                Ivl::new(img.y_min(), img.y_max()),
+                Ivl::new(img.z_min(), img.z_max()),
+            ];
+            box_lower(c, &b) > reach
+        });
+        if past {
+            continue;
+        }
+        if depth >= NEAR_HALVINGS {
+            return false;
+        }
+        let m = cell.mid();
+        for (x0, y0, x1, y1) in [
+            (cell.x_min(), cell.y_min(), m.x, m.y),
+            (m.x, cell.y_min(), cell.x_max(), m.y),
+            (cell.x_min(), m.y, m.x, cell.y_max()),
+            (m.x, m.y, cell.x_max(), cell.y_max()),
+        ] {
+            if let Some(q) = Extent2d::from_bounds(x0, y0, x1, y1) {
+                cells.push((q, depth + 1));
+            }
+        }
+    }
+    true
+}
+
+/// What a face read by its pole factor gives the ball (module doc, "A face collapsed to the
+/// vertex"), over every point of the face within the reach of the pole `A`.
+#[derive(Clone, Debug)]
+struct PoleRead {
+    /// `max |c|`: the height over the plane is within `kmax ρ²` (and `lean ρ`) of zero.
+    kmax: f64,
+    /// The height's linear part ([`scx_nurbs_surface::PlaneReading::lean`]), largest.
+    lean: f64,
+    /// The height's gradient over the plane, enclosed (widened by `lean`).
+    grad: (Ivl, Ivl),
+    /// The surface's own normal `S_u x S_v` along `n` (from `m~`, of one sign everywhere).
+    up: bool,
+    /// The fan's directions in the plane: the union of the cells' direction cones. Where it
+    /// misses a direction the fan turns less than a turn (`P`'s direction is continuous along
+    /// the side and never passes the missed one).
+    dirs: Dirs,
+}
+
+/// The pole face's reading over the parts of its band within `reach` of the pole (module doc,
+/// "A face collapsed to the vertex"): the band along the side (cut to the face's own uv box
+/// `own`) cut into [`POLE_CELLS`]; each cell is read first across the whole band for the
+/// least `|P|`, so that its points within `reach` of `A` have `λ <= reach / min |P|`
+/// (`ρ = λ |P|`, and a point within `reach` of `A` is within it in the plane), then over that
+/// run of `λ`: the plane reading (`ratio`, `lean`, the direction hull) and `m~`, its sign along
+/// `n` and the gradient `-(m~ . e1, m~ . e2) / (m~ . n)`. With one span across (an exact
+/// pole) every point of the face is on the band. `None`, and the corner open, where a cell
+/// is not read (no reading, `|P|` not kept from zero), the `λ` bound passes 1, or `m~ . n`
+/// is not of one sign over every cell (review conditions 4, 5).
+fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
+    let apex = s.point(Point2::new(
+        match p.across() {
+            ParamAxis::U => p.end(),
+            ParamAxis::V => p.factor().domain().x_min(),
+        },
+        match p.across() {
+            ParamAxis::U => p.factor().domain().y_min(),
+            ParamAxis::V => p.end(),
+        },
+    ));
+    let (b0, b1) = p.band();
+    let high = p.end() == b1;
+    let into = if high {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let dom = p.factor().domain();
+    let (along_lo, along_hi) = match (p.across(), own) {
+        (ParamAxis::U, Some(o)) => (dom.y_min().max(o.y_min()), dom.y_max().min(o.y_max())),
+        (ParamAxis::V, Some(o)) => (dom.x_min().max(o.x_min()), dom.x_max().min(o.x_max())),
+        (ParamAxis::U, None) => (dom.y_min(), dom.y_max()),
+        (ParamAxis::V, None) => (dom.x_min(), dom.x_max()),
+    };
+    if along_hi.is_nan() || along_hi < along_lo {
+        return None;
+    }
+    let box_of = |along: Ivl, across: Ivl| match p.across() {
+        ParamAxis::U => ([across, along], [into, Approach::Above]),
+        ParamAxis::V => ([along, across], [Approach::Above, into]),
+    };
+    let [e1, e2, n] = p.frame();
+    let (ie1, ie2, ien) = (
+        Vec3::new(e1[0], e1[1], e1[2]),
+        Vec3::new(e2[0], e2[1], e2[2]),
+        Vec3::new(n[0], n[1], n[2]),
+    );
+    let (ie1, ie2, ien) = (iv(ie1), iv(ie2), iv(ien));
+    let dot3 = |m: [Ivl; 3], e: Vec3<Ivl>| m[0] * e.x + m[1] * e.y + m[2] * e.z;
+    let h = b1 - b0;
+    let mut out: Option<PoleRead> = None;
+    let step = (along_hi - along_lo) / f64::from(POLE_CELLS);
+    for i in 0..POLE_CELLS {
+        let lo = along_lo + step * f64::from(i);
+        let hi = if i + 1 == POLE_CELLS {
+            along_hi
+        } else {
+            along_lo + step * f64::from(i + 1)
+        };
+        let along = Ivl::new(lo, hi);
+        // the run of `λ` from the side, in the across parameter
+        let run_of = |lam: f64| {
+            let run = (lam * h).min(h);
+            if high {
+                Ivl::new(b1 - run, b1)
+            } else {
+                Ivl::new(b0, b0 + run)
+            }
+        };
+        // The least run `[0, λ1]` (of `POLE_RUNS`) read whole whose rest of the cell (`λ` past
+        // `λ1`) is proved past `reach` of `A` by its image ([`past_reach`]): every point of the
+        // cell within `reach` is then read. A run past the band is not read (`holds`).
+        let mut found = None;
+        for lam1 in POLE_RUNS {
+            let (uv, side) = box_of(along, run_of(lam1));
+            let Some(read) = p.plane_reading_over(uv, side) else {
+                continue;
+            };
+            let rest = if high {
+                Ivl::new(b0, b1 - lam1 * h)
+            } else {
+                Ivl::new(b0 + lam1 * h, b1)
+            };
+            if lam1 >= 1.0 || past_reach(s, box_of(along, rest).0, apex, reach) {
+                found = Some((uv, side, read));
+                break;
+            }
+        }
+        // no run holds the cell's part of the ball: the corner is open
+        let (uv, side, read) = found?;
+        let m = p.reduced_over(uv, side)?;
+        let mn = dot3(m, ien);
+        if !(mn.lo > 0.0 || mn.hi < 0.0) {
+            return None;
+        }
+        let up = mn.lo > 0.0;
+        let lean = Ivl::new(-read.lean, read.lean);
+        let gx = Ivl::from(0.0) - dot3(m, ie1) / mn + lean;
+        let gy = Ivl::from(0.0) - dot3(m, ie2) / mn + lean;
+        let (from, len) = cone(read.along[0], read.along[1])?;
+        let cell = match out.take() {
+            None => {
+                let mut dirs = Dirs::none();
+                dirs.arc(from, len);
+                PoleRead {
+                    kmax: read.ratio.mag(),
+                    lean: read.lean,
+                    grad: (gx, gy),
+                    up,
+                    dirs,
+                }
+            }
+            Some(mut o) if o.up == up => {
+                o.dirs.arc(from, len);
+                PoleRead {
+                    kmax: o.kmax.max(read.ratio.mag()),
+                    lean: o.lean.max(read.lean),
+                    grad: (o.grad.0.join(gx), o.grad.1.join(gy)),
+                    up,
+                    dirs: o.dirs,
+                }
+            }
+            Some(_) => return None,
+        };
+        out = Some(cell);
+    }
+    out.filter(|o| o.kmax.is_finite() && o.grad.0.is_finite() && o.grad.1.is_finite())
 }
 
 /// The farthest a ball about `vertex` can reach and still be read (module doc, "The ball"),
@@ -1245,8 +1568,17 @@ pub(super) fn widest(
     vertex: VertexId,
     allowed: f64,
 ) -> Option<Widest> {
-    let read = at_vertex(body, faces, surfaces, vertex).and_then(|at| {
-        let (_, kappa) = meet_reach(at.surfaces(surfaces), at.own, at.feet, at.frame, allowed)?;
+    // Reader A is not read here: the widest ball stays on the faces' own charts, and a vanishing
+    // face's sizing as it is (row PF2382, review finding 9).
+    let read = at_vertex(body, faces, surfaces, vertex, false).and_then(|at| {
+        let (_, kappa) = meet_reach(
+            at.surfaces(surfaces),
+            at.own,
+            at.feet,
+            at.frame,
+            allowed,
+            [None; 2],
+        )?;
         Some((at.v, kappa))
     });
     if let Some((v, kappa)) = read {
@@ -2177,7 +2509,8 @@ mod tests {
         let flat = plane(n0);
         let frame = [ruling, n0.cross(ruling), n0];
         let beat = 2e-5;
-        let Some((x, _)) = meet_reach([&flat, &cyl], [None, None], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach([&flat, &cyl], [None, None], [o, o], frame, beat, [None; 2])
+        else {
             panic!("both are graphs")
         };
         let want = (2.0 * beat * big_r).sqrt();
@@ -2188,12 +2521,20 @@ mod tests {
         let a: f64 = 0.1;
         let (ca, sa) = (fmath::cos(a), fmath::sin(a));
         let tilted = plane(n0 * ca + across * sa);
-        let Some((x, _)) = meet_reach([&flat, &tilted], [None, None], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach(
+            [&flat, &tilted],
+            [None, None],
+            [o, o],
+            frame,
+            beat,
+            [None; 2],
+        ) else {
             panic!("both are graphs")
         };
         let want = beat * ca / sa;
         assert!((x / want - 1.0).abs() < 1e-9, "{x:e} against {want:e}");
-        let Some((x, _)) = meet_reach([&flat, &flat], [None, None], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach([&flat, &flat], [None, None], [o, o], frame, beat, [None; 2])
+        else {
             panic!("a plane is a graph")
         };
         assert!(x.is_infinite(), "{x:e}");
@@ -2282,5 +2623,98 @@ mod tests {
         let (c, s) = cos_sin(-0.01, 0.01);
         assert!(c.hi >= 1.0 && c.lo <= fmath::cos(0.01));
         assert!(s.lo <= fmath::sin(-0.01) && s.hi >= fmath::sin(0.01));
+    }
+
+    /// A biquadratic Bezier net with the given control points (rows along `u`) and weights.
+    fn bezier(rows: &[[([f64; 3], f64); 3]; 3]) -> (Surface, PoleFactor) {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok();
+        let pts = rows.iter().flatten().map(|&(p, _)| p).collect();
+        let ws = rows.iter().flatten().map(|&(_, w)| w).collect();
+        let s = (|| {
+            NurbsSurface::new(
+                k()?,
+                k()?,
+                Net::new(3, 3, pts).ok()?,
+                Some(Net::new(3, 3, ws).ok()?),
+            )
+            .ok()
+        })();
+        let Some(s) = s else {
+            panic!("the net is made")
+        };
+        let mut poles = s.pole_factors();
+        assert_eq!(poles.len(), 1, "one pole");
+        (Surface::Nurbs(std::sync::Arc::new(s)), poles.remove(0))
+    }
+
+    /// Row `PF2382` (Reader A): the unit sphere's octant over its pole reads the height's
+    /// quotient about `1/2` (its curvature's half), the normal's sign one way, the gradient
+    /// small within a small reach and the fan's turn a quarter turn.
+    #[test]
+    fn a_sphere_octant_s_pole_is_read_over_its_band() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let (surf, p) = bezier(&[
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([1.0, 0.0, 1.0], c),
+                ([1.0, 0.0, 0.0], 1.0),
+            ],
+            [
+                ([0.0, 0.0, 1.0], c),
+                ([1.0, 1.0, 1.0], c * c),
+                ([1.0, 1.0, 0.0], c),
+            ],
+            [
+                ([0.0, 0.0, 1.0], 1.0),
+                ([0.0, 1.0, 1.0], c),
+                ([0.0, 1.0, 0.0], 1.0),
+            ],
+        ]);
+        let Some(read) = pole_read(&surf, &p, None, 0.05) else {
+            panic!("the octant's pole is read")
+        };
+        // at least the true 1/2 about the pole; the cells' natural extension is loose
+        assert!(read.kmax >= 0.5 && read.kmax < 2.0, "{read:?}");
+        assert!(read.lean < 1e-12, "{read:?}");
+        assert!(
+            read.grad.0.mag() < 0.2 && read.grad.1.mag() < 0.2,
+            "{read:?}"
+        );
+        // the fan's directions hold the quarter turn and miss some
+        let held = read.dirs.0.iter().filter(|&&x| x).count();
+        assert!((BINS / 4..BINS).contains(&held), "{held}");
+        // a reach holding the whole octant (within 1.5 of its pole): the band read whole in
+        // cells this wide does not keep `|P|` from zero, so it is refused (the corner open)
+        assert!(pole_read(&surf, &p, None, 1.5).is_none());
+    }
+
+    /// Row `PF2382` (review condition 8): a pole whose leaving directions sum to zero at one
+    /// point along the side (`P(1/4) = 0`, the fan planar and turning, so the pole is
+    /// factored) has no reading over the cells about that point, and the whole read is
+    /// refused: [`local`] then leaves the corner open, never reads the rest alone.
+    #[test]
+    fn a_pole_whose_leaving_direction_vanishes_is_not_read() {
+        let l0 = [1.0, 0.0, 0.0];
+        let l2 = [0.0, 1.0, 0.0];
+        // `P(u) = (1-u)² l0 + 2u(1-u) l1 + u² l2` is zero at `u = 1/4`
+        let l1 = [-1.5, -1.0 / 6.0, 0.0];
+        let row = |l: [f64; 3]| {
+            [
+                ([0.0, 0.0, 0.0], 1.0),
+                (l, 1.0),
+                ([2.0 * l[0], 2.0 * l[1], 1.0], 1.0),
+            ]
+        };
+        let (surf, p) = bezier(&[row(l0), row(l1), row(l2)]);
+        assert!(pole_read(&surf, &p, None, 1e-3).is_none());
+        // the cells away from it are read: the refusal is the vanishing direction's
+        let away = Extent2d::from_bounds(0.5, 0.0, 1.0, 1.0);
+        let away = away.map(|b| match p.across() {
+            ParamAxis::V => b,
+            ParamAxis::U => Extent2d::from_bounds(0.0, 0.5, 1.0, 1.0).unwrap_or(b),
+        });
+        assert!(pole_read(&surf, &p, away, 1e-3).is_some());
     }
 }

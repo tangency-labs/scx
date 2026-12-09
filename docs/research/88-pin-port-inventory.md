@@ -66236,3 +66236,26 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## split-gaps-5 slice 3 (WIP, 12-06, area-split-gaps-5-3): Reader A wired into the corner ball; setback3's pole is not exact
+
+- **Built (scx-check `cross/corner.rs`, module doc "A face collapsed to the vertex").**
+  - `pole_at_foot` finds the one smooth pole whose side holds the face's foot.
+  - `pole_read` reads the band along the side in `POLE_CELLS` (32) cells. Each cell is read over the shortest run `[0, λ1]` from the side (`POLE_RUNS`) for which `past_reach` proves the rest of the cell past the reach by image enclosures. A cell no run proves refuses the whole read. Over that run it reads the plane reading and `m~`. It returns `kmax = max |ratio|`, the largest `lean`, the gradient `-(m~ . e1, m~ . e2) / (m~ . n)` widened by `lean`, the orientation, and the fan's direction bins.
+  - `at_vertex(.., read_poles)` takes the pole's frame for the plane. `widest` passes `false`, so its sizing is unchanged, and so is the vanishing face's (review condition 9).
+  - `meet_reach` sizes a pole face with `2 kmax`. That is sizing only.
+  - In `local`, a pole face gives the sector orientation, the slope, `2 kmax` for `hmag`, `lean r` added to the apex offset, and its gradient to the apart cone. A fan covering every bin is Open.
+  - With a pole face the tangent branch returns `Tangent`. Condition 7 (both faces expanded about `A`) is not built.
+- **Review conditions in this slice.**
+  - (2) `lean` is in the collapsed face's gradient and lift. The tangent `g` is not read, because that branch is not taken.
+  - (5) `m~ . n` is proved of one sign per cell, else Open. The fan misses a direction bin, else Open.
+  - (7) Not built. The tangent case is undecided.
+  - (8) Every unread cell, every cell where `|P|` is not kept from zero, and every rest not proved past the ball is Open. The `λ` bound is replaced by the image proof of the rest: one span across means every point of the face is on the band.
+  - (9) As above.
+- **Tests.**
+  - `a_sphere_octant_s_pole_is_read_over_its_band`: kmax is at least 1/2, lean is below 1e-12, the gradient is small, and the fan holds a quarter turn. The whole octant at reach 1.5 is refused.
+  - `a_pole_whose_leaving_direction_vanishes_is_not_read`: `P(1/4) = 0` refuses the read, while the half of the side away from it is read.
+- **Why setback3 (PF2377) is still undecided.** Face 9's pole is factored, but it is not exact: `shift_res > 0`, residual 1.2e-14. Its pole row's homogeneous coefficients are not exactly `A w`. The rational is evaluated from them, so the face's side is a curve within about 1e-14 of `A`, not one point. The readings correctly refuse, `pole_read` is `None`, and the corner stays Open (`local` returns at the sizing read).
+- **Next step, a design for review.** Read a nearly collapsed pole as `S = S' + E`, where `S'` is the exact-pole surface of the factor and `|E| <= shift_res / w_least` (plus the residual's share), with `E`'s partials bounded the same way. The ball then takes `|E|` into the apex offset `e` and the edge band. `m~` gives `S'`'s orientation, and the face lies within `|E|` of `S'`'s graph. Near the side (`λ |P_u| <~ |E_u|`), the true normal is not `m~`'s, but those points are within about `|E|` of `A`, inside the inner disc.
+  - Open questions for review: whether every claim the ball makes is stable under a `|E|` perturbation (the sectors read the edges, not the surface; the apart cone needs `grad D` of the true face, not `S'`); and whether to snap the setback patch's pole row in scx-blend instead, so its homogeneous coefficients are exact (a build change of about 1e-14).
+- sampled: none. retries: none. slow-downs: `pole_read` is run twice per pole corner (sizing, then the ball). Each run reads 32 cells, each with up to 5 runs; a run with `NEAR_HALVINGS` image halvings of its rest costs up to 4^4 image enclosures. It runs only where a face's foot is on a factored pole, and its cost is not measured. solidcore bugs: none. pin-shape: none.
