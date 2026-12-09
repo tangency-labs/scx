@@ -69815,6 +69815,44 @@ Cost (instructions:u, one pinned core, best of 3, op alone): groove block scx 41
 9.19x; 15-25% in net certification (interval series, patch jets) over 9 nets where the pin has 5. SD279.
 sampled: none added (18823#3 drops its CreaseTrim). retries: none. slow-downs: the groove block 9.19x the pin
 (SD279; it was refused on main). solidcore bugs: none. pin-shape: none.
+## blend-seams-14 slice 1 as built (12-06, area-blend-seams-14-1, WORK IN PROGRESS: not merged): PF2489 job 2, one net per group of chamfer faces
+
+The pin builds one fillet geometry per smooth edge sequence (`create_smooth_edge_sequence`) and splits it into
+faces by the rails' classification intervals (`split_fillet_geom`). scx now builds the faces of consecutive links
+on one pair of supports on one shared net:
+- trace: `join_link` joins any link's curve (lines and conics too, not only NURBS) to the next across their shared
+  vertex, with the #16627 turn check; `trace::joined_run` marches the first member's run on along the spine joined
+  across the group's links (both rails on their supports, as `past_end`) to the group's far end.
+- geom (`geom/groups.rs`): a group is a maximal path of a chain's faces (runs and roll-on pieces) of different
+  links, on the same two supports (either order; a member in the other order has its rails swapped), each meeting
+  the next at a Join on the same vertex. Every face is made ready before any is built; the net is built once over
+  the group (`Ctx::shared_net`) and each member's face is built on it (`Ctx::on_shared`) over its own part, its
+  spine parameters read through the joined spine's maps. A cut end on the shared net is cut over the member's own
+  part of the net only.
+- insert (`made_merge::across_shared_nets`): faces on one shared surface (`Arc::ptr_eq`) are merged across their
+  Join ribs (`merge_faces_across`), and their rails joined at each vertex left with two edges (`join_curves_at`).
+Kept apart: a face on an exact closed form (E46's plane on the groove block: ruled 12-09 (B), a proved plane beats
+the pin's face count, one exact plane face for a provably planar group is PF2540), a pole, a mitred net, a lens,
+a cap, a spoke or crest end, a law size; a Join at a vertex a closed support's seam edge ends at (the pin splits
+there: `open_shaft_flat` keeps the pin's 6 faces); and rounds (circle sections): a grouped round drifted from the
+pin's volume by fit noise (`tangent_chain_wide_faces`, 1.2e-5 on 114, inside the 1e-6 fit tolerance but outside
+the test's 1e-6 bar to the pin), so rounds join groups only once a truth check shows the grouped round at least as
+close as the pin (PF2544, ruled 12-09). A group whose joined spine or march does not hold builds each face on its
+own net, as before (not a retry: the grouped build is not attempted).
+Results: groove block [19, 47, 30] -> [16, 40, 26] (pin [15, 35, 22]; 6 blend faces vs the pin's 5, the face
+count difference of ruling B), volume and Full check unchanged. 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 REGRESSES: built 23 faces
+on main, `Failed(blend_loop)` here (the only fillets-corpus line that moves; t_fillets pin_tests and bt pass); t_rig
+not run. Open: find which group forms there and whether the merge or the shared faces' bounds break the loop.
+Tests: seam_neighbour's groove test counts move to [16, 40, 26] and its rails to 14 (merged faces' rails joined);
+no tests removed.
+Ledger: `create_smooth_edge_sequence` note extended (joined spine over lines/conics and several links); stays
+partial (rounds, PF2544).
+Cost (instructions:u, best of 3, op alone): groove block op 4624.0M grouped vs 4183.7M with grouping off in the same binary (one host, one
+pinned core, best of 3; BS13's 4169.95M), +440M, +10.5%; vs the pin's 453.9M, 10.19x (was 9.22x on this host). The
+group's march re-traces the joined span the members' own runs already traced, the shared net certifies over the
+wider span, and the merge and rail joins are added; the nets certified fall from 9 to 6 but each is larger. SD279
+does not drop: follow-up to cut the duplicate march (build the members' faces from the joined run alone).
+sampled: none. retries: none. slow-downs: the groove block +10.5% (SD279 now 10.19x the pin, declared; the joined march repeats the members' own traces, the shared net certifies a wider span). solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`
