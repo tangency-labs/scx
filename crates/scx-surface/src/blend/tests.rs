@@ -152,9 +152,25 @@ fn unproved_feet_are_the_stations() {
             let s = b.station_from(t, seed).unwrap();
             let n = b.feet_from(t, seed).unwrap();
             assert_eq!((n.uv, n.feet, n.centre), (s.uv(), s.feet(), s.centre()));
+            assert_eq!((n.t, n.offsets), (s.t(), s.offsets()));
             assert!(n.residual < 1e-13, "{}", n.residual);
+            assert_eq!(s.near(), n, "the station's own values");
         }
     }
+    // unequal offsets: each support's own (row PF2500: the scan judges these values)
+    let w = WEDGES[0].blend(Size::Constant(mm(1.0)));
+    let b = Blend::new(
+        w.supports().clone(),
+        w.spine().clone(),
+        Size::Offsets([mm(1.0), mm(3.0)]),
+        Section::Chord,
+    )
+    .unwrap();
+    let seed = WEDGES[0].uv(0.5, 2.0);
+    let s = b.station_from(0.5, seed).unwrap();
+    let n = b.feet_from(0.5, seed).unwrap();
+    assert_eq!((n.t, n.offsets, n.uv), (s.t(), s.offsets(), s.uv()));
+    assert_eq!(s.near(), n);
     let b = WEDGES[0].blend(Size::Constant(mm(2.0)));
     let at = [Point2::new(0.0, 2.0); 2];
     assert!(b.feet_from(f64::NAN, at).is_err());

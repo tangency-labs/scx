@@ -464,6 +464,14 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// Two `EDGE_CURVE`s, each used by two faces, are copies of one line where the body
+    /// touches itself (each side of the touch written with an edge of its own): they are one
+    /// edge of four fins in radial order (row PF2257, [`scx_stitch::join_touching`]), listed
+    /// in [`Built::edges`] for both.
+    CopiesJoined {
+        /// The `EDGE_CURVE` kept, then the copy joined into it.
+        edges: [u64; 2],
+    },
     /// The face's spline patch ended a little short of its edges: it is continued past its
     /// knot range by its end pieces' own polynomials (the same surface on the old range) to
     /// put them on it.

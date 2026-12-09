@@ -6399,10 +6399,26 @@ fn once_routed(
         let (got, blends) = match closed {
             Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
-                body, plan, chain, tolerance, opts.fit, &mitred, budget, cx.stop,
+                body,
+                plan,
+                chain,
+                tolerance,
+                opts.fit,
+                &mitred,
+                cx.settings.proofs,
+                budget,
+                cx.stop,
             )
             .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
+        // a net built under `Proofs::Defer` (row PF2482) is noted, so a memo filled meanwhile
+        // is kept as deferred (research 99 §6)
+        for _ in got
+            .iter()
+            .filter(|f| f.sampled().is_some_and(|b| b.deferred().is_some()))
+        {
+            cx.scratch.note_deferred();
+        }
         refuse_ends(
             body,
             plan,
@@ -10371,11 +10387,19 @@ impl Insert<'_> {
     }
 
     /// Passes what vertex `from` owes to `to`, which takes its place: a vertex made at it by a
-    /// later pass, or one it is merged into (row `PF853`).
+    /// later pass, or one it is merged into (row `PF853`). A Deferred record (a proof skipped
+    /// under `Proofs::Defer`, row PF2482) is passed on as a Sampled one is, joined into
+    /// `to`'s by [`Basis::join`], so a vertex merged into a Certified one keeps its mark.
     fn pass_on(&mut self, from: VertexId, to: VertexId) {
         let rec = self.draft.vertex(from).and_then(scx_brep::Vertex::accuracy);
-        if let Some((gap, owed)) = rec.and_then(|r| Some((r.acc.length().mm(), r.basis.owed()?))) {
+        let Some(r) = rec else {
+            return;
+        };
+        let gap = r.acc.length().mm();
+        if let Some(owed) = r.basis.owed() {
             self.owe(to, gap, owed);
+        } else if r.basis.deferred().is_some() {
+            mark_vertex(self.draft, to, gap, r.basis);
         }
     }
 
@@ -15617,7 +15641,13 @@ pub(crate) fn turn_outer(
 /// Records on vertex `id` that a place there rests on samples (row `PF853`), as
 /// [`Insert::owe`] says; true where the vertex had no accuracy recorded before.
 pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) -> bool {
-    let basis = Basis::Sampled { owed };
+    mark_vertex(draft, id, gap, Basis::Sampled { owed })
+}
+
+/// [`owe_vertex`] for any basis that is not a bound (Sampled, or Deferred passed on by
+/// `Insert::pass_on`): joined into the vertex's record ([`Basis::join`]), or the vertex's
+/// record at `gap` where it has none. Whether it had none.
+fn mark_vertex(draft: &mut Draft, id: VertexId, gap: f64, basis: Basis) -> bool {
     let Some(rec) = draft.vertex_mut(id) else {
         return false;
     };
@@ -15944,6 +15974,53 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row PF2482 (research 99 §9.3): a vertex's Deferred record is passed on as a Sampled one
+    /// is (`Insert::pass_on`): onto a vertex with none it is the record, at the gap given;
+    /// onto a Certified one it is joined, so the vertex keeps the certified accuracy and is
+    /// read Deferred (a vertex merged into a Certified one keeps its mark); onto a Sampled one
+    /// the parity debt stays.
+    #[test]
+    fn a_deferred_vertex_record_is_passed_on() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+        use scx_num::units::Accuracy;
+        use std::sync::Arc;
+        let doc = Document::default();
+        let cube =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let v = cube.vertices().next().unwrap().id();
+        let deferred = Basis::Deferred {
+            owed: Owed::BlendNet,
+        };
+        let acc = |x: f64| Accuracy::new(Length::from_mm(x)).unwrap();
+        let after = |before: Option<Basis>| {
+            let mut d = cube.edit();
+            d.vertex_mut(v).unwrap().accuracy = before.map(|basis| {
+                Arc::new(Recorded {
+                    acc: acc(1e-6),
+                    basis,
+                })
+            });
+            let first = super::mark_vertex(&mut d, v, 2e-6, deferred);
+            let rec = d.vertex(v).unwrap().accuracy().unwrap();
+            (first, rec.acc, rec.basis)
+        };
+        assert_eq!(after(None), (true, acc(2e-6), deferred));
+        let cert = Basis::Certified(Cert {
+            claim: Claim::Outward,
+            bound: Length::from_mm(1e-6),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        assert_eq!(after(Some(cert)), (false, acc(1e-6), deferred));
+        let sampled = Basis::Sampled {
+            owed: Owed::RailEnd,
+        };
+        assert_eq!(after(Some(sampled)), (false, acc(1e-6), sampled));
+    }
 
     /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge
     /// of the exact cube of 10 lies on its faces. With nothing recorded it is within the zone;

@@ -699,6 +699,7 @@ fn refusals_are_typed() {
         offsets: [1.0; 2],
         proved: [Ivl::from(0.0); 4],
         bound: 0.0,
+        residual: 0.0,
     };
     for section in [
         Section::Circle,

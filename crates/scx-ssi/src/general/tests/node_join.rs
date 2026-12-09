@@ -303,3 +303,79 @@ fn crossings_at_a_tangent_node_are_bounded_tightly_away_from_it() {
         assert!(outside >= 399, "{outside}");
     }
 }
+
+/// Row PF2498: the same section by the field path (the pair over the extents 26766's
+/// replacement asks it over). Each crossing's vertices beside the node carry the trace's
+/// wide bounds (`2.5e-4` within `1e-6` of it), so its one bound was `2.54e-4`. The node is
+/// now proved a common tangency of crossing kind, the spans past the caller's aim beside
+/// it are bounded by it, inside a ball about it, and the rest keep their own bound
+/// ([`Away`](super::super::Away)): within the aim, and checked against both surfaces.
+#[test]
+fn field_path_crossings_are_bounded_away_from_their_proved_node() {
+    let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
+    let Some(n) = t.nodes.first() else {
+        panic!("a node")
+    };
+    let (frame, r) = cylinder();
+    let b = wall(include_str!("pf2415_wall.txt"));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let aim = Resolution::DEFAULT.approx().mm() * 0.25;
+    let mut crossings = 0;
+    for br in &t.branches {
+        if br.contact() != Contact::Transversal {
+            assert_eq!(br.certificate.away, None);
+            continue;
+        }
+        crossings += 1;
+        let whole = br.certificate.curve.to_surfaces().mm();
+        let Some(away) = br.certificate.away else {
+            panic!("no bound away from the node: {:?}", br.certificate)
+        };
+        assert!(away.within.mm() <= aim, "{away:?}");
+        assert!(
+            whole < 2.5e-4 && away.within.mm() <= whole,
+            "{whole} {away:?}"
+        );
+        let balls: Vec<_> = away.balls.iter().flatten().collect();
+        assert_eq!(balls.len(), 1, "{away:?}");
+        for &&(at, rad) in &balls {
+            assert!((at - n.point).length() <= 1e-5, "{at:?}");
+            // The pin's node is 1.9e-6 off; the proved node's reach is the resolution.
+            assert!(dist([at.x, at.y, at.z], PIN_NODE) <= 1e-5, "{at:?}");
+            assert!(rad.mm() < 2e-4 && rad.mm() <= whole, "{rad:?}");
+        }
+        assert_eq!(away.outside(n.point, n.point), None);
+        // Outside the ball, the curve lies within the bound away of both surfaces.
+        let d = br.curve.domain();
+        let mut outside = 0;
+        for i in 0..=400 {
+            let s = d.min() + (d.max() - d.min()) * f64::from(i) / 400.0;
+            let p = br
+                .curve
+                .point(s, Approach::Above)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            let q = Point3::new(p[0], p[1], p[2]);
+            let Some(bound) = away.outside(q, q) else {
+                continue;
+            };
+            outside += 1;
+            let l = frame.to_local(q);
+            let off = (scx_num::fmath::hypot(l.x, l.y) - r).abs();
+            assert!(
+                off <= bound.mm(),
+                "{p:?} {off} off the cylinder past {bound:?}"
+            );
+            let foot = b
+                .invert(q, None, None, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .into_foot();
+            assert!(
+                foot.distance <= bound.mm(),
+                "{p:?} {} off the wall",
+                foot.distance
+            );
+        }
+        assert!(outside > 300, "{outside}");
+    }
+    assert_eq!(crossings, 2);
+}
