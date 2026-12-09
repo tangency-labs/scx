@@ -861,3 +861,75 @@ fn a_point_near_a_closed_outline_seam_inverts_onto_the_face_not_past_it() {
     assert!((f.at.y - 12.0).abs() < 1e-6, "{f:?}");
     check_foot(&n, q, &f, 30.0);
 }
+
+/// The bilinear `p(u, v) = (u, u v, 0)`, whose side `u = 0` is one point, the origin.
+fn collapsed_bilinear() -> NurbsSurface<3> {
+    let n = build(
+        (1, 1),
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+        None,
+    );
+    assert_eq!(point(&n, Point2::new(1.0, 1.0)), Point3::new(1.0, 1.0, 0.0));
+    assert_eq!(point(&n, Point2::new(1.0, 0.0)), Point3::new(1.0, 0.0, 0.0));
+    n
+}
+
+/// The pin's `near_singularity_trimmed_domain_stays_inside_domain` (#25890), its first case:
+/// a point at the collapsed side `u = 0`, with a face's domain `v` in `[0.7, 1]`, has its
+/// foot at the side's one point, which the domain holds (every `v` there is the same point).
+/// The foot is placed inside the domain, at the pole's distance.
+#[test]
+fn a_foot_at_a_collapsed_side_is_inside_a_domain_that_holds_the_side() {
+    let n = collapsed_bilinear();
+    let s = Surface::from(n.clone());
+    let trimmed = Extent2d::from_bounds(0.0, 0.7, 1.0, 1.0).unwrap();
+    let test = Point3::new(0.0, -1e-13, 0.0);
+    let near = Point2::new(1e-9, 0.7001);
+    let f = s
+        .invert(
+            test,
+            Some(near),
+            Some(&trimmed),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(f.is_inside(), "{f:?}");
+    let f = f.into_foot();
+    assert!(trimmed.contains_point(f.at, 0.0), "{f:?}");
+    assert!(f.distance <= 1e-12, "{f:?}");
+}
+
+/// The same test's second case: where the nearest point lies outside the domain
+/// (`(0.8, 0.56, 0)`, at `uv = (0.8, 0.7)`, against `[0, 0.5] x [0.5, 1]`) and no point of the
+/// domain is as near, the foot is the nearest point, not moved into the domain, and is outside.
+#[test]
+fn a_nearest_point_outside_the_domain_is_not_moved_into_it() {
+    let n = collapsed_bilinear();
+    let s = Surface::from(n.clone());
+    let trimmed = Extent2d::from_bounds(0.0, 0.5, 0.5, 1.0).unwrap();
+    let test = Point3::new(0.8, 0.56, 0.0);
+    let f = s
+        .invert(
+            test,
+            Some(Point2::new(1e-9, 0.7001)),
+            Some(&trimmed),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(!f.is_inside(), "{f:?}");
+    let f = f.into_foot();
+    assert!(f.distance <= 1e-12, "{f:?}");
+    assert!(
+        (f.at.x - 0.8).abs() <= 1e-9 && (f.at.y - 0.7).abs() <= 1e-9,
+        "{f:?}"
+    );
+}
