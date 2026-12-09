@@ -67584,6 +67584,23 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+### repin-curves port slice 1 as built (12-06, PF2181 project-rational-joints)
+
+**Verify first.** scx had no counterpart: `NurbsCurve::remove_knots` takes out every removable knot (least move first), while the pin's `crv_reduce::without_smooth_joints` (#27859) takes out only copies of joints (interior knots held at least `p` times), joint by joint in parameter order. SolidCraft calls it on projected and intersected curve pieces, on a ruled strip's free edge and on joined Bezier pieces (the kernel adapter's `without_smooth_joints` and `join_bezier_pieces`). The pin test `smooth_joints_come_out_and_a_corner_stays` had nothing to run against in scx.
+
+**Built.** `NurbsCurve::without_smooth_joints(tolerance) -> Result<KnotRemoval<D>>` in scx-nurbs `removal.rs`. It reuses `remove_knots`' span bookkeeping (`Spans::step`, `Spans::accept`): each removal is bounded by `deviation::distance_within` over the spans its equations reach (`U[r-p]..U[r+p]`), and added to those spans of the original. A removal is kept while every span stays within the tolerance; the first that does not fit, or can't be made or bounded, ends that joint's removals. Refusals are typed: `NurbsError::Tolerance` and `NurbsError::Unclamped`.
+
+| pin | scx |
+|---|---|
+| `crv_reduce::without_smooth_joints` | `NurbsCurve::without_smooth_joints` (whole) |
+| `crv_reduce::stretch` | replaced by `Spans::step`'s window, which lies inside the pin's stretch, so the bound is no larger |
+| `crv_reduce::sliced`, `control_range`, `moved_by` | replaced by `deviation::distance_within` (bounds over a parameter window, polynomial or rational, without cutting the curve) |
+| `crv_reduce::same_outside` | replaced by `Removal::points` (points outside the removal are copied unchanged by construction) |
+| `solidcore_ops::curve_knots::without_smooth_joints` | duplicate of the scx-nurbs method (an ops wrapper over record curves) |
+
+**Tests** (scx-nurbs `tests/remove_knots.rs`): `smooth_joints_come_out_and_a_corner_stays` (the pin's ops test, plain and rational, on the pin's `WAVE` and its uniform knots; the sampled move against the returned bound was added), `only_joints_come_out_and_an_unclamped_curve_is_refused` (a double knot stays though `remove_knots` takes it; the pin's SolidCraft adapter test, two Bezier spans of one cubic, plain and with every weight 3, come back to four points; unclamped and bad tolerances are refused). The adapter's "knots that do not fit" case can't be built here, because `NurbsCurve::new` refuses it.
+
+sampled: none. retries: none. slow-downs: none (new op; no existing caller). solidcore bugs: none. pin-shape: none (the pin's stretch cutting was replaced by scx's window bound, not ported).
 ## repin-local-reach-1 port slice 1 as built (12-06, area-repin-local-reach-1-1): the ring the move closes is left out (PF2167, #25602)
 
 Repin group `local-reach-closed-bands` (pin ba1011fe0d). Verified first: the pin test
