@@ -747,6 +747,47 @@ fn a_period_stated_for_an_open_net_is_refused() {
     }
 }
 
+/// A recorded net whose knots are too few for its degree is refused with the constructor's own
+/// cause, kept whole down the `source()` chain: the pin's
+/// `prepare_retains_the_original_surface_evaluation_error` (its record `Face` with a degree-one
+/// spline of two u knots, whose evaluation error `prepare` must keep as the error's source).
+/// scx's surface cannot exist with such knots, so the refusal comes as the record is read and
+/// names the axis and the counts.
+#[test]
+fn a_recorded_net_with_too_few_knots_keeps_its_cause_down_the_source_chain() {
+    use std::error::Error;
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let flat = Net::new(2, 2, vec![[0.0; 3]; 4]).unwrap();
+    let good = txt(&NurbsSurface::new(line(), line(), flat, None).unwrap());
+    let (first, rest) = good.split_once('\n').unwrap();
+    let (knots, rest) = rest.split_once('\n').unwrap();
+    // The u knots `[0, 1]` for degree one: two where four are needed.
+    let short = knots.replacen("0 0 1 1", "0 1", 1).replacen('4', "2", 1);
+    let bad = format!("{first}\n{short}\n{rest}");
+    let e = from_txt::<NurbsSurface<3>>(&bad).unwrap_err();
+    let want = SurfaceError::Nurbs(NurbsSurfaceError::BadKnots {
+        axis: ParamAxis::U,
+        cause: NurbsError::TooFewKnots {
+            count: 2,
+            needed: 4,
+        },
+    });
+    assert_eq!(e.cause, ReadCause::Surface(Box::new(want)), "{bad}");
+    let cause = e
+        .source()
+        .and_then(Error::source)
+        .and_then(Error::source)
+        .and_then(Error::source)
+        .and_then(|c| c.downcast_ref::<NurbsError>());
+    assert_eq!(
+        cause,
+        Some(&NurbsError::TooFewKnots {
+            count: 2,
+            needed: 4
+        })
+    );
+}
+
 // ---- corruption ------------------------------------------------------------------------
 
 fn corrupt_bin<T: Record + core::fmt::Debug>(good: &[u8]) -> usize {
