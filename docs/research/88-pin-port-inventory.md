@@ -66134,6 +66134,13 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+### mass / bodyq slice 3 as built (12-09, mass-perf-8, area-mass-perf8-3): SD252, the helical and twisted walls' error floor
+
+- **Found.** The volume error of twist, screw, tri, axis, coil and coil10 is flat at m6 and m9 (twist 2.37e-8 at both). It is the closure's tube `pi w^2 L` over the uses that record their wall's net bound (PF2371, PF2389). That bound is the model's own geometric error, not a loose certificate. The net's gap from its definition, sampled on 20001 points of each row, equals the certified bound to 1e-7 relative, 4.757e-6 on all six cases. Measuring the cells to the end gives 5.08e-6. It lies along `z`, 19% (twist) to about 100% (screw bottom) normal to the wall. The nets are fitted to the document's approximation tolerance, so finer mass cannot beat the body's accuracy (coordinator ruling 12-09: no tighter row edges, no tighter nets).
+- **Truth.** At m6 and m9 the stated error covers the closed forms: 440 pi, 41.6 pi, 54 pi, 480 pi^2, 200 pi^2 and 4000.
+- **Cost found, not fixed.** The strips cost a fixed amount, the same at m6 and m9: twist +50M of 112.6M, screw +156M, tri +150M, axis +66M, coil +57M, coil10 +97M (instructions:u, with vs without closing). About a quarter of it is one rule per window between the edge's knots. Those edges are degree 2 with double knots (C0), so the strip's integrand, which reads the edge's derivative, jumps there and the cuts stay. Cutting only below C2 was built and measured: it changed nothing (bit-identical, every knot is C0). The u-knot experiment was a loss: no u breaks on faces affine along `v` was 4-15x slower (screw m6 556M -> 2.48G).
+- Tests (test-only): scx-paths helix `screwed_profiles_hold_pappus_at_each_accuracy` (a triangle 41.6 pi, a rectangle on the axis 54 pi and a disc 480 pi^2, at 1e-6 and 1e-9) and scx-make sweep_along `a_twisted_square_s_error_covers_the_prism_at_each_accuracy` (4000 within the stated error, and the error holds the tube). Removed: none.
+- sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
 ## sc-hangs-1 slice 2 as built (12-08, area-hangs-1-2): a stitch takes a refined or split fit of an edge from its control points (PF2391)
 
 - Cause: `edges::tightened` runs `curve_curve_gap` to 1e-9 for every joined pair of curved edges. Two fits of one edge answer from their control points only when they share one net shape (`shared_net_bound`, PF1773). Sheets refined beside unrefined ones carry the same edge as a Bezier on one side and, on the other, the Bezier with knots inserted, or split in two (the middle knot `p` times, each half its own edge). Those pairs fell through to the search, and each one cost about a second. Two stitches of 260 and 164 sheets took 80 s and 197 s on main (release), and about 92% of that was this search.
@@ -66170,6 +66177,29 @@ All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests 
   21687 360,042,330 -> 360,052,780 (+10,450, +0.003%; whole rig case incl. its check).
 - sampled: none. retries: none. slow-downs: one pass over each face's uses per lies_on call
   (+0.003% on 21687). pin-shape: none. solidcore bugs: none.
+
+### face-accuracy-5 slice 2 as built (12-09, PF2329 S3: scx-boolean met, trim pick, net place)
+
+- `scx_boolean::imprint::met` (a draft edge's coincidence with the other operand's face, read
+  by the loop writer's off-surface record and `build`'s plane runs), `trim::picked_regions`
+  (the ambiguous-pick coincidence of the two nearest regions' faces) and `faceface::place`'s
+  early Outside on a NURBS face (a sample past the net's rim) read `Face::rim_accuracy`, the
+  whole rim's largest record. Each now reads `geom::accuracy_near` (slice 1) at the place it
+  tests: met over the edge's enclosure grown by its own record and its ends' gap (an edge that
+  cannot be boxed reads the whole rim, as before); the pick at each face's own picked foot;
+  place at the sample. A sample in a vertex's ball or by a recorded edge still reads that
+  record (the Near branch's end test is unchanged).
+- Tests (each fails on the old reader, checked): `imprint::met_tests::an_edge_meets_a_face_by_the_rim_records_near_it`,
+  `trim::pick_tests::a_pick_reads_rim_records_only_where_its_feet_are`,
+  `faceface::place_tests::a_sample_off_a_net_reads_rim_records_only_near_them` (unit blocks,
+  a far top edge recorded 1e-3; the NURBS case writes the top as its NURBS image). Removed: none.
+- Corpus: scx-boolean's test program passes (870); booleans corpus and pin-test gates pass, no
+  line better or worse; t_rig `booleans/` (170 cases) the same as blessed.
+- Cost (instructions:u, one pinned core, one run): `booleans_corpus_progress` 2,946.634G ->
+  2,946.404G (-0.008%, noise).
+- sampled: none. retries: none. slow-downs: none measured (met boxes one edge per off-surface
+  record; place and pick one pass over a face's uses per read). pin-shape: none. solidcore
+  bugs: none.
 ## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
 
 Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
@@ -66201,6 +66231,34 @@ row `PF1288`, each re-probed at ba1011fe0d (probe `brails3-pinprobe`, `prepare_p
 sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: `concave-nxn-chamfer-k-refuses`
 narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.
 
+### planar-crossings-1 slice 1 as built (12-09, PF2411: near-coincident conics by Rolle)
+
+- `scx_planar::cross` walk: where Descartes cannot isolate because `F` is lost to rounding
+  inside a piece (two conics closer than the resolution cross at a shallow angle or touch, so
+  `F` is lost over a stretch far longer than the resolution), the halving cut that stretch to
+  leaves of the resolution and gathered them into one cluster: work in its length over the
+  resolution. Now decided from the derivatives: `F'` certified one-signed (or `F''` one-signed
+  and `F'` of one sign at both ends, read from the whole range's `F'`) makes `F` monotone, so
+  opposite certified end signs are one simple crossing (isolated as any) and equal ones none;
+  one end lost: point signs halved from the signed end find the other sign (a simple crossing)
+  or the lost stretch at the end, emitted as the cluster the leaves gave (`Job::band`); `F''`
+  one-signed with `F'` changing sign: cut where `F'` stops being signed (`Job::turn`), so the
+  sides are monotone and the turn between is the cluster. A stretch not certified inside the
+  implicit range falls back to the halving (route choice, not a retry). Not a pin port: the
+  pin reports these pairs as one overlap at t=0 (same curve within its tolerance); scx keeps
+  its meets. No ledger rows move.
+- Tests: scx-planar `near_conics::` (3 tests, `1e-6` and `1e-9`, both orders): circles `1e-11`
+  apart cross once at 45 degrees; ellipses moved `1e-11`/`1e-13` or turned `1e-12` meet once at
+  the minor vertex (t = 1); circles tangent within `2e-11` touch once (m = 2) at 45 degrees,
+  cross twice at the closed-form angles when shrunk `1e-13`, miss when grown. Each with a unit
+  bound. Removed: none.
+- Cost (units): ellipse moved 1e-11 32611 -> 28 at 1e-6, 33,359,201 -> 38 at 1e-9; moved 1e-13
+  3,943,049 -> 28; turned 1e-12 16631 -> 32 (1e-9: over 2M -> 42); circles moved across
+  104089 -> 3; tangent inside 3,698,467 -> 161 (1e-9: 201). Meets unchanged (a-brackets equal,
+  b-brackets equal to the last ulps).
+- sampled: none. retries: none. slow-downs: none (Rolle's tests read the end coefficients
+  already computed and `F'` at two points; they fire only where the halving would continue).
+  solidcore bugs: none. pin-shape: none.
 ## trace-refit-2 (PF2428) as built (12-09): the rest of the refit family not needed
 
 The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller outside its tests: the trim writer's `topology::edgeuse::p3::compact_refused_trim`. No offset or extension code in the pin calls it. scx writes no dropped trim, so that caller is not needed (its ledger row says so), and the Branch hook was shown not to help PF2251 (PF2422). Coordinator ruling 12-09: the rest of the family is not port work, because nothing can reach it.
@@ -66217,3 +66275,23 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - **Left:** the shell inward by 2 of that body refuses `Unsupported(Blend { why: Chain })` (PF2414). The obround-slot variant is unchanged (the pin gave no answer).
 - **Ledger:** note on `fillet_cliff_overflow::on_section_plane`.
 - **sampled:** none. **retries:** none. **slow-downs:** see the slice report. **solidcore bugs:** none. **pin-shape:** none.
+
+## check-undecided-9 slice 1 as built (12-09, area-check-undecided-9-1): a side band cut short stops at the edge's end images (PF2420)
+
+scx-only; the pin has no band proof (it intersects each face pair whole), so no ledger row moves.
+- **Cause.** In rig `drafted-box-r36` #9, four of the shell's smooth joints (edges 56 and 62 among them) and four of the
+  part's (edges 10, 12, 16, 22) are side bands where the face's box runs on past the pcurve's end at the start vertex,
+  so the band is cut there (PF1629). The cut was taken at the pieces' interval enclosures of the pcurve. Through the
+  cylinder's chart these overshoot the pcurve's own end image by about 1.9 pieces' lengths at every count (`high`
+  12.6128 at 8 pieces down to 12.2391 at 512, against the end image 12.2354). The end piece's `over` then stayed at
+  about 3.7e-3 at 512 pieces, a slack of 1.0e-2 against an allowance of 1e-5. The pair failed at every count, was asked
+  whole and refused `Unresolved`.
+- **Rule.** At a cut end the stretch is the hull of the pcurve's images at the cut points. The along coordinate is
+  continuous in the parameter, so every value between those images is reached in some piece. Each piece's reach is cut
+  to that stretch and still covers it, and the strip past it is asked with the rest of the box (`Band::beyond`), as
+  for a short edge. The rule is decided from the enclosures before anything is asked. It adds no tolerance and no retry.
+- **Result.** All eight joints are proved at 16 pieces with nothing dropped. #9's undecided items go from 6 to 4; the
+  4 left are the class B pairs (PF2419: face 19's side band against face 28's rest, Nurbs vs tilted cylinder,
+  refused in `scx_ssi::general::field::traced`).
+- **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
+  of both box ends, is proved with no drops and the stretch at the end images. It failed before.

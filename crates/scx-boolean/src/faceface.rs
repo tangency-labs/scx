@@ -77,7 +77,9 @@ use scx_surface::{
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
+use crate::geom::{
+    EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
+};
 use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::reading::{Answer, Readings};
@@ -627,8 +629,15 @@ fn place(
     let foot = face_foot(of.face, of.side, p, budget, stop)?;
     // A net ends at its rim, where a plane or cylinder it was read as ([`crate::reading`])
     // runs on: a point past it has its foot on the rim, and no uv there is its own.
+    // The face's own accuracy, with the records of its rim entities at `p` only: a record
+    // counts where it is (research 98, PF2329 S3), so a sample in a vertex's ball or by a
+    // recorded edge reads that record, and one off the net's middle the face's own.
     if matches!(of.face.surface(), Surface::Nurbs(_))
-        && foot.distance > ops.coincidence(of.face.rim_accuracy(), acc)
+        && foot.distance
+            > ops.coincidence(
+                Extent3d::from_point(p).and_then(|b| accuracy_near(of.face, &b)),
+                acc,
+            )
     {
         return Ok(Place::Outside);
     }
@@ -5997,5 +6006,99 @@ mod speck_tests {
         assert!(with_end(&long, true, [f64::NAN, 0.0, 0.0]).is_none());
         let moved = with_end(&long, false, [0.0, 1e-7, 0.0]).unwrap();
         assert_eq!(moved.points(), &[[0.0, 1e-7, 0.0], [1.0, 0.0, 0.0]]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod place_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    use scx_brep::{Brep, Document};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made::block;
+
+    use super::{Index, Of, Place, Want, place};
+    use crate::geom::{Operands, Side};
+
+    /// Research 98 (PF2329 S3, `place` on a net): a sample off a NURBS face by more than the
+    /// face's own coincidence is outside it, unless it is by a rim entity whose record reaches
+    /// it. The unit block with its top written as its NURBS image and its top edge on y = 1
+    /// recorded 1e-3: a sample 5e-4 over the top's middle is outside (the whole rim's record
+    /// read it inside); one 5e-4 over the top by the recorded edge is not.
+    #[test]
+    fn a_sample_off_a_net_reads_rim_records_only_near_them() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let top = made.faces.top;
+        let face = made.body.face(top).unwrap();
+        let far = face
+            .uses()
+            .find(|u| {
+                let e = u.edge();
+                (e.start().point().y - 1.0).abs() + (e.end().point().y - 1.0).abs() < 1e-9
+            })
+            .unwrap()
+            .edge()
+            .id();
+        let b = face.uv_box().unwrap();
+        let over = Extent2d::from_bounds(
+            b.x_interval().min(),
+            b.y_interval().min(),
+            b.x_interval().max(),
+            b.y_interval().max(),
+        )
+        .unwrap();
+        let image = face.surface().to_nurbs(&over).unwrap();
+        let mut d = made.body.edit();
+        d.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let body: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let ops = Operands { a: &body, b: &body };
+        let ix = Index {
+            faces: [BTreeMap::new(), BTreeMap::new()],
+            edges: [BTreeMap::new(), BTreeMap::new()],
+            vertices: [BTreeMap::new(), BTreeMap::new()],
+            bounds: [
+                (BTreeMap::new(), BTreeMap::new()),
+                (BTreeMap::new(), BTreeMap::new()),
+            ],
+            rims: [BTreeMap::new(), BTreeMap::new()],
+            feet: Mutex::new(BTreeSet::new()),
+            runs: Mutex::new(BTreeSet::new()),
+            retried: Mutex::new(BTreeSet::new()),
+            undecided: Mutex::new(BTreeSet::new()),
+        };
+        let of = Of {
+            side: Side::A,
+            face: body.face(top).unwrap(),
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut at = |x: f64, y: f64| {
+            place(
+                ops,
+                &ix,
+                of,
+                Point3::new(x, y, 1.0 + 5e-4),
+                None,
+                Want::First,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        assert_eq!(at(0.5, 0.5), Place::Outside);
+        assert_ne!(at(0.5, 0.9995), Place::Outside);
     }
 }

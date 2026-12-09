@@ -27,7 +27,19 @@
 //!   the resolution of the implicit curve, the curve's end lies on the other to rounding and
 //!   the cluster is a meet at the end, of multiplicity at most that bound;
 //! - a range on which no derivative is certified and every point is proved within the
-//!   resolution of the implicit curve is a shared stretch, an [`Overlap`].
+//!   resolution of the implicit curve is a shared stretch, an [`Overlap`];
+//! - where Descartes cannot see because `F` is lost to rounding inside a range (two conics
+//!   closer than the resolution cross at a shallow angle, or touch, so `F` is lost over a
+//!   stretch far longer than the resolution), Rolle decides instead (PF2411): with `F'`
+//!   certified one-signed (or `F''` one-signed and `F'` of one sign at both ends) `F` is
+//!   monotone, so the range holds one simple crossing when `F`'s end values have opposite
+//!   certified signs and none when they agree; with one end lost to rounding, point signs
+//!   halved from the signed end find either a value of the other sign (a simple crossing) or
+//!   the stretch at the lost end that is the cluster; with `F''` one-signed and `F'` changing
+//!   sign, the range is cut where `F'` stops being signed, so each side is monotone and the
+//!   turn between is the cluster. Each costs halvings in the logarithm of the range over the
+//!   resolution, where halving the whole lost stretch to leaves cost its length over the
+//!   resolution; the meets are those the leaves gave.
 //!
 //! A rational Bézier curve ([`Curve2::Bezier`], degree at most
 //! [`MAX_BEZIER_DEGREE`]) is always the parameter curve: against a line or a conic arc
@@ -1310,6 +1322,88 @@ fn order_on<const N: usize>(derivs: &[Poly<N>], lo: f64, hi: f64) -> Option<u32>
         .map(|k| k as u32)
 }
 
+/// `F`'s signs at a piece's two ends (`None` where rounding hides it) when `F'` is certified
+/// one-signed on it (`order` 1) and neither end is an exact zero: `F` is then monotone there,
+/// so it has at most one root on the piece (Rolle), exactly one when the two signs differ and
+/// none when they agree (PF2411). Descartes' rule on the coefficients cannot see this where
+/// `F` is lost to rounding inside the piece: two conics apart by less than the resolution
+/// cross at a shallow angle, and `F` is lost over a stretch whose length goes as the rounding
+/// over that angle, which the halving cut to leaves of the resolution, work in its length
+/// over the resolution, for one meet.
+fn monotone<const N: usize>(
+    p: &Piece<N>,
+    order: Option<u32>,
+    derivs: &[Poly<N>],
+) -> Option<[Option<i8>; 2]> {
+    let one_signed = match order {
+        Some(1) => true,
+        // `F''` one-signed, so `F'` monotone: one-signed when its two end values agree.
+        Some(2) => matches!(slope_ends(p, derivs), [Some(s0), Some(s1)] if s0 == s1),
+        _ => false,
+    };
+    if !one_signed {
+        return None;
+    }
+    let sign = |c: Option<&Coef>| c.map(|c| c.sign);
+    match (sign(p.f.first())?, sign(p.f.last())?) {
+        (Some(0), _) | (_, Some(0)) => None,
+        (s0, s1) => Some([s0, s1]),
+    }
+}
+
+/// `F'`'s certified signs at a piece's two ends (`None` where rounding hides it), read from
+/// `F`'s derivative on the whole parameter range at those parameters: a piece's own
+/// coefficients carry `F'` only times its width, so on a short piece the rounding hides it
+/// where the derivative of the whole still signs it.
+fn slope_ends<const N: usize>(p: &Piece<N>, derivs: &[Poly<N>]) -> [Option<i8>; 2] {
+    let d = derivs.get(1).map(Fixed::as_slice);
+    [p.lo, p.hi].map(|t| d.and_then(|d| sign_at::<N>(d, t)))
+}
+
+/// `F'`'s signs at a piece's ends when `F''` is certified one-signed on it (`order` 2) and `F'`
+/// is not certified one-signed: `F'` is monotone, so it has at most one root there and `F`
+/// turns at most once, monotone on either side of that root (PF2411: two conics tangent to
+/// within less than the resolution, `F` lost to rounding over a stretch that goes as the
+/// square root of the rounding over their difference in curvature).
+fn turning<const N: usize>(
+    p: &Piece<N>,
+    order: Option<u32>,
+    derivs: &[Poly<N>],
+) -> Option<[Option<i8>; 2]> {
+    if order != Some(2) {
+        return None;
+    }
+    let ends = slope_ends(p, derivs);
+    match ends {
+        [Some(s0), Some(s1)] if s0 == s1 => None,
+        _ => Some(ends),
+    }
+}
+
+/// From `from`, where `sign` is `s`, towards `toward`, by halving to `tol`: the last parameter
+/// found of sign `s`, and the halvings taken. A monotone function keeps `s` up to there; a
+/// middle of the other sign or lost to rounding moves `toward` in to it.
+fn last_signed(
+    sign: impl Fn(f64) -> Option<i8>,
+    from: f64,
+    toward: f64,
+    s: i8,
+    tol: f64,
+) -> (f64, u64) {
+    let (mut from, mut toward) = (from, toward);
+    let mut steps = 0;
+    while steps < u64::from(MAX_DEPTH) && (toward - from).abs() > tol {
+        steps += 1;
+        let m = 0.5 * (from + toward);
+        if sign(m) == Some(s) {
+            from = m;
+        } else {
+            toward = m;
+        }
+    }
+    (from, steps)
+}
+
 /// A range of the parameter curve, with every polynomial restricted to it.
 #[derive(Debug, Clone)]
 struct Piece<const N: usize> {
@@ -1800,7 +1894,28 @@ impl Job<'_> {
             let leaf = p.diameter() <= self.res;
             let z = zeros(&p.f);
             let identically_zero = z.as_ref().is_some_and(|z| z.at_lo as usize == p.f.len());
-            if let Some(z) = z.as_ref().filter(|z| z.changes <= 1 && !identically_zero) {
+            let order = order_on(derivs, p.lo, p.hi);
+            // Rolle where Descartes cannot see (PF2411): see [`monotone`] and [`Self::band`].
+            let ends = if leaf {
+                None
+            } else {
+                monotone(&p, order, derivs)
+            };
+            let one_root = match ends {
+                Some([Some(s0), Some(s1)]) if s0 == s1 => continue,
+                Some([Some(s0), Some(_)]) => Some(Zeros {
+                    at_lo: 0,
+                    at_hi: 0,
+                    changes: 1,
+                    first: s0,
+                }),
+                _ => None,
+            };
+            if let Some(z) = z
+                .as_ref()
+                .filter(|z| z.changes <= 1 && !identically_zero)
+                .or(one_root.as_ref())
+            {
                 if let Some(set) = held.as_deref_mut() {
                     events.push(Event::Held(set.len()));
                     set.push(p);
@@ -1809,8 +1924,23 @@ impl Job<'_> {
                 }
                 continue;
             }
-            let shared =
-                identically_zero || (order_on(derivs, p.lo, p.hi).is_none() && self.near(&p));
+            if held.is_none() && !leaf {
+                if let Some(ends) = ends {
+                    if self.band(&p, ends, events, budget, stop)? {
+                        continue;
+                    }
+                } else if let Some(slopes) = turning(&p, order, derivs) {
+                    match self.turn(&p, slopes, derivs, budget, stop)? {
+                        Some(parts) => {
+                            stack.extend(parts.into_iter().rev());
+                            continue;
+                        }
+                        None if self.stretch(&p, events) => continue,
+                        None => {}
+                    }
+                }
+            }
+            let shared = identically_zero || (order.is_none() && self.near(&p));
             if shared && (leaf || p.inside()) {
                 events.push(Event::Overlap {
                     a: [p.lo, p.hi],
@@ -1827,21 +1957,7 @@ impl Job<'_> {
                 continue;
             }
             if leaf {
-                events.push(Event::Cluster(Leaf {
-                    lo: p.lo,
-                    hi: p.hi,
-                    near: self.near(&p),
-                    end_near: self.end_near(&p),
-                    b: self.b_range(&p.mem.iter().map(|m| hull(m)).collect::<Vec<_>>()),
-                    first: p
-                        .f
-                        .first()
-                        .map_or_else(|| Coef::new(Ivl::whole(), None), |c| *c),
-                    last: p
-                        .f
-                        .last()
-                        .map_or_else(|| Coef::new(Ivl::whole(), None), |c| *c),
-                }));
+                events.push(Event::Cluster(self.leaf(&p)));
                 continue;
             }
             if p.depth >= MAX_DEPTH {
@@ -1852,6 +1968,161 @@ impl Job<'_> {
             stack.push(l);
         }
         Ok(())
+    }
+
+    /// A range the halving leaves as a cluster.
+    fn leaf<const N: usize>(&self, p: &Piece<N>) -> Leaf {
+        Leaf {
+            lo: p.lo,
+            hi: p.hi,
+            near: self.near(p),
+            end_near: self.end_near(p),
+            b: self.b_range(&p.mem.iter().map(|m| hull(m)).collect::<Vec<_>>()),
+            first: p
+                .f
+                .first()
+                .map_or_else(|| Coef::new(Ivl::whole(), None), |c| *c),
+            last: p
+                .f
+                .last()
+                .map_or_else(|| Coef::new(Ivl::whole(), None), |c| *c),
+        }
+    }
+
+    /// A piece on which `F` is monotone ([`monotone`]) with its value lost to rounding at
+    /// one end or both, settled by point signs instead of halving to the resolution
+    /// (PF2411): `true` when settled into `events`.
+    ///
+    /// With one end signed `s`, the halving of [`Self::narrow`] runs from it towards the
+    /// other: a middle of sign `s` moves the signed end up to it, one not signed moves the
+    /// unsigned end down to it (`F` monotone, so between two values lost to rounding it is
+    /// lost to rounding too, or crosses zero there), and one of the other sign brackets the
+    /// root with the last middle of sign `s`, which is then isolated as any simple root.
+    /// Otherwise, once the piece's diameter halved as often would reach the resolution, the
+    /// root, if any, is in the stretch from the last middle of sign `s` to the unsigned end
+    /// (`F` has sign `s` before it), and that stretch is the cluster the halving would have
+    /// gathered from its leaves: one meet of at most one crossing ([`Self::cluster`]). With
+    /// both ends unsigned the whole piece is that stretch. A stretch certified off the
+    /// implicit curve's range holds no meet; one not certified in it either is left to the
+    /// halving (`false`), which separates the range's end from the meet.
+    fn band<const N: usize>(
+        &self,
+        p: &Piece<N>,
+        ends: [Option<i8>; 2],
+        events: &mut Vec<Event>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CrossError> {
+        let stretch = match ends {
+            [None, None] => p.clone(),
+            [Some(s), None] | [None, Some(s)] => {
+                let from_hi = ends[0].is_none();
+                let mut levels = 0_u32;
+                let mut d = p.diameter();
+                while d > self.res && levels < MAX_DEPTH.saturating_sub(p.depth) {
+                    d *= 0.5;
+                    levels += 1;
+                }
+                // (piece parameter, curve parameter) at the signed and the unsigned ends.
+                let (mut signed, mut lost) = if from_hi {
+                    ((1.0_f64, p.hi), (0.0_f64, p.lo))
+                } else {
+                    ((0.0_f64, p.lo), (1.0_f64, p.hi))
+                };
+                let unsigned_end = lost;
+                let mut root = None;
+                for _ in 0..levels {
+                    budget.charge(1)?;
+                    stop.check()?;
+                    let mid = (0.5 * (signed.0 + lost.0), 0.5 * (signed.1 + lost.1));
+                    match sign_at::<N>(&p.f, mid.0) {
+                        Some(x) if x == s => signed = mid,
+                        Some(_) => {
+                            root = Some(mid);
+                            break;
+                        }
+                        None => lost = mid,
+                    }
+                }
+                let ((a, lo), (b, hi)) = match root {
+                    Some(m) if from_hi => (m, signed),
+                    Some(m) => (signed, m),
+                    None if from_hi => (unsigned_end, signed),
+                    None => (signed, unsigned_end),
+                };
+                let q = p.restrict(a, b, lo, hi, levels);
+                if root.is_some() {
+                    let first = if from_hi { -s } else { s };
+                    let z = Zeros {
+                        at_lo: 0,
+                        at_hi: 0,
+                        changes: 1,
+                        first,
+                    };
+                    self.isolated(&q, &z, events, budget, stop)?;
+                    return Ok(true);
+                }
+                q
+            }
+            _ => return Ok(false),
+        };
+        Ok(self.stretch(&stretch, events))
+    }
+
+    /// A stretch where `F` is lost to rounding and holds at most as many roots as
+    /// [`Self::cluster`] bounds, as the cluster the halving would gather from its leaves there:
+    /// `true` when it is settled (no meet where it is certified off the implicit curve's range),
+    /// `false` when it is not certified in the range either, for the halving to separate the
+    /// range's end from the meet.
+    fn stretch<const N: usize>(&self, q: &Piece<N>, events: &mut Vec<Event>) -> bool {
+        if q.outside() {
+            return true;
+        }
+        if !q.inside() {
+            return false;
+        }
+        events.push(Event::Cluster(self.leaf(q)));
+        true
+    }
+
+    /// A piece on which `F` turns at most once ([`turning`]): cut where `F'` is certified of
+    /// its end signs, in the order of the parameter. From each end where `F'` is signed, the
+    /// halving by its sign at the middle (as [`Self::narrow`]) finds the last parameter of that
+    /// sign, to the resolution: up to there `F'` is one-signed and `F` monotone, so that side is
+    /// settled as [`monotone`] says, and between the two (or from one to an end where `F'` is
+    /// lost) lies the root of `F'`, where `F` turns. `None` when no cut is found: `F'` is lost to
+    /// rounding at both ends, or no parameter inside is signed as the end is.
+    fn turn<const N: usize>(
+        &self,
+        p: &Piece<N>,
+        slopes: [Option<i8>; 2],
+        derivs: &[Poly<N>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Piece<N>>>, CrossError> {
+        let Some(d) = derivs.get(1).map(Fixed::as_slice) else {
+            return Ok(None);
+        };
+        let sign = |t: f64| sign_at::<N>(d, t);
+        let span = p.hi - p.lo;
+        let tol = span * (self.res / p.diameter().max(f64::MIN_POSITIVE));
+        let (a, sa) = slopes[0].map_or((p.lo, 0), |s| last_signed(sign, p.lo, p.hi, s, tol));
+        let (b, sb) = slopes[1].map_or((p.hi, 0), |s| last_signed(sign, p.hi, a, s, tol));
+        // One unit for the piece, one for each halving of the two searches.
+        budget.charge(1 + sa + sb)?;
+        stop.check()?;
+        if a <= p.lo && b >= p.hi {
+            return Ok(None);
+        }
+        let share = |x: f64| ((x - p.lo) / span).clamp(0.0, 1.0);
+        let parts = [(p.lo, a), (a, b), (b, p.hi)];
+        Ok(Some(
+            parts
+                .into_iter()
+                .filter(|&(lo, hi)| lo < hi)
+                .map(|(lo, hi)| p.restrict(share(lo), share(hi), lo, hi, 1))
+                .collect(),
+        ))
     }
 
     fn undecided(&self, lo: f64, hi: f64) -> CrossError {

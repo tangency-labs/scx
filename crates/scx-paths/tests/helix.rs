@@ -274,6 +274,74 @@ fn a_screwed_square_holds_its_closed_forms_at_each_accuracy() {
     }
 }
 
+/// Pappus on a helical sweep: a profile in the meridian plane screwed `n` turns sweeps
+/// `n * A * 2 pi * x_c` whatever the pitch. A triangle, a rectangle on the axis and a disc,
+/// each wall's net-row edges recording the net's bound (PF2389): at each accuracy the
+/// volume is within it of the closed form, and the stated error, the closure's tube at
+/// that bound included, covers the miss (SD252).
+#[test]
+fn screwed_profiles_hold_pappus_at_each_accuracy() {
+    let poly = |c: &[(f64, f64)]| {
+        let segs = (0..c.len())
+            .map(|i| {
+                let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+            })
+            .collect();
+        Region::new(segs, Vec::new(), doc().resolution()).unwrap()
+    };
+    let cases = [
+        (
+            "triangle",
+            poly(&[(4.0, 0.0), (5.0, 0.6), (4.0, 1.2)]),
+            1.5,
+            8.0,
+            41.6 * PI,
+        ),
+        (
+            "on the axis",
+            poly(&[(0.0, 0.0), (3.0, 0.0), (3.0, 2.0), (0.0, 2.0)]),
+            4.0,
+            3.0,
+            54.0 * PI,
+        ),
+        ("disc", disc(2.0, (20.0, 0.0)), 8.0, 3.0, 480.0 * PI * PI),
+    ];
+    for (what, region, pitch, turns, want) in cases {
+        let b = sweep_helix(
+            &region,
+            &meridian(),
+            Point3::ORIGIN,
+            z(),
+            &helix(pitch, turns, &[]),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        for acc in [1e-6, 1e-9] {
+            let v = scx_mass::volume(
+                &b,
+                RelAccuracy::new(acc).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let miss = (v.value - want).abs();
+            assert!(
+                miss <= acc * want,
+                "{what} {acc:e}: {} against {want}",
+                v.value
+            );
+            assert!(
+                miss <= v.error.max(1e-13 * want),
+                "{what} {acc:e}: miss {miss:e} not covered by the error {:e}",
+                v.error
+            );
+        }
+    }
+}
+
 #[test]
 fn a_radial_law_integrates_into_the_volume() {
     // The offset grows 0 to 3 over 3 turns: R(t) = 20 + t, so the volume is A * 2 pi * (60 + 4.5).

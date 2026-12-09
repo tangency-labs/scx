@@ -30,11 +30,13 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, Entity, EntityKind, FaceId, Operand, Origin, RegionId, ShellRecord};
 use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::{Length, coincident};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
+use crate::geom::accuracy_near;
 use crate::split::{SplitRefusal, Tool};
 use crate::split_faces::split_faces;
 
@@ -283,22 +285,31 @@ pub(crate) fn picked_regions(
     let res = cx.doc.resolution();
     let mut kept: BTreeSet<usize> = BTreeSet::new();
     for (i, row) in picked.iter().enumerate() {
-        let mut best: Vec<(usize, f64, FaceId)> = Vec::with_capacity(2);
+        let mut best: Vec<(usize, f64, FaceId, Point3)> = Vec::with_capacity(2);
         for p in row {
             let Entity::Face(f) = p.entity else { continue };
             let r = *region.get(&f).ok_or_else(defect)?;
             if best.iter().any(|b| b.0 == r) {
                 continue;
             }
-            best.push((r, p.distance, f));
+            best.push((r, p.distance, f, p.at));
             if best.len() == 2 {
                 break;
             }
         }
-        let &(r, near, f) = best.first().ok_or_else(defect)?;
-        if let Some(&(_, second, g)) = best.get(1) {
-            let acc = |f: FaceId| body.face(f).and_then(scx_brep::Face::rim_accuracy);
-            let coin = coincident(res, acc(f).unwrap_or_default(), acc(g).unwrap_or_default());
+        let &(r, near, f, at_f) = best.first().ok_or_else(defect)?;
+        if let Some(&(_, second, g, at_g)) = best.get(1) {
+            // Each face's own accuracy, with the records of its rim entities at the point
+            // picked on it: a record counts where it is (research 98, PF2329 S3).
+            let acc = |f: FaceId, at: Point3| {
+                body.face(f)
+                    .and_then(|face| accuracy_near(face, &Extent3d::from_point(at)?))
+            };
+            let coin = coincident(
+                res,
+                acc(f, at_f).unwrap_or_default(),
+                acc(g, at_g).unwrap_or_default(),
+            );
             if second - near <= coin.mm() {
                 return Err(refused(TrimRefusal::AmbiguousPick(i)));
             }
@@ -470,4 +481,77 @@ pub(crate) fn without(
         }
     }
     draft.finish(cx.doc).map_err(|_| defect())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod pick_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document};
+    use scx_num::budget::Budget;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::picked_regions;
+
+    /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
+    /// own within the faces' own accuracies, and a rim record only where the point's feet
+    /// are. The unit block's top (region 0, the rest region 1), its far edge on y = 1
+    /// recorded 1e-3: a point on the top 5e-4 from its edge on y = 0 picks the top (the whole
+    /// rim's record made it ambiguous); one 5e-4 from the recorded edge is ambiguous.
+    #[test]
+    fn a_pick_reads_rim_records_only_where_its_feet_are() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let top = made.faces.top;
+        let far = made
+            .body
+            .face(top)
+            .unwrap()
+            .uses()
+            .find(|u| {
+                let e = u.edge();
+                (e.start().point().y - 1.0).abs() + (e.end().point().y - 1.0).abs() < 1e-9
+            })
+            .unwrap()
+            .edge()
+            .id();
+        let mut d = made.body.edit();
+        d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let body: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let region: BTreeMap<_, _> = body
+            .faces()
+            .map(|f| (f.id(), usize::from(f.id() != top)))
+            .collect();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let mut budget = Budget::unlimited();
+        let got = picked_regions(
+            &body,
+            &region,
+            &[Point3::new(0.5, 5e-4, 1.0)],
+            &mut budget,
+            &cx,
+        )
+        .unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![0]);
+        let got = picked_regions(
+            &body,
+            &region,
+            &[Point3::new(0.5, 1.0 - 5e-4, 1.0)],
+            &mut budget,
+            &cx,
+        );
+        assert!(got.is_err(), "{got:?}");
+    }
 }
