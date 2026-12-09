@@ -67584,6 +67584,18 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+### PF2185 gn-held-pieces port slice 2 as built (12-06, repin-sketch-gn-1)
+
+The group is two pin PRs. #13383 (G2 round on a circular edge certifies in about half the time): `tay::snap_out`, `GnAreaCells::over_held`, `certificate::varying_rows_floor`. T-4812 (8978b073af): `certificate::gn_enclose_on_held_pieces`, `definition_box::on_the_held_pieces`.
+
+**Mapping.**
+- `tay::GnAreaCells::over_held -> scx_surface::blend::section::SectionMemo::weight_series (replaced)`: scx sums `I`'s series over the proved root widened to a 2^-36 grid (kept by that interval, so a run's stations share one sum: `snap_out`'s job, already `replaced`) and inverts over that same interval; there is no separate Newton test against a narrower interval, which is what `over_held` hands the pin's `gn_row_terms_over`. scx's `AreaCells` is test-only.
+- `certificate::varying_rows_floor -> not needed`: a speed floor that stops the pin's level loop on a span whose thumbweight varies, "taking no level a certificate needed". scx certifies a span once and divides it by `parts_for(bound / allowance)` when over (`net::decide`); it has no levels inside a span to stop.
+- `certificate::gn_enclose_on_held_pieces`, `definition_box::on_the_held_pieces -> not needed (scx design)`: the pin certifies a round on a round against the support round's definition (`GnDefFace`), and T-4812's feet crossed that round's own spline wall at its C1 extension seam. In scx a blend face is its certified net (`procedural::BlendSurface::eval` reads the net), and a round on it is certified against the net, never the support's definition, so the definition-box enclosure these extend has no scx counterpart. Unverified on T-4812 itself: the pin's test is an app document (history only, no recorded bodies); line in coord/test-gaps.md.
+
+**Tests.** `scx-blend/tests/g2_boss_rim.rs::a_curvature_round_on_a_boss_rim_takes_off_the_equal_area`: the pin's `curvature_round_on_a_boss_rim_sums_shared_intervals_once` (#13383): the plate's R12 boss rim rounded R2 G2 equal area, Full-check solid, volume inside the Pappus bounds `[32000 + 2016 pi - 24 pi A, ... - 20 pi A]`, `A = 4 - pi`, and within 1e-7 of the pin's 38271.11379759918. The pin's sum-count gate is not ported (scx's memo is not counted from outside). The pin's `snap_out` and `varying_rows_floor` unit tests: not portable (no such functions in scx). T-4812's app test: not portable (no bodies). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 ### repin-curves port slice 2 as built (12-06, PF2183 closed-spline-interp)
 
 **Verify first.** scx had no counterpart. `fit::interpolate_closed` is the pin's `approx_closed_conditions`, a different method: an open fit on averaged knots, with both ends given the derivatives of a local fit about the seam. The pin's `closed_curve` (#3184) is the periodic spline through the loop: the inner knots are the inner parameters, and the first `p - 1` derivatives are unknowns held equal at the two ends. For example, the pin test's nine points on a circle give different curves under the two methods. The pin test had nothing to run against.
