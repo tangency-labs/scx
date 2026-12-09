@@ -53,9 +53,16 @@ fn nurbs_sheet(s: &Surface, over: Extent2d) -> Brep {
     };
     let on = Surface::Nurbs(Arc::new(n.clone()));
     let loops = box_loops(&n.domain()).unwrap();
-    iso_sheet(&on, &n, loops, true, Document::default())
-        .unwrap()
-        .0
+    iso_sheet(
+        &on,
+        &n,
+        loops,
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
 }
 
 /// Half the r 5 cylinder about z, y >= 0 (u arc length 0..5 pi from +x), z in 0..10, as NURBS.

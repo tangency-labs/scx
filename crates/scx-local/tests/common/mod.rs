@@ -254,6 +254,7 @@ pub fn procedural_sheet(s: &Surface, bx: scx_num::extent2d::Extent2d) -> Brep {
         &net,
         scx_brep::iso_face::box_loops(&bx).unwrap(),
         true,
+        &mut Budget::unlimited(),
         doc(),
     )
     .unwrap()

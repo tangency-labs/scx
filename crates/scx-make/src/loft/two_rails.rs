@@ -146,6 +146,8 @@ pub(super) fn sheet(done: Rounds, doc: Document) -> Result<Made<RailSheet>, Make
         &crate::face_nurbs::face_surface(Arc::new(surface.clone())),
         &surface,
         &Bound::Box(surface.domain()),
+        // a box has no oblique side, so nothing is charged
+        &mut Budget::unlimited(),
         doc,
     )?;
     Ok(Made {

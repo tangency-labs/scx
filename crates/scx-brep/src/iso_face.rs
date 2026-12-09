@@ -24,12 +24,14 @@ use scx_curve::{Curve, Curve2, CurveError, Line2};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::parameter_line::{self, ParameterLineError};
+use scx_nurbs_surface::planar_chart::PlanarTensor;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use crate::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
@@ -67,8 +69,12 @@ pub enum IsoFaceError {
     Finish(FinishCause),
     /// An oblique segment's edge, the surface restricted to its line
     /// ([`parameter_line::extract`]), could not be formed: the line crosses a knot where the
-    /// surface is not continuous, or is past the limits or the [`OBLIQUE_WORK`] budget.
+    /// surface is not continuous, is past the limits, or the caller's budget ran out
+    /// ([`ParameterLineError::Exhausted`]).
     Oblique(ParameterLineError),
+    /// An edge's curve projected into the plane of a planar net ([`plane_sheet`]) is not a
+    /// curve: a defect.
+    PlaneCurve,
 }
 
 impl From<TableFull> for IsoFaceError {
@@ -92,6 +98,7 @@ impl core::fmt::Display for IsoFaceError {
             Self::Full(e) => write!(f, "{e}"),
             Self::Finish(c) => write!(f, "the sheet did not finish: {c}"),
             Self::Oblique(e) => write!(f, "an oblique trim's edge could not be formed: {e}"),
+            Self::PlaneCurve => f.write_str("an edge's curve in the net's plane is not a curve"),
         }
     }
 }
@@ -107,19 +114,91 @@ impl std::error::Error for IsoFaceError {}
 /// # Errors
 ///
 /// [`IsoFaceError::UvBox`] for loops past the domain; [`IsoFaceError::MeetsItself`] for a
-/// boundary that meets itself; the others are defects or a full table.
+/// boundary that meets itself; [`IsoFaceError::Oblique`] for an oblique segment's edge not
+/// formed, its work charged to `budget` (a box has no oblique segment and charges nothing);
+/// the others are defects or a full table.
 pub fn iso_sheet(
     surface: &Surface,
     nurbs: &NurbsSurface<3>,
     loops: Loops,
     boxed: bool,
+    budget: &mut Budget,
     doc: Document,
 ) -> Result<(Brep, FaceId), IsoFaceError> {
     let loops = within_domain(nurbs, loops)?;
     if let Some(made) = seamed(surface, nurbs, boxed, &loops, doc)? {
         return Ok(made);
     }
-    build(surface, nurbs, &loops, doc)
+    build(surface, nurbs, &loops, None, budget, doc)
+}
+
+/// The sheet of one face bounded by `loops` on the plane of `nurbs`, where its whole control
+/// hull is proved to lie in one ([`PlanarTensor::of`], read at the middle of the loops' hull;
+/// SolidCraft's `nurbs_region_sheet_with_planar_support`, whose plane is solidcore-ops'
+/// `face_surface::planar_tensor`). The edges are those [`iso_sheet`] writes, exact pieces of
+/// the net, and each pcurve is its edge's curve projected into the plane on the edge's own
+/// knots, weights and interval ([`PlanarTensor::parameter_curve`]). The plane's frame is the
+/// net's at the hull's middle, its normal the net's normal there, so the front is the side
+/// [`iso_sheet`]'s face has.
+///
+/// `None` where the net is not proved planar, or where the face would need what a plane face
+/// has no place for: a side the net collapses to a point (a pole edge), or a net closed in a
+/// parameter (a seam). The caller then writes the face on the net itself ([`iso_sheet`]).
+///
+/// # Errors
+///
+/// As [`iso_sheet`], and [`IsoFaceError::PlaneCurve`] (a defect).
+pub fn plane_sheet(
+    nurbs: &NurbsSurface<3>,
+    loops: Loops,
+    budget: &mut Budget,
+    doc: Document,
+) -> Result<Option<(Brep, FaceId)>, IsoFaceError> {
+    let loops = within_domain(nurbs, loops)?;
+    let zone = doc.resolution().zone().mm();
+    let hull =
+        Extent2d::hull(loops.iter().flatten().flatten().copied()).ok_or(IsoFaceError::Interval)?;
+    let (hu, hv) = (hull.x_interval(), hull.y_interval());
+    let Some(chart) = PlanarTensor::of(nurbs, [[hu.min(), hu.max()], [hv.min(), hv.max()]]) else {
+        return Ok(None);
+    };
+    if closed(nurbs, zone) {
+        return Ok(None);
+    }
+    for &[a, b] in loops.iter().flatten() {
+        if is_pole(nurbs, a, b, zone)? {
+            return Ok(None);
+        }
+    }
+    // The plane's frame, and the chart on its own axes, so the pcurves lift onto the
+    // plane the face carries to the bit of the projection.
+    let normal = chart.u.as_vec().cross(chart.v.as_vec());
+    let frame =
+        Frame::new(chart.origin, normal, chart.u.as_vec()).ok_or(IsoFaceError::PlaneCurve)?;
+    let chart = PlanarTensor {
+        origin: frame.origin(),
+        u: frame.x(),
+        v: frame.y(),
+    };
+    let plane = Surface::Plane(Plane::new(frame));
+    build(&plane, nurbs, &loops, Some(&chart), budget, doc).map(Some)
+}
+
+/// A use's pcurve over `interval`: the segment's `line` on the net, or the edge's `curve`
+/// projected into the plane of `chart`.
+fn use_geom(
+    chart: Option<&PlanarTensor>,
+    curve: &NurbsCurve<3>,
+    line: Line2,
+    interval: Extent1d,
+) -> Result<UseGeom, IsoFaceError> {
+    let curve = match chart {
+        None => Curve2::Line(line),
+        Some(c) => Curve2::Nurbs(Arc::new(
+            c.parameter_curve(curve).ok_or(IsoFaceError::PlaneCurve)?,
+        )),
+    };
+    Ok(UseGeom::Pcurve { curve, interval })
 }
 
 /// Whether `n` is closed in a parameter: the iso-curves at the two ends of its domain in `u`
@@ -398,12 +477,6 @@ fn find(rep: &[usize], mut i: usize) -> usize {
 /// Whether the boundary segment `a` to `b` is collapsed: the iso-line it lies on, over the
 /// segment's own range, lies within `zone` of one point (a pole, as a sphere's or a cone's
 /// apex has), certified on the control points ([`NurbsSurface::collapsed`]).
-/// The work all of a sheet's oblique edges may take between them (the knot scans, cuts and
-/// basis products [`parameter_line::extract`] charges): SolidCraft's kernel crate's
-/// `nurbs_region_sheet` budget (`tspline.rs`, 16 000 000), so a trim no adapter call would
-/// finish is refused the same way.
-pub const OBLIQUE_WORK: u64 = 16_000_000;
-
 /// Whether the segment `a` to `b` is a side the surface collapses to a point. An oblique
 /// segment is not: its edge is the surface's restriction to the line, built whole.
 fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> Result<bool, IsoFaceError> {
@@ -419,10 +492,17 @@ fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> Result<bool,
         .map_err(|e| IsoFaceError::Surface(SurfaceError::Nurbs(e)))
 }
 
+/// The face on `surface` bounded by `loops`, its edges exact pieces of `n`: its pcurves the
+/// segments themselves, or, given `chart`, the edges' curves in the plane `surface` is. The
+/// oblique edges' work is charged to `budget`, shared by all of them (SolidCraft's
+/// `nurbs_region_sheet` charges one budget across a sheet's oblique trims too; there a fixed
+/// speed guard, here the caller's).
 fn build(
     surface: &Surface,
     n: &NurbsSurface<3>,
     loops: &Loops,
+    chart: Option<&PlanarTensor>,
+    budget: &mut Budget,
     doc: Document,
 ) -> Result<(Brep, FaceId), IsoFaceError> {
     let zone = doc.resolution().zone().mm();
@@ -431,7 +511,6 @@ fn build(
     // The vertices, one per segment start; a boundary that touches itself is refused.
     let mut points: Vec<Point3> = Vec::new();
     let mut records = Vec::with_capacity(loops.len());
-    let mut oblique_work = Budget::new(OBLIQUE_WORK);
     for segs in loops {
         // A pole is a side the surface collapses to a point: its two ends are one vertex and
         // the edge between them is collapsed.
@@ -454,7 +533,15 @@ fn build(
                 ids.push(v);
                 continue;
             }
-            let p = surface.point(*start);
+            // On a plane face the corner is the net's point at the segment's start: the
+            // plane's own uv is its frame's, not the net's.
+            let p = match chart {
+                None => surface.point(*start),
+                Some(_) => n
+                    .point([start.x, start.y], [Approach::Above; 2])
+                    .map(Point3::from_array)
+                    .map_err(|e| IsoFaceError::Surface(SurfaceError::Nurbs(e)))?,
+            };
             if points.iter().any(|q| q.distance(p) <= zone) {
                 return Err(IsoFaceError::MeetsItself);
             }
@@ -486,14 +573,11 @@ fn build(
             // An oblique segment: the edge is the surface on the line from start to end, on
             // `[0, 1]` as the pcurve, the use forward.
             if start.x != end.x && start.y != end.y {
-                let curve = parameter_line::extract(
-                    n,
-                    [start.x, start.y],
-                    [end.x, end.y],
-                    &mut oblique_work,
-                )
-                .map_err(IsoFaceError::Oblique)?;
+                let curve = parameter_line::extract(n, [start.x, start.y], [end.x, end.y], budget)
+                    .map_err(IsoFaceError::Oblique)?;
                 let unit = Extent1d::new(0.0, 1.0).ok_or(IsoFaceError::Interval)?;
+                let line = Line2::new(*start, *end - *start).map_err(IsoFaceError::Curve)?;
+                let geom = use_geom(chart, &curve, line, unit)?;
                 let edge = draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
                         curve: Curve::Nurbs(Arc::new(curve)),
@@ -501,15 +585,7 @@ fn build(
                     },
                     [from, to],
                 ))?;
-                let line = Line2::new(*start, *end - *start).map_err(IsoFaceError::Curve)?;
-                uses.push(EdgeUse::new(
-                    edge,
-                    Sense::Forward,
-                    UseGeom::Pcurve {
-                        curve: Curve2::Line(line),
-                        interval: unit,
-                    },
-                ));
+                uses.push(EdgeUse::new(edge, Sense::Forward, geom));
                 continue;
             }
             // The edge runs up the parameter; the use runs the segment's way.
@@ -537,6 +613,8 @@ fn build(
             };
             let iso = n.iso(axis, t).map_err(|_| IsoFaceError::MeetsItself)?;
             let interval = Extent1d::new(range[0], range[1]).ok_or(IsoFaceError::Interval)?;
+            let line = Line2::new(origin, dir).map_err(IsoFaceError::Curve)?;
+            let geom = use_geom(chart, &iso, line, interval)?;
             let edge = draft.add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: Curve::Nurbs(Arc::new(iso)),
@@ -544,15 +622,7 @@ fn build(
                 },
                 ends,
             ))?;
-            let line = Line2::new(origin, dir).map_err(IsoFaceError::Curve)?;
-            uses.push(EdgeUse::new(
-                edge,
-                sense,
-                UseGeom::Pcurve {
-                    curve: Curve2::Line(line),
-                    interval,
-                },
-            ));
+            uses.push(EdgeUse::new(edge, sense, geom));
         }
         records.push(LoopRecord::new(uses));
     }

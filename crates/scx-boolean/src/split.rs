@@ -347,7 +347,14 @@ fn walls(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Built, BooleanError> {
-    let (met, _) = meet(ops, &Incidences::NONE, doc, budget, cx.stop)?;
+    let (met, _) = meet(
+        ops,
+        &Incidences::NONE,
+        doc,
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    )?;
     build(
         ops,
         met.imprinted,

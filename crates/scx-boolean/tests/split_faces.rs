@@ -993,7 +993,7 @@ fn procedural_wall_sheet(doc: Document) -> (Brep, FaceId) {
     let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
     let net = s.to_nurbs(&over).unwrap();
     let loops = scx_brep::iso_face::box_loops(&over).unwrap();
-    scx_brep::iso_face::iso_sheet(&s, &net, loops, true, doc).unwrap()
+    scx_brep::iso_face::iso_sheet(&s, &net, loops, true, &mut Budget::unlimited(), doc).unwrap()
 }
 
 fn ball(o: [f64; 3], r: f64) -> Surface {
