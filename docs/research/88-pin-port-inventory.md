@@ -71271,6 +71271,38 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
+
+## refit-reproof-1 slice 1 as built (12-06, area-refit-reproof-1-1): the trace refit's re-proof narrowed to its windows (SD284)
+
+TRK1-1's compaction hook proved its four gaps again (each pcurve's image against the curve, the curve
+against each surface) over the whole trace domain after refitting short-run windows. Now only the
+refitted windows are searched (`scx_ssi::general::compact`, `merged`, `reproved`). The argument, stated at
+the site: each gap is the supremum over the parameter of a distance that reads the members at that one
+parameter and the fixed surfaces (`|S(p(t)) - C(t)|`; `dist(C(t), S)`). Outside `TraceRefit::over` every
+member is its source to the bit (`smooth_window`'s `over` covers the window and the spans its knot
+insertions recompute; later windows refit what earlier ones left, so the union holds), so there the
+distance is the source's, which the branch's certificate already bounds (`on_surface`; `curve.to_surfaces()`,
+a crossing's true point lying on both surfaces). The bound is the larger of that claim and the window
+searches. Where the claim is past the bar (or NaN), the whole domain is searched as before, decided up
+front from the claim (no retry).
+
+**Outcome.** Count files unchanged on rig, booleans corpus and booleans pin tests (all three `_progress`
+tests pass unblessed on pre-TRK1-1, main and this tip). Certificates may differ in value from main's
+(a carried claim instead of a fresh search outside the windows), always sound and within the bar.
+
+**Tests.** `compact::tests::the_re_proof_searches_only_the_refitted_windows` (windows merged; only the
+windows are searched while the claim is within the bar, the domain where it is past it or NaN; the
+larger of claim and searches; an unproved window leaves the bound unproved; on a branch a loose pcurve
+claim is what the refitted branch carries). The TRK1-1 test passes unchanged. Removed: none.
+
+**Cost** (instructions:u, one core each (taskset), server-side back to back, one round; pre-TRK1-1
+3cec15bea / main a4fb78ddf / this tip): rig 9595.08G / 9626.92G / 9608.06G (-0.20% vs main, +0.14% vs
+pre); booleans corpus 3082.12G / 3081.29G / 3081.22G (noise); booleans pin tests 6018.30G / 6064.60G /
+6020.09G (-0.73% vs main, +0.03% vs pre). The `// perf:` note is removed; the rig's remaining +0.14% over
+pre is the hook's scan, the refit and the window searches on the branches it refits.
+
+sampled: none. retries: none. slow-downs: none added (rig +0.14% over pre-TRK1-1 remains, declared under
+SD284). solidcore bugs: none. pin-shape: none.
 ## still-ball-once-2 slice 1 as built (12-06, area-still-ball-once-2-1): one still-ball reading for an edge's stations (PF2412)
 
 **What.** Ruling 12-09 PF2412 option (a). A still ball read by its face's curvature
