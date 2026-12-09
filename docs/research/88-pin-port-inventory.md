@@ -67584,6 +67584,33 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+## repin-deform-dir-1 port slice 1 as built (12-06, PF2179): the pin's #27527, directional deform
+
+Repin ledger group deform-directional (2 rows, 199 pin loc, `deform/surface_map.rs`). Verified first: the pin's two #27527
+tests in scx form on main. The first (a plane onto itself along `+z`, Translate: a box inside the domain is enclosed and
+a 6 x 6 x 1 block keeps volume 36) passed already: scx's plane foot checks the line's miss only where the raw parameter
+leaves the domain, so the pin's enclosure failure never reached it; but its clamp still added `round_up(0)` slack
+inside the domain. The second (along `(1, 0, 1)` onto one plane and back up the normal, NormalToNormal: the shear
+`(x, y, z) -> (x - z, y, sqrt 2 z)`) gave a wrong result on main: `SurfaceMorph::rigid` took an identical base and
+control along a direction as the identity once the box was enclosed, so the 2 x 2 x 1 block came back with volume 4
+(truth 4 sqrt 2, the shear's determinant).
+- `exact_rigid_matrix -> scx_deform::morph::SurfaceMorph::rigid` (whole): along a direction the identity needs
+  `Carry::Translate` and the map enclosed over the body box. Under the nearest point scx still takes the identity without
+  the pin's proof of the base normal over its whole domain, as judged in area-surf slice 1 (each image is the point
+  itself, `C + n_c h + r = P`).
+- `clamp_linear_ivl -> scx_deform::morph::enclose::clamp` (whole): an interval inside the domain is returned with zero
+  slack; `jet_from` takes a zero slack where neither parameter is clamped (the rounded products of zero would widen it).
+- Tests: `tests/morph.rs::directional_projection_keeps_a_block_inside_the_domain` and
+  `oblique_normal_to_normal_on_one_plane_is_not_the_identity` (the pin's two), and
+  `morph::enclose::tests::along_a_direction_a_box_inside_the_domain_has_no_slack` (the pin's enclosure asserts).
+  `directional_identity_keeps_the_cylinder` and `directional_identity_needs_the_body_over_the_base` now use
+  `Carry::Translate`: under NormalToNormal on the flat B-spline sheet the identity is no longer taken (as in the pin), so
+  the exact cylinder is not kept. Removed: none.
+- Cost (instructions:u, op alone = map, morph and volume minus building the block, one pinned core, best of 3; scx dev
+  profile, pin release): oblique block main 0.64M (wrong, volume 4), branch 116.4M, pin 466.3M (0.25x the pin);
+  block inside the domain main 0.633M, branch 0.633M, pin 420.5M.
+- sampled: none. retries: none. slow-downs: none (the oblique case's new work is the fit the pin also does, where main
+  was wrong). solidcore bugs: none (the pin is right at ba1011fe0d). pin-shape: none.
 ## repin-ssi-seeds-1 slice 1 as built (12-06): PF2180 ssi-c0-stall and PF2187 ssi-boundary-quadratic-seed verified, no kernel change
 
 - **Verify first.** Both groups' pin tests were run in scx form on main. PF2187 (`redundant_quadratic_grid_seed`, #3171) was already ported by ledger-ssi-24 slice 3; its tests (`general::tests::rim_seed`, both) pass on main. PF2180's `corner_at_stall`, `turn_corner_at_stall` and `drop_unturned_corner` were settled by PF2261 (ledger-ssi-24 slice 1); this slice settles the four `knot_lines` helpers left `not-ported`.
