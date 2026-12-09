@@ -540,7 +540,7 @@ pub(super) struct StallAt {
     pub(super) uv: Point2,
     pub(super) size: f64,
     pub(super) bbox: Option<Extent3d>,
-    /// The side of the cell (`s = 0`, `s = 1`, `t = 0`, `t = 1`) the stalled square lies on
+    /// The side of the cell (`s = 0`, `s = 1`, `t = 0`, `t = 1`) nearest the stalled square
     /// that is no rim, a knot line between two pieces, where there is one.
     pub(super) knot: Option<usize>,
 }
@@ -1090,13 +1090,18 @@ impl<R: Rules> Cell<'_, R> {
         out
     }
 
-    /// The first of the square's sides on the cell's side that is no rim of the traced
-    /// extent (a knot line between two pieces), if any.
+    /// The side of the cell nearest the square that is no rim of the traced extent (a knot
+    /// line between two pieces), if any: the side the square lies on, or the one it stalled
+    /// nearest (row PF2444, ruled 12-09: the trigger only chooses the question, the fork's
+    /// node is still proved; `offset_tube_flare` two thick stalls 1.1e-6 short of its knot
+    /// line in `u`, about two of the square's own sizes in space).
     fn knot_side(&self, q: &Square) -> Option<usize> {
         let [s0, s1, t0, t1] = q.grid();
         let end = 1_u64 << MAX_LEVEL;
-        let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
-        (0..4).find(|&k| on.get(k) == Some(&true) && self.rim.get(k) == Some(&false))
+        let gap = [s0, end - s1, t0, end - t1];
+        (0..4)
+            .filter(|&k| self.rim.get(k) == Some(&false))
+            .min_by_key(|&k| gap.get(k).copied().unwrap_or(u64::MAX))
     }
 }
 
