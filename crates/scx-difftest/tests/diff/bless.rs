@@ -52,6 +52,15 @@ pub fn update(path: impl AsRef<Path>, change: impl FnOnce(String) -> Vec<u8>) {
     std::fs::rename(&tmp, path).unwrap_or_else(|e| panic!("bless {}: {e}", path.display()));
 }
 
+/// Whether a call's count line (the words after its key) now reads other than the blessed one
+/// while its rank held (TG81). A count check that only fails where a rank drops never sees a
+/// cause move inside a class (`unsupported nurbs` to `unsupported ssi_pair`), and the file goes
+/// stale unseen; a move at the same rank fails until the file is blessed, so the new cause is
+/// read once. A rank that rose is progress and is not asked for here.
+pub fn moved_at_equal_rank(was: &str, now: &str, was_rank: u8, now_rank: u8) -> bool {
+    was_rank == now_rank && was.trim_end() != now.trim_end()
+}
+
 /// `path`'s directory, with `.<file name><suffix>`.
 fn beside(path: &Path, suffix: &str) -> PathBuf {
     let name = path
@@ -117,4 +126,49 @@ fn a_second_process_cannot_take_a_held_bless_lock() {
         .open(beside(&f, ".bless-lock"))
         .unwrap();
     assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+}
+
+#[test]
+fn a_count_line_that_moves_at_its_rank_is_asked_to_be_blessed() {
+    // the same line at the same rank: nothing to bless
+    assert!(!moved_at_equal_rank(
+        "unsupported nurbs pin=built",
+        "unsupported nurbs pin=built",
+        3,
+        3
+    ));
+    // the cause moved inside one class (the 1140 #6 case): asked
+    assert!(moved_at_equal_rank(
+        "unsupported nurbs pin=built",
+        "unsupported ssi_pair pin=built",
+        3,
+        3
+    ));
+    // the pin's own category moved at one rank: asked
+    assert!(moved_at_equal_rank(
+        "refused x pin=built",
+        "refused x pin=refused",
+        3,
+        3
+    ));
+    // a rank that fell is the worse-than check's to report, one that rose is progress
+    assert!(!moved_at_equal_rank(
+        "built pin pin=built",
+        "refused x pin=built",
+        6,
+        3
+    ));
+    assert!(!moved_at_equal_rank(
+        "refused x pin=built",
+        "built pin pin=built",
+        3,
+        6
+    ));
+    // a trailing newline or space is no move
+    assert!(!moved_at_equal_rank(
+        "built truth pin=built\n",
+        "built truth pin=built",
+        7,
+        7
+    ));
 }

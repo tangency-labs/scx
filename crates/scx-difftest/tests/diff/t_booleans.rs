@@ -38,7 +38,8 @@
 //! with a met truth the line says `built truth` alone and the write-up (81 §59) lists it.
 //!
 //! **The gate.** This is a progress count, not the step-9 gate: the test fails when a call
-//! lands worse than `booleans_count.txt` records, or builds a volume that misses its closed
+//! lands worse than `booleans_count.txt` records, lands another way at the same rank (a
+//! changed cause or category: judge it, then bless), or builds a volume that misses its closed
 //! form and is not listed in `KNOWN`; a listed call that stops missing fails too, so the
 //! list stays current. `SCX_BLESS_BOOLEANS=1` rewrites the file. The whole table, scx and
 //! pin side by side, goes to `booleans_outcomes.txt` in the test's temporary directory.
@@ -1021,11 +1022,21 @@ fn pt_rank(cat: &str) -> u8 {
     }
 }
 
+/// A pin-test call's count line after its key: scx's category, the pin's, the cause.
+fn pt_line(r: &Row) -> String {
+    format!(
+        "{} pin={} {}",
+        r.scx.category(),
+        r.pin.category(),
+        pt_cause(&r.scx, &r.pin)
+    )
+}
+
 /// The pin's own Boolean tests' calls (parity table source 2), scx beside the pin's recorded
 /// landing. A count line is `key scx-category pin=<pin's category>`: the table parity work
 /// reads, not a judgement (the cases carry no truth). It fails only when a call lands in a
-/// worse category than `booleans_pin_tests_count.txt` records; `SCX_BLESS_BOOLEANS=1`
-/// rewrites the file.
+/// worse category than `booleans_pin_tests_count.txt` records, or in the same rank with
+/// another cause (TG81); `SCX_BLESS_BOOLEANS=1` rewrites the file.
 #[test]
 fn pin_tests_booleans_progress() {
     let cs = pt_calls();
@@ -1035,14 +1046,7 @@ fn pin_tests_booleans_progress() {
     let rows = run_all_in(&cs, "booleans_pin_tests", PT_PIN_RECORD);
     let mut count = String::new();
     for r in &rows {
-        let _ = writeln!(
-            count,
-            "{} {} pin={} {}",
-            r.key,
-            r.scx.category(),
-            r.pin.category(),
-            pt_cause(&r.scx, &r.pin)
-        );
+        let _ = writeln!(count, "{} {}", r.key, pt_line(r));
     }
     eprintln!("booleans pin tests: {} calls", rows.len());
     let checks = super::checks::settle("booleans_pin_tests");
@@ -1050,28 +1054,35 @@ fn pin_tests_booleans_progress() {
         super::bless::write(PT_COUNT_FILE, &count);
         return;
     }
-    let blessed: BTreeMap<&str, &str> = PT_COUNT
+    let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT
         .lines()
         .filter_map(|l| {
-            let mut w = l.split(' ');
-            Some((w.next()?, w.next()?))
+            let (key, rest) = l.split_once(' ')?;
+            Some((key, (rest.split(' ').next()?, rest)))
         })
         .collect();
-    let fails: Vec<String> = rows
-        .iter()
-        .filter(|r| {
-            blessed
-                .get(r.key.as_str())
-                .is_some_and(|c| pt_rank(r.scx.category()) < pt_rank(c))
-        })
-        .map(|r| {
-            format!(
+    let mut fails: Vec<String> = Vec::new();
+    for r in &rows {
+        let Some(was) = blessed.get(r.key.as_str()) else {
+            continue;
+        };
+        if pt_rank(r.scx.category()) < pt_rank(was.0) {
+            fails.push(format!(
                 "{}: lands worse than {PT_COUNT_FILE:?} records: {}",
                 r.key,
                 r.scx.why()
-            )
-        })
-        .collect();
+            ));
+        }
+        let now = pt_line(r);
+        if super::bless::moved_at_equal_rank(was.1, &now, pt_rank(was.0), pt_rank(r.scx.category()))
+        {
+            fails.push(format!(
+                "{}: lands `{now}` where {PT_COUNT_FILE:?} records another at the same rank: \
+                 judge the change, then bless",
+                r.key
+            ));
+        }
+    }
     let fails: Vec<String> = fails.into_iter().chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
@@ -1213,11 +1224,20 @@ fn booleans_corpus_progress() {
             fails.push(format!("{}: not in {COUNT_FILE:?}: bless the file", r.key));
             continue;
         };
+        let now = format!("{} pin={}", r.line.text, r.pin.category());
+        let moved = super::bless::moved_at_equal_rank(was, &now, rank_of(was), r.line.rank);
         let was = rank_of(was);
         if r.line.rank < was {
             fails.push(format!(
                 "{}: lands worse than {COUNT_FILE:?} records: {}",
                 r.key, r.line.text
+            ));
+        }
+        if moved {
+            fails.push(format!(
+                "{}: lands `{now}` where {COUNT_FILE:?} records another at the same rank: \
+                 judge the change, then bless",
+                r.key
             ));
         }
     }
