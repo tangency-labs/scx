@@ -69538,3 +69538,56 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+
+## blend-twist-corner-1 slice 1 as built (12-09, area-blend-twist-corner-1-1): PF2526, the twisted sweep's corner at K 0.3
+
+**Cause.** The concave N x N corner reads the twisted sweep T through
+`Procedural::fit_over`, the sweep's net over the corner's window. That fit is aimed at
+position, cubic along the motion. A fit aimed at position holds second derivatives only to
+about its bound over its span length squared. On this sweep the cubic image, within 2e-12,
+was off the definition's `S_uu` by up to 6.6e-6. The corner's twist system reads those
+second derivatives, so its residual was 3.37e-7 against the bar 6.97e-8
+(`TwistsIncompatible`). B's and A's normals agree with T to 7e-14, and refitting the round
+(slice "blend-rails-6" option (a)) changed nothing.
+
+**Fix.** `path::fit_over` takes the degree along the motion as a parameter. The whole net
+stays cubic (`NET_ALONG`, as the pin's). A corner's window image is quintic
+(`WINDOW_ALONG`). On the same knots the quintic image's `S_uu` is within 4.5e-9 of the
+definition, and the exact fill passes the twist check at its own bar. No bar was raised.
+
+**Why not the pin's fill.** A ruling first asked for the pin's fill (`pin_fill`, mean
+twists, WR-547 tangency) on the fitted T. Measured, that body seams at the corner by
+5.9e-3 rad (0.34 degrees) at K 0.3 and 2.2e-4 rad at K 1.0. The exact fill on the quintic
+image seams by 5.9e-13 / 2.2e-13 rad. The coordinator then ruled for the quintic fit. The
+pin's seam is catalogued in docs/12 as `concave-nxn-fitted-t-fill-seam`.
+
+**Results.**
+- Sweep K 0.3: was refused; builds at 898.332144504794, Import-clean, seam 5.9e-13 rad.
+  The pin builds 898.330385663955 (relative 2.0e-6).
+- Sweep K 1.0: 899.330444751867 before, 899.330444761876 after (1.0e-11 relative), seam
+  2.2e-13 rad. The pin's 899.3496 fails the pin's own check.
+- Offset T, K 0.3 / 1.0: unchanged (an offset T is NURBS, no window fit).
+- The Full check finds 2 Sampled `TrimShape` findings (face 13, edge 75) on both bodies.
+  They are on main too, not from this change.
+
+**Cost (instructions, server, one core).**
+- The twisted-sweep blend op at K 1.0: cubic 191.8e9, quintic 203.6e9 (+11.8e9, +6.1%).
+  The pin's op is 63.8e9.
+- At K 0.3: cubic refused after 149.8e9; quintic builds in 167.7e9. The pin's op is 74.2e9.
+- The profile's top entries (the planar fill's QP, Bernstein products) are the same in
+  both. The extra work was not traced further.
+- The difftest blend suites (44 tests, 4 threads): 13.65e12 cubic, 13.57e12 quintic. The
+  difference is inside the run-to-run noise (about 2%). `fit_over`'s only caller is the
+  concave N x N corner on a procedural T.
+
+**Tests.**
+- Added: `fit_over::a_sweeps_window_image_holds_its_second_derivatives` (scx-surface). It
+  fails on a cubic image (1.4e-8 against 1e-8).
+- Changed: `pf2526_..._at_k_0_3_is_refused` became
+  `pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds`. It asserts the
+  volume, Full-clean, and a seam under `PARALLEL_ANGLE_RAD`.
+- None removed.
+
+sampled: none. retries: none. slow-downs: +6.1% on the twisted-sweep corner op (perf
+comment at `WINDOW_ALONG`). solidcore bugs: `concave-nxn-fitted-t-fill-seam`. pin-shape:
+none. Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial (PF2526 note).
