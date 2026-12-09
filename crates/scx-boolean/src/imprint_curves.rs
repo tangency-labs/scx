@@ -390,7 +390,15 @@ pub(crate) fn imprint_kept(
         feet,
         ..FaceFace::default()
     };
-    let m = stage5(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
+    let m = stage5(
+        ops,
+        &found,
+        &ff,
+        *cx.doc,
+        cx.settings.proofs,
+        &mut budget,
+        cx.stop,
+    )?;
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
     let done = finish_target(m, cx, &budget)?;
     let mut regions = Vec::with_capacity(ids.len());

@@ -348,6 +348,44 @@ pub fn revolution_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
     }
 }
 
+/// A NURBS net read as an exact revolution (row PF2241): its axis, its meridian in the
+/// parameter that does not turn, and the gap the reading allows.
+#[derive(Debug, Clone)]
+pub struct NetRevolution {
+    /// A point of the axis.
+    pub centre: Point3,
+    /// The axis's unit direction (its sense is not the net's turn's).
+    pub axis: Vec3,
+    /// The meridian at the start of the turn, in the net's other parameter: the net's iso
+    /// line of each parameter of it is its parallel there.
+    pub meridian: NurbsCurve<3>,
+    /// The parameter that turns.
+    pub turn: ParamAxis,
+    /// How far, in mm, the net may stand from the exact revolution of `meridian`.
+    pub gap: f64,
+}
+
+/// `n` read as a revolution within [`RECOGNISED`] (module docs), turning along `u` or, read
+/// swapped, along `v` (as [`as_revolution`]); `None` for any other net. One pass over the net
+/// per parameter tried; nothing is fitted or sampled.
+#[must_use]
+pub fn net_revolution(n: &NurbsSurface<3>) -> Option<NetRevolution> {
+    let (nr, turn) = match NurbsRevolution::of(n) {
+        Some(nr) => (nr, ParamAxis::U),
+        // perf: the swapped net is a copy of the net, made only where `v` is of degree 2
+        // and the `u` reading found no turn.
+        None if n.degree(ParamAxis::V) == 2 => (NurbsRevolution::of(&n.swapped())?, ParamAxis::V),
+        None => return None,
+    };
+    Some(NetRevolution {
+        centre: nr.centre,
+        axis: nr.z,
+        meridian: nr.profile,
+        turn,
+        gap: nr.slack,
+    })
+}
+
 /// A surface read as a revolution by [`as_revolution`].
 pub(crate) struct AsRevolution<'a> {
     /// The revolution.

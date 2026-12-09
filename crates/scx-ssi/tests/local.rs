@@ -560,12 +560,13 @@ fn the_survey_types_a_nurbs_cap_by_its_depth() {
     }
 }
 
-/// The residual case of the survey (research 73, "SS-align as built"): the same thin cap
-/// centred on the pieces' edges, so its loop leaves the pair whose proof bounds the lens.
-/// The edges' seeds trace it, and the loop is answered, not the touch it surrounds: the
-/// depth is not bounded across pairs, and the answer errs towards the trace.
+/// The same thin cap centred on the pieces' edges, so its loop leaves the pair whose proof
+/// bounds the lens. The survey's residual case (research 73, "SS-align as built") traced
+/// the loop from the edges' seeds; the NURBS plane's proved plane now answers first (row
+/// PF2114), and the cap is typed by its depth as the closed forms type it: within the
+/// coincidence, one touch.
 #[test]
-fn the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced() {
+fn a_thin_cap_on_the_pieces_edges_is_typed_by_its_depth() {
     let tol = 1e-6;
     let r = 3.0;
     let s = sphere(
@@ -587,8 +588,10 @@ fn the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced() {
     );
     let np = (nurbs_of(&pl.surface, &pl.extent), pl.extent);
     let got = run_general(&ns, &np, tol).unwrap();
-    assert_eq!(got.branches.len(), 1, "{:?}", got.touches);
-    assert!(got.touches.is_empty(), "{:?}", got.touches);
+    let height = r - 0.5 * tol;
+    let on_sphere = |q: Point3| (dist(q, p(0.0, 0.0, 0.0)) - r).abs();
+    let on_plane = |q: Point3| (q.z - height).abs();
+    typed_by_depth(&got, r - height, tol, [&on_sphere, &on_plane], "edge cap");
 }
 
 // ---------------------------------------------------------------- graphs touching a plane

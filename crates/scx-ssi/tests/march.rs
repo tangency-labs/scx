@@ -699,55 +699,6 @@ fn gap_saddle(gap: f64) -> (Surface, Extent2d) {
 /// `x = +-2 sqrt(-10 gap)` for a negative one).
 const GAPS: [f64; 5] = [0.0, 3e-7, -3e-7, 6e-7, -6e-7];
 
-/// Two patches whose branches miss each other by a gap within the coincidence meet at one
-/// crossing node in the march (row `PF772`): the bilinear flat `z = 0` against
-/// [`gap_saddle`]. The single node is the march's tolerant reading of the hyperbola, each
-/// branch within the coincidence of truth (ruled 12-09, PF2114 Q2; the field path's exact
-/// branches are `the_field_path_reads_a_gap_as_the_exact_hyperbola`). The knot line of the
-/// saddle crosses the hyperbola off the node's arcs by far more than the coincidence, and
-/// those points are the arcs' own, not new branches. (A gap nearer the coincidence than
-/// these leaves a span's residual no room, and is refused.)
-#[test]
-fn branches_a_gap_apart_meet_at_one_node() {
-    let flat = bilinear([
-        [[-4.0, -4.0, 0.0], [-4.0, 4.0, 0.0]],
-        [[4.0, -4.0, 0.0], [4.0, 4.0, 0.0]],
-    ]);
-    for gap in GAPS {
-        let z = |x: f64, y: f64| (x * x - 4.0 * y * y) / 40.0 + gap;
-        let t = run(
-            &[flat.clone(), gap_saddle(gap)],
-            COARSE,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap_or_else(|e| panic!("{gap}: {e:?}"));
-        let [node] = &t.nodes[..] else {
-            panic!("{gap}: {:?}", t.nodes)
-        };
-        assert_eq!(node.kind, NodeKind::Crossing);
-        assert!(node.point.distance(Point3::ORIGIN) < 1e-5, "{gap}");
-        assert_eq!(t.branches.len(), 4, "{gap}");
-        for b in &t.branches {
-            let Ends::Open { start, end } = b.ends else {
-                panic!("{gap}")
-            };
-            assert_eq!(
-                [start, end].iter().filter(|e| **e == End::Node(0)).count(),
-                1
-            );
-            for p in samples(&b.curve, PER_SPAN) {
-                // on both surfaces, and along one of the two lines
-                assert!(p[2].abs() < 4.0 * COARSE, "{gap} {p:?}");
-                assert!((p[2] - z(p[0], p[1])).abs() < 4.0 * COARSE, "{gap} {p:?}");
-            }
-            for o in b.certificate.on_surface {
-                assert!(matches!(o, OnSurface::Within(w) if w.mm() < 4.0 * COARSE));
-            }
-        }
-    }
-}
-
 /// How far `p` lies from the exact section of the plane `z = 0` and [`gap_saddle`]: the
 /// two lines `x = +-2 y` at gap zero, else the hyperbola `x^2 - 4 y^2 + 40 gap = 0`, by its
 /// value over its gradient (first order, exact enough where the gradient is at least
@@ -762,18 +713,34 @@ fn off_the_section(p: [f64; 3], gap: f64) -> f64 {
     across.max(z.abs())
 }
 
-/// The field path (the analytic plane `z = 0` against [`gap_saddle`]) reads each gap as the
+/// The field path (the plane `z = 0` against [`gap_saddle`], as an analytic plane or as a
+/// bilinear NURBS patch whose proved plane is its form, row PF2114) reads each gap as the
 /// exact section (ruled 12-09, PF2114 Q2): at gap zero one crossing node at the origin and
 /// four branches from it along the two lines; at a gap within the coincidence no node and
 /// the hyperbola's two branches, at least `2 sqrt(10 |gap|)` apart (3.5e-3 at 3e-7), each from rim
 /// to rim on its own side of the asymptotes. Row PF2516: the knot beside the node leaves
 /// the node inside an edge of its squares, where the field is below the cell's rounding
 /// and every edge reads no crossing; the node's crossings are read one ring of squares out,
-/// not dropped (which linked the four branches into two turning arcs).
+/// not dropped (which linked the four branches into two turning arcs). The bilinear patch was
+/// marched before its plane was a form, and the march read each gap as one tolerant node
+/// (row PF772): no longer reached for it.
 #[test]
 fn the_field_path_reads_a_gap_as_the_exact_hyperbola() {
     let plane = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
-    let flat = (Surface::Plane(plane), ex(-4.0, -4.0, 4.0, 4.0));
+    let bilinear_flat = bilinear([
+        [[-4.0, -4.0, 0.0], [-4.0, 4.0, 0.0]],
+        [[4.0, -4.0, 0.0], [4.0, 4.0, 0.0]],
+    ]);
+    for flat in [
+        (Surface::Plane(plane), ex(-4.0, -4.0, 4.0, 4.0)),
+        bilinear_flat,
+    ] {
+        reads_the_exact_section(&flat);
+    }
+}
+
+/// [`the_field_path_reads_a_gap_as_the_exact_hyperbola`] for one flat side.
+fn reads_the_exact_section(flat: &(Surface, Extent2d)) {
     for gap in GAPS {
         let t = run(
             &[flat.clone(), gap_saddle(gap)],

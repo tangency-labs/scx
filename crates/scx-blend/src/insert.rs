@@ -4581,12 +4581,20 @@ fn across_seams(
             .iter()
             .any(|o| matches!(o, Overflow::Unsettled { .. }))
     };
-    if !unsettled(&plan) {
+    // row PF2489: a plan with a face rolled off ([`Overflow::Off`]) whose plan across seams
+    // settles every crossing on neighbours is built on that plan
+    let off = |p: &Plan| {
+        p.overflows()
+            .iter()
+            .any(|o| matches!(o, Overflow::Off { .. }))
+    };
+    if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
     let again = crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop);
     match again {
-        Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
+        Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
+        Ok(p) if p.on_neighbours() && p.overflows().is_empty() && off(&plan) => Ok(p),
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
         _ => Ok(plan),
     }
@@ -8231,6 +8239,13 @@ impl Insert<'_> {
                     self.reend(x, v, at, budget)?;
                     continue;
                 }
+                // row PF2489: the seam a link's run on a neighbour rolls back over onto the
+                // link's own face, toward its other end, re-ends where the rails cross it,
+                // at the vertex made at that end
+                if let Some(at) = self.back_over(x, v) {
+                    self.reend(x, v, at, budget)?;
+                    continue;
+                }
                 // a side edge on an end face whose rib ran past it runs on along the face's
                 // continued surface to the rail's end, as one past a bounded side edge's end
                 // (blend-corner-ends slice 20: a cubic end face's edge, the pin's
@@ -9002,6 +9017,18 @@ impl Insert<'_> {
                 } else if closed {
                     self.rings.push(r.face());
                 }
+                // row PF2489: a piece back on its link's own face, whose run lay on a smooth
+                // neighbour, takes the link's place there (the run's rail on the face both
+                // share has taken it on that one already)
+                // (not a closed round's pieces, row PF2075: written together below)
+                if is_piece
+                    && self.uses(r.face(), f.edge())
+                    && self.creased_closed().is_none_or(|(e, _)| e != f.edge())
+                {
+                    let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    self.replace_use(r.face(), old, &news, against)?;
+                    continue;
+                }
                 if is_piece {
                     // a piece to a free end (row PF953): its support's gap is the one the
                     // corner's edges leave once trimmed, and the split it crossed is one of them
@@ -9016,9 +9043,26 @@ impl Insert<'_> {
                     // a closed round rolled over slight creases (row PF2075): its pieces are
                     // written together ([`Self::creased_ring`])
                     let creased = self.creased_closed().is_some_and(|(e, _)| e == f.edge());
+                    // the last piece of a chained roll-on (row PF2489): on the face it shares
+                    // with the link's piece before it, its rail runs on from that piece's
+                    // (the two fill one gap, end to end, as above); its other end joins the
+                    // next link's run, on an open edge
+                    let open = self
+                        .draft
+                        .edge(f.edge())
+                        .is_some_and(|x| x.ends()[0] != x.ends()[1]);
+                    let after_chained = !chained_on
+                        && open
+                        && f.ends().iter().any(|e| matches!(e, FaceEnd::Join { .. }))
+                        && got.iter().any(|g| {
+                            g.edge() == f.edge()
+                                && g.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }))
+                                && g.rails().iter().any(|x| x.face() == r.face())
+                        });
                     if f.ends().iter().any(free)
                         || self.rolls.sliver_onto(r.face())
                         || chained_on
+                        || after_chained
                         || creased
                     {
                         self.free_pieces
@@ -9045,8 +9089,12 @@ impl Insert<'_> {
                     self.splice_piece(r.face(), &news, [first, last], ends[0])?;
                     continue;
                 }
-                // a sliver's rail (row PF1495): spliced once the far edge is re-ended
-                if self.rolls.sliver_rail(r.face(), f.edge()) {
+                // a sliver's rail (row PF1495): spliced once the far edge is re-ended; and
+                // (row PF2489) another link's run across a sliver's face rolled off, which
+                // takes the place the rounded edge leaves there
+                if self.rolls.sliver_rail(r.face(), f.edge())
+                    || (self.rolls.sliver_off(r.face()) && !self.uses(r.face(), f.edge()))
+                {
                     self.free_pieces
                         .push((r.face(), news, [first, last], ends[0]));
                     continue;
@@ -9651,6 +9699,56 @@ impl Insert<'_> {
             .map(|s| s.boundary)
     }
 
+    /// Whether `face`'s loops use `edge`.
+    fn uses(&self, face: FaceId, edge: EdgeId) -> bool {
+        self.draft.face(face).is_some_and(|f| {
+            f.record()
+                .loops
+                .iter()
+                .any(|l| l.uses.iter().any(|u| u.edge == edge))
+        })
+    }
+
+    /// Whether the run of `e` that rolls on toward its end `v` ([`Self::end_seam`]) lies on
+    /// `e`'s own two faces (row `PF2489`): `false` for a run on a smooth neighbour of its
+    /// edge's face that rolls back onto that face.
+    fn end_run_on_own(&self, e: EdgeId, v: VertexId) -> bool {
+        let Some(planned) = corner::planned_of(self.plan, e) else {
+            return true;
+        };
+        let Some(runs) = planned.trace().map(crate::trace::Trace::runs) else {
+            return true;
+        };
+        let Some(own) = self
+            .body
+            .edge(e)
+            .map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+        else {
+            return true;
+        };
+        planned
+            .seams()
+            .iter()
+            .filter(|s| s.next.is_none() && s.at.vertex == v)
+            .filter_map(|s| runs.get(s.run))
+            .filter(|r| r.edge() == e)
+            .all(|r| own.iter().all(|f| r.faces().contains(f)))
+    }
+
+    /// Row `PF2489`: the other end `a` of a link `e` at `v` whose run on a smooth neighbour
+    /// rolls back onto `e`'s own face over the seam `x` from `v`, toward `a`
+    /// ([`Self::end_run_on_own`]); `None` elsewhere.
+    fn back_over(&self, x: EdgeId, v: VertexId) -> Option<VertexId> {
+        self.draft.vertex(v)?.edges().find_map(|e| {
+            let a = match e.ends() {
+                [s, t] if s == v && t != v => t,
+                [s, t] if t == v && s != v => s,
+                _ => return None,
+            };
+            (self.end_seam(e.id(), a) == Some(x) && !self.end_run_on_own(e.id(), a)).then_some(a)
+        })
+    }
+
     /// Row `PF1157`: where a chain's run at its end `v` rolled on part way along its link
     /// over a seam not at `v` ([`Self::end_seam`]), the edge `x` at `v` of the face rolled
     /// off that runs to the seam's end `W` lies inside the round, as the face's part between
@@ -9670,6 +9768,11 @@ impl Insert<'_> {
             .map(scx_brep::Edge::id)
             .collect();
         let seam = at_v.iter().find_map(|&e| {
+            // a run on a neighbour rolling back onto its own face toward `v` (row PF2489)
+            // leaves nothing of that face inside the round
+            if !self.end_run_on_own(e, v) {
+                return None;
+            }
             let seam = self.end_seam(e, v)?;
             let ends = self.draft.edge(seam)?.ends();
             (!ends.contains(&v) && ends.contains(&w)).then_some(seam)
@@ -14631,58 +14734,11 @@ impl Insert<'_> {
     }
 
     /// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an
-    /// end of an edge there ([`vertex_curve_gap`]), where that is past the zone and past what
-    /// it records: a collapse ([`Insert::consume`]) makes the ends of a face narrower than
-    /// the reach one vertex, as a stitch raises a vertex's tolerance to the ends it joins.
+    /// end of an edge there ([`cover_ends`]): a collapse ([`Insert::consume`]) makes the
+    /// ends of a face narrower than the reach one vertex, as a stitch raises a vertex's
+    /// tolerance to the ends it joins.
     fn cover_ends(&mut self, v: VertexId) {
-        use scx_num::cert::EdgeEnd;
-        let zone = self.res.zone().mm();
-        let Some(vx) = self.draft.vertex(v) else {
-            return;
-        };
-        let p = vx.point();
-        let mut worst: Option<(f64, EdgeEnd)> = None;
-        for e in vx.edges() {
-            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-                continue;
-            };
-            let [a, z] = e.ends();
-            for (at, end, t) in [
-                (a, EdgeEnd::Start, interval.min()),
-                (z, EdgeEnd::End, interval.max()),
-            ] {
-                if at != v {
-                    continue;
-                }
-                let Ok(g) = vertex_curve_gap(p, curve, t) else {
-                    continue;
-                };
-                if g.upper() > zone && worst.is_none_or(|(w, _)| g.upper() > w) {
-                    worst = Some((g.upper(), end));
-                }
-            }
-        }
-        let Some((upper, end)) = worst else {
-            return;
-        };
-        let bound = Length::from_mm(upper);
-        let Some(acc) = Accuracy::new(bound) else {
-            return;
-        };
-        let cert = Basis::Certified(Cert {
-            claim: Claim::EndsAtVertex(end),
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        });
-        let had = vx.accuracy().copied();
-        if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
-            return;
-        }
-        let basis = had.map_or(cert, |r| r.basis.join(cert));
-        if let Some(rec) = self.draft.vertex_mut(v) {
-            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-        }
+        cover_ends(self.draft, self.res.zone().mm(), v);
     }
 
     /// The edges of `pair`, on one curve with the same ends and no longer `face`'s, made one:
@@ -16290,6 +16346,59 @@ fn homed(pc: &Curve2, piece: Extent1d, strip: (Point2, Point2)) -> Option<Curve2
     *moves.get_mut(axis)? = k;
     *periods.get_mut(axis)? = Some(l);
     scx_brep::pcurve::shifted(pc, moves, periods)
+}
+
+/// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an end
+/// of an edge there ([`vertex_curve_gap`]), where that is past `zone` and past what it
+/// records.
+pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
+    use scx_num::cert::EdgeEnd;
+    let Some(vx) = draft.vertex(v) else {
+        return;
+    };
+    let p = vx.point();
+    let mut worst: Option<(f64, EdgeEnd)> = None;
+    for e in vx.edges() {
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            continue;
+        };
+        let [a, z] = e.ends();
+        for (at, end, t) in [
+            (a, EdgeEnd::Start, interval.min()),
+            (z, EdgeEnd::End, interval.max()),
+        ] {
+            if at != v {
+                continue;
+            }
+            let Ok(g) = vertex_curve_gap(p, curve, t) else {
+                continue;
+            };
+            if g.upper() > zone && worst.is_none_or(|(w, _)| g.upper() > w) {
+                worst = Some((g.upper(), end));
+            }
+        }
+    }
+    let Some((upper, end)) = worst else {
+        return;
+    };
+    let bound = Length::from_mm(upper);
+    let Some(acc) = Accuracy::new(bound) else {
+        return;
+    };
+    let cert = Basis::Certified(Cert {
+        claim: Claim::EndsAtVertex(end),
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    });
+    let had = vx.accuracy().copied();
+    if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
+        return;
+    }
+    let basis = had.map_or(cert, |r| r.basis.join(cert));
+    if let Some(rec) = draft.vertex_mut(v) {
+        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    }
 }
 
 #[cfg(test)]

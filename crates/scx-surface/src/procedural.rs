@@ -116,8 +116,9 @@ pub use offset::{
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
-    MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
-    RevolvedError, RevolvedOffset, collapses_everywhere, offset_revolved, revolution_axis,
+    MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
+    RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, collapses_everywhere,
+    net_revolution, offset_revolved, revolution_axis,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
@@ -2584,7 +2585,9 @@ impl Procedural {
     /// in-volume surface and an offset), its own certified fit over `over` alone aimed at
     /// `within`, with the definition's breaks, joints and kinks inside `over` its own (row
     /// `PF2045`: a corner patch on the surface reads its partials along a side, which the
-    /// whole net, aimed at the resolution, holds only to its bound over its cells' size).
+    /// whole net, aimed at the resolution, holds only to its bound over its cells' size); a
+    /// sweep's of degree five along its motion, so its second derivatives hold too (row
+    /// `PF2526`, `path::WINDOW_ALONG`).
     ///
     /// # Errors
     ///
@@ -2615,7 +2618,9 @@ impl Procedural {
         }
         let fitted = match &self.def {
             Definition::DraftWall(w) => draft::fit_over(w, *over, within),
-            Definition::Sweep(s) => path::fit_over(&s.profile, &s.motion, *over, within),
+            Definition::Sweep(s) => {
+                path::fit_over(&s.profile, &s.motion, *over, within, path::WINDOW_ALONG)
+            }
             Definition::InVolume(iv) => iv.fit_over(*over, within),
             Definition::Offset(o) => o.fit_over(*over, within),
             Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) => {

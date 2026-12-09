@@ -210,15 +210,10 @@ fn slit(
     let mut written = match m.draft.exact_loops(&surface, &loops, &doc) {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
-            match m.draft.fitted_loops(
-                &surface,
-                &loops,
-                &[],
-                &doc,
-                scx_brep::op::Proofs::Prove,
-                budget,
-                stop,
-            ) {
+            match m
+                .draft
+                .fitted_loops(&surface, &loops, &[], &doc, m.proofs, budget, stop)
+            {
                 Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
                 // A fit's budget running out is the Boolean's, and a stop its cancel.
                 Err(PcurveWriteError::Fit {
@@ -414,6 +409,28 @@ fn selected(
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
+        // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
+        // it lies in.
+        if let Some((cell, own)) = labels.sheet_cell(ops, side, of, c)? {
+            match cells::keeps_sheet(rule, cell, own) {
+                Some(p) => {
+                    kept.insert(
+                        f,
+                        Kept {
+                            side,
+                            of,
+                            back: p.back,
+                            both: p.both,
+                            cells: [cell, cell],
+                        },
+                    );
+                }
+                None => {
+                    m.draft.remove_face(f);
+                }
+            }
+            continue;
+        }
         let back = material_back(ops.of(side), of)?;
         let sides = match (cls.lying.get(&f), c) {
             (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
@@ -1521,15 +1538,10 @@ fn spliced(
                     }
                 }
             }
-            got = match m.draft.fitted_loops(
-                &surface,
-                &seqs,
-                &given,
-                &doc,
-                scx_brep::op::Proofs::Prove,
-                budget,
-                stop,
-            ) {
+            got = match m
+                .draft
+                .fitted_loops(&surface, &seqs, &given, &doc, m.proofs, budget, stop)
+            {
                 Ok((loops, fit)) => {
                     crate::imprint::certified(&fit, operand, survivor)?;
                     Ok(loops)

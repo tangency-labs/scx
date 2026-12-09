@@ -10,13 +10,14 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chain, Chamfer, FaceEnd, InsertError, RollWhy, Run, Size, blend_with,
-    faces, plan_across_seams, trace_across_seams,
+    BlendAsk, BlendOptions, Chain, Chamfer, FaceEnd, Run, Size, blend_with, faces,
+    plan_across_seams, trace_across_seams,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -360,14 +361,19 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
     }
 }
 
-/// Row `BL16u`: the insert does not splice a run off its own faces or a roll-on piece that
-/// rolls on again yet, so the blend of the groove block is planned with every link on its own
-/// faces and refused by name as before the row: the first round's link is off its face and
-/// not a line.
+/// Rows `BL16u`, `PF2489`: the groove block's blend is built on the plan across seams. Each
+/// link whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on
+/// again fill the wall's gaps end to end with the run's rails beside them. The pin builds it
+/// (chamfer 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices,
+/// volume 545.563648 from 548.598494. The body is Full-clean, and every point of a rail on
+/// the wall or the profile is the closed form's ([`miss_at`]).
 #[test]
-fn the_groove_blocks_blend_is_refused_by_name_as_before() {
-    let (_, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5);
+fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
+    let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5);
     assert_eq!(edges, wall_edges(&body, phi));
+    assert_eq!(counts(&body), [10, 24, 16]);
+    let before = vol(&body);
+    assert!((before - 548.598494).abs() < 1e-5, "{before}");
     let ask = BlendAsk {
         edges,
         size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
@@ -376,15 +382,72 @@ fn the_groove_blocks_blend_is_refused_by_name_as_before() {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let err = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            InsertError::Unrolled {
-                why: RollWhy::NotLine { .. },
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    let out = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let after = vol(&out);
+    // the pin has [15, 35, 22]: its one fillet geometry per smooth sequence split by support;
+    // scx's faces on the same two supports are one per run or piece until row PF2489 merges them
+    assert_eq!(counts(&out), [19, 47, 30]);
+    assert!((after - 545.563648).abs() < 1e-5, "{after}");
+    let r = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert_eq!(r.class, Class::Solid);
+    assert!(r.list.is_empty(), "{:?}", r.list);
+    // the rails: each new edge's points on the wall or on the profile
+    let old: Vec<Point3> = body.vertices().map(scx_brep::Vertex::point).collect();
+    let new_v = |p: Point3| old.iter().all(|q| (p - *q).length() > 1e-6);
+    let mut worst = [0.0f64; 2];
+    let mut rails = 0;
+    for e in out.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let ends = e.ends().map(|v| out.vertex(v).unwrap().point());
+        if !ends.iter().all(|p| new_v(*p)) {
+            continue;
+        }
+        let (s, c) = fmath::sin_cos(phi);
+        let on = |p: Point3| {
+            let wall = (p.x * c - p.y * s).abs() < 1e-7;
+            wall || nearest(g, Point2::new(p.y, p.z)).2 < 1e-4
+        };
+        let pts: Vec<Point3> = (0..=50)
+            .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / 50.0))
+            .collect();
+        if !pts.iter().all(|p| on(*p)) {
+            continue;
+        }
+        rails += 1;
+        for p in pts {
+            let m = miss_at(g, phi, 0.5, p);
+            worst = [worst[0].max(m[0]), worst[1].max(m[1])];
+        }
+    }
+    // two rails a face of the 9 the blend makes
+    assert_eq!(rails, 18);
+    assert!(worst[0] < 1e-6 && worst[1] < 1e-6, "{worst:?}");
+}
+
+/// Faces, edges with a curve, vertices.
+fn counts(b: &Brep) -> [usize; 3] {
+    [
+        b.faces().count(),
+        b.edges()
+            .filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+            .count(),
+        b.vertices().count(),
+    ]
+}
+
+fn vol(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }

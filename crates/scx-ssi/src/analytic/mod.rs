@@ -474,12 +474,21 @@ pub fn intersect(
         (Surface::Plane(p), _) => {
             section::section(b, be, p, ae, tol, res, Order::PlaneFirst).map(Intersection::swapped)
         }
+        // An extrusion along the cylinder's axis, else a revolution about it (row PF2241):
+        // each route proves its own reading of the net before it solves, and a net read as
+        // both (a NURBS cylinder on the axis) is an extrusion.
         (Surface::Nurbs(n), Surface::Cylinder(c)) => {
             swept::cylinder(n, ae, (b, c), be, tol.mm(), res.zone().mm(), true)
+                .or_else(|| {
+                    swept::revolution((a, n), ae, (b, c), be, tol.mm(), res.zone().mm(), true)
+                })
                 .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
         (Surface::Cylinder(c), Surface::Nurbs(n)) => {
             swept::cylinder(n, be, (a, c), ae, tol.mm(), res.zone().mm(), false)
+                .or_else(|| {
+                    swept::revolution((b, n), be, (a, c), ae, tol.mm(), res.zone().mm(), false)
+                })
                 .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
         // A screw sweep's wall on the cylinder's axis; a spindle part with the cylinder
