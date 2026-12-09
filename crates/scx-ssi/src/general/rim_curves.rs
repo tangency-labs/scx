@@ -140,6 +140,7 @@ fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
             CurveBound::ToIntersection(l) => CurveBound::ToIntersection(grow(l, far)),
             CurveBound::ToSurfaces(l) => CurveBound::ToSurfaces(grow(l, far)),
         };
+        c.away = c.away.map(|a| a.map(|l| grow(l, far)));
         for (on, d) in c.on_surface.iter_mut().zip(delta) {
             if let Some(d) = d {
                 *on = OnSurface::Within(match *on {
@@ -538,6 +539,7 @@ impl Pair<'_> {
                     CurveBound::ToSurfaces(far)
                 },
                 on_surface: self.turned(reach.map(OnSurface::Within)),
+                away: None,
             },
         })
     }

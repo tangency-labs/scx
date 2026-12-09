@@ -280,6 +280,60 @@ pub struct Certificate {
     /// Each pcurve's residual on its surface, against the 3D curve: the first surface's,
     /// then the second's.
     pub on_surface: [OnSurface; 2],
+    /// The tighter bound a crossing's curve holds away from the nodes it ends at, where
+    /// `curve` is the looser bound of its spans beside a node (row PF2451); `None` where
+    /// `curve` holds as tightly everywhere.
+    pub away: Option<Away>,
+}
+
+/// What a crossing branch's 3D curve holds outside balls about the nodes it ends at (row
+/// PF2451). Beside a crossing node the surfaces are tangent, so no span touching the node is
+/// proved by the Krawczyk test: such a span is bounded by its reach from the node plus the
+/// node's own distance from the intersection, while every other span is proved to the test's
+/// bound. Each ball holds a node-side span whole (its centre the node, its radius the farthest
+/// of the span's Bézier points from it, so the span lies in it), so a point of the curve
+/// outside every ball lies on a span the test proved.
+///
+/// The balls are points in space, not parameters, so they hold through a reversal,
+/// a reparametrisation or a cut of the curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Away {
+    /// A unique true intersection point lies within this of every point of the curve outside
+    /// the balls, on the plane across the curve there (as [`CurveBound::ToIntersection`]).
+    pub within: Length,
+    /// The balls: centre and radius; at most one per end of the branch.
+    pub balls: [Option<(Point3, Length)>; 2],
+}
+
+impl Away {
+    /// The same claim with `f` of its bound.
+    #[must_use]
+    pub fn map(self, f: impl Fn(Length) -> Length) -> Self {
+        Self {
+            within: f(self.within),
+            ..self
+        }
+    }
+
+    /// The bound that holds at every point of a box from `lo` to `hi` (axis-aligned) on the
+    /// curve: [`Self::within`] where the box lies outside every ball, else `None` (the
+    /// curve's whole bound applies). The box's nearest point to a centre is compared with the
+    /// radius, rounded so that a box touching a ball counts as inside it.
+    #[must_use]
+    pub fn outside(&self, lo: Point3, hi: Point3) -> Option<Length> {
+        if !(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) {
+            return None;
+        }
+        let clear = self.balls.iter().flatten().all(|&(c, r)| {
+            let nearest = Point3::new(
+                c.x.clamp(lo.x, hi.x),
+                c.y.clamp(lo.y, hi.y),
+                c.z.clamp(lo.z, hi.z),
+            );
+            (c - nearest).length() * (1.0 - 4.0 * f64::EPSILON) > r.mm()
+        });
+        clear.then_some(self.within)
+    }
 }
 
 /// A pcurve's bound on its surface.

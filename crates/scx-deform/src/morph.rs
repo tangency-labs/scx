@@ -15,7 +15,8 @@
 //!
 //! **The body** ([`morph`]). The topology and ids are kept. A zero scale is the body itself.
 //! Where the map is one rigid motion over the body's box (an identical base and control,
-//! under a direction only where the map over the whole box is enclosed, or plane to plane inside the domain with matching frames) the body moves by that
+//! under a direction only for [`Carry::Translate`] and where the map over the whole box is
+//! enclosed, or plane to plane inside the domain with matching frames) the body moves by that
 //! [`Affine`] and keeps its exact kinds, as the pin's `exact_rigid_matrix`. Otherwise, as
 //! the pin's `deform_brep`:
 //!
@@ -464,15 +465,19 @@ impl SurfaceMorph {
             && self.uv == UvMatch::SAME
             && self.base.forward == self.control.forward;
         if same_uv && self.base.surface == self.control.surface {
-            let proved = normal || {
-                let (lo, hi) = (body.min(), body.max());
-                let x = Vec3::new(
-                    Ivl::new(lo.x, hi.x),
-                    Ivl::new(lo.y, hi.y),
-                    Ivl::new(lo.z, hi.z),
-                );
-                self.enclose_point(x, None, budget, stop)?.is_some()
-            };
+            // Along a direction only Translate is the identity on one surface: NormalToNormal
+            // turns the height along the direction onto the normal (`P + (n - d) h`), the
+            // pin's #27527.
+            let proved = normal
+                || (self.carry == Carry::Translate && {
+                    let (lo, hi) = (body.min(), body.max());
+                    let x = Vec3::new(
+                        Ivl::new(lo.x, hi.x),
+                        Ivl::new(lo.y, hi.y),
+                        Ivl::new(lo.z, hi.z),
+                    );
+                    self.enclose_point(x, None, budget, stop)?.is_some()
+                });
             if proved {
                 return Ok(Some(Affine::IDENTITY));
             }

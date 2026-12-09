@@ -87,6 +87,16 @@ pub struct Piece {
     along: Option<AlongPart>,
 }
 
+/// A cell of a surface's Bézier form over its extent with its certified box, before its
+/// slabs are worked out ([`Candidates::cells`]).
+#[derive(Clone, Copy, Debug)]
+struct CellBox {
+    uv: Extent2d,
+    bbox: Extent3d,
+    /// As [`Piece::cell`].
+    cell: Option<usize>,
+}
+
 /// A direction across a piece with the piece's own certified range along it and the
 /// coincidence scaled by an upper bound of the direction's length.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,8 +183,12 @@ pub struct Candidates<'s> {
 impl<'s> Candidates<'s> {
     /// The cell pairs of `a` over `ae` and `b` over `be` that boxes and slabs leave.
     ///
-    /// Charges one unit for the construction and one per pair the box tree reports, polling
-    /// `stop` after the first charge and per pair (the budget first, as the global solver).
+    /// Charges one unit for the construction, one per cell of each surface before its box is
+    /// enclosed, and one per pair the box tree reports (whose cells' slabs are then worked
+    /// out, once a cell), polling `stop` after each charge (the budget first, as the global
+    /// solver). A net of many knot spans costs as many units (PF2125: a Full check asked a
+    /// small window of a plane against all 640 cells of a 1925-knot net, 111 times, with no
+    /// unit charged for the cells: 80 s on 33k units).
     ///
     /// # Errors
     ///
@@ -205,11 +219,14 @@ impl<'s> Candidates<'s> {
             forms: [Implicit::of(a), Implicit::of(b)],
             pairs: Vec::new(),
         };
-        let (Some(pa), Some(pb)) = (out.cells(0, ae), out.cells(1, be)) else {
+        let (Some(ca), Some(cb)) = (
+            out.cells(0, ae, budget, stop)?,
+            out.cells(1, be, budget, stop)?,
+        ) else {
             return Err(whole_pair(a, ae, b, be));
         };
-        let boxes = |ps: &[Piece]| ps.iter().map(|p| p.bbox).collect::<Vec<_>>();
-        let (ba, bb) = (boxes(&pa), boxes(&pb));
+        let boxes = |cs: &[CellBox]| cs.iter().map(|c| c.bbox).collect::<Vec<_>>();
+        let (ba, bb) = (boxes(&ca), boxes(&cb));
         let reach = ba
             .iter()
             .chain(&bb)
@@ -217,11 +234,19 @@ impl<'s> Candidates<'s> {
         let tree_a = BoxTree::new(&ba);
         let tree_b = BoxTree::new(&bb);
         let found = tree_a.pairs(&tree_b, box_tolerance(tol, reach));
+        // A cell's slabs are worked out only once a pair the box tree reports holds it: a
+        // cell whose box meets nothing of the other surface is never asked about (PF2125: a
+        // small window of one face against the whole of a 640-cell net).
+        let (mut pa, mut pb): (Vec<Option<Piece>>, Vec<Option<Piece>>) =
+            (vec![None; ca.len()], vec![None; cb.len()]);
         let mut kept = Vec::new();
         for (i, j) in found {
             budget.charge(1)?;
             stop.check()?;
-            let (Some(&p), Some(&q)) = (pa.get(i), pb.get(j)) else {
+            let (Some(p), Some(q)) = (
+                out.piece_of_cell(0, &ca, &mut pa, i),
+                out.piece_of_cell(1, &cb, &mut pb, j),
+            ) else {
                 continue;
             };
             let pair = PiecePair::new(p, q);
@@ -755,12 +780,24 @@ pub(crate) fn boxes_apart(a: &Extent3d, b: &Extent3d, tol: f64) -> bool {
 }
 
 impl Candidates<'_> {
-    /// Surface `side`'s pieces over `extent`: the cells of its Bézier form with their
-    /// certified boxes, u-major. The extent itself as the one cell when the form cannot be
+    /// Surface `side`'s cells over `extent`: the cells of its Bézier form with their
+    /// certified boxes, u-major (their slabs are worked out by [`Self::piece_of_cell`]). The extent itself as the one cell when the form cannot be
     /// built (the box then is still certified, by the surface). `None` when a box cannot be
-    /// enclosed.
-    fn cells(&self, side: usize, extent: &Extent2d) -> Option<Vec<Piece>> {
-        let s = *self.surfaces.get(side)?;
+    /// enclosed. One unit a cell, charged before it is enclosed, and `stop` polled.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    fn cells(
+        &self,
+        side: usize,
+        extent: &Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<CellBox>>, SsiError> {
+        let Some(&s) = self.surfaces.get(side) else {
+            return Ok(None);
+        };
         let image = match s {
             // A NURBS surface is its own form, on any copy of a closed net (PF826): its knot
             // lines are read there, where its image over a box past its knots is refused.
@@ -787,22 +824,49 @@ impl Candidates<'_> {
                 vec![extent.y_min(), extent.y_max()],
             ),
         };
-        let hulls = self.hulls.get(side)?.as_ref();
+        let hulls = self.hulls.get(side).and_then(Option::as_ref);
         let mut out = Vec::with_capacity(us.len().saturating_sub(1) * vs.len().saturating_sub(1));
         for u in us.windows(2) {
             for v in vs.windows(2) {
-                let (&[u0, u1], &[v0, v1]) = (u.first_chunk()?, v.first_chunk()?);
-                let uv = Extent2d::from_bounds(u0, v0, u1, v1)?;
+                budget.charge(1)?;
+                stop.check()?;
+                let (Some(&[u0, u1]), Some(&[v0, v1])) = (u.first_chunk(), v.first_chunk()) else {
+                    return Ok(None);
+                };
+                let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+                    return Ok(None);
+                };
                 // The hull serves a piece that is a whole patch; a part of one is enclosed
                 // by the surface (tighter than the patch's hull).
                 let cell = hulls
                     .and_then(|h| h.containing(&uv))
                     .filter(|(_, h)| h.uv() == uv)
                     .map(|(k, _)| k);
-                out.push(self.piece(side, uv, cell)?);
+                let hull = cell.and_then(|k| hulls?.get(k));
+                let Some(bbox) = hull.and_then(Hull::bbox).or_else(|| s.box_over(uv)) else {
+                    return Ok(None);
+                };
+                out.push(CellBox { uv, bbox, cell });
             }
         }
-        Some(out)
+        Ok(Some(out))
+    }
+
+    /// The piece of cell `k` of surface `side` ([`Self::cells`]), its slabs worked out at its
+    /// first ask and kept in `done`. `None` for an index past the cells.
+    fn piece_of_cell(
+        &self,
+        side: usize,
+        cells: &[CellBox],
+        done: &mut [Option<Piece>],
+        k: usize,
+    ) -> Option<Piece> {
+        let slot = done.get_mut(k)?;
+        if slot.is_none() {
+            let c = cells.get(k)?;
+            *slot = self.piece_in(side, c.uv, c.bbox, c.cell);
+        }
+        *slot
     }
 
     /// A piece's two halves on the uv side that narrows them most, each with its certified

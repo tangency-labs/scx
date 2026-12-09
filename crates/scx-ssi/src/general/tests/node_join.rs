@@ -194,3 +194,112 @@ fn a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node() {
         );
     }
 }
+
+/// Row PF2451: the face-crossing check's ask of the same pair on 26766 (shell #2 after
+/// PF2409): the cylinder face's box beside the node, at the check's aim, a sixteenth of its
+/// allowance `1e-5`. The two crossings meet at the node (within `4.5e-7` of the shell's
+/// corner where the faces' tangent edge starts), and every span off it is proved by the
+/// Krawczyk test. Before, each crossing's one bound was its span beside the node, `1.43e-3`
+/// and `1.37e-3` (the node's error plus the span's reach), and the check could prove
+/// nothing along the tangent edge. The spans beside the node are now split on to the
+/// corrector's limit, and the bound away from them is kept (`Away`).
+#[test]
+fn crossings_at_a_tangent_node_are_bounded_tightly_away_from_it() {
+    let (frame, r) = cylinder();
+    let cyl = Cylinder::new(frame, Length::from_mm(r), Sense::Forward)
+        .unwrap_or_else(|e| panic!("cylinder: {e:?}"));
+    let a = Surface::Cylinder(cyl);
+    let b = wall(include_str!("pf2415_wall.txt"));
+    let ae = Extent2d::from_bounds(
+        25.427_159_077_565_065,
+        50.959_282_473_086_354,
+        27.960_604_229_720_612,
+        249.040_717_526_913_82,
+    );
+    let be = Extent2d::from_bounds(
+        31.395_025_770_081_43,
+        1.684_433_328_108_911_6e-9,
+        83.215_167_205_463_93,
+        4.999_999_998_311_613,
+    );
+    let (Some(ae), Some(be)) = (ae, be) else {
+        panic!("the boxes")
+    };
+    let accs = [5.694_167_152_240_886e-7, 8.981_875_193_618_805e-6]
+        .map(|x| Accuracy::new(Length::from_mm(x)).unwrap_or_else(|| panic!("accuracy")));
+    let allowed = 1e-5;
+    let within = Length::from_mm(allowed / 16.0);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let t = intersect(
+        &a,
+        &ae,
+        &b,
+        &be,
+        accs,
+        Resolution::DEFAULT,
+        within,
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("refused: {e:?}"));
+    assert_eq!(t.nodes.len(), 1);
+    assert_eq!(t.branches.len(), 2);
+    let Some(n) = t.nodes.first() else {
+        panic!("a node")
+    };
+    for br in &t.branches {
+        assert_eq!(br.contact(), Contact::Transversal);
+        let whole = br.certificate.curve.to_surfaces().mm();
+        let Some(away) = br.certificate.away else {
+            panic!("no bound away from the node: {:?}", br.certificate)
+        };
+        // Within what the check needs of a claim (three times the bound) to decide at its
+        // allowance, and far inside the node-side bound.
+        assert!(3.0 * away.within.mm() < allowed, "{away:?}");
+        assert!(whole < 1e-4 && away.within.mm() < whole, "{whole} {away:?}");
+        let balls: Vec<_> = away.balls.iter().flatten().collect();
+        assert_eq!(balls.len(), 1, "{away:?}");
+        for &&(at, rad) in &balls {
+            assert!((at - n.point).length() <= 1e-9, "{at:?}");
+            assert!(rad.mm() < 1e-4, "{rad:?}");
+        }
+        // The node is in a ball; the far end is not.
+        assert_eq!(away.outside(n.point, n.point), None);
+        let d = br.curve.domain();
+        let at = |s: f64| {
+            let p = br
+                .curve
+                .point(s, Approach::Above)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            Point3::new(p[0], p[1], p[2])
+        };
+        let far = if (at(d.min()) - n.point).length() < 1e-9 {
+            at(d.max())
+        } else {
+            at(d.min())
+        };
+        assert_eq!(away.outside(far, far), Some(away.within));
+        // A point of the curve outside the balls lies on both surfaces within the bound.
+        let mut outside = 0;
+        for i in 0..=400 {
+            let p = at(d.min() + (d.max() - d.min()) * f64::from(i) / 400.0);
+            if away.outside(p, p).is_none() {
+                continue;
+            }
+            outside += 1;
+            let l = frame.to_local(p);
+            let off = (scx_num::fmath::hypot(l.x, l.y) - r).abs();
+            assert!(off <= away.within.mm(), "{p:?} {off} off the cylinder");
+            let foot = b
+                .invert(p, None, None, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .into_foot();
+            assert!(
+                foot.distance <= away.within.mm(),
+                "{p:?} {} off the wall",
+                foot.distance
+            );
+        }
+        assert!(outside >= 399, "{outside}");
+    }
+}

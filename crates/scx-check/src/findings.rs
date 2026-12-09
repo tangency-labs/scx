@@ -1093,6 +1093,38 @@ pub fn tube_clearance(
     })
 }
 
+/// The vertices' clearance alone of [`check`] at [`Scope::Full`] (the pin's
+/// `vertex_ball_reaches` and its coincident vertices, which `heal::bad_gaps` asks before it
+/// snaps curve ends, PR #25631): each pair of vertices within coincidence
+/// ([`Finding::VerticesWithinCoincidence`]) and each vertex ball [`check`] asks that reaches
+/// an entity it does not bound ([`Finding::TubeNotClear`]), with their undecided, as
+/// [`check`] finds them. No gap, edge, structure or crossing test is asked. `class` is the
+/// body's.
+///
+/// # Errors
+///
+/// As [`gaps`].
+pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let clear = clearance::run(body, &mut budget, cx.stop)?;
+    let balls = tube::balls(body, Scope::Full, &mut budget, cx.stop)?;
+    let (mut list, mut undecided) = (clear.list, clear.undecided);
+    list.extend(balls.list);
+    undecided.extend(balls.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class: classify(body).0,
+        spent: Spent {
+            work: budget.used(),
+        },
+        knees: Vec::new(),
+    })
+}
+
 /// [`check`], taking what the body's builder proved of its uses (`PF107`): under
 /// [`Scope::Import`] and [`Scope::Stitched`], a use with no recorded bound whose pcurve,
 /// edge curve, interval and surface are exactly those of one of `proved`, with a bound
