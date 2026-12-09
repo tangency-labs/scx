@@ -72465,3 +72465,7 @@ sampled: none. retries: none (the hull is chosen from the first enclosure's fini
 not a retry after a refusal; declared here so it can be judged). slow-downs: none added; the
 bounds on finite pieces are those of before PF1602, so some pieces may cut finer than on main.
 solidcore bugs: none. pin-shape: none.
+
+upright-cost-4 (12-06): rebased onto main with SSC3-0. The first CI run of this change failed
+only on two scx-ssi `slot_corner` tests, which its base predated the fix for; on the rebased
+tree all eight `slot_corner` tests pass with the change on.
