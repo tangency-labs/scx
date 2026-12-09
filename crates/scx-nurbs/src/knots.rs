@@ -155,6 +155,36 @@ impl KnotVector {
                 .all(|&k| k == self.domain.max())
     }
 
+    /// Whether these are a periodic curve's knots: unclamped (`U[0] < U[p]`), and every knot
+    /// `n` places on (`n = m - 2p`, the curve's distinct control points) one period `T =
+    /// U[n + p] - U[p]` (the domain's length) past it, `U[i + n] - U[i] = T` for `i =
+    /// 0..=2p`, within the rounding of knots computed on the domain (`8 ε` of the largest knot
+    /// and the period). Then a polygon that repeats its first `p` points after its last closes
+    /// on itself with continuity `p - 1` (Piegl and Tiller, *The NURBS Book*, 2nd ed., §12.2).
+    /// The pin's `nurbs::knots::is_periodic`, which takes the slack as written.
+    #[must_use]
+    pub fn is_periodic(&self) -> bool {
+        let (p, knots) = (self.degree, self.knots.as_slice());
+        let Some(n) = knots.len().checked_sub(2 * p + 1).filter(|&n| n > 0) else {
+            return false;
+        };
+        let (Some(&u0), Some(&up), Some(&unp)) = (knots.first(), knots.get(p), knots.get(n + p))
+        else {
+            return false;
+        };
+        let period = unp - up;
+        if !(u0 < up && period > 0.0) {
+            return false;
+        }
+        let largest = knots.iter().fold(0.0_f64, |m, k| m.max(k.abs()));
+        // The pin's slack, `8 ε (max |U| + T)`: knots computed on the domain round so.
+        let slack = 8.0 * f64::EPSILON * (largest + period);
+        (0..=2 * p).all(|i| match (knots.get(i), knots.get(i + n)) {
+            (Some(&a), Some(&b)) => (b - a - period).abs() <= slack,
+            _ => false,
+        })
+    }
+
     /// How many knots equal `u` exactly.
     #[must_use]
     pub fn multiplicity(&self, u: f64) -> usize {
@@ -499,6 +529,27 @@ mod tests {
         assert!(k.is_clamped());
         assert_eq!(k.span_count(), 2);
         assert!(!kv(2, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]).is_clamped());
+    }
+
+    /// The pin's `periodic_knots_repeat_their_spans_one_period_on`, on its `periodic_uniform`
+    /// knots written out: `(i - p) / n` for `i = 0..n + 2p + 1`.
+    #[test]
+    fn periodic_knots_repeat_their_spans_one_period_on() {
+        for (count, p) in [(3_u32, 1_u32), (4, 3), (7, 2), (12, 5)] {
+            let n = f64::from(count);
+            let knots: Vec<f64> = (0..=count + 2 * p)
+                .map(|i| (f64::from(i) - f64::from(p)) / n)
+                .collect();
+            let p = p as usize;
+            assert!(kv(p, &knots).is_periodic(), "{count}, {p}");
+            // shifted and scaled, still periodic
+            let moved: Vec<f64> = knots.iter().map(|k| 3.0 * k - 7.0).collect();
+            assert!(kv(p, &moved).is_periodic(), "{count}, {p}");
+        }
+        // unclamped but not periodic: the spans past the domain differ from those in it
+        assert!(!kv(2, &[-2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0]).is_periodic());
+        // clamped
+        assert!(!kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).is_periodic());
     }
 
     #[test]
