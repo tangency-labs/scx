@@ -156,12 +156,11 @@ pub fn patch_sheet(
             }
         }
         let surface = Surface::Nurbs(Arc::new(p.clone()));
-        let (body, _) = iso_sheet(&surface, p, vec![segs], false, *cx.doc).map_err(|e| {
-            PatchSheetError::Patch {
+        let (body, _) = iso_sheet(&surface, p, vec![segs], false, &mut cx.budget(), *cx.doc)
+            .map_err(|e| PatchSheetError::Patch {
                 patch: i,
                 error: MakeError::from(e),
-            }
-        })?;
+            })?;
         sheets.push(body);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();

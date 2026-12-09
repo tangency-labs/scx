@@ -77,7 +77,13 @@ pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<Fa
     let doc = cx.doc;
     cx.stop.check()?;
     if let Surface::Nurbs(n) = surface {
-        return nurbs_face(&face_surface(Arc::clone(n)), n, bound, *doc);
+        return nurbs_face(
+            &face_surface(Arc::clone(n)),
+            n,
+            bound,
+            &mut cx.budget(),
+            *doc,
+        );
     }
     let shape = Shape::of(surface)?;
     match bound {

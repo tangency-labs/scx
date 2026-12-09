@@ -70120,3 +70120,63 @@ slice report (one more 32 vCPU job on fast-mode branches and main only; other br
 run no more).
 sampled: none. retries: none. slow-downs: none in the kernel (test harness and CI only). solidcore
 bugs: none. pin-shape: none.
+
+## ssi-field-side-4 slice 1 as built (12-06, area-ssi-field-side-4-1): KS-49, a NURBS surface cut to a uv region (SolidCraft `tspline.rs` 53-174)
+
+- **What.** (1) The oblique-trim work of a region sheet is charged to the caller's budget (`Cx`),
+  shared by the sheet's oblique edges, as SolidCraft's `nurbs_region_sheet_with_budget` shares its
+  one budget. SolidCraft's fixed 16 000 000 units there is a speed guard, so it is not ported as a
+  refusal: `scx_brep::iso_face::OBLIQUE_WORK` is removed, `iso_sheet` takes `&mut Budget`, and a
+  spent budget is `Unsupported::ObliqueTrim(ParameterLineError::Exhausted)` with kind `Exhausted`
+  (the caller gives more, or stops), not a refusal. Callers whose loops are a box (scx-boolean's
+  iso tool, the two-rail loft's sheet) pass an unlimited budget: a box has no oblique side and
+  charges nothing. (2) `scx_make::nurbs_sheet_on_plane` (SolidCraft's
+  `nurbs_region_sheet_with_planar_support` / `planar_supported`): the region sheet on the net's
+  plane where its whole positive-weight control hull is proved to lie in one
+  (`PlanarTensor::of`, read at the middle of the loops' hull), written by the new
+  `scx_brep::iso_face::plane_sheet`. The edges are the exact pieces `iso_sheet` writes. Each pcurve
+  is its edge's curve projected into the plane on the edge's own knots, weights and interval
+  (`PlanarTensor::parameter_curve`, the pin's solidcore-ops `face_surface::planar_tensor`), on the
+  frame the plane carries, so the lift matches the projection to the bit. The front is the net's
+  normal at the hull's middle. The route is decided from the net up front: a net not proved planar,
+  closed in a parameter (a seam), or with a side collapsed to a point (a pole edge) is written on
+  the net itself, as `nurbs_sheet` does. That is a choice made before building, not a second try.
+- **Mapping.** `tspline.rs nurbs_region_sheet`, `nurbs_region_sheet_with_budget` ->
+  `scx_make::nurbs_sheet` with `Bound::Region` (whole; the budget is the caller's).
+  `nurbs_region_sheet_with_planar_support`, `planar_supported` -> `scx_make::nurbs_sheet_on_plane`,
+  `scx_brep::iso_face::plane_sheet` (whole). `recharted`, `fitted_nurbs_region_sheet` -> not
+  ported: they call the body-level rechart (`fill.rs rechart_tensor`, `pole_atlas`,
+  `partition_tensor`, `quilt_body`), which scx does not have (it has only the primitives in
+  `scx_forms::fill::rechart`). That is the survey's fill.rs L1-L135 row, marked D there but only
+  partly covered. The pin function ledger has no keys for SolidCraft's kernel crate.
+- **Tests** (scx-make `tests/face_nurbs.rs`, ported from `tspline.rs`'s tests):
+  - `a_planar_nets_sheet_on_its_plane_is_a_plane_face_with_its_edges_projected` covers
+    `generic_planar_tensor_and_trimmed_sheets_keep_their_original_uv_map` and the planar-support
+    body of `fitted_planar_tensor_sheets_use_regular_supports_with_exact_rational_trims`, on a
+    rational planar net, whole and inside an oblique diamond. It checks: a plane face; rational
+    pcurves within 1e-10 of their edges; the front is the net's; the area equals the net face's to
+    1e-10; Full-clean; and the net's own box sheet keeps the net's uv.
+  - `a_net_off_its_plane_keeps_its_net` covers
+    `planar_only_regions_preserve_one_face_and_a_nonplanar_singular_chart`,
+    `planar_support_never_flattens_a_nonplanar_tensor_interior` (on the planar-support maker; the
+    fitted maker is not ported) and `planar_support_keeps_curvature_when_translated_far_along_the_plane`.
+    The hair net's centre is `0.5625e-8` to 1e-20.
+  - `a_sheets_oblique_trims_share_the_callers_budget` covers
+    `oblique_trim_edges_share_the_region_extraction_budget`: each side fits alone, the three
+    together are short by one unit and answer `Exhausted` / `oblique_trim`, and their exact sum
+    builds Full-clean, on both makers.
+  - Not portable: the `fitted_*` bodies of those tests and the subdivision-sheet tests (the
+    rechart is not in scx).
+  - None removed.
+- **Cost** (instructions:u on one core of one server, op only, (101 runs - 1 run)/100, over all
+  counted PMU events). On the rational planar net, whole: `nurbs_sheet` 218k, `nurbs_sheet_on_plane`
+  191k. Inside the oblique diamond: 433k and 420k. The plane sheet costs no more than the net sheet,
+  because the projections are cheaper than what the net face's writer does. Existing callers do the
+  same work as before: the oblique charges are unchanged and only the budget is the caller's.
+  Pin op not measured: it lives in SolidCraft's kernel crate, which builds an SMLib record, and no
+  pin recorder runs it.
+- sampled: none. retries: none (the plane or net route is decided from the net before building).
+  slow-downs: none. solidcore bugs: none. pin-shape: none (no setter, no in-place surface rewrite:
+  the plane face is written directly, as the PF855 ledger note rules). Speed guard: SolidCraft's
+  fixed oblique budget and its wire caps are the caller's budget here, so a caller that wants the
+  old 16e6 guard sets it in `Settings::with_budget`.

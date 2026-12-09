@@ -10,6 +10,7 @@ use scx_curve::CurveError;
 use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
+use scx_nurbs_surface::parameter_line::ParameterLineError;
 use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
@@ -253,9 +254,9 @@ pub enum Unsupported {
     Segment(SegmentRef),
     /// An oblique trim segment of a NURBS face whose edge, the surface restricted to the
     /// line, cannot be formed: a knot it crosses where the surface is not continuous, the
-    /// restriction's limits, or the sheet's oblique work budget
-    /// ([`scx_brep::iso_face::OBLIQUE_WORK`]).
-    ObliqueTrim(scx_nurbs_surface::parameter_line::ParameterLineError),
+    /// restriction's limits, or the caller's budget spent (kind
+    /// [`ErrorKind::Exhausted`]: SolidCraft's fixed budget there is a speed guard).
+    ObliqueTrim(ParameterLineError),
     /// Two regions of a sheet overlap, touch or cross: they would merge in the plane
     /// first, which [`sheet`](crate::sheet) does not do ([`prism`](crate::prism) unites
     /// them).
@@ -461,9 +462,16 @@ impl MakeError {
             Self::Unsupported(
                 Unsupported::CornerSew { kind, .. } | Unsupported::BlendedJoin { kind, .. },
             ) => *kind,
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
-                ErrorKind::Exhausted
-            }
+            // a spent budget or a set stop met in a surface or curve is a limit, not a fault
+            Self::Unsupported(
+                Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))
+                | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_)),
+            )
+            | Self::Defect(
+                Defect::Surface(SurfaceError::Exhausted(_))
+                | Defect::Curve(CurveError::Exhausted(_)),
+            )
+            | Self::Full(_) => ErrorKind::Exhausted,
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Stopped)) => {
                 ErrorKind::Cancelled
             }
@@ -472,12 +480,6 @@ impl MakeError {
             }
             Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
             Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
-            // a spent budget or a set stop met in a surface or curve is a limit, not a fault
-            Self::Defect(
-                Defect::Surface(SurfaceError::Exhausted(_))
-                | Defect::Curve(CurveError::Exhausted(_)),
-            )
-            | Self::Full(_) => ErrorKind::Exhausted,
             Self::Defect(
                 Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
             ) => ErrorKind::Cancelled,
