@@ -45,6 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -561,7 +562,8 @@ fn across(
 
 /// [`Class::On`] for the draft face `f`, a piece of `side`'s face `mine`, when the whole
 /// piece is one place with the other side's face `g`: the certified box of `f`'s surface
-/// over its uv box lies within coincidence of `g`'s surface ([`far_from`]), widened by the
+/// over its uv box lies within coincidence of `g`'s surface ([`far_from`], [`turned_far`], or
+/// [`slice_far`] for a piece of a net that is a slice of `g`'s or the other way), widened by the
 /// gap its boundary's merged points record; its materials
 /// on one side or not as for a coincident piece, by the normals at `f`'s inside point and
 /// its foot on `g`. `None` otherwise (and for a kind [`far_from`] does not bound).
@@ -592,13 +594,19 @@ fn lies_on(
     // Within the coincidence and the gap its boundary's merged points record, as stage 4
     // read the piece's edges onto `g` (`imprint::ends_gap`).
     let ends = crate::imprint::ends_gap(&m.draft, view.uses().map(|u| u.record().edge));
-    let Some(piece) = view.uv_box().and_then(|uv| view.surface().box_over(uv)) else {
+    let Some(uv_box) = view.uv_box() else {
+        return Ok(None);
+    };
+    let Some(piece) = view.surface().box_over(uv_box) else {
         return Ok(None);
     };
     let reach = piece_reach(ops, fa, gb, &piece) + ends;
     let corners = piece.corners();
     let near = |d: Option<f64>| d.is_some_and(|d| d <= reach);
-    if !near(far_from(gb.surface(), &corners)) && !near(turned_far(m, f, gb.surface())) {
+    if !near(far_from(gb.surface(), &corners))
+        && !near(turned_far(m, f, gb.surface()))
+        && !near(slice_far(view.surface(), uv_box, gb.surface()))
+    {
         return Ok(None);
     }
     let Some(uv) = view.inner_uv() else {
@@ -673,6 +681,43 @@ fn by_middles(
         }
     }
     Ok(None)
+}
+
+/// The farthest any point of `s` over `uv` can lie from `g`, certified, where one of the two
+/// NURBS nets is the other cut back to its domain ([`scx_nurbs_surface::NurbsSurface::slice_gap`],
+/// row `PF2462`: a traced wall continued past its patch keeps the patch's points), over which
+/// both have the same parameters; `None` otherwise. No point of `g` is sampled: the bound is
+/// the nets' own. A box reaching past the shared domain by rounding (a piece of the continued
+/// wall read back onto the patch) is clamped into it: a point moves by at most its overshoot
+/// times the speed `s`'s first partials are enclosed to over `uv` (mean value theorem along the
+/// clamp, which stays in `uv`), added to the gap. `uv` must meet the shared domain.
+fn slice_far(s: &Surface, uv: Extent2d, g: &Surface) -> Option<f64> {
+    let (Surface::Nurbs(a), Surface::Nurbs(b)) = (s, g) else {
+        return None;
+    };
+    let (span, gap) = a.slice_gap(b)?;
+    if uv.x_max() < span.x_min()
+        || span.x_max() < uv.x_min()
+        || uv.y_max() < span.y_min()
+        || span.y_max() < uv.y_min()
+    {
+        return None;
+    }
+    let over_u = (span.x_min() - uv.x_min())
+        .max(uv.x_max() - span.x_max())
+        .max(0.0);
+    let over_v = (span.y_min() - uv.y_min())
+        .max(uv.y_max() - span.y_max())
+        .max(0.0);
+    if over_u == 0.0 && over_v == 0.0 {
+        return Some(gap);
+    }
+    let j = s.jet1_over(uv)?;
+    let speed = |w: Vec3<Ivl>| {
+        (w.x.mag() * w.x.mag() + w.y.mag() * w.y.mag() + w.z.mag() * w.z.mag()).sqrt()
+    };
+    let far = (gap + speed(j.su) * over_u + speed(j.sv) * over_v) * (1.0 + gamma(8));
+    far.is_finite().then_some(far)
 }
 
 /// The farthest any point of the box with `corners` can lie from `s`, certified: the box

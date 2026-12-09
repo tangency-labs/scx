@@ -109,6 +109,42 @@ pub struct PlaneReading {
     pub lean: f64,
 }
 
+/// How far, in numerator units, the surface of a band that [`NurbsSurface::restrict`] cuts
+/// from `net` across (one split, degree `q` across) lies from `net`'s own surface, at most
+/// (row `PF2462`). The split inserts the cut at most `q` times; each new homogeneous
+/// coefficient is `α a + β b` of two before it, `α = (t - lo) / (hi - lo)` and `β = 1 - α`
+/// (or `(hi - t) / (hi - lo)`), three roundings in `α`, one in `β` and three in the sum: with
+/// `0 <= α <= 1`, at most `gamma(8)` times the largest coefficient `M` from the exact
+/// combination, and an affine combination carries earlier errors without growing them, so
+/// after `q` insertions every coefficient is within `e = gamma(8 q) M`, each weight within
+/// `gamma(8 q) w_max`. By the basis' partition of unity the numerator `N` moves at most
+/// `sqrt 3 e` (taken as `2 e`) and the weight `W` at most `gamma(8 q) w_max`; the point,
+/// `|N' - S W'| / W' <= (|ΔN| + |S| |ΔW|) / W'`, `|S|` at most the largest Cartesian point
+/// (the convex hull). What is returned is that numerator; [`PoleFactor::stored_gap`]
+/// divides by the factor's least weight. `None` where a coefficient is not finite.
+pub(crate) fn insertion_gap(net: &NurbsSurface<3>, q: usize) -> Option<f64> {
+    let e = gamma(8 * q);
+    let homogeneous = net.weighted_points().unwrap_or_else(|| net.points());
+    let m = homogeneous
+        .points()
+        .iter()
+        .flatten()
+        .try_fold(0.0_f64, |m, x| x.is_finite().then(|| m.max(x.abs())))?;
+    let w_max = net.weights().map_or(Some(0.0), |w| {
+        w.points()
+            .iter()
+            .try_fold(0.0_f64, |m, x| x.is_finite().then(|| m.max(x.abs())))
+    })?;
+    let s_max = net
+        .points()
+        .points()
+        .iter()
+        .map(|p| p.iter().map(|x| x.abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let g = (2.0 * e * m + s_max * e * w_max) * (1.0 + gamma(4));
+    g.is_finite().then_some(g)
+}
+
 /// `c / (1 - v)` along a row across (degree `q` in `v`), the side at `v = 1` where `high` and
 /// at `v = 0` otherwise; the side's coefficient must be zero.
 fn divided(row: Vec<f64>, high: bool) -> Option<Bernstein2> {

@@ -105,6 +105,7 @@ mod seconds;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
+mod slice_gap;
 mod step;
 mod surface;
 pub mod sweeps;
