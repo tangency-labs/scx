@@ -101,7 +101,8 @@ pub const MAX_DEGREE: usize = 128;
 /// products' scalings) are all finite in `f64` (`C(1024, 512)` is about `4.5e306`). Reached by
 /// the setback fill's normal-field certificate, whose discriminant on a degree `(12, 9)`
 /// rational patch beside two curved faces is of degree about `(450, 340)` (the pin's tensors
-/// have no bound).
+/// have no bound), and by the patch tangent's bound across a side, whose two normals' products
+/// are of degree up to 184 on a patch of a curve's highest degree (scx-make `patch::join`).
 pub const MAX_WIDE_DEGREE: usize = 512;
 
 const fn invalid(reason: Invalid) -> NumError {
@@ -421,7 +422,7 @@ impl Bernstein2 {
     }
 
     /// [`Self::mul`] for a product of degrees up to [`MAX_WIDE_DEGREE`]: the same arithmetic,
-    /// for the one certificate that needs it (its work grows with the square of the
+    /// for the certificates that need it (its work grows with the square of the
     /// coefficients' count).
     ///
     /// # Errors
@@ -1178,6 +1179,34 @@ impl Bounded3 {
             y: self.y.f,
             z: self.z.f,
         }
+    }
+
+    /// [`Poly3::dot`] with each product wide ([`Bounded::mul_wide`]): the same terms in the
+    /// same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bounded::mul_wide`] and [`Bounded::add`].
+    pub fn dot_wide(&self, other: &Self) -> Result<Bounded> {
+        self.x
+            .mul_wide(&other.x)?
+            .add(&self.y.mul_wide(&other.y)?)?
+            .add(&self.z.mul_wide(&other.z)?)
+    }
+
+    /// [`Poly3::cross`] with each product wide ([`Bounded::mul_wide`]): the same terms in
+    /// the same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bounded::mul_wide`] and [`Bounded::sub`].
+    pub fn cross_wide(&self, other: &Self) -> Result<Self> {
+        let (a, b) = (self, other);
+        Ok(Self {
+            x: a.y.mul_wide(&b.z)?.sub(&a.z.mul_wide(&b.y)?)?,
+            y: a.z.mul_wide(&b.x)?.sub(&a.x.mul_wide(&b.z)?)?,
+            z: a.x.mul_wide(&b.y)?.sub(&a.y.mul_wide(&b.x)?)?,
+        })
     }
 }
 

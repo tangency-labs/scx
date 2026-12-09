@@ -581,7 +581,9 @@ fn along_arc(n: usize) -> Vec<Point3> {
 /// A side beside a sphere that the exact tangent field cannot be built on is refused, naming
 /// the side, before any patch is made: a B-spline of several pieces (a quadratic with a
 /// knot) and one of degree past 9 (the field is of degree `3 d + 2`, at most a curve's 31).
-/// Splines of degree 2 to 6 in one piece are built.
+/// Splines of degree 2 to 9 in one piece are built and proved G1 to the sphere, along the
+/// outer sides and the inner ones (PF2586: from degree 7 the inner sides' normals, of degree
+/// up to `3 (3 d + 2) - 1`, multiply past the common Bernstein bound and are taken wide).
 #[test]
 fn a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused() {
     let refused = CurvedSide(0);
@@ -592,8 +594,8 @@ fn a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused() {
     let (sides, nbs) = octant_with(spline(10, &along_arc(11), &[]));
     let e = tangent(&sides, &nbs).err().unwrap();
     assert_eq!(e, PatchError::Unsupported(refused), "degree 10");
-    for d in 2..=6 {
+    for d in 2..=9 {
         let (sides, nbs) = octant_with(spline(d, &along_arc(d + 1), &[]));
-        assert!(tangent(&sides, &nbs).is_ok(), "degree {d}");
+        proved_g1(&sides, &nbs, &format!("degree {d}"));
     }
 }
