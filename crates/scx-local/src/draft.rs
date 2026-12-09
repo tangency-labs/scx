@@ -1070,6 +1070,7 @@ fn break_through(
         fits: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
+        loose: Vec::new(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
     };

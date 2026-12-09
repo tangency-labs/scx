@@ -53,13 +53,13 @@ use std::sync::Arc;
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -1648,21 +1648,26 @@ fn standing_off(
     let fine = zone / 64.0;
     // A surface held by its definition is read through its net, so no bracket of its gap is
     // narrower than the net's recorded bound on either side. Where that is past the width asked
-    // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
-    // lets nothing further off through. A surface whose gap is read by its own formula
-    // (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
+    // for, `pcurve_edge_gap` asks the width of the net's own gap, so a straddling bracket ends
+    // at most `fine` plus twice the bound wide (row PF1648; asking that sum here as well
+    // widened it twice, row PF2504), and only a gap proved within the reach is taken: the
+    // wider bracket lets nothing further off through. A surface whose gap is read by its own
+    // formula (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
     if let Surface::Procedural(p) = surface
         && p.exact_net().is_none()
         && !p.gap_by_definition()
         && 2.0 * p.bound() > fine
     {
-        let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
+        let reach = zone.max(re);
         let mut gap = search(Aim::Decide {
             allowance: zone,
-            width,
+            width: fine,
         })?;
-        if gap.upper() > reach && gap.lower() <= reach && gap.width() > width {
-            gap = search(Aim::Width(width))?;
+        // The widest bracket a search to `fine` ends at through the net, rounded as
+        // `pcurve_edge_gap` widens the aim.
+        let ends_at = round_up(fine + round_up(2.0 * p.bound()));
+        if gap.upper() > reach && gap.lower() <= reach && gap.width() > ends_at {
+            gap = search(Aim::Width(fine))?;
         }
         return if gap.upper() <= reach {
             Ok(Length::from_mm(gap.upper()))
@@ -2877,6 +2882,9 @@ pub struct Written {
 struct Fitter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// Whether a fit's span gaps are proved or, where seen well within the aim, deferred
+    /// ([`PcurveAim::with_proofs`]).
+    proofs: Proofs,
     given: &'a [Given],
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
@@ -2955,6 +2963,7 @@ impl Fitter<'_> {
             edge,
             bound,
             proved: true,
+            deferred: false,
             fits: 0,
             raise: None,
         });
@@ -3031,7 +3040,7 @@ impl Fitter<'_> {
                 curve,
                 surface,
                 interval,
-                PcurveAim::within(within),
+                PcurveAim::within(within).with_proofs(self.proofs),
                 res,
                 self.budget,
                 self.stop,
@@ -3061,7 +3070,13 @@ impl Fitter<'_> {
             method: Method::Interval,
             reads: Reads::NONE,
         };
-        let basis = if proved {
+        // Fast mode: a fit some span of which states twice its sampled distance instead of
+        // its proved gap records that the proof was skipped (research 99, PF2481).
+        let basis = if fit.deferred {
+            Basis::Deferred {
+                owed: Owed::PcurveEdgeGap,
+            }
+        } else if proved {
             Basis::Certified(cert)
         } else {
             Basis::Unproven(cert)
@@ -3083,11 +3098,13 @@ impl Fitter<'_> {
             edge,
             bound,
             proved,
+            deferred: fit.deferred,
             fits: fit.fits,
             raise,
         });
-        // A proved fit's bound is the use's proof, recorded or not.
-        let proof = proved.then(|| Length::from_mm(bound));
+        // A proved fit's bound is the use's proof, recorded or not; a deferred one's is no
+        // proof, so the check proves the use.
+        let proof = (proved && !fit.deferred).then(|| Length::from_mm(bound));
         let fit = Fit {
             pc,
             recorded,
@@ -3134,6 +3151,11 @@ pub struct FittedUse {
     /// Whether every span came within the aim (`Certified`); otherwise the search's cap
     /// ended it first and the bound is recorded `Unproven` (77 §1.3).
     pub proved: bool,
+    /// Whether some span's gap was stated from its samples under [`Proofs::Defer`]
+    /// ([`FittedPcurve::deferred`](scx_surface::FittedPcurve::deferred)): `bound` is then an
+    /// estimate, recorded
+    /// `Deferred { PcurveEdgeGap }`.
+    pub deferred: bool,
     /// How many fits the search made.
     pub fits: usize,
     /// The edge's raise, where the bound is unproven or past D10's sum (the edge's reach,
@@ -3292,21 +3314,29 @@ impl Draft {
     /// pcurve does no fitting work: it is written as `exact_loops` writes it. A use
     /// `given` names (by edge and sense) takes its [`Given`] pcurve instead of a fit.
     ///
+    /// Under [`Proofs::Defer`] (the caller's `cx.settings.proofs`) a fit's span seen well
+    /// within the aim is not proved ([`PcurveAim::with_proofs`]), and the use's bound is
+    /// recorded `Deferred { PcurveEdgeGap }`; the fits, raises and refusals are as under
+    /// [`Proofs::Prove`] but where a proof would have refined a span the samples passed.
+    ///
     /// # Errors
     ///
     /// As [`Draft::exact_loops`], less `NeedsFit`, and [`PcurveWriteError::Fit`] where the
     /// fit itself refuses (a NURBS face's uv that jumps, a procedural face, `stop` set
     /// before any span was certified).
+    #[allow(clippy::too_many_arguments)]
     pub fn fitted_loops(
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
         given: &[Given],
         doc: &Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
-        let (alone, fitted) = self.fitted_loops_alone(surface, loops, given, doc, budget, stop)?;
+        let (alone, fitted) =
+            self.fitted_loops_alone(surface, loops, given, doc, proofs, budget, stop)?;
         Ok((placed(surface, alone)?, fitted))
     }
 
@@ -3324,11 +3354,12 @@ impl Draft {
         given: &[Given],
         near: &[OnSurface],
         doc: &Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Written, PcurveWriteError> {
         let (alone, fitted) =
-            self.fitted_loops_near(surface, loops, given, near, *doc, budget, stop)?;
+            self.fitted_loops_near(surface, loops, given, near, *doc, proofs, budget, stop)?;
         self.placed_proved(surface, alone, fitted)
     }
 
@@ -3402,16 +3433,18 @@ impl Draft {
     /// # Errors
     ///
     /// As [`Draft::fitted_loops`], less the placing.
+    #[allow(clippy::too_many_arguments)]
     pub fn fitted_loops_alone(
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
         given: &[Given],
         doc: &Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
-        self.fitted_loops_near(surface, loops, given, &[], *doc, budget, stop)
+        self.fitted_loops_near(surface, loops, given, &[], *doc, proofs, budget, stop)
     }
 
     /// [`Draft::fitted_loops_alone`], an exact form proved where `near` proves its curve.
@@ -3423,6 +3456,7 @@ impl Draft {
         given: &[Given],
         near: &[OnSurface],
         doc: Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
@@ -3430,6 +3464,7 @@ impl Draft {
         let mut mode = Mode::Fit(Fitter {
             budget,
             stop,
+            proofs,
             given,
             near,
             done: Vec::new(),
@@ -3456,6 +3491,7 @@ impl Draft {
         &mut self,
         face: FaceId,
         doc: &Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
@@ -3469,7 +3505,8 @@ impl Draft {
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let (written, fitted) = self.fitted_loops(&surface, &loops, &[], doc, budget, stop)?;
+        let (written, fitted) =
+            self.fitted_loops(&surface, &loops, &[], doc, proofs, budget, stop)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {

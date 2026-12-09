@@ -180,6 +180,7 @@ fn a_helix_on_a_cylinder_fits_one_line() {
     let aim = PcurveAim {
         within: 1e-6,
         degree: 1,
+        ..PcurveAim::within(1e-6)
     };
     let fit = spline_pcurve(&edge, &cyl, over, aim, res(1e-9), &mut budget, &Stop::new()).unwrap();
     assert_eq!((fit.spans.len(), fit.fits), (1, 1), "{:?}", fit.spans);
@@ -218,6 +219,52 @@ fn a_helix_on_a_cylinder_fits_one_line() {
         fit.bound <= 1e-6 && to_edge <= 1e-6 && to_truth <= 1e-6 + interp,
         "{to_edge} {to_truth}"
     );
+}
+
+/// Fast mode (research 99, PF2481): the helix fitted under `Proofs::Defer` states twice the
+/// distance its samples saw on each span seen within half the aim and skips that span's proof,
+/// so it charges the budget less than under `Prove` and is marked deferred, its bound within
+/// the aim; under `Prove` nothing is deferred. Truth: the deferred fit's certified gap
+/// ([`pcurve_edge_gap`] over every span) and its distance from the closed-form helix are
+/// within the aim, and each span's stated bound is at least what it reaches at 2000 points.
+///
+/// [`pcurve_edge_gap`]: crate::pcurve_edge_gap
+#[test]
+fn a_fit_under_defer_states_twice_what_it_saw_and_skips_the_proof() {
+    let (r, pitch) = (2.0, 0.3);
+    let cyl = Surface::Cylinder(Cylinder::new(world(), mm(r), Sense::Forward).unwrap());
+    let helix = |t: f64| [r * fmath::cos(t), r * fmath::sin(t), pitch * t];
+    let edge = through(helix, 0.5, 5.0, 240);
+    let over = span(0.5, 5.0);
+    let within = 1e-6;
+    let fit = |proofs| {
+        let mut budget = Budget::unlimited();
+        let aim = PcurveAim::within(within).with_proofs(proofs);
+        let f = spline_pcurve(&edge, &cyl, over, aim, res(1e-9), &mut budget, &Stop::new());
+        (f.unwrap(), budget.used())
+    };
+    let ((proved, prove_work), (fast, fast_work)) = (fit(Proofs::Prove), fit(Proofs::Defer));
+    assert!(!proved.deferred && proved.bound <= within, "{proved:?}");
+    assert!(fast.deferred && fast.bound <= within, "{:?}", fast.spans);
+    assert!(fast_work < prove_work, "{fast_work} {prove_work}");
+    let pc = fast.curve();
+    for s in &fast.spans {
+        let gap = pcurve_edge_gap(
+            &cyl,
+            &pc,
+            &edge,
+            &s.span,
+            Aim::Width(within / 64.0),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(gap.upper() <= within, "{:?} {gap:?}", s.span);
+        let (seen, _) = sampled(&cyl, &pc, &edge, |t| point(helix(t)), s.span, 2000);
+        assert!(seen <= s.bound, "{:?} {seen} {}", s.span, s.bound);
+    }
+    let (_, to_truth) = sampled(&cyl, &pc, &edge, |t| point(helix(t)), over, 2000);
+    assert!(to_truth <= within, "{to_truth}");
 }
 
 /// PF1762: the uv a fit follows visits a spline's knots as `on_chart` does (PF1732). A lead

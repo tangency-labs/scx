@@ -1284,7 +1284,8 @@ fn nurbs_sided(drill: &Brep) -> Brep {
             Surface::Nurbs(std::sync::Arc::new(n).with_smooth_periods());
     }
     for &f in &side {
-        e.write_pcurves_fitting(f, &d, &mut budget, &stop).unwrap();
+        e.write_pcurves_fitting(f, &d, scx_brep::op::Proofs::Prove, &mut budget, &stop)
+            .unwrap();
     }
     e.finish(&d).map_err(|u| u.cause).unwrap().0
 }

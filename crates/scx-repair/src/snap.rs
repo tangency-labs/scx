@@ -474,7 +474,15 @@ fn refit(
         loops.push(uses);
     }
     let (records, fitted) = d
-        .fitted_loops(&surface, &loops, &given, cx.doc, budget, cx.stop)
+        .fitted_loops(
+            &surface,
+            &loops,
+            &given,
+            cx.doc,
+            cx.settings.proofs,
+            budget,
+            cx.stop,
+        )
         .map_err(|c| refused(Some(c)))?;
     if fitted.iter().any(|x| !x.proved || x.raise.is_some()) {
         return Err(refused(None));

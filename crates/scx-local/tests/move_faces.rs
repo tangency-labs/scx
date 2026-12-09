@@ -665,8 +665,14 @@ fn jointed_wall(h: f64, a: f64) -> (Brep, FaceId) {
     .unwrap();
     let mut d = m.body.edit();
     d.face_mut(round).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(wall));
-    d.write_pcurves_fitting(round, &doc(), &mut Budget::unlimited(), &Stop::new())
-        .unwrap();
+    d.write_pcurves_fitting(
+        round,
+        &doc(),
+        scx_brep::op::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     (d.finish(&doc()).map_err(|u| u.cause).unwrap().0, round)
 }
 

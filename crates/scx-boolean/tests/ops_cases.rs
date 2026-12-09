@@ -1906,6 +1906,7 @@ fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
 /// 2 sqrt(2 r |d| - d^2) apart, cutting it into two arcs with the same ends (the pin took them
 /// for one edge at d = -1e-5 and -2e-5 and refused). Each cut is one valid solid: the block
 /// less both holes plus what they share, 16/3 r^3, which the miss changes by under 3e-5.
+/// Each passes the Full check.
 #[test]
 fn a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts() {
     let r = 0.9;
@@ -1922,6 +1923,20 @@ fn a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts() {
         let cut =
             run(&first, &along_y, BooleanOp::Subtract).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         proved(&cut, &what);
+        // Full-clean too: at d = -1e-5 the seam's dip is within the reach, read as one touch,
+        // and the section crossing it at the dip's two ends was left whole across the seam
+        // (`LoopsCross`) until it was cut at those ends (PF2250); the pin's body there is
+        // 8 faces, 21 edges, 14 vertices.
+        let findings = full_findings(&cut);
+        assert!(findings.is_empty(), "{what}: {findings:?}");
+        if d == -1e-5 {
+            let fev = [
+                cut.faces().count(),
+                cut.edges().count(),
+                cut.vertices().count(),
+            ];
+            assert_eq!(fev, [8, 21, 14], "{what}");
+        }
         assert_eq!(solids(&cut), 1, "{what}: solids");
         let v = volume(&cut);
         assert!(
@@ -1929,4 +1944,16 @@ fn a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts() {
             "{what}: volume {v}, closed form {want}"
         );
     }
+}
+
+/// The findings of the body's Full check.
+fn full_findings(body: &Brep) -> Vec<scx_check::Finding> {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(body, &mut cx, scx_check::Scope::Full)
+        .unwrap()
+        .list
 }

@@ -342,7 +342,7 @@ fn frustum_with_nurbs_hole(c: f64) -> Brep {
         d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
     }
     for &f in &side {
-        d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+        d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
     let drill = d.finish(&doc).map_err(|u| u.cause).unwrap().0;

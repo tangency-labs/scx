@@ -271,7 +271,8 @@ fn every_branch_is_on_the_truth_and_covers_it() {
 #[test]
 fn each_closed_curve_is_one_branch() {
     // The tiny loops and the cylinders' two loops lie inside the extents with no seam on
-    // them: closed branches, one per truth loop. The spheres' circle crosses the seam of
+    // them: closed branches, one per truth loop (or, for `tiny_loop(0.5)`, which crosses the
+    // sphere patch's seam, one branch from one seam rim to the other at one point). The spheres' circle crosses the seam of
     // the first sphere's uv once: one branch from the seam node back to it.
     let mut cs = vec![tiny_loop(0.5), tiny_loop(1e-3), cylinders(1.0, 2.0, 0.3)];
     // The spheres' survey takes about a minute in a debug build; seam nodes are met there
@@ -296,6 +297,27 @@ fn each_closed_curve_is_one_branch() {
                     end: End::Node(j),
                 } if i == j => {
                     assert_eq!(t.nodes[i].kind, NodeKind::Seam, "{}", c.name);
+                }
+                // The field path over a planar side (row PF2114) cuts a loop where it crosses
+                // a closed patch's seam, as on any periodic net: both ends on the rim at one
+                // point, the patch's two seam rims (ruled 12-09, the analytic nets' form).
+                Ends::Open {
+                    start: End::Rim(_),
+                    end: End::Rim(_),
+                } => {
+                    let pts = b.curve.points();
+                    let (p, q) = (pts[0], pts[pts.len() - 1]);
+                    let gap = hypot(hypot(p[0] - q[0], p[1] - q[1]), p[2] - q[2]);
+                    assert!(gap <= ON, "{}: ends {gap} apart", c.name);
+                    let seam = b.pcurves.iter().any(|pc| {
+                        let Curve2::Nurbs(n) = pc else { return false };
+                        let uv = n.points();
+                        let (a, z) = (uv[0], uv[uv.len() - 1]);
+                        let across =
+                            |k: usize| (a[k] == 0.0 && z[k] == 1.0) || (a[k] == 1.0 && z[k] == 0.0);
+                        across(0) || across(1)
+                    });
+                    assert!(seam, "{}: not on the seam rims", c.name);
                 }
                 e @ Ends::Open { .. } => panic!("{}: {e:?}", c.name),
             }
@@ -650,39 +672,51 @@ fn crossing_branches_meet_at_their_nodes() {
     }
 }
 
+/// The saddle `z = (x^2 - 4 y^2) / 40 + gap` over `[-4, 4]^2`, with a knot of `u` at 0.5025,
+/// 0.02 beside the node at the origin.
+fn gap_saddle(gap: f64) -> (Surface, Extent2d) {
+    // Degree two each way: the middle control value of `s^2` over `[-4, 4]` is -16.
+    let sq = [16.0, -16.0, 16.0];
+    let at = [-4.0, 0.0, 4.0];
+    let net: Vec<[f64; 3]> = (0..9)
+        .map(|k| {
+            let (i, j) = (k / 3, k % 3);
+            [at[i], at[j], (sq[i] - 4.0 * sq[j]) / 40.0 + gap]
+        })
+        .collect();
+    let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::Net::new(3, 3, net).unwrap();
+    let cut = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None)
+        .unwrap()
+        .insert_knot(scx_nurbs_surface::ParamAxis::U, 0.5025, 1)
+        .unwrap();
+    (Surface::Nurbs(Arc::new(cut)), ex(0.0, 0.0, 1.0, 1.0))
+}
+
+/// The gaps of the [`gap_saddle`] tests: zero (the two lines `x = 2 y` and `x = -2 y`
+/// crossing at the origin) and within the coincidence either way (a hyperbola with those
+/// asymptotes, its vertices at `y = +-sqrt(10 gap)` for a positive gap, at
+/// `x = +-2 sqrt(-10 gap)` for a negative one).
+const GAPS: [f64; 5] = [0.0, 3e-7, -3e-7, 6e-7, -6e-7];
+
 /// Two patches whose branches miss each other by a gap within the coincidence meet at one
-/// crossing node (row `PF772`): the flat `z = 0` and the saddle `z = (x^2 - 4 y^2) / 40 + gap`,
-/// whose true intersection is a hyperbola with the lines `x = 2 y` and `x = -2 y` for
-/// asymptotes. A knot line of the saddle 0.02 beside the node crosses the hyperbola off the
-/// node's arcs by far more than the coincidence, and those points are the arcs' own, not new
-/// branches. (A gap nearer the coincidence than these leaves a span's residual no room, and is
-/// refused.)
+/// crossing node in the march (row `PF772`): the bilinear flat `z = 0` against
+/// [`gap_saddle`]. The single node is the march's tolerant reading of the hyperbola, each
+/// branch within the coincidence of truth (ruled 12-09, PF2114 Q2; the field path's exact
+/// branches are `the_field_path_reads_a_gap_as_the_exact_hyperbola`). The knot line of the
+/// saddle crosses the hyperbola off the node's arcs by far more than the coincidence, and
+/// those points are the arcs' own, not new branches. (A gap nearer the coincidence than
+/// these leaves a span's residual no room, and is refused.)
 #[test]
 fn branches_a_gap_apart_meet_at_one_node() {
     let flat = bilinear([
         [[-4.0, -4.0, 0.0], [-4.0, 4.0, 0.0]],
         [[4.0, -4.0, 0.0], [4.0, 4.0, 0.0]],
     ]);
-    for gap in [0.0, 3e-7, -3e-7, 6e-7, -6e-7] {
+    for gap in GAPS {
         let z = |x: f64, y: f64| (x * x - 4.0 * y * y) / 40.0 + gap;
-        // Degree two each way: the middle control value of `s^2` over `[-4, 4]` is -16.
-        let sq = [16.0, -16.0, 16.0];
-        let at = [-4.0, 0.0, 4.0];
-        let net: Vec<[f64; 3]> = (0..9)
-            .map(|k| {
-                let (i, j) = (k / 3, k % 3);
-                [at[i], at[j], (sq[i] - 4.0 * sq[j]) / 40.0 + gap]
-            })
-            .collect();
-        let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-        let net = scx_nurbs_surface::Net::new(3, 3, net).unwrap();
-        let cut = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None)
-            .unwrap()
-            .insert_knot(scx_nurbs_surface::ParamAxis::U, 0.5025, 1)
-            .unwrap();
-        let saddle = (Surface::Nurbs(Arc::new(cut)), ex(0.0, 0.0, 1.0, 1.0));
         let t = run(
-            &[flat.clone(), saddle],
+            &[flat.clone(), gap_saddle(gap)],
             COARSE,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -710,6 +744,117 @@ fn branches_a_gap_apart_meet_at_one_node() {
             for o in b.certificate.on_surface {
                 assert!(matches!(o, OnSurface::Within(w) if w.mm() < 4.0 * COARSE));
             }
+        }
+    }
+}
+
+/// How far `p` lies from the exact section of the plane `z = 0` and [`gap_saddle`]: the
+/// two lines `x = +-2 y` at gap zero, else the hyperbola `x^2 - 4 y^2 + 40 gap = 0`, by its
+/// value over its gradient (first order, exact enough where the gradient is at least
+/// `8 sqrt(10 |gap|)`, as it is all along it), and the height off the plane.
+fn off_the_section(p: [f64; 3], gap: f64) -> f64 {
+    let [x, y, z] = p;
+    let across = if gap == 0.0 {
+        (x - 2.0 * y).abs().min((x + 2.0 * y).abs()) / 5.0_f64.sqrt()
+    } else {
+        (x * x - 4.0 * y * y + 40.0 * gap).abs() / hypot(2.0 * x, 8.0 * y)
+    };
+    across.max(z.abs())
+}
+
+/// The field path (the analytic plane `z = 0` against [`gap_saddle`]) reads each gap as the
+/// exact section (ruled 12-09, PF2114 Q2): at gap zero one crossing node at the origin and
+/// four branches from it along the two lines; at a gap within the coincidence no node and
+/// the hyperbola's two branches, at least `2 sqrt(10 |gap|)` apart (3.5e-3 at 3e-7), each from rim
+/// to rim on its own side of the asymptotes. Row PF2516: the knot beside the node leaves
+/// the node inside an edge of its squares, where the field is below the cell's rounding
+/// and every edge reads no crossing; the node's crossings are read one ring of squares out,
+/// not dropped (which linked the four branches into two turning arcs).
+#[test]
+fn the_field_path_reads_a_gap_as_the_exact_hyperbola() {
+    let plane = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let flat = (Surface::Plane(plane), ex(-4.0, -4.0, 4.0, 4.0));
+    for gap in GAPS {
+        let t = run(
+            &[flat.clone(), gap_saddle(gap)],
+            COARSE,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{gap}: {e:?}"));
+        for b in &t.branches {
+            for p in samples(&b.curve, PER_SPAN) {
+                assert!(off_the_section(p, gap) < 4.0 * COARSE, "{gap} {p:?}");
+            }
+        }
+        if gap == 0.0 {
+            let [node] = &t.nodes[..] else {
+                panic!("{gap}: {:?}", t.nodes)
+            };
+            assert_eq!(node.kind, NodeKind::Crossing);
+            assert!(node.point.distance(Point3::ORIGIN) < COARSE, "{node:?}");
+            assert_eq!(t.branches.len(), 4, "{t:?}");
+            // One branch along each half line: the far end's quadrant names it.
+            let mut quadrants = Vec::new();
+            for b in &t.branches {
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("{t:?}")
+                };
+                let pts = b.curve.points();
+                let far = match (start, end) {
+                    (End::Node(0), End::Rim(_)) => pts[pts.len() - 1],
+                    (End::Rim(_), End::Node(0)) => pts[0],
+                    e => panic!("{e:?}: {t:?}"),
+                };
+                assert!((far[0].abs() - 4.0).abs() < ON, "{far:?}");
+                quadrants.push((far[0] > 0.0, far[1] > 0.0));
+            }
+            quadrants.sort_unstable();
+            quadrants.dedup();
+            assert_eq!(quadrants.len(), 4, "{t:?}");
+        } else {
+            assert!(t.nodes.is_empty(), "{gap}: {:?}", t.nodes);
+            assert_eq!(t.branches.len(), 2, "{gap}: {t:?}");
+            // gap > 0: the branches y > 0 and y < 0, each from x = -4 to x = 4; gap < 0:
+            // x > 0 and x < 0, each from y = -2 to y = 2 (on the rim x = +-4).
+            let side = usize::from(gap > 0.0);
+            let mut sides = Vec::new();
+            for b in &t.branches {
+                assert!(
+                    matches!(
+                        b.ends,
+                        Ends::Open {
+                            start: End::Rim(_),
+                            end: End::Rim(_)
+                        }
+                    ),
+                    "{gap}: {:?}",
+                    b.ends
+                );
+                let s = samples(&b.curve, PER_SPAN);
+                let above = s[0][side] > 0.0;
+                let vertex = (10.0 * gap.abs()).sqrt() * if gap > 0.0 { 1.0 } else { 2.0 };
+                assert!(
+                    s.iter()
+                        .all(|p| (p[side] > 0.0) == above && p[side].abs() >= 0.99 * vertex),
+                    "{gap}"
+                );
+                let (a, z) = (s[0], s[s.len() - 1]);
+                if gap > 0.0 {
+                    assert!(
+                        (a[0].abs() - 4.0).abs() < ON && a[0] * z[0] < 0.0,
+                        "{a:?} {z:?}"
+                    );
+                } else {
+                    assert!(
+                        (a[0].abs() - 4.0).abs() < ON && a[1] * z[1] < 0.0,
+                        "{a:?} {z:?}"
+                    );
+                }
+                sides.push(above);
+            }
+            sides.sort_unstable();
+            assert_eq!(sides, [false, true], "{gap}");
         }
     }
 }

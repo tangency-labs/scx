@@ -923,8 +923,10 @@ fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
 /// within the item), so three clusters heal; the fourth would collapse a side onto a face a
 /// collapse already used, and is refused (`Sliver`). Under `Skip` the three are kept: the
 /// volume is the box's, no accuracy grew, and the full check finds no failure the box did
-/// not have. It is undecided whether the two wide faces, now meeting at an edge across less
-/// than their reach, are tangent there: the box was thinner than its reach before any heal.
+/// not have, with nothing undecided (row PF2464). The two wide faces, now meeting at an edge,
+/// are planes `2e-4` apart, closer than their reach (`1e-3`) as before any heal: one surface
+/// to the check, read by its coincident rule as before, not a fold it cannot order. Their
+/// unshared edges lie on each other's boundary, so they do not cross.
 #[test]
 fn a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth() {
     let t = 2e-4;
@@ -961,7 +963,20 @@ fn a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth() {
     let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
     assert!(now.is_subset(&was), "{now:?} {was:?}");
     assert_eq!(now.len(), 1, "{now:?}");
-    assert_eq!(after.undecided.len(), 1, "{:?}", after.undecided);
+    assert!(after.undecided.is_empty(), "{:?}", after.undecided);
+    // The truth the check reads: the wide faces are parallel planes the box's thickness
+    // apart, within the reach of the edge they now share.
+    let wide: Vec<_> = h
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Plane(p) if p.frame().z().as_vec().x.abs() == 1.0 => {
+                Some(p.frame().origin().x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wide.len(), 2, "{wide:?}");
+    assert!(((wide[0] - wide[1]).abs() - t).abs() <= 1e-15, "{wide:?}");
 }
 
 /// Pin `a_hair_step_heals_where_the_tolerance_covers_a_real_gap`: vertex 1 stands `2e-4`

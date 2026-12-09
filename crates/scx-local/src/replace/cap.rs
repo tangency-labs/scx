@@ -159,6 +159,7 @@ impl Work<'_, '_> {
                     let Some((_, c, t)) = best else {
                         return Ok(None);
                     };
+                    self.certified(id, &c)?;
                     (c, t)
                 }
                 _ => return Ok(None),

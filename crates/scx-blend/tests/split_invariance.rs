@@ -828,7 +828,6 @@ rows! {
 
     // G2 (EqualArea) on a plane's rail: the round's closed form on a straight edge
     box_1strip_g2: Box, G2, [split(TOP, [0.0, 2.0, 0.0], Y)], &[];
-    #[ignore = "PF2351: a split edge in the band is taken for a rollover (Unrolled Rollover); parity: the pin fails too"]
     box_slant_g2: Box, G2, [SLANT_TOP], &[];
     box_across_g2: Box, G2, [split(TOP, [15.0, 0.0, 0.0], X)], BOX_HALVES;
     lblock_1strip_floor_g2: LBlock, G2, [split(FLOOR, [0.0, 18.0, 0.0], Y)], &[];
@@ -863,7 +862,7 @@ rows! {
     #[ignore = "PF2358: the slanted front split at a Join: Overflow Unsettled NoCrossing; parity: the pin fails too"]
     boxjoin_slant_front_chamfer2: BoxJoin, Chamfer2, [split(FRONT, [4.0, 0.0, 10.0], [1.0, 0.0, 0.1])], &[];
     corner3_none_chamfer2: Corner3, Chamfer2, [], &[];
-    #[ignore = "PF2351: the slanted split in the corner band is unrolled (Unrolled Section); parity: the pin fails too"]
+    #[ignore = "PF2351, ruled parity 12-09: a split ending on an asked edge, kept for a chamfer (Unrolled Section); the pin fails too; own_splits for chamfers is PF2509"]
     corner3_slant_top_chamfer2: Corner3, Chamfer2, [SLANT_TOP], C3_TOP;
     halfcyljoin_none_chamfer2: HalfCylJoin, Chamfer2, [], &[];
     halfcyljoin_slant_side_chamfer2: HalfCylJoin, Chamfer2, [HC_SLANT], &[];
@@ -1217,4 +1216,22 @@ fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
         "{volume}, want {want}"
     );
     assert_eq!(faces, [3, 7], "planes, faces");
+}
+
+/// `box_slant_g2`: the slanted split is taken out for the G2 round and put back
+/// (`split_back`); its line is imprinted on the top across the round's rail, a curved NURBS
+/// edge. The point placed on that edge through its foot is the pin's sampled drop, so the body
+/// records it owing `NurbsEdgeFoot`, as the Boolean records its own feet (row `PF2351`).
+#[test]
+fn the_slanted_split_put_back_across_a_g2_rail_owes_its_foot() {
+    let body = split_body(Base::Box, &[SLANT_TOP]);
+    let edges = picked_sized(&body, base_picks(Base::Box), base_sizes(Base::Box), 4.0);
+    let made = blended(&body, &edges, Kind::G2, toward(Base::Box)).unwrap();
+    let b = &made.done.body;
+    assert!(
+        b.edges().any(|e| e
+            .accuracy()
+            .is_some_and(|a| a.basis.owed() == Some(scx_num::cert::Owed::NurbsEdgeFoot))),
+        "no edge owes its foot"
+    );
 }

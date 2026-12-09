@@ -463,7 +463,13 @@ impl Work<'_, '_> {
                 Some(c.clone())
             }
             Some(NewCurve::Pieces(ps, _)) => {
-                nearest_piece(ps, near, &mut self.feet, self.budget, self.stop)
+                match nearest_piece(ps, near, &mut self.feet, self.budget, self.stop) {
+                    Some(c) => {
+                        self.certified(e, &c)?;
+                        Some(c)
+                    }
+                    None => None,
+                }
             }
             Some(NewCurve::Coincident) => None,
             // An edge between two kept faces keeps its curve.
