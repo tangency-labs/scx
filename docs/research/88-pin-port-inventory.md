@@ -68175,3 +68175,19 @@ none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. sol
 - **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
 - **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
 - Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
+## mesh-cone-perf-1 slice 1 as built (2026-12-06): a cell holding a boundary point is Near at once (PF2449)
+
+No pin function moves: `scx_brep::boundary` (the face boundary tree behind `Face::side_of_cell`) is scx's own. Found
+for PF2449 (SolidCraft's `reconstruct_rebuilds_a_meshed_cone_on_a_cone`, about 285 s): a cone of radius 10 to 5 and
+height 12, meshed at chord 0.00614 with the 25° smallest angle and rounded to `f32` (as an STL holds it),
+reconstructed at fit 0.01. The distance proof's `Rev::covered` asks `side_of_cell` of every foot box, and a box the
+face's rim passes through was only called `Near` once a pcurve piece meeting it had been halved 48 times (`DEPTH`),
+each level an interval `sin_cos` in `Arcs::arc_jet`. Now a halving point whose enclosure lies wholly inside the box
+proves the boundary meets it, and the box is `Near` at that level (about 12 levels for these boxes). Axis rays only: an
+oblique ray's turned box is an enclosure, larger than the true image. No answer changes, except a `None` from a spent
+budget on such a box, which becomes the `Near` it was heading to.
+Cost (instructions:u, the whole probe on one core, one run each): 4631.9G -> 663.6G (7.0x fewer), same answer
+(Unproven, PieceLimit). The rest of the cost is slice 2's cause: the rounded rings split the profile into 989 cones.
+Tests: `boundary::tests::a_cell_holding_a_boundary_point_is_near_at_once` (a box across a circle is Near within 20
+box evaluations; an oblique ray still halves; Near, Inside and Outside cells through a face). Removed: none.
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
