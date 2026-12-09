@@ -71916,6 +71916,34 @@ point).
 - retries: none. slow-downs: none (work only removed). sampled: none. solidcore bugs: none. pin-shape: none (the
   pin's A2.3 with the textbook's own `n` argument; the pin always passes `p`).
 - Left (SD296): the per-cell shared corner read, slice 2.
+
+## offset-fit-cert-5 slice 2 as built (12-06, area-offset-fit-cert-5-2): a shared corner's fit point is read once (SD296)
+After slice 1 the fit's point read is about 15.5k instructions; most reads are a cell's corners (`Certified::cell`
+reads its `us x vs` nodes, 41,135 cells measured on g1414), and each inner corner is shared by four cells, each of
+which read it on its own piece. The source's point there was read once already (`points`); the fit's was not, because
+each cell read it on its own spans, so the bits differed by cell.
+- Change (scx-surface approximate): `at_point` reads the fit's point on the piece the knot vectors give the point
+  (`KnotVector::span(.., Approach::Above)`), whichever cell asks, and keeps it beside the source's point for the
+  fit it was read on (`Point { source, fit: Some((fit_count, s)) }`, `fit_count` stepped by `refitted`). A cell no
+  longer needs its own spans for its points. Sound: the fit is a continuous spline, so on a knot line every piece's
+  point is the fit's point, and each piece's enclosure (`partials_over_piece::<0>`, a point box) holds it; the bound
+  is the same certificate. Bits: a point on a cell's upper u or v edge is now read on the next piece (the lower edges
+  and the inside are read on the cell's own, as before), so those `|g|` enclosures differ by rounding; the per-SD296
+  ruling allows it with every bound certified and results shown equal.
+- Results: same faces (g1414 31, r16806 12, notch 83); volumes of g1414 (17005.311250798353) and r16806
+  (7660.984610864386) and the check verdicts (Warned undecided 7 and 4) identical to main to every printed digit;
+  notch volume (9561.992369020561) and verdict (Warned undecided 16) identical too.
+- Cost (whole op, instructions:u, one pinned core): slice 1 -> this branch: g1414 109.492G -> 107.037G (-2.24%);
+  r16806 98.814G -> 97.738G (-1.09%); notch 945.914G -> 938.176G (-0.82%). Main 2e1bdaaa9b -> this branch: g1414
+  -5.19%, r16806 -2.93%, notch -2.12%.
+- Tests: `approximate::tests::a_shared_corner_reads_the_same_fit_point_whichever_cell_asks` (two cells sharing an
+  edge measure to the same bits in either order; the shared corner's read meets the read on the other cell's
+  piece). None removed.
+- retries: none. slow-downs: none (one hash entry per point grows by one fit point; work only removed). sampled:
+  none. solidcore bugs: none. pin-shape: none (scx's own certificate; the pin's fit is sampled).
+- Left (SD296): per point, the read is now one piece's order-0 sums (16 point products a lane); the per-cell
+  expansion route is no cheaper per point for a bicubic piece (15 full interval products a lane), so it was not
+  taken. The rest of the op's search cost is the final round's deep enclosures (OFC4's finding).
 ## sweep-fit-cost-1 slice 1 as built (12-09): SD55, a chain off the path's square on its walls by kind
 
 SD55 (tier P). A plain open chain not square to a smooth open path at its start (tilted, or off the start and
