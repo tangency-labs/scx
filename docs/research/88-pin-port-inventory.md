@@ -72909,3 +72909,18 @@ Finishes bool-twisted-coinc-3 slice 1 (above): the four tests outside scx-boolea
 - retries: none. slow-downs: per moved line or circle, one point of each earlier image of the same source curve
   between the same faces per sample (`// perf:` at the site); `net_crossing` does less (no solve where the start is on
   the net). sampled: none new. solidcore bugs: none. pin-shape: none.
+
+## bool-twisted-coinc-5 port slice 1 as built (12-06, area-bool-twisted-coinc-5-1): PF2242 slice 2 + PF2538 rebased onto SNC1-1
+bool-twisted-coinc-4 slice 1 (above) rebased onto main after split-nurbs-cost-1 slice 1 (SD13). The one code conflict was
+the imports of scx-boolean `reading.rs`: both kept (`SharedRegion` for the InBothFaces route, `RecognizeKinds` for the
+stop after the cylinder). `reading::read` keeps SD13's `recognized_kinds(.., RecognizeKinds::UpToCylinder, ..)`; stage 2
+shares that one reading through `Readings::of`, so stage 2's reading of proved NURBS planes and cylinders pays no cone or
+torus certificate either. No other change.
+- Checks (rebased tip): scx-boolean `nurbs::` (all), `reading::`, `split::`/`split_faces::` torus cases, scx-surface
+  `recognize::` (SD13's test included) and `net_crossing::`, scx-weld (all), scx-offset `open_lens::` (the four nurbs
+  boss variants among them) and `offset_nurbs::`: pass. Booleans pin tests pt-2140cdd3, pt-6c290c44, pt-baf1329a,
+  pt-cc442c30 and pt-9feda7b8: as blessed.
+- Tests added/removed: none (carried from bool-twisted-coinc-2..4). Ledger: no rows moved.
+- retries: none. slow-downs: as bool-twisted-coinc-3/4 (one certified net foot per point hit on a read face, one Newton +
+  Krawczyk solve per crossing kept; moved-edge image sharing in scx-offset), now without the cone/torus recognizer work
+  SD13 removed. sampled: none new. solidcore bugs: none. pin-shape: none.
