@@ -2240,7 +2240,8 @@ mod tests {
                 .into_foot()
                 .at;
             let ub = Point2::new(uk, (p.y - lo) / (hi - lo));
-            let nb = Point3::new(p.x - 0.1, (1.0 - (p.x - 0.1).powi(2)).sqrt(), z0);
+            let xn = p.x - 0.1;
+            let nb = Point3::new(xn, (1.0 - xn * xn).sqrt(), z0);
             let ubn = Point2::new((nb.x - lo) / (hi - lo), (nb.y - lo) / (hi - lo));
             let uan = a
                 .invert(nb, None, Some(&se), &mut budget, &stop)
