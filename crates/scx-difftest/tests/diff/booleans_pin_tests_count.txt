@@ -1179,7 +1179,7 @@ pin_tests/pt-e2b9da7709b38b46#0 built pin=built -
 pin_tests/pt-e3278b7c7aa5cf53#0 built pin=built owed=ScxRetry
 pin_tests/pt-e3527316067d6a2d#0 built pin=built -
 pin_tests/pt-e376f85900bdb195#0 built pin=built -
-pin_tests/pt-e3856ff3499a3a4c#0 unsupported pin=built no_exact_pcurve
+pin_tests/pt-e3856ff3499a3a4c#0 built pin=built -
 pin_tests/pt-e3b8ba4b776e5d7e#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e3ba1db280ceaf1d#0 built pin=built owed=TangentContact
 pin_tests/pt-e3cedd7aeab2d62d#0 built pin=built -
