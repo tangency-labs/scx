@@ -70188,3 +70188,26 @@ slice report (one more 32 vCPU job on fast-mode branches and main only; other br
 run no more).
 sampled: none. retries: none. slow-downs: none in the kernel (test harness and CI only). solidcore
 bugs: none. pin-shape: none.
+
+## blend-twist-corner-1 slice 2 work in progress (12-09, area-blend-twist-corner-1-2): PF2527, not landed
+
+**Slice 1 follow-up.** The +6.1% on the twisted-sweep corner op is row SD280. The two
+Sampled `TrimShape` findings (face 13, edge 75) on the twisted-sweep bodies are row PF2536.
+
+**PF2527 cause.** Edge 55's rail on the sweep T fails `within`, but the gap is only in the
+parametrisation. The net's row lies on T within 1e-13 at every station. The traced rail's
+image at the same parameter drifts up to 8.6e-6 (r 1.0) / 9.1e-6 (r 1.5) along the row,
+over t in [-4.5, -3.5]. Every other edge's worst gap is at most 5.3e-7. The `projected`
+fallback had only closed forms (`NoClosedForm`, Nurbs on Procedural).
+
+**Change on the branch.** `projected` fits the row's pcurve by inversion
+(`scx_surface::spline_pcurve`, aimed at the tolerance) when the support has no closed form.
+The pin does the same when it drops its row onto its support.
+- r 1.0: builds 880.408893623753, Import-clean, seam 3.4e-11 rad. The Full check finds only
+  the PF2536 findings. The pin's value is 880.391891145413 (valid), rel 1.9e-5. Which side
+  is right is open. Do not land before a reference decides it.
+- r 1.5: refused at the corner (vertex 25, `SideLeavesTangentPlane`). Side end 0's
+  first-order residual is 2.6e-7 against the bar 9.7e-9; the other ends are at most 3e-11.
+  Before the change it was refused at the rail, so this is not a regression from a build.
+  Next step: find whether that side's tangent comes from the fitted pcurve (aimed at the
+  tolerance), and if so how the corner should read it.
