@@ -255,9 +255,19 @@ pub(super) fn piece(
     g: &Bounded,
     wk: &Bounded,
     m: &Margins<'_>,
+    knot: Option<usize>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Valleys>, SsiError> {
+    // A square on the knot side the trace stalled on (row PF2444) is split on where it would
+    // be left to the trace as a crossing: the trace could not follow the crossings there.
+    let on_knot = |q: &Sq| match knot {
+        Some(0) => q.s[0] == 0.0,
+        Some(1) => q.s[1] == 1.0,
+        Some(2) => q.t[0] == 0.0,
+        Some(3) => q.t[1] == 1.0,
+        _ => false,
+    };
     let mut todo = vec![Sq {
         s: [0.0, 1.0],
         t: [0.0, 1.0],
@@ -296,6 +306,10 @@ pub(super) fn piece(
                     // pin's 0.15G op (3.7x), the deep squares split down until their boxes leave
                     // the window; it was refused at 0.10G.
                     Test::Deep(at) if q.depth < MAX_DEPTH && outside(&at, m) => {
+                        neither = false;
+                        break;
+                    }
+                    Test::Deep(_) if q.depth < MAX_DEPTH && on_knot(&q) => {
                         neither = false;
                         break;
                     }
@@ -349,7 +363,7 @@ pub(super) fn piece(
         }
         // A graph square across which the field is proved to change sign past the
         // coincidence (row PF1829): a crossing, not a tangency, left to the trace.
-        if crossing(&q, coincident) {
+        if crossing(&q, coincident) && !(q.depth < MAX_DEPTH && on_knot(&q)) {
             let Some(r) = q_uv(uv, &q) else {
                 return Ok(None);
             };
@@ -1696,6 +1710,26 @@ fn same_line(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-12 * (1.0 + a.abs() + b.abs())
 }
 
+/// Whether floor ends `a` and `b` meet: on one grid line, each within the other's slack
+/// and its square's edge ([`chains`]).
+fn ends_meet(a: &FloorEnd, b: &FloorEnd) -> bool {
+    let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
+    a.axis == b.axis && same_line(a.fixed, b.fixed) && {
+        let d = (a.along - b.along).abs();
+        (d <= a.slack && inside(b.along, a.span)) || (d <= b.slack && inside(a.along, b.span))
+    }
+}
+
+/// Whether floor end `e` lies on a grid line one with a side of the net side's extent `ne`.
+fn end_on_rim(ne: &Extent2d, e: &FloorEnd) -> bool {
+    let on = |x: f64, lo: f64, hi: f64| x <= lo || x >= hi || same_line(x, lo) || same_line(x, hi);
+    if e.axis == 0 {
+        on(e.fixed, ne.x_min(), ne.x_max())
+    } else {
+        on(e.fixed, ne.y_min(), ne.y_max())
+    }
+}
+
 /// The floors joined into chains through their ends (module docs): an end on the net
 /// side's rim is [`Open::Rim`]; any other end must meet exactly one other floor's end, or
 /// be one `node` names (row PF2415: given the certified enclosure of where the exact floor
@@ -1714,14 +1748,7 @@ pub(super) fn chains(
     if floors.is_empty() {
         return None;
     }
-    let on = |x: f64, lo: f64, hi: f64| x <= lo || x >= hi || same_line(x, lo) || same_line(x, hi);
-    let on_rim = |e: &FloorEnd| {
-        if e.axis == 0 {
-            on(e.fixed, ne.x_min(), ne.x_max())
-        } else {
-            on(e.fixed, ne.y_min(), ne.y_max())
-        }
-    };
+    let on_rim = |e: &FloorEnd| end_on_rim(ne, e);
     let ends: Vec<(usize, usize, FloorEnd)> = floors
         .iter()
         .enumerate()
@@ -1737,7 +1764,6 @@ pub(super) fn chains(
             e.along <= ne.x_min() || e.along >= ne.x_max()
         }
     };
-    let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
     let mut rim: Vec<bool> = ends.iter().map(|(_, _, x)| on_rim(x)).collect();
     // The node an end with no partner is proved to end at.
     let mut at_node: Vec<Option<usize>> = vec![None; ends.len()];
@@ -1769,13 +1795,8 @@ pub(super) fn chains(
             .iter()
             .copied()
             .filter(|&j| {
-                ends.get(j).is_some_and(|(fj, _, b)| {
-                    fj != fi && b.axis == a.axis && same_line(a.fixed, b.fixed) && {
-                        let d = (a.along - b.along).abs();
-                        (d <= a.slack && inside(b.along, a.span))
-                            || (d <= b.slack && inside(a.along, b.span))
-                    }
-                })
+                ends.get(j)
+                    .is_some_and(|(fj, _, b)| fj != fi && ends_meet(a, b))
             })
             .collect();
         match found.as_slice() {
@@ -1871,6 +1892,118 @@ pub(super) fn chains(
         }
     }
     Some(out)
+}
+
+/// A floor that leaves a knot line beside the crossings it forks into (row PF2444, ruled
+/// 12-09, `offset_tube_flare`): its near end meets one other floor's end on the knot line,
+/// and its far end meets no floor but lies on the line where exactly two traced crossings end
+/// loose, within its square's edge. Between the floor's far end and each crossing's the field
+/// is within the coincidence: across the floor's square the field is strictly convex
+/// ([`test`]: its second partial across strictly signed), so along that edge it is no more
+/// than the greater of its values at the two ends (the floor's vertex, within the
+/// coincidence, and the crossing's, a zero of the trace) and no less than its least across,
+/// at the floor, which the floor's proof keeps above the coincidence's negative. The surfaces
+/// lie within the coincidence all along the floor, so the crossings, which the trace could not
+/// follow into it, run along it to the knot line.
+pub(super) struct Fork {
+    /// The knot line: its axis and coordinate, as a [`FloorEnd`]'s.
+    pub(super) axis: usize,
+    pub(super) fixed: f64,
+    /// The stretch of the knot line the node's proof is taken over: both floors' squares'
+    /// edges there, met.
+    pub(super) span: [f64; 2],
+    /// The certified enclosures of where the two exact floors meet the knot line.
+    pub(super) meets: [Extent2d; 2],
+    /// The far end's line (its axis is the knot line's).
+    pub(super) far: f64,
+    /// The floor's vertices from the knot line to its far end, and its chords' bounds.
+    pub(super) verts: Vec<(Point2, f64)>,
+    pub(super) sag: f64,
+    pub(super) d2: f64,
+    /// The two crossings' loose ends, by their index in the list asked with.
+    pub(super) loose: [usize; 2],
+    /// The floor's index in the floors asked with.
+    pub(super) floor: usize,
+}
+
+/// The [`Fork`] among `floors` whose far end's square edge holds exactly two of the `loose`
+/// crossing ends (points in the net side's uv); `None` when no floor is one, or more than
+/// one is. Asked only where [`chains`] refused the floors, so other answers are unchanged.
+pub(super) fn fork(ne: &Extent2d, floors: &[Floor], loose: &[Point2]) -> Option<Fork> {
+    let on_rim = |e: &FloorEnd| end_on_rim(ne, e);
+    let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
+    let partners = |k: usize, a: &FloorEnd| -> Vec<FloorEnd> {
+        floors
+            .iter()
+            .enumerate()
+            .filter(|(j, f)| *j != k && !f.sliver())
+            .flat_map(|(_, f)| f.ends.iter().copied())
+            .filter(|b| ends_meet(a, b))
+            .collect()
+    };
+    let mut found = None;
+    for (k, f) in floors.iter().enumerate() {
+        if f.sliver() {
+            continue;
+        }
+        for e in 0..2 {
+            let (Some(far), Some(near)) = (f.ends.get(e), f.ends.get(1 - e)) else {
+                continue;
+            };
+            if far.axis != near.axis || on_rim(far) || on_rim(near) || !partners(k, far).is_empty()
+            {
+                continue;
+            }
+            let partner = partners(k, near);
+            let [other] = partner.as_slice() else {
+                continue;
+            };
+            let at: Vec<usize> = loose
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let (fixed, along) = if far.axis == 0 {
+                        (p.x, p.y)
+                    } else {
+                        (p.y, p.x)
+                    };
+                    same_line(fixed, far.fixed) && inside(along, far.span)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let [a, b] = at.as_slice() else { continue };
+            let (Some(m0), Some(m1)) = (near.enclosure(), other.enclosure()) else {
+                continue;
+            };
+            let span = [
+                near.span[0].max(other.span[0]),
+                near.span[1].min(other.span[1]),
+            ];
+            if span[0] >= span[1] || found.is_some() {
+                return None;
+            }
+            let mut verts = f.verts.clone();
+            if e == 0 {
+                verts.reverse();
+            }
+            found = Some((
+                k,
+                Fork {
+                    axis: near.axis,
+                    fixed: near.fixed,
+                    span,
+                    meets: [m0, m1],
+                    far: far.fixed,
+                    verts,
+                    sag: f.sag,
+                    d2: f.d2,
+                    loose: [*a, *b],
+                    floor: k,
+                },
+            ));
+        }
+    }
+    found.map(|(_, f)| f)
 }
 
 impl FloorEnd {

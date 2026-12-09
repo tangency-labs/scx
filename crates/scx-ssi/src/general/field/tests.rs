@@ -65,9 +65,18 @@ fn both(out: &Out<'_>, chain: &Chain) -> (String, String, usize) {
         .map(|&(uv, err)| out.place(uv, err, &mut budget, &stop).unwrap())
         .collect();
     let (mut n0, mut c0) = (Vec::new(), BTreeMap::new());
-    let a = runs_from(out, chain, every, &mut n0, &mut c0, &mut budget, &stop);
+    let a = runs_from(
+        out,
+        chain,
+        None,
+        every,
+        &mut n0,
+        &mut c0,
+        &mut budget,
+        &stop,
+    );
     let (mut n1, mut c1) = (Vec::new(), BTreeMap::new());
-    let b = runs(out, chain, &mut n1, &mut c1, &mut budget, &stop);
+    let b = runs(out, chain, None, &mut n1, &mut c1, &mut budget, &stop);
     let kept = placed_skipping(out, chain, &mut budget, &stop)
         .unwrap()
         .len();
