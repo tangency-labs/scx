@@ -51,6 +51,19 @@
 //! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
 //! pieces takes the smaller of the two bounds each proves.
 //!
+//! **Pieces apart** (row `PF2564`). Where a band is wide against a short, bent edge (two
+//! blend nets meeting smoothly along a corner patch's edge 1.5 mm long, their bands about
+//! 2 mm deep: pt-d9128fea's F15/F32 and F31/F33), the box of a piece near one end meets the
+//! box of the other side's piece most of the edge away. Neither bound settles such a pair:
+//! the determinant is zero at the smooth joint, and the bands' sides bound `|t - t'|` only by
+//! the pieces' spread, so the bound stays a large share of the band at every count. Two
+//! pieces whose own stretches of the edge do not meet are then tried apart: the larger box's
+//! uv box halved, across or along, whichever leaves the smaller boxes, until every pair of
+//! boxes is disjoint ([`apart`], certified boxes, never samples), up to [`APART_READS`] box
+//! readings a pair. A pair proved so holds no common point; one not proved fails as before.
+//! Pieces whose stretches meet share the edge's points and are never tried. Decided from
+//! the geometry before anything is asked, not after a refusal.
+//!
 //! **Measured edges** (row `PF1483`). A record's stated accuracy can be the allowance itself
 //! (rig 1525's blend corners: 6.4e-4 on edges whose pcurve images lie within 1e-13 of the
 //! edge), and then neither the bands nor the far end of a short edge have any margin. Where
@@ -137,8 +150,11 @@
 //! (`corner::ball_size`), and the finest proved is taken. At a crease the faces part at first
 //! order and the run's asks find them apart anyway, as "Runs within the ball" has it; so too
 //! where they part within the rim's least ball (rig 16806's walls, left at their first count).
-//! Decided from the sides, not after a refusal. Only where both sides are floored: one
-//! floored side beside a provable one is asked whole as before. The accuracies are those
+//! Decided from the sides, not after a refusal. One slanted side beside a provable side
+//! band (row `PF2564`: 11429's upright round, its pcurve on the revolved face 0.149 mm off
+//! the box's side, the plane's side clean) gets a tube as wide as its own certified offset
+//! from the side, no chosen factor, and the provable side keeps its band; rig 16806's walls
+//! keep their verdicts. The accuracies are those
 //! measured again where they leave no band ("Measured edges", row `PF2436`): where that
 //! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
 //! linked through their images where those lie closer than the two accuracies together;
@@ -947,6 +963,7 @@ fn laid_along<'a>(
             },
             reach,
             bx,
+            narrow: false,
         };
         if off > width || ((narrowed || refused_unbanded) && slanted) {
             sides.push(Side {
@@ -962,7 +979,10 @@ fn laid_along<'a>(
         // pcurve's certified offset from the side at the speed across): where both sides are
         // so, every pair of pieces fails at every count (`proved`'s `floored`), so both get
         // tubes instead (row `PF1541`, below).
-        floored.push(slanted.then_some(tubed));
+        floored.push(slanted.then_some(tube::Tube {
+            reach: off,
+            ..tubed
+        }));
         // Past the edge's ends the band's points are no image's, and the pieces' slack would
         // hold that shortfall at any count (a triangle's side in its box). So where the edge
         // stops short of the side's ends by more than the allowance allows, the band is cut
@@ -1005,14 +1025,31 @@ fn laid_along<'a>(
     // perf: two tubes where the pair was asked whole, and at a smooth joint finer counts up
     // to MAX_FINER (rig 15513 942.4e9 -> 995.8e9 instructions, undecided 8 -> 4; 16806
     // 159.2e9 -> 158.2e9; docs/research/88 "check-undecided-14 slice 1").
-    let floored =
-        if let [Some(ta), Some(tb)] = <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
-            a.kind = Kind::Tube(ta);
-            b.kind = Kind::Tube(tb);
+    // A slanted side beside a provable side band (row `PF2564`, 11429's upright round: its
+    // pcurve on the revolved face 0.149 mm off the box's side, the plane's side clean) gets a
+    // tube as wide as its measured certified offset from the side, `off`, no chosen factor:
+    // the provable side keeps its band. Decided from the sides before any piece is cut.
+    // perf: row PF2564: a tube where the pair was asked whole.
+    let one_slanted = |t: &Option<tube::Tube<'_>>, other: &Side<'_>| {
+        t.is_some() && matches!(other.kind, Kind::Side { .. })
+    };
+    let floored = match <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
+        [Some(ta), Some(tb)] => {
+            // Both floored: each keeps the crease's reach (above).
+            a.kind = Kind::Tube(tube::Tube { reach, ..ta });
+            b.kind = Kind::Tube(tube::Tube { reach, ..tb });
             true
-        } else {
+        }
+        [ta, None] if one_slanted(&ta, &b) => {
+            a.kind = Kind::Tube(ta?);
             false
-        };
+        }
+        [None, tb] if one_slanted(&tb, &a) => {
+            b.kind = Kind::Tube(tb?);
+            false
+        }
+        _ => false,
+    };
     Some(Laid {
         edge,
         curve,
@@ -1096,161 +1133,186 @@ fn band_of(
     } else {
         [None; 2]
     };
-    let mut first = None;
-    // A smooth joint ending where a face's net side collapses to the vertex, read there by
-    // its pole factor (row `PF2503`), read only where a failing band comes up.
-    let pole_end = OnceCell::new();
-    let at_pole = || {
-        *pole_end.get_or_init(|| {
-            smooth
-                && [edge.start().id(), edge.end().id()].into_iter().any(|v| {
-                    faces
-                        .iter()
-                        .zip(surfaces)
-                        .any(|(f, s)| super::corner::pole_side_at(*f, s, v))
+    // The search over counts, at the tubes' width as `sides` lays them.
+    let search =
+        |sides: &[Side<'_>; 2], budget: &mut Budget| -> Option<[Strip; 2]> {
+            let mut first = None;
+            // A smooth joint ending where a face's net side collapses to the vertex, read there by
+            // its pole factor (row `PF2503`), read only where a failing band comes up.
+            let pole_end = OnceCell::new();
+            let at_pole = || {
+                *pole_end.get_or_init(|| {
+                    smooth
+                        && [edge.start().id(), edge.end().id()].into_iter().any(|v| {
+                            faces
+                                .iter()
+                                .zip(surfaces)
+                                .any(|(f, s)| super::corner::pole_side_at(*f, s, v))
+                        })
                 })
-        })
-    };
-    // The first band proved only by dropping end pieces whose pairs fail (module doc,
-    // "Failing ends"): taken where no count proves one without, and only where a face is
-    // procedural (`refused_unbanded`, above) or the edge is a smooth joint ending at a net's
-    // collapsed side (`at_pole`, row `PF2503`);
-    // elsewhere the pair is asked whole as before, which its dropped runs' asks may not
-    // decide.
-    let mut failing = None;
-    let mut taken = None;
-    let mut n = FIRST_PIECES;
-    while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
-        let v = proved(
-            curve,
-            via.as_ref(),
-            (t0, t1),
-            closed,
-            &sides,
-            Cut::even(n),
-            allowed,
-            smooth,
-            budget,
-        )?;
-        // perf: a band proved only by dropping failing end pieces still tries every count
-        // for one proved without, and the dropped runs leave corner-ball asks; with the balls
-        // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
-        // `touching_flat` costs up to 2.4 s more at some radii (row PF2297).
-        // perf: SD281, a smooth joint ending at a net's collapsed side (`at_pole`) takes the
-        // failing band too, and its dropped runs' asks decide what was refused whole: rig
-        // 1207's `together` case costs 2.26x main.
-        if let Verdict::Failing(tubes, stretches) = v {
-            if refused_unbanded || at_pole() {
-                failing.get_or_insert((n, tubes, stretches));
-            }
-        } else if let Verdict::Proved(tubes, stretches) = v {
-            let short =
-                tubes
-                    .iter()
-                    .zip(ends_reach.iter().rev())
-                    .any(|((_, dropped, _, _), reach)| {
+            };
+            // The first band proved only by dropping end pieces whose pairs fail (module doc,
+            // "Failing ends"): taken where no count proves one without, and only where a face is
+            // procedural (`refused_unbanded`, above) or the edge is a smooth joint ending at a net's
+            // collapsed side (`at_pole`, row `PF2503`);
+            // elsewhere the pair is asked whole as before, which its dropped runs' asks may not
+            // decide.
+            let mut failing = None;
+            let mut taken = None;
+            let mut n = FIRST_PIECES;
+            while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
+                let v = proved(
+                    curve,
+                    via.as_ref(),
+                    (t0, t1),
+                    closed,
+                    sides,
+                    Cut::even(n),
+                    allowed,
+                    smooth,
+                    budget,
+                )?;
+                // perf: a band proved only by dropping failing end pieces still tries every count
+                // for one proved without, and the dropped runs leave corner-ball asks; with the balls
+                // at sphere poles now proved (`corner` module doc, "Spheres") the full check of
+                // `touching_flat` costs up to 2.4 s more at some radii (row PF2297).
+                // perf: SD281, a smooth joint ending at a net's collapsed side (`at_pole`) takes the
+                // failing band too, and its dropped runs' asks decide what was refused whole: rig
+                // 1207's `together` case costs 2.26x main.
+                if let Verdict::Failing(tubes, stretches) = v {
+                    if refused_unbanded || at_pole() {
+                        failing.get_or_insert((n, tubes, stretches));
+                    }
+                } else if let Verdict::Proved(tubes, stretches) = v {
+                    let short = tubes.iter().zip(ends_reach.iter().rev()).any(
+                        |((_, dropped, _, _), reach)| {
+                            dropped
+                                .iter()
+                                .zip(reach)
+                                .any(|(&d, r)| r.is_some_and(|r| d > r))
+                        },
+                    );
+                    // A floored crease's run past its corner's ball (module doc, "Floored sides").
+                    let past = tubes.iter().any(|(_, dropped, _, _)| {
                         dropped
                             .iter()
-                            .zip(reach)
-                            .any(|(&d, r)| r.is_some_and(|r| d > r))
+                            .zip(&balls)
+                            .any(|(&d, b)| b.is_some_and(|b| d > b))
                     });
-            // A floored crease's run past its corner's ball (module doc, "Floored sides").
-            let past = tubes.iter().any(|(_, dropped, _, _)| {
-                dropped
+                    if !short && !past {
+                        taken = Some((n, tubes, stretches));
+                        break;
+                    }
+                    if balls.iter().any(Option::is_some) {
+                        first = Some((n, tubes, stretches));
+                    } else {
+                        first.get_or_insert((n, tubes, stretches));
+                    }
+                }
+                n *= 2;
+            }
+            let (n, tubes, stretches) = taken.or(first).or(failing)?;
+            // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
+            // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
+            // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
+            // where a tube dropped a run, and only at a smooth joint: there the faces part at second
+            // order, so the strip they stay within the allowance of each other runs on into the ball
+            // and the search reads the run's asks through it; at a crease they part at first order
+            // and the dropped run's asks are apart anyway (the notched draft rims' creases spent past
+            // their budget on graded pieces that bought nothing). `widest` is read there alone.
+            // perf: row PF1983: one more proof of the band, on its first proved count plus the
+            // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
+            // drops at.
+            // Per end of the edge, the longer run's reach and the most pieces a run holds.
+            let reach_of = |t: &[Tubed; 2]| {
+                let [a, b] = [&t[0].1, &t[1].1];
+                [a[0].max(b[0]), a[1].max(b[1])]
+            };
+            let reach = reach_of(&tubes);
+            let [ka, kb] = [&tubes[0].2, &tubes[1].2];
+            let grade = |d: f64, k: usize, v: VertexId| {
+                if !smooth || d <= 0.0 || k == 0 {
+                    return None;
+                }
+                let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
+                let w = widest.r;
+                if d <= w {
+                    return None;
+                }
+                // perf: row PF2295: at an end where a round vanishes the run is graded up to
+                // [`VANISH_LEVELS`] finer, and the asks left there are tried on: the elbow halves'
+                // round tests take about twice as long (299 -> 583 s over four, up to 3.8x for the
+                // seams together, 62 -> 236 s).
+                let more = if widest.vanishing { VANISH_LEVELS } else { 0 };
+                Some((k, levels(d, w, n, k, more)?, w))
+            };
+            let graded = [
+                grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
+                grade(reach[1], ka[1].max(kb[1]), edge.end().id()),
+            ];
+            let found = |(tubes, stretches): ([Tubed; 2], [Option<(f64, f64)>; 2])| {
+                let [ta, tb] = tubes;
+                let [sa, sb] = stretches;
+                [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
+            };
+            if graded.iter().all(Option::is_none) {
+                return Some(found((tubes, stretches)));
+            }
+            let cut = Cut {
+                n,
+                graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
+            };
+            let graded_band = proved(
+                curve,
+                via.as_ref(),
+                (t0, t1),
+                closed,
+                sides,
+                cut,
+                allowed,
+                smooth,
+                budget,
+            )?;
+            // A graded cut drops for failing pairs only where the band first proved may (above).
+            let finer = match graded_band {
+                Verdict::Proved(t, st) => Some((t, st)),
+                Verdict::Failing(t, st) if refused_unbanded || at_pole() => Some((t, st)),
+                Verdict::Failing(..) | Verdict::Not => None,
+            };
+            if let Some((finer, finer_stretches)) = finer {
+                let inside = graded
                     .iter()
-                    .zip(&balls)
-                    .any(|(&d, b)| b.is_some_and(|b| d > b))
-            });
-            if !short && !past {
-                taken = Some((n, tubes, stretches));
-                break;
+                    .zip(reach_of(&finer))
+                    .all(|(g, d)| g.is_none_or(|(_, _, w)| d <= w));
+                if inside {
+                    return Some(found((finer, finer_stretches)));
+                }
             }
-            if balls.iter().any(Option::is_some) {
-                first = Some((n, tubes, stretches));
-            } else {
-                first.get_or_insert((n, tubes, stretches));
-            }
-        }
-        n *= 2;
+            Some(found((tubes, stretches)))
+        };
+    let mut sides = sides;
+    if let Some(found) = search(&sides, budget) {
+        return Some(found);
     }
-    let (n, tubes, stretches) = taken.or(first).or(failing)?;
-    // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
-    // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
-    // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
-    // where a tube dropped a run, and only at a smooth joint: there the faces part at second
-    // order, so the strip they stay within the allowance of each other runs on into the ball
-    // and the search reads the run's asks through it; at a crease they part at first order
-    // and the dropped run's asks are apart anyway (the notched draft rims' creases spent past
-    // their budget on graded pieces that bought nothing). `widest` is read there alone.
-    // perf: row PF1983: one more proof of the band, on its first proved count plus the
-    // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
-    // drops at.
-    // Per end of the edge, the longer run's reach and the most pieces a run holds.
-    let reach_of = |t: &[Tubed; 2]| {
-        let [a, b] = [&t[0].1, &t[1].1];
-        [a[0].max(b[0]), a[1].max(b[1])]
-    };
-    let reach = reach_of(&tubes);
-    let [ka, kb] = [&tubes[0].2, &tubes[1].2];
-    let grade = |d: f64, k: usize, v: VertexId| {
-        if !smooth || d <= 0.0 || k == 0 {
-            return None;
-        }
-        let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
-        let w = widest.r;
-        if d <= w {
-            return None;
-        }
-        // perf: row PF2295: at an end where a round vanishes the run is graded up to
-        // [`VANISH_LEVELS`] finer, and the asks left there are tried on: the elbow halves'
-        // round tests take about twice as long (299 -> 583 s over four, up to 3.8x for the
-        // seams together, 62 -> 236 s).
-        let more = if widest.vanishing { VANISH_LEVELS } else { 0 };
-        Some((k, levels(d, w, n, k, more)?, w))
-    };
-    let graded = [
-        grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
-        grade(reach[1], ka[1].max(kb[1]), edge.end().id()),
-    ];
-    let found = |(tubes, stretches): ([Tubed; 2], [Option<(f64, f64)>; 2])| {
-        let [ta, tb] = tubes;
-        let [sa, sb] = stretches;
-        [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
-    };
-    if graded.iter().all(Option::is_none) {
-        return Some(found((tubes, stretches)));
-    }
-    let cut = Cut {
-        n,
-        graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
-    };
-    let graded_band = proved(
-        curve,
-        via.as_ref(),
-        (t0, t1),
-        closed,
-        &sides,
-        cut,
-        allowed,
-        smooth,
-        budget,
-    )?;
-    // A graded cut drops for failing pairs only where the band first proved may (above).
-    let finer = match graded_band {
-        Verdict::Proved(t, st) => Some((t, st)),
-        Verdict::Failing(t, st) if refused_unbanded || at_pole() => Some((t, st)),
-        Verdict::Failing(..) | Verdict::Not => None,
-    };
-    if let Some((finer, finer_stretches)) = finer {
-        let inside = graded
-            .iter()
-            .zip(reach_of(&finer))
-            .all(|(g, d)| g.is_none_or(|(_, _, w)| d <= w));
-        if inside {
-            return Some(found((finer, finer_stretches)));
+    // No count proves the band at the tubes' full width: where a face is procedural, whose
+    // pair is then refused unbanded before anything is asked (`refused_unbanded`), the search
+    // is made once more with narrow tubes (`tube` module doc, "Narrow tubes"), a proof search
+    // over a stated sizing as the counts are. Where the full width proves, it is taken, so no
+    // band proved before changes; elsewhere the pair is asked whole as before.
+    // perf: row PF2563: a pair refused unbanded whose tube proves at no count is searched
+    // over every count again, narrowed: the fillets pin tests' progress run 16.294e12 ->
+    // 16.447e12 instructions (+0.94%), the fillets corpus 5.132e12 -> 5.153e12 (+0.41%).
+    let mut narrowed = false;
+    for s in &mut sides {
+        if let Kind::Tube(t) = &mut s.kind {
+            t.narrow = true;
+            narrowed = true;
         }
     }
-    Some(found((tubes, stretches)))
+    if !narrowed || !refused_unbanded {
+        return None;
+    }
+    search(&sides, budget)
 }
 
 /// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
@@ -1917,6 +1979,18 @@ fn proved(
                 grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
             let db =
                 grow(Ivl::from(kb) * Ivl::from(nb) + Ivl::from(sides[1].acc) + Ivl::from(q.slack));
+            // Pieces whose own stretches do not meet, tried apart by their halved boxes
+            // where neither bound settles them (module doc, "Pieces apart").
+            // perf: row PF2564: up to APART_READS box readings for each such pair, every count.
+            let parted = p.own.1 < q.own.0 || q.own.1 < p.own.0;
+            if da.min(db) > allowed
+                && parted
+                && apart(sides[0].surface(), p.uv, sides[1].surface(), q.uv, &mut {
+                    APART_READS
+                })
+            {
+                continue;
+            }
             if da.min(db) > allowed && !ends.drop(p.own, q.own) {
                 return Some(Verdict::Not);
             }
@@ -2030,6 +2104,67 @@ fn proved(
     } else {
         Verdict::Proved(tubes, stretches)
     })
+}
+
+/// The most box readings [`apart`] takes for one pair of pieces (module doc, "Pieces apart"):
+/// a choice of method like [`MAX_PIECES`], not a tolerance; a pair not proved apart within
+/// them fails as before. The pairs pt-d9128fea decides so take 4 to 16.
+const APART_READS: usize = 64;
+
+/// Whether two band pieces' surface images over `a` and `b` are proved apart: their boxes
+/// cut in halves, the larger box's uv box along the half that shrinks it most, until every
+/// pair of boxes is disjoint; `false` past `left` box readings.
+fn apart(sa: &Surface, a: Extent2d, sb: &Surface, b: Extent2d, left: &mut usize) -> bool {
+    let (Some(ba), Some(bb)) = (sa.box_over(a), sb.box_over(b)) else {
+        return false;
+    };
+    let mut stack = vec![(a, ba, b, bb)];
+    while let Some((a, ba, b, bb)) = stack.pop() {
+        if ba.are_disjoint(&bb, 0.0) {
+            continue;
+        }
+        if *left < 4 {
+            return false;
+        }
+        *left -= 4;
+        let first = ba.max_length() >= bb.max_length();
+        let (s, x) = if first { (sa, a) } else { (sb, b) };
+        let (m, n) = (x.mid(), (x.min(), x.max()));
+        let cuts = [
+            (
+                Extent2d::from_bounds(n.0.x, n.0.y, m.x, n.1.y),
+                Extent2d::from_bounds(m.x, n.0.y, n.1.x, n.1.y),
+            ),
+            (
+                Extent2d::from_bounds(n.0.x, n.0.y, n.1.x, m.y),
+                Extent2d::from_bounds(n.0.x, m.y, n.1.x, n.1.y),
+            ),
+        ];
+        let mut best: Option<(f64, [(Extent2d, Extent3d); 2])> = None;
+        for (h0, h1) in cuts {
+            let (Some(h0), Some(h1)) = (h0, h1) else {
+                continue;
+            };
+            let (Some(b0), Some(b1)) = (s.box_over(h0), s.box_over(h1)) else {
+                return false;
+            };
+            let w = b0.max_length().max(b1.max_length());
+            if best.as_ref().is_none_or(|(bw, _)| w < *bw) {
+                best = Some((w, [(h0, b0), (h1, b1)]));
+            }
+        }
+        let Some((_, halves)) = best else {
+            return false;
+        };
+        for (h, hb) in halves {
+            stack.push(if first {
+                (h, hb, b, bb)
+            } else {
+                (a, ba, h, hb)
+            });
+        }
+    }
+    true
 }
 
 /// A tube's dropped end run's box `run` (its pcurve's enclosure over the run) as the asks
@@ -2857,5 +2992,41 @@ mod tests {
                 "{lo} {hi} {u0} {u1}"
             );
         }
+    }
+
+    /// Two band pieces whose boxes meet but whose images do not (row PF2564): two parallel
+    /// planes slanted at 45 degrees, 0.9 mm apart, over the same uv square, their boxes
+    /// overlapping at a corner. Cut in halves they are proved apart within a few readings;
+    /// planes that cross are never proved apart, and no more readings are taken than allowed.
+    #[test]
+    fn pieces_whose_boxes_meet_but_whose_images_do_not_are_apart() {
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Point3;
+        let plane = |at: f64, normal: Vec3| {
+            let n = normal
+                .normalized()
+                .unwrap_or_else(|| unreachable!())
+                .as_vec();
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, 0.0) + n * at, n, Vec3::Y)
+                    .unwrap_or_else(|| unreachable!()),
+            ))
+        };
+        let slant = Vec3::new(-1.0, 0.0, 1.0);
+        let (a, b) = (plane(0.0, slant), plane(0.9, slant));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| unreachable!());
+        let (ba, bb) = (
+            a.box_over(uv).unwrap_or_else(|| unreachable!()),
+            b.box_over(uv).unwrap_or_else(|| unreachable!()),
+        );
+        assert!(!ba.are_disjoint(&bb, 0.0), "{ba:?} {bb:?}");
+        let mut left = APART_READS;
+        assert!(apart(&a, uv, &b, uv, &mut left));
+        assert!(left < APART_READS);
+        // Crossing planes: no cut separates them, and the readings stop at the limit.
+        let c = plane(0.0, Vec3::new(1.0, 0.0, 1.0));
+        let mut left = APART_READS;
+        assert!(!apart(&a, uv, &c, uv, &mut left));
+        assert!(left < 4);
     }
 }

@@ -86,6 +86,7 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -454,6 +455,104 @@ struct PathNode {
     below: f64,
 }
 
+/// `b`'s basis as `a`'s reparametrised, `b`'s knots `beta + t` (`reversed`: `beta - t`, read
+/// backwards) for `a`'s knots `t`, exactly, with the same degree and the same weights (in
+/// reverse order for a reversal). The rational basis functions of `b` at `beta ± t` are then
+/// those of `a` at `t`, so `a(t) - b(beta ± t)` is the NURBS of the paired control points'
+/// differences.
+#[derive(Clone, Copy, Debug)]
+struct Reparam {
+    beta: f64,
+    reversed: bool,
+}
+
+impl Reparam {
+    /// The map taking `a`'s parameter to `b`'s, where `b`'s basis is `a`'s shifted or
+    /// reversed and the map takes `from` and `to`'s first parameters to their second;
+    /// `None` otherwise.
+    fn between(a: &NurbsCurve<3>, b: &NurbsCurve<3>, from: [f64; 2], to: [f64; 2]) -> Option<Self> {
+        let (ka, kb) = (a.knots(), b.knots());
+        if a.degree() != b.degree() || a.points().len() != b.points().len() {
+            return None;
+        }
+        let bits = |x: &f64, y: &f64| x.to_bits() == y.to_bits();
+        let weights = |reversed: bool| match (a.weights(), b.weights()) {
+            (None, None) => true,
+            (Some(x), Some(y)) => paired(x, y, reversed, bits),
+            _ => false,
+        };
+        [false, true].into_iter().find_map(|reversed| {
+            let beta = if reversed {
+                exact_sum(*kb.first()?, *ka.last()?)?
+            } else {
+                exact_sum(*kb.first()?, -*ka.first()?)?
+            };
+            let map = Self { beta, reversed };
+            let knot = |k: &f64, m: &f64| map.at(*k).is_some_and(|t| bits(&t, m));
+            let ends = [from, to]
+                .iter()
+                .all(|&[t, u]| map.at(t).is_some_and(|m| m == u));
+            (ends && paired(ka, kb, reversed, knot) && weights(reversed)).then_some(map)
+        })
+    }
+
+    /// An upper bound on the largest distance between `a`'s control points and `b`'s paired
+    /// with them by the map; infinite where a coordinate is not finite.
+    fn control_gap(self, a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+        let gap = |&[px, py, pz]: &[f64; 3], &[qx, qy, qz]: &[f64; 3]| {
+            // one point written twice is nought apart (the bound below rounds up past it)
+            if [px, py, pz] == [qx, qy, qz] {
+                return 0.0;
+            }
+            let d = |x: f64, y: f64| Ivl::from(x).sub_ulp(Ivl::from(y));
+            let (above, _) = length_bounds([d(px, qx), d(py, qy), d(pz, qz)]);
+            if above.is_finite() {
+                above
+            } else {
+                f64::INFINITY
+            }
+        };
+        let (pa, pb) = (a.points(), b.points());
+        if self.reversed {
+            pa.iter()
+                .zip(pb.iter().rev())
+                .map(|(p, q)| gap(p, q))
+                .fold(0.0, f64::max)
+        } else {
+            pa.iter()
+                .zip(pb)
+                .map(|(p, q)| gap(p, q))
+                .fold(0.0, f64::max)
+        }
+    }
+
+    /// `b`'s parameter for `a`'s `t`, where it is a float exactly; `None` where it is not.
+    fn at(self, t: f64) -> Option<f64> {
+        exact_sum(self.beta, if self.reversed { -t } else { t })
+    }
+}
+
+/// Whether `x` and `y` have one length and `eq` holds of each pair, `y` read backwards where
+/// `reversed`.
+fn paired<T>(x: &[T], y: &[T], reversed: bool, eq: impl Fn(&T, &T) -> bool) -> bool {
+    x.len() == y.len()
+        && if reversed {
+            x.iter().zip(y.iter().rev()).all(|(p, q)| eq(p, q))
+        } else {
+            x.iter().zip(y).all(|(p, q)| eq(p, q))
+        }
+}
+
+/// `x + y` where it is a finite float exactly (`two_sum`'s error is nought); `None` otherwise.
+fn exact_sum(x: f64, y: f64) -> Option<f64> {
+    let (s, e) = if x.abs() >= y.abs() {
+        two_sum(x, y)
+    } else {
+        two_sum(y, x)
+    };
+    (s.is_finite() && e == 0.0).then_some(s)
+}
+
 /// Bounds above and below on the length of a vector enclosed by `v`.
 fn length_bounds(v: [Ivl; 3]) -> (f64, f64) {
     let sum = |m: [f64; 3]| {
@@ -784,6 +883,20 @@ impl Curve {
         let [e0, e1] = to;
         if !([s0, s1, e0, e1, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
             return Ok(false);
+        }
+        // The first piece is the straight path from `from` to `to`. Where the two curves are
+        // NURBS on one basis, the second's knots a shift or a reversal of the first's and its
+        // weights the same (`Reparam`), and that map pairs the path's ends, the gap along the
+        // straight path is the NURBS of the control points' differences on that basis, so
+        // within the largest of them (the convex hull). A third bound on that first piece,
+        // read before any is halved: one curve written twice, or once more with its points
+        // rounded apart, is proved without bounding pieces (SD36: a plate's rim against the
+        // same ellipse traced back by a ring round it took ~2000 pieces each time).
+        if let (Self::Nurbs(a), Self::Nurbs(b)) = (self, other)
+            && let Some(map) = Reparam::between(a, b, from, to)
+            && map.control_gap(a, b) <= radius
+        {
+            return Ok(true);
         }
         let node = |l: f64, t: [f64; 2]| {
             let [ta, tb] = t;

@@ -372,8 +372,12 @@ fn offset_jet(bz: &[P2], a: f64, b: f64, end: bool, d: f64) -> Option<[P2; 3]> {
         }
     };
     let p = pick(bz)?;
-    // a line or a parabola has no third derivative: zero
-    let (v, w, z) = (pick(&b1)?, pick(&b2)?, pick(&b3).unwrap_or([0.0, 0.0]));
+    // a line has no second derivative, a line or a parabola no third: zero
+    let (v, w, z) = (
+        pick(&b1)?,
+        pick(&b2).unwrap_or([0.0, 0.0]),
+        pick(&b3).unwrap_or([0.0, 0.0]),
+    );
     let (v, w, z) = (
         [v[0] / h, v[1] / h],
         [w[0] / (h * h), w[1] / (h * h)],
@@ -447,8 +451,12 @@ pub fn split_at(pieces: &[Piece], breaks: &[f64]) -> Option<Vec<Piece>> {
 }
 
 /// The proved bound of `curve` against the exact offset by `d` of the profile `pieces`,
-/// span by span, cut at the curve's breaks; `None` past `tol` or where not proved.
-fn proved(pieces: &[Piece], curve: &NurbsCurve<2>, d: f64, tol: f64) -> Option<f64> {
+/// span by span, cut at the curve's breaks (each a break of the profile's or inside one of its
+/// pieces), as the pin proves a finished fit (`hermite_offset`, `coarsened_at`); `None` past `tol` or where
+/// not proved. A fit written on more knots ([`NurbsCurve::embed`]) is proved again by it, its
+/// rounding counted.
+#[must_use]
+pub fn proved(pieces: &[Piece], curve: &NurbsCurve<2>, d: f64, tol: f64) -> Option<f64> {
     let stored = self::pieces(curve)?;
     let mut breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(u, _)| u).collect();
     breaks.dedup();
@@ -505,6 +513,34 @@ pub fn fit_offset(
         retried: true,
         ..dense
     })
+}
+
+/// The offset by `d` of the profile given as its Bezier pieces, fitted within `tol` of the
+/// exact offset at the same parameter by [`fit_offset`]'s Hermite pieces alone (the pin's
+/// `hermite_offset`, the fit [`fit_offset`] keeps where its refit is not proved): one quintic
+/// Hermite piece per span through the offset's jets, a span halved where its piece is not
+/// proved within `tol`, joined with one derivative. No refit, so no retry:
+/// [`OffsetFit::retried`] is `false`. For a caller that rules a surface between such rows
+/// and prefers a few more control points to the refit's second budget (row `PF2469`). The
+/// budget is charged one per Hermite piece tried.
+///
+/// # Errors
+///
+/// As [`fit_offset`].
+pub fn fit_dense(
+    pieces: &[Piece],
+    d: f64,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<OffsetFit, NoFit> {
+    if pieces.is_empty()
+        || tol.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+        || !d.is_finite()
+        || d == 0.0
+    {
+        return Err(NoFit::Refused(Refusal::Profile));
+    }
+    hermite_offset(pieces, d, tol, budget)
 }
 
 /// [`fit_offset`]'s first step (the pin's `hermite_offset`): one quintic Hermite piece per
@@ -627,6 +663,28 @@ mod tests {
     fn eval(c: &[P2], t: f64) -> P2 {
         let (l, _) = split(c, t).unwrap();
         *l.last().unwrap()
+    }
+
+    /// A straight piece of degree one has no second derivative: its offset is the parallel
+    /// line, not a fold (a drafted wall over a line's NURBS image, row PF2469).
+    #[test]
+    fn a_degree_one_pieces_offset_is_its_parallel_line() {
+        let pcs = vec![Piece {
+            a: 0.0,
+            b: 2.0,
+            cps: vec![[0.0, 0.0], [10.0, 0.0]],
+        }];
+        for d in [0.5, -0.5] {
+            let fit = fit_dense(&pcs, d, 1.0e-9, &mut Budget::unlimited()).unwrap();
+            assert!(fit.bound <= 1.0e-9);
+            for t in [0.0, 0.3, 1.0] {
+                let q = fit.curve.point(2.0 * t, Approach::Above).unwrap();
+                assert!(
+                    (q[0] - 10.0 * t).abs() < 1.0e-9 && (q[1] + d).abs() < 1.0e-9,
+                    "{q:?}"
+                );
+            }
+        }
     }
 
     /// The pin's `a_bezier_offset_is_one_compact_spline_within_its_bound`: sampled against

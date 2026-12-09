@@ -19,6 +19,49 @@ Each entry gives:
 
 ## Entries
 
+### Splitting by a whole NURBS torus (SD13, PF1243, scx-boolean, 2026-12-09)
+
+scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb9bc: user-mode instructions on one pinned core. The pin's op is a probe running its `split_body` on `make_box` and the tool as a `RationalSpline` record (the scx tool's own net, written out), less the run that only builds the box; scx's is `scx_boolean::split` alone, less the run that skips it. The tool is `split.rs`'s `a_box_by_a_whole_nurbs_torus` ring (R 6, r 2 about z, its exact NURBS image over the whole domain).
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| torus inside the box [-10, 10]^3 | 288.0e6 | 496.6e6 | 496.6e6 | 1.72 |
+| box top through the equator | 347.6e6 | 1457.0e6 | 1051.4e6 | 3.02 |
+| NURBS tube r 3 through [0, 10]^3 (`nurbs_tube`) | 324.3e6 | 18.6e6 | 18.6e6 | 0.06 |
+| quadric ring torus inside (for scale) | 277.4e6 | 21.6e6 | 21.6e6 | 0.08 |
+
+**Where the time goes.** Inside: 92% is `pinch::nest`'s `volume_sign` of the torus shell (the two shells either side of the sheet are mirrored, no face is planar, so neither `supported` nor `by_component` settles one, and the sign is measured by the certified enclosure, `scx_mass` Taylor cells on the rational patches). Equator (branch, sampled profile): faceface `runs_along` proving the traced sections along the sheet's seam (the torus's v = 0 seam is its outer equator, in the box's top plane) 36%, the general SSI trace 37%, the imprint's pcurve fits 18%. On main a further 28% went to recognising each torus face (`reading::read`) as a torus, which the readings then dropped (only a plane or cylinder is read); the branch no longer tries the cone and the torus there.
+
+**Ideas left (estimates, each a new decision rule or a result change, so for a ruling):** read a NURBS face proved to be a torus as that torus in stage 4, as planes and cylinders are read (the pin reads nets as surfaces of revolution when it makes them), so the plane x torus closed form answers the equator case; decide a closed shell's sign from a certified extreme point (the hull's top attained by an interpolated net point, the normal there along the direction) before measuring its volume.
+
+**Follow-up:** SD13 stays open on PF1243.
+
+### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)
+
+scx `area-blend-ribtrace-1-1` against solidcore ba1011fe0d and scx main f8ec764b37: user-mode instructions on one pinned core, best of 3. The pin's op is a probe running its `blend` (every SolidCraft fix) on the body, less the run that only builds the body; scx's is `scx_blend::blend` alone, less the run that skips it. The body is `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded.
+
+| r | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| 1.0 | 2.048e9 | 5.378e9 (built) | 5.378e9 | 2.6 |
+| 1.1 | 2.098e9 | 20.49e9 (refused) | 23.58e9 | 11.2 |
+| 1.2 | 2.099e9 | 31.48e9 (refused) | 34.00e9 | 16.2 |
+| 1.3 | 2.146e9 | 4.31e9 (refused) | 7.29e9 | 3.4 |
+
+- Where the time goes: at r 1.1, 1.4 s of the op's 1.9 s is the general intersector's cut of the round by the torus face (`Ctx::cut_pieces`), 125 ms at r 1.0. Its trace comes back looser than the approximation tolerance, near the rail end where the round touches the torus tangentially, and the march (31 ms) replaces it. Main paid the same trace before refusing; the branch adds the rest of the build, about 3e9.
+- Tried: nothing beyond measuring. Marching such an end without the general intersector first is the route the END RIB ROUTE ruling (12-06) keeps out.
+- Ideas left (estimates): decide a tangent end up front from the rail end on the seam and both faces' normals, so the intersector is asked only away from it; or bound the intersector's refinement near a tangent contact.
+- Follow-up: SD293.
+- 12-09, `area-blend-trace-cost-1-1` (same host and method, scx main f57912cf against the branch; the pin's figures above): most of the cut's cost was not the trace but the refit of the loose branches after it. The field path traces the torus cut in 66 ms (r 1.1) and 61 ms (r 1.2) as two crossing branches whose claims, 2.7e-5 and 8.2e-5 mm, are past the 5e-6 the rib needs. `compact` then refits both (PF2150/PF2478), and because the 3D claim is past the bar it re-proves each curve against both surfaces over the whole branch, 365 ms and 629 ms. The refit can only add its move to a crossing claim, so the branch stays loose, and `cut_through` refuses it either way. The rib cut now calls `scx_ssi::general::intersect_within`, which leaves such a branch as traced. The march (certified by `on_surfaces` at all four sizes) and the body are unchanged.
+
+| r | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| 1.0 | 2.048e9 | 5.379e9 | 5.379e9 | 2.6 |
+| 1.1 | 2.098e9 | 14.93e9 | 6.169e9 | 2.9 |
+| 1.2 | 2.099e9 | 21.03e9 | 6.165e9 | 2.9 |
+| 1.3 | 2.146e9 | 7.283e9 | 7.168e9 | 3.3 |
+
+- Left (not tried): the rest over the pin is the net and the march, as at r 1.0 (2.6x), where the cut's trace is 69 ms. The other blend cuts that take `general::intersect` and refuse a loose branch (`corner.rs`, `crease_ring.rs`, `mixed/three_two.rs`, `turn.rs`) could take `intersect_within` too, once each is read to refuse every loose branch it gets.
+
 ### The slanted block's chain round rolling from the strip onto the 90 round (SD236, PF2222, fillets pin tests, 2026-12-06)
 
 scx `area-repin-fillet-gaps6-1` against solidcore ba1011fe0d: user-mode instructions on one pinned core, best of 3. The pin's op is a probe that loads the record and runs `blend_ordered`, less the same run with the op skipped; scx's is `scx_blend::blend_with` alone, less the run that skips it (no volume, no check).
@@ -1268,6 +1311,33 @@ scx `area-ledger-num2-1` against main, user-mode instructions on one pinned core
 | a_line_beside_a_straight_side_of_degree_two_is_no_overlap | 23M | 43M | 1.92 |
 
 **Ideas left:** (1) narrow only the pieces whose `delta` the old box leaves undecided (neither far nor near), so pieces that the old box already decides skip it; (2) carry each piece's narrowed box down to its halves, so it is proved once rather than once per level.
+
+### Blend net series: exact zero partials kept exact (blend-series-cost-1 slice 1, 2026-12-06, SD4)
+
+scx `area-blend-series-cost-1-1` against main 703de1d27, user-mode instructions on one pinned core, the whole difftest case (test profile). The net certificate's series (`blend::net::ser::Ser`) runs the supports' de Boor triangles in duals (`D1<Ser>`, `net/deboor.rs`), and a partial in a variable a value does not depend on (the `u` partial through every `v` step, the `v` partial of each `u` ratio) is an exact zero series. Each sum with it was rounded outward, so it became a widened series that every later product took in full. De Boor's two steps over series duals (`D1::ratio`, `D1::lerp`, through the `Triangle` trait; plain numbers keep the ring's operations) now keep such a partial an exact zero: exact arithmetic, so each enclosure is the same or narrower, and every certificate still proves what it proved. A first form made every `Ser` sum with an exact zero exact; it cut more (-10.2% and -13.1% on the first two cases) but changed decisions outside the triangle (`zero_speed_spine::a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc` refused `RunOut`, and two fillets pin cases moved), so it is narrowed to the triangle.
+
+| Case | solidcore op | main | branch | Change |
+|---|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 5.45G | 187.33G | 181.49G | -3.1% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 5.86G | 80.63G | 77.42G | -4.0% |
+
+Of the crease block's 20% growth since SD4 was filed, the cause is not the net: it is SSI27-1 (PF700, scx-ssi `Survey::plan` halving every pair before the critical trial, 155.0G -> 198.1G at its merge), filed as SD288.
+
+**Ideas left:** the rest of the first form's saving is in `feet_series`' own sums with exact zero series; taking it needs the decisions it moved understood first. `feet_series` solves the feet's coefficient `k` by running the whole system again to order `k + 1` (orders 2 to 6, then 6 again for the station), about 2.5 times the work of one system at full order; an incremental (relaxed) series would remove most of it, but it changes every enclosure's rounding. `decide` tries more spans that come out over than within (SD46's probe), and each try is a full certificate.
+
+### Survey: a pair whose pieces meet is not halved (blend-series-cost-2 slice 1, 2026-12-06, SD288)
+
+scx `area-blend-series-cost-2-1` against main 49431e48d, user-mode instructions on one pinned core, the whole difftest case (test profile). SSI27-1 (row PF700) halves every pair of the survey up to 64 times before the critical trial, so that pairs the trial cannot finish (a bent tube's walls) are dropped first; a crossing pair paid those tries and then its trial answered it anyway. `Survey::meet` now runs first: a Gauss-Newton descent on `S_A - S_B` from the pair's middles, which stops at a point of each piece within the coincidence of the other's (certified by interval jets). Every proof of apartness drops only pieces more than the coincidence apart in the reals, and some part of every halving holds both points, so such a pair can never be halved apart: its halving is skipped. No answer changes. On the crease block, of 2,790 pairs that reached the halving, 501 now meet (27,733 halving tries saved, about 55 each), 1,560 are halved apart as before (11,262 tries), and 729 are neither (41,321 tries: pieces about 1 mm long whose nearest points are 0.005 to 0.17 mm apart, which 64 parts do not prove; their trial answers them).
+
+| Case | main | branch | Change |
+|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` (fillets, whole case) | 182.68G | 166.19G | -9.0% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round*` (fillets, three cases) | 115.59G | 115.86G | +0.23% |
+| `968-loft-hollow-elbow*` (booleans, two cases) | 12.641G | 12.732G | +0.72% |
+
+The elbows' pairs are apart, so the descent finds no point and costs its few steps per pair before halving proves them (ssi units 6,588 -> 6,785 in `a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`).
+
+**Ideas left:** the 729 pairs neither met nor halved apart take more than half the halving tries left; halving them is wasted whenever their trial answers them, but which pairs those are is not known before the trial.
 
 ## Known, not accepted
 

@@ -100,6 +100,8 @@ use crate::torus::Torus;
 mod agree;
 mod shape;
 
+pub use agree::NormalSide;
+
 pub use shape::{RevolvedShape, RuledShape, Rulings, SurfaceShape, surface_shape};
 
 const EPS: f64 = f64::EPSILON;
@@ -236,21 +238,83 @@ pub fn recognize(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Recognized>, SurfaceError> {
+    recognize_kinds(surface, over, accuracy, RecognizeKinds::All, budget, stop)
+}
+
+/// The kinds a recognition may answer with ([`recognize_kinds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecognizeKinds {
+    /// Every kind: [`recognize`].
+    All,
+    /// A plane, a sphere or a cylinder: the first three kinds of [`recognize`]'s order, for
+    /// a caller that has no use for a cone or a torus.
+    UpToCylinder,
+}
+
+impl RecognizeKinds {
+    /// Whether `kind` is one of these.
+    const fn holds(self, kind: Kind) -> bool {
+        match self {
+            Self::All => true,
+            Self::UpToCylinder => matches!(kind, Kind::Plane | Kind::Sphere | Kind::Cylinder),
+        }
+    }
+
+    /// Whether `surface`'s kind is one of these.
+    const fn holds_surface(self, surface: &Surface) -> bool {
+        match self {
+            Self::All => true,
+            Self::UpToCylinder => matches!(
+                surface,
+                Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+            ),
+        }
+    }
+}
+
+/// [`recognize`]'s answer where its surface is one of `kinds`, else `None`. The NURBS path
+/// tries its kinds in order and answers with the first it proves, so leaving out the kinds
+/// after the last of `kinds` changes no answer but the ones of those kinds (now `None`); a
+/// kind left out costs no candidate, refinement or certificate (a whole NURBS torus read for a
+/// plane or a cylinder costs its torus's certificate otherwise, SD13).
+///
+/// # Errors
+///
+/// As [`recognize`], except that the work of a kind left out charges no budget, so a budget
+/// [`recognize`] runs out of may last here.
+pub fn recognize_kinds(
+    surface: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+    kinds: RecognizeKinds,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Recognized>, SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     let restricted = surface.restrict(*over)?;
     let acc = accuracy.length().mm();
-    match &restricted {
-        Surface::Cone(c) => Ok(Some(cone(c, over, acc))),
+    let found = match &restricted {
+        Surface::Cone(c) => Some(cone(c, over, acc)),
         Surface::Nurbs(n) => match level(n) {
-            Some(l) => nurbs(&Surface::Nurbs(l.clone()), &l, over, acc, budget, stop),
-            None => nurbs(&restricted, n, over, acc, budget, stop),
+            Some(l) => nurbs(
+                &Surface::Nurbs(l.clone()),
+                &l,
+                over,
+                acc,
+                kinds,
+                budget,
+                stop,
+            )?,
+            None => nurbs(&restricted, n, over, acc, kinds, budget, stop)?,
         },
-        _ => Ok(Some(Recognized {
+        _ => Some(Recognized {
             surface: restricted,
             deviation: Length::ZERO,
             owed: Vec::new(),
-        })),
-    }
+        }),
+    };
+    Ok(found.filter(|r| kinds.holds_surface(&r.surface)))
 }
 
 /// One kind's candidate fitted to a NURBS surface's points: what a certificate is then
@@ -627,6 +691,7 @@ fn nurbs(
     n: &NurbsSurface<3>,
     over: &Extent2d,
     acc: f64,
+    kinds: RecognizeKinds,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Recognized>, SurfaceError> {
@@ -648,7 +713,7 @@ fn nurbs(
     let mut dense: Option<Vec<Vec3>> = None;
     // the axis of an exact surface of revolution, closed form (row `PF1738`)
     let axis = revolution_axis(n, norm, acc_n);
-    for kind in KINDS {
+    for kind in KINDS.into_iter().filter(|&k| kinds.holds(k)) {
         let Some(mut theta) = first_candidate(kind, axis, &samples) else {
             continue;
         };
@@ -1310,8 +1375,38 @@ fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
     })
 }
 
-/// `built`'s surface (with what the proof left unread), reversed where the given surface's normals oppose its own over the
-/// whole of `over`; `None` where they are not proved to take one side ([`agree`]).
+/// The side the normals of `given` over `over` take against the natural normal of the
+/// analytic surface `exact` ([`NormalSide::opposed`]), with what the proof left unread
+/// ([`NormalSide::owed`]), or `None` where they are not proved to take one side: proved over
+/// the whole extent as [`recognize`] proves its result's side (rows `PF2065`, `PF2537`), so a
+/// caller holding a surface and a form of it reads the side from this, not from one point.
+/// `None` too for an `exact` that is not a plane, sphere, cylinder, cone or torus. Leaf
+/// query: one unit of `budget` per piece, `stop` polled.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub fn normals_oppose(
+    exact: &Surface,
+    given: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NormalSide>, SurfaceError> {
+    let Some((forward, turned)) = agree::Forward::natural(exact) else {
+        return Ok(None);
+    };
+    Ok(
+        agree::opposed(given, over, forward, budget, stop)?.map(|side| NormalSide {
+            opposed: side.opposed != turned,
+            owed: side.owed,
+        }),
+    )
+}
+
+/// `built`'s surface (with what the proof left unread), reversed where the given surface's
+/// normals oppose its own over the whole of `over`; `None` where they are not proved to take one side ([`agree`]).
 fn oriented(
     built: Surface,
     local: &Local,

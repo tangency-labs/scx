@@ -146,7 +146,31 @@ pub fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    moved(a, ae, b, be, acc, res, within, false, budget, stop).map(|(t, _)| t)
+    moved(a, ae, b, be, acc, res, within, false, false, budget, stop).map(|(t, _)| t)
+}
+
+/// [`intersect`] for a caller that refuses every branch whose [`Certificate`] is past
+/// `within`: a crossing branch whose claim is past it is returned as traced, its runs of
+/// short spans not refitted (`compact`). A refit only adds its move to that claim, so the
+/// branch is past `within` either way; the same branches and certificates as [`intersect`]
+/// otherwise. A blend's rib cut takes no such branch and marches the rib instead (row SD293:
+/// the refit's whole-branch re-proof of a loose branch was most of the cut's cost).
+///
+/// # Errors
+///
+/// As [`intersect`].
+pub fn intersect_within(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    moved(a, ae, b, be, acc, res, within, false, true, budget, stop).map(|(t, _)| t)
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
@@ -192,7 +216,7 @@ pub fn intersect_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
-    moved(a, ae, b, be, acc, res, within, true, budget, stop)
+    moved(a, ae, b, be, acc, res, within, true, false, budget, stop)
 }
 
 /// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
@@ -205,6 +229,7 @@ fn moved(
     res: Resolution,
     within: Length,
     sampled: bool,
+    refuses_loose: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
@@ -253,15 +278,16 @@ fn moved(
     // Each branch's runs of short spans collapsed where it is finished, before any consumer
     // writes it (PF2150, `compact`).
     let bar = within.mm().min(res.approx().mm());
+    let need = refuses_loose.then_some(within.mm());
     if let Some((l, la, lb)) = local {
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
         Ok((
-            l.traced(compact::compacted(t, [&la, &lb], bar, budget, stop))?,
+            l.traced(compact::compacted(t, [&la, &lb], bar, need, budget, stop))?,
             owed,
         ))
     } else {
         let (t, owed) = here(a, b)?;
-        Ok((compact::compacted(t, [a, b], bar, budget, stop), owed))
+        Ok((compact::compacted(t, [a, b], bar, need, budget, stop), owed))
     }
 }
 
@@ -596,7 +622,22 @@ fn settled(
                         }
                         true
                     }
-                    Ok(_) => false,
+                    // A refusal beside a corner end the survey has not met yet: that corner,
+                    // found from the knots, proved and kept as the node is when the survey
+                    // meets it, so the verdict does not depend on which of the two the survey
+                    // meets first (row PF2567).
+                    Ok(_) => match touch_end::covering_corner([a, b], [ae, be], at, size, res) {
+                        Some(t) => {
+                            if !ends
+                                .iter()
+                                .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                            {
+                                ends.push(t);
+                            }
+                            true
+                        }
+                        None => false,
+                    },
                     Err(e) => {
                         ended.get_or_insert(e);
                         false
