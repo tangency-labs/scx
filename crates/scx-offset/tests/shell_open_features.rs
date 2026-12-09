@@ -363,10 +363,10 @@ fn a_block_with_two_holes_close_together_shells_open_rounded_to_its_closed_form(
 /// `Join::Round`). Every edge of the plate and of the hole is convex (the hole has no floor),
 /// so the inward offsets meet at every edge and nothing is rounded: the rounded cavity is the
 /// set of points at least 2 from every face but the open one, the extended join's cavity, and
-/// the closed form is the extended one's, 12438.739937682087. Refused today: the feature
-/// split's grown hole refuses `TubeNotCertified` on its spline rim (row PF2433).
+/// the closed form is the extended one's, 12438.739937682087. The feature split's grown hole
+/// refused `TubeNotCertified` on its spline rim until the tube read a NURBS edge's
+/// derivatives from Taylor models (row PF2433).
 #[test]
-#[ignore = "PF2433"]
 fn a_plate_with_a_hole_through_to_its_open_end_shells_rounded_to_its_closed_form() {
     let b = plate(60.0);
     let open = flat_x(&b, 42.5);
