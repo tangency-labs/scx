@@ -94,6 +94,7 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_curve::plane_of::PlaneError;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -340,6 +341,22 @@ pub enum DeleteUnsupported {
     PlanarCap {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
+    },
+    /// A band's blend side whose own extension to the cap owes a proof (row PF2431): the
+    /// extension was read at samples, and the band is not closed on an uncertified side.
+    BlendSideOwed {
+        /// The blend face.
+        face: FaceId,
+        /// The proofs its extension owes.
+        owed: Vec<scx_num::cert::Owed>,
+    },
+    /// A band's blend side whose own extension to the cap is refused or not supported
+    /// (row PF2431): the band is not closed on a side it cannot grow.
+    BlendSideUnextended {
+        /// The blend face.
+        face: FaceId,
+        /// The extension's cause, by its stable name ([`SurfaceError::name`]).
+        cause: &'static str,
     },
 }
 
@@ -5824,11 +5841,16 @@ fn band_try(
     for f in &seen {
         let s = work.surface_of(*f)?;
         let nurbs = matches!(s, Surface::Nurbs(_));
-        if !(nurbs || is_analytic(s)) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
+        let round = is_blend(s);
+        if !(nurbs || round || is_analytic(s))
+            || matches!(s, Surface::Sphere(_) | Surface::Torus(_))
+        {
             return Ok(None);
         }
         if nurbs {
             continue_nurbs(work, *f)?;
+        } else if round {
+            continue_blend(work, *f)?;
         }
     }
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
@@ -7697,6 +7719,65 @@ fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
     if let Ok(x) = scx_surface::extend(s, Extent2d::from_intervals(u, v)) {
         work.wide.insert(f, x.surface);
     }
+    Ok(())
+}
+
+/// Whether `s` is a blend's face: its surface the blend's certified net, placed
+/// ([`scx_surface::BlendSurface`]), so sections and hits on it are exact on the face.
+fn is_blend(s: &Surface) -> bool {
+    matches!(s, Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)))
+}
+
+/// A blend side of a band continued past its face's box by its own extension (its spine and
+/// sections, [`scx_surface::extend_sides_over`], as the extended closure grows a procedural
+/// face) by the body's size each way, into [`Work::wide`], so the band's meets read the side
+/// where it grows to the cap (PF2431: a rim ring over a hole whose walls meet in rounds).
+///
+/// # Errors
+///
+/// [`LocalCause::NoUvBox`] for a face with no box; [`DeleteUnsupported::BlendSideOwed`] where
+/// the extension owes a proof; [`DeleteUnsupported::BlendSideUnextended`] where it is refused
+/// or not supported (a side that cannot grow is not taken for "not this closure"); the
+/// extension's stop, exhaustion and defects as they are.
+fn continue_blend(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    if work.wide.contains_key(&f) {
+        return Ok(());
+    }
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    let uv = face
+        .uv_box()
+        .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(f)))?;
+    let b = work
+        .body
+        .bounding_box()
+        .ok_or(LocalError::Defect(LocalDefect::NoBox))?;
+    let reach = b.min().distance(b.max());
+    let grown = match scx_surface::extend_sides_over(
+        face.surface(),
+        uv,
+        scx_surface::ContinueAs::Tangent,
+        reach,
+        work.budget,
+        work.stop,
+    ) {
+        Ok(g) => g,
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
+            return Err(DeleteUnsupported::BlendSideUnextended {
+                face: f,
+                cause: e.name(),
+            }
+            .into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if !grown.owed.is_empty() {
+        return Err(DeleteUnsupported::BlendSideOwed {
+            face: f,
+            owed: grown.owed,
+        }
+        .into());
+    }
+    work.wide.insert(f, grown.surface);
     Ok(())
 }
 

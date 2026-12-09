@@ -18,8 +18,8 @@
 //! - every gap is certified within `max_gap` ([`HoldCause::TooFar`],
 //!   [`HoldCause::Undecided`]): the pin's `ExceedsMaxGap` and `NotCertifiedWithinMaxGap`;
 //! - the edge's new reach is below the ratio limit ([`HoldCause::Limit`]): the pin's
-//!   `ExceedsRatioLimit` (`LARGE_SMALL_SIZE_RATIO`). `max_gap` is below the limit, so only an
-//!   edge recorded that wide already meets it; the pin's `MAX_ZONE_TOL` is this limit;
+//!   `ExceedsRatioLimit` (`LARGE_SMALL_SIZE_RATIO`); the pin's `MAX_ZONE_TOL` is this
+//!   limit. `max_gap` may be past it, as the pin's may: the snap below grows nothing;
 //! - the edge is proved longer than its new reach ([`HoldCause::TooShort`], the pin's
 //!   `ExceedsEdgeLength`, `SmEdge::Test #7`): the curve's certified length bracket;
 //! - the raised edge's tube reaches no entity it does not bound ([`HoldCause::NotClear`],
@@ -27,12 +27,17 @@
 //!   the raise, at any width as the pin probes it;
 //! - the body with the raise finishes ([`HoldCause::Finish`]).
 //!
+//! **Snapped ends** (the pin's #25631, `try_snap_edge_ends`): after the edges, each vertex
+//! the check finds not clear, wide, or within coincidence of another by its own reach has its
+//! curve ends moved back onto it, within `max_gap`, so its raised reach can come back down
+//! (`snap.rs`); each such vertex is one more item.
+//!
 //! **Not ported, by scx's design.**
 //!
 //! - The pin grows each end vertex to the edge's new tolerance (`Invariant 5`). scx adds the
 //!   two reaches where an end meets its vertex (09 §3), so a vertex needs no raise for its
 //!   edge's, as in [`centre_wide_vertices`](crate::centre_wide_vertices).
-//! - The pin's vertex items (`try_recenter_vertex`, `try_heal_vertex`: `Test #0` to `#3`,
+//! - The pin's vertex raises (`try_recenter_vertex`, `try_heal_vertex`: `Test #0` to `#3`,
 //!   a curve or use end off its vertex) have no defect to act on here: finish refuses a body
 //!   whose curve or use ends stand off their vertices past their reaches
 //!   (`GeometryCause::EdgeEndOffVertex`, `UseEndOffVertex`), and an imported record's are
@@ -61,7 +66,7 @@ use crate::heal::OnItemFailure;
 
 /// The width each gap is bracketed to: this times `max_gap` (as [`sew`](crate::sew)'s
 /// too-far pairs are searched).
-const WIDTH: f64 = 1e-3;
+pub(crate) const WIDTH: f64 = 1e-3;
 
 /// What an item holds: the edge's new reach where it grows, and each use's.
 struct Plan {
@@ -126,7 +131,11 @@ fn items(found: &scx_check::Findings) -> BTreeMap<EdgeId, Off> {
 }
 
 /// A gap bracketed for the raise: within `max_gap`, its upper bound.
-fn within(edge: EdgeId, gap: Result<Bracket, GapError>, max_gap: f64) -> Result<f64, HoldCause> {
+pub(crate) fn within(
+    edge: EdgeId,
+    gap: Result<Bracket, GapError>,
+    max_gap: f64,
+) -> Result<f64, HoldCause> {
     let max = Length::from_mm(max_gap);
     match gap {
         Ok(b) => match b.exceeds(max_gap) {
@@ -280,7 +289,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
 /// # Errors
 ///
 /// - [`RepairCause::OtherDocument`] for a body finished under another resolution;
-///   [`RepairCause::Gap`] for a `max_gap` not finite, not above zero, or at the ratio limit;
+///   [`RepairCause::Gap`] for a `max_gap` not finite or not above zero;
 /// - by `on_failure`: [`RepairError::Cause`] with the lowest item's [`HoldCause`], or
 ///   [`RepairError::Items`] with every one;
 /// - [`RepairError::Exhausted`] when the budget runs out, [`RepairError::Cancelled`] when
@@ -298,7 +307,9 @@ pub fn hold_gaps(
     }
     let limit = MAX_ACCURACY_RATIO * res.zone().mm();
     let g = max_gap.mm();
-    if !(g.is_finite() && g > 0.0 && g < limit) {
+    // A gap past the ratio limit is taken (the pin's `max_gap`): no raise past the limit is
+    // kept ([`HoldCause::Limit`]), but an end within it is snapped, which grows nothing.
+    if !(g.is_finite() && g > 0.0) {
         return Err(RepairError::Cause(RepairCause::gap(
             max_gap,
             Length::from_mm(limit),
@@ -315,6 +326,7 @@ pub fn hold_gaps(
     let mut d = body.edit();
     let mut raised = Vec::new();
     let mut failed: Vec<Skipped<HoldCause>> = Vec::new();
+    let mut refused = std::collections::BTreeSet::new();
     for (item, (&e, off)) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
         let cause = match plan(body, e, off, g, &mut budget, cx.stop) {
@@ -353,6 +365,46 @@ pub fn hold_gaps(
         if on_failure == OnItemFailure::Stop {
             return Err(RepairError::Cause(RepairCause::Hold(cause)));
         }
+        refused.insert(e);
+        failed.push(Skipped {
+            item,
+            round: 1,
+            cause,
+        });
+    }
+    // The vertices whose ends are snapped (the pin's pass 4a), after the edges.
+    // Each snap is planned on the body as the items before it left it.
+    let snaps = crate::snap::items(&found, body);
+    let mut snapped = 0_usize;
+    // The body as the raises leave it: the input until something is kept (no copy where
+    // nothing is snapped).
+    let mut now: Option<Brep> = None;
+    if !raised.is_empty() && !snaps.is_empty() {
+        now = Some(
+            d.clone()
+                .finish(cx.doc)
+                .map_err(|u| RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))))?
+                .0,
+        );
+    }
+    for (k, (v, partners)) in snaps.into_iter().enumerate() {
+        cx.stop.check().map_err(|_| RepairError::Cancelled)?;
+        let item = items.len() + k;
+        let at = now.as_ref().unwrap_or(body);
+        let cause = match crate::snap::snap(at, &d, v, &partners, &refused, g, &mut budget, cx)? {
+            Ok(kept) => {
+                d = kept.draft;
+                now = Some(kept.body);
+                raised.extend(kept.raised);
+                snapped += kept.edges;
+                work = work.saturating_add(kept.work);
+                continue;
+            }
+            Err(cause) => cause,
+        };
+        if on_failure == OnItemFailure::Stop {
+            return Err(RepairError::Cause(RepairCause::Hold(cause)));
+        }
         failed.push(Skipped {
             item,
             round: 1,
@@ -373,7 +425,7 @@ pub fn hold_gaps(
     }
     work = work.saturating_add(budget.used());
     let report = Report::new(Vec::new(), failed, raised, work);
-    if report.raised.is_empty() {
+    if report.raised.is_empty() && snapped == 0 {
         return Ok(Done::new(
             body.clone(),
             scx_brep::Changes::default(),

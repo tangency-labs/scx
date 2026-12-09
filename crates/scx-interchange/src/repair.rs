@@ -36,7 +36,17 @@
 //!    new sliver. Where the surface folds back on itself in one plane (a facet facing against a
 //!    flat neighbour), the flat patch round the fold is laid again over its rim; it is flat, so
 //!    its shape stays.
-//! 7. Each closed shell is turned to look out of its material, a cavity into it ([`outward`]).
+//! 7. Each closed shell is turned by where it lies ([`nesting::by_nesting`]): a shell inside no
+//!    other looks out of its material. A shell inside others that most of its given facets show
+//!    looking out stays so, as a solid given inside another stays a solid. Any other shell
+//!    (given looking in, or with no vote, or a tie) is a cavity where it lies in material (the
+//!    shells round it, each looking out counted one and each looking in minus one, wind above
+//!    0) and a solid where it lies in space (outside all, or in a void), so a cavity's facets
+//!    look out of the material round it into the void. One whose place cannot be told keeps the
+//!    way it was given; [`nesting::by_nesting`] has the details. When the repaired mesh stays
+//!    open, its shells cannot be told inside from outside, so the closed pieces held whole
+//!    ([`keep_whole`]) are turned among themselves alone: a held piece is turned as if no shell
+//!    of the open rest lay round it.
 //!
 //! Where the surface still folds over itself after steps 1 to 6, its corners crowd within a few
 //! micrometres with facets overlapping (a common rounding fault of exports); those corners
@@ -63,7 +73,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::difference;
 use crate::error::{MeshRefusal, RepairRefusal};
-use crate::mend::outward;
 use crate::mesh::{Mesh, weld_mapped};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
@@ -208,7 +217,7 @@ pub fn repair(
         };
         let points = points.as_deref().unwrap_or(positions);
         match attempt(points, &given, cancel)? {
-            Attempt::Done(repaired) => break Some(repaired),
+            Attempt::Done(repaired, given) => break Some((repaired, *given)),
             // RETRY (declared, RD56, PF1517, Owed::PinRetry): the pin's own held-piece rounds
             // (`repair`'s loop over `attempt`): where a round would erase a closed piece, the
             // piece is held out and the rest repaired again; each round holds out at least
@@ -232,7 +241,7 @@ pub fn repair(
             }
         }
     };
-    let Some(mut repaired) = repaired else {
+    let Some((mut repaired, given)) = repaired else {
         // Every piece would be erased: the mesh is kept as given.
         return keep_whole(positions, triangles, &held, None, cancel);
     };
@@ -240,7 +249,7 @@ pub fn repair(
         return Ok(repaired);
     }
     repaired.report.triangles_before = triangles.len();
-    keep_whole(positions, triangles, &held, Some(repaired), cancel)
+    keep_whole(positions, triangles, &held, Some((repaired, given)), cancel)
 }
 
 /// The closed pieces of `triangles` at `held` put back as they were given (points with the very
@@ -249,20 +258,35 @@ fn keep_whole(
     positions: &[V3],
     triangles: &[Tri],
     held: &[usize],
-    repaired: Option<Repaired>,
+    repaired: Option<(Repaired, Given)>,
     cancel: &Stop,
 ) -> Result<Repaired, RepairRefusal> {
     let same = same_points(positions)?;
-    let Repaired {
-        mesh, mut report, ..
-    } = repaired.unwrap_or_else(|| Repaired {
-        mesh: Mesh::default(),
-        owed: None,
-        report: RepairReport {
-            triangles_before: triangles.len(),
-            ..RepairReport::default()
+    let (
+        Repaired {
+            mesh, mut report, ..
         },
+        mut given,
+    ) = repaired.unwrap_or_else(|| {
+        (
+            Repaired {
+                mesh: Mesh::default(),
+                owed: None,
+                report: RepairReport {
+                    triangles_before: triangles.len(),
+                    ..RepairReport::default()
+                },
+            },
+            Given::default(),
+        )
     });
+    let stop = || {
+        if cancel.is_set() {
+            Err(RepairRefusal::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
     // The held pieces over corners of their own, after the repaired mesh's.
     let mut at: HashMap<u32, u32> = HashMap::new();
     let mut held_points: Vec<V3> = Vec::new();
@@ -288,48 +312,36 @@ fn keep_whole(
         }
         held_tris.push(out);
     }
-    // Each held piece turned on its own: not through [`outward`], whose weld would make the
-    // needle's close corners one again and take its facets out. The repaired mesh was turned
-    // out already. A held piece first looks out of what it encloses; one that lies inside
-    // the repaired mesh's material is a cavity, and is turned to look into it.
-    let base = u32::try_from(base).map_err(|_| RepairRefusal::Limit)?;
-    let local: Vec<Tri> = held_tris
-        .iter()
-        .map(|t| t.map(|c| c.saturating_sub(base)))
-        .collect();
-    let mut local = difference::orient(&held_points, &local).map_err(|_| RepairRefusal::Invalid)?;
-    let repaired_closed =
-        !triangles_out.is_empty() && edge_uses(&triangles_out).values().all(|n| *n == 2);
-    if repaired_closed {
-        let piece = pieces(&local);
-        // Each held piece's corners, averaged: inside a convex piece such as a needle.
-        let mut middle: BTreeMap<usize, (Vec3, f64)> = BTreeMap::new();
-        for (t, of) in local.iter().zip(&piece) {
-            let entry = middle.entry(*of).or_default();
-            for p in t.iter().filter_map(|c| held_points.get(*c as usize)) {
-                entry.0 += p.to_vec();
-                entry.1 += 1.0;
-            }
-        }
-        let mut checks = 0u64;
-        let mut cavity: BTreeSet<usize> = BTreeSet::new();
-        for (of, (sum, n)) in middle {
-            let at = sum.map(|c| c / n).to_point();
-            if winding(&positions_out, &triangles_out, at, &mut checks, cancel)? > 0.5 {
-                cavity.insert(of);
-            }
-        }
-        for (t, of) in local.iter_mut().zip(&piece) {
-            if cavity.contains(of) {
-                let [a, b, c] = *t;
-                *t = [a, c, b];
-            }
-        }
-    }
+    // The whole, the repaired mesh and the held pieces together, is turned once more by where
+    // each shell lies ([`nesting::by_nesting`]), with the way each facet was given: a shell
+    // inside no other looks out, one inside another given looking out stays so, and any other
+    // is a cavity in material and a solid in space (a void included). So a held piece given as
+    // a cavity in material stays one, beside the repaired mesh or inside another held piece;
+    // one given inside out in a void is a solid; a shell of the repaired mesh inside a held
+    // piece, not given looking out, is a cavity of it where that is material (one given
+    // looking out stays a solid); and an outer shell given inside out is turned whatever its
+    // cavities. When the rest stays open, the held pieces (closed) are turned among themselves
+    // alone.
+    let held_given = held_tris.clone();
+    given.facets.extend(held_tris.iter().copied());
+    let start = triangles_out.len();
     positions_out.extend(held_points);
-    triangles_out.extend(local.iter().map(|t| t.map(|c| c.saturating_add(base))));
-    // The report of the mesh as it comes back.
+    triangles_out.extend(held_tris);
+    // Turning facets leaves each edge and how many facets use it as it was: the uses read here
+    // are the report's too.
     let uses = edge_uses(&triangles_out);
+    if uses.values().all(|n| *n == 2) {
+        nesting::by_nesting(
+            &positions_out,
+            &mut triangles_out,
+            &given.facets,
+            &given.splits,
+            &stop,
+        )?;
+    } else if let Some(held) = triangles_out.get_mut(start..) {
+        nesting::by_nesting(&positions_out, held, &held_given, &[], &stop)?;
+    }
+    // The report of the mesh as it comes back.
     report.open_edges = uses.values().filter(|n| **n == 1).count();
     report.crowded_edges = uses.values().filter(|n| **n > 2).count();
     report.triangles_after = triangles_out.len();
@@ -339,38 +351,6 @@ fn keep_whole(
         report,
         owed: Some(Owed::PinRetry),
     })
-}
-
-/// How many checks [`winding`] makes between asking whether to stop.
-const WINDING_POLL: u64 = 4096;
-
-/// How many times the closed, outward `triangles` over `points` wind round `at`: 1 inside the
-/// material, 0 outside or in a cavity (the solid angle each facet spans from `at`, summed over
-/// a full turn; A. van Oosterom, J. Strackee, "The Solid Angle of a Plane Triangle", IEEE
-/// TBME 1983). `cancel` is read as it goes; `checks` counts the facets seen.
-fn winding(
-    points: &[V3],
-    triangles: &[Tri],
-    at: V3,
-    checks: &mut u64,
-    cancel: &Stop,
-) -> Result<f64, RepairRefusal> {
-    let mut sum = 0.0;
-    for t in triangles {
-        *checks += 1;
-        if checks.is_multiple_of(WINDING_POLL) && cancel.is_set() {
-            return Err(RepairRefusal::Cancelled);
-        }
-        let [Some(a), Some(b), Some(c)] = t.map(|i| points.get(i as usize)) else {
-            continue;
-        };
-        let (a, b, c) = (sub(*a, at), sub(*b, at), sub(*c, at));
-        let (la, lb, lc) = (dot(a, a).sqrt(), dot(b, b).sqrt(), dot(c, c).sqrt());
-        let over = dot(a, cross(b, c));
-        let under = la * lb * lc + dot(a, b) * lc + dot(a, c) * lb + dot(b, c) * la;
-        sum += 2.0 * det::atan2(over, under);
-    }
-    Ok(sum / (4.0 * std::f64::consts::PI))
 }
 
 /// `triangles` over only the points of `positions` they name, in the order first named.
@@ -416,10 +396,23 @@ fn same_points(positions: &[V3]) -> Result<Vec<u32>, RepairRefusal> {
     Ok(out)
 }
 
+/// Each facet the passes split, beside a piece it gave, both running the same way round.
+type Splits = Vec<(Tri, Tri)>;
+
+/// The facets as given, over the welded corners, with what the passes made of them: each facet
+/// they split beside a piece it gave, and each facet a collapse or a merge moved beside the
+/// facet it became, over the corners as they were then. [`nesting::by_nesting`] follows each
+/// given facet through these to the facets of the repaired mesh, to count the way it ran.
+#[derive(Default)]
+struct Given {
+    facets: Vec<Tri>,
+    splits: Splits,
+}
+
 /// What one round of the repair comes to.
 enum Attempt {
-    /// The mesh repaired.
-    Done(Repaired),
+    /// The mesh repaired, and its facets as given with what the passes made of them.
+    Done(Repaired, Box<Given>),
     /// The triangles (by index into those given) of closed pieces the repair would erase.
     Lost(Vec<usize>),
 }
@@ -477,6 +470,9 @@ fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt
         out.sort_unstable();
         return Ok(Attempt::Lost(out));
     }
+    // The facets as given, over the welded corners: step 7 keeps the way a nested shell was
+    // given, whatever the passes split, merge or drop.
+    let given_turn = tris.clone();
     // A facet two of whose corners the weld made one is gone.
     report.triangles_removed += triangles.len().saturating_sub(tris.len());
     // The work of all passes together, and how far each corner's triangles have been taken from
@@ -493,12 +489,17 @@ fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt
             *slot = f64::max(*slot, dot(sub(*at, *p), sub(*at, *p)).sqrt());
         }
     }
+    // Each facet the passes split and the pieces it gave (see [`split_at_corners`]), and each
+    // facet a collapse or a merge moved and the facet it became: the facets as given are
+    // followed through these to step 7.
+    let mut pieces: Splits = Vec::new();
     one_pass(
         &points,
         &mut tris,
         &mut report,
         &mut work,
         &mut reach,
+        &mut pieces,
         &stop,
     )?;
     // Where the surface still folds over itself in one plane, its corners crowd within a few
@@ -515,7 +516,8 @@ fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt
         if report.sheets_left_open > 0 {
             break;
         }
-        let (tris_before, report_before) = (tris.clone(), report.clone());
+        let (tris_before, report_before, pieces_before) =
+            (tris.clone(), report.clone(), pieces.len());
         let merged = merge_crowded_folds(
             &points,
             &mut tris,
@@ -545,12 +547,21 @@ fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt
             break;
         }
         report.corners_merged += merged.len();
+        // Each facet the merge moved, recorded as it became (as a collapse's are).
+        for t in &tris_before {
+            let moved = t.map(to);
+            let [a, b, c] = moved;
+            if moved != *t && a != b && b != c && c != a {
+                pieces.push((*t, moved));
+            }
+        }
         match one_pass(
             &points,
             &mut tris,
             &mut report,
             &mut work,
             &mut reach,
+            &mut pieces,
             &stop,
         ) {
             Ok(()) => {}
@@ -558,23 +569,33 @@ fn attempt(positions: &[V3], triangles: &[Tri], cancel: &Stop) -> Result<Attempt
             // leaves nothing, so the merge is undone and the mesh kept as the last pass left it.
             Err(RepairRefusal::Invalid) => {
                 (tris, report) = (tris_before, report_before);
+                pieces.truncate(pieces_before);
                 break;
             }
             Err(other) => return Err(other),
         }
     }
 
-    // 7. Every shell facing out.
+    // 7. Every shell turned by where it lies.
     stop()?;
     let uses = edge_uses(&tris);
     report.open_edges = uses.values().filter(|n| **n == 1).count();
     report.crowded_edges = uses.values().filter(|n| **n > 2).count();
-    let mut mesh = Mesh::new(points, tris);
+    // The facets as given are followed through the splits and moves as they were made (a facet
+    // the passes folded away may have a piece left).
+    let given = Given {
+        facets: given_turn,
+        splits: pieces,
+    };
     if report.closed() {
-        mesh = outward(&mesh).map_err(|_| RepairRefusal::Invalid)?;
+        nesting::by_nesting(&points, &mut tris, &given.facets, &given.splits, &stop)?;
     }
+    let mesh = Mesh::new(points, tris);
     report.triangles_after = mesh.triangles().len();
-    Ok(Attempt::Done(Repaired { mesh, report, owed }))
+    Ok(Attempt::Done(
+        Repaired { mesh, report, owed },
+        Box::new(given),
+    ))
 }
 
 /// Steps 1 (after the weld) to 6 of the repair, once, on `tris` over `points`; the report adds
@@ -585,6 +606,7 @@ fn one_pass(
     report: &mut RepairReport,
     work: &mut u64,
     reach: &mut [f64],
+    pieces: &mut Splits,
     stop: &dyn Fn() -> Result<(), RepairRefusal>,
 ) -> Result<(), RepairRefusal> {
     let doubled = drop_doubles(tris);
@@ -596,7 +618,7 @@ fn one_pass(
     // A face that meets its neighbour part way along an edge: the edge is split at that corner,
     // so the two share whole edges.
     stop()?;
-    report.edges_split += split_at_corners(points, tris, work, stop)?;
+    report.edges_split += split_at_corners(points, tris, work, pieces, stop)?;
 
     // 2. Each sheet one way, so the rim of every hole runs one way round.
     stop()?;
@@ -672,12 +694,13 @@ fn one_pass(
     // 6. Slivers taken out and folds laid flat, so that the solid built on the mesh passes its
     // checks.
     stop()?;
-    report.slivers_removed += remove_slivers(points, tris, reach, &mut report.triangles_removed);
-    let laid = unfold(points, tris, &mut report.triangles_removed);
+    report.slivers_removed +=
+        remove_slivers(points, tris, reach, &mut report.triangles_removed, pieces);
+    let laid = unfold(points, tris, &mut report.triangles_removed, pieces);
     report.folds_laid_flat += laid;
     if laid > 0 {
         report.slivers_removed +=
-            remove_slivers(points, tris, reach, &mut report.triangles_removed);
+            remove_slivers(points, tris, reach, &mut report.triangles_removed, pieces);
     }
     Ok(())
 }
@@ -987,13 +1010,16 @@ const MOST_SPLIT_ROUNDS: usize = 3;
 /// their ends) and the stretches between those corners are open edges of another face (or no
 /// edge, where a hole is beside them), never edges of two facets: the
 /// facet along the edge becomes a fan from its third corner over the corners on it, in order, and
-/// meets that face edge for edge. Nothing moves. Returns how many edges were split. Each corner
+/// meets that face edge for edge. Nothing moves. Each piece is recorded in `pieces` beside the
+/// facet it came from, both running the same way round (for [`nesting::by_nesting`]'s vote).
+/// Returns how many edges were split. Each corner
 /// tested against an edge is one unit of `work`: past the repair's limit it refuses, and Cancel
 /// is checked every [`POLL_CHECKS`] tests.
 fn split_at_corners(
     points: &[V3],
     tris: &mut Vec<Tri>,
     work: &mut u64,
+    pieces: &mut Splits,
     stop: &dyn Fn() -> Result<(), RepairRefusal>,
 ) -> Result<usize, RepairRefusal> {
     let mut split = 0;
@@ -1147,6 +1173,7 @@ fn split_at_corners(
                     let mut from = a;
                     for c in on.into_iter().chain(std::iter::once(b)) {
                         next.push([from, c, apex]);
+                        pieces.push((*t, [from, c, apex]));
                         from = c;
                     }
                     split += 1;
@@ -1164,19 +1191,23 @@ fn split_at_corners(
     Ok(split)
 }
 
+/// A facet's corners sorted: the key its copies share, whichever way they run.
+fn sorted_tri(mut t: Tri) -> Tri {
+    t.sort_unstable();
+    t
+}
+
+/// Whether a facet runs round its sorted corners the way they are sorted.
+fn runs_forward(t: Tri) -> bool {
+    let s = sorted_tri(t);
+    sides(t).contains(&(s[0], s[1]))
+}
+
 /// Facets over the same three corners made one: those that look one way cancel those that look
 /// the other, pair by pair (a fin of no thickness, or a face inside where two parts touch), and
 /// of what is left one stays. Returns how many went.
 fn drop_doubles(tris: &mut Vec<Tri>) -> usize {
-    let sorted = |mut t: Tri| {
-        t.sort_unstable();
-        t
-    };
-    // Whether a facet runs round its sorted corners the way they are sorted.
-    let forward = |t: Tri| {
-        let s = sorted(t);
-        sides(t).contains(&(s[0], s[1]))
-    };
+    let (sorted, forward) = (sorted_tri, runs_forward);
     let mut count: BTreeMap<Tri, (usize, usize)> = BTreeMap::new();
     for t in tris.iter() {
         let entry = count.entry(sorted(*t)).or_default();
@@ -2099,13 +2130,17 @@ fn stays_clean(points: &[V3], before: Tri, after: Tri) -> bool {
 /// are apart: a cap (a corner all but on the opposite edge) goes with the facet across its
 /// long edge, whose quadrilateral is split again at that corner; a needle (two corners all but
 /// one) has its short edge collapsed, where that keeps every edge to two facets (the link
-/// condition: the corners next to both ends of the edge are the two across it). Returns how many
-/// slivers went.
+/// condition: the corners next to both ends of the edge are the two across it). Each facet split
+/// at a cap's corner is recorded in `splits` with its two pieces, as [`split_at_corners`] records
+/// its splits, and each facet a collapse moves with the facet it became, so
+/// [`nesting::by_nesting`] still counts it; the cap itself goes, and is not recorded.
+/// Returns how many slivers went.
 fn remove_slivers(
     points: &[V3],
     tris: &mut Vec<Tri>,
     reach: &mut [f64],
     dropped: &mut usize,
+    splits: &mut Splits,
 ) -> usize {
     let mut removed = 0;
     for _ in 0..MOST_SLIVER_ROUNDS {
@@ -2273,6 +2308,9 @@ fn remove_slivers(
                     }
                     added.push([b, c, d]);
                     added.push([c, a, d]);
+                    // `other` runs b to a, so both pieces run round its way.
+                    splits.push((other, [b, c, d]));
+                    splits.push((other, [c, a, d]));
                     diagonals.insert(key(c, d));
                     // The sliver goes; its neighbour is split, not taken out.
                     *dropped += 1;
@@ -2291,10 +2329,17 @@ fn remove_slivers(
             keep
         });
         for t in tris.iter_mut() {
+            let before = *t;
             for c in t.iter_mut() {
                 if let Some(to) = renamed.get(c) {
                     *c = *to;
                 }
+            }
+            // A facet a collapse moved is recorded as it became, so step 7 follows it over the
+            // corners as they were at each split; one left with a corner twice goes.
+            let [a, b, c] = *t;
+            if *t != before && a != b && b != c && c != a {
+                splits.push((before, *t));
             }
         }
         // The two facets on a collapsed edge are left with a corner twice.
@@ -2316,8 +2361,11 @@ const MOST_PATCH: usize = 256;
 /// flat patch round each fold (the facets in that plane, ring by ring, until the patch's rim is
 /// one simple loop) is laid again ear by ear over its rim's corners, all facing the way most of
 /// the patch faces. The patch is flat, so its shape does not change; corners inside it, which
-/// only the folded facets used, are left out. Returns how many folds were laid flat.
-fn unfold(points: &[V3], tris: &mut Vec<Tri>, dropped: &mut usize) -> usize {
+/// only the folded facets used, are left out. Each facet taken out is recorded in `splits` with
+/// each facet laid in its place, turned to run the way it ran (#26940), so
+/// [`nesting::by_nesting`] still counts its vote on the way its shell was given: once, as the
+/// way it looked against the way the new facets look. Returns how many folds were laid flat.
+fn unfold(points: &[V3], tris: &mut Vec<Tri>, dropped: &mut usize, splits: &mut Splits) -> usize {
     let mut unfolded = 0;
     for _ in 0..MOST_SLIVER_ROUNDS {
         let mut along: HashMap<(u32, u32), usize> = HashMap::new();
@@ -2417,6 +2465,29 @@ fn unfold(points: &[V3], tris: &mut Vec<Tri>, dropped: &mut usize) -> usize {
                 }
                 if let Some(slot) = gone.get_mut(*f) {
                     *slot = true;
+                }
+            }
+            // Each facet taken out becomes the facets laid in its place, which all face one
+            // way: it is recorded with each of them, turned to run its way (as it looked with
+            // them or against them), so its vote follows them through the later passes. One
+            // with no area looked neither way and has no vote, as before. A new facet over the
+            // same corners as one taken out is not recorded against it: that one votes through
+            // the new facet itself, which is where the vote looks first.
+            let facing = fill.iter().fold(Vec3::ZERO, |sum, [a, b, c]| {
+                sum + area_vector(points, *a, *b, *c)
+            });
+            for t in patch.iter().filter_map(|f| tris.get(*f)) {
+                let [a, b, c] = *t;
+                let looks = dot(area_vector(points, a, b, c), facing);
+                if looks == 0.0 || !looks.is_finite() {
+                    continue;
+                }
+                for new in &fill {
+                    if sorted_tri(*new) == sorted_tri(*t) {
+                        continue;
+                    }
+                    let [p, q, r] = *new;
+                    splits.push((*t, if looks > 0.0 { *new } else { [p, r, q] }));
                 }
             }
             // The patch laid again has fewer facets where corners inside it are left out.
@@ -2645,6 +2716,9 @@ fn remove_debris(points: &[V3], tris: &mut Vec<Tri>, keep: &BTreeSet<u32>) -> us
     });
     debris.len()
 }
+
+#[path = "repair_nesting.rs"]
+mod nesting;
 
 #[cfg(test)]
 #[path = "repair_tests.rs"]

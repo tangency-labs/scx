@@ -289,10 +289,9 @@ fn what_the_fill_does_not_take_stays_refused_by_name() {
 /// the default options, and checks it against the bounds above with each edge's section
 /// area `area` in place of `r² (1 − π/4)` and the hole's setbacks ([`setback_hole`]) grown
 /// ([`grown`]); the n-sided patch's every side's gap proved; twice, bit equal.
-fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
+fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
     let body = block();
     let edges = corner_edges(&body);
-    let opts = BlendOptions::default();
     let doc = Document::default();
     let planned = plan(
         &body,
@@ -307,8 +306,8 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let hole = setback_hole(&body, &planned, asks, corner, &opts).unwrap();
-    let k = grown(&body, asks, &opts);
+    let hole = setback_hole(&body, &planned, asks, corner, opts).unwrap();
+    let k = grown(&body, asks, opts);
     let s = edges.map(|e| {
         hole.setbacks
             .iter()
@@ -318,7 +317,7 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
             .mm()
             * k
     });
-    let a = run(&body, asks, &opts).unwrap();
+    let a = run(&body, asks, opts).unwrap();
     let out = &a.done.body;
     sound(out);
     assert_eq!(out.faces().len(), 15, "{area:?}");
@@ -342,7 +341,7 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
     let lower = upper - s[0] * s[1] * s[2];
     let v = vol(out);
     assert!(lower < v && v < upper, "{area:?}: {lower} < {v} < {upper}");
-    let b = run(&body, asks, &opts).unwrap();
+    let b = run(&body, asks, opts).unwrap();
     assert_eq!(
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
@@ -352,6 +351,9 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
 
 /// Row `BL14g`'s chord: a chamfer of distances `d₁` (on the top face) and `d₂` along x
 /// meeting rounds of radius 1 along y and z takes the triangle `d₁ d₂ / 2` off its run.
+/// Unasked, that corner is the pin's convex N x N patch (row `PF2442`,
+/// `chamfer_corner::chamfer_corners_off_the_closed_forms_are_routed_by_name`); the setback
+/// fill is the one asked, so each edge asks the setback the fill would choose.
 #[test]
 fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
     let body = block();
@@ -373,7 +375,34 @@ fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
             ask(vec![y], 1.0),
             ask(vec![z], 1.0),
         ];
-        corner_filled(&asks, [0.5 * d[0] * d[1], round, round]);
+        let body = block();
+        let planned = plan(
+            &body,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let corner = planned
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        let hole = setback_hole(&body, &planned, &asks, corner, &BlendOptions::default()).unwrap();
+        let opts = BlendOptions {
+            setbacks: hole
+                .setbacks
+                .iter()
+                .map(|s| SetBack {
+                    edge: s.edge,
+                    vertex: None,
+                    distance: s.chosen,
+                })
+                .collect(),
+            ..BlendOptions::default()
+        };
+        corner_filled(&asks, [0.5 * d[0] * d[1], round, round], &opts);
     }
 }
 
@@ -390,7 +419,11 @@ fn chord_width_rounds_at_a_block_corner_are_filled() {
     };
     let area = |w: f64| 0.5 * w * w * (1.0 - FRAC_PI_4);
     let asks = [width(x, 2.0), width(y, 3.0), width(z, 4.0)];
-    corner_filled(&asks, [area(2.0), area(3.0), area(4.0)]);
+    corner_filled(
+        &asks,
+        [area(2.0), area(3.0), area(4.0)],
+        &BlendOptions::default(),
+    );
 }
 
 /// Setbacks asked at the rule's own for rounds 1, 2 and 3 (3.25, 3.5 and 4.5, which the rule

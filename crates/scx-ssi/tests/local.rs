@@ -969,6 +969,7 @@ fn a_run_cut_by_the_budget_anywhere_ends_typed_and_the_whole_run_is_the_same_ans
 /// about `1e-7`: at a tolerance under its depth. The closed form answers the circle to the
 /// digits the depth leaves, or leaves the pair to the general method (`General`: the loop is
 /// at the closed forms' precision floor, `2^-50`); the general method traces it or refuses.
+/// Whichever answers, the loop is a crossing (the pin's `CurveKind::Crossing`, #27159).
 #[test]
 fn a_loop_a_hair_deep_is_the_circle_of_the_exact_radius_or_left_to_the_general_method() {
     let tol = 1e-15;
@@ -990,6 +991,7 @@ fn a_loop_a_hair_deep_is_the_circle_of_the_exact_radius_or_left_to_the_general_m
             let [c] = &curves[..] else {
                 panic!("{curves:?}")
             };
+            assert_eq!(c.contact, Contact::Transversal);
             on_circle(c.curve.point(c.span.min()));
         }
         Some(other) => panic!("{other:?}"),
@@ -1007,6 +1009,7 @@ fn a_loop_a_hair_deep_is_the_circle_of_the_exact_radius_or_left_to_the_general_m
                 Ok(t) => {
                     assert_eq!(t.branches.len(), 1, "{} branches", t.branches.len());
                     let br = &t.branches[0];
+                    assert_eq!(br.contact(), Contact::Transversal);
                     let ks = br.curve.knots();
                     for i in 0..=32 {
                         let k = ks[0] + (ks[ks.len() - 1] - ks[0]) * f64::from(i) / 32.0;
@@ -1022,7 +1025,8 @@ fn a_loop_a_hair_deep_is_the_circle_of_the_exact_radius_or_left_to_the_general_m
 }
 
 /// A paraboloid's apex a hair under a plane: a loop `sqrt(h)` across, where `h` is the gap.
-/// At a tolerance under `h` it is traced on both surfaces, or refused by name.
+/// At a tolerance under `h` it is traced on both surfaces, a crossing (the pin's
+/// `CurveKind::Crossing`, #27159), or refused by name.
 #[test]
 fn a_paraboloid_apex_a_hair_under_a_plane_is_a_loop_or_a_refusal() {
     let h = 1e-14;
@@ -1051,6 +1055,7 @@ fn a_paraboloid_apex_a_hair_under_a_plane_is_a_loop_or_a_refusal() {
             Ok(t) => {
                 assert_eq!(t.branches.len(), 1, "{} branches", t.branches.len());
                 let br = &t.branches[0];
+                assert_eq!(br.contact(), Contact::Transversal);
                 let ks = br.curve.knots();
                 for i in 0..=32 {
                     let k = ks[0] + (ks[ks.len() - 1] - ks[0]) * f64::from(i) / 32.0;
