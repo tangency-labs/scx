@@ -499,14 +499,43 @@ pub struct OverflowPlan {
 /// is consumed: the face rolled off stays, losing the edge; `far` is re-ended at the
 /// crossing (the vertex made at `v`), `w` goes, and the edge's rail on the face rolled onto
 /// is spliced between the next link's piece and the rail at `w`.
+///
+/// Two-ended (row `PF2361`, [`SliverEnds::Both`]): `far` runs from neither of the edge's
+/// ends, and at both of them the chain's next link rolls on over `far` onto the same face.
+/// The consumed region is bounded by the edge, the two next links' rails down to their
+/// crossings on `far`, and `far` between the crossings: `far` is notched there (its middle
+/// leaves both its faces), the rails rolled on are spliced into the face rolled onto between
+/// the notch's ends, and the face rolled off, which the region now crosses from `far` to the
+/// rounded edge, falls into its two sides ([`crate::insert`]'s `notched_slivers`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sliver {
     edge: EdgeId,
     off: FaceId,
     onto: FaceId,
     far: EdgeId,
-    v: VertexId,
-    w: VertexId,
+    ends: SliverEnds,
+}
+
+/// Where a [`Sliver`]'s far edge meets the rounded edge's ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliverEnds {
+    /// The far edge runs from the rounded edge's end `w`; at its other end `v` the next
+    /// link rolls on over it.
+    One { v: VertexId, w: VertexId },
+    /// Row `PF2361`: the far edge runs from neither end; at both the next link rolls on over
+    /// it.
+    Both,
+}
+
+/// A two-ended sliver's edges and faces (row `PF2361`, [`SliverEnds::Both`]), for the
+/// insert: the far edge is notched at the rails' crossings, the rails on `onto` are spliced
+/// in its middle's place, and `off` falls into its two sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Notched {
+    pub(crate) edge: EdgeId,
+    pub(crate) off: FaceId,
+    pub(crate) onto: FaceId,
+    pub(crate) far: EdgeId,
 }
 
 impl OverflowPlan {
@@ -551,10 +580,23 @@ impl OverflowPlan {
     /// The vertex the far edge `x` of a sliver is re-ended at in place of `w` (row
     /// `PF1495`): the rounded edge's other end, where the next link's piece crosses `x`.
     pub(crate) fn sliver_reend(&self, x: EdgeId, w: VertexId) -> Option<VertexId> {
+        self.slivers.iter().find_map(|s| match s.ends {
+            SliverEnds::One { v, w: at } if s.far == x && at == w => Some(v),
+            _ => None,
+        })
+    }
+
+    /// The two-ended slivers (row `PF2361`): each far edge notched at its two crossings.
+    pub(crate) fn notched(&self) -> impl Iterator<Item = Notched> + '_ {
         self.slivers
             .iter()
-            .find(|s| s.far == x && s.w == w)
-            .map(|s| s.v)
+            .filter(|s| s.ends == SliverEnds::Both)
+            .map(|s| Notched {
+                edge: s.edge,
+                off: s.off,
+                onto: s.onto,
+                far: s.far,
+            })
     }
 
     /// Whether a roll removes `edge` with the face it rolled off.
@@ -965,9 +1007,11 @@ pub fn plan_overflow(
         // the topology up front
         let [e0, e1] = at.ends(r.edge).map_err(refuse)?;
         let far_ends = at.ends(r.far).map_err(refuse)?;
-        if let Some((v, w)) = match (far_ends.contains(&e0), far_ends.contains(&e1)) {
-            (true, false) => Some((e1, e0)),
-            (false, true) => Some((e0, e1)),
+        // row PF2361: a far edge from neither end, the next link rolling on over it at both
+        if let Some(ends) = match (far_ends.contains(&e0), far_ends.contains(&e1)) {
+            (true, false) => Some(SliverEnds::One { v: e1, w: e0 }),
+            (false, true) => Some(SliverEnds::One { v: e0, w: e1 }),
+            (false, false) if at.joins_on(e0) && at.joins_on(e1) => Some(SliverEnds::Both),
             _ => None,
         } {
             slivers.push(Sliver {
@@ -975,8 +1019,7 @@ pub fn plan_overflow(
                 off: r.off,
                 onto: r.onto,
                 far: r.far,
-                v,
-                w,
+                ends,
             });
             continue;
         }
@@ -1496,6 +1539,29 @@ impl At<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Row `PF2361`: whether the rounded edge's end `v` joins the chain's next link there, an
+    /// edge of the face rolled off too that is not itself rolled off it (two strips joined are
+    /// row `PF80`'s): that link's rail on the face leaves it over the far edge and ends at
+    /// `v`'s section on the face rolled onto ([`crate::plan`]'s `joins_rolled_link`).
+    /// Decided from the topology up front, as the one-ended sliver.
+    fn joins_on(&self, v: VertexId) -> bool {
+        let Some(c) = self.plan.corner(v) else {
+            return false;
+        };
+        let next = match c.blended() {
+            [a, b] if *a == self.edge => *b,
+            [a, b] if *b == self.edge => *a,
+            _ => return false,
+        };
+        matches!(c.kind(), CornerKind::Join(_))
+            && self.faces_of(next).contains(&self.off)
+            && !self
+                .plan
+                .rolled_over()
+                .iter()
+                .any(|r| r.edge == next && r.off == self.off)
     }
 
     /// `v`'s edges, each once.
