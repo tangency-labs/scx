@@ -23,7 +23,8 @@
 //!
 //! Each net piece (a Bézier cell of the other side that a surviving pair names) is cut into
 //! dyadic squares of its unit square. A square is dropped by its box (more than the
-//! coincidence from every box of the field side it was paired with) or by the sign proof,
+//! coincidence from every box of the field side it was paired with, or its feet on the field
+//! side proved past a side of its extent by more than that: PF2419) or by the sign proof,
 //! taken whole when coincident (only a whole piece is), taken as a **critical cell** (below)
 //! when its Hessian is proved definite or indefinite, kept as a
 //! **graph cell** when `g_t` (or `g_s`) is strictly
@@ -558,12 +559,19 @@ impl FieldRules<'_> {
     /// there could be told from a zero.
     /// Nothing in such a square needs the surface's partials: no zero, touch or critical
     /// point is reported from it.
+    ///
+    /// A square whose feet on the field side all lie past a side of its extent by more than
+    /// the tolerance ([`past_side`]) is dropped too (PF2419): the form's zero set runs on past
+    /// the face, and a net side that meets or runs tangent to it only there (a NURBS strip
+    /// along a cylinder beyond the cylinder's box) holds no point within the tolerance of the
+    /// face, as the partners' boxes, which hold more than the face, cannot show.
     fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
         self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
             || signed_past(g, wk, self.b.drop)
             || (strict_sign(g).is_some()
                 && drop_bound(self.form, bbox, self.net.delta, self.tol)
                     .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
+            || past_side(self.ns, self.fs, self.fe, bbox, self.tol).is_some()
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
@@ -1254,26 +1262,7 @@ impl Out<'_> {
     /// whose `gamma(16 (p_u + p_v + 4))` holds the two curves' factors `(1 + gamma(16 (p_u +
     /// 2))) (1 + gamma(16 (p_v + 2)))`.
     fn apart_over(&self, uv: Extent2d) -> Option<u8> {
-        let Surface::Nurbs(n) = self.ns else {
-            return None;
-        };
-        let b = self.ns.box_over(uv)?;
-        let size = [b.min(), b.max()]
-            .iter()
-            .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
-            .fold(0.0, f64::max);
-        let degree = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
-        let [u, v] = self.fs.foot_over(&b, point_rounding(degree, size));
-        let e = self.fe;
-        let beyond = |f: Option<Ivl>, lo: f64, hi: f64, bits: [u8; 2]| match f {
-            Some(f) if f.hi < lo => Some(bits[0]),
-            Some(f) if f.lo > hi => Some(bits[1]),
-            _ => None,
-        };
-        match beyond(u, e.x_min(), e.x_max(), [1, 2]) {
-            Some(side) => Some(side),
-            None => beyond(v, e.y_min(), e.y_max(), [4, 8]),
-        }
+        past_side(self.ns, self.fs, self.fe, &self.ns.box_over(uv)?, 0.0)
     }
 
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
@@ -1396,6 +1385,41 @@ impl Out<'_> {
             }
         }
         None
+    }
+}
+
+/// The side of `fe`, as a [`rim_sides`] bit, that the foot on `fs` of every point of the
+/// NURBS net side `ns` in its certified box `b` ([`Surface::box_over`]) lies past by more than
+/// `margin` ([`Out::apart_over`] at `margin` 0). Every evaluated point lies within its
+/// rounding of `b`: the pin's `evaluation_rounding` ([`point_rounding`]) at the box's largest
+/// coordinate, the pin's size for it. A point is a curve of the `v` degree evaluated over
+/// points each a curve of the `u` degree, so at degree `p_u + p_v + 2`, whose `gamma(16 (p_u +
+/// p_v + 4))` holds the two curves' factors `(1 + gamma(16 (p_u + 2))) (1 + gamma(16 (p_v +
+/// 2)))`. Only over a plane's `u` and `v` and a cylinder's height ([`Surface::foot_over`]);
+/// `None` elsewhere, and where no side is proved.
+///
+/// Those foot parameters are a point's offset along a unit vector of the frame, so no point
+/// of `fs` over `fe` is nearer a point than its foot parameter's distance past the side
+/// (PF2419): past by more than the tolerance, every point of `b` is farther than the
+/// tolerance from the face.
+fn past_side(ns: &Surface, fs: &Surface, fe: &Extent2d, b: &Extent3d, margin: f64) -> Option<u8> {
+    let Surface::Nurbs(n) = ns else {
+        return None;
+    };
+    let size = [b.min(), b.max()]
+        .iter()
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0, f64::max);
+    let degree = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
+    let [u, v] = fs.foot_over(b, point_rounding(degree, size));
+    let beyond = |f: Option<Ivl>, lo: f64, hi: f64, bits: [u8; 2]| match f {
+        Some(f) if (Ivl::from(lo) - Ivl::from(f.hi)).lo > margin => Some(bits[0]),
+        Some(f) if (Ivl::from(f.lo) - Ivl::from(hi)).lo > margin => Some(bits[1]),
+        _ => None,
+    };
+    match beyond(u, fe.x_min(), fe.x_max(), [1, 2]) {
+        Some(side) => Some(side),
+        None => beyond(v, fe.y_min(), fe.y_max(), [4, 8]),
     }
 }
 

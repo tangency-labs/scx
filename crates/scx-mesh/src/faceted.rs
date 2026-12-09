@@ -518,7 +518,7 @@ fn unfolded(mesh: &TriMesh, folds: &[Fold]) -> Result<TriMesh, MeshError> {
         .zip(gone)
         .filter_map(|(t, g)| (!g).then_some(t))
         .collect();
-    TriMesh::checked(mesh.positions().to_vec(), kept)
+    TriMesh::checked(mesh.positions().to_vec(), kept, mesh.accuracy())
 }
 
 /// A plane's points with the coordinate along its largest normal axis dropped: an exact

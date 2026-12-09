@@ -450,7 +450,7 @@ fn leaving(
 /// The foot of `vertex` on face `f`: the parameters, on the out edge's pcurve, of the first
 /// pass of the face's loops through it; `None` where no loop passes it or that edge has no
 /// pcurve.
-fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
+pub(super) fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
     let w = f
         .loops()
         .flat_map(scx_brep::Loop::uses)

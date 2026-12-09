@@ -128,7 +128,7 @@ fn scx_case(r: &Recipe) -> Result<String, String> {
         return Err("two runs differ".into());
     }
     let text = stl::write(&m.soup, stl::Format::Ascii).map_err(|e| format!("{e:?}"))?;
-    let back = stl::read(&text).map_err(|e| format!("{e:?}"))?;
+    let back = stl::read(&text).map_err(|e| format!("{e:?}"))?.facets;
     if bits(&back) != bits(&m.soup) {
         return Err("the ASCII file is not the soup".into());
     }

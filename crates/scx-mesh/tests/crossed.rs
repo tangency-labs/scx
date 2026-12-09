@@ -277,6 +277,13 @@ fn bored_at(frame: &Frame, x_z: f64, axis: char, y_z: f64) -> Brep {
 /// times that, and that over the boundary's area bounds the volume (never less than a
 /// millionth of it).
 fn through_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (Form, f64, f64) {
+    let (read, bound) = read_f32(frame, x_z, axis, y_z, truth);
+    let r = run(&read.weld(Weld::Within(mm(FIT)), &doc()).unwrap());
+    (r.form, volume_of(&r.body), bound)
+}
+
+/// The facets of [`through_f32`]'s body read back from binary STL, and the volume bound.
+fn read_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (stl::Facets, f64) {
     let made = bored_at(frame, x_z, axis, y_z);
     assert!((volume_of(&made) - truth).abs() <= 1e-9 * truth);
     let doc = doc();
@@ -288,10 +295,11 @@ fn through_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (Fo
         .map(|c| c.map(|i| t.positions[i as usize]))
         .collect();
     let bytes = stl::write(&soup, Format::Binary).unwrap();
-    let rounded = stl::read(&bytes).unwrap();
+    let read = stl::read(&bytes).unwrap();
+    let rounded = &read.facets;
     // f32 does round: the soup read back is not the soup written, so it is welded as the
     // pin welds (within the fit, 0.05), not exactly.
-    assert_ne!(rounded, soup);
+    assert_ne!(*rounded, soup);
     let biggest = rounded
         .iter()
         .flatten()
@@ -301,8 +309,11 @@ fn through_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (Fo
     let area = 2.0 * (60.0 * 40.0 + 60.0 * 30.0 + 40.0 * 30.0) + 2.0 * PI * R * (60.0 + 40.0);
     let bound =
         (3.0 * 3f64.sqrt() * biggest * f64::from(f32::EPSILON) / 2.0 * area).max(1e-6 * truth);
-    let r = run(&weld(&rounded, Weld::Within(mm(FIT)), &doc).unwrap());
-    (r.form, volume_of(&r.body), bound)
+    // The file carries its rounding: half an f32 ulp of the largest coordinate.
+    assert!(
+        read.accuracy.mm() > 0.0 && read.accuracy.mm() <= biggest * f64::from(f32::EPSILON) / 2.0
+    );
+    (read, bound)
 }
 
 /// The pin's bored-block cases through `f32` (tangency-labs/solidcore#3405,
@@ -337,14 +348,42 @@ fn crossing_bores_stay_crossed_through_f32() {
     assert_crossing_through_f32(&plain);
 }
 
-/// As [`crossing_bores_stay_crossed_through_f32`] in the tilted frame (the pin tests only
-/// the plain one): the f32 mesh is read as faceted, not crossed (its sides are not
-/// recognised as those of an extrusion), though the same body unrounded is crossed.
+/// As [`crossing_bores_stay_crossed_through_f32`] in the tilted frame (beyond the pin, which
+/// tests only the plain one). PF1831: the `f32` rounding of coordinates near 300 turns a cap
+/// triangle's normal by far more than the axis key, so the votes for one axis split and no
+/// axis had triangles facing both ways; the mesh was read as faceted. The mesh now carries
+/// the rounding its file stored ([`scx_mesh::TriMesh::accuracy`]), and recognition joins the
+/// votes and reads the caps within it.
 #[test]
-#[ignore = "PF1831"]
 fn tilted_crossing_bores_stay_crossed_through_f32() {
     let [_, tilted] = frames();
     assert_crossing_through_f32(&tilted);
+}
+
+/// The same tilted `f32` facets welded as an exact soup (accuracy 0, what the mesh declares
+/// decides, not a guess from its coordinates): recognition is exact as before, so the
+/// rounded votes stay split and the crossed reader finds too few axes, as main did.
+#[test]
+fn tilted_f32_facets_declared_exact_are_not_crossed() {
+    let [_, tilted] = frames();
+    let truth = 60.0 * 40.0 * 30.0 - PI * R * R * (60.0 + 40.0) + 16.0 * R * R * R / 3.0;
+    let (read, _) = read_f32(&tilted, 15.0, 'y', 15.0, truth);
+    let mesh = weld(&read.facets, Weld::Within(mm(FIT)), &doc()).unwrap();
+    assert_eq!(mesh.accuracy().mm(), 0.0);
+    let got = cx_run(|cx| crossed(&mesh, Fit { deviation: mm(FIT) }, cx).unwrap());
+    assert!(
+        matches!(
+            got,
+            Recognised::NotRecognised {
+                why: NotCrossed::TooFewAxes
+            }
+        ),
+        "{got:?}"
+    );
+    let welded = read.weld(Weld::Within(mm(FIT)), &doc()).unwrap();
+    assert_eq!(welded.accuracy(), read.accuracy);
+    let got = cx_run(|cx| crossed(&welded, Fit { deviation: mm(FIT) }, cx).unwrap());
+    assert!(matches!(got, Recognised::Found(_)), "{got:?}");
 }
 
 /// As [`crossing_bores_stay_crossed_through_f32`], the bores apart (the pin's `crossing =
