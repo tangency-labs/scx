@@ -102,6 +102,37 @@ fn sampled_records_round_trip_with_their_owed_proof() {
     assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
 }
 
+/// Research 99 §5 (fast mode): a Deferred record round-trips with its skipped proof
+/// (`deferred <owed>`), apart from a Sampled one.
+#[test]
+fn deferred_records_round_trip_with_their_skipped_proof() {
+    let base = body(Kind::Cylinder, 0, 3);
+    let mut d = base.edit();
+    let edges: Vec<EdgeId> = d.edges().map(|e| e.id()).collect();
+    let deferred = Basis::Deferred {
+        owed: Owed::RibTrace,
+    };
+    for &e in &edges {
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, deferred);
+    }
+    let vertices: Vec<VertexId> = d.vertices().map(|v| v.id()).collect();
+    if let Some(&v) = vertices.first() {
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, deferred);
+    }
+    let b = d
+        .finish(&doc())
+        .unwrap_or_else(|u| panic!("{:?}", u.cause))
+        .0;
+    round_trip(&b, "deferred");
+    let text = write_text(&b).unwrap();
+    assert!(text.contains(" deferred rib_trace"), "{text}");
+    assert!(!text.contains(" sampled "), "{text}");
+    let back = dec(&encode(&b).unwrap()).unwrap();
+    for &e in &edges {
+        assert_eq!(back.edge(e).unwrap().accuracy().unwrap().basis, deferred);
+    }
+}
+
 #[test]
 fn the_stored_radial_order_is_the_order_read_back() {
     // A rotation of a four-fin edge's fins is the same cyclic order, and valid; the faces

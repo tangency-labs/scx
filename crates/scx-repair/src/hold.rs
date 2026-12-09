@@ -328,7 +328,8 @@ pub fn hold_gaps(
     let mut failed: Vec<Skipped<HoldCause>> = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
     // Edges refused on the ratio limit whose miss is an end off its vertex: the snap below
-    // answers them first (PF2476), each with its item, its cause and those vertices.
+    // answers them first (PF2476), each with its item, its cause and those vertices. Not a
+    // retry: one planned snap, and the refusal stands otherwise.
     let mut deferred: Vec<(usize, EdgeId, HoldCause, Vec<scx_brep::VertexId>)> = Vec::new();
     for (item, (&e, off)) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
@@ -391,6 +392,8 @@ pub fn hold_gaps(
     let wide = body
         .vertices()
         .any(|v| scx_brep::need::reach(v.accuracy(), res) >= limit);
+    // perf: SD270, the vertex clearance on a body with a vertex at the ratio limit (+1.4%
+    // whole test on a refused snap).
     let near = if wide {
         let near = scx_check::vertex_clearance(body, cx).map_err(checked)?;
         work = work.saturating_add(near.spent.work);
