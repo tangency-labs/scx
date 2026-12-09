@@ -32,6 +32,7 @@ mod loop_offset;
 mod loose_back;
 mod loose_checked;
 mod loose_contract;
+mod near_conics;
 mod nurbs_segments;
 mod offset;
 mod pin_chord_touch;
