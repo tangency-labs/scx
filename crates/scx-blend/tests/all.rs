@@ -130,6 +130,7 @@ mod mixed_vertices;
 mod mixed_wrap;
 mod moved;
 mod near_straight;
+mod neck_under_round;
 mod neighbour;
 mod notch_across_seam;
 mod notch_ball_zone;
