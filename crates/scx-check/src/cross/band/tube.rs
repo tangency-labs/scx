@@ -47,6 +47,20 @@
 //! which meet the edge's vertices, so a piece near the vertex is not held off by a whole
 //! even piece of another edge there.
 //!
+//! **Narrow tubes** (row `PF2563`). The box's width is cut to [`WIDEST`] of the face's box,
+//! and does not shrink as the pieces do. Where another edge of the face meets the pcurve at
+//! a shallow angle near a vertex (rig `pt-127d6db7`'s plane beside a round's foot, its other
+//! edge 40 degrees off in uv), the wide box runs into that edge's pieces over more than an end
+//! run at every count, and where the pieces clear it, the partial across enclosed over the wide
+//! `H` is too loose for the Cramer and sided bounds at any count. So where no count proves the
+//! band at the full width (the `band` module's search over counts), the search is made once
+//! more with narrow tubes: each piece's width is also cut to half its axis gap to every other
+//! boundary piece beside it, and to [`NARROW`] times the piece's own uv length, so the boxes
+//! and their enclosures tighten with the cut. A proof search over a stated sizing, as the count
+//! doubling is: the claims and the proof are those above, at every width; the full width is
+//! taken wherever it proves (a narrower box fails some claims the wide one passes: an end
+//! piece's `T`, a run the narrow box drops past [`END_RUN`]).
+//!
 //! For the asks the pieces' boxes are merged into a few boxes inside their union ([`merged`],
 //! row `PF1617`): the face less them and the band's part against the other face are then
 //! asked in far fewer boxes than one per piece and its fragments.
@@ -73,6 +87,12 @@ pub(super) const END_RUN: usize = 8;
 /// the unmerged tube.
 const MARGIN: f64 = 0.0625;
 
+/// A narrow tube's widest uv reach across the pcurve, as a multiple of its piece's uv length
+/// (module doc, "Narrow tubes"). A choice of method, as [`WIDEST`] is: measured on the pin
+/// tests of row `PF2563` (`pt-127d6db7` proves at 32 and below, fails at 64 without the
+/// clearance cut); 16 proves the twelve bodies the full width leaves warned.
+const NARROW: f64 = 16.0;
+
 /// A tube's kept pieces for the proof, and each one's uv box with the pcurve's enclosure over
 /// it ([`Tube::pieces`]), for [`merged`] to lay the asks' boxes once the band knows which
 /// pieces it keeps (row `PF2297`: pieces whose pairs fail in an end run drop too, `band`
@@ -95,6 +115,8 @@ pub(super) struct Tube<'a> {
     pub(super) reach: f64,
     /// The face's uv box.
     pub(super) bx: Extent2d,
+    /// Whether the pieces are narrowed (module doc, "Narrow tubes").
+    pub(super) narrow: bool,
 }
 
 fn uv_box(p: Point2<Ivl>) -> Option<Extent2d> {
@@ -229,6 +251,45 @@ pub(super) fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
     // perf: the union laid disjoint by one sweep, about one box a run where cutting each run
     // by those before left up to three (row `SD249`).
     super::super::corner::union_of(&runs)
+}
+
+/// A narrow tube's width for the piece with pcurve enclosure `e` and cross direction `d`,
+/// from the full width `w` (module doc, "Narrow tubes"): cut to half the gap, along `d`, to
+/// every other boundary piece of `others` that meets the box grown `w` across and the range of
+/// `l` over it, and to [`NARROW`] times the piece's uv length. Sizing only: the claims are
+/// proved at whatever width this gives; `None` where the grown box cannot be formed.
+fn narrowed(w: f64, e: Extent2d, d: Vec2, sense: f64, others: &[Extent2d]) -> Option<f64> {
+    let (du, dv) = (d.x.abs(), d.y.abs());
+    let grown = Extent2d::from_bounds(
+        e.x_min() - w * du,
+        e.y_min() - w * dv,
+        e.x_max() + w * du,
+        e.y_max() + w * dv,
+    )?;
+    let gg = g_of(grown, d, sense);
+    // How far the box may move along `d` before it meets `x` on one axis, the larger of the
+    // two (apart on either axis is apart); 0 where they already meet on both.
+    let gap = |x: &Extent2d| {
+        let apart = |(lo, hi): (f64, f64), (xlo, xhi): (f64, f64), dk: f64| {
+            let g = (xlo - hi).max(lo - xhi);
+            if dk > 0.0 && g > 0.0 { g / dk } else { 0.0 }
+        };
+        apart(span(e, 0), span(*x, 0), du).max(apart(span(e, 1), span(*x, 1), dv))
+    };
+    let w = others
+        .iter()
+        .filter(|x| {
+            let gx = g_of(**x, d, sense);
+            gx.hi >= gg.lo && gx.lo <= gg.hi && !x.are_disjoint(&grown, 0.0)
+        })
+        .fold(w, |w, x| w.min(0.5 * gap(x)));
+    let len = e.x_length().max(e.y_length());
+    let dl = du.max(dv);
+    Some(if dl > 0.0 {
+        w.min(NARROW * len / dl)
+    } else {
+        w
+    })
 }
 
 impl Tube<'_> {
@@ -403,6 +464,11 @@ impl Tube<'_> {
         } else {
             w
         };
+        let w = if self.narrow {
+            narrowed(w, e, d, self.sense, others)?
+        } else {
+            w
+        };
         // Both sides of the pcurve: the far side holds no face point (module doc).
         let shift = |t: f64| {
             Extent2d::from_bounds(
@@ -531,6 +597,27 @@ mod tests {
         assert!(lifts(middle, h, [Some(1.0), None]).is_some_and(|l| l.is_empty()));
         assert!(lifts(near, b(-0.5, 0.4, 0.6, 0.6), [Some(1.0), None]).is_none());
         assert!(lifts(near, h, [None, None]).is_some_and(|l| l.is_empty()));
+    }
+
+    /// A narrow tube's width (row PF2563): cut to half the gap along `d` to a boundary piece
+    /// beside the piece, ignoring one off `l`'s range over the grown box, and to `NARROW`
+    /// times the piece's uv length; never past the full width.
+    #[test]
+    fn a_narrow_tube_clears_the_boundary_beside_it_and_shrinks_with_its_piece() {
+        let (d, w) = (Vec2::new(0.0, 1.0), 1.0);
+        let e = b(0.0, 0.0, 0.01, 0.001);
+        let cap = NARROW * 0.01;
+        let near = |x: Option<f64>| x.is_some_and(|x| (x - 0.0245).abs() < 1e-12);
+        // Alone: the cap from the piece's length.
+        assert_eq!(narrowed(w, e, d, 1.0, &[]), Some(cap));
+        // Beside the piece across `d`, 0.049 away: half that.
+        let beside = b(0.0, 0.05, 0.01, 0.06);
+        assert!(near(narrowed(w, e, d, 1.0, &[beside])));
+        // Off `l`'s range over the grown box (further along the pcurve): not read.
+        let along = b(2.0, 0.05, 3.0, 0.06);
+        assert_eq!(narrowed(w, e, d, 1.0, &[along]), Some(cap));
+        // A full width under both stays.
+        assert_eq!(narrowed(0.01, e, d, 1.0, &[beside, along]), Some(0.01));
     }
 
     /// A tube's boxes along a sloped pcurve (row PF1617) merge into a few for the asks: each

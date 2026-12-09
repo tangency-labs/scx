@@ -100,6 +100,8 @@ use crate::torus::Torus;
 mod agree;
 mod shape;
 
+pub use agree::NormalSide;
+
 pub use shape::{RevolvedShape, RuledShape, Rulings, SurfaceShape, surface_shape};
 
 const EPS: f64 = f64::EPSILON;
@@ -1310,8 +1312,38 @@ fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
     })
 }
 
-/// `built`'s surface (with what the proof left unread), reversed where the given surface's normals oppose its own over the
-/// whole of `over`; `None` where they are not proved to take one side ([`agree`]).
+/// The side the normals of `given` over `over` take against the natural normal of the
+/// analytic surface `exact` ([`NormalSide::opposed`]), with what the proof left unread
+/// ([`NormalSide::owed`]), or `None` where they are not proved to take one side: proved over
+/// the whole extent as [`recognize`] proves its result's side (rows `PF2065`, `PF2537`), so a
+/// caller holding a surface and a form of it reads the side from this, not from one point.
+/// `None` too for an `exact` that is not a plane, sphere, cylinder, cone or torus. Leaf
+/// query: one unit of `budget` per piece, `stop` polled.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub fn normals_oppose(
+    exact: &Surface,
+    given: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NormalSide>, SurfaceError> {
+    let Some((forward, turned)) = agree::Forward::natural(exact) else {
+        return Ok(None);
+    };
+    Ok(
+        agree::opposed(given, over, forward, budget, stop)?.map(|side| NormalSide {
+            opposed: side.opposed != turned,
+            owed: side.owed,
+        }),
+    )
+}
+
+/// `built`'s surface (with what the proof left unread), reversed where the given surface's
+/// normals oppose its own over the whole of `over`; `None` where they are not proved to take one side ([`agree`]).
 fn oriented(
     built: Surface,
     local: &Local,

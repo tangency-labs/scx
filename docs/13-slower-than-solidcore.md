@@ -19,6 +19,22 @@ Each entry gives:
 
 ## Entries
 
+### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)
+
+scx `area-blend-ribtrace-1-1` against solidcore ba1011fe0d and scx main f8ec764b37: user-mode instructions on one pinned core, best of 3. The pin's op is a probe running its `blend` (every SolidCraft fix) on the body, less the run that only builds the body; scx's is `scx_blend::blend` alone, less the run that skips it. The body is `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded.
+
+| r | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| 1.0 | 2.048e9 | 5.378e9 (built) | 5.378e9 | 2.6 |
+| 1.1 | 2.098e9 | 20.49e9 (refused) | 23.58e9 | 11.2 |
+| 1.2 | 2.099e9 | 31.48e9 (refused) | 34.00e9 | 16.2 |
+| 1.3 | 2.146e9 | 4.31e9 (refused) | 7.29e9 | 3.4 |
+
+- Where the time goes: at r 1.1, 1.4 s of the op's 1.9 s is the general intersector's cut of the round by the torus face (`Ctx::cut_pieces`), 125 ms at r 1.0. Its trace comes back looser than the approximation tolerance, near the rail end where the round touches the torus tangentially, and the march (31 ms) replaces it. Main paid the same trace before refusing; the branch adds the rest of the build, about 3e9.
+- Tried: nothing beyond measuring. Marching such an end without the general intersector first is the route the END RIB ROUTE ruling (12-06) keeps out.
+- Ideas left (estimates): decide a tangent end up front from the rail end on the seam and both faces' normals, so the intersector is asked only away from it; or bound the intersector's refinement near a tangent contact.
+- Follow-up: SD293.
+
 ### The slanted block's chain round rolling from the strip onto the 90 round (SD236, PF2222, fillets pin tests, 2026-12-06)
 
 scx `area-repin-fillet-gaps6-1` against solidcore ba1011fe0d: user-mode instructions on one pinned core, best of 3. The pin's op is a probe that loads the record and runs `blend_ordered`, less the same run with the op skipped; scx's is `scx_blend::blend_with` alone, less the run that skips it (no volume, no check).
@@ -1268,6 +1284,19 @@ scx `area-ledger-num2-1` against main, user-mode instructions on one pinned core
 | a_line_beside_a_straight_side_of_degree_two_is_no_overlap | 23M | 43M | 1.92 |
 
 **Ideas left:** (1) narrow only the pieces whose `delta` the old box leaves undecided (neither far nor near), so pieces that the old box already decides skip it; (2) carry each piece's narrowed box down to its halves, so it is proved once rather than once per level.
+
+### Blend net series: exact zero partials kept exact (blend-series-cost-1 slice 1, 2026-12-06, SD4)
+
+scx `area-blend-series-cost-1-1` against main 703de1d27, user-mode instructions on one pinned core, the whole difftest case (test profile). The net certificate's series (`blend::net::ser::Ser`) runs the supports' de Boor triangles in duals (`D1<Ser>`, `net/deboor.rs`), and a partial in a variable a value does not depend on (the `u` partial through every `v` step, the `v` partial of each `u` ratio) is an exact zero series. Each sum with it was rounded outward, so it became a widened series that every later product took in full. De Boor's two steps over series duals (`D1::ratio`, `D1::lerp`, through the `Triangle` trait; plain numbers keep the ring's operations) now keep such a partial an exact zero: exact arithmetic, so each enclosure is the same or narrower, and every certificate still proves what it proved. A first form made every `Ser` sum with an exact zero exact; it cut more (-10.2% and -13.1% on the first two cases) but changed decisions outside the triangle (`zero_speed_spine::a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc` refused `RunOut`, and two fillets pin cases moved), so it is narrowed to the triangle.
+
+| Case | solidcore op | main | branch | Change |
+|---|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 5.45G | 187.33G | 181.49G | -3.1% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 5.86G | 80.63G | 77.42G | -4.0% |
+
+Of the crease block's 20% growth since SD4 was filed, the cause is not the net: it is SSI27-1 (PF700, scx-ssi `Survey::plan` halving every pair before the critical trial, 155.0G -> 198.1G at its merge), filed as SD288.
+
+**Ideas left:** the rest of the first form's saving is in `feet_series`' own sums with exact zero series; taking it needs the decisions it moved understood first. `feet_series` solves the feet's coefficient `k` by running the whole system again to order `k + 1` (orders 2 to 6, then 6 again for the station), about 2.5 times the work of one system at full order; an incremental (relaxed) series would remove most of it, but it changes every enclosure's rounding. `decide` tries more spans that come out over than within (SD46's probe), and each try is a full certificate.
 
 ## Known, not accepted
 
