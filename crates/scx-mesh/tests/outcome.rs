@@ -164,7 +164,7 @@ fn assert_outcome(body: &Brep, truth: &Solid, what: &str) {
 
     // ASCII: the file is the soup, so the mesh is the same mesh and so is its reconstruction.
     let text = stl::write(&soup, Format::Ascii).unwrap();
-    let back = stl::read(&text).unwrap();
+    let back = stl::read(&text).unwrap().facets;
     assert_eq!(bits(&back), bits(&soup), "{what}: ascii soup");
     let again = welded(&back);
     assert_eq!(mesh_bits(&again), mesh_bits(&mesh), "{what}: ascii mesh");
@@ -175,14 +175,18 @@ fn assert_outcome(body: &Brep, truth: &Solid, what: &str) {
     // Binary: each coordinate moves by at most half an `f32` ulp; the points are a fixed point
     // of write-then-read, and the reconstruction of it is within the fit of the body.
     let bytes = stl::write(&soup, Format::Binary).unwrap();
-    let narrow = stl::read(&bytes).unwrap();
+    let narrow = stl::read(&bytes).unwrap().facets;
     for (a, b) in soup.iter().flatten().zip(narrow.iter().flatten()) {
         for (x, y) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
             assert!((x - y).abs() <= x.abs() / 16_777_216.0, "{what}: {x} {y}");
         }
     }
     assert_eq!(
-        bits(&stl::read(&stl::write(&narrow, Format::Binary).unwrap()).unwrap()),
+        bits(
+            &stl::read(&stl::write(&narrow, Format::Binary).unwrap())
+                .unwrap()
+                .facets
+        ),
         bits(&narrow),
         "{what}: binary points are a fixed point"
     );
@@ -285,12 +289,12 @@ fn an_octahedron_is_exact_in_both_formats() {
     let truth = 4.0 / 3.0 * r * r * r;
     for f in [Format::Ascii, Format::Binary] {
         let bytes = stl::write(&soup, f).unwrap();
-        let back = stl::read(&bytes).unwrap();
+        let back = stl::read(&bytes).unwrap().facets;
         assert_eq!(bits(&back), bits(&soup), "{f:?}");
         let r1 = rebuild(&welded(&back));
         assert_eq!(r1.body.faces().len(), 8, "{f:?}");
         assert!((volume_of(&r1.body) - truth).abs() <= 1e-9 * truth, "{f:?}");
-        let r2 = rebuild(&welded(&stl::read(&bytes).unwrap()));
+        let r2 = rebuild(&welded(&stl::read(&bytes).unwrap().facets));
         assert_eq!(fingerprint(&r1), fingerprint(&r2), "{f:?}");
     }
 }

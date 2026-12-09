@@ -14,6 +14,11 @@
 //!   number its bytes 80..84 spell; the length rule decides it.
 //! - **Widening is exact.** A binary coordinate is an `f32` and `f64::from` is exact. An
 //!   ASCII coordinate is parsed straight to the nearest `f64` (not through `f32`).
+//! - **The rounding read is carried.** [`read`] gives [`Facets`]: the triangles and the
+//!   accuracy their coordinates were stored to. A binary file's writer rounded each
+//!   coordinate to an `f32`, so each lies within half an `f32` ulp of the value it stands
+//!   for, at most [`f32_accuracy`] of the largest one read; an ASCII file's text is the
+//!   writer's own value, accuracy 0.
 //! - **Normals are ignored on read**: the winding gives the orientation, and exporters write
 //!   garbage there. On write they are the unit normal of the triangle (zero for a triangle
 //!   of no area), computed in `f64` and narrowed for binary.
@@ -28,6 +33,7 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
 /// Bytes before the first binary facet: the 80-byte header and the `u32` count.
@@ -185,7 +191,38 @@ impl fmt::Display for StlError {
 
 impl std::error::Error for StlError {}
 
-/// The facets of an STL file, binary or ASCII, in file order, as exact `f64` points.
+/// The facets of an STL file and the accuracy their coordinates were stored to.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Facets {
+    /// The triangles in file order, as exact `f64` points.
+    pub facets: Vec<[Point3; 3]>,
+    /// How far each coordinate may lie from the value it stands for: the format's own
+    /// rounding, at least 0 and finite. Binary: [`f32_accuracy`] of the coordinates read
+    /// (0 for a file with no facets); ASCII: 0.
+    pub accuracy: Length,
+}
+
+/// The rounding bound of coordinates stored as `f32`s: half the `f32` ulp of the largest
+/// magnitude among them, 0 when all are 0. A value rounded to the nearest `f32` lies
+/// within half an ulp of the binade it fell in, which is at most half the stored value's
+/// own ulp, and the ulp grows with the magnitude, so the largest bounds them all.
+#[must_use]
+pub fn f32_accuracy(coords: impl IntoIterator<Item = f32>) -> Length {
+    let largest = coords.into_iter().map(f32::abs).fold(0.0_f32, f32::max);
+    if largest == 0.0 || !largest.is_finite() {
+        return Length::ZERO;
+    }
+    // The biased exponent; 0 for a subnormal, whose ulp is the smallest subnormal's.
+    let biased = (largest.to_bits() >> 23) & 0xff;
+    // Half the ulp, 2^(e - 24), built exactly as an f64 (e - 24 >= -150, far inside f64).
+    let half = i64::from(biased.max(1)) - 127 - 24;
+    Length::from_mm(f64::from_bits(
+        u64::try_from(half + 1023).unwrap_or(0) << 52,
+    ))
+}
+
+/// The facets of an STL file, binary or ASCII, in file order, as exact `f64` points, with
+/// the accuracy the format stored them to (see [`Facets`]).
 ///
 /// Every vertex must be finite; the normals are ignored. An ASCII file may hold several
 /// solids, whose facets follow each other. A file with no facets gives an empty list.
@@ -195,7 +232,7 @@ impl std::error::Error for StlError {}
 /// [`StlError::Expected`] and [`StlError::ExtraVertex`], a binary count the bytes do not
 /// hold ([`StlError::Count`], checked before any memory is reserved), a file under 84 bytes
 /// that is not ASCII ([`StlError::TooShort`]).
-pub fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError> {
+pub fn read(bytes: &[u8]) -> Result<Facets, StlError> {
     if let Some((head, body)) = bytes.split_at_checked(HEAD)
         && let Some(count) = head.last_chunk::<4>()
     {
@@ -205,7 +242,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError> {
             return read_binary(records);
         }
         if looks_ascii(bytes) {
-            return read_ascii(bytes);
+            return read_ascii(bytes).map(exact);
         }
         return Err(StlError::Count {
             declared,
@@ -214,15 +251,24 @@ pub fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError> {
         });
     }
     if looks_ascii(bytes) {
-        return read_ascii(bytes);
+        return read_ascii(bytes).map(exact);
     }
     Err(StlError::TooShort { len: bytes.len() })
 }
 
-fn read_binary(records: &[[u8; FACET]]) -> Result<Vec<[Point3; 3]>, StlError> {
+/// ASCII facets: the text is the writer's value, read to the nearest `f64`.
+fn exact(facets: Vec<[Point3; 3]>) -> Facets {
+    Facets {
+        facets,
+        accuracy: Length::ZERO,
+    }
+}
+
+fn read_binary(records: &[[u8; FACET]]) -> Result<Facets, StlError> {
     // The caller checked the count against the bytes, so the reservation is their own size
     // over 50, never a header's claim.
     let mut out = Vec::with_capacity(records.len());
+    let mut largest = 0.0_f32;
     for (i, rec) in records.iter().enumerate() {
         let (_normal, rest) = rec.split_at(12);
         let (floats, _attribute) = rest.as_chunks::<4>();
@@ -233,6 +279,7 @@ fn read_binary(records: &[[u8; FACET]]) -> Result<Vec<[Point3; 3]>, StlError> {
         if !v.iter().all(|x| x.is_finite()) {
             return Err(StlError::NotFinite { facet: i });
         }
+        largest = v.iter().copied().fold(largest, |m, x| m.max(x.abs()));
         let [x0, y0, z0, x1, y1, z1, x2, y2, z2] = v.map(f64::from);
         out.push([
             Point3 {
@@ -252,7 +299,10 @@ fn read_binary(records: &[[u8; FACET]]) -> Result<Vec<[Point3; 3]>, StlError> {
             },
         ]);
     }
-    Ok(out)
+    Ok(Facets {
+        facets: out,
+        accuracy: f32_accuracy([largest]),
+    })
 }
 
 /// A cursor over whitespace-separated words, over bytes: names may be in any encoding.
