@@ -18,7 +18,7 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
-use scx_check::{Contacts, Undecided};
+use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -30,7 +30,6 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
-use scx_ssi::SsiError;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 use scx_testkit::ssi_truth::{bicylinder_volume, sphere_lens_volume, t_union_volume};
@@ -827,26 +826,16 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
                     // times the wall's area
                     let bound = d * 2.0 * PI * r * h + 1e-9 * want;
                     assert!((v - want).abs() <= bound, "{v} want {want} within {bound}");
-                    // The full check finds nothing wrong and leaves the four pairs of the
-                    // wall and the other tube's faces meeting at the two tangency points
-                    // undecided (the general intersector refuses each there, a contact
-                    // within the coincidence: G-25). Asked in one order only: it takes
-                    // about 50 s.
+                    // The full check finds nothing wrong and leaves nothing undecided: the four
+                    // pairs of the wall and the other tube's faces meeting at the two tangency
+                    // points are traced through them, each a common tangency of crossing kind
+                    // the intersector proves inside its node squares (row PF2513; before, it
+                    // refused each there, a contact within the coincidence: G-25). Asked in one
+                    // order only: it takes about 50 s.
                     if first {
                         let found = full_found(&body);
                         assert!(found.list.is_empty(), "{:?}", found.list);
-                        assert_eq!(found.undecided.len(), 4, "{:?}", found.undecided);
-                        assert!(
-                            found.undecided.iter().all(|u| matches!(
-                                u,
-                                Undecided::SsiRefused {
-                                    cause: SsiError::Unresolved { .. },
-                                    ..
-                                }
-                            )),
-                            "{:?}",
-                            found.undecided
-                        );
+                        assert!(found.undecided.is_empty(), "{:?}", found.undecided);
                     }
                 }
                 other => panic!("{d}: {other:?}"),

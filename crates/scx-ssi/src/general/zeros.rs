@@ -530,6 +530,24 @@ pub(super) trait Rules: Sized {
     fn edge_exact(&self, _k: usize) -> Option<f64> {
         None
     }
+
+    /// A crossing node proved in a group of node squares with box `bbox` wider than the
+    /// tolerance (row PF2513, [`Cell::node_arcs`]): the node's point in the cell's uv where
+    /// the rules prove a common tangency of the two surfaces whose relative curvature is
+    /// indefinite inside `bbox`; `None` where they prove none.
+    ///
+    /// # Errors
+    ///
+    /// The caller's limits, as the screen's.
+    fn wide_node(
+        &self,
+        _cell: &Cell<'_, Self>,
+        _bbox: &Extent3d,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Option<Point2>, Halt<Self::Error>> {
+        Ok(None)
+    }
 }
 
 /// A square's field made again about its middle ([`Rules::about`], row `PF2043`): the field,
@@ -2214,6 +2232,10 @@ enum Assembled {
     Refused(Extent3d),
 }
 
+/// What [`Cell::node_arcs`] reads: the graph squares to split (a ring's, [`Cell::ring`]) and
+/// the node squares to split, or the box of a group it refuses.
+type NodeArcs = Result<(Vec<usize>, Vec<usize>), Extent3d>;
+
 /// The `line` of a node's port key: no grid line has it.
 const NODE_LINE: u64 = u64::MAX;
 
@@ -2337,7 +2359,9 @@ impl<R: Rules> Cell<'_, R> {
         boxes: &[Option<Extent3d>],
         nodes: &[(Square, Extent3d)],
         memo: &mut Memo,
-    ) -> Assembled {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Assembled, Halt<R::Error>> {
         let cuts = Self::cuts(
             graph
                 .iter()
@@ -2374,28 +2398,30 @@ impl<R: Rules> Cell<'_, R> {
             boxes,
             arcs: &spans,
         };
-        let (ring_failed, failed_nodes) =
-            match self.node_arcs(nodes, &read, memo, &cuts, &mut arcs, &mut ports) {
-                Ok(f) => f,
-                Err(b) => return Assembled::Refused(b),
-            };
+        let (ring_failed, failed_nodes) = match self.node_arcs(
+            nodes, &read, memo, &cuts, &mut arcs, &mut ports, budget, stop,
+        )? {
+            Ok(f) => f,
+            Err(b) => return Ok(Assembled::Refused(b)),
+        };
         if !ring_failed.is_empty() {
             failed.extend(ring_failed);
             failed.sort_unstable();
             failed.dedup();
         }
-        if failed.is_empty() && failed_nodes.is_empty() {
+        Ok(if failed.is_empty() && failed_nodes.is_empty() {
             Assembled::Arcs(arcs, ports)
         } else {
             Assembled::Failed(failed, failed_nodes)
-        }
+        })
     }
 
     /// The arcs of the node squares (module docs): the squares whose boxes meet are one
     /// node; each crossing of the group's outer edges is joined to the node by a chord,
     /// both ends within the group's box of the zero set. A group wider than the tolerance
-    /// by more than its rounding floor on both sides ([`Square::floor_span`]), or with
-    /// crossings inside it but none out, is refused; the squares whose edges have no
+    /// by more than its rounding floor on both sides ([`Square::floor_span`]) is refused
+    /// unless the rules prove its node ([`Rules::wide_node`], row PF2513); one with
+    /// crossings inside it but none out is refused; the squares whose edges have no
     /// crossings decided are returned to split (the second list; the first holds graph
     /// squares to split, [`Self::ring`]).
     ///
@@ -2413,7 +2439,9 @@ impl<R: Rules> Cell<'_, R> {
         cuts: &BTreeMap<(bool, u64), Vec<u64>>,
         arcs: &mut Vec<ArcOut>,
         ports: &mut BTreeMap<PortKey, Port>,
-    ) -> Result<(Vec<usize>, Vec<usize>), Extent3d> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<NodeArcs, Halt<R::Error>> {
         let mut failed = Vec::new();
         let mut crossings: Vec<Vec<Crossing>> = Vec::with_capacity(nodes.len());
         for (k, (q, _)) in nodes.iter().enumerate() {
@@ -2425,7 +2453,7 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         if !failed.is_empty() {
-            return Ok((Vec::new(), failed));
+            return Ok(Ok((Vec::new(), failed)));
         }
         let mut split = Vec::new();
         // The graph squares taken into a group's ring, and their arcs, dropped at the end.
@@ -2460,9 +2488,22 @@ impl<R: Rules> Cell<'_, R> {
                         .and_then(|(q, b)| q.floor_span(b, self.sides(q)))
                 })
                 .try_fold(0.0_f64, |m, s| s.map(|s| m.max(s)));
-            if err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f) {
-                return Err(bbox);
-            }
+            // A group wider than that whose node the rules prove, a common tangency inside
+            // the group's box at which the two surfaces cross (row PF2513: a weak saddle on
+            // the rim, 26766's outer round and fillet tangent at their shared corner, where
+            // the field's rounding leaves the node squares signless eight squares along the
+            // rim): the node is that point, every chord from the group's edges to it lies in
+            // the box, so within `err` of the zero set as before. Decided from the group's
+            // width before any arc is made; any other wide group stays refused.
+            let wide = err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f);
+            let proved = if wide {
+                match self.rules.wide_node(self, &bbox, budget, stop)? {
+                    Some(at) => Some(at),
+                    None => return Ok(Err(bbox)),
+                }
+            } else {
+                None
+            };
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
             for &k in &members {
@@ -2497,17 +2538,17 @@ impl<R: Rules> Cell<'_, R> {
                         split.extend(ks);
                         continue;
                     }
-                    Ring::Refused => return Err(bbox),
+                    Ring::Refused => return Ok(Err(bbox)),
                     Ring::Read(ring) => {
                         let mut grown = bbox;
                         for &k in &ring {
                             let (Some((q, _)), Some(Some(b))) =
                                 (read.squares.get(k), read.boxes.get(k))
                             else {
-                                return Err(bbox);
+                                return Ok(Err(bbox));
                             };
                             let Some(found) = self.square_crossings(q, memo, cuts) else {
-                                return Err(bbox);
+                                return Ok(Err(bbox));
                             };
                             for c in found {
                                 seen.entry(c.key).or_insert((0, c)).0 += 1;
@@ -2521,7 +2562,7 @@ impl<R: Rules> Cell<'_, R> {
                         // the group is by its own above.
                         err = diagonal(&grown);
                         if err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f) {
-                            return Err(grown);
+                            return Ok(Err(grown));
                         }
                         taken.extend(ring);
                     }
@@ -2533,7 +2574,7 @@ impl<R: Rules> Cell<'_, R> {
                 .map(|(_, c)| *c)
                 .collect();
             if outer.is_empty() {
-                return Err(bbox);
+                return Ok(Err(bbox));
             }
             let Some((first, _)) = nodes.get(g) else {
                 continue;
@@ -2556,7 +2597,7 @@ impl<R: Rules> Cell<'_, R> {
                     }
                 }
             }
-            let at = self.uv_at(st);
+            let at = proved.unwrap_or_else(|| self.uv_at(st));
             let key = PortKey {
                 cell: self.id,
                 horizontal: false,
@@ -2589,12 +2630,12 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         if !split.is_empty() {
-            return Ok((split, failed));
+            return Ok(Ok((split, failed)));
         }
         if !taken.is_empty() {
             drop_ring_arcs(&taken, read, arcs, ports);
         }
-        Ok((Vec::new(), failed))
+        Ok(Ok((Vec::new(), failed)))
     }
 
     /// The crossings of a node square's four edges, or `None` where one is not decided.
@@ -3225,7 +3266,7 @@ impl Trace {
                 left -= 1;
                 self.take(cell, q, budget, stop)?;
             }
-            if let Some(out) = self.close(cell)? {
+            if let Some(out) = self.close(cell, budget, stop)? {
                 return Ok(Some(out));
             }
         }
@@ -3278,7 +3319,12 @@ impl Trace {
     }
 
     /// Assembles the arcs, or splits the squares that do not fit together (`None`).
-    fn close<R: Rules>(&mut self, cell: &Cell<'_, R>) -> Result<Option<CellOut>, Halt<R::Error>> {
+    fn close<R: Rules>(
+        &mut self,
+        cell: &Cell<'_, R>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<CellOut>, Halt<R::Error>> {
         // Squares in grid order, so the assembly does not depend on the work order.
         let mut order: Vec<usize> = (0..self.graph.len()).collect();
         order.sort_by_key(|&k| self.graph.get(k).map(|(q, _)| (q.i, q.j, q.level)));
@@ -3293,7 +3339,14 @@ impl Trace {
         self.graph = sorted;
         self.boxes = sorted_boxes;
         self.nodes.sort_by_key(|(q, _)| (q.i, q.j, q.level));
-        match cell.assemble(&self.graph, &self.boxes, &self.nodes, &mut self.memo) {
+        match cell.assemble(
+            &self.graph,
+            &self.boxes,
+            &self.nodes,
+            &mut self.memo,
+            budget,
+            stop,
+        )? {
             Assembled::Arcs(arcs, ports) => {
                 self.touches.sort_by_key(|(k, _)| *k);
                 self.rims.sort_by_key(|(k, _)| *k);
