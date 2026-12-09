@@ -200,6 +200,16 @@ impl DraftWall {
         })
     }
 
+    /// Whether a wall of `generator` in a plane square to its direction has its net ruled
+    /// between the generator's planar offsets, exact in `v` (row `PF2469`, the pin's taper
+    /// wall): a polynomial NURBS curve of degree at most
+    /// [`FIT_DEGREE`](scx_curve::offset_hermite::FIT_DEGREE). Its rows are fitted within the
+    /// aim the maker states, the rest of the wall within it in both directions (module docs).
+    #[must_use]
+    pub fn ruled_generator(generator: &Curve) -> bool {
+        matches!(generator, Curve::Nurbs(n) if ruled::polynomial(n))
+    }
+
     /// The direction the wall rises along: `S_v` less the lean.
     #[must_use]
     pub const fn up(&self) -> UnitVec3 {
@@ -617,17 +627,21 @@ pub(super) fn fit(wall: &DraftWall) -> Result<(NurbsSurface<3>, f64, Ended), Pro
 }
 
 /// [`fit`] over the box `over` of the wall's parameters (inside its range and heights) aimed
-/// at `within`: the same certified search on the window alone, the generator's breaks inside
-/// it its breaks (row `PF2045`).
+/// at `within` (row `PF2045`): a polynomial generator's wall ruled between its offset rows at
+/// the window's heights over the window's range ([`ruled`], row `PF2469`); any other the same
+/// certified search on the window alone, the generator's breaks inside it its breaks.
 ///
 /// # Errors
 ///
-/// As [`fit`].
+/// As [`fit`]; [`ProceduralError::DraftRow`] for a ruled wall's row with no proved fit.
 pub(super) fn fit_over(
     wall: &DraftWall,
     over: Extent2d,
     within: f64,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+    if let Some(g) = ruled::generator(wall) {
+        return ruled::fit(wall, g, over, within);
+    }
     let (lo, hi) = (over.x_interval().min(), over.x_interval().max());
     let breaks = profile_breaks(&wall.profile)
         .into_iter()
@@ -651,6 +665,8 @@ pub(super) fn fit_over(
     .map_err(ProceduralError::Fit)?;
     Ok((fit.surface, fit.bound.value(), fit.ended))
 }
+
+mod ruled;
 
 #[cfg(test)]
 mod tests;

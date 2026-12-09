@@ -2,8 +2,8 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_pipe/sweep.rs` (pin 08ddd4cd09), which has no upstream.
 // Changes: path samples are `Point3`, frame axes `Vec3`; the pin's "pipe sweep exceeds its
 // control-cage budget" is `FormsError::TooLarge`; `det::*` is `scx_num::fmath`;
-// `VecExt::normalized` is `crate::cage::unit`. `transport` is `pub(crate)` as in the pin (the
-// primitive pipe cage uses it). It is not `scx_surface::frames`: that integrates the exact
+// `VecExt::normalized` is `crate::cage::unit`. `transport` is shared with the primitive pipe cage
+// as `scx_forms_model::cage::transport`. It is not `scx_surface::frames`: that integrates the exact
 // rotation-minimising frame of a path of lines, arcs and helices, where this turns a frame
 // between the bisector tangents of a sampled polyline, as the pin does.
 //! Rotation-minimizing quad sweeps and closed-loop frame correction.
@@ -11,7 +11,8 @@
 //! | pin (`geom::form_pipe::sweep`) | here |
 //! |---|---|
 //! | `JOIN_TOLERANCE`, `Sweep`, `tube` | [`JOIN_TOLERANCE`], [`Sweep`], [`tube`] |
-//! | `add_cap`, `transport`, `frames` | private (`transport` crate-wide), same names |
+//! | `add_cap`, `frames` | private, same names |
+//! | `transport` | `scx_forms_model::cage::transport` |
 
 use std::f64::consts::{PI, TAU};
 
@@ -19,15 +20,13 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{COORDINATE_LIMIT, bad, length};
-use crate::cage::{CageGeometry, MAX_FACES, MAX_POINTS, unit};
+use crate::cage::{CageGeometry, MAX_FACES, MAX_POINTS, transport, unit};
 use crate::error::{FormsError, Result};
 
 /// Maximum gap between source path endpoints that are meant to join (the pin's
 /// `JOIN_TOLERANCE`).
 pub const JOIN_TOLERANCE: f64 = 1e-7;
 
-/// The pin's slack on a reversal: tangents whose dot is below `-1 + 1e-10` turn back.
-const REVERSAL: f64 = 1e-10;
 /// The pin's cap on a swept path's samples (`4096`).
 const MAX_SWEEP_SAMPLES: usize = 4096;
 
@@ -215,19 +214,6 @@ fn add_cap(
         }
     }
     Ok(())
-}
-
-/// Carry `u` from tangent `a` to tangent `b` by the least rotation taking `a` to `b`, then
-/// make it unit and perpendicular to `b`. Refuses a reversal (`a . b` near `-1`).
-pub(crate) fn transport(u: Vec3, a: Vec3, b: Vec3) -> Result<Vec3> {
-    let dot = a.dot(b).clamp(-1.0, 1.0);
-    if dot < -1.0 + REVERSAL {
-        return Err(bad("pipe path reverses direction"));
-    }
-    let axis = a.cross(b);
-    let rotated = u + axis.cross(u) + axis.cross(axis.cross(u)) / (1.0 + dot);
-    unit(rotated - b * rotated.dot(b))
-        .ok_or_else(|| bad("pipe frame lost a perpendicular direction"))
 }
 
 /// A section frame: up, side and tangent.

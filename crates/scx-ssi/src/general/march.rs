@@ -940,6 +940,15 @@ fn through_in(
     Ok(Some(b))
 }
 
+/// The reaches of a node's bound for points of size `reach` (module docs, "The answer"):
+/// `near`, a quarter of a thousand coincidences or the rounding's square root at that size,
+/// and the cap, the larger of `near` and the square root of the coincidence times the size
+/// (a touch's reach).
+pub(super) fn node_reach(tol: f64, reach: f64) -> (f64, f64) {
+    let near = (256.0 * tol).max(2.0 * gamma(64).sqrt() * reach);
+    (near, near.max((tol * reach).sqrt()))
+}
+
 fn stalled(at: Point3, h: f64) -> SsiError {
     SsiError::Stalled {
         at,
@@ -2171,6 +2180,11 @@ impl March<'_, '_> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The reach of touch end `t`'s node bound ([`node_reach`]'s cap at its point).
+    fn touch_cap(&self, t: &TouchEnd) -> f64 {
+        node_reach(self.tol, t.point.max_dimension()).1
+    }
+
     /// The touch end whose reach holds `st`: the walk has arrived.
     fn touch_within(&self, st: &State) -> Option<TouchEnd> {
         self.touch
@@ -2335,11 +2349,39 @@ impl March<'_, '_> {
             let fr = frame(&st).ok_or_else(|| stalled(st.p, last_h.unwrap_or(0.0)))?;
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
+            // perf: one bisection of plane solves (about 30) per hairpin, where the turn bound
+            // is below the resolution (once in the scx-ssi, scx-boolean and scx-offset suites).
+            // A turn tighter than a step at the resolution can follow (row PF2550): crossed in
+            // two solved spans ([`Self::hairpin`]), decided from the curvature before any step.
+            if bound < self.res
+                && let Some((q, qfr, far, ffr)) =
+                    self.hairpin(&st, &fr, sign, verts.iter().rev().nth(1))
+            {
+                for (a, fa, b, fb) in [(&st, &fr, &q, &qfr), (&q, &qfr, &far, &ffr)] {
+                    for (_, i) in self.seeds_on(a, fa, b, fb, sign) {
+                        let Some(s) = self.seeds.get(i) else { continue };
+                        if s.used {
+                            return Err(stalled(s.point, bound));
+                        }
+                        self.use_seed(i);
+                    }
+                }
+                verts.push(Self::vert(&q, &qfr, sign));
+                verts.push(Self::vert(&far, &ffr, sign));
+                last_h = Some((far.p - q.p).length());
+                st = far;
+                steps += 2;
+                continue;
+            }
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
             // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
             // seed lies beside that last span: then halfway again, as to a node (PF1894).
             if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
-                if dist > h {
+                // A crossing-corner end is joined only from within its node bound's reach (row
+                // PF2550): the pair of its arms the slope term pinches off turns back short of it.
+                // perf: up to log2(dist / cap) more halvings per corner arrival (49 on the slot
+                // pair).
+                if dist > h || (!self.arms_of(&t).is_empty() && dist > self.touch_cap(&t)) {
                     h = 0.5 * dist;
                 } else {
                     let d = (t.point - st.p) * (1.0 / dist);
@@ -2608,6 +2650,70 @@ impl March<'_, '_> {
             last_h = Some(h);
             steps += 1;
         }
+    }
+
+    /// The crossing of a hairpin at `st` (row PF2550): where the curve turns faster than a
+    /// step at the resolution can follow (its turn bound `THETA_MAX / kappa` is below it) and
+    /// turns back within four radii of curvature, the curve's extreme along the way `e` the
+    /// walk heads, and the point on its far strand level (along `e`) with the vertex `back`
+    /// before `st`. The extreme is found by halving the level of a plane across `e` between
+    /// `st` (a point of the curve on it) and four radii on (none): the farthest level whose
+    /// plane the corrector solves on, from the last solution, to a thousandth of the
+    /// resolution. The far point is solved on `back`'s level from `back`'s uv mirrored
+    /// through the extreme's. Both are corrector points of the curve, as a step's are, and
+    /// both spans are proved as any other (`certify`). `None` where the curve does not turn
+    /// back within that reach, a solve fails, or the far point is `back`'s own strand.
+    fn hairpin(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        back: Option<&Vert>,
+    ) -> Option<(State, Frame, State, Frame)> {
+        let back = back?;
+        let e = fr.t * sign;
+        let k = fr.kappa;
+        if k <= 0.0 {
+            return None;
+        }
+        let at = |c: f64, uv: [Point2; 2]| match self.correct(
+            uv,
+            Fix::Plane {
+                x0: st.p + e * c,
+                n: e,
+            },
+        ) {
+            Corr::Done(q) => Some(*q),
+            _ => None,
+        };
+        let mut hi = 4.0 / k;
+        if at(hi, st.uv).is_some() {
+            return None;
+        }
+        let (mut lo, mut q) = (0.0, None::<State>);
+        let mut uv = st.uv;
+        while hi - lo > 1e-3 * self.res {
+            let mid = 0.5 * (lo + hi);
+            match at(mid, uv) {
+                Some(m) => {
+                    uv = m.uv;
+                    lo = mid;
+                    q = Some(m);
+                }
+                None => hi = mid,
+            }
+        }
+        let q = q?;
+        let qfr = frame(&q)?;
+        let level = (back.p - st.p).dot(e).min(-self.res);
+        let [qa, qb] = q.uv;
+        let [ba, bb] = back.uv;
+        let mirror = [qa + (qa - ba), qb + (qb - bb)];
+        let far = at(level, mirror)?;
+        let ffr = frame(&far)?;
+        let apart = (far.p - back.p).length() > self.res && (far.p - st.p).length() > self.res;
+        (apart && (ffr.t * sign).dot(e) < 0.0 && (qfr.t * sign).dot(far.p - st.p) > 0.0)
+            .then_some((q, qfr, far, ffr))
     }
 
     /// `st` read from the side of each surface's pieces the curve heads into, along `sign`

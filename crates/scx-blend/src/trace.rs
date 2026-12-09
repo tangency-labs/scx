@@ -2292,6 +2292,7 @@ pub(crate) fn contacts_at(
         at,
         budget,
         stop,
+        &closed::Rims::new(body),
         each,
     )
 }
@@ -2300,8 +2301,10 @@ pub(crate) fn contacts_at(
 /// them): the ball's wedge, offsets and size are the chain's, as the trace measures them,
 /// so a chamfer's offsets on a link between curved faces are its planar anchor's (the pin's
 /// one solver radius along a tangent chain, #21937). `e` alone where `edges` make no chain
-/// holding it.
-#[allow(clippy::too_many_arguments)] // `contacts_at`'s, and the chain
+/// holding it. The stations read the body's faces through the caller's `rims`, which keep
+/// what one station reads for the next (a still ball read by its face's curvature, row
+/// `PF2412`).
+#[allow(clippy::too_many_arguments)] // `contacts_at`'s, the chain and the rims
 pub(crate) fn contacts_along(
     body: &Brep,
     edges: &[EdgeId],
@@ -2312,6 +2315,7 @@ pub(crate) fn contacts_along(
     at: &[Option<f64>],
     budget: &mut Budget,
     stop: &Stop,
+    rims: &closed::Rims<'_>,
     mut each: impl FnMut(At) -> bool,
 ) -> Result<Option<Owed>, TraceError> {
     let along = Chain::new(body, edges).ok().and_then(|c| {
@@ -2326,7 +2330,6 @@ pub(crate) fn contacts_along(
         }
         return Ok(None);
     };
-    let rims = closed::Rims::new(body);
     let first = FirstAsk {
         body,
         chain: &chain,
@@ -2334,7 +2337,7 @@ pub(crate) fn contacts_along(
         section,
         tolerance,
         neighbours: false,
-        rims: &rims,
+        rims,
         stop,
         link,
     };

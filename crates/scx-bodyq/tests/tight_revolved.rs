@@ -26,7 +26,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::frames::{Path, Piece};
 use scx_surface::{
-    DraftWall, Extrusion, PathMotion, Procedural, Revolution, Screw, Surface, Sweep,
+    DraftWall, Extrusion, NetProof, PathMotion, Procedural, Revolution, Screw, Surface, Sweep,
 };
 
 fn pt(p: [f64; 3]) -> Point3 {
@@ -463,9 +463,24 @@ fn drafted_and_extruded_walls_are_boxed_by_their_boundary() {
         let s = body.faces().next().unwrap().surface().clone();
         let truth = ruled_truth(&s);
         let (got, work) = boxes_and_face_work(&body);
-        // The top section's edge is a fit of the offset within the resolution's
-        // approximation, so the values reached on it are within the zone of the surface's.
-        assert_box(what, &got, truth, zone(&body) + 1e-9, zone(&body));
+        // The edges lie on the face's net, certified within `bound` of the definition (the
+        // drafted wall's rows are fitted within the resolution's approximation, PF2469), so
+        // the box, grown by the zone, passes the surface's by at most the zone and `bound`.
+        let Surface::Procedural(p) = &s else {
+            panic!("{what}: not procedural");
+        };
+        let NetProof::Certified { bound } = p.proof() else {
+            panic!("{what}: {:?}", p.proof());
+        };
+        assert!(bound <= zone(&body), "{what}: {bound}");
+        assert_fit_box(
+            what,
+            &got,
+            truth,
+            zone(&body) + bound + 1e-9,
+            zone(&body),
+            bound,
+        );
         assert_eq!(work, 0, "{what}: the face searches no cell");
     }
 }
