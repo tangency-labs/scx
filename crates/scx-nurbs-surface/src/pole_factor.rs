@@ -463,11 +463,14 @@ impl PoleFactor {
         Some(pole)
     }
 
-    /// `n` turned, and `Z` with it: `R` is kept.
+    /// `n` turned, and `Z` with it: `R` is kept. `e2` and `P_y` turn too, so the frame stays
+    /// right-handed (`e1 x e2 = n`): directions in the plane are read about `n`, so a
+    /// left-handed frame would mirror every sector read about it (row `PF2462`, the chamfer's
+    /// collapsed loft face, whose `n` is turned, read each face's sector as its complement).
     fn flip(&mut self) -> Option<()> {
         let [e1, e2, n] = self.frame;
-        self.frame = [e1, e2, n.map(|x| -x)];
-        let turned = self.factor.points().map(|&[x, y, z]| [x, y, -z]);
+        self.frame = [e1, e2.map(|x| -x), n.map(|x| -x)];
+        let turned = self.factor.points().map(|&[x, y, z]| [x, -y, -z]);
         self.factor = self.factor.with_points(turned).ok()?;
         Some(())
     }
