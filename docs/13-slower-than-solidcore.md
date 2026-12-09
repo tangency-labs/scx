@@ -34,6 +34,8 @@ scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb
 
 **Ideas left (estimates, each a new decision rule or a result change, so for a ruling):** read a NURBS face proved to be a torus as that torus in stage 4, as planes and cylinders are read (the pin reads nets as surfaces of revolution when it makes them), so the plane x torus closed form answers the equator case; decide a closed shell's sign from a certified extreme point (the hull's top attained by an interpolated net point, the normal there along the direction) before measuring its volume.
 
+**12-06, split-nurbs-cost-2 slice 1 (`area-split-nurbs-cost-2-1`).** `pinch::nest` reads the torus shell's sign off a certified extreme point (the net's control point at the tube's top, passed through, highest along z by the net's hull, its normal's side exact) before measuring its volume. Same host and probe, scx main 9f04d5bd83 against the branch: inside 479.5e6 -> 5.4e6 (0.019x the pin); equator 977.5e6 -> 977.6e6 (2.81x the pin; the rule's tries on its shells, about 70e3, find no point and the plane settles them as before). The split bodies hash the same on both.
+
 **Follow-up:** SD13 stays open on PF1243.
 
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)

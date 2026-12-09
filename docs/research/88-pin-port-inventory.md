@@ -72283,3 +72283,40 @@ Row SD293: the single ruling round on `cone_wall.rs`'s `arc_wedge` (PF2559) cost
   asserts the sliver; the refusal is asserted on the arc where the ends do round past). None removed.
 - retries: none. slow-downs: none (removes work). sampled: none. solidcore bugs: none. pin-shape: none (the pin's
   own plain point).
+## split-nurbs-cost-2 slice 1 as built (12-06, SD13, PF1243): a shell's sign from a certified extreme point
+
+No pin function ported: a cost slice, under the 12-09 ruling "SD13 next" (1). `pinch::nest` signed
+the whole NURBS torus's shell (inside the box: a mirrored pair, no planar face, so neither
+`supported` nor `by_component` settles it) by `scx_mass::volume_sign`, 92% of the split.
+`pinch::extreme::extreme` now tries, after `by_component` and before the volume, each axis
+direction: a control point of a NURBS face of the shell that the surface passes through (a knot of
+multiplicity exactly the degree strictly inside the domain, both ways), highest along the axis by
+the net's convex hull (positive weights; every control point's interval level at most the body's
+`xsect` above the point's lower end), inside the face's region (`contains_uv` Inside), every other
+face of the shell more than `xsect` lower (a NURBS face by its net, another by its box), and the
+four pieces meeting there with normals on one side of the axis, decided exactly (`Expansion`) from
+the neighbouring control points. The ray from the point along the axis then leaves the shell into
+its unbounded part through the side the normal shows, so a shell on the face's back is positive,
+on its front negative (the rule `supported` applies to a supporting plane). The volume stays the
+fallback; the rule only decides shells, never changes a decided sign.
+
+Cost (instructions:u, one pinned core, op alone, server lane; the pin's figures from the SD13
+entry, same pin):
+
+| case | pin | main 9f04d5bd83 | branch |
+|---|---|---|---|
+| whole NURBS torus inside the box | 288.0e6 | 479.5e6 | 5.4e6 (0.019x pin) |
+| box top through its equator | 347.6e6 | 977.5e6 | 977.6e6 (2.81x pin, +0.007%) |
+
+Results: the split bodies, backs and fronts hash the same on main and the branch (Debug, both
+cases); volumes as before (inside 473.74101124, truth 2 pi^2 R r^2 = 473.74101125).
+
+Tests: `pinch::tests::a_whole_nurbs_torus_is_signed_by_an_extreme_point` (the testkit solid torus
+R 6, r 2 with its face written as its exact NURBS image: both shells get the measured volume's
+sign, positive and negative; the same torus tilted off every axis gives no answer). Removed: none.
+
+sampled: none (interval levels and exact normal signs; the xsect band is the body's resolution,
+as `supported` grants a plane). retries: none (a fallback to the volume where no point is found is
+the existing route, not a retry after a failure). slow-downs: equator +0.007% (about 70e3 for the
+rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
+the pin signs shells by its own volume).
