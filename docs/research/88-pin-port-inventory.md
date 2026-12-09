@@ -67449,3 +67449,29 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## check-undecided-17 slice 3 as built (12-09, area-check-undecided-17-3)
+
+**Case.** After CU17-1 (PF2458) merged onto a base with the later scx-ssi rim changes, two
+`faces_cross_shared` tests turned undecided (`SsiRefused` Unresolved near the arc's tangent
+end, about 9e-6 across): a cylinder and a plane sharing an arc from `theta = 0`.
+
+**Why.** At the `theta = 0` vertex the cylinder's dropped run is its arc at `v = 0`, an iso
+line: its hull (`corner::run_hole`) is `v` in +-2e-300, a box with no area. Cut out of the
+asks it was no hole, only ask borders on the run itself, along the shared arc where the faces
+meet, and the intersector refuses an ask whose border runs on the intersection.
+
+**Rule.** `corner::encloses_no_area`: a hull whose width across an axis is lost when added to
+the face box's own span (zero at the face's scale) is degenerate and is not taken
+(`run_hole` gives `None`). A floating-point identity, no tolerance: any hull of real width
+(PF2458's run, its pcurve's enclosure) is taken as before.
+
+**Result.** `faces_cross_shared` 11/11; `shell_smooth_vertex` Full still 0 undecided.
+
+**Tests.** + `cross::corner::tests::a_cylinder_s_iso_line_run_encloses_no_area`; the PF2458
+unit test also asserts a zero-width run gets no hull. None removed.
+
+**Cost.** One comparison per run hull; no ask added.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: none.
