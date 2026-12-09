@@ -196,6 +196,62 @@ fn saddle(f: &Frame, k: f64, to: f64) -> [Patch; 2] {
     ]
 }
 
+/// Two sheets whose least point on the side `x = 0` against an analytic floor is no touch of
+/// its own (row PF2531), each traced as a graph, as before, with no lone touch there:
+/// - a hair above the floor over a strip right across the square (the cusp cut's tool end
+///   on the block's wall, scx-rig): `z = 1e-9 (1 + x) + 1e-4 (y - 1/2)^2`, within the
+///   coincidence for `|y - 1/2| < 0.3` at every `x`, rising across the side only by `1e-9`;
+/// - a side lying on the floor along its whole length (the cusp cut's swept edge on the
+///   block's wall): `z = 1e-10 + x + 1e-12 (y - 1/2)^2`, steep across, within `1e-10` of
+///   the floor all along `x = 0`.
+#[test]
+fn a_strip_or_a_side_on_the_floor_is_no_touch_on_its_rim() {
+    let sheets: [fn(usize, usize) -> f64; 2] = [
+        |i, j| 1e-9 * (1.0 + [0.0, 0.5, 1.0][i]) + 1e-4 * [0.25, -0.25, 0.25][j],
+        |i, j| 1e-10 + [0.0, 0.5, 1.0][i] + 1e-12 * [0.25, -0.25, 0.25][j],
+    ];
+    for f in frames() {
+        for z in sheets {
+            let sheet = patch(&f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+                [line([0.0, 1.0], i), line([0.0, 1.0], j), z(i, j)]
+            });
+            let fl = floor(&f, [-3.0, 5.0], [-4.0, 4.0], 0.0);
+            let plane = Surface::Plane(Plane::new(f));
+            let within = res().approx();
+            for swap in [false, true] {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let t = if swap {
+                    intersect(
+                        &plane,
+                        &fl.1,
+                        &sheet.0,
+                        &sheet.1,
+                        ACC,
+                        res(),
+                        within,
+                        &mut budget,
+                        &stop,
+                    )
+                } else {
+                    intersect(
+                        &sheet.0,
+                        &sheet.1,
+                        &plane,
+                        &fl.1,
+                        ACC,
+                        res(),
+                        within,
+                        &mut budget,
+                        &stop,
+                    )
+                };
+                let t = t.unwrap();
+                assert!(t.touches.is_empty(), "{t:?}");
+            }
+        }
+    }
+}
+
 /// A side that touches the floor and leaves it: one touch, and no curve.
 #[test]
 fn a_touch_alone() {

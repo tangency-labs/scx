@@ -125,6 +125,9 @@
 //!   The side's double root is no crossing of the edge by the parity of its ends, so the
 //!   graph's sweep alone finds nothing there. The strip's width in space does not narrow as
 //!   the square halves, so one wider than half the coincidence is a wide touch at once.
+//!   Where the surfaces may stay within the coincidence along the whole side (the side lies
+//!   on the other surface) or across the whole square (they run a hair apart over it), the
+//!   least point is no touch of its own and the square is traced as a graph, as before.
 //! - **Inherited Hessian.** A square carries its parent's bounds of `g_ss, g_st, g_tt`,
 //!   quartered (halving the sides quarters them exactly), and meets them with its own: the
 //!   own bounds of a deep square are swamped by rounding, so without this a definite or
@@ -1045,12 +1048,16 @@ impl FieldRules<'_> {
             if !proved {
                 return None;
             }
-            let (rho_along, floor, empty) = if lambda > 0.0 {
-                along_convex(x, h, h1, lambda, t)
-            } else {
+            // The strip of the side where `h <= thr`: its half-width about `y`, a lower bound
+            // of `h` over the side, and whether it is empty; `None` where `h` is not proved
+            // to rise from `y` along the side.
+            let strip = |thr: Ivl| -> Option<(f64, Ivl, bool)> {
+                if lambda > 0.0 {
+                    return Some(along_convex(x, h, h1, lambda, thr));
+                }
                 // Concave or flat along the side, from its corner `y`: `h(y + d) >= a0 + (h'
                 // inward + lambda / 2) d` over the side's unit length, rising where that
-                // slope is positive, so `h <= T` only within `(T - a0) / slope` of `y`.
+                // slope is positive, so `h <= thr` only within `(thr - a0) / slope` of `y`.
                 let inward = if x > 0.5 {
                     Ivl::new(-h1.hi, -h1.lo)
                 } else {
@@ -1061,11 +1068,22 @@ impl FieldRules<'_> {
                     return None;
                 }
                 let a0 = Ivl::from(h.lo);
-                let room = t - a0;
-                ((room / Ivl::from(slope)).hi.max(0.0), a0, room.hi < 0.0)
+                let room = thr - a0;
+                Some(((room / Ivl::from(slope)).hi.max(0.0), a0, room.hi < 0.0))
             };
+            let (rho_along, floor, empty) = strip(t)?;
             // Across: `m |s - e| <= T - min h`.
             let rho_across = ((t - floor) / Ivl::from(m)).hi.max(0.0);
+            // Where the surfaces may stay within the coincidence along the whole side, or
+            // across the whole square, the contact is no touch at `y`: the side lies on the
+            // other surface (an edge of a sweep along a wall, the cusp cut in scx-rig), or
+            // the surfaces run a hair apart over the square, and `y` is only their nearest
+            // point. Traced as a graph, as before; a lying edge is the caller's.
+            let c = Ivl::from(self.b.coincident) * Ivl::from(wk_hi);
+            let (rho_c, floor_c, _) = strip(c)?;
+            if (x - rho_c <= 0.0 && x + rho_c >= 1.0) || ((c - floor_c) / Ivl::from(m)).hi >= 1.0 {
+                return None;
+            }
             let (hu, hv) = (
                 Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
                 Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
@@ -1172,6 +1190,12 @@ impl FieldRules<'_> {
                 return None;
             }
             let room = (t - Ivl::from(h.lo)).hi.max(0.0);
+            // Within the coincidence across the whole square along either side: a band, not
+            // a touch at the corner (as in [`Self::rim_graph_test`]).
+            let band = Ivl::from(self.b.coincident) * Ivl::from(wk_hi) - Ivl::from(h.lo);
+            if (band / Ivl::from(ms)).hi >= 1.0 || (band / Ivl::from(mt)).hi >= 1.0 {
+                return None;
+            }
             let (hu, hv) = (
                 Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
                 Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
