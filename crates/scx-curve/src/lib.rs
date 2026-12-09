@@ -111,7 +111,7 @@ pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use shape_check::{
     COSINE_TOL, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, zero_speed_stretch,
 };
-pub use sharp_ends::{SHARP_END_CUTS, split_sharp_ends};
+pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;
