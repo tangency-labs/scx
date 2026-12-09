@@ -33,8 +33,16 @@
 //! corners"), within the allowance. The gap is measured, not the vertex's recorded reach,
 //! which is at least the resolution's zone and so takes the whole allowance (#23017).
 //!
-//! **The plane** is the tangent plane of the first face at `V`'s foot, frame `e1, e2, n`.
-//! Over the ball each face is a graph over it: [`general::height_hessian_over`] proves the
+//! **The plane** is the bisector of the two faces' normals at their feet (the second's taken
+//! the way nearer the first's), frame `e1, e2, n` (row `PF1541`, 15513's thickened walls:
+//! over the first face's tangent plane a face meeting it square is no graph, and every
+//! ball at the box's corners was open). Each face then leans from it by at most half the
+//! angle between their normals, `tilt` the lesser of the two heights' gradients at the
+//! feet (enclosed there), and a common point within `x` of `V` over the plane rises by at
+//! most `tilt x` more than over the tangent plane: the inner disc's bound below carries it.
+//! Where the faces are tangent at `V` the bisector is their common tangent plane. Sizing and
+//! frame only; [`widest`] still reads the first face's tangent plane. Over the ball each
+//! face is a graph over it: [`general::height_hessian_over`] proves the
 //! plane a chart of the face over a uv box holding the face's part of the ball
 //! ([`general::ball_box`] cut to the face's own uv box, row `PF1502`: a face's points all
 //! have parameters in its box, and a patch is not read past its domain; then cut to the
@@ -585,6 +593,22 @@ fn hessian(
     general::height_hessian_over(s, chart_box(s, own, foot, reach)?, frame)
 }
 
+/// A bound on `|grad h|` at `foot` of `s`'s height over the plane `frame` (`h` read along
+/// `n`, its gradient `-(N . e1, N . e2) / (N . n)` for `N = S_u x S_v`), enclosed at the
+/// foot; `None` where the normal there is not kept off the plane.
+fn foot_grad(s: &Surface, foot: Point2, frame: [Vec3; 3]) -> Option<f64> {
+    let at = s.jet1_over(Extent2d::from_point(foot)?)?;
+    let [e1, e2, n] = frame.map(iv);
+    let n0 = at.su.cross(at.sv);
+    let along = n0.dot(n);
+    if !(along.lo > 0.0 || along.hi < 0.0) {
+        return None;
+    }
+    let (gx, gy) = (n0.dot(e1) / along, n0.dot(e2) / along);
+    let g = (gx.mag() * gx.mag() + gy.mag() * gy.mag()).sqrt() * (1.0 + 4.0 * f64::EPSILON);
+    g.is_finite().then_some(g)
+}
+
 /// A bound on the slope `sqrt(1 + |grad h|^2)` of `s`'s height over the plane `frame` at
 /// every point of the surface within `reach` of `s(foot)`, from a centred (mean-value) form
 /// about the foot (row `PF2343`). For `u` in the [`chart_box`] about `foot` (convex, so the
@@ -693,6 +717,7 @@ fn meet_reach(
     frame: [Vec3; 3],
     beat: f64,
     [ka, kb]: [Option<f64>; 2],
+    both: bool,
 ) -> Option<(f64, f64)> {
     // A face read by its pole factor (module doc, "A face collapsed to the vertex") sizes
     // with `2 max |c|` in every entry: its height is `c(θ) ρ²` about the pole, sizing only.
@@ -715,8 +740,20 @@ fn meet_reach(
         Some(_) => n,
         None => sb.normal(fb, [Approach::Above; 2])?.as_vec(),
     };
-    let (gx, gy) = (nb.dot(e1), nb.dot(e2));
-    let g = (gx * gx + gy * gy).sqrt() / nb.dot(n).abs();
+    // The difference of the heights' gradients at the feet: the second's alone over the
+    // first face's tangent plane, both over the bisector (`both`).
+    let g = if both && ka.is_none() {
+        let na = sa.normal(fa, [Approach::Above; 2])?.as_vec();
+        let grad = |m: Vec3| {
+            let c = m.dot(n);
+            (m.dot(e1) / c, m.dot(e2) / c)
+        };
+        let ((ax, ay), (bx, by)) = (grad(na), grad(nb));
+        ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt()
+    } else {
+        let (gx, gy) = (nb.dot(e1), nb.dot(e2));
+        (gx * gx + gy * gy).sqrt() / nb.dot(n).abs()
+    };
     let reach = 2.0 * beat / (g + (g * g + 2.0 * k * beat).sqrt());
     let kappa = ha
         .iter()
@@ -921,7 +958,7 @@ pub(super) fn local(
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
-    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true) else {
+    let Some(at) = at_vertex(body, [a, b], [sa, sb], vertex, true, true) else {
         return Local::Open;
     };
     let [sa, sb] = at.surfaces([sa, sb]);
@@ -931,6 +968,7 @@ pub(super) fn local(
         own,
         frame: [e1, e2, n],
         ref poles,
+        tilt,
         ..
     } = at;
     // The ball (module doc, "The ball"): past the rim angle's radius and four times the
@@ -955,7 +993,9 @@ pub(super) fn local(
             }
         }
     }
-    let Some((reach, kappa)) = meet_reach([sa, sb], own, feet, [e1, e2, n], beat, sized) else {
+    let Some((reach, kappa)) =
+        meet_reach([sa, sb], own, feet, [e1, e2, n], beat, sized, tilt > 0.0)
+    else {
         return Local::Open;
     };
     #[allow(clippy::cast_precision_loss)]
@@ -1087,9 +1127,14 @@ pub(super) fn local(
     // The inner disc (module doc, "The inner disc"): the widest radius `x` past the apexes'
     // offset `e` whose bound `(x + hmag x^2 / 2 + e + gap)(1 + 16 eps)` is within the
     // allowance, the larger root of `hmag x^2 / 2 + x = room'`, rounded down.
+    // Over the bisector a common point also rises by at most `tilt x` (module doc, "The
+    // plane"): the bound is `((1 + tilt) x + hmag x^2 / 2 + e + gap)`, and its root the
+    // larger of `hmag x^2 / 2 + (1 + tilt) x = room'`.
+    let rise = 1.0 + tilt;
     let inner_for = |e: f64| -> Option<f64> {
         let left = allowed / (1.0 + 16.0 * f64::EPSILON) - e - gap;
-        let x = 2.0 * left / (1.0 + (1.0 + 2.0 * hmag * left).sqrt()) * (1.0 - 4.0 * f64::EPSILON);
+        let x = 2.0 * left / (rise + (rise * rise + 2.0 * hmag * left).sqrt())
+            * (1.0 - 4.0 * f64::EPSILON);
         (x.is_finite() && x > e).then_some(x)
     };
     // A shared edge decides the band beside it from the sectors alone (module doc), before
@@ -1097,7 +1142,7 @@ pub(super) fn local(
     // isolated contact there for the cone to separate.
     if let Some(inner) = inner_for(e)
         && let in_edges =
-            (inner + 0.5 * hmag * inner * inner + e + gap) * (1.0 + 16.0 * f64::EPSILON)
+            (rise * inner + 0.5 * hmag * inner * inner + e + gap) * (1.0 + 16.0 * f64::EPSILON)
         && in_edges <= allowed
     {
         let reach = Reach {
@@ -1219,7 +1264,7 @@ pub(super) fn local(
     };
     // The inner disc's bound: a point of both faces whose projection lies within `inner`
     // of the vertex's lies within `inner` plus its height over the plane of the vertex.
-    let lift = 0.5 * hmag * inner * inner + e;
+    let lift = tilt * inner + 0.5 * hmag * inner * inner + e;
     let in_bound = (inner + lift + gap) * (1.0 + 16.0 * f64::EPSILON);
     if e >= inner || in_bound > allowed {
         return if tangent {
@@ -1284,6 +1329,10 @@ struct At {
     /// A face read by its pole factor at the vertex ([`pole_at_foot`], Reader A); the plane is
     /// then that pole's.
     poles: [Option<PoleFactor>; 2],
+    /// The lesser of the two heights' gradient magnitudes at their feet over the plane
+    /// ([`foot_grad`]): zero where the plane is the first face's tangent plane, the faces'
+    /// tilt from it where it is the bisector of their normals (module doc, "The plane").
+    tilt: f64,
 }
 
 impl At {
@@ -1331,6 +1380,7 @@ fn at_vertex(
     [sa, sb]: [&Surface; 2],
     vertex: VertexId,
     read_poles: bool,
+    bisect: bool,
 ) -> Option<At> {
     let v = body.vertex(vertex)?.point();
     let mut feet = [foot(a, vertex)?, foot(b, vertex)?];
@@ -1351,6 +1401,7 @@ fn at_vertex(
             frame: [e1, e2, n],
             charts: [None, None],
             poles,
+            tilt: 0.0,
         });
     }
     let mut own = [a.uv_box(), b.uv_box()];
@@ -1363,22 +1414,54 @@ fn at_vertex(
         }
     }
     let first = charts[0].as_ref().unwrap_or(sa);
-    let n = first
+    let second = charts[1].as_ref().unwrap_or(sb);
+    let na = first
         .normal(feet[0], [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)?;
+    // The plane (module doc, "The plane"): the first face's tangent plane, or where `bisect`,
+    // the bisector of the two normals at the feet (the second's taken the way nearer the
+    // first's), over which two faces meeting at any angle short of a fold are both graphs.
+    // Sizing and frame only: every graph test and bound below is proved in whatever frame
+    // this is.
+    // perf: one more normal and two jets at the feet a ball (rig 15513's corners now prove,
+    // whose walks they take out; docs/research/88 "check-undecided-14 slice 1").
+    let n = if bisect {
+        let nb = second
+            .normal(feet[1], [Approach::Above; 2])
+            .map(scx_num::vector3d::UnitVec3::as_vec)?;
+        let nb = if na.dot(nb) < 0.0 { -nb } else { nb };
+        Vec3::from((na + nb).normalized()?)
+    } else {
+        na
+    };
     let seed = if n.x.abs() < 0.6 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
         Vec3::new(0.0, 1.0, 0.0)
     };
     let e1 = Vec3::from((seed - n * seed.dot(n)).normalized()?);
+    let frame = [e1, n.cross(e1), n];
+    // The tilt: zero over the first face's own tangent plane (as before the bisector); over
+    // the bisector the lesser of the two gradients at the feet, each proved, or none.
+    let tilt = if bisect {
+        let ga = foot_grad(first, feet[0], frame);
+        let gb = foot_grad(second, feet[1], frame);
+        match (ga, gb) {
+            (Some(x), Some(y)) => x.min(y),
+            (Some(x), None) | (None, Some(x)) => x,
+            (None, None) => return None,
+        }
+    } else {
+        0.0
+    };
     Some(At {
         v,
         feet,
         own,
-        frame: [e1, n.cross(e1), n],
+        frame,
         charts,
         poles,
+        tilt,
     })
 }
 
@@ -1708,7 +1791,7 @@ pub(super) fn widest(
 ) -> Option<Widest> {
     // Reader A is not read here: the widest ball stays on the faces' own charts, and a vanishing
     // face's sizing as it is (row PF2382, review finding 9).
-    let read = at_vertex(body, faces, surfaces, vertex, false).and_then(|at| {
+    let read = at_vertex(body, faces, surfaces, vertex, false, false).and_then(|at| {
         let (_, kappa) = meet_reach(
             at.surfaces(surfaces),
             at.own,
@@ -1716,6 +1799,7 @@ pub(super) fn widest(
             at.frame,
             allowed,
             [None; 2],
+            false,
         )?;
         Some((at.v, kappa))
     });
@@ -1734,6 +1818,43 @@ pub(super) fn widest(
         r: r.min(cap(bounds, body, vertex, v)),
         vanishing: true,
     })
+}
+
+/// The radius [`local`] sizes its ball at `vertex` to with no branch claim and no dropped
+/// run (module doc, "The ball": `max(allowed / sin t, min(4 x, cap / 2, 1 / (4 kappa)))`,
+/// cut to the cap), read over the plane `local` reads (the bisector of the normals). Sizing
+/// only (row `PF1541`: a floored crease's tubes are cut finer until their dropped runs lie
+/// within it, `band` module doc, "Floored sides"); `None` where it cannot be read
+/// (a face with no foot or normal there, or read by its pole factor), or where the faces
+/// part within the rim's least ball (`allowed / sin t`: no reach of their meeting sizes it,
+/// so a run's asks there find them apart).
+pub(super) fn ball_size(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
+    bounds: [&[Bound<'_>]; 2],
+    vertex: VertexId,
+    allowed: f64,
+) -> Option<f64> {
+    let at = at_vertex(body, faces, surfaces, vertex, true, true)?;
+    if at.poles.iter().any(Option::is_some) {
+        return None;
+    }
+    let (reach, kappa) = meet_reach(
+        at.surfaces(surfaces),
+        at.own,
+        at.feet,
+        at.frame,
+        allowed,
+        [None; 2],
+        at.tilt > 0.0,
+    )?;
+    #[allow(clippy::cast_precision_loss)]
+    let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
+    let cap = cap(bounds, body, vertex, at.v);
+    let least = allowed / rim;
+    let r = (4.0 * reach).min(0.5 * cap).min(0.25 / kappa).min(cap);
+    (r.is_finite() && r > least).then_some(r)
 }
 
 /// [`widest`]'s radius, and whether it was sized at a face vanishing at the vertex.
@@ -2928,8 +3049,15 @@ mod tests {
         let flat = plane(n0);
         let frame = [ruling, n0.cross(ruling), n0];
         let beat = 2e-5;
-        let Some((x, _)) = meet_reach([&flat, &cyl], [None, None], [o, o], frame, beat, [None; 2])
-        else {
+        let Some((x, _)) = meet_reach(
+            [&flat, &cyl],
+            [None, None],
+            [o, o],
+            frame,
+            beat,
+            [None; 2],
+            false,
+        ) else {
             panic!("both are graphs")
         };
         let want = (2.0 * beat * big_r).sqrt();
@@ -2947,13 +3075,44 @@ mod tests {
             frame,
             beat,
             [None; 2],
+            false,
         ) else {
             panic!("both are graphs")
         };
         let want = beat * ca / sa;
         assert!((x / want - 1.0).abs() < 1e-9, "{x:e} against {want:e}");
-        let Some((x, _)) = meet_reach([&flat, &flat], [None, None], [o, o], frame, beat, [None; 2])
-        else {
+        // Over the bisector of the two normals (row PF1541) each leans by a / 2 the other
+        // way: the gradients differ by 2 tan(a / 2), and the planes part by `beat` there.
+        let half = n0 + (n0 * ca + across * sa);
+        let mid = half * (1.0 / half.length());
+        let r = Vec3::from(
+            (ruling - mid * ruling.dot(mid))
+                .normalized()
+                .unwrap_or_else(|| unreachable!()),
+        );
+        let bisector = [r, mid.cross(r), mid];
+        let Some((x, _)) = meet_reach(
+            [&flat, &tilted],
+            [None, None],
+            [o, o],
+            bisector,
+            beat,
+            [None; 2],
+            true,
+        ) else {
+            panic!("both are graphs over the bisector")
+        };
+        let want = beat / (2.0 * fmath::tan(0.5 * a));
+        assert!((x / want - 1.0).abs() < 1e-9, "{x:e} against {want:e}");
+        let Some((x, _)) = meet_reach(
+            [&flat, &flat],
+            [None, None],
+            [o, o],
+            frame,
+            beat,
+            [None; 2],
+            false,
+        ) else {
             panic!("a plane is a graph")
         };
         assert!(x.is_infinite(), "{x:e}");

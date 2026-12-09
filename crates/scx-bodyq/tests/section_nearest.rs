@@ -16,6 +16,7 @@ use scx_bodyq::{
 };
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 /// Two surfaces given by closures: `nearest(k, p)` and `normal(k, p)`.
@@ -37,7 +38,7 @@ where
 
 fn found(r: Result<SectionNearest, BodyqError>) -> ([Point3; 2], f64) {
     match r {
-        Ok(SectionNearest::Found { points, gap }) => (points, gap),
+        Ok(SectionNearest::Found { points, gap, .. }) => (points, gap),
         other => panic!("not found: {other:?}"),
     }
 }
@@ -54,6 +55,27 @@ fn onto(p: Point3, on: Point3, m: Vec3) -> Point3 {
 
 /// z = 0 and z = 8 + x / 4, held to x = 0: (0, 0, 0) and (0, 0, 8), not the free pair that
 /// drifts to negative x; `along` of any length but zero is the same plane.
+/// Two parallel planes cut by a square-on section plane: a found answer is sampled, owing `Owed::SectionSettled`, never certified.
+#[test]
+fn a_found_answer_is_sampled_owing_its_section_proof() {
+    let nearest = |k: usize, p: Point3| Some(flat(if k == 0 { 0.0 } else { 3.0 })(p));
+    let r = nearest_in_plane(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::X,
+        1e-9,
+        &mut Pair(nearest, |_: usize, _: Point3| Some(Vec3::Z)),
+    );
+    let Ok(SectionNearest::Found { basis, .. }) = r else {
+        panic!("not found: {r:?}");
+    };
+    assert_eq!(
+        basis,
+        Basis::Sampled {
+            owed: Owed::SectionSettled
+        }
+    );
+}
+
 #[test]
 fn nearest_points_held_to_a_plane_stay_in_it_where_a_face_slopes() {
     let m = Vec3::new(-0.25, 0.0, 1.0) * (1.0 / 1.0625_f64.sqrt());

@@ -4682,6 +4682,13 @@ fn blend_metered(
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
     }
+    // a convex blend that would take all of the part between its rails somewhere along its
+    // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
+    // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's
+    // comes in `create_fillet_brep` after its trace and corners refuse
+    if let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)? {
+        return Err(refused);
+    }
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
@@ -8239,6 +8246,8 @@ impl Insert<'_> {
             self.close_gap_with(face, &pieces)?;
         }
         let free = joined_on(core::mem::take(&mut self.free_pieces));
+        // a two-ended sliver's far edge notched at the rails' crossings (row PF2361)
+        self.notched_slivers(&free, budget)?;
         // a closed round rolled over slight creases (row PF2075) writes its pieces itself
         // perf: such a round, refused before, now builds at 5.1x the pin's cost, nearly all in
         // certifying its five faces' nets (row SD218)
@@ -9715,6 +9724,44 @@ impl Insert<'_> {
             self.reloop(face, edge, pieces)?;
         }
         Ok(others)
+    }
+
+    /// Row `PF2361`: each two-ended sliver ([`crate::overflow`]'s `Notched`): its far edge is
+    /// notched at the two of the rail pieces' ends on it ([`Self::notch_at`]), so the pieces
+    /// on the face rolled onto fill the notch's gap as any piece does
+    /// ([`Self::splice_piece`]), and the face rolled off, which lost the rounded edge and the
+    /// notch's middle, is chained into its loops ([`Self::reloop`]): the consumed region
+    /// runs across it from the far edge to the rounded edge, so its two sides are two faces
+    /// (the pin's 21 faces on 17991#8).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the far edge is not crossed at exactly two piece ends;
+    /// [`InsertError::Loop`] where the face rolled off's loops do not close or turn as read.
+    fn notched_slivers(
+        &mut self,
+        free: &[FreePiece],
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        for n in self.rolls.notched().collect::<Vec<_>>() {
+            budget.charge(1)?;
+            let mut ends: Vec<VertexId> = free
+                .iter()
+                .filter(|p| p.0 == n.onto)
+                .flat_map(|p| p.2)
+                .collect();
+            ends.sort_unstable();
+            ends.dedup();
+            // the old vertex a piece joins, named by a refused notch
+            let v = free
+                .iter()
+                .find(|p| p.0 == n.onto)
+                .map(|p| p.3)
+                .ok_or(InsertError::Loop { face: n.onto })?;
+            self.notch_at(n.far, &ends, v, budget)?;
+            self.reloop(n.off, n.edge, Vec::new())?;
+        }
+        Ok(())
     }
 
     /// Splits crease edge `crease` at the two of the rails' vertices `ends` on it and takes

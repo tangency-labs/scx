@@ -8,6 +8,7 @@
 
 use scx_brep::{Brep, Document, Draft};
 use scx_check::{GapAt, largest_gap};
+use scx_num::cert::{Basis, Owed};
 use scx_testkit::bodies::{Kind, generate, loose};
 
 fn finish(d: Draft) -> Brep {
@@ -22,6 +23,13 @@ fn a_blocks_largest_gap_is_rounding() {
     let b = finish(generate(Kind::Block, 1, 1).unwrap().draft);
     let g = largest_gap(&b).unwrap();
     assert!(g.gap < 1e-9, "{g:?}");
+    // the samples are the pin's fixed set: the figure is sampled, never a bound
+    assert_eq!(
+        g.basis,
+        Basis::Sampled {
+            owed: Owed::GapSamples
+        }
+    );
 }
 
 #[test]

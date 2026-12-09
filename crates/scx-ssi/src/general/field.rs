@@ -185,8 +185,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
-    StallAt, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link,
-    off_pole, off_rim, range, rim, strict_sign,
+    StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp,
+    link, off_pole, off_rim, range, rim, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -513,12 +513,12 @@ fn trace_or_floors<'a>(
     let mut trace = Trace::new(cell, Some(wk.clone()));
     let first = trace.run(cell, SHARE, budget, stop);
     let paused = matches!(first, Ok(None));
-    let floors = |budget: &mut Budget| {
-        valley::piece(&cell.uv, &cell.g, wk, &margins(), budget, stop).map_err(Halt::Rule)
+    let floors = |budget: &mut Budget, knot: Option<usize>| {
+        valley::piece(&cell.uv, &cell.g, wk, &margins(), knot, budget, stop).map_err(Halt::Rule)
     };
     let tried =
         paused && !trace.met_saddle() && valley::likely(&cell.g, wk, cell.rules.b.coincident);
-    if tried && let Some(f) = floors(budget)? {
+    if tried && let Some(f) = floors(budget, None)? {
         return Ok(PieceOut::Floors(f));
     }
     let traced = match first {
@@ -528,8 +528,20 @@ fn trace_or_floors<'a>(
     };
     match traced {
         Ok(o) => Ok(PieceOut::Cell(o)),
-        Err(Halt::Stall(at)) if !tried => match floors(budget)? {
+        Err(Halt::Stall(at)) if !tried => match floors(budget, None)? {
             Some(f) => Ok(PieceOut::Floors(f)),
+            // A piece that stalls within the exact bound on or beside a knot line (row
+            // PF2444; the cell's nearest side that is no rim): its valley squares on that
+            // side are not left to the trace as crossings, which it could not follow there,
+            // but split on to floors where the surfaces are within the coincidence
+            // ([`valley::piece`]); the floors' fork on the knot line is proved at the end
+            // ([`knot_fork`]).
+            None if at.why == StallWhy::EdgeOn && at.knot.is_some() => {
+                match floors(budget, at.knot)? {
+                    Some(f) => Ok(PieceOut::Floors(f)),
+                    None => Err(Halt::Stall(at)),
+                }
+            }
             None => Err(Halt::Stall(at)),
         },
         Err(h) => Err(h),
@@ -1683,20 +1695,23 @@ fn placed_skipping(
 fn runs(
     out: &Out<'_>,
     chain: &Chain,
+    knot: Option<usize>,
     nodes: &mut Vec<Node>,
     crossings: &mut BTreeMap<usize, usize>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Run>, SsiError> {
     let placed = placed_skipping(out, chain, budget, stop)?;
-    runs_from(out, chain, placed, nodes, crossings, budget, stop)
+    runs_from(out, chain, knot, placed, nodes, crossings, budget, stop)
 }
 
 /// [`runs`] of `chain`'s vertices as placed: every vertex, or every one but the inner
 /// vertices of stretches proved past a side ([`placed_skipping`]), which give the same runs.
+#[allow(clippy::too_many_arguments)]
 fn runs_from(
     out: &Out<'_>,
     chain: &Chain,
+    knot: Option<usize>,
     placed: Vec<Placed>,
     nodes: &mut Vec<Node>,
     crossings: &mut BTreeMap<usize, usize>,
@@ -1778,6 +1793,13 @@ fn runs_from(
     let mut result = Vec::new();
     for (vs, ends) in pieces {
         let mut vs = past_poles(out, vs, periods, chain.sag, budget, stop)?;
+        // The chains at a knot line's fork (row PF2444) only.
+        if chain
+            .ends
+            .is_some_and(|e| knot.is_some_and(|k| e.contains(&Open::Node(k))))
+        {
+            on_seam_sides(out, &mut vs, periods);
+        }
         let mut jumps = seam_jumps(out, &vs, periods, chain.sag);
         // A loop's closing pair (its last vertex to its first) is one of its chords too: a
         // loop the trace started just past a seam crosses it there alone (PF2135: a bore's
@@ -2026,6 +2048,72 @@ pub(super) fn periods(fs: &Surface, fe: &Extent2d, tol: f64) -> [Option<f64>; 2]
         d.v.period()
             .or_else(|| (nurbs && across_v()).then_some(v1 - v0)),
     ]
+}
+
+/// Puts each run of vertices that lie on a seam of the field side within their bounds (not
+/// [`off_side`] of the extent's side there, the extent one period wide) on the side of the
+/// seam their nearest vertex off it takes, the one before them first, a period away where
+/// the foot was found on the other (row PF2444: the tangent of `offset_tube_flare` lies along
+/// the cylinder's seam, and its feet fell on either side of it by their rounding, so every
+/// other chord was cut there as a seam crossing, 533 branches for the pin's one). Asked for
+/// the chains of a knot line's fork only ([`knot_fork`]); other chains along a seam keep
+/// their cuts there, as before. A run all on the seam keeps its first
+/// vertex's side. A crossing of the seam keeps its jump: its vertices either side of the seam
+/// lie off it.
+fn on_seam_sides(out: &Out<'_>, vs: &mut [Placed], periods: [Option<f64>; 2]) {
+    let e = out.fe;
+    for (k, p) in periods.into_iter().enumerate() {
+        let Some(p) = p else { continue };
+        let (lo, hi) = if k == 0 {
+            (e.x_min(), e.x_max())
+        } else {
+            (e.y_min(), e.y_max())
+        };
+        if (hi - lo - p).abs() > gamma(4) * p.max(hi.abs()) {
+            continue;
+        }
+        let x = |v: &Placed| if k == 0 { v.q.x } else { v.q.y };
+        // The seam side a vertex lies on within its bound: 0 low, 1 high.
+        let on = |v: &Placed| -> Option<usize> {
+            let side = usize::from((x(v) - lo).abs() > (hi - x(v)).abs());
+            (!off_side(out, v, 2 * k + side)).then_some(side)
+        };
+        let seam: Vec<Option<usize>> = vs.iter().map(on).collect();
+        // The side each vertex off the seam sets: the low half of the extent or the high.
+        let half = |v: &Placed| usize::from(x(v) > 0.5 * (lo + hi));
+        let n = vs.len();
+        let mut i = 0;
+        while i < n {
+            if seam.get(i).copied().flatten().is_none() {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j < n && seam.get(j).copied().flatten().is_some() {
+                j += 1;
+            }
+            let want = i
+                .checked_sub(1)
+                .and_then(|b| vs.get(b))
+                .or_else(|| vs.get(j))
+                .map(half)
+                .or_else(|| seam.get(i).copied().flatten());
+            if let Some(want) = want {
+                for v in vs.get_mut(i..j).into_iter().flatten() {
+                    let (Some(side), c) = (on(v), if k == 0 { &mut v.q.x } else { &mut v.q.y })
+                    else {
+                        continue;
+                    };
+                    // A period away, kept in the extent: a foot a rounding inside the far
+                    // side lands a rounding past this one, which is the seam itself.
+                    if side != want {
+                        *c = (*c + if want == 1 { p } else { -p }).clamp(lo, hi);
+                    }
+                }
+            }
+            i = j;
+        }
+    }
 }
 
 /// The indices `k` where the field uv jumps by more than half a period from vertex `k` to
@@ -3550,6 +3638,237 @@ fn node_join(e: &Extent2d, abouts: &[Extent2d], chains: &[Chain], base: usize) -
     })
 }
 
+/// The fork floor's vertices moved, each along its line across the floor, to the zero of the
+/// field on the side of the crossing whose loose end is `end` (row PF2444): across the floor's
+/// square the field is strictly convex ([`knot_fork`]), so on each such line it has one zero
+/// either side of its least value, which the floor's vertex is beside, and the two signs are
+/// certified at the ends of the stretch it is bisected over. A vertex where they are not (by
+/// the node, where the field is within its rounding of zero along the whole line) stays the
+/// floor's own, within the coincidence, as does the first, the node. The crossing so follows the exact crossing, not the
+/// tangency, from the far line to the node: the floor lies up to the coincidence off the
+/// surfaces (5.4e-6 in the 2 thick case against the replacement's 5e-6), the zeros by their
+/// rounding.
+fn crossing_roots(
+    ns: &Surface,
+    form: &Implicit,
+    f: &valley::Fork,
+    end: Point2,
+) -> Vec<(Point2, f64)> {
+    let across = |p: Point2| if f.axis == 0 { p.y } else { p.x };
+    let at = |p: Point2, a: f64| {
+        if f.axis == 0 {
+            Point2::new(p.x, a)
+        } else {
+            Point2::new(a, p.y)
+        }
+    };
+    // The field's sign at `p`, where certified.
+    let sign = |p: Point2| -> Option<bool> {
+        let q = ns.point(p);
+        let g = form.local_value(form.local_point([q.x, q.y, q.z]));
+        if g.lo > 0.0 {
+            Some(true)
+        } else if g.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let Some(&(far, _)) = f.verts.last() else {
+        return f.verts.clone();
+    };
+    // Past the crossing's end by as much again: the zeros draw nearer the floor towards
+    // the node.
+    let reach = 2.0 * (across(end) - across(far));
+    // The first, on the knot line, is the node's, where the zeros meet.
+    f.verts
+        .iter()
+        .enumerate()
+        .map(|(k, &(p, e))| {
+            if k == 0 {
+                return (p, e);
+            }
+            let a0 = across(p);
+            let (Some(s0), Some(s1)) = (sign(p), sign(at(p, a0 + reach))) else {
+                return (p, e);
+            };
+            if s0 == s1 {
+                return (p, e);
+            }
+            let (mut lo, mut hi) = (a0, a0 + reach);
+            // Halved until the two ends are adjacent floats or the sign is not certified.
+            for _ in 0..1100 {
+                let mid = 0.5 * (lo + hi);
+                if mid == lo || mid == hi {
+                    break;
+                }
+                match sign(at(p, mid)) {
+                    Some(s) if s == s0 => lo = mid,
+                    Some(_) => hi = mid,
+                    None => {
+                        lo = mid;
+                        hi = mid;
+                    }
+                }
+            }
+            (at(p, 0.5 * (lo + hi)), e)
+        })
+        .collect()
+}
+
+/// The node a [`valley::Fork`] proves on its knot line, named `id`.
+struct KnotNode {
+    id: usize,
+    axis: usize,
+    fixed: f64,
+    span: [f64; 2],
+}
+
+impl KnotNode {
+    /// The node, where the floor end's enclosure `e` lies on its stretch of the knot line.
+    fn at(&self, e: &Extent2d) -> Option<usize> {
+        let (fixed, lo, hi) = if self.axis == 0 {
+            (e.x_min(), e.y_min(), e.y_max())
+        } else {
+            (e.y_min(), e.x_min(), e.x_max())
+        };
+        (fixed.to_bits() == self.fixed.to_bits() && lo >= self.span[0] && hi <= self.span[1])
+            .then_some(self.id)
+    }
+}
+
+/// The node on a knot line two traced crossings fork from beside a tangency (row PF2444,
+/// ruled 12-09, `offset_tube_flare`: a ruled extension runs tangent to a cylinder up to the
+/// knot line it shares with its face, and two crossings leave the tangency's end on the face's
+/// side so nearly side by side that the trace, whose field is within the exact bound between
+/// them, cannot follow them to it). Where the floors leave a [`valley::Fork`]:
+///
+/// - The field over the fork floor's piece, between the knot line and its far line, is
+///   strictly convex across the knot line over the stretch both floors' squares share there
+///   (its second partial strictly signed, past its rounding): along the knot line it has one
+///   critical point there, the exact floors' common end, and both floors' certified
+///   enclosures of where they meet the knot line lie in that stretch. That point is the node.
+/// - Each crossing's loose end is joined to the fork floor's far end, on the same line and
+///   the same square's edge ([`valley::fork`]: the field is within the coincidence between
+///   them), and runs along the floor to the node; the floor is no tangency of its own.
+///
+/// The crossings and the tangency all end at the node, the pin's Crossing, Crossing,
+/// Tangent. `None`, with nothing changed, otherwise: the floors are then refused as before.
+fn knot_fork(
+    ns: &Surface,
+    form: &Implicit,
+    ne: &Extent2d,
+    floors: &mut Vec<valley::Floor>,
+    chains: &mut [Chain],
+    id: usize,
+) -> Option<KnotNode> {
+    // The crossings' loose ends: (chain, at its first vertex, point).
+    let loose: Vec<(usize, bool, Point2)> = chains
+        .iter()
+        .enumerate()
+        .filter_map(|(k, c)| {
+            let [a, b] = c.ends?;
+            let mut out = Vec::new();
+            if a == Open::Loose {
+                out.push((k, true, c.verts.first()?.0));
+            }
+            if b == Open::Loose {
+                out.push((k, false, c.verts.last()?.0));
+            }
+            Some(out)
+        })
+        .flatten()
+        .collect();
+    let points: Vec<Point2> = loose.iter().map(|l| l.2).collect();
+    let f = valley::fork(ne, floors, &points)?;
+    let (lo, hi) = (f.fixed.min(f.far), f.fixed.max(f.far));
+    let [s0, s1] = f.span;
+    let (uv, across) = if f.axis == 0 {
+        (Extent2d::from_bounds(lo, s0, hi, s1)?, true)
+    } else {
+        (Extent2d::from_bounds(s0, lo, s1, hi)?, false)
+    };
+    let g = form.field(&Net::of(ns, &uv)?)?;
+    let second = if across {
+        g.deriv_v().deriv_v()
+    } else {
+        g.deriv_u().deriv_u()
+    };
+    strict_sign(&second)?;
+    let node = KnotNode {
+        id,
+        axis: f.axis,
+        fixed: f.fixed,
+        span: f.span,
+    };
+    if !f.meets.iter().all(|e| node.at(e).is_some()) {
+        return None;
+    }
+    for &i in &f.loose {
+        let &(k, first, _) = loose.get(i)?;
+        let c = chains.get_mut(k)?;
+        let [a, b] = c.ends?;
+        let other = if first { b } else { a };
+        let mut rest = std::mem::take(&mut c.verts);
+        if !first {
+            rest.reverse();
+        }
+        // The join on the far line: its chord's sag from the net surface besides the
+        // floor's own and the crossing's.
+        let d2 = c.d2.max(f.d2);
+        // The chords over the floor's lines and the join cut as finely as the crossing's own
+        // chords where it ended (the trace's spacing there): a floor's chords are spaced for
+        // the net side's bend alone. Both certify within the bar; the cut is the cheaper
+        // (row PF2444, measured: 15.9G instructions against 18.3G uncut on the 6 thick
+        // pair, 4.4G against 6.7G on the 2 thick). Each added vertex is placed, and its
+        // residual read, as every vertex's is.
+        let step = match (rest.first(), rest.get(1)) {
+            (Some(a), Some(b)) => (b.0 - a.0).length(),
+            _ => 0.0,
+        };
+        let mut verts = crossing_roots(ns, form, &f, rest.first()?.0);
+        verts.extend(rest.first().copied());
+        let mut out: Vec<(Point2, f64)> = Vec::new();
+        for w in verts.windows(2) {
+            let [(a, ea), (b, eb)] = w else { continue };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let n = if step > 0.0 {
+                ((*b - *a).length() / step).ceil().clamp(1.0, 65536.0) as usize
+            } else {
+                1
+            };
+            for i in 0..n {
+                #[allow(clippy::cast_precision_loss)]
+                let t = i as f64 / n as f64;
+                out.push((
+                    Point2::new(lerp(a.x, b.x, t), lerp(a.y, b.y, t)),
+                    ea.max(*eb),
+                ));
+            }
+        }
+        let net = out
+            .windows(2)
+            .chain(std::iter::once(&[*out.last()?, *rest.first()?][..]))
+            .filter_map(|w| match w {
+                [a, b] => Some(chord_net(a.0, b.0, d2)),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        out.extend(rest);
+        c.verts = out;
+        c.ends = Some([Open::Node(id), other]);
+        c.sag = c.sag.max(f.sag);
+        c.net = c.net.max(net);
+        c.d2 = d2;
+    }
+    floors.remove(f.floor);
+    Some(node)
+}
+
 /// Splits the crossing chains at the nodes the tangent chains' ends were joined at
 /// ([`node_join`]): at the vertex inside the node's square nearest the floor's end, both
 /// halves ending at the node, which the tangent chain shares (the pin's Crossing,
@@ -3926,7 +4245,7 @@ pub(super) fn traced(
                 else {
                     return Err(e);
                 };
-                let Some(f) = valley::piece(uv, &g, &wk, margins, budget, stop)? else {
+                let Some(f) = valley::piece(uv, &g, &wk, margins, None, budget, stop)? else {
                     return Err(e);
                 };
                 // A piece of touches only has no crossing to leave to the trace.
@@ -3951,17 +4270,29 @@ pub(super) fn traced(
     };
     // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
     let base = ports.len();
-    let tangent = if floors.is_empty() {
-        Vec::new()
+    let mut tangent = if floors.is_empty() {
+        Some(Vec::new())
     } else {
-        valley::chains(ne, &floors, |e| node_join(e, &abouts, &chains, base)).ok_or_else(|| {
-            let at = floors
-                .first()
-                .and_then(valley::Floor::first)
-                .unwrap_or_else(|| ne.mid());
-            unresolved_at(ns.point(at), tol)
-        })?
+        valley::chains(ne, &floors, |e| node_join(e, &abouts, &chains, base))
     };
+    // Floors refused: a fork on a knot line (row PF2444) is tried on them, else the refusal
+    // stands.
+    let mut knot_id = None;
+    if tangent.is_none()
+        && let Some(knot) = knot_fork(ns, &form, ne, &mut floors, &mut chains, base + abouts.len())
+    {
+        knot_id = Some(knot.id);
+        tangent = valley::chains(ne, &floors, |e| {
+            node_join(e, &abouts, &chains, base).or_else(|| knot.at(e))
+        });
+    }
+    let tangent = tangent.ok_or_else(|| {
+        let at = floors
+            .first()
+            .and_then(valley::Floor::first)
+            .unwrap_or_else(|| ne.mid());
+        unresolved_at(ns.point(at), tol)
+    })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
     let mut traced = Traced {
         touches: found,
@@ -4003,9 +4334,15 @@ pub(super) fn traced(
                 continue;
             }
         }
-        for (run, cuts, closed) in
-            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
-        {
+        for (run, cuts, closed) in runs(
+            &out,
+            chain,
+            knot_id,
+            &mut traced.nodes,
+            &mut crossings,
+            budget,
+            stop,
+        )? {
             if let Some(t) = rim_touch(&out, &run, cuts, closed, chain.sag, tol) {
                 if !traced
                     .touches
@@ -4054,9 +4391,15 @@ pub(super) fn traced(
         if chain.verts.len() < 2 {
             continue;
         }
-        for (run, cuts, closed) in
-            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
-        {
+        for (run, cuts, closed) in runs(
+            &out,
+            chain,
+            knot_id,
+            &mut traced.nodes,
+            &mut crossings,
+            budget,
+            stop,
+        )? {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
             let built = match prepared(&out, run, cuts, closed) {
                 Some((vs, ends)) => {

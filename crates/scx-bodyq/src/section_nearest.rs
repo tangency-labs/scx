@@ -12,7 +12,8 @@
 //! | `SectionNearest { Found, NoAnswer, OffSection, Unsettled }` | [`SectionNearest`], the same four |
 //! | ops `Body::closest_to_point`, `Body::face_normal_at_point` | [`closest_to_point`], [`face_normal_at`] |
 //!
-//! **Not a proof.** The points are settled by an f64 iteration: where each turn shrinks their
+//! **Not a proof.** [`SectionNearest::Found`] is [`Basis::Sampled`] owing
+//! [`Owed::SectionSettled`]. The points are settled by an f64 iteration: where each turn shrinks their
 //! move by a rate that does not grow as they close in (the sections of planes, of spheres and
 //! of cylinders cut square to their axes) the bound on what they still have to go holds; where
 //! a section's curvature changes along it, the two rates the iteration reads are a check, not
@@ -21,6 +22,7 @@
 
 use scx_brep::{Brep, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -51,6 +53,9 @@ pub enum SectionNearest {
         points: [Point3; 2],
         /// Their distance (mm).
         gap: f64,
+        /// How they were settled: always [`Basis::Sampled`] owing [`Owed::SectionSettled`]
+        /// (the iteration's rates are a check, not a proof of the nearest pair).
+        basis: Basis,
     },
     /// A surface with no nearest point, or no normal where one is needed.
     NoAnswer,
@@ -186,6 +191,9 @@ pub fn nearest_in_plane(
         let found = SectionNearest::Found {
             points: [a, b],
             gap: a.distance(b),
+            basis: Basis::Sampled {
+                owed: Owed::SectionSettled,
+            },
         };
         // a move within rounding of the points' coordinates is none: on parts turned off the
         // axes the points shake by that much at their nearest

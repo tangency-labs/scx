@@ -68,7 +68,15 @@ fn res() -> Resolution {
 
 /// `g` over `range` raised along `up` over `0..h`, leaning `slope` to its left.
 fn wall(g: Curve, range: (f64, f64), up: Vec3, slope: f64, h: f64) -> Surface {
-    let w = DraftWall::new(&g, ext(range.0, range.1), up, slope, ext(0.0, h), res()).unwrap();
+    let w = DraftWall::new(
+        &g,
+        ext(range.0, range.1),
+        up,
+        slope,
+        ext(0.0, h),
+        res().approx(),
+    )
+    .unwrap();
     Surface::Procedural(Arc::new(Procedural::new(w).unwrap()))
 }
 

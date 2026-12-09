@@ -540,6 +540,9 @@ pub(super) struct StallAt {
     pub(super) uv: Point2,
     pub(super) size: f64,
     pub(super) bbox: Option<Extent3d>,
+    /// The side of the cell (`s = 0`, `s = 1`, `t = 0`, `t = 1`) nearest the stalled square
+    /// that is no rim, a knot line between two pieces, where there is one.
+    pub(super) knot: Option<usize>,
 }
 
 /// How a cell's trace halts.
@@ -1086,6 +1089,20 @@ impl<R: Rules> Cell<'_, R> {
         }
         out
     }
+
+    /// The side of the cell nearest the square that is no rim of the traced extent (a knot
+    /// line between two pieces), if any: the side the square lies on, or the one it stalled
+    /// nearest (row PF2444, ruled 12-09: the trigger only chooses the question, the fork's
+    /// node is still proved; `offset_tube_flare` two thick stalls 1.1e-6 short of its knot
+    /// line in `u`, about two of the square's own sizes in space).
+    fn knot_side(&self, q: &Square) -> Option<usize> {
+        let [s0, s1, t0, t1] = q.grid();
+        let end = 1_u64 << MAX_LEVEL;
+        let gap = [s0, end - s1, t0, end - t1];
+        (0..4)
+            .filter(|&k| self.rim.get(k) == Some(&false))
+            .min_by_key(|&k| gap.get(k).copied().unwrap_or(u64::MAX))
+    }
 }
 
 /// How a square is taken.
@@ -1391,6 +1408,7 @@ impl<R: Rules> Cell<'_, R> {
             uv: self.uv_at([0.5 * (s0 + s1), 0.5 * (t0 + t1)]),
             size: self.size(q),
             bbox,
+            knot: self.knot_side(q),
         })
     }
 
@@ -3059,6 +3077,7 @@ impl Trace {
                     uv: cell.uv.mid(),
                     size: b.max_length(),
                     bbox: Some(b),
+                    knot: None,
                 }));
             }
             Assembled::Failed(failed, failed_nodes) => {
@@ -3282,6 +3301,7 @@ pub(super) fn link(
         uv,
         size,
         bbox: None,
+        knot: None,
     };
     // The ports in key order, read by position: the pairings below compare every pair.
     let entries: Vec<(PortKey, Port)> = ports.iter().map(|(k, v)| (*k, *v)).collect();

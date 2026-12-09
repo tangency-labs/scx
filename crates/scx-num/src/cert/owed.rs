@@ -99,5 +99,8 @@ owed_kinds! {
     CarriedRoundSampled = 171, "carried_round", "solidcore::blend::weld_bead::round_toe";
     WallsFold = 169, "walls_fold", "solidcore::sweep::loft_sections::folds::walls_fold";
     NoVolumeArea = 173, "no_volume_area", "none";
+    GapSamples = 174, "gap_samples", "solidcore::eval::agreement::largest_gap";
+    SectionSettled = 175, "section_settled", "solidcore::math::nearest_in_plane";
     SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent";
+    BandCutSections = 146, "band_cut_sections", "solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached";
 }

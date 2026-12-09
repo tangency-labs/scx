@@ -125,6 +125,25 @@
 //! up to [`MAX_FINER`] are tried for one that drops less; the first proved band is taken
 //! where none does. Sizing chosen from the geometry, not after a refusal.
 //!
+//! **Floored sides** (row `PF1541`, 15513's thickened loft walls: the offset nets' pcurves
+//! 0.018 mm off their boxes' sides, mm across, at an allowance of 1e-5). Where both sides of
+//! an edge are slanted so, every pair of pieces fails at every count, and the pair asked whole
+//! ran out its budget along the joint. Both pcurves then get tubes, which carry no slack; the
+//! images are linked through each other as for side bands where the accuracies need it (a
+//! tube's pieces are its pcurve's images moved across, so the link holds for either). The
+//! tubes drop a run at each end where another edge comes in, and at a smooth joint the run's
+//! asks meet the faces along it; so there finer counts up to [`MAX_FINER`] are tried while a
+//! run reaches past the ball its corner sizes where the faces' meeting sizes it
+//! (`corner::ball_size`), and the finest proved is taken. At a crease the faces part at first
+//! order and the run's asks find them apart anyway, as "Runs within the ball" has it; so too
+//! where they part within the rim's least ball (rig 16806's walls, left at their first count).
+//! Decided from the sides, not after a refusal. Only where both sides are floored: one
+//! floored side beside a provable one is asked whole as before. The accuracies are those
+//! measured again where they leave no band ("Measured edges", row `PF2436`): where that
+//! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
+//! linked through their images where those lie closer than the two accuracies together;
+//! where it leaves none, floored tubes are linked so and other tubes are asked whole.
+//!
 //! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
 //! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
 //! faces along the joint, where they touch (a flared loft's offset side plane against its
@@ -536,15 +555,15 @@ enum Kind<'a> {
     Tube(tube::Tube<'a>),
 }
 
-impl Side<'_> {
-    fn surface(&self) -> &Surface {
+impl<'a> Side<'a> {
+    fn surface(&self) -> &'a Surface {
         match &self.kind {
             Kind::Side { surface, .. } => surface,
             Kind::Tube(t) => t.surface,
         }
     }
 
-    fn pcurve(&self) -> &Curve2 {
+    fn pcurve(&self) -> &'a Curve2 {
         match &self.kind {
             Kind::Side { pcurve, .. } => pcurve,
             Kind::Tube(t) => t.pcurve,
@@ -706,6 +725,9 @@ struct Laid<'a> {
     span: (f64, f64),
     theta: f64,
     refused_unbanded: bool,
+    /// Both sides were floored side bands, tubed instead (row `PF1541`, module doc,
+    /// "Floored sides").
+    floored: bool,
     sides: [Side<'a>; 2],
 }
 
@@ -739,6 +761,8 @@ fn laid_along<'a>(
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
+    // Each side band's tube, kept where its side is floored (`floored` below).
+    let mut floored: Vec<Option<tube::Tube<'a>>> = Vec::with_capacity(2);
     // The edge's own and its end vertices' recorded accuracies, the terms of a face's
     // accuracy that do not depend on the use.
     let own = [
@@ -883,27 +907,34 @@ fn laid_along<'a>(
         // "check-undecided-6 slice 1").
         let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
         let slanted = (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed;
+        let tubed = tube::Tube {
+            face,
+            surface,
+            pcurve,
+            own: found.record(),
+            sense: if found.sense() == scx_num::frame::Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            },
+            reach,
+            bx,
+        };
         if off > width || ((narrowed || refused_unbanded) && slanted) {
             sides.push(Side {
                 acc,
                 pad,
                 ends: (ends, bx),
-                kind: Kind::Tube(tube::Tube {
-                    face,
-                    surface,
-                    pcurve,
-                    own: found.record(),
-                    sense: if found.sense() == scx_num::frame::Sense::Forward {
-                        1.0
-                    } else {
-                        -1.0
-                    },
-                    reach,
-                    bx,
-                }),
+                kind: Kind::Tube(tubed),
             });
+            floored.push(None);
             continue;
         }
+        // A side whose slack and accuracy reach the allowance on their own (`slanted`, the
+        // pcurve's certified offset from the side at the speed across): where both sides are
+        // so, every pair of pieces fails at every count (`proved`'s `floored`), so both get
+        // tubes instead (row `PF1541`, below).
+        floored.push(slanted.then_some(tubed));
         // Past the edge's ends the band's points are no image's, and the pieces' slack would
         // hold that shortfall at any count (a triangle's side in its box). So where the edge
         // stops short of the side's ends by more than the allowance allows, the band is cut
@@ -937,13 +968,30 @@ fn laid_along<'a>(
             },
         });
     }
-    let [a, b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
+    let [mut a, mut b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
+    // Two side bands both floored (row `PF1541`, 15513's thickened loft walls, the offset
+    // nets' pcurves 0.018 mm off their boxes' sides at an allowance of 1e-5): no count of
+    // pieces proves them, and the pair asked whole ran out its budget along the joint. Each
+    // pcurve gets a tube instead, which proves its pieces with no slack (module doc,
+    // "Slanted sides and narrow ends"). Decided from the sides before any piece is cut.
+    // perf: two tubes where the pair was asked whole, and at a smooth joint finer counts up
+    // to MAX_FINER (rig 15513 942.4e9 -> 995.8e9 instructions, undecided 8 -> 4; 16806
+    // 159.2e9 -> 158.2e9; docs/research/88 "check-undecided-14 slice 1").
+    let floored =
+        if let [Some(ta), Some(tb)] = <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
+            a.kind = Kind::Tube(ta);
+            b.kind = Kind::Tube(tb);
+            true
+        } else {
+            false
+        };
     Some(Laid {
         edge,
         curve,
         span: (t0, t1),
         theta,
         refused_unbanded,
+        floored,
         sides: [a, b],
     })
 }
@@ -965,6 +1013,7 @@ fn band_of(
         span: (t0, t1),
         theta,
         refused_unbanded,
+        floored,
         sides: [a, b],
     } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
@@ -972,8 +1021,23 @@ fn band_of(
     // against each other"): where that reaches the allowance the images are linked instead,
     // and where they cannot be, no count of pieces proves the bands.
     let least = least_of(a.acc, b.acc);
+    // Tubes are linked so only where both sides were floored (module doc, "Floored sides"):
+    // elsewhere a tube's pair is asked whole as before (`split_invariance` `dprism_none_round`:
+    // a round's tubes linked there leave a dropped run the asks do not decide).
+    let tubed = [&a, &b].iter().any(|s| matches!(s.kind, Kind::Tube(_)));
     let via = if least >= allowed {
+        if tubed && !floored {
+            return None;
+        }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
+    } else if floored {
+        // Floored tubes are linked through the images wherever that is the closer link, also
+        // where the refit accuracies ("Measured edges") leave the least bound just under the
+        // allowance: a tube's bound holds the link and its own accuracy, which the refit
+        // alone can leave past the allowance (15513's middle crease: 3.3e-6 and 3.4e-6
+        // against images 3.3e-6 apart).
+        Images::of(&a, &b, (t0, t1), closed, allowed, budget)
+            .filter(|v| v.gap < (Ivl::from(a.acc) + Ivl::from(b.acc)).lo)
     } else {
         None
     };
@@ -995,6 +1059,14 @@ fn band_of(
             dropped,
         ),
         Kind::Tube(_) => Strip::Tube(t, dropped, runs),
+    };
+    // At a floored crease, the ball each end's corner sizes (module doc, "Floored sides").
+    let smooth = theta.abs() >= core::f64::consts::PI - crate::SMOOTH;
+    let balls = if floored && smooth {
+        [edge.start().id(), edge.end().id()]
+            .map(|v| super::corner::ball_size(body, faces, surfaces, bounds, v, allowed))
+    } else {
+        [None; 2]
     };
     let mut first = None;
     // The first band proved only by dropping end pieces whose pairs fail (module doc,
@@ -1034,11 +1106,22 @@ fn band_of(
                             .zip(reach)
                             .any(|(&d, r)| r.is_some_and(|r| d > r))
                     });
-            if !short {
+            // A floored crease's run past its corner's ball (module doc, "Floored sides").
+            let past = tubes.iter().any(|(_, dropped, _, _)| {
+                dropped
+                    .iter()
+                    .zip(&balls)
+                    .any(|(&d, b)| b.is_some_and(|b| d > b))
+            });
+            if !short && !past {
                 taken = Some((n, tubes, stretches));
                 break;
             }
-            first.get_or_insert((n, tubes, stretches));
+            if balls.iter().any(Option::is_some) {
+                first = Some((n, tubes, stretches));
+            } else {
+                first.get_or_insert((n, tubes, stretches));
+            }
         }
         n *= 2;
     }
@@ -1060,7 +1143,6 @@ fn band_of(
         [a[0].max(b[0]), a[1].max(b[1])]
     };
     let reach = reach_of(&tubes);
-    let smooth = theta.abs() >= core::f64::consts::PI - crate::SMOOTH;
     let [ka, kb] = [&tubes[0].2, &tubes[1].2];
     let grade = |d: f64, k: usize, v: VertexId| {
         if !smooth || d <= 0.0 || k == 0 {
@@ -1414,9 +1496,10 @@ struct Images<'a> {
 }
 
 impl<'a> Images<'a> {
-    /// The link for side bands `a` and `b`; `None` where either is a tube, or the images are
-    /// not proved closer than the allowance less the smaller accuracy (no side's bound can be
-    /// within the allowance then).
+    /// The link for sides `a` and `b`, side bands or tubes (row `PF1541`: a tube's pieces are
+    /// its pcurve's images moved across, as a side band's are, so the link through the
+    /// images holds for either; taken for tubes only at floored sides, `band_of`); `None` where the images are not proved closer than the
+    /// allowance less the smaller accuracy (no side's bound can be within the allowance then).
     fn of(
         a: &Side<'a>,
         b: &Side<'a>,
@@ -1425,21 +1508,7 @@ impl<'a> Images<'a> {
         allowed: f64,
         budget: &mut Budget,
     ) -> Option<Self> {
-        let (
-            Kind::Side {
-                surface: sa,
-                pcurve: pa,
-                ..
-            },
-            Kind::Side {
-                surface: sb,
-                pcurve: pb,
-                ..
-            },
-        ) = (&a.kind, &b.kind)
-        else {
-            return None;
-        };
+        let (sa, pa, sb, pb) = (a.surface(), a.pcurve(), b.surface(), b.pcurve());
         // The images are the nets' (module doc, "Procedural nets"): the faces' lie within
         // both pads further apart.
         let pads = Ivl::from(a.pad) + Ivl::from(b.pad);

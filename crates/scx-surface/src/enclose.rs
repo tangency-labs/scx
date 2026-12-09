@@ -2007,8 +2007,15 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}")),
         ));
         let drafted = Procedural::new(
-            DraftWall::new(&flat, ext(0.0, 1.0), Vec3::Z, 0.2, ext(0.0, 3.0), res)
-                .unwrap_or_else(|e| panic!("{e}")),
+            DraftWall::new(
+                &flat,
+                ext(0.0, 1.0),
+                Vec3::Z,
+                0.2,
+                ext(0.0, 3.0),
+                res.approx(),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
         );
         let dirs = [Vec3::X, Vec3::Z, Vec3::new(0.3, -0.5, 0.8)];
         let swept = [coil, twisted].map(Procedural::new);
