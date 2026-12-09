@@ -70753,6 +70753,69 @@ Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::section
 + spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
 scx_boolean::geom::Operands::capture.
 
+## bool-pin-gaps-10 port slice 1 as built (12-06, area-bool-pin-gaps-10-1): a foot-placed span's run along a rim, proved by its feet (PF2549)
+
+- **Cause.** BPG9-1 placed a stage-2 span's samples on an analytic face by their surface feet
+  (ruled 12-09 (a)), so a lying piece whose feet are within the reach of a rim edge is read Along
+  it. The certificate (`runs_along`) still proved the piece in space, where it may stand farther
+  than the reach from the rim, so two pin-built cases owed `RunAlongSampled`:
+  - pt-25c28c24 (the clipped-sphere bore, z=-6, offset -1.25e-5): the bore's rim of radius
+    `8 - 1.25e-5` is 1.25e-5 from the sphere's rim in space, its foot on the sphere 7.5e-6 along
+    the meridian (`10 * 6 * 1.25e-5 / 100`);
+  - pt-668ff33a (issue_3012's filleted boxes): a line 0.01 long tangent to a fillet's rim arc in
+    the rim's plane, its far end 2.5e-5 off the cylinder; its feet are an arc of the rim itself.
+- **What.** New `scx_boolean::foot_along`: on a cylinder, cone, sphere or ring torus a point's
+  foot lies in its meridian half-plane at the profile foot of its `(rho, h)`, and a parallel meets
+  that half-plane in one point, so the foot's distance to the parallel is a function of `(rho, h)`
+  alone, greatest at a corner of the piece's `(rho, h)` box (affine along a line profile; a chord
+  monotone in each coordinate about a circle profile's centre outside the box). A line piece's box
+  is exact (height affine, distance from the axis convex); a circle piece about the axis has one
+  point (tilt and shift box it). The edge circle is read on its parallel with a bound on
+  `|E(t) - P(t)|`; an arc edge needs the piece's angles inside its interval (a point past an end by
+  `eps` costs `rho0 eps`). The bound with its rounding is compared with the edge's coincidence;
+  nothing is sampled. `faceface::foot_runs_along` takes this route for a stage-2 span (read
+  given) when the face, edge and piece are its kinds and the edge is a parallel within the reach
+  (a torus's tube circle is not); every other piece keeps `runs_along`. The route is chosen up
+  front from the kinds and the placement, so neither proof stands in for the other.
+- **Pin -> scx** (ledger note on `curve_piece_runs_along_edge`, state unchanged `ported`):
+  `classify_edge_interval`'s lying-interval run along -> `faceface::foot_runs_along` +
+  `foot_along::foot_along` for foot-placed spans; `runs_along` for the rest.
+- **Results.** booleans_pin_tests: pt-25c28c24 and pt-668ff33a built owing `RunAlongSampled` ->
+  built, owing nothing. pt-1c67c152's stale line `failed classify_point` re-blessed to what main
+  already lands, `refused shorter_than_resolution` (no change by this slice). The booleans corpus
+  is unchanged. A first cut read every edge circle as a parallel and the cone's height along its
+  frame z (not z turned by its sense), and an arc edge running against the axis read its angles
+  the wrong way: seven cases (3191, 3897, 3012-reversed, pt-0702a96a, pt-08fb8142, pt-39e634ef,
+  pt-877d4a29) went from certified to owing; each is now a unit test or excluded up front (3897's
+  edge is a torus tube circle), and none moves.
+- **Tests** (scx-boolean `foot_along::tests`, all against closed forms): the sphere rim (along at
+  1e-5 and 7.6e-6, not at 7e-6: the true foot distance 7.5e-6), a parallel at another height (not
+  along), the fillet line (along; raised 2e-5 or run 0.02 rad past the arc's start, not), an arc
+  edge running against the axis (pt-08fb8142), a reversed cone (pt-0702a96a; 2e-5 wider is
+  1.41e-5 along the generator, not along), a torus tube circle (not this proof), other kinds
+  (none). None removed.
+- **Cost** (instructions:u, op only, (101 runs - 1 run)/100, best of 3, one core; main -> head):
+  z=-6 off -1.25e-5 (pt-25c28c24) 14.59M -> 14.46M (-0.9%); z=-6 off 0 7.797M -> 7.800M (+0.03%);
+  z=-8 off 1.25e-5 (pt-1c67c152, refused both) 33.67M -> 33.65M. pt-668ff33a, the whole filtered
+  difftest run: 417.0M -> 379.0M (-9.1%): the closed form replaces a paired path.
+- **pt-1c67c152 (PF2239's last row) is not built here.** Numbers (z=-8, bore radius 6.0000125,
+  reach 1.0000000036e-5): the bore's bottom rim B is 7.5e-6 outside the sphere, its foot
+  9.99999e-6 along the sphere from the sphere's rim A (`10 * 8 * 1.25e-5 / 100`, less 7.5e-12), and
+  1.25e-5 from A in space; the true section S (cylinder and sphere, z=-7.999990625) is 9.4e-6 from
+  B and 1.56e-5 from A. Under ruling (a) B's feet are within the reach of A, so B runs along A (now
+  proved, before sampled) and the sphere stays bounded by A; but A is 1.25e-5 from the bore's wall,
+  so the wall keeps its own rim B, and A lying 1.25e-5 inside the bore's cap cuts an annulus of
+  the cap between them: a body whose 1.25e-5 piece at the seams is refused as shorter than its
+  reach. The pin's body (4 faces, 6 edges, 4 vertices, B as the sphere-wall edge) is the true
+  topology and is certifiable at the reach (B within 7.5e-6 of the sphere, the vertex at the
+  meridian's crossing 9.4e-6 from B), but it needs B kept as a cut on the sphere (its foot is on
+  the reach, so the foot reading says along) and the sphere strip between A and B, 1.0e-5 wide,
+  classified inside the bore (every point of it is within the reach of the bore's cap and wall,
+  so no point decides it). Neither follows from the current rules without either reading the
+  foot strictly inside the reach or a coincident-strip classification rule; left for a ruling.
+- sampled: none (two sites certified). retries: none. slow-downs: none measured (table); the
+  closed form runs in place of the paired path, never after it. solidcore bugs: none. pin-shape:
+  none.
 ## edge-band-trim-1 slice 1 as built (12-06, area-edge-band-trim-1-1): PF2541, measured trims for unbanded shared edges
 
 Beyond the pin (scx-check's corner balls have no pin counterpart, as in check-pole-read-3 slice 1 and
