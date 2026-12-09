@@ -66462,6 +66462,7 @@ Row PF1377 listed 12 pin-test fillet cases (after the six roll-overs, BW2-1) wit
   (-0.02%); t_rig `booleans/` 5,312.183G -> 5,312.268G (+0.002%).
 - sampled: none. retries: none. slow-downs: none measured (+0.002% on t_rig booleans/, noise;
   one box per wide edge per face's parts). pin-shape: none. solidcore bugs: none.
+
 ## contact-bounds-1 port slice 1 as built (12-06, PF1846)
 
 Branch `area-contact-bounds-1`. The pin's `query::contact::face_nurbs_radial_bounds` reads each Bezier piece's box, and
@@ -66491,6 +66492,39 @@ where the boxes leave a face unproved: a fixed order, not a retry after a refusa
 NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
+
+
+### face-accuracy-6 slice 2 as built (12-09, PF2329 S3: coincident corners; (a1e) re-measured)
+
+- `scx_boolean::points::coincident_corners` (PF1019: corners stage 4 will decide one) said it
+  makes stage 4's call but read `Parts::accuracy` (the whole rim) and `analytic::intersect`
+  with the two accuracies apart. It now reads stage 4's own: `contact::pair_accuracy` for the
+  pair and `Operands::closed_form` at their coincidence reach, so a rim record counts only
+  where the two faces meet and the plane pair is judged as stage 4 judges it.
+- `contact::Parts::off_vertices` is now `Face::accuracy()` itself (it recomputed the same
+  uses' pcurve bounds; one implementation).
+- Test: `points::corner_tests::corners_read_the_records_where_the_faces_meet` (a 0.2 block at
+  the origin, a unit block at 5e-4 along each axis with every edge away from that corner
+  recorded 1e-3: the corners are not one; with the corner's edges recorded too, they are).
+  Fails on the old reader (checked: it joined them). Removed: none.
+- Corpus: booleans corpus and booleans pin-test gates pass, no line moved; t_rig `booleans/`
+  the same as blessed.
+- Cost (instructions:u, one run, RAYON_NUM_THREADS=1): `booleans_corpus_progress`
+  2,955.732G -> 2,955.607G (-0.004%). Pin-test and rig totals not measured for this slice.
+- **(a1e) re-measured on FA6-1** (face accuracy skips a use's bound its edge's record already
+  holds; plumbed through `scx_brep::query::face_accuracy(t, rec)`, experiment only, not kept):
+  booleans corpus `booleans/21687-insert-intersect-chamfered-block-corner#7` still lands
+  worse, built truth -> `unsupported nurbs` (`Nurbs { B, Edge 15, Imprint }`, from a
+  `Defect(Loops)` on B face 11, the wall y = 0). With `Parts` also reading the narrowed
+  `Face::accuracy` it becomes `Defect(UndecidedSpan)` on B face 11. Pin-test gate and t_rig
+  `booleans/` pass under (a1e). Reading (not proved by a trace): A's vertical edge 0 stands
+  1.125e-5 off B11 along its whole length; at B11's narrowed reach (about the resolution) it is
+  off, within the chamfer edges' 4e-5 records near them it is on, and the pieces disagree. The
+  pin decides this pair by `planes_part` (faces parting by a band of their own tolerances,
+  88 "21687#7, diagnosed"), not ported. So (a1e) waits on that port; not taken.
+- sampled: none. retries: none. slow-downs: coincident_corners now runs `pair_accuracy` per
+  planar pair whose boxes meet (stage 4 runs it again); booleans corpus -0.004%.
+  pin-shape: none. solidcore bugs: none.
 ## repin-fillet-gaps-19 slice 1 as built (12-06: grazing rule, PF2423, ball offset dropped)
 
 Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing commit and -16's 12-09 amendment (rulings
