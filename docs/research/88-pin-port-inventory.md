@@ -68131,3 +68131,24 @@ patch's offset the reach is `1e-5 = 2b`, so the search can only decide a gap of 
   record or a measured one, the search's record as before; fails without the fix). The case itself is
   `shell_tight_corner::tight_corner_face_offsets_in_both_directions` with slice 1's knots (it passes on main either way).
 - retries: none. slow-downs: none (a search is skipped where a record is kept). sampled: none. solidcore bugs: none.
+
+## offset-fit-cert slice 1 as built (12-09, area-offset-fit-cert-1-1): the rank split by bends (PF2467)
+SolidCraft's random 14/14 loft shell spends most of its time in `approximate` over offset sources. Measured first:
+the final certified bounds there are 1.3 to 4.8 times the dense true error, so the certificate is not loose where
+the fit stops. The cost is one fit of a strongly twisted side's offset that took 26 rounds and 239 by 142 spans (210k
+of the op's 221k box bounds); the sampled search closes the same face at 67 by 66. Its rounds refined `u` from 6 to
+30 spans while the dense error did not move: the rank was split between the directions by the bound's own terms,
+`hu^2/8 sup|g_uu|` and `hv^2/8 sup|g_vv|`, and the enclosure of `g_uu` over the box carries `g_uuv` times the box's
+`v` width, which halving `u` does not shrink.
+- The rank (the first boxes' largest bound, at least the certified bound) is unchanged; only its split between `u`
+  and `v` moves. Each direction's share is now the geometric mean of the bound's term and the same term at the box's
+  centre alone (`hu^2/8 |g_uu(m)|`, from the mean-value form's centre jet, no new evaluation). The centre term alone
+  was tried too: it misled where `g_uu(m)` is near zero by chance (rail +7%); an arithmetic mix changed nothing.
+- No bound, aim, tolerance or retry changes: the knots move, every cell is certified as before.
+- Cost (whole op, instructions:u, one pinned core, before -> after): g1414 109.4G -> 89.1G (box bounds 221k -> 157k;
+  refused the same way before and after, PF2468); p1212 36.7G -> 34.7G; p1224 27.1G -> 26.2G; star14 59.5G -> 58.1G;
+  rail 556G -> 510G; notch 995G -> 985G; l3495 154.2G -> 154.5G (+0.2%); r16806 106.5G -> 109.0G (+2.3%); reg14 and
+  r3669 unchanged (their fits close in the first round, before any halving). Every case builds or refuses as before,
+  with the same face counts.
+- Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
+  about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
