@@ -104,8 +104,9 @@ use scx_surface::blend::{
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
-    PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
-    pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
+    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
+    SurfaceError, SurfaceKind, pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
+    spline_pcurve,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -6312,8 +6313,30 @@ fn projected(
     stop: &Stop,
 ) -> Result<(Curve2, f64), Off> {
     let Projected { res, tol, reach } = ask;
-    let pc = pcurve_of_projection(curve, surface, over, res, Length::from_mm(reach))
-        .map_err(|_| Off::Gap(None))?;
+    let pc = match pcurve_of_projection(curve, surface, over, res, Length::from_mm(reach)) {
+        Ok(pc) => pc,
+        // a NURBS or procedural support has no closed form: the row's pcurve is fitted by
+        // inversion on the support within the tolerance, as the pin drops its row onto its
+        // support (row `PF2527`: a twisted sweep's rail, on the sweep within `1e-13`, is
+        // parametrised `8.6e-6` apart from the net's row)
+        Err(PcurveError::NoClosedForm { .. }) => {
+            match spline_pcurve(
+                curve,
+                surface,
+                over,
+                PcurveAim::within(tol),
+                res,
+                budget,
+                stop,
+            ) {
+                Ok(f) => f.curve(),
+                Err(PcurveFitError::Exhausted(x)) => return Err(Off::Exhausted(x)),
+                Err(PcurveFitError::Stopped) => return Err(Off::Stopped),
+                Err(_) => return Err(Off::Gap(None)),
+            }
+        }
+        Err(_) => return Err(Off::Gap(None)),
+    };
     let gap = within(surface, &pc, curve, over, &[tol, reach], budget, stop)?.1;
     Ok((pc, gap))
 }
