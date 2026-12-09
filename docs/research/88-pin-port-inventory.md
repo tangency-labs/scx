@@ -66197,3 +66197,23 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## check-undecided-9 slice 1 as built (12-09, area-check-undecided-9-1): a side band cut short stops at the edge's end images (PF2420)
+
+scx-only; the pin has no band proof (it intersects each face pair whole), so no ledger row moves.
+- **Cause.** In rig `drafted-box-r36` #9, four of the shell's smooth joints (edges 56 and 62 among them) and four of the
+  part's (edges 10, 12, 16, 22) are side bands where the face's box runs on past the pcurve's end at the start vertex,
+  so the band is cut there (PF1629). The cut was taken at the pieces' interval enclosures of the pcurve. Through the
+  cylinder's chart these overshoot the pcurve's own end image by about 1.9 pieces' lengths at every count (`high`
+  12.6128 at 8 pieces down to 12.2391 at 512, against the end image 12.2354). The end piece's `over` then stayed at
+  about 3.7e-3 at 512 pieces, a slack of 1.0e-2 against an allowance of 1e-5. The pair failed at every count, was asked
+  whole and refused `Unresolved`.
+- **Rule.** At a cut end the stretch is the hull of the pcurve's images at the cut points. The along coordinate is
+  continuous in the parameter, so every value between those images is reached in some piece. Each piece's reach is cut
+  to that stretch and still covers it, and the strip past it is asked with the rest of the box (`Band::beyond`), as
+  for a short edge. The rule is decided from the enclosures before anything is asked. It adds no tolerance and no retry.
+- **Result.** All eight joints are proved at 16 pieces with nothing dropped. #9's undecided items go from 6 to 4; the
+  4 left are the class B pairs (PF2419: face 19's side band against face 28's rest, Nurbs vs tilted cylinder,
+  refused in `scx_ssi::general::field::traced`).
+- **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
+  of both box ends, is proved with no drops and the stretch at the end images. It failed before.
