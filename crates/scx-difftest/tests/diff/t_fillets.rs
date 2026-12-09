@@ -933,7 +933,7 @@ fn scx_opened(c: &Call) -> Land {
         Err(l) => return l,
     };
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -999,7 +999,7 @@ fn scx_built_from<T>(
     let o = open(&c.record).map_err(Land::Input)?;
     let (asks, opts) = asks(c, &o)?;
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -1804,7 +1804,7 @@ fn variants(c: &Call, maps: &[relations::Map]) -> Vec<(String, relations::Outcom
     let blend = |body: &Brep, m: &relations::Map| -> Result<Brep, String> {
         let (asks, opts) = asks(&scaled(c, m.scale), &o).map_err(|l| l.why())?;
         let doc = Document::default();
-        let settings = Settings::new().with_budget(BUDGET);
+        let settings = crate::proofs::settings(BUDGET);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         scx_blend::blend_with(body, &asks, &opts, &mut cx)
@@ -1899,7 +1899,7 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
         let o = open(&c.record).unwrap();
         let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
         let doc = Document::default();
-        let settings = Settings::new().with_budget(BUDGET);
+        let settings = crate::proofs::settings(BUDGET);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
@@ -1937,7 +1937,7 @@ fn the_slope_round_runs_on_along_the_line_to_where_its_rail_leaves_the_cove() {
     let o = open(&c.record).unwrap();
     let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
@@ -1966,7 +1966,7 @@ fn continuation_edges_on_rulings_are_exact_lines() {
     let o = open(&c.record).unwrap();
     let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
@@ -2360,7 +2360,7 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
     let o = open(&c.record).unwrap();
     let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
@@ -2442,7 +2442,7 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued() {
     let o = open(&c.record).unwrap();
     let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
@@ -2504,7 +2504,7 @@ fn cone_rib_with_side(side: fn(&Brep, scx_brep::FaceId) -> Brep) -> Option<(Brep
         .unwrap();
     let body = side(&o.body, cone);
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = scx_blend::blend_with(&body, &asks, &opts, &mut cx)
@@ -2639,7 +2639,7 @@ fn a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two() {
     let o = open(&c.record).unwrap();
     let (asks, opts) = asks(c, &o).unwrap_or_else(|l| panic!("{}", l.why()));
     let doc = Document::default();
-    let settings = Settings::new().with_budget(BUDGET);
+    let settings = crate::proofs::settings(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
