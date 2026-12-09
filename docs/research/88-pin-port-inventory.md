@@ -68521,6 +68521,12 @@ measured. solidcore bugs: none. pin-shape: none.
 - **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
 - **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
 - Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
+## split-cyl-1 slice 1 as built (12-09, area-split-cyl-1-1): the rim split at its rail is split-invariant (PF2353)
+
+- **What.** The split-invariance suite (PF2350, recipes after the blend-track split suite by @dudedagger42) holds `cylrim_at_rail_round` and `cylrim_at_rail_chamfer`: the cylinder of radius 15, height 20, its side split by the plane z = 17 (where the rail of the size-3 rim blend runs), the top rim rounded or chamfered 3. They were ignored as PF2353 gaps (AtSeam; the pin builds both, 4 faces, the unsplit volume). On main ad3854d3 both build the unsplit body: the closed-form volume to 1e-9, the unsplit area, Full-clean. The ignores are lifted; no code changes.
+- **Left on PF2353 (parity).** `cylrim_slant_side` round, chamfer and chamfer2, and `bossfoot_slant_cyl` round and chamfer are still refused `Geom AtSeam` on main; the pin refuses them too (TooLarge 2.24 and 2.49).
+- Tests: none added; two un-ignored. Removed: none. Mapping: none; no ledger row moves.
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
 ## mesh-cone-perf-1 slice 1 as built (2026-12-06): a cell holding a boundary point is Near at once (PF2449)
 
 No pin function moves: `scx_brep::boundary` (the face boundary tree behind `Face::side_of_cell`) is scx's own. Found
