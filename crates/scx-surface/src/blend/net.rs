@@ -173,6 +173,13 @@ pub enum Undecided {
     /// No certificate was tried: the net was built by the pin's sampled fit
     /// ([`Blend::to_nurbs_sampled`]), each span checked at its sample points only.
     Sampled,
+    /// No certificate was tried at the caller's choice ([`Proofs::Defer`], research 99, row
+    /// PF2482): the net was built by the pin's sampled fit ([`Blend::to_nurbs_deferred`]),
+    /// each span checked at its sample points only. Unlike [`Undecided::Sampled`] it is no
+    /// parity debt; the proof skipped is `Owed::BlendNet`'s.
+    ///
+    /// [`Proofs::Defer`]: scx_num::Proofs::Defer
+    Deferred,
 }
 
 impl Undecided {
@@ -185,6 +192,7 @@ impl Undecided {
             Self::Floor => "floor",
             Self::Budget => "budget",
             Self::Sampled => "sampled",
+            Self::Deferred => "deferred",
         }
     }
 }
@@ -1485,11 +1493,31 @@ fn feet_series(
 // ------------------------------------------------------------------- the stations
 
 /// How a net's spans are decided: by their certificates, or by the pin's sampled fit
-/// ([`Blend::to_nurbs_sampled`]).
+/// ([`Blend::to_nurbs_sampled`]), as parity debt or at the caller's choice
+/// ([`Blend::to_nurbs_deferred`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum How {
     Certified,
     Sampled,
+    /// The pin's sampled fit under [`scx_num::Proofs::Defer`]: decided as [`How::Sampled`],
+    /// each span [`Undecided::Deferred`]; the exact nets (revolved, walled) are kept as
+    /// under [`How::Certified`], since they prove nothing by refinement.
+    Deferred,
+}
+
+impl How {
+    /// Whether spans are decided by the pin's sampled fit, not by their certificates.
+    const fn samples(self) -> bool {
+        matches!(self, Self::Sampled | Self::Deferred)
+    }
+
+    /// Why a span decided by the sampled fit is not certified.
+    const fn unproven(self) -> Undecided {
+        match self {
+            Self::Deferred => Undecided::Deferred,
+            Self::Certified | Self::Sampled => Undecided::Sampled,
+        }
+    }
 }
 
 /// A span end: its station's feet parameters and the section's control points, as stored
@@ -1543,7 +1571,7 @@ fn knot(
 ) -> Result<Knot, NetError> {
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
-    if how == How::Sampled {
+    if how.samples() {
         return sampled_knot(blend, layout, t, &s, x, memo);
     }
     let ts = Ivl::from(t);
@@ -2303,6 +2331,34 @@ impl Blend {
         self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Sampled)
     }
 
+    /// [`Blend::to_nurbs_across`] under [`Proofs::Defer`] (research 99 §9.1a option (b),
+    /// ruled 12-09 from PF2492's measurement; row PF2482): the exact nets of
+    /// [`Blend::to_nurbs`] (a round of the revolution class, a walled round) as under
+    /// [`Proofs::Prove`], else the pin's sampled fit of [`Blend::to_nurbs_sampled`] (the pin's
+    /// `sampled_span_error` with "Certify geometry" off), each span [`SpanProof::Unproven`]
+    /// with [`Undecided::Deferred`] and its sampled distance. The net's knots differ from the
+    /// certified net's (another refinement rule), within the allowance at the sampled points;
+    /// the caller records the face's bounds as deferred (`Owed::BlendNet`,
+    /// [`BlendNet::deferred`]).
+    ///
+    /// [`Proofs::Defer`]: scx_num::Proofs::Defer
+    /// [`Proofs::Prove`]: scx_num::Proofs::Prove
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs_across`].
+    pub fn to_nurbs_deferred(
+        &self,
+        along: Extent1d,
+        joints: &[NetJoint],
+        tolerance: f64,
+        fit: NetFit,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendNet, NetError> {
+        self.nurbs_across(along, joints, tolerance, fit, budget, stop, How::Deferred)
+    }
+
     fn nurbs(
         &self,
         along: Extent1d,
@@ -2316,7 +2372,7 @@ impl Blend {
         // a round of the revolution class has its exact net (ruled 12-06, "exact rational
         // rounds, amended"), decided from the definition and the run before anything is
         // built; the sampled fit and the other fits keep the Hermite net
-        if how == How::Certified
+        if how != How::Sampled
             && fit == NetFit::Exact
             && let Some(net) = self.to_nurbs_revolved(along, tolerance)?
         {
@@ -2324,7 +2380,7 @@ impl Blend {
         }
         // a round between a plane and a wall extruded from its profile has its walled net
         // (row PF2149), decided from the definition and the run in the same way
-        if how == How::Certified
+        if how != How::Sampled
             && fit == NetFit::Exact
             && let Some(net) = self.to_nurbs_walled(along, tolerance, budget, stop)?
         {
@@ -2432,7 +2488,7 @@ impl Blend {
         // a sampled net proves nothing across a joint: its spans owe no spread
         let owed = match how {
             How::Certified => joints_owed(self, layout, at.all())?,
-            How::Sampled => Vec::new(),
+            How::Sampled | How::Deferred => Vec::new(),
         };
         let mut done: Vec<Laid> = Vec::new();
         for (k, (b, run)) in regions.iter().enumerate() {
@@ -2791,7 +2847,7 @@ fn decide(
         if !out_of_budget && budget.charge(1).is_err() {
             out_of_budget = true;
         }
-        if how == How::Sampled {
+        if how.samples() {
             // the pin's sampled fit: a span is kept where its sample points are within
             // the allowance, else halved
             let s = sampled(blend, layout, &p.lo, &p.hi, memo);
@@ -2816,7 +2872,7 @@ fn decide(
                 &p.hi,
                 SpanProof::Unproven {
                     sampled: s,
-                    why: Undecided::Sampled,
+                    why: how.unproven(),
                 },
             ));
             continue;
@@ -3294,6 +3350,7 @@ fn how_of(claims: &[SpanClaim]) -> Option<How> {
             // a sampled distance not reached is infinite
             SpanClaim::Unproven { sampled, why } if sampled >= 0.0 => match why {
                 Undecided::Sampled => How::Sampled,
+                Undecided::Deferred => How::Deferred,
                 _ => How::Certified,
             },
             // a closing piece runs on from either
@@ -3877,20 +3934,39 @@ impl BlendNet {
     /// sampled (`Owed::TraceAtSeam`). `None` for a certified net.
     #[must_use]
     pub fn sampled(&self) -> Option<f64> {
-        (self.how == How::Sampled).then(|| {
-            self.spans
-                .iter()
-                .map(|s| match s.proof {
-                    SpanProof::Unproven { sampled, .. } | SpanProof::Closing { sampled, .. } => {
-                        sampled
-                    }
-                    SpanProof::Certified { bound } => bound,
-                })
-                .fold(
-                    0.0_f64,
-                    |m, x| if x.is_nan() { f64::INFINITY } else { m.max(x) },
-                )
+        (self.how == How::Sampled).then(|| self.largest_sampled())
+    }
+
+    /// Where the net was built under [`scx_num::Proofs::Defer`] ([`Blend::to_nurbs_deferred`])
+    /// by the sampled fit: the largest of its spans' sampled distances, an estimate, not a
+    /// bound, and the basis a record of it carries ([`Basis::Deferred`], the span
+    /// certificates skipped). `None` for a net built otherwise, an exact net built under
+    /// Defer included.
+    #[must_use]
+    pub fn deferred(&self) -> Option<(f64, Basis)> {
+        (self.how == How::Deferred).then(|| {
+            (
+                self.largest_sampled(),
+                Basis::Deferred {
+                    owed: Owed::BlendNet,
+                },
+            )
         })
+    }
+
+    /// The largest of the spans' sampled distances (a certified span's bound where one is
+    /// certified); infinite where one is not a number.
+    fn largest_sampled(&self) -> f64 {
+        self.spans
+            .iter()
+            .map(|s| match s.proof {
+                SpanProof::Unproven { sampled, .. } | SpanProof::Closing { sampled, .. } => sampled,
+                SpanProof::Certified { bound } => bound,
+            })
+            .fold(
+                0.0_f64,
+                |m, x| if x.is_nan() { f64::INFINITY } else { m.max(x) },
+            )
     }
 
     /// Whether the net's control points stand more than [`FAR_REACH`] times their extent

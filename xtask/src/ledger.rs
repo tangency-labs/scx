@@ -384,7 +384,15 @@ impl<'a> Visit<'a> for Scan {
     /// `Basis::Deferred { owed: Owed::X }`: a deferred site. Its `owed` must name the kind
     /// there: one passed in from elsewhere would be counted as a Sampled site.
     fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
-        if e.path.segments.last().is_none_or(|s| s.ident != "Deferred") {
+        // another type's `Deferred` variant (`NetProof::Deferred`, which carries a basis) is no
+        // site of its own
+        let segs: Vec<_> = e.path.segments.iter().map(|s| &s.ident).collect();
+        let basis = match segs.as_slice() {
+            [.., b, d] => *d == "Deferred" && *b == "Basis",
+            [d] => *d == "Deferred",
+            [] => false,
+        };
+        if !basis {
             visit::visit_expr_struct(self, e);
             return;
         }
@@ -922,6 +930,11 @@ mod tests {
         assert_eq!(passed.errors.len(), 1);
         let other = scanned("fn f() { queue.defer(Owed::A); }");
         assert!(other.deferred.is_empty() && other.sites.contains_key("A"));
+        // another type's `Deferred` variant (a net's proof carrying a basis) is no site
+        let net = scanned(
+            "fn p(b: Basis) -> NetProof { NetProof::Deferred { estimate: 1.0, basis: b } }",
+        );
+        assert!(net.errors.is_empty() && net.deferred.is_empty() && net.sites.is_empty());
     }
 
     #[test]
