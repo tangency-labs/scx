@@ -69078,3 +69078,57 @@ Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_
 - **Tests.** `march::each_closed_curve_is_one_branch` gains the Rim-Rim arm. None removed.
 - **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails-6 port slice 1 as built (12-09, PF1664 close-out; PF2526, PF2527 found)
+
+**Gap.** On main, PF1664's own cases and its later rows all build: cylinder, sphere,
+net-round, NURBS and procedural T (PF2059, PF1987, PF2045). What was left was the T kinds no
+case reached: a sweep, in-volume or offset T, and the PT67h fill on a procedural T. Ruling
+12-09 (b) amended asked what the pin's `calc_rail_rail_interpolation_with_solvers` does on
+each.
+
+**Pin probe (ba1011fe0d).** The pin reads T through `with_nurb`.
+- Offset T: the pin's offset of a B-spline face is a B-spline, so the pin's T is NURBS and it
+  builds.
+- In-volume, curve-bounded and Step T: `with_nurb` gives None, and the pin refuses
+  `MateFaceSurfaceNotBSpline`. scx builds these through `Procedural::fit_over`, so here scx
+  goes beyond the pin.
+- Sweep T: the pin's T is a B-spline, and it builds.
+
+**What scx does.**
+- Offset T, bulge 0.8, d 0.5: K 0.3 and K 1.0 build, within 1e-5 of the pin (4.2e-6 and
+  5.9e-6) and clean under the Full check. The pin's own check finds its K 0.3 body invalid.
+- Twisted sweep T, twist 0.1:
+  - K 1.0 builds, at 899.330444751867. The pin's 899.349563507793 fails the pin's own check
+    (2.1e-5 over), so the test asserts scx's own value.
+  - K 0.3: the pin builds 898.330385663955 (valid). scx refuses at the corner's twist system,
+    `TwistsIncompatible`, residual 3.37e-7 against the bar 1e-8 x scale = 6.97e-8. This is
+    PF2526.
+- PT67h on the sweep, every edge 1.0 or 1.5: the pin builds 880.391891145413 /
+  851.580071611985 (44 faces, valid). scx refuses before the corner, in the rail trace
+  (`RailOff`, reach 5.2e-6 / 6.9e-6). This is PF2527.
+
+**What was tried for PF2526.**
+- At the corner, B's and A's normals agree with T's definition to 7e-14.
+- Option (a), accepted conditionally: refit B's round from its blend definition over the
+  corner's knot window (`Blend::to_nurbs`, within 5e-12; the face net was 9.7e-10), with the
+  gap recorded as the edge's standoff. It left the residual unchanged at 3.37e-7. The cause
+  is not the round's net accuracy, so the change was reverted under the ruling's fallback
+  (c). The next step for PF2526 is the twist system itself (`exact_fill` equations, the
+  sweep T's chart second derivatives).
+
+**Tests (scx-difftest t_blend_replay, added).**
+- `a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume`
+- `a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1`
+- `pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_is_refused`
+- `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_is_refused_at_a_rail`
+
+The last two assert the refusals and flip to the pin's volumes when their rows are fixed.
+None removed.
+
+**Cost.** No kernel code changed, so there is no added work.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's own check
+rejects its offset K 0.3 and sweep K 1.0 bodies; noted, not catalogued). pin-shape: none.
+Mapping: `calc_rail_rail_interpolation_with_solvers` stays partial. Left: PF2526, PF2527, and
+Hermite / eased G2 / 4x2 non-Mate as before.
