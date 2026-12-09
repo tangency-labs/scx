@@ -67584,6 +67584,77 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+## repin-blend-box-1 slice 1 as built (12-06): PF2192 blend-split-face-box
+
+Pin #26899 (pin ba1011fe0d) moved the boolean apart test's face box into `query::face::p1::proved_face_box`, made it
+cover the tolerances a later trim on a scratch copy can raise, used it for the fillet's split-face box (#2811's saving),
+and made `rail_is_apart_from` cover every parameter `should_swap_faces` evaluates. The PR added no tests.
+- `query::face::p1::proved_face_box` -> replaced by `scx_brep::Face::bounding_box` (`query::face_box`): the face's
+  certified box grown by its rim accuracy (the face, its edges and their end vertices) and the resolution zone. scx
+  keeps every trim in the body's records, so the pin's growth for trims made later has no case.
+- Its callers stay as ruled: `TargetTopologyChanges::new_face_box`, `rail_is_apart_from` and
+  `should_swap_faces_apart_from` are not-needed (one Draft, no post-split reclassification pass); boolean apart is
+  replaced by `pairs::face_pairs` box pruning.
+- Verified on main: no pin test to run; `hole_rims_far_apart` (#2811) passes. Test added:
+  `scx-brep/tests/brep_pin.rs::a_face_s_box_holds_its_rim_within_their_records` (block and cylinder, one edge recording
+  1e-3 and its vertex 2e-3: each face using the edge holds the edge's points and the vertex at least that far inside
+  its box). Removed: none.
+sampled: none. retries: none. slow-downs: none (no kernel code changed). solidcore bugs: none. pin-shape: none.
+## repin-check-mesh-1 slice 1 (PF2188, mesh-level-smooth-normals) as built (12-06)
+
+Pin ba1011fe0d #27399, `solidcore-tess` `simplify.rs`: a simplified display level lit smoothly. Verified first: scx had no
+corner normals on a level (`scx_mesh::Level` is a `TriMesh`), so all four pin tests had no scx entry point.
+- `simplify::Level::smoothed -> scx_mesh::Level::smoothed` (whole). Returns `scx_mesh::LitMesh` (three vertices per
+  triangle, each with a unit normal). Smoothing fans by union-find over the corners of triangles that share an edge and
+  turn by less than 35° (the pin's `CREASE_COS`); one area-weighted summed normal per fan; a component under 1e-9 made
+  exactly zero (the pin's constant, now `AXIS_NOISE`); a triangle with no area left out. Not needed: the pin's skips of an
+  index out of range and of an edge shared by more than 16 triangles, since a `TriMesh` is manifold with every index in
+  range. A triangle's direction comes from `Vec3::length_and_unit` (any finite length, as the pin's local `unit`).
+- `simplify::root -> scx_mesh::levels::root` (whole, private).
+Tests (`scx-mesh/tests/levels.rs`): ported `a_fan_of_gently_turning_triangles_has_one_normal_at_its_centre` (plus the
+fan normal against its closed form, the telescoped sum of the four facet normals),
+`a_small_triangle_with_an_area_is_kept_when_smoothed`, `a_crease_stays_sharp_when_smoothed` (its no-area triangle is
+three collinear points: a `TriMesh` refuses a repeated vertex), `a_flat_top_with_rounding_noise_is_lit_exactly_along_its_axis`;
+new `a_cubes_corners_keep_their_faces_axis_normals` (closed form). Not portable here:
+`flat_facets_are_flat_whatever_the_sign_of_a_zero_normal` tests the pin's `Mesh::is_flat_lit`, not in this group. Removed:
+none. Cost: new op, nothing existing calls it; no scx caller until the viewport swap. sampled: none. retries: none.
+slow-downs: none. solidcore bugs: none. pin-shape: none.
+## fast-mode-1 port slice 1 as built (12-06): fast mode F1 plumbing (PF2479)
+
+Design: research 99 (F0, with its adversarial review in §9). The pin's Certify Geometry off mode
+(#25181 and its sites) gets an scx carrier and marking, with no site converted:
+- `scx_num::cert::Proofs { Prove (default), Defer }`, re-exported by `scx_brep::op`;
+  `Settings::proofs` / `with_proofs`; `Cx::proves()`; `Cx::defer(owed) -> Basis` (notes the
+  deferral in the scratch).
+- `Basis::Deferred { owed }`; `Basis::deferred()`, `Basis::owes()`; `Basis::join` gives
+  Sampled over Deferred over the rest.
+- scx-record basis code 5 (`deferred <owed>`); the content hash word 5.
+- `Scratch::memo_under(key, input, proofs)`: an entry whose fill deferred a proof (the
+  scratch's deferral count moved between lookup and keep, or the fill read a deferred entry)
+  is read only by a Defer lookup; `Scratch::memo` is the Prove lookup, so its four callers are
+  unchanged.
+- `op::deferred(&Brep) -> Vec<(Entity, Owed)>`, like `sampled_warnings`.
+- `cargo xtask sampled-ledger`: sites inside `Basis::Deferred { .. }` or `cx.defer(..)` are
+  listed in a second section, "Deferred proofs", and leave the Sampled counts alone; a kind
+  given both ways, or a `Basis::Deferred` that names no kind, is a fault.
+- Transform and deform keep a Deferred record as they keep a Sampled one (`owes()`).
+No pin function is ported, so no ledger row moves. Under Prove every result is unchanged: no
+code path produces a Deferred basis.
+Tests: `scx-num` cert `deferred_joins_below_sampled_and_above_the_rest`; `scx-brep` op
+`a_deferred_memo_entry_is_never_read_by_a_prover`; `scx-brep/tests/sampled.rs`
+`a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark`; `scx-record/tests/body.rs`
+`deferred_records_round_trip_with_their_skipped_proof`; xtask ledger
+`a_deferred_site_is_listed_apart_from_the_sampled_tier`. Removed: none.
+sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+### PF2184 sketch-projection-pieces port slice 1 as built (12-06, repin-sketch-gn-1)
+
+**Verify first.** The pin's `a_merged_spline_cuts_back_into_its_saved_pieces` (#27512) gained a re-read part: the same ellipse on 37 stations instead of 40 has no knot near the saved joint at station 25. scx's `split_spline_at` cut only at a knot near a point, so that part returned `None` on main.
+
+**Mapping.** `solidcore::curve::spline_projection::split_planar_at -> scx_planar::sketch_projection::split_spline_at (whole)`. A point of `at` that no interior knot passes within `rel (1 + extent)` now cuts the curve at its nearest point inside the domain when that is within the same distance, by knot insertion (`NurbsCurve::split`), as the pin. The pin finds the point by 16 samples a span and 40 Gauss-Newton steps; scx takes the certified nearest point (`Curve::invert_within` on the curve lifted to height zero, a branch and bound over its Bezier pieces), so a curve that comes back near the joint elsewhere cannot cut at a local foot. Unmetered (the pin's search takes no budget; the certified one ends). The lifted curve is built once per call, only when a point misses every knot.
+
+**Tests.** `scx-planar/tests/sketch_projection.rs::a_saved_joint_no_knot_passes_cuts_at_its_nearest_point`: the pin's re-read part (its `hermite_ellipse` ported), plus truth on the 37-station curve: a point of the curve between knots cuts at its own parameter, one moved off along the normal by half the distance cuts at the same foot, one moved by twice the distance cuts nothing. Removed: none.
+
+sampled: none (the nearest point is certified). retries: none. slow-downs: none on a point at a knot (unchanged path); a point off every knot now runs the certified inversion where main returned `None`. solidcore bugs: none. pin-shape: none.
 ## repin-group-next-1 slice 1 as built (12-06): PF2196, group crossing-ends-runs
 
 Verify first, no code. The group's two functions (pin ba1011fe0d, #16831 with the review #28058) were already taken by
@@ -67711,6 +67782,40 @@ sampled: none. retries: none (the limit-refused edge is not tried again: the sna
 planned once, and the refusal stands unless that snap is kept). slow-downs: vertex_clearance on
 bodies with a vertex at or past the ratio limit, +0.95% and +1.4% on the two refused tests (over
 the 0.5% bar, declared). solidcore bugs: none. pin-shape: none.
+
+## repin-snap-ends-2 slice 2 as built (12-09, PF2161): snapped edges on faces that are not planes
+
+What was left of #25631 after slice 1: a snapped edge on a face that is not a plane was refused
+(`EndKind`), and a record's stale pcurve at the snapped vertex on a NURBS face was left.
+- `scx_repair::snap::snap_edge` splits an edge's uses into plane uses (pcurves written there as
+  before: exact) and other faces; the new curve's gap from each other face is certified
+  (`curve_surface_gap`) and enters the edge's need with the plane gaps.
+- `snap::refit` (new, the pin's `rebuild_edgeuse_trim` off planes and its loop trim rebuild at
+  the vertex): each such face is written again by the draft's writer, `Draft::fitted_loops`
+  (exact form where one exists, else a certified B-spline fit), for the snapped edges' uses and
+  each use at the vertex whose record pcurve carries a bound past the zone (held by the
+  vertex's raised reach, which the snap lowers); every other use is kept as given (`Given`).
+  A writer refusal, or a fit unproven or past its edge's reach and the zone (the writer's
+  raise), is `HoldCause::EndPcurve` (new). The snap is kept only when the draft finishes and the
+  vertex is clear, which replaces the pin's loop failure counts before and after.
+- `EndKind` now means only a curve that is neither a line nor a clamped NURBS curve.
+- Carried here from slice 1's ruling: the deferred-Limit comment ("one planned snap, and the
+  refusal stands otherwise") and the SD270 `// perf:` note at the vertex clearance.
+Left (ledger partial): the pin's pass 4c on a NURBS face with no snap (a stale record pcurve
+held by its use bound is a valid body in scx); a non-plane face at the vertex that no snapped
+edge bounds is not rewritten (its uses at the vertex keep their pcurves; finish refuses the
+snap if they no longer meet the lowered vertex, `VertexFinish`).
+Tests (`scx-repair/tests/snap_ends.rs`): `an_end_on_nurbs_faces_is_snapped_and_its_pcurves_written_again`
+(a line on three NURBS faces), `a_stale_trim_at_the_snapped_vertex_on_a_nurbs_face_is_written_again`
+(the pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`, here at a snapped vertex on
+a NURBS face), `nurbs_ends_off_a_vertex_on_planes_are_snapped` (the NURBS branch on planes, test
+gap line 1, with degree-1 forms rather than a degree-2 arc), `a_nurbs_end_on_nurbs_faces_is_snapped`.
+Removed: none. Test gap line 2 (NotClear/VertexLimit refusals) still open.
+sampled: none (fits are certified; an unproven one is refused). retries: none in this diff; the
+writer's own fit loop (`Fitter::fit`, widening once by a certified off-surface gap) is existing
+scx-brep code reached here. slow-downs: new work only on snaps with a non-plane face (a gap
+bracket and a face rewrite per face); main refused those (EndKind), so there is no main figure.
+solidcore bugs: none. pin-shape: none.
 ## repin-step-half-rim-1 slice 1 as built (12-06, area-step-half-rim-1): a half rim with no curve is the half its loops leave (PF2172)
 
 - **Verify first** (main 3e7fd7bd3, the group's pin tests in scx form):
@@ -67980,3 +68085,22 @@ The PR's three kernel cases, on main already: `24512-round-disc-rim-ends-where-a
 Tests: `scx-blend/tests/round_end_wall_in_two_faces.rs` (1, the pin test, ported). Removed: none.
 Cost: the test's blend, 11.5 s wall under nextest (most of it the check and volume); no code changed, so no op cost moved.
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## repin-datum-shell-1 port slice 2 as built (12-06, PF2190): a split sphere's rim in a chain of arcs
+
+Pin PR #27161 (Shell: a sphere split with Split Body, notched across its seam, shells closed), group shell-split-sphere
+(1 row, 104 loc). Verified first: the pin's four tests, carried to scx, build on main 3e7fd7bd to the pin's hand values
+with no code change, so the slice is tests and ledger only.
+- `pin offset::offset_executive::periodic_boundary::rim_chain_cut -> scx_offset::seams::clear (replaced by scx design)`:
+  the pin offsets the sphere on its own seam and, when the offset loses that seam, rebuilds the boundary by cutting the
+  closed rim between the two roots (#22792), now also a rim that is a closed chain of edges (#27161). scx turns every
+  wrapping face's seam clear of its loops before the offset (`scx_brep::seam`, research 80 SE1b), so no offset loses its
+  seam and no rim is cut; a rim of several edges is carried by the turn.
+- scx's Split Body cut (intersection with a box above z = -240) leaves the floor rim one closed edge, where the pin's
+  leaves two arcs; the tests put the pin's joint (a quarter turn from the seam) on it with `scx_local::split_edge` so the
+  rim is the pin's chain.
+Tests (ported, `scx-offset` `repin_shells`): `..._with_its_rim_in_two_arcs` (also the kept-above cut with no joint),
+`..._with_its_rim_in_three_or_four_arcs`, `..._with_a_rim_edge_wholly_cut_away` (both sides of the seam's foot, and no
+cavity floor vertex within a degree of the split). Each asserts the body and shell hand values (1e-9), a Solid check
+and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
+`split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
+none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

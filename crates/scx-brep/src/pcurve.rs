@@ -999,7 +999,7 @@ pub fn turns_past_check(
 fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
     r.filter(|r| match &r.basis {
         Basis::Certified(c) | Basis::Unproven(c) => !matches!(c.claim, Claim::EndsAtVertex(_)),
-        Basis::Measured | Basis::Stated | Basis::Sampled { .. } => true,
+        Basis::Measured | Basis::Stated | Basis::Sampled { .. } | Basis::Deferred { .. } => true,
     })
 }
 

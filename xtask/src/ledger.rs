@@ -16,6 +16,12 @@
 //!   `built sampled` and `owed=X`;
 //! - for a kind with no site, why it stays: the text after `Unused: ` in the variant's doc.
 //!
+//! **Deferred proofs** (research 99, fast mode) are not the Sampled tier: a site that gives a
+//! kind inside `Basis::Deferred { .. }` or as the argument of a `defer(..)` call (`cx.defer`)
+//! skips a proof scx has, at the caller's choice. Those sites are listed in a second section,
+//! after the Sampled kinds, and leave the Sampled counts alone. A kind is given one way only:
+//! one with both Sampled and Deferred sites is a fault.
+//!
 //! The sites are found in the parsed modules of each library, followed from its `lib.rs`, so
 //! test code (`#[cfg(test)]`, `#[test]`) drops out wherever it stands. Patterns, the operands
 //! of `==` and `!=`, and the arguments of `matches!` and the assert macros read a kind and do
@@ -158,6 +164,10 @@ struct Scan {
     /// The functions and constants around the node, outermost first.
     within: Vec<String>,
     sites: BTreeMap<String, Vec<String>>,
+    /// Sites inside a `Basis::Deferred { .. }` or a `defer(..)` call.
+    deferred: BTreeMap<String, Vec<String>>,
+    /// How many such nodes the visit is inside.
+    deferring: usize,
     errors: Vec<String>,
 }
 
@@ -197,7 +207,12 @@ impl Scan {
             let within = self.within.last().map_or("", String::as_str);
             // No line: the block changes only when a site does, not when code above it moves.
             let site = format!("{} ({within})", self.rel());
-            self.sites.entry(name.to_string()).or_default().push(site);
+            let to = if self.deferring > 0 {
+                &mut self.deferred
+            } else {
+                &mut self.sites
+            };
+            to.entry(name.to_string()).or_default().push(site);
         }
     }
 
@@ -249,6 +264,12 @@ impl Scan {
         self.within.push(name);
         f(self);
         self.within.pop();
+    }
+
+    fn deferring(&mut self, f: impl FnOnce(&mut Self)) {
+        self.deferring += 1;
+        f(self);
+        self.deferring -= 1;
     }
 }
 
@@ -360,6 +381,54 @@ impl<'a> Visit<'a> for Scan {
         visit::visit_local(self, l);
     }
 
+    /// `Basis::Deferred { owed: Owed::X }`: a deferred site. Its `owed` must name the kind
+    /// there: one passed in from elsewhere would be counted as a Sampled site.
+    fn visit_expr_struct(&mut self, e: &'a syn::ExprStruct) {
+        if e.path.segments.last().is_none_or(|s| s.ident != "Deferred") {
+            visit::visit_expr_struct(self, e);
+            return;
+        }
+        // `Cx::defer` itself builds the basis from its argument; its callers are the sites.
+        let in_defer = self.within.last().is_some_and(|f| f == "defer");
+        let named = e.fields.iter().all(|f| match &f.expr {
+            syn::Expr::Path(p) => p
+                .path
+                .segments
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|s| s.ident == "Owed"),
+            _ => false,
+        });
+        if !named && !in_defer {
+            let line = e.path.span().start().line;
+            self.errors.push(format!(
+                "{}:{line}: Basis::Deferred names no kind; write `owed: Owed::X` at the site",
+                self.rel()
+            ));
+        }
+        self.deferring(|s| visit::visit_expr_struct(s, e));
+    }
+
+    /// `cx.defer(Owed::X)` (a receiver named `cx`, or a field `.cx`): a deferred site.
+    fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
+        let on_cx = match &*m.receiver {
+            syn::Expr::Path(p) => p.path.is_ident("cx"),
+            syn::Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "cx"),
+            _ => false,
+        };
+        if m.method == "defer" && on_cx {
+            self.visit_expr(&m.receiver);
+            self.deferring(|s| {
+                for a in &m.args {
+                    s.visit_expr(a);
+                }
+            });
+        } else {
+            visit::visit_expr_method_call(self, m);
+        }
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         if !matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
             visit::visit_expr_binary(self, b);
@@ -393,16 +462,22 @@ fn scan(crates: &Path, krate: &str) -> Result<Scan, String> {
         dir: PathBuf::new(),
         within: Vec::new(),
         sites: BTreeMap::new(),
+        deferred: BTreeMap::new(),
+        deferring: 0,
         errors: Vec::new(),
     };
     s.module(crates.join(krate).join("src/lib.rs"))?;
     Ok(s)
 }
 
+/// Every site of every library crate, by kind: the Sampled ones and the deferred ones.
+type Sites = (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>);
+
 /// Every site of every library crate, by kind: `crate/src/path.rs (function)`, one entry
-/// an expression (a function giving a kind twice is listed twice).
-fn sites(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// an expression (a function giving a kind twice is listed twice); Sampled, then deferred.
+fn sites(root: &Path) -> Result<Sites, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut deferred: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut errors = Vec::new();
     let mut libs: Vec<String> = layer_roles(root)?
         .roles
@@ -416,10 +491,13 @@ fn sites(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
         for (k, v) in s.sites {
             out.entry(k).or_default().extend(v);
         }
+        for (k, v) in s.deferred {
+            deferred.entry(k).or_default().extend(v);
+        }
         errors.extend(s.errors);
     }
     if errors.is_empty() {
-        Ok(out)
+        Ok((out, deferred))
     } else {
         Err(format!("sampled-ledger:\n  {}", errors.join("\n  ")))
     }
@@ -467,17 +545,21 @@ fn cases(root: &Path) -> Result<BTreeMap<String, Vec<String>>, String> {
 struct Ledger {
     kinds: Vec<Kind>,
     sites: BTreeMap<String, Vec<String>>,
+    /// The deferred sites (research 99), by kind.
+    deferred: BTreeMap<String, Vec<String>>,
     cases: BTreeMap<String, Vec<String>>,
     pin_fns: BTreeMap<String, String>,
 }
 
 impl Ledger {
     fn of(root: &Path) -> Result<Self, String> {
+        let (sites, deferred) = sites(root)?;
         Ok(Self {
             kinds: kinds(&read(&root.join(TABLE))?, |name| {
                 read(&root.join(DOCS).join(format!("{name}.md")))
             })?,
-            sites: sites(root)?,
+            sites,
+            deferred,
             cases: cases(root)?,
             pin_fns: pin_fns(root)?,
         })
@@ -498,7 +580,13 @@ impl Ledger {
                     k.pin
                 ));
             }
-            match (self.sites.contains_key(n), k.unused.is_empty()) {
+            if self.sites.contains_key(n) && self.deferred.contains_key(n) {
+                out.push(format!(
+                    "{n}: given both Sampled and Deferred; a kind is one or the other"
+                ));
+            }
+            let given = self.sites.contains_key(n) || self.deferred.contains_key(n);
+            match (given, k.unused.is_empty()) {
                 (false, true) => out.push(format!(
                     "{n}: no library code gives it, and its doc has no `Unused: ` reason"
                 )),
@@ -509,7 +597,12 @@ impl Ledger {
             }
         }
         let declared: BTreeSet<&String> = self.kinds.iter().map(|k| &k.name).collect();
-        for k in self.sites.keys().filter(|k| !declared.contains(k)) {
+        for k in self
+            .sites
+            .keys()
+            .chain(self.deferred.keys())
+            .filter(|k| !declared.contains(k))
+        {
             out.push(format!("{k}: a site names it and Owed does not declare it"));
         }
         for k in self.cases.keys().filter(|k| !self.sites.contains_key(*k)) {
@@ -527,15 +620,33 @@ impl Ledger {
         }
     }
 
+    /// The kinds of the Sampled tier: every kind but those given only as Deferred.
+    fn sampled_kinds(&self) -> impl Iterator<Item = &Kind> {
+        self.kinds
+            .iter()
+            .filter(|k| !self.deferred.contains_key(&k.name))
+    }
+
     fn counts(&self) -> String {
         let total = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
-        format!(
+        let mut out = format!(
             "{} kinds ({} unused), {} sites, {} cases",
-            self.kinds.len(),
-            self.kinds.iter().filter(|k| !k.unused.is_empty()).count(),
+            self.sampled_kinds().count(),
+            self.sampled_kinds()
+                .filter(|k| !k.unused.is_empty())
+                .count(),
             total(&self.sites),
             total(&self.cases)
-        )
+        );
+        if !self.deferred.is_empty() {
+            let _ = write!(
+                out,
+                "; deferred: {} kinds, {} sites",
+                self.deferred.len(),
+                total(&self.deferred)
+            );
+        }
+        out
     }
 
     /// The block between the markers, markers included.
@@ -544,7 +655,7 @@ impl Ledger {
             "{BEGIN}\n<!-- Generated by `cargo xtask sampled-ledger`; edit outside the markers. -->\n\n{}.\n",
             self.counts()
         );
-        for k in &self.kinds {
+        for k in self.sampled_kinds() {
             let _ = write!(b, "\n### `{}`\n\n- Proof owed: {}\n", k.name, k.proof);
             let _ = match self.pin_fns.get(&k.pin) {
                 Some(at) => writeln!(b, "- Pin method: `{}` (`{at}`)", k.pin),
@@ -569,6 +680,21 @@ impl Ledger {
             };
             let _ = writeln!(b, "- Sites: {}", list(&self.sites, "`"));
             let _ = writeln!(b, "- Cases: {}", list(&self.cases, ""));
+        }
+        if !self.deferred.is_empty() {
+            b.push_str(
+                "\n## Deferred proofs (research 99)\n\nProofs a caller under `Proofs::Defer` skips; \
+                 not parity debt, and not counted above.\n",
+            );
+        }
+        for k in self
+            .kinds
+            .iter()
+            .filter(|k| self.deferred.contains_key(&k.name))
+        {
+            let _ = write!(b, "\n### `{}`\n\n- Proof deferred: {}\n", k.name, k.proof);
+            let sites = self.deferred.get(&k.name).map_or(&[][..], Vec::as_slice);
+            let _ = writeln!(b, "- Sites: {}: `{}`", sites.len(), sites.join("`, `"));
         }
         b.push_str(END);
         b
@@ -635,6 +761,8 @@ mod tests {
             dir: PathBuf::new(),
             within: Vec::new(),
             sites: BTreeMap::new(),
+            deferred: BTreeMap::new(),
+            deferring: 0,
             errors: Vec::new(),
         };
         s.visit_file(&syn::parse_file(text).expect("parses"));
@@ -709,6 +837,7 @@ mod tests {
         let mut l = Ledger {
             kinds: declared,
             sites: [at("A")].into(),
+            deferred: BTreeMap::new(),
             cases: BTreeMap::new(),
             pin_fns: [("k::f".to_string(), "k/src/f.rs:9".to_string())].into(),
         };
@@ -737,6 +866,7 @@ mod tests {
         let l = Ledger {
             kinds: kinds(text, doc).expect("parses"),
             sites: BTreeMap::new(),
+            deferred: BTreeMap::new(),
             cases: BTreeMap::new(),
             pin_fns: BTreeMap::new(),
         };
@@ -744,6 +874,54 @@ mod tests {
         assert_eq!(faults.len(), 1, "{faults:?}");
         assert!(faults[0].starts_with("V: pin_method"));
         assert!(l.render().contains("- Pin method: none (no pin twin)"));
+    }
+
+    /// Research 99: a kind given as `Basis::Deferred` or through `defer(..)` is listed in its
+    /// own section and leaves the Sampled counts alone; given both ways it is a fault.
+    #[test]
+    fn a_deferred_site_is_listed_apart_from_the_sampled_tier() {
+        let s = scanned(
+            r"
+            fn f(cx: &mut Cx) {
+                let a = Basis::Deferred { owed: Owed::A };
+                let b = cx.defer(Owed::B);
+                let c = Basis::Sampled { owed: Owed::C };
+                cx.scratch.owe(Owed::C, None);
+            }
+            ",
+        );
+        let keys = |m: &BTreeMap<String, Vec<String>>| m.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&s.deferred), ["A", "B"]);
+        assert_eq!(keys(&s.sites), ["C"]);
+        let text = r#"owed_kinds! { A = 0, "a", "k::f"; B = 1, "b", "k::f"; C = 2, "c", "k::f"; }"#;
+        let doc = |_: &str| Ok("A step. Owed: a bound.\n".to_string());
+        let mut l = Ledger {
+            kinds: kinds(text, doc).expect("parses"),
+            sites: s.sites,
+            deferred: s.deferred,
+            cases: BTreeMap::new(),
+            pin_fns: [("k::f".to_string(), "k/src/f.rs:9".to_string())].into(),
+        };
+        assert!(l.faults().is_empty(), "{:?}", l.faults());
+        assert_eq!(
+            l.counts(),
+            "1 kinds (0 unused), 2 sites, 0 cases; deferred: 2 kinds, 2 sites"
+        );
+        let b = l.render();
+        let (sampled, deferred) = b.split_once("## Deferred proofs").expect("a section");
+        assert!(sampled.contains("### `C`") && !sampled.contains("### `A`"));
+        assert!(deferred.contains("### `A`") && deferred.contains("### `B`"));
+        assert!(deferred.contains("- Sites: 1: `x/src/lib.rs (f)`"));
+        l.sites
+            .insert("A".to_string(), vec!["x/src/lib.rs (g)".to_string()]);
+        let faults = l.faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].starts_with("A: given both"));
+        // A kind passed in from elsewhere hides the site; another type's `defer` is no site.
+        let passed = scanned("fn d(o: Owed) -> Basis { Basis::Deferred { owed: o } }");
+        assert_eq!(passed.errors.len(), 1);
+        let other = scanned("fn f() { queue.defer(Owed::A); }");
+        assert!(other.deferred.is_empty() && other.sites.contains_key("A"));
     }
 
     #[test]

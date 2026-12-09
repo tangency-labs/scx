@@ -36,6 +36,7 @@
 //!   bound on the Hausdorff distance to the input, else none (ruling J).
 //! - [`levels`] (row PT42a): display levels of detail, one run of [`reduce`] per descending
 //!   target, each level's deviation certified by [`mesh_hausdorff`].
+//!   [`Level::smoothed`] lights a level for display: one normal per smoothing fan, creases kept.
 //! - [`stl`] (task ME8): STL read and write, binary and ASCII, each bad facet and a wrong
 //!   count a typed [`stl::StlError`], widening exact.
 //! - Errors are [`MeshError`] in 01 §5.1's shape.
@@ -71,7 +72,7 @@ pub use distance::{
 pub use error::{Corner, MeshCause, MeshDefect, MeshError, MeshRefusal};
 pub use extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion};
 pub use faceted::{FaceSource, Faceted, FacetedFaces, faceted};
-pub use levels::{Level, MAX_LEVEL_TRIANGLES, levels, levels_from_indexed_facets};
+pub use levels::{Level, LitMesh, MAX_LEVEL_TRIANGLES, levels, levels_from_indexed_facets};
 pub use mesh::{TriMesh, TriangleId, VertexId};
 pub use mesh_boolean::{MeshBoolean, mesh_boolean};
 pub use mixed::{Assembly, Join, Mixed, MixedPiece, NotMixed, PieceForm, mixed};
