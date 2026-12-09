@@ -604,6 +604,7 @@ mod curve_kind;
 mod field;
 mod interior;
 mod leave_found;
+mod node_join;
 mod plane;
 mod pole_limit;
 mod region;

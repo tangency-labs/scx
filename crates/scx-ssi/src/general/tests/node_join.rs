@@ -1,0 +1,196 @@
+// Written for solidcorex. Apache-2.0.
+//! A cylinder against a ruled NURBS wall that is tangent to it along a line of the wall past
+//! `v = 5` and crosses it on either side before (row PF2415, from 26766's offset extension):
+//! the tangent floor ends where the two crossings meet it, at one node. The wall is read from
+//! `pf2415_wall.txt` (lines: `nurbs`, the u degree, the u knots after their count, the v
+//! degree, the v knots after their count, `polynomial`, then the net's points, u index major).
+
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Cylinder, Surface};
+
+use scx_nurbs::Approach;
+
+use super::super::{End, Ends, Traced, intersect};
+use crate::SsiError;
+use crate::analytic::Contact;
+
+/// The wall from its text.
+fn wall(text: &str) -> Surface {
+    let mut lines = text.lines().skip(1);
+    let mut next = || lines.next().unwrap_or_default();
+    let mut axis = || -> KnotVector {
+        let degree: usize = next().trim().parse().unwrap_or(0);
+        let knots: Vec<f64> = next()
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        KnotVector::new(degree, knots).unwrap_or_else(|e| panic!("knots: {e:?}"))
+    };
+    let (u, v) = (axis(), axis());
+    assert_eq!(next().trim(), "polynomial");
+    let xs: Vec<f64> = next()
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    let pts: Vec<[f64; 3]> = xs.as_chunks::<3>().0.to_vec();
+    let (rows, cols) = (u.point_count(), v.point_count());
+    let net = Net::new(rows, cols, pts).unwrap_or_else(|e| panic!("net: {e:?}"));
+    let n = NurbsSurface::new(u, v, net, None).unwrap_or_else(|e| panic!("wall: {e:?}"));
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The cylinder's frame and radius.
+fn cylinder() -> (Frame, f64) {
+    let frame = Frame::from_axes(
+        Point3::new(150.0, 9.549_150_281_252_631, 24.999_999_999_999_996),
+        Vec3::new(0.0, -0.0, 1.0),
+        Vec3::new(-1.0, 0.000_000_000_000_000_071_054_273_576_010_02, 0.0),
+    )
+    .unwrap_or_else(|e| panic!("frame: {e:?}"));
+    (frame, 24.500_000_000_000_004)
+}
+
+/// The pair as 26766's section after PF2409 asks it: the cylinder of radius 24.5 about `-x`
+/// over its face's box, the wall over its whole domain.
+fn pair() -> Result<Traced, SsiError> {
+    let (frame, r) = cylinder();
+    let cyl = Cylinder::new(frame, Length::from_mm(r), Sense::Forward)
+        .unwrap_or_else(|e| panic!("cylinder: {e:?}"));
+    let a = Surface::Cylinder(cyl);
+    let b = wall(include_str!("pf2415_wall.txt"));
+    let ae = Extent2d::from_bounds(
+        0.0,
+        -3_433.892_876_571_41,
+        153.938_040_025_899_88,
+        3_733.495_061_058_283_7,
+    );
+    let be = Extent2d::from_bounds(
+        27.234_662_360_639_99,
+        -1.863_597_497_751_043_7,
+        84.805_610_523_714_18,
+        5.735_437_754_575_664,
+    );
+    let (Some(ae), Some(be)) = (ae, be) else {
+        panic!("the boxes")
+    };
+    let res = Resolution::DEFAULT;
+    let within = Length::from_mm(res.approx().mm() * 0.25);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    intersect(
+        &a,
+        &ae,
+        &b,
+        &be,
+        [Accuracy::ZERO; 2],
+        res,
+        within,
+        &mut budget,
+        &stop,
+    )
+}
+
+/// The pin's answer (its `global_surface_intersect`, either order): two crossings from the
+/// rim to one node and the tangent line from the rim to it, each crossing's rim end, the
+/// tangent's rim end, and the node.
+const PIN_CROSSING_ENDS: [[f64; 3]; 2] = [
+    [93.590_571_700_2, 33.800_366_256_0, 21.517_396_987_1],
+    [97.430_776_627_6, 20.239_688_319_1, 47.044_554_803_0],
+];
+const PIN_TANGENT_END: [f64; 3] = [89.588_127_680_7, 31.462_616_460_8, 35.956_733_089_7];
+const PIN_NODE: [f64; 3] = [90.951_486_520_2, 31.462_617_235_8, 35.956_731_539_6];
+
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    let [a, b, c] = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    (a * a + b * b + c * c).sqrt()
+}
+
+/// Row PF2415 (26766 after PF2409): the tangent floor past `v = 5` ends at no other floor;
+/// its end and the crossing chain's vertex where the crossing touches `v = 5` lie in one
+/// square the trace proved a saddle, so the floor joins the crossing there as a node. The
+/// answer is the pin's: the crossing split at the node into two transversal branches, the
+/// tangent branch, all three ending at the one node (main refused `Unresolved` there). Each
+/// branch lies on both surfaces within the resolution and leaves the extents where the pin's
+/// curves do.
+#[test]
+fn a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node() {
+    let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
+    assert_eq!(
+        t.branches.len(),
+        3,
+        "{:?}",
+        t.branches.iter().map(|b| b.ends).collect::<Vec<_>>()
+    );
+    assert_eq!(t.nodes.len(), 1);
+    assert!(t.touches.is_empty());
+    let Some(n) = t.nodes.first() else {
+        panic!("a node")
+    };
+    let node = [n.point.x, n.point.y, n.point.z];
+    assert!(dist(node, PIN_NODE) <= 1e-5, "node {node:?}");
+    let (frame, r) = cylinder();
+    let b = wall(include_str!("pf2415_wall.txt"));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut crossing_ends = Vec::new();
+    let mut tangents = 0;
+    for br in &t.branches {
+        let Ends::Open { start, end } = br.ends else {
+            panic!("a closed branch")
+        };
+        let d = br.curve.domain();
+        let at = |s: f64, side| br.curve.point(s, side).unwrap_or_else(|e| panic!("{e:?}"));
+        let (p0, p1) = (at(d.min(), Approach::Above), at(d.max(), Approach::Below));
+        // One end at the node, the other at the rim.
+        let rim = match (start, end) {
+            (End::Node(0), End::Rim(_)) => p1,
+            (End::Rim(_), End::Node(0)) => p0,
+            ends => panic!("ends {ends:?}"),
+        };
+        let tip = if rim == p1 { p0 } else { p1 };
+        assert!(dist(tip, node) <= 1e-5, "{tip:?} off the node");
+        match br.contact() {
+            Contact::Transversal => crossing_ends.push(rim),
+            Contact::Tangent => {
+                tangents += 1;
+                assert!(dist(rim, PIN_TANGENT_END) <= 1e-5, "tangent end {rim:?}");
+            }
+        }
+        for i in 0..=20 {
+            let s = d.min() + (d.max() - d.min()) * f64::from(i) / 20.0;
+            let p = at(s, Approach::Above);
+            let q = Point3::new(p[0], p[1], p[2]);
+            let l = frame.to_local(q);
+            let off = (scx_num::fmath::hypot(l.x, l.y) - r).abs();
+            assert!(off <= 1e-5, "{p:?} {off} off the cylinder");
+            let foot = b
+                .invert(q, None, None, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .into_foot();
+            assert!(
+                foot.distance <= 1e-5,
+                "{p:?} {} off the wall",
+                foot.distance
+            );
+        }
+    }
+    assert_eq!(tangents, 1);
+    assert_eq!(crossing_ends.len(), 2);
+    for pin in PIN_CROSSING_ENDS {
+        let near = crossing_ends
+            .iter()
+            .map(|&p| dist(p, pin))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            near <= 1e-5,
+            "no crossing ends at the pin's {pin:?}: {near}"
+        );
+    }
+}
