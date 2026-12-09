@@ -30,3 +30,9 @@ priority = 90
 [[profile.default.overrides]]
 filter = 'package(scx-boolean) & test(/^algebra::/)'
 priority = 80
+
+# The scx-make rechart tests that Full-check the recorded subdivision sheets (each pole chart's
+# face pairs, about 25 s a patch, and the dissolved cube's 38-face solid) start early too.
+[[profile.default.overrides]]
+filter = 'package(scx-make) & (test(/^rechart::singular_subdivision_/) | test(=rechart::dissolved_cube_sheets_take_exact_pole_charts_and_close) | test(=rechart::sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins))'
+priority = 70

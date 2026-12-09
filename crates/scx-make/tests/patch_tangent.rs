@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
+use scx_make::PatchUnsupported::CurvedSide;
 use scx_make::{
     G1_ANGLE, Neighbour, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency,
     TangentFaces, n_sided, n_sided_curvature, n_sided_tangent,
@@ -535,4 +536,74 @@ fn a_side_at_a_cones_apex_is_refused() {
         line(top + x * r1, o + x * r0),
     ];
     proved_g1(&sides, &[cone; 4], "short of the apex");
+}
+
+/// A B-spline side of `degree` through `pts` with the interior knots `inner` (clamped, over
+/// `[0, 1]`).
+fn spline(degree: usize, pts: &[Point3], inner: &[f64]) -> PatchSide {
+    let mut knots = vec![0.0; degree + 1];
+    knots.extend_from_slice(inner);
+    knots.extend(vec![1.0; degree + 1]);
+    let k = KnotVector::new(degree, knots).unwrap();
+    let curve = NurbsCurve::new(k, pts.iter().map(|q| q.to_array()).collect(), None).unwrap();
+    PatchSide::new(
+        Curve::Nurbs(Arc::new(curve)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// The sphere of radius 5 about `(1, 2, 3)` with its octant's sides, the first replaced by
+/// `first`.
+fn octant_with(first: PatchSide) -> (Vec<PatchSide>, [Neighbour; 3]) {
+    let c = p(1.0, 2.0, 3.0);
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    (
+        vec![first, quarter(c, x, y, 5.0), quarter(c, y, z, 5.0)],
+        [Neighbour::Sphere { centre: c }; 3],
+    )
+}
+
+/// Points along the great arc from `c + 5 x` to `c + 5 y`, `n` of them evenly in angle.
+fn along_arc(n: usize) -> Vec<Point3> {
+    let c = p(1.0, 2.0, 3.0);
+    (0..n)
+        .map(|i| {
+            let a = FRAC_PI_2 * i as f64 / (n - 1) as f64;
+            c + v(
+                5.0 * scx_num::fmath::cos(a),
+                5.0 * scx_num::fmath::sin(a),
+                0.0,
+            )
+        })
+        .collect()
+}
+
+/// A side beside a sphere that the exact tangent field cannot be built on is refused, naming
+/// the side, before any patch is made: a B-spline of several pieces (a quadratic with a
+/// knot) and one of degree past 9 (the field is of degree `3 d + 2`, at most a curve's 31).
+/// Splines of degree 2 to 9 in one piece are built, their inner sides proved G1 (PF2586: from
+/// degree 7 the inner sides' normals, of degree up to `3 (3 d + 2) - 1`, multiply past the
+/// common Bernstein bound and are taken wide). A polynomial side through points of the arc is
+/// not on the sphere, so its outer tangency is what it is, not asserted.
+#[test]
+fn a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused() {
+    let refused = CurvedSide(0);
+    let (sides, nbs) = octant_with(spline(2, &along_arc(4), &[0.3]));
+    let e = tangent(&sides, &nbs).err().unwrap();
+    assert_eq!(e, PatchError::Unsupported(refused), "two pieces");
+    assert_eq!(e.name(), "patch_curved_side");
+    let (sides, nbs) = octant_with(spline(10, &along_arc(11), &[]));
+    let e = tangent(&sides, &nbs).err().unwrap();
+    assert_eq!(e, PatchError::Unsupported(refused), "degree 10");
+    for d in 2..=9 {
+        let (sides, nbs) = octant_with(spline(d, &along_arc(d + 1), &[]));
+        let m = tangent(&sides, &nbs).unwrap_or_else(|e| panic!("degree {d}: {e:?}"));
+        for j in &m.faces.fill.joins {
+            assert!(
+                matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
+                "degree {d}: {:?}",
+                j.tangency
+            );
+        }
+    }
 }

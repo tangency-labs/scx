@@ -249,3 +249,41 @@ fn a_slot_to_circle_loft_shells_open_at_both_ends() {
         assert!(duct > 0.0 && duct < cup, "t {t}: {duct} against {cup}");
     }
 }
+
+/// Row PF2571: with the walls' offsets continued ruled (row PF2409), at 1 the corner rulings'
+/// offsets meet a second strand, the side continuations' own meet, in a V just below the open
+/// bottom, and both strands cross the bottom's plane about 0.05 apart. The bottom corner is the
+/// meet of the faces themselves, so the corner edges between two walls (the loft's four and the
+/// cavity's four) run up from the open bottom without turning back: no V is kept in any of them.
+#[test]
+fn the_shell_one_thick_keeps_no_v_in_its_corner_edges() {
+    let b = slot_to_circle();
+    let made = shelled(&b, &[cap(&b, 0.0)], 1.0);
+    let mut corners = 0;
+    for e in made.edges() {
+        let walls: Vec<&Surface> = e.uses().map(|u| u.face().surface()).collect();
+        let (EdgeShape::Curve { curve, interval }, [Surface::Nurbs(_), Surface::Nurbs(_)]) =
+            (e.shape(), walls.as_slice())
+        else {
+            continue;
+        };
+        let z: Vec<f64> = (0..=64)
+            .map(|k| {
+                curve
+                    .point(interval.min() + interval.length() * f64::from(k) / 64.0)
+                    .z
+            })
+            .collect();
+        let (lo, hi) = (z[0].min(z[64]), z[0].max(z[64]));
+        if lo.abs() > 1e-6 || hi < 10.0 {
+            continue;
+        }
+        corners += 1;
+        let up = z[64] > z[0];
+        assert!(
+            z.windows(2).all(|w| (w[1] > w[0]) == up),
+            "a corner edge turns back: {z:?}"
+        );
+    }
+    assert_eq!(corners, 8);
+}

@@ -13,7 +13,11 @@
 //!   `fit_patches`, `tests/data/rechart`) take exact pole charts on their own rims, and one
 //!   patch's half and diamond trims keep its curves; no finding (a dissolved-cube patch's one
 //!   known `DegenerateRow`, accepted for parity, aside), though the Full check leaves the pole
-//!   charts' meetings with their neighbours undecided.
+//!   charts' meetings with their neighbours undecided;
+//! - [`nurbs_sheet_recharted`] (SolidCraft's `fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`):
+//!   the recorded patches' sheets sew and close as the pin's do (20 faces of the raised face,
+//!   a closed 38-face cube, a thickened face from z 0 to 2), a planar patch is a plane face,
+//!   a net raised a hair keeps its net, and a pole corner takes four exact quarters.
 //!
 //! [`Owed::GuidedFit`]: scx_num::cert::Owed::GuidedFit
 
@@ -28,14 +32,17 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope, Undecided};
 use scx_forms::fill::rechart::chart::singular_corner;
-use scx_make::{Chart, RechartError, nurbs_sheet, rechart};
+use scx_make::{Bound, Chart, RechartError, nurbs_sheet, nurbs_sheet_recharted, rechart};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::Flaw;
+use scx_planar::{Region, Segment};
+use scx_stitch::Want;
+use scx_surface::{Flaw, Surface};
 
 fn doc() -> Document {
     Document::default()
@@ -147,7 +154,7 @@ fn off_wire(p: [f64; 2], wire: &[[f64; 2]]) -> f64 {
 /// open curve edges.
 #[track_caller]
 fn rim_kept(source: &NurbsSurface<3>, body: &Brep, wire: &[[f64; 2]]) -> usize {
-    let surface = scx_surface::Surface::Nurbs(std::sync::Arc::new(source.clone()));
+    let surface = Surface::Nurbs(std::sync::Arc::new(source.clone()));
     let mut open = 0;
     for e in body.edges().filter(|e| e.fins().len() == 1) {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -283,7 +290,7 @@ fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 4] {
 /// `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` and
 /// `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`): each takes
 /// exact pole charts (no added error), its rim the source's own, with no finding, or with only
-/// the known one where `known` (see [`known_degenerate_row`]); `count` of them are singular.
+/// the known one where `known` (see [`known_degenerate_rows`]); `count` of them are singular.
 #[track_caller]
 fn singular_patches_take_pole_charts(
     name: &str,
@@ -308,7 +315,7 @@ fn singular_patches_take_pole_charts(
         assert_eq!(made.faces, Chart::Exact, "{name} {i}");
         assert!(made.body.faces().len() >= 2, "{name} {i}");
         if known {
-            known_degenerate_row(&made.body);
+            known_degenerate_rows(&made.body, Class::Sheet, 1);
         } else {
             flawless(&made.body, Class::Sheet);
         }
@@ -324,17 +331,19 @@ fn singular_patches_take_pole_charts(
 /// `SurfaceHealth`), where the pin builds the same chart and its SMLib row test passes it only by
 /// position (`bug:degenerate-row-test-depends-on-position`). A regular chart for that corner
 /// is PF2551. The sculpted and thickened patches have the same equal-length corners but a
-/// tangent about fifteen times longer, and no finding. Otherwise as [`flawless`].
+/// tangent about fifteen times longer, and no finding. `rows` such findings (on face 0 for one
+/// patch's atlas), else as [`flawless`].
 #[track_caller]
-fn known_degenerate_row(body: &Brep) {
+fn known_degenerate_rows(body: &Brep, class: Class, rows: usize) {
     let doc = doc();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert_eq!(found.list.len(), rows, "{found:?}");
     assert!(
-        matches!(
-            found.list.as_slice(),
-            [Finding::SurfaceFlaw {
+        found.list.iter().all(|f| matches!(
+            f,
+            Finding::SurfaceFlaw {
                 face,
                 flaw: Flaw::DegenerateRow {
                     axis: ParamAxis::U,
@@ -343,8 +352,8 @@ fn known_degenerate_row(body: &Brep) {
                 basis: Basis::Sampled {
                     owed: Owed::SurfaceHealth
                 },
-            }] if face.index() == 0
-        ),
+            } if rows > 1 || face.index() == 0
+        )),
         "{found:?}"
     );
     assert!(
@@ -354,7 +363,7 @@ fn known_degenerate_row(body: &Brep) {
             .all(|u| matches!(u, Undecided::SsiRefused { .. })),
         "{found:?}"
     );
-    assert_eq!(found.class, Class::Sheet);
+    assert_eq!(found.class, class);
 }
 
 #[test]
@@ -402,4 +411,179 @@ fn leaf_trims_of_a_singular_patch_keep_its_curves() {
         flawless(&made.body, Class::Sheet);
         assert!(rim_kept(source, &made.body, wire) >= 4, "{wire:?}");
     }
+}
+
+fn fitted(s: &NurbsSurface<3>, trim: Option<&Bound>, tol: f64) -> scx_make::Made<Chart> {
+    nurbs_sheet_recharted(s.clone(), trim, tol, &mut PlainCx::new().cx(&doc())).unwrap()
+}
+
+fn stitched(sheets: &[Brep], want: Want) -> Brep {
+    let doc = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    let out = scx_stitch::stitch(&refs, want, &mut cx).unwrap();
+    assert!(out.report.left.is_empty(), "{:?}", out.report.left);
+    out.done.body
+}
+
+/// The pin's `sculpted_open_subdivision_charts_retain_their_rim_and_pass_native_checks`, on
+/// [`nurbs_sheet_recharted`]: every patch of the raised face (point 2 or 4) keeps its exact
+/// charts (no added error to the fit's own) and keeps its rim; the four sew into 20 faces and
+/// 44 curve edges, the pin's counts (scx also writes each pole as a collapsed edge), with no
+/// finding. (Each patch's own atlas is checked by
+/// `singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_*`.)
+#[test]
+fn sculpted_subdivision_sheets_keep_their_rim_and_sew_as_the_pins() {
+    for name in ["sculpted2", "sculpted4"] {
+        let (deviation, patches) = recorded(name);
+        let mut sheets = Vec::new();
+        for p in &patches {
+            let made = fitted(p, None, 0.05 - deviation);
+            assert_eq!(made.faces, Chart::Exact, "{name}");
+            assert!(rim_kept(p, &made.body, &domain_box(p)) >= 4, "{name}");
+            sheets.push(made.body);
+        }
+        let sewn = stitched(&sheets, Want::Sheets);
+        assert_eq!(sewn.faces().len(), 20, "{name}");
+        assert_eq!(sewn.edges().len() - collapsed(&sewn), 44, "{name}");
+        flawless(&sewn, Class::Sheet);
+    }
+}
+
+/// The pin's `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad`: a cube cage
+/// with one edge dissolved (a five-sided face), fitted to 0.05; every sheet exact, and the
+/// sheets close into one solid of 38 faces whose only findings are the four singular patches'
+/// known `DegenerateRow`s ([`known_degenerate_rows`]; each patch's own atlas is held by
+/// `singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_*`, so it is not
+/// checked again here).
+#[test]
+fn dissolved_cube_sheets_take_exact_pole_charts_and_close() {
+    let (deviation, patches) = recorded("dissolved");
+    let sheets: Vec<Brep> = patches
+        .iter()
+        .map(|p| {
+            let made = fitted(p, None, 0.05 - deviation);
+            assert_eq!(made.faces, Chart::Exact);
+            made.body
+        })
+        .collect();
+    let solid = stitched(&sheets, Want::Solid);
+    assert_eq!(solid.faces().len(), 38);
+    known_degenerate_rows(&solid, Class::Solid, 4);
+}
+
+/// The pin's `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`: a face
+/// cage thickened by 2 (sharp), fitted to 0.02, its sheets at no added error close into one
+/// solid from z = 0 to z = 2.
+#[test]
+fn a_sharp_thickened_subdivision_sheet_closes_with_its_height() {
+    let (_, patches) = recorded("thickened");
+    let sheets: Vec<Brep> = patches.iter().map(|p| fitted(p, None, 0.0).body).collect();
+    let solid = stitched(&sheets, Want::Solid);
+    flawless(&solid, Class::Solid);
+    let zs = solid.vertices().map(|v| v.point().z);
+    let (lo, hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| {
+        (a.min(z), b.max(z))
+    });
+    assert!(lo.abs() < 1e-10 && (hi - 2.0).abs() < 1e-10, "{lo} {hi}");
+}
+
+/// The pin's `fitted_planar_tensor_sheets_use_regular_supports_with_exact_rational_trims`, on
+/// [`nurbs_sheet_recharted`]: a fitted planar patch moved by an affine map with weights, whole
+/// and inside a diamond at no error budget, is a plane face, exact, and Full-clean.
+#[test]
+fn a_planar_subdivision_patch_is_a_plane_face() {
+    let (_, patches) = recorded("planar_tilted");
+    let diamond = Bound::Region(diamond_region());
+    for trim in [None, Some(&diamond)] {
+        let made = fitted(&patches[0], trim, 0.0);
+        assert_eq!(made.faces, Chart::Exact);
+        assert!(
+            made.body
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Plane(_)))
+        );
+        full_clean(&made.body, Class::Sheet);
+    }
+}
+
+/// The pin's `planar_support_never_flattens_a_nonplanar_tensor_interior`, on
+/// [`nurbs_sheet_recharted`]: a net raised 1e-8 keeps its net (no plane, no added error), its
+/// centre at 5.625e-9; and an error budget out of `[0, 1]` is refused.
+#[test]
+fn a_hair_raised_net_keeps_its_net_and_bad_budgets_are_refused() {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let z = if (1..3).contains(&i) && (1..3).contains(&j) {
+                1e-8
+            } else {
+                0.0
+            };
+            points.push([f64::from(i), f64::from(j), z]);
+        }
+    }
+    let s = NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap();
+    let made = fitted(&s, None, 0.0);
+    assert_eq!(made.faces, Chart::Exact);
+    let face = made.body.faces().next().unwrap();
+    assert!(matches!(face.surface(), Surface::Nurbs(_)));
+    let centre = face.surface().point(Point2::new(0.5, 0.5));
+    assert!((centre.z - 5.625e-9).abs() < 1e-20, "{}", centre.z);
+    let mut cx = PlainCx::new();
+    for tol in [-0.1, 1.5, f64::NAN] {
+        let refused = nurbs_sheet_recharted(s.clone(), None, tol, &mut cx.cx(&doc()));
+        assert_eq!(refused.unwrap_err(), RechartError::Tolerance);
+    }
+}
+
+/// The diamond `DIAMOND` as a region.
+fn diamond_region() -> Region {
+    let p = |i: usize| Point2::new(DIAMOND[i][0], DIAMOND[i][1]);
+    let segments = (0..4)
+        .map(|i| Segment::line(p(i), p((i + 1) % 4)))
+        .collect();
+    Region::new(segments, vec![], doc().resolution()).unwrap()
+}
+
+/// A bicubic whose side `u = 0` is one point (a pole: the `v` partial vanishes at the two
+/// corners there), its middle raised as [`cusped`]'s.
+fn poled() -> NurbsSurface<3> {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let z = if (1..3).contains(&i) && (1..3).contains(&j) {
+                1.0
+            } else {
+                0.0
+            };
+            let y = if i == 0 { 1.5 } else { f64::from(j) };
+            points.push([f64::from(i), y, z]);
+        }
+    }
+    NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+}
+
+/// The pin's `recharted` on a pole: a corner partial with no direction is not regular, so the
+/// fitted maker recharts; no corner is singular in [`singular_corner`]'s sense (its partials
+/// have no direction to compare), so the pin's `rechart_tensor` finds no pole atlas and
+/// quarters the domain (`partition_tensor`), each quarter its exact restriction. Exact, four
+/// faces, the two quarters on the pole each with its collapsed side, its area the net sheet's,
+/// and no finding; the Full check leaves the two pole quarters' meeting at the pole undecided,
+/// as it leaves the pole charts' (coord test gap (c), forms-rechart-1).
+#[test]
+fn a_pole_corner_takes_four_exact_quarters() {
+    let s = poled();
+    assert_eq!(singular_corner(&s).unwrap(), None);
+    let made = fitted(&s, None, 0.05);
+    assert_eq!(made.faces, Chart::Exact);
+    assert_eq!(made.body.faces().len(), 4);
+    assert_eq!(collapsed(&made.body), 2);
+    flawless(&made.body, Class::Sheet);
+    let exact = nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc())).unwrap();
+    let (a, b) = (area_of(&made.body), area_of(&exact.body));
+    assert!((a - b).abs() <= 1e-9 * b, "{a} vs {b}");
 }

@@ -1745,12 +1745,13 @@ fn grid_face(
             kind: SurfaceKind::of(surface),
         }));
     }
-    let plain = |c: &Corners| grid.bound(surface, c);
+    let on = grid.on_face(surface);
+    let plain = |c: &Corners| on.bound(c);
     let sized = |c: &Corners| {
         if grid.ask().long_corners(c.at, SLACK) {
             None
         } else {
-            grid.bound(surface, c)
+            on.bound(c)
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> =

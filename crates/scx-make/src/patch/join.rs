@@ -608,8 +608,13 @@ fn add3(a: &Bounded3, b: &Bounded3) -> Result<Bounded3, PatchError> {
     ))
 }
 
-/// A Bernstein operation's refusal: only a degree past `MAX_DEGREE` or mismatched sizes,
-/// neither of which these forms reach.
+/// A Bernstein operation's refusal: only a degree past its bound or mismatched sizes, neither
+/// of which these forms reach. A patch is of degree at most [`scx_nurbs::MAX_DEGREE`] (31) each
+/// way, so an edge's normal is of degree at most `3 * 31 - 1 = 92` (the rational form's
+/// `w (X_u x X_v)` and its two weight terms) and every product in [`edge_form`] and
+/// [`neighbour_normal`] stays within [`scx_algo::bernstein::MAX_DEGREE`] (128); the two
+/// normals' products in [`bernstein_bound`], to degree 184, are taken wide (up to
+/// [`scx_algo::bernstein::MAX_WIDE_DEGREE`], 512).
 fn bern(_: scx_num::NumError) -> PatchError {
     super::defect("a Bernstein operation")
 }
@@ -633,17 +638,17 @@ fn down(x: f64) -> f64 {
 /// rounding.
 fn bernstein_bound(p: &Bounded3, q: &Bounded3) -> Result<Option<f64>, PatchError> {
     let lower = |b: &Bounded| down(b.f.min_coefficient() - up(b.err));
-    if lower(&p.dot(q).map_err(bern)?).partial_cmp(&0.0) != Some(Ordering::Greater) {
+    if lower(&p.dot_wide(q).map_err(bern)?).partial_cmp(&0.0) != Some(Ordering::Greater) {
         return Ok(None);
     }
     let (pp, qq) = (
-        lower(&p.dot(p).map_err(bern)?),
-        lower(&q.dot(q).map_err(bern)?),
+        lower(&p.dot_wide(p).map_err(bern)?),
+        lower(&q.dot_wide(q).map_err(bern)?),
     );
     if !(pp > 0.0 && qq > 0.0) {
         return Ok(None);
     }
-    let f = p.cross(q).map_err(bern)?;
+    let f = p.cross_wide(q).map_err(bern)?;
     let mut sum = 0.0;
     for c in [&f.x, &f.y, &f.z] {
         if !c.is_finite() {
