@@ -68178,6 +68178,31 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## repin-group-next-1 slice 2 as built (12-06): PF2197, group blend-mesh-face
+
+Pin `fillet_geom::p5::FilletBrep::section_trim_on_other_round` (#27081, T-4812, 40 loc): where two rounds of a tangent
+chain share a section, the second round's trim of it was the UV line between the section's ends; a round built exactly
+(an arc in two rational spans) beside one kept as its definition (one span) parametrises the same arc otherwise, so the
+line's points sat up to 0.15 mm from the edge's at the same parameter, and the mesh left the face out. The pin reads the
+line at 16 steps against the edge at `50 tol`; a slip takes the edge lifted onto the round (`lifted_trim`).
+
+scx: a join's second face takes its own rib's pcurve over the edge's interval (`insert::with_rib`), which kept it
+whenever the intervals were equal and checked only the ends and the middle otherwise; both pass for the two arcs above.
+- `insert::slips` (new): the pin's slip test, `SLIP_SAMPLES` 16 and `SLIP_REACH` 50 tolerances (pin constants, named);
+  `with_rib` keeps the rib's pcurve only where it is the rib's interval and does not slip. A slipping rib takes the edge's
+  own pcurve on the face, the PT11d route already there: the closed form, or a certified fit on the net within `tol`.
+- Not ported, by design: the pin keeps the slipped line where no lifted trim is proved, and tries a second fit at the
+  slip reach. Both are fallbacks after a failed fit; scx chooses the route from the slip test and refuses a failed fit
+  by name (`InsertError::Side`), as for PT11d.
+- Reach: a slip (over 50 tol) is past the join tolerance (`xsect`, 4 approx), so on a spline edge with an iso pcurve
+  `owe_between` refused it before (`Unbounded`); it now builds. A closed-form edge was not looked at there.
+Verified: the pin's test (`a_sliver_rim_rounded_with_certify_off_meshes_every_face`) opens an app design (.sc: sketches,
+spline extrudes, a cut) that scx cannot replay; it is not portable. The mechanism is tested on closed forms:
+`insert::tests::a_join_rib_parametrised_otherwise_slips_along_its_edge` (a quarter circle of radius 10 in one span and in
+two meet at the ends and middle, and are 0.157 mm apart at `t = 1/4`, by the closed form). test-gaps.md: one line (the
+T-4812 design as a body-level case).
+Cost: 15 points of each of two curves per join rib use over its own interval (added work on every join).
+sampled: none. retries: none (the pin's two fallbacks are not ported). solidcore bugs: none. pin-shape: none.
 
 ## proof-speed-4 slice 1 as built (12-06, area-proof-speed-4-1): within_reach on every non-net route (PF2299)
 
