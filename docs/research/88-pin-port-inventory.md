@@ -71456,3 +71456,37 @@ once first. The moved unit tests move with their code (none removed).
 - sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
+
+## cfails3 slice 2 as built (12-06, area-cfails4-1): a velocity limit cut for a span is decided again when the span is cut (PF2137)
+
+**Case.** blend.rs `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail`
+bulge48.1: the round's trim on face 0 (a NURBS wall), edge 110 against face 38 (a torus),
+read TrimShape Sharp: an image radius of 9.43e-5 against the bar 9.50e-5 at the trim's C1
+knot t = 1.906427. The exact crossing has radius 1.6964 there (meet_curvature, sine 0.763),
+and so do the 3D edge curve (both sides) and the torus pcurve's image. Only the wall's pcurve
+kinked, within the edge's certified 1.2e-6: an op defect, not a check verdict.
+
+**Cause.** In scx-ssi's general march, `certify`'s `limit` (Fritsch-Carlson) cut one
+vertex's wall v-velocity by g = 0.7309 while that vertex ended a long span of the coarse
+branch. The span was later split around it and the cut stayed: the vertex's v-velocity was
+-0.2124 between two short spans whose finite differences, and both neighbours' velocities,
+read -0.2906. The Hermite pcurve turned sharply there.
+
+**Fix (scx-ssi general/march.rs, march/certify.rs).** When `limit` first cuts a vertex,
+`certify` keeps the velocities it had before in a list of its own, and `Vert::limited`
+holds the entry's index (`CutAt`, a `NonZeroU32`, so `Vert` keeps its 200 bytes). When a
+span is cut (a knot line, an extreme, or a split), each end so marked gets them back
+(`reopen`, `unlimit`) and is left to be `sided` again; the span on its other side is proved
+again, and the next pass's `limit` decides the cut against the shorter spans. A closed
+branch's first and last vertex get theirs back together. No retry, no tolerance changed:
+the cut is the same rule, applied to the spans the curve now has. Two other forms were
+tried: the velocities stored in `Vert` itself (272 bytes, over clippy's size limits), and
+velocities re-taken from the vertex's frame, which is wrong at a fold (scx-ssi
+`curve_kind::a_curve_turning_at_a_fold_is_marched_through_it` lost its traced answer).
+
+**Ledger.** None: Fritsch-Carlson's limit is scx's own (73 §24); no pin function maps here.
+
+**Tests.** Added: certify.rs `a_velocity_limit_cut_is_given_back_when_its_span_is_cut`
+(a cut vertex gets exactly its uncut velocities back, once; an uncut one is untouched).
+Removed on purpose: the `checks::KNOWN` entry for bulge48.1 (TrimShape:Sharp,
+PF2137). The check now reads that body clean, which is this slice's test against truth.

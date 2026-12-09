@@ -552,6 +552,31 @@ struct Vert {
     /// Whether `t`, `vel` and `arrive` were taken from the sides of the spans either side
     /// (`certify`'s `sided`); cleared where the vertex moves.
     sided: bool,
+    /// Where `certify`'s `limit` cut `vel` (and `arrive`'s velocities) for a span the vertex
+    /// ends: the velocities it had before, in that `certify`'s list. A span it ends that is
+    /// later cut gives them back, so the cut is decided again for the shorter spans (row
+    /// PF2137: a cut kept after its span was split left a pcurve's velocity 27% short between
+    /// two spans that did not need it, a kink of image radius 9.4e-5 in a trim whose exact
+    /// curve has radius 1.7).
+    limited: Option<CutAt>,
+}
+
+/// An index into `certify`'s list of the velocities vertices had before `limit` cut them
+/// ([`Vert::limited`]); four bytes, so `Vert` keeps its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CutAt(core::num::NonZeroU32);
+
+impl CutAt {
+    /// The `i`th entry; `None` past `u32::MAX - 1` entries.
+    fn at(i: usize) -> Option<Self> {
+        let n = u32::try_from(i).ok()?.checked_add(1)?;
+        core::num::NonZeroU32::new(n).map(Self)
+    }
+
+    /// The entry's index.
+    fn index(self) -> Option<usize> {
+        usize::try_from(self.0.get() - 1).ok()
+    }
 }
 
 impl Vert {
@@ -1753,6 +1778,7 @@ impl March<'_, '_> {
             node: None,
             arrive: None,
             sided: false,
+            limited: None,
         }
     }
 
@@ -1770,6 +1796,7 @@ impl March<'_, '_> {
             node: Some(node.err),
             arrive: None,
             sided: false,
+            limited: None,
         })
     }
 
@@ -1946,6 +1973,7 @@ impl March<'_, '_> {
             node: Some(self.tol.max(off)),
             arrive: None,
             sided: false,
+            limited: None,
         };
         Ok(Some((v, n)))
     }
@@ -2263,6 +2291,7 @@ impl March<'_, '_> {
             node: Some(t.err),
             arrive: None,
             sided: false,
+            limited: None,
         };
         Some((v, at))
     }
@@ -3319,6 +3348,7 @@ pub(super) fn hermite_branch(
             node: None,
             arrive: None,
             sided: false,
+            limited: None,
         })
         .collect();
     let at = pts.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.0);
