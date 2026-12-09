@@ -453,3 +453,140 @@ fn d_prism_least_setback_is_its_rounds_largest_least() {
         assert!(want > 0.0 && got == want, "at {o}: {got} != {want}");
     }
 }
+
+/// The disc of radius 10 about the origin less `x > cut`, from `z = 0` up 10.
+fn cut_disc(cut: f64) -> Brep {
+    let c = with_cx(|cx| scx_make::cylinder(&up(p(0.0, 0.0, 0.0)), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let block = with_cx(|cx| {
+        scx_make::block(
+            &up(p(cut, -50.0, -50.0)),
+            [mm(50.0), mm(100.0), mm(100.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    with_cx(|cx| boolean(&c, &block, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// The lens prism: the discs of radius 10 about `(-6, 0)` and `(6, 0)` in common, from
+/// `z = 0` up 10; its top corner `(0, 8, 10)`, where the top and the two convex cylinders meet.
+fn lens_prism() -> Brep {
+    let disc = |x: f64| {
+        with_cx(|cx| scx_make::cylinder(&up(p(x, 0.0, 0.0)), mm(10.0), mm(10.0), cx))
+            .unwrap()
+            .body
+    };
+    with_cx(|cx| boolean(&disc(-6.0), &disc(6.0), BooleanOp::Intersect, cx))
+        .unwrap()
+        .body
+}
+
+fn vertex_at(body: &Brep, q: Point3) -> scx_brep::VertexId {
+    body.vertices()
+        .find(|v| (v.point() - q).length() < 1e-9)
+        .map(scx_brep::Vertex::id)
+        .expect("a vertex at q")
+}
+
+fn least_at(body: &Brep, q: Point3, r: f64) -> f64 {
+    with_cx(|cx| scx_blend::vertex_least_setback(body, vertex_at(body, q), mm(r), cx))
+        .unwrap()
+        .mm()
+}
+
+/// The pin app's `fillet_least_setback` (#28329: solidcore's `RailsCross` refusal of a set-back
+/// round, so beside curved faces its `curved_least`) at three prism corners where a plane and
+/// two cylinders, or the top and a convex cylinder and a flat, meet, rounds of one radius `r`
+/// along all three edges, against closed forms. One ball touches the three faces there (the
+/// rails' crossings on every face are its feet), its centre `c`; each round's least is how far
+/// along its edge the plane square to it holds `c`: `r` down the upright, along a straight
+/// edge the run to `c`'s foot, along an arc of radius 10 that arc's length to `c`'s angle.
+/// The pin's answers (pin-probed at ba1011fe0d) agree to 1e-11.
+#[test]
+fn least_setback_beside_cylinders_is_the_three_face_ball_s() {
+    let arc = |from: f64, to: f64| 10.0 * (to - from).abs();
+    // the D prism (disc less x > 4), top and bottom corners: c = (4 - r, rho, 10 - r) with
+    // rho^2 + (4 - r)^2 = (10 - r)^2; the upright's r is the largest
+    let d = d_prism(0.0);
+    for (r, pin) in [(0.5_f64, 0.5), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)] {
+        let (x, y) = (
+            4.0 - r,
+            ((10.0 - r) * (10.0 - r) - (4.0 - r) * (4.0 - r)).sqrt(),
+        );
+        let want = r
+            .max(SQRT84 - y)
+            .max(arc(fmath::atan2(SQRT84, 4.0), fmath::atan2(y, x)));
+        assert!((want - r).abs() < 1e-12, "{r}: {want}");
+        for q in [p(4.0, SQRT84, 10.0), p(4.0, -SQRT84, 0.0)] {
+            let got = least_at(&d, q, r);
+            assert!((got - pin).abs() <= 1e-11 * pin, "D {r} at {q:?}: {got}");
+        }
+    }
+    // the lens (two discs in common), its top corner (0, 8, 10): c = (0, y, 10 - r) with
+    // 36 + y^2 = (10 - r)^2, each top arc's foot at c's angle about its own axis
+    let lens = lens_prism();
+    for (r, pin) in [
+        (0.5_f64, 0.5),
+        (1.0, 1.0),
+        (2.0, 2.045_609_701_881_964),
+        (3.0, 3.861_956_920_444_663_8),
+    ] {
+        let y = ((10.0 - r) * (10.0 - r) - 36.0).sqrt();
+        let want = r.max(arc(fmath::atan2(8.0, 6.0), fmath::atan2(y, 6.0)));
+        let got = least_at(&lens, p(0.0, 8.0, 10.0), r);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "lens {r}: {got} != {want}"
+        );
+        assert!(
+            (got - pin).abs() <= 1e-11 * pin,
+            "lens {r}: {got} != pin {pin}"
+        );
+    }
+}
+
+/// The acute D prism (disc less x > -4): its corner (-4, sqrt 84, 10) is acute on the top,
+/// and the ball touching its three faces lies at c = (-4 - r, y, 10 - r), y^2 + (4 + r)^2 =
+/// (10 - r)^2, ahead of the corner along the arc: the arc's least is the largest. At r = 3,
+/// y = 0, the ball's foot is the arc's middle (11.5928, half the arc) and the
+/// chord's run is sqrt 84. The pin (ba1011fe0d) agrees at r 0.5, 1, 2 and 2.5 to 1e-11; as
+/// the foot nears the arc's middle its Newton along the arc misses it
+/// (`docs/12-solidcore-bugs.md`, `curved-least-arc-foot-missed`): at r 2.9 it answers the
+/// whole arc (23.185590), at 2.99 and 3 the chord's run (8.636001, 9.165148).
+#[test]
+fn least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc() {
+    let d = cut_disc(-4.0);
+    for (r, pin) in [
+        (0.5_f64, Some(0.819_525_485_658_344_5)),
+        (1.0, Some(1.775_141_241_487_861_8)),
+        (2.0, Some(4.365_452_329_139_929)),
+        (2.5, Some(6.369_646_589_213_556)),
+        (2.9, None),
+        (2.99, None),
+        (3.0, None),
+    ] {
+        let (x, y) = (
+            -4.0 - r,
+            ((10.0 - r) * (10.0 - r) - (4.0 + r) * (4.0 + r))
+                .max(0.0)
+                .sqrt(),
+        );
+        let arc = 10.0 * (fmath::atan2(y, x) - fmath::atan2(SQRT84, -4.0));
+        let want = r.max(SQRT84 - y).max(arc);
+        assert!((want - arc).abs() < 1e-12, "{r}: the arc's is the largest");
+        let got = least_at(&d, p(-4.0, SQRT84, 10.0), r);
+        // at r 3, y is a double root of the ball's equations: their residual is y^2 / 14,
+        // so the crossing's Newton, stopped at 1e-13 of the corner's size, leaves y about
+        // 4e-6 and the foot 6e-6 short of the arc's middle
+        let within = if y == 0.0 { 1e-5 } else { 1e-9 * want };
+        assert!((got - want).abs() <= within, "{r}: {got} != {want}");
+        if let Some(pin) = pin {
+            assert!((got - pin).abs() <= 1e-11 * pin, "{r}: {got} != pin {pin}");
+        }
+    }
+}

@@ -68586,3 +68586,26 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
   with the same face counts.
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
+
+
+## repin-setback-2 port slice 1 as built (12-09, PF2488): curved-corner least setbacks checked against the pin
+
+Since #28329 the pin app's `fillet_least_setback` asks solidcore for the set-back round at a thousandth of the radius and
+reads the `RailsCross` refusal's crossing, so beside curved faces it is `curved_least` (setback.rs). scx's
+`vertex_least_setback` already took that route (`corner::curved::curved_least`, ported in blend-setback slice 2). Both
+were pin-probed at ba1011fe0d (app `fillet_least_setback`, rounds of r on all three edges) on three prism corners:
+- the D prism (disc r 10 less x > 4) top and bottom corners, plane / plane / convex cylinder: both give r (0.5, 1, 2, 3);
+- the lens prism (two r 10 discs about (+-6, 0) in common) top corner, plane / cylinder / cylinder: both give 0.5, 1,
+  2.045609701881964, 3.861956920444664, to 1e-11 of each other and of the closed form (the three-face ball's foot along
+  each top arc);
+- the acute D prism (disc less x > -4): both give 0.8195254857, 1.7751412415, 4.3654523291 for r 0.5, 1, 2, to 1e-11
+  and to the closed form, and 6.369646589 at r 2.5. Nearer the arc's middle the pin's foot along the arc is missed: at
+  r 2.9 it answers the whole arc (23.185590, truth 9.213624), at 2.99 and 3 the chord's run (8.636001, 9.165148; truth
+  10.837226, 11.592795). scx gives the closed form to 1e-9 (6e-6 at r 3, the double root's Newton)
+  (`docs/12-solidcore-bugs.md`, `curved-least-arc-foot-missed`).
+- No code change: scx follows the pin's route and agrees wherever the pin is right. Tests only (scx-blend
+  tests/curved_setback.rs): `least_setback_beside_cylinders_is_the_three_face_ball_s` and
+  `least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc`, against closed forms and the pin's answers. The pin
+  PR's own tests are box (planar) corners, already covered by tests/corner.rs
+  `the_least_setback_at_a_box_corner_is_the_radius`.
+- sampled: none. retries: none. slow-downs: none (tests only).
