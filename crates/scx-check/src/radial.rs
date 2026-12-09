@@ -106,6 +106,10 @@ const MAX_MISSES: u8 = 6;
 /// edge of a screw's half-turn face turned when the halvings were set (`PF1727`).
 const RUN_TURN: f64 = core::f64::consts::PI;
 
+/// The most halvings of the run from an end tried for a tied pair's stretch
+/// ([`Edgewise::tie_stretch`]), as [`FLOOR`] bounds a piece.
+const TIE_HALVINGS: usize = 40;
+
 /// The most halvings a proved swap's bracket is narrowed by.
 pub(crate) const NARROW: usize = 48;
 
@@ -135,6 +139,8 @@ pub(crate) struct Edgewise<'a> {
     bends: Vec<f64>,
     /// The edge's mean speed, its chord over its interval (`0` for a closed edge).
     speed: f64,
+    /// The edge's reach (see the module doc).
+    reach: f64,
 }
 
 /// Two consecutive fins and how they part at the middle.
@@ -238,6 +244,7 @@ impl<'a> Edgewise<'a> {
             kinks,
             bends,
             speed,
+            reach: rho,
         })
     }
 
@@ -289,6 +296,9 @@ impl<'a> Edgewise<'a> {
             }
         }
         let mut pieces = 0usize;
+        // Per pair, the stretches from each end that its first-order term proves (see
+        // [`Edgewise::tie_stretch`]), found when the pair first fails a piece.
+        let mut ties: Vec<Option<[f64; 2]>> = vec![None; self.pairs.len()];
         while let Some((a, b, todo, misses)) = stack.pop() {
             if a == b {
                 if let Some(v) = self.kink(a, &todo, budget) {
@@ -321,6 +331,9 @@ impl<'a> Edgewise<'a> {
                 match at.test(p) {
                     Test::Clear => {}
                     Test::Near { cos_positive } => {
+                        if self.within_tie(k, a, b, &mut ties, budget) {
+                            continue;
+                        }
                         if cos_positive && let Some(v) = self.swap(p, a, b, budget) {
                             return v;
                         }
@@ -344,6 +357,136 @@ impl<'a> Edgewise<'a> {
             return open(a, b, Why::Precision);
         }
         Verdict::Kept
+    }
+
+    /// Whether `[a, b]` lies in a stretch from an end of the edge where pair `k` is proved
+    /// by its first-order term ([`Edgewise::tie_stretch`]); the stretches are found on the
+    /// pair's first failing piece and kept in `ties`.
+    fn within_tie(
+        &self,
+        k: usize,
+        a: f64,
+        b: f64,
+        ties: &mut [Option<[f64; 2]>],
+        budget: &mut Budget,
+    ) -> bool {
+        let Some(slot) = ties.get_mut(k) else {
+            return false;
+        };
+        let [lo, hi] = *slot.get_or_insert_with(|| {
+            [
+                self.tie_stretch(k, true, budget).unwrap_or(self.lo),
+                self.tie_stretch(k, false, budget).unwrap_or(self.hi),
+            ]
+        });
+        b <= lo || a >= hi
+    }
+
+    /// **A pair tied at an end** (the faces tangent at the edge's vertex, so the pair's
+    /// angle goes to zero there and no piece at that end clears the spread, PF2437): the
+    /// stretch from the end `e` (`lo` with `at_lo`, else `hi`) to an `x` over which its order
+    /// is proved by the first-order term, `x` returned; `None` where the pair is not tied at
+    /// `e` or nothing is proved.
+    ///
+    /// The pair is tied at `e` when `S(e)` lies within the margin and `C(e) > 0`. Then `x`
+    /// is tried at `e` plus half, a quarter, ... of the run from `e` (to the first kink or
+    /// bend), at most [`TIE_HALVINGS`] times, and taken where
+    /// - `S(x)` clears the margin, with sign `sigma` (nearer `x` are not tried once it does
+    ///   not: over a stretch proved monotone `|S|` only shrinks toward `e`), and
+    /// - `dS/ds` over `[e, x]`, enclosed from the curve's second derivative, the pcurves'
+    ///   first and the surfaces' second partials ([`Edgewise::slope`]), has the sign of
+    ///   `sigma` away from `e`, so `S` is monotone there and `|S|` grows from `e` to `x`;
+    /// - where `S` may still vanish, within `|S(e)| / min |dS/ds|` of `e` in the parameter,
+    ///   lies within the edge's reach of the vertex (that length times `max |T|`): the
+    ///   tangency itself, where the order is the vertex's, as at a pole.
+    ///
+    /// So the angle keeps its sign over `(e, x]` save at the vertex. Inside the stretch the
+    /// spread's margin is not asked: the spread bounds a tie that persists along the edge,
+    /// and here the certified first-order term shows the faces part from the vertex. No
+    /// tolerance is chosen; each try is decided from enclosures alone, not a retry after a
+    /// refusal (the stretch is a finer certificate for the pieces the margin cannot reach).
+    fn tie_stretch(&self, k: usize, at_lo: bool, budget: &mut Budget) -> Option<f64> {
+        let p = *self.pairs.get(k)?;
+        let (e, side, dir) = if at_lo {
+            (self.lo, Approach::Above, 1.0)
+        } else {
+            (self.hi, Approach::Below, -1.0)
+        };
+        let at = self.enclose_at(e, side, &[k], budget).ok()?;
+        let (pa, pb) = (*at.p.get(p.a)?, *at.p.get(p.b)?);
+        let (s0, c0, m0) = at.parts(pa, pb, p.spread);
+        if !(c0.lo > 0.0 && s0.lo <= m0 && s0.hi >= -m0) {
+            return None;
+        }
+        // The run from `e`: to the nearest kink or bend, else the other end.
+        let cuts = self.kinks.iter().chain(&self.bends).copied();
+        let far = if at_lo {
+            cuts.filter(|&c| c > e).fold(self.hi, f64::min)
+        } else {
+            cuts.filter(|&c| c < e).fold(self.lo, f64::max)
+        };
+        let gap = s0.lo.abs().max(s0.hi.abs());
+        let mut len = far - e;
+        for _ in 0..TIE_HALVINGS {
+            len *= 0.5;
+            let x = e + len;
+            if x == e {
+                return None;
+            }
+            let at_x = self.enclose(x, x, &[k], budget).ok()?;
+            let (px, qx) = (*at_x.p.get(p.a)?, *at_x.p.get(p.b)?);
+            let (sx, _, mx) = at_x.parts(px, qx, p.spread);
+            let sigma = if sx.lo > mx {
+                1.0
+            } else if sx.hi < -mx {
+                -1.0
+            } else {
+                return None;
+            };
+            let (a, b) = if at_lo { (e, x) } else { (x, e) };
+            let Some((slope, speed)) = self.slope(p, a, b, budget) else {
+                continue;
+            };
+            // `dS/ds` signed away from `e`, with `S`'s sign at `x`.
+            let away = slope * Ivl::from(dir * sigma);
+            if away.lo > 0.0 && gap / away.lo * speed <= self.reach {
+                return Some(x);
+            }
+        }
+        None
+    }
+
+    /// `dS/ds` of pair `p` over `[a, b]` and the upper bound of `|T|` there: with
+    /// `p_i = sense_i N_i x T`, `N_i = S_u x S_v` at the use's uv, `dS/ds = ((p_a' x p_b +
+    /// p_a x p_b') . T + (p_a x p_b) . T'`, `p_i' = sense_i (N_i' x T + N_i x T')`,
+    /// `N_i' = (S_uu u' + S_uv v') x S_v + S_u x (S_uv u' + S_vv v')`. Each factor is
+    /// enclosed over the piece (the curve's jet to order 2, each pcurve's to order 1, each
+    /// surface's to order 2 over the pcurve's box, [`Surface::swept_jet_over`]); `None`
+    /// where one cannot be, two units of `budget` per call.
+    fn slope(&self, p: Pair, a: f64, b: f64, budget: &mut Budget) -> Option<(Ivl, f64)> {
+        budget.charge(2).ok()?;
+        let s = Ivl::new(a, b);
+        let jet = self.curve.jet_over::<Ivl, 2>(s, Approach::Above);
+        let [t, dt] = jet.d;
+        let leave = |i: usize| -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
+            let leg = self.legs.get(i)?;
+            let pj = leg.pc.jet_over::<Ivl, 1>(s, Approach::Above);
+            let (uv, [duv]) = (pj.point, pj.d);
+            let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
+            let j = leg.surface.swept_jet_over(one_period(leg.surface, bx))?;
+            let n = j.su.cross(j.sv);
+            let dn = (j.suu * duv.x + j.suv * duv.y).cross(j.sv)
+                + j.su.cross(j.suv * duv.x + j.svv * duv.y);
+            Some((
+                n.cross(t) * leg.sense,
+                (dn.cross(t) + n.cross(dt)) * leg.sense,
+            ))
+        };
+        let (pa, da) = leave(p.a)?;
+        let (pb, db) = leave(p.b)?;
+        let slope = (da.cross(pb) + pa.cross(db)).dot(t) + pa.cross(pb).dot(dt);
+        let speed = length_hi(t);
+        (slope.is_finite() && speed.is_finite()).then_some((slope, speed))
     }
 
     /// The verdict at kink `k` between two certified runs: [`Verdict::Swapped`] for a pair of
@@ -936,7 +1079,64 @@ mod tests {
     use scx_curve::Curve;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{bends, kinks};
+    use scx_brep::Document;
+    use scx_num::budget::Budget;
+    use scx_num::interval::Ivl;
+    use scx_testkit::bodies::{Kind, generate};
+
+    use super::{Edgewise, bends, kinks};
+
+    /// `S` of pair `k` at the one parameter `s`.
+    fn sine_at(w: &Edgewise<'_>, k: usize, s: f64) -> Ivl {
+        let p = w.pairs[k];
+        let at = w
+            .enclose(s, s, &[k], &mut Budget::unlimited())
+            .ok()
+            .unwrap();
+        at.parts(at.p[p.a], at.p[p.b], p.spread).0
+    }
+
+    /// PF2437: the first-order term `dS/ds` ([`Edgewise::slope`]) over a piece holds the
+    /// difference quotient of `S` between the piece's ends (the mean value theorem), on
+    /// every pair of every curve edge of a cylinder, a sphere and a torus body, so its sign
+    /// is a sound reading of which way the pair's angle moves.
+    #[test]
+    fn a_pairs_slope_holds_its_difference_quotient() {
+        let mut asked = 0;
+        for kind in [Kind::Cylinder, Kind::Sphere, Kind::Torus] {
+            let body = generate(kind, 1, 2)
+                .unwrap()
+                .draft
+                .finish(&Document::default())
+                .map_err(|u| u.cause)
+                .unwrap()
+                .0;
+            let zone = body.resolution().zone().mm();
+            for edge in body.edges().filter(|e| e.fins().len() >= 2) {
+                let Some(w) = Edgewise::new(edge, zone) else {
+                    continue;
+                };
+                for k in 0..w.pairs.len() {
+                    for f in [0.1, 0.37, 0.8] {
+                        let a = w.lo + f * (w.hi - w.lo);
+                        let b = a + 1e-3 * (w.hi - w.lo);
+                        let Some((slope, _)) = w.slope(w.pairs[k], a, b, &mut Budget::unlimited())
+                        else {
+                            continue;
+                        };
+                        let q = (sine_at(&w, k, b) - sine_at(&w, k, a)) / Ivl::from(b - a);
+                        assert!(
+                            q.lo <= slope.hi && slope.lo <= q.hi,
+                            "{kind:?} {:?} pair {k}: quotient {q:?} slope {slope:?}",
+                            edge.id()
+                        );
+                        asked += 1;
+                    }
+                }
+            }
+        }
+        assert!(asked > 20, "{asked}");
+    }
 
     fn cubic(knots: Vec<f64>) -> Curve {
         let n = knots.len() - 4;
