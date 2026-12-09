@@ -72689,3 +72689,30 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
   pin-shape: none.
+
+## chamfer-cost-1 slice 1 as built (12-06, area-chamfer-cost-1-1): SD20, a chamfer between planes along a line is the closed-form run
+
+**Case.** The arc-top tube's open-end chamfer (`sheet_tube::an_open_corner_whose_free_edges_lie_on_no_one_plane_ends_on_the_pins_conic`, 2 mm). Remeasured on main 9f04d5bd83 against the pin ba1011fe0d, op alone (instructions:u, one pinned core, best of 3; the run with N ops less the run with none; scx in the test profile, the pin in release): scx 60.2M for the first op, 59.3M a repeat; the pin 53.9M first, 41.1M a repeat (1.44x on repeats; the 12-06 figure 1.39x was against older trees).
+
+**Cause.** A chord section along a line spine had no closed form: `closed::chord` took only a circle spine (row `BL53`), so every chamfer between two planes along a straight edge was marched (the 12-06 profile: 92% in the trace, `Tracer::first_exit` 67%: `over_box_met`, the boundary tree walk, `rail_knot`). The round on the same edge was already closed form (`closed::ball`, a cylinder along a line).
+
+**Fix (`scx_blend::closed::chord`).** A chord along a line spine whose `Blend::exact` is a plane holding the spine's direction (the line class's chord) is closed form: one certified station at the middle gives the swept point and the feet, the swept point runs on the line through it along the spine (`Centre::Axis`), each rail is the spine's parallel copy through its foot (`rigid`), and the residual bound is read at the reach's ends and middle as for the round along a line (both affine in `t`). The ends are the closed form's existing crossings. One rule added for all closed-form runs: a crossing within its parameter bracket of a limit no link joins is left to the general trace, as one at a join already was. The march stops at such a limit with the rail's foot on the boundary edge, held on its face (the grazing rule, PF2434), and runs out there, where the closed form would leave (found by `crossing_passes::top_chamfers_after_an_upright_chamfer_of_an_l_prism_do_not_follow_the_pick_order`: the reach of a top edge's rail past a concave corner ends exactly on an earlier pass's chamfer rim).
+
+Mapping: none (scx-only route; the pin marches every chamfer). Ledger unchanged.
+
+**Cost (op alone, as above).**
+
+| case | pin | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| arc-top tube open-end chamfer, first op | 53.9M | 60.2M | 14.8M | 0.27 |
+| arc-top tube open-end chamfer, repeat | 41.1M | 59.3M | 14.0M | 0.34 |
+| block 10x20x30 z edge chamfer 2, first op | 29.9M | 56.0M | 11.9M | 0.40 |
+| block 10x20x30 z edge chamfer 2, repeat | 28.1M | 55.2M | 11.3M | 0.40 |
+
+(main's block figure is the branch with the line route switched off, the same binary.) Other cases not measured (case-cost is the coordinator's batch); the change removes the march wherever it applies and adds one station plus closed-form cuts.
+
+**Checks.** scx-blend's whole test program (1618 passed), t_rig `rig_corpus_progress` (no line worse), clippy.
+
+**Tests.** Added `line_chamfer::a_chamfer_along_a_straight_edge_between_planes_is_closed_form`: a block's z edge chamfered equal 2 and 2/3 by distances traces closed form (no spans, bound under 1e-9, round a plane) and builds to the prism truth `6000 - 30 d1 d2 / 2` at 1e-9, Full-check clean. The arc-top tube's pin areas (1e-9) and the L prism's pass test hold unchanged. Removed: none.
+
+sampled: none. retries: none (a route chosen up front from the class; the limit rule hands the run to the general trace before any shape is built from a crossing, as the join rule does). slow-downs: none added (measured above; a crossing at an open limit now marches where it was closed form, none seen in scx-blend's tests or t_rig). solidcore bugs: none. pin-shape: none.

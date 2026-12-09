@@ -120,6 +120,7 @@ mod law_peak_on_cone_rim;
 mod law_turn;
 mod leave;
 mod ledge;
+mod line_chamfer;
 mod lobe_edge_roll;
 mod loft_cut_rim;
 mod loft_square_rim;

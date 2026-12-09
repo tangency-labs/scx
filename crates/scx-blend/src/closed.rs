@@ -12,7 +12,10 @@
 //!    a coaxial cone or cylinder, or a plane square to the axis: its feet and centre are the
 //!    meridian section's in closed form where both supports' meridians are lines
 //!    ([`crate::meridian`]), else one certified station's at the edge's middle, and every
-//!    rail is a coaxial circle. Anything else is the general trace's ([`crate::trace`]).
+//!    rail is a coaxial circle. So is a chord along a line spine whose round is a plane
+//!    holding the spine's direction (row `SD20`, a chamfer between planes): one certified
+//!    station's feet and centre at the middle, every rail a line along the spine. Anything
+//!    else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
 //!    face. A ball whose feet are off its faces there is read at a joined end instead
@@ -769,10 +772,11 @@ pub(crate) fn run(
                         // the face's end there is not built in closed form
                         return Ok(None);
                     }
-                    if ask.joins.get(end).copied().flatten().is_some()
-                        && (lim - h.t).abs() <= 2.0 * h.delta
-                    {
-                        // a crossing at the join itself: the general trace decides it
+                    if (lim - h.t).abs() <= 2.0 * h.delta {
+                        // a crossing at the join itself: the general trace decides it. So
+                        // does one at a limit no link joins (row `SD20`): the march stops
+                        // there with the rail's foot on the boundary edge, held on its face
+                        // (the grazing rule), and runs out where this would leave
                         return Ok(None);
                     }
                     let Some(c) = cands.get(h.k) else {
@@ -1312,6 +1316,16 @@ fn apex(
 /// rail is off its support, off the swept point's inversion there, and off the round, and
 /// how far that inversion is off the offset, at the reach's ends and middle.
 ///
+/// A chord along a line spine (row `SD20`) whose round is a [`Plane`] holding the spine's
+/// direction (the line class's chord, a chamfer between planes) is the same with the swept
+/// point on the line through the station's centre along the spine, and each rail the
+/// spine's parallel copy through its foot: both rails and the swept point are lines along
+/// the spine, so the residuals are affine in `t` and the reach's ends and middle bound them,
+/// as for the round along a line ([`ball`]). The march pays a certified station per span
+/// and the rails' cell tests against the faces; this pays one station and the closed-form
+/// cuts of the rails with the faces' edges (the arc-top tube's open-end chamfer, op only:
+/// 59.3M instructions marched, 14.0M here; the pin 41.1M).
+///
 /// [`Cone`]: scx_surface::Cone
 /// [`Cylinder`]: scx_surface::Cylinder
 /// [`Plane`]: scx_surface::Plane
@@ -1322,23 +1336,46 @@ fn chord(
     stop: &Stop,
 ) -> Result<Option<Shape>, TraceError> {
     let blend = ask.blend;
-    let Some(spine @ Curve::Circle(spine_circle)) = blend.spine().single() else {
+    let Some(spine) = blend.spine().single() else {
         return Ok(None);
     };
-    let f = spine_circle.frame();
-    let (o, z) = (f.origin(), f.z().as_vec());
-    let reach = 1.0 + spine_circle.radius().mm();
-    // the round is about the spine's axis (a plane square to it): the class's axis is the
-    // spine's, so the swept point's circle and the rigid rails are coaxial with the round
-    let about = |g: &Frame| {
-        let w = g.origin() - o;
-        z.cross(g.z().as_vec()).length() <= ON_RADIUS
-            && (w - z * w.dot(z)).length() <= ON_RADIUS * reach
+    // a circle spine's axis (and its reach), or a line spine's unit direction (row `SD20`)
+    let (axis, along) = match spine {
+        Curve::Circle(s) => {
+            let f = s.frame();
+            (
+                Some((f.origin(), f.z().as_vec(), 1.0 + s.radius().mm())),
+                None,
+            )
+        }
+        Curve::Line(l) => match l.direction().normalized() {
+            Some(d) => (None, Some(d.as_vec())),
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
     };
-    let round = match blend.exact() {
-        Some(ExactRound::Cone(k)) if about(k.frame()) => Surface::Cone(k),
-        Some(ExactRound::Cylinder(k)) if about(k.frame()) => Surface::Cylinder(k),
-        Some(ExactRound::Plane(k)) if z.cross(k.frame().z().as_vec()).length() <= ON_RADIUS => {
+    // the round is about the spine's axis (a plane square to it): the class's axis is the
+    // spine's, so the swept point's circle and the rigid rails are coaxial with the round.
+    // Along a line spine the chord across the line class's wedge sweeps a plane holding the
+    // spine's direction, the swept point a line along it, and the rails the spine's copies
+    let about = |g: &Frame| {
+        axis.is_some_and(|(o, z, reach)| {
+            let w = g.origin() - o;
+            z.cross(g.z().as_vec()).length() <= ON_RADIUS
+                && (w - z * w.dot(z)).length() <= ON_RADIUS * reach
+        })
+    };
+    let round = match (blend.exact(), axis, along) {
+        (Some(ExactRound::Cone(k)), _, _) if about(k.frame()) => Surface::Cone(k),
+        (Some(ExactRound::Cylinder(k)), _, _) if about(k.frame()) => Surface::Cylinder(k),
+        (Some(ExactRound::Plane(k)), Some((_, z, _)), _)
+            if z.cross(k.frame().z().as_vec()).length() <= ON_RADIUS =>
+        {
+            Surface::Plane(k)
+        }
+        (Some(ExactRound::Plane(k)), _, Some(d))
+            if d.dot(k.frame().z().as_vec()).abs() <= ON_RADIUS =>
+        {
             Surface::Plane(k)
         }
         _ => return Ok(None),
@@ -1381,12 +1418,18 @@ fn chord(
                 station.bound(),
             )
         };
-    let h = (c0 - o).dot(z);
-    let w = c0 - o - z * h;
-    let centre = Centre::Ring {
-        o: o + z * h,
-        z,
-        major: w.length(),
+    let centre = match (axis, along) {
+        (Some((o, z, _)), _) => {
+            let h = (c0 - o).dot(z);
+            let w = c0 - o - z * h;
+            Centre::Ring {
+                o: o + z * h,
+                z,
+                major: w.length(),
+            }
+        }
+        (None, Some(d)) => Centre::Axis { o: c0, z: d },
+        (None, None) => return Ok(None),
     };
     let [lo, hi] = ask.lims;
     let mut rails3 = Vec::with_capacity(2);
