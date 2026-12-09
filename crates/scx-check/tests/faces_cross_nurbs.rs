@@ -567,3 +567,39 @@ fn the_r36_shells_bands_tangent_to_a_cylinders_form_past_its_box_are_decided() {
     assert!(f.list.is_empty(), "{:?}", f.list);
     assert!(f.undecided.is_empty(), "{:?}", f.undecided);
 }
+
+/// Row PF1541: rig 15513's three-span loft sheet thickened outward. Its walls' offset nets
+/// meet square at the box's corners, where every corner ball over the first face's tangent
+/// plane was open (one face no graph over it): over the bisector of the normals they prove,
+/// and the walk of faces 5/10 that stalled at a corner with no seed is taken out. The middle
+/// crease (faces 3/4) has both pcurves 0.018 mm off their boxes' sides at an allowance of
+/// 1e-5, floored for side bands: tubes prove it, cut finer until the runs they drop come
+/// within the corners' balls. Left: faces 4/5, whose images lie further apart than the
+/// allowance less their accuracies (7.5e-6 each), so no band links them.
+#[test]
+fn a_thickened_loft_sheet_leaves_only_its_unlinked_crease() {
+    let doc = Document::default();
+    let b = scx_record::decode(
+        include_bytes!("data/thicken_15513_out.scxr"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(b.faces().len(), 14);
+    let f = found(&b, Scope::Full);
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    let pairs: Vec<(FaceId, FaceId)> = f
+        .undecided
+        .iter()
+        .map(|u| match u {
+            Undecided::SsiRefused { a, b, .. } => (*a, *b),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![(FaceId::from_raw(4), FaceId::from_raw(5))],
+        "{:?}",
+        f.undecided
+    );
+}

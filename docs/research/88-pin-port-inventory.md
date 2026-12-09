@@ -67152,6 +67152,47 @@ Ledger: `has_degenerate_control_point_row` note. sampled: none (the clearing is 
 - **Cost.** No kernel code changed: no op cost moves. Test time: the three tests run in 0.05 s together.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's refusal of the tight-ended riser is a missing proof, not a wrong answer). pin-shape: none.
+## check-undecided-14 slice 1 as built (12-09, area-check-undecided-14-1): corner balls over the bisector, floored creases tubed (PF1541)
+
+scx-only; the pin has no band or ball proof, so no ledger row moves.
+- **Cause.** Rig 15513's three thickened loft sheets (`out`, `in`, `bent`) left 8 undecided under Full. Two causes.
+  - Every corner ball at the walls' box corners was `Open`: the ball's plane was the first face's tangent plane, and the
+    second face meets it square there, so it is no graph over it. The walk of faces 5/10 (`out`) then started at the
+    shared vertex, stepped 0.04 mm to face 5's box corner and stalled with no seed there.
+  - The middle crease's side bands (faces 3/4) are floored: both pcurves lie 0.018 mm off their boxes' sides (mm
+    across) at an allowance of 1e-5, so every pair of pieces fails at every count, and PF1811's tube for slanted sides
+    was only taken where a face had a narrow end or was procedural.
+- **Rule (a), `corner`.** The ball's plane is the bisector of the two normals at the feet (the second's taken the way
+  nearer the first's). Sizing and frame only: the graph tests (`height_hessian_over`) and bounds are proved in it as
+  before. Each face now leans from the plane at its foot; the lesser of the two heights' gradients there (`tilt`,
+  enclosed from a point jet) is added to the inner disc's rise: `(1 + tilt) x + hmag x^2 / 2 + e + gap`. `meet_reach`
+  reads the difference of the two gradients. `widest` still reads the first face's tangent plane (unchanged).
+  Where a face is still no graph the ball stays `Open` as before (no new named reason).
+- **Rule (b), `band`.** Where both sides of an edge are floored (the certified offset at the speed across plus the
+  accuracy reaches the allowance, `slanted`), both pcurves get tubes. `Images::of` now links these tubes as it does side
+  bands (a tube's pieces are its pcurve's images moved across); other tubes are not linked (linking every tube pair
+  left `split_invariance::dprism_none_round` with an undecided dropped run). At a smooth joint, finer counts up to `MAX_FINER` are
+  tried while a dropped run reaches past the ball its corner sizes (`corner::ball_size`), the finest proved taken; not
+  where the faces part within the rim's least ball (16806's walls, whose balls are 5.8e-4 mm: refining them there cost
+  3x for nothing) and not at a crease. No constant, no tolerance, no retry.
+- **Result (probe, unlimited budget, Full).** `out` 4 -> 1, `in` 2 -> 2 (5/10 decided, 3/4 now at the vertex end),
+  `bent` 2 -> 1: 8 -> 4. Left: `out`/`in` faces 4/5 and `bent` 2/3, whose images lie further apart than the allowance
+  less their accuracies (7.5e-6 and 1.07e-5 each against 1e-5), so no band links them (the record's accuracy floor);
+  `in` 3/4 at the vertex end of the refined run.
+- **Cost (one host, instructions:u).** Rig 15513 (three checks) 942.4e9 -> 995.8e9 (+5.7%); rig 16806 159.2e9 ->
+  158.2e9 (its four stalls unchanged); scx-blend `elbow` tests (11) 5554.10e9 -> 5554.80e9 (+0.01%), all pass;
+  scx-check integration suite 492.9e9 (base, new test failing) -> 476.5e9.
+- **Tests.** `faces_cross_nurbs::a_thickened_loft_sheet_leaves_only_its_unlinked_crease` (record
+  `tests/data/thicken_15513_out.scxr`, the `out` body as main built it): no findings, only 4/5 undecided; fails before
+  (3/4, 4/5, 4/7-side walk, 5/10). `corner` unit test `meet_reach` extended: two planes tilted by `a` over their
+  bisector reach `beat / (2 tan(a/2))`. None removed.
+- sampled: none. retries: none. slow-downs: tubes at doubly floored edges and finer counts at smooth ones (above);
+  one more normal and two point jets per ball. solidcore bugs: none. pin-shape: none.
+- **With PF2436's refit (check-undecided-12 slice 2).** The refit measures both images again where the accuracies leave no
+  band, before the sides are laid, so `slanted` reads the refit accuracies. On 15513's middle crease it brings them to
+  3.3e-6 and 3.4e-6: the least bound falls just under the allowance, and without a link a tube's bound (both accuracies
+  and its own) stays past it. So floored tubes are linked through their images wherever the images' gap is under the two
+  accuracies together, refit or not; other tubes are linked only where no band is left, as before.
 ## ssi-contact-3 slice 1 as built (12-09, area-ssi-contact-3-1): a crossing pair forking on a knot line beside a tangency (PF2444, PF2445)
 
 `offset_tube_flare` shelled 6 (round cylinder r 2) and 2 (r 6) on PF2409's stack: the flare's offset wall continued ruled
