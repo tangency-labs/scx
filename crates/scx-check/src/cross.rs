@@ -792,8 +792,8 @@ fn pair(
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners`] (0 where none, and where nothing is traced).
-    let (traced, runs): (Vec<Traced>, Vec<f64>) = if closed.is_some() {
-        (Vec::new(), Vec::new())
+    let (traced, runs, trims): (Vec<Traced>, Vec<f64>, Vec<(EdgeId, f64)>) = if closed.is_some() {
+        (Vec::new(), Vec::new(), Vec::new())
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -864,8 +864,11 @@ fn pair(
         // proved only where they might leave nothing to ask (`band::banded`, row PF2396).
         let procedural = |s: &Surface| matches!(s, Surface::Procedural(_));
         let refused = procedural(&nets[0]) || (!procedural(a.surface()) && procedural(&nets[1]));
-        let bands = if general::in_closed_form(a.surface(), b.surface(), res, within) {
-            Vec::new()
+        let band::Banded {
+            bands,
+            trims: banded_trims,
+        } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
+            band::Banded::default()
         } else {
             band::banded(
                 body,
@@ -986,6 +989,7 @@ fn pair(
                 allowed,
                 0.0,
                 reach,
+                &banded_trims,
             ) else {
                 continue;
             };
@@ -1049,7 +1053,7 @@ fn pair(
                 }
             }
         }
-        (all, runs)
+        (all, runs, banded_trims)
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
@@ -1120,6 +1124,7 @@ fn pair(
         kept: Vec::new(),
         corners: corners(body, a, b),
         runs,
+        trims,
         claim: fitted
             .iter()
             .map(|(_, _, c)| claim_of(*c))
@@ -2410,6 +2415,8 @@ impl Chart<'_> {
 /// A scored piece, in the search's heap by its upper bound.
 struct Piece {
     upper: f64,
+    /// The lower end read at the piece's middle, its item's claim taken off.
+    lower: f64,
     item: usize,
     s0: f64,
     s1: f64,
@@ -2490,6 +2497,9 @@ struct Pair<'a> {
     /// search as before the asks (row `PF1983`), so a branch the asks traced in a run is
     /// decided by the ball that sized its hole.
     runs: Vec<f64>,
+    /// How far each banded shared edge's trims lie from it (`band::Banded::trims`), which
+    /// [`corner::local`] reads in place of the edge's recorded accuracy where smaller.
+    trims: Vec<(EdgeId, f64)>,
     /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is
     /// sized against.
     claim: f64,
@@ -3022,6 +3032,7 @@ impl Pair<'_> {
                         self.allowed,
                         self.claim,
                         self.runs.get(i).copied().unwrap_or(0.0),
+                        &self.trims,
                     )
                 })
                 .collect()
@@ -3056,6 +3067,34 @@ impl Pair<'_> {
             ls.iter()
                 .any(|l| matches!(*l, Local::Ball { at, r, .. } if box_lower(at, &bx) + c < r))
         })
+    }
+
+    /// Whether piece `pc` of an item claiming `claim` is held at its own certificate's width
+    /// (module doc, "A traced branch is a fitted curve", row PF2446): its curve's own bound
+    /// `claim / 3` is past the allowance, its middle reads no depth (its lower end at most
+    /// zero), and its upper end lies within the width its two ends, both read on it, leave,
+    /// `NEAR allowed + 2 claim`.
+    ///
+    /// No cut of such a piece scores at or under the allowance unless it reaches a shared
+    /// corner's ball (asked by the caller): with neither face a plane, every bound
+    /// [`Self::piece`] takes is the claim added to a distance, the corner's `c = claim / 3`
+    /// added to one, or the ball's (a plane face's [`Self::outside_plane`] takes a distance off
+    /// the claim, so a pair with one is left to the global rule); so cutting it never makes
+    /// the pair clean, and its own bracket is no narrower for it. The
+    /// global rule holds it instead to the width the best lower end's piece leaves, which for
+    /// a tight piece elsewhere (claim `2e-8` against this piece's `4.3e-3`, shell/26766's
+    /// cylinder against the round's offset beside their tangent edge) the piece never meets:
+    /// it ran to [`PIECES`], 275 s. The crossing only (no lift, no kept vertices).
+    fn held(&self, pc: &Piece, claim: f64) -> bool {
+        self.offset == 0.0
+            && self.kept.is_empty()
+            && claim / 3.0 > self.allowed
+            && !self
+                .faces
+                .iter()
+                .any(|f| matches!(f.surface(), Surface::Plane(_)))
+            && pc.lower <= 0.0
+            && pc.upper <= NEAR * self.allowed + 2.0 * claim
     }
 
     /// The piece `[s0, s1]` of item `i`: its lower bound and witness, and its upper bound.
@@ -3165,6 +3204,7 @@ impl Pair<'_> {
             p,
             Piece {
                 upper,
+                lower,
                 item: i,
                 s0,
                 s1,
@@ -3483,7 +3523,7 @@ impl Pair<'_> {
             // The width the certificates leave: the claims of the pieces the bracket's two
             // ends were read on (module doc, "A traced branch is a fitted curve").
             let near = NEAR * allowed + heap.peek().map_or(0.0, claim) + best_claim;
-            if top - lo.max(0.0) <= near
+            if (top - lo.max(0.0) <= near || heap.peek().is_some_and(|pc| self.held(pc, claim(pc))))
                 && !heap.peek().is_some_and(|pc| self.reaches_ball(items, pc))
             {
                 return Ok(Outcome::Open {
@@ -4021,6 +4061,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4091,6 +4132,7 @@ mod tests {
                 kept: Vec::new(),
                 corners,
                 runs: Vec::new(),
+                trims: Vec::new(),
                 claim: item.claim,
                 locals: OnceCell::new(),
             }
@@ -4518,6 +4560,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4540,6 +4583,118 @@ mod tests {
         assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
         let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
         assert_eq!(bound(&inside), None);
+    }
+
+    /// Row PF2446: a branch whose certificate claims a third of its claim past the allowance
+    /// (shell/26766: 4.3e-3 against 1e-5, the cylinder beside the round's offset along their
+    /// tangent edge) is held at its own width once its two ends, both read on it, lie within
+    /// it, even where the best lower end was read on a tight item. Here a cylinder's side
+    /// against itself: a tight arc on it (claim 0) and a loose one (claim 0.01) `1e-4` off it,
+    /// each 1e-7 inside the bottom rim. Before, the loose arc's top piece was held to the
+    /// tight arc's width, which its distance overshoots for every cut, and cut until
+    /// [`PIECES`] pieces were held.
+    #[test]
+    fn a_loose_branch_beside_a_tight_one_is_held_at_its_own_width() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("a cylinder has a side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side has edges")
+        };
+        let rims: Vec<(scx_curve::Circle, Extent1d)> = ba
+            .iter()
+            .filter_map(|b| match b.curve {
+                Curve::Circle(c) => Some((*c, b.over)),
+                _ => None,
+            })
+            .collect();
+        let [(rim, over), (other, _)] = rims[..] else {
+            panic!("the side has two rims")
+        };
+        let f = rim.frame();
+        let Some(inward) = (other.frame().origin() - f.origin()).normalized() else {
+            panic!("the rims are apart")
+        };
+        // The rim moved `h` towards the other rim, its radius `dr` larger.
+        let arc = |h: f64, dr: f64| {
+            let frame = Frame::new(
+                f.origin() + inward.as_vec() * h,
+                f.z().as_vec(),
+                f.x().as_vec(),
+            );
+            let r = Length::from_mm(rim.radius().mm() + dr);
+            let c = frame.and_then(|g| scx_curve::Circle::new(g, r, rim.sense()).ok());
+            let Some(c) = c else { panic!("an arc") };
+            Curve::Circle(c)
+        };
+        let quarter = 0.25 * (over.max() - over.min());
+        let (tight, loose) = (arc(1e-7, 0.0), arc(1e-7, 1e-4));
+        let allowed = 1e-5;
+        let pair = Pair {
+            body: &body,
+            faces: [side, side],
+            bounds: [ba.clone(), ba],
+            caps: [side, side].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.01),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.01,
+            locals: OnceCell::new(),
+        };
+        let a = over.min() + quarter;
+        let items = [
+            Item::on(&tight, a, a + quarter),
+            Item {
+                claim: 0.01,
+                ..Item::on(&loose, a + quarter, a + 2.0 * quarter)
+            },
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = pair.search(&items, allowed, &mut budget, &stop);
+        assert!(
+            matches!(
+                got,
+                Ok(Outcome::Open {
+                    why: Why::AtAllowance,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+        assert!(budget.used() < 1000, "{} units", budget.used());
+        // The hold's premise: no cut of the loose arc scores at or under the allowance, to
+        // a sixty-fourth of its span; the tight arc's pieces do at once.
+        let (lo, hi) = (a + quarter, a + 2.0 * quarter);
+        for k in 0..64 {
+            let w = (hi - lo) / 64.0;
+            let (s0, s1) = (lo + w * f64::from(k), lo + w * f64::from(k + 1));
+            let Ok((_, _, pc)) = pair.piece(&items, 1, s0, s1, &mut budget, &stop) else {
+                panic!("a piece is scored")
+            };
+            assert!(pc.upper > allowed, "{} at {s0}..{s1}", pc.upper);
+            assert!(
+                pair.held(&pc, 0.01),
+                "{} {} at {s0}..{s1}",
+                pc.lower,
+                pc.upper
+            );
+        }
+        let Ok((_, _, pc)) = pair.piece(&items, 0, a, a + quarter, &mut budget, &stop) else {
+            panic!("a piece is scored")
+        };
+        assert!(pc.upper <= allowed, "{}", pc.upper);
     }
 
     /// Row PF2062: a line in a disc's plane tangent to its rim at a vertex the faces share
@@ -4587,6 +4742,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4673,6 +4829,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4781,6 +4938,7 @@ mod tests {
             kept: vec![(q, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4890,6 +5048,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -4988,6 +5147,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };

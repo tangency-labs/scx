@@ -476,3 +476,88 @@ fn an_iso_u_line_reads_the_jet_bit_for_bit() {
         }
     }
 }
+
+/// The cubic Bézier side of the L-step profile of row `PF2052` (bulge 2), from `(5, -8)` to
+/// `(5, 8)`.
+fn step_cubic() -> Curve {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let s = 241f64.sqrt();
+    let pts = vec![
+        [5.0, -8.0, 0.0],
+        [7.0, -8.0, 0.0],
+        [5.0 + 30.0 / s, 8.0 - 8.0 / s, 0.0],
+        [5.0, 8.0, 0.0],
+    ];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// The definition is affine in `v`, so the net is one span in `v`, its two rows the bottom
+/// and top lines, and only `u` is split (module docs). Row `PF2052`: the enclosures over a
+/// wide first box held `n(u)` as the whole line, its `v` partials too, and the search halved
+/// `v` as well (29 spans on the L-step's cubic, every later round 29 times the cells).
+#[test]
+fn the_net_is_one_span_in_height() {
+    let walls = [
+        wall(&step_cubic(), ext(0.0, 1.0), -fmath::tan(0.05), 12.0).unwrap(),
+        wall(&step_cubic(), ext(0.0, 1.0), 0.0, 12.0).unwrap(),
+        wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap(),
+        wall(&ellipse(4.0, 2.0, Sense::Forward), ext(0.0, TAU), 0.3, 3.0).unwrap(),
+        wall(&nurbs_quarter(3.0), ext(0.0, 1.0), 0.4, 5.0).unwrap(),
+    ];
+    for s in &walls {
+        let v = s.net().knots(ParamAxis::V);
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(matches!(s.proof(), NetProof::Certified { .. }));
+        assert!(s.bound() <= res().approx().mm());
+        net_within(s);
+    }
+}
+
+/// The fit's enclosures read the generator once in a jet one order higher
+/// (`DraftWall::column_jet`, row `PF2052`): over a box they hold the surface's partials at
+/// points inside it, and at a point they hold the point's own, on the L-step's cubic, a
+/// two-span cubic (a box across its knot) and an ellipse.
+#[test]
+fn the_fits_enclosures_hold_the_partials() {
+    use crate::approximate::SurfaceFn;
+    use scx_num::interval::Ivl;
+    let walls = [
+        wall(&step_cubic(), ext(0.0, 1.0), -fmath::tan(0.05), 12.0).unwrap(),
+        wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap(),
+        wall(&ellipse(4.0, 2.0, Sense::Forward), ext(0.0, TAU), 0.3, 3.0).unwrap(),
+    ];
+    let holds = |x: Ivl, y: f64, at: &str| {
+        let slack = 1e-12 * y.abs().max(1.0);
+        assert!(
+            x.lo - slack <= y && y <= x.hi + slack,
+            "{at}: {y} not in {x:?}"
+        );
+    };
+    for s in &walls {
+        let e = s.net().domain();
+        let src = super::Source {
+            wall: draft(s),
+            over: e,
+            breaks: [Vec::new(), Vec::new()],
+        };
+        let (u0, u1, v0, v1) = (e.min().x, e.max().x, e.min().y, e.max().y);
+        let (du, dv) = ((u1 - u0) / 7.0, (v1 - v0) / 3.0);
+        for i in 0..7 {
+            let (a, b) = (u0 + du * f64::from(i), u0 + du * f64::from(i + 1));
+            let over = src.partials_over(Ivl::new(a, b), Ivl::new(v0, v0 + dv));
+            for k in 0..=4 {
+                let uv = Point2::new(a + (b - a) * f64::from(k) / 4.0, v0 + dv * 0.5);
+                let j = s.jet::<2>(uv, ABOVE);
+                let at = src.partials_at(uv.x, uv.y);
+                for (p, q) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                    let want = j.get(p, q).unwrap().to_array();
+                    let (o, t) = (over.get(p, q).unwrap(), at.get(p, q).unwrap());
+                    for c in 0..3 {
+                        holds(o[c], want[c], &format!("over {uv:?} ({p}, {q})"));
+                        holds(t[c], want[c], &format!("at {uv:?} ({p}, {q})"));
+                    }
+                }
+            }
+        }
+    }
+}

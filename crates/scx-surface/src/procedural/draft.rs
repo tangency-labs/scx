@@ -73,8 +73,10 @@ use super::dual::D1;
 use super::path::profile_breaks;
 use super::series::Ser;
 use super::{Fold, Generator, ProceduralError, Profile};
+use crate::approximate::BoxJet;
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use scx_curve::Curve;
+use scx_num::jet::SurfaceJet;
 
 /// The pieces the fold check bisects the generator's range into before the wall is kept
 /// with [`Fold::Undecided`]. The check is one-dimensional and its centred form converges
@@ -267,6 +269,24 @@ impl DraftWall {
         self.rise(
             Point3::new(g.x.v, g.y.v, g.z.v),
             Vec3::new(g.x.du, g.y.du, g.z.du),
+        )
+    }
+
+    /// [`DraftWall::column`] over a box jet in `u` of total order `W - 1`, from one reading
+    /// of the generator in a jet `V = W + 1` (one order higher): its point is that jet to
+    /// order `W - 1` and `G'` its `u` partial, exact to the same order. [`DraftWall::column`]
+    /// reads the generator in a dual of jets, which carries `G` and `G'` as two jets of
+    /// order `W - 1` and costs about twice as much (row `PF2052`: the certified fit's
+    /// enclosures over its boxes are most of a drafted spline wall's build).
+    pub(crate) fn column_jet<const V: usize, const W: usize>(
+        &self,
+        u: BoxJet<V>,
+        near: f64,
+    ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
+        let g = self.profile.point_on(u, near, Approach::Above);
+        self.rise(
+            Point3::new(g.x.to_order(), g.y.to_order(), g.z.to_order()),
+            Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0)),
         )
     }
 
@@ -550,6 +570,40 @@ impl SurfaceFn<3> for Source<'_> {
         let p = self.wall.eval(u, v, lo + (hi - lo) / 2.0, Approach::Above);
         [p.x, p.y, p.z]
     }
+
+    /// The default enclosures with every partial of order two or more in `v` exactly zero:
+    /// the definition `G(u) + v (k + t n(u))`, placed by an affine map, is affine in `v` at
+    /// every `u`. Run on intervals, the jets need not show it: where the box's `n(u)` is the
+    /// whole line (a wide first box), its `v` coefficients are too, the fit's `v` share is
+    /// infinite and the search halved `v` as well as `u` (row `PF2052`).
+    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+        let (lo, hi) = u.ends();
+        let (g, w) = self
+            .wall
+            .column_jet::<5, 4>(BoxJet::variable(u, 0), lo + (hi - lo) / 2.0);
+        let p = self.wall.at(g, w, BoxJet::variable(v, 1));
+        affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
+    }
+
+    /// As [`Source::partials_over`], at the point.
+    fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
+        let (g, w) = self
+            .wall
+            .column_jet::<4, 3>(BoxJet::variable(Ivl::from(u), 0), u);
+        let p = self.wall.at(g, w, BoxJet::variable(Ivl::from(v), 1));
+        affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
+    }
+}
+
+/// `j` with its partials `(i, k)`, `k >= 2`, exactly zero: those of a function affine in `v`.
+fn affine_in_v<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> SurfaceJet<[Ivl; 3], N> {
+    SurfaceJet::from_fn(|i, k| {
+        if k >= 2 {
+            [Ivl::from(0.0); 3]
+        } else {
+            j.get(i, k).unwrap_or([Ivl::whole(); 3])
+        }
+    })
 }
 
 /// The fitted net of `wall`, its certified bound and why the search stopped (module docs).

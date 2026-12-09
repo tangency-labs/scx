@@ -220,8 +220,9 @@ impl Held {
     }
 
     /// The box in the frame of face `face`: its stored box in world coordinates; in a turned
-    /// frame, its surface over its uv box grown as the stored box is (by the face's accuracy
-    /// and `zone`), met with the stored box's corners turned.
+    /// frame, its surface over its uv box grown by the face's own accuracy and `zone` (the
+    /// face's surface points; the stored box also holds its rim's records, research 98), met
+    /// with the stored box's corners turned.
     pub(crate) fn face(&self, face: Face<'_, Finished>, zone: f64) -> Option<Extent3d> {
         let stored = face.bounding_box()?;
         if self.into.is_none() {

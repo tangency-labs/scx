@@ -778,12 +778,14 @@ Where each record lives:
   - Any edit to the net makes a new payload with its bounds certified again. Records are immutable,
     so the net cannot change without a new bound.
   - Exact kinds carry nothing. The face record carries no surface accuracy.
-- **Face accuracy is derived:** the maximum of the surface's span bounds over the face's uv box and
-  its uses' pcurve bounds (the gap of each boundary curve to the surface). It is a face cell and
-  never stored (research 54). An edge's or vertex's own record (where its faces fail to meet, where
-  it ends off its vertex) stays on it: a face never takes it, as the pin's face tolerance never
-  takes its edges' (12-08, PF2329, research 98). A test at the boundary reads that entity's record.
-  The surface's span-bound term is not built yet (research 98 §6).
+- **Face accuracy is derived:** the largest of its uses' pcurve bounds (the gap of each boundary
+  curve to the surface), skipping a use's bound that its edge's own record already holds (research
+  98 (a1e)). It is a face cell and never stored (research 54). An edge's or vertex's own record
+  (where its faces fail to meet, where it ends off its vertex) stays on it: a face never takes it,
+  as the pin's face tolerance never takes its edges' (12-08, PF2329, research 98). A test at the
+  boundary reads that entity's record; `Face::rim_accuracy` (the face's and its rim's records) is
+  read only where a box or a test spans the whole rim. The surface's span bounds over the uv box
+  are not part of it (read by the net readers); adding that term is row PF2454 (research 98 §6).
 - `Unproven` covers research 55's case. A fallback trim on an offset or procedural-blend surface
   records a conservative bound marked unproven until a certified bound exists (04, 11-26).
   - It also covers a blend span whose certificate runs out of budget, and a Setback's hole fill

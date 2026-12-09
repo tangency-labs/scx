@@ -438,9 +438,19 @@ pub(crate) fn corner(
     let (srf_b, b0, b1) = patch_of(all, b, (fb_face, fb), NetEnd::Mate(top, tb))?;
     let (uk0, uk1) = (k0[0], k1[0]);
     // K's side leaves each end in the direction whose twist agrees with the neighbour's
-    // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
-    // side is the line between its ends in K's parameters
-    let pin = crate::overflow::leaves_past(body, plan, v);
+    // where a round's rail leaves past `V` (row `PT67h`), or where `A` and `B` differ in
+    // radius (row `PF2424`), the corner is the pin's fill, whose K side is the line between
+    // its ends in K's parameters. On rails of two sizes the patch is long and thin (at
+    // A 0.1, B 2: an `A` side of 0.16 against a `B` side of 3.1), and the exact fill's
+    // ribbons, set by the sides' own speeds at the corners, carry it about 0.5 off the
+    // sides' span (face area 3.7 against the pin's 1.14 on the same four sides); the pin's
+    // fill stays on it (1.14). Decided from the asks before any fill is made.
+    // perf: (row PF2424) the three-edge bodies on a curved T cost 4-6x the pin's op (scx
+    // 86.7e9 instructions against 13.8e9 at cylinder 20, test profile against the pin's
+    // release), mostly NURBS surface enclosures (`enclose::piece_in`, `homogeneous`) of the
+    // refined fill; not yet traced to its caller
+    let pin = crate::overflow::leaves_past(body, plan, v)
+        || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
     // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
     // A's or B's round meet at an angle ([`kinked_fill`]); the sides leave those points at
     // zero speed, K's side the line between them

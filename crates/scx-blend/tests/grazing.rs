@@ -104,14 +104,24 @@ fn cap_end(run: &Run) -> Point3 {
 
 /// The notch dips `d = TOL / 100` past the rail: within the tolerance, the rail's feet over
 /// the dip are held on the face and it runs on to the slab's end at `x = 10`, not cut at the
-/// notch. (A dip of `TOL / 10` or more is still read as an exit today: the exit search's cell
-/// is certified outside the face before a foot in it is read against the tolerance, row
-/// PF2434.)
+/// notch.
 #[test]
 fn a_dip_within_the_tolerance_is_a_touch() {
     let p = cap_end(&run(0.01 * TOL));
     assert!((p.x - 10.0).abs() <= TOL, "{p:?}");
     assert!((p.y - 1.0).abs() <= TOL, "{p:?}");
+}
+
+/// Dips of `TOL / 10` to `TOL / 2`, deep enough that the exit search's cells over the dip are
+/// proved off the face, are touches too (row PF2434): a cell proved off the face is an exit
+/// only where its feet are past the tolerance, so the rail runs on to `x = 10`.
+#[test]
+fn a_dip_whose_cells_are_off_the_face_but_within_the_tolerance_is_a_touch() {
+    for d in [0.1 * TOL, 0.2 * TOL, 0.5 * TOL] {
+        let p = cap_end(&run(d));
+        assert!((p.x - 10.0).abs() <= TOL, "d = {d}: {p:?}");
+        assert!((p.y - 1.0).abs() <= TOL, "d = {d}: {p:?}");
+    }
 }
 
 /// The notch dips `d = 0.05` past the rail, far past the tolerance: the rail leaves at the
