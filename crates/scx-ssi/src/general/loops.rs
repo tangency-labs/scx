@@ -190,8 +190,39 @@
 //! solve and the node judge): the height of the line over the surface then has one critical point in the
 //! box, so the line meets the surface there at most twice, both within the box, and the
 //! touch is the seed. Anything else keeps the refusal.
+//!
+//! The touch's box runs past the pair's pieces onto both surfaces' own continuations (the
+//! NURBS piece's polynomial, an analytic kind's formula), not clipped at their sides: a line
+//! grazing a surface right at its piece's side (a round's rail nearly tangent to a loft face
+//! at that face's boundary, two roots 5e-5 apart: row PF2397) has its touch just past the
+//! side, which a clipped box cannot isolate. A touch inside the pieces is the seed as above.
+//! One past them is read against the pieces' bounds: on each side of it along the line the
+//! foot's offset is strictly monotone (its only critical point in the box is the touch), so
+//! its sign at the box's end decides whether that side holds a root, and halving at proved
+//! signs brackets the root until the bracket's feet lie inside the pieces (the seed) or miss
+//! them. One root inside is the seed; none decides the box empty; two (around a touch past
+//! the pieces) keep the refusal. Where no sign is proved (the line's height beside the touch
+//! within its rounding: the touch's offset is a few ulps, or the foot's is not decided),
+//! the touch is read against the bound as a floor box at a bound is (below): it is the
+//! edge's touch at that bound when its image lies within the edge's reach of the bound's
+//! (row PF2475: a rail touching a face 3.5e-12 past the face's side, at an offset of 4e-14).
+//!
+//! # Floor boxes at a bound
+//!
+//! A floor box that is no touch but reaches a bound of the edge's pair is read against that
+//! bound by its certified image (row PF2397, 12-09 ruling). Beside a side where the other
+//! surface nearly collapses (a chamfer narrowing to a crease's top vertex: `|S_v|` 0.006
+//! against `|S_u|` 45) a box narrow in space is wide in parameter, so Krawczyk cannot
+//! isolate the root there, and whether it lies inside or just past the bound is not decided
+//! in parameter, though it is in space. When the hull of the box's images on both surfaces
+//! and of the bound's own image is no wider than the edge's reach, `sqrt(tol size)` (the
+//! touch's), the root is decided at the bound: the seed is the box with that coordinate set
+//! to the bound. Wider, the refusal stands. No allowance is added: the reach is the edge's
+//! own.
 
-use scx_algo::krawczyk::{Invert, ProvedRoot};
+use core::convert::Infallible;
+
+use scx_algo::krawczyk::{Invert, ProvedRoot, krawczyk_region, newton};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -1286,8 +1317,17 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+                // A floor box is a touch (module docs, "Edge touches"), else, where the line
+                // crosses the other surface over it, read against the bound it reaches
+                // ("Floor boxes at a bound").
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
-                    sys.touch(x, &start, floor, [tol, size], budget, stop)
+                    Ok(sys
+                        .touch(x, &start, floor, [tol, size], budget, stop)?
+                        .or_else(|| {
+                            sys.transversal(x)
+                                .then(|| sys.at_bound(x, &start, (tol * size).sqrt()))
+                                .flatten()
+                        }))
                 };
                 for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
@@ -1582,6 +1622,11 @@ fn before(a: &Extent3d, b: &Extent3d) -> bool {
         .map(|(x, y)| x.total_cmp(&y))
         .find(|o| o.is_ne())
         .is_some_and(core::cmp::Ordering::is_lt)
+}
+
+/// The componentwise hull of two boxes.
+fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z))
 }
 
 /// Whether two points are within `tol` of each other (the distance rounded up).
@@ -1887,6 +1932,17 @@ fn classify(sys: &Crit<'_>, r: &ProvedRoot<4>, tol: f64) -> Option<Critical> {
     })
 }
 
+/// Where the root of a line on a surface beside a touch past a piece lies
+/// ([`Iso::root_beside`]).
+enum Beside {
+    /// Not decided: the touch's offset or the feet are not proved, or no halving settles it.
+    Undecided,
+    /// None there, or it misses the piece.
+    Past,
+    /// The one root there, enclosed inside the piece.
+    Inside([Ivl; 3]),
+}
+
 /// A line of constant `v` (`along_u`) or `u` on one patch, against another: three equations
 /// `S(tau) - S_o(s, t) = 0` over `[tau, s, t]`.
 struct Iso<'s> {
@@ -1939,23 +1995,15 @@ impl Iso<'_> {
         stop: &Stop,
     ) -> Result<Option<ProvedRoot<3>>, SsiError> {
         // The box about `x`'s middle whose sides reach a touch's reach in space,
-        // `sqrt(tol size)` (as a flat contact's, module docs), within `start`: a line within
-        // `tol` of a surface it is tangent to stays so that far, so the stalled boxes of the
-        // double root lie in it.
-        let (Some(cx), Some(ox)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+        // `sqrt(tol size)` (as a flat contact's, module docs): a line within `tol` of a
+        // surface it is tangent to stays so that far, so the stalled boxes of the double root
+        // lie in it. It runs past `start` on both surfaces' own continuations (module docs,
+        // "Edge touches", row PF2397): a touch just past a piece's side is decided there, and
+        // `start`'s bounds then read which of its two roots lie inside.
+        let reach = (tol * size).sqrt();
+        let Some(near) = self.reach_box(x, reach) else {
             return Ok(None);
         };
-        let reach = (tol * size).sqrt();
-        let ct = if self.along_u { cx.su } else { cx.sv };
-        let mut near = *x;
-        for ((w, s), len) in near.iter_mut().zip(start).zip([ct, ox.su, ox.sv]) {
-            let r = 0.5 * reach / len.norm().hi;
-            if !(r.is_finite() && r > 0.0) {
-                return Ok(None);
-            }
-            let m = w.mid();
-            *w = Ivl::new((m - r).max(s.lo), (m + r).min(s.hi)).hull(*w);
-        }
         let (Some(c), Some(o)) = (self.curve_jet(near[0]), self.other.jet1(near[1], near[2]))
         else {
             return Ok(None);
@@ -1997,10 +2045,241 @@ impl Iso<'_> {
         if gap.partial_cmp(&tol).is_none_or(core::cmp::Ordering::is_gt) || !crossing {
             return Ok(None);
         }
-        Ok(Some(ProvedRoot {
-            root: [t, s, u],
-            region: near,
-        }))
+        let root = [t, s, u];
+        if meets(&root, start) {
+            return Ok(Some(ProvedRoot { root, region: near }));
+        }
+        // The touch lies past `start`: of the line's two roots it stands for, at most one on
+        // each side of it, `start` holds those its bounds read inside.
+        let mut inside = None;
+        for far in [near[0].lo, near[0].hi] {
+            match self.root_beside(r.root, far, start, budget)? {
+                Beside::Past => {}
+                Beside::Inside(found) if inside.is_none() => inside = Some(found),
+                // Undecided with no root found on the other side: the line's height beside
+                // the touch is within its rounding, so no sign brackets a root. The touch,
+                // within the coincidence (`gap`), is then read at the bound as a floor box
+                // at a bound is: the edge's touch at that bound when its image lies within
+                // the edge's reach of the bound's (module docs, "Edge touches"; row PF2475,
+                // 12-09 ruling). Only this case: a decided bracket is never read so.
+                Beside::Undecided if inside.is_none() => {
+                    return Ok(self.at_bound(&root, start, reach).map(|at| ProvedRoot {
+                        root: at.root,
+                        region: near,
+                    }));
+                }
+                // Undecided beside a root found, or both inside around a touch past
+                // `start`: not a case the argument covers.
+                Beside::Undecided | Beside::Inside(_) => return Ok(None),
+            }
+        }
+        // None inside: the touch as it is, past `start`, decides the box empty.
+        let root = match inside {
+            Some(found) => found,
+            None => root,
+        };
+        Ok(Some(ProvedRoot { root, region: near }))
+    }
+
+    /// A floor box `x` that reaches a bound of `start`, read against it by its certified
+    /// image (module docs, "Floor boxes at a bound"): the root it may hold is decided at the
+    /// bound when the hull of the box's images on both surfaces and of the bound's own image
+    /// is no wider than `reach`, the edge's reach. The root is then `x` with each coordinate
+    /// that reaches a bound set to that bound. `None` where the surfaces are not proved to
+    /// cross over `x` (their normals apart), where `x` reaches no bound, the images
+    /// cannot be enclosed, or the hull is wider.
+    fn at_bound(&self, x: &[Ivl; 3], start: &[Ivl; 3], reach: f64) -> Option<ProvedRoot<3>> {
+        let mut root = *x;
+        let mut any = false;
+        for (r, (w, s)) in root.iter_mut().zip(x.iter().zip(start)) {
+            let b = if w.lo <= s.lo {
+                s.lo
+            } else if w.hi >= s.hi {
+                s.hi
+            } else {
+                continue;
+            };
+            *r = Ivl::from(b);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        // The surfaces cross over the reach about `x` (their normals proved apart there), as
+        // a touch's must: where they may be tangent, the root may be a touch or node of the
+        // pair, the critical solve's and the node judge's, and a crossing's seed there would
+        // march into it. Over the whole reach, not `x` alone: the bound's point lies within
+        // it, and a pair nearly tangent within it has its normals proved apart over a box as
+        // narrow as `x` all the same (two equal tubes crossing at right angles: a seed 1e-9
+        // from their tangency marched into it and stalled).
+        if !self
+            .reach_box(x, reach)
+            .is_some_and(|near| self.crosses(&near))
+        {
+            return None;
+        }
+        let (c, o) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
+        let image = |y: &[Ivl; 3]| -> Option<Vec3<Ivl>> {
+            let c = self.curve_jet(y[0])?;
+            let o = self.other.jet1(y[1], y[2])?;
+            Some(hull3(c.p, o.p))
+        };
+        let all = hull3(hull3(c.p, o.p), image(&root)?);
+        let wide = [all.x, all.y, all.z]
+            .iter()
+            .map(|w| w.hi - w.lo)
+            .fold(0.0_f64, f64::max);
+        (wide.is_finite() && round_up(wide * 3.0_f64.sqrt()) <= reach)
+            .then_some(ProvedRoot { root, region: *x })
+    }
+
+    /// The box about `x`'s middle whose sides reach `reach` in space on both surfaces
+    /// (each side at most `reach / 2` from the middle, by the partials' bounds over `x`),
+    /// hulled with `x`: not clipped to the pieces, it runs on both surfaces' own
+    /// continuations. `None` where the partials are not bounded away from 0 and infinity.
+    fn reach_box(&self, x: &[Ivl; 3], reach: f64) -> Option<[Ivl; 3]> {
+        let (cx, ox) = (self.curve_jet(x[0])?, self.other.jet1(x[1], x[2])?);
+        let ct = if self.along_u { cx.su } else { cx.sv };
+        let mut near = *x;
+        for (w, len) in near.iter_mut().zip([ct, ox.su, ox.sv]) {
+            let r = 0.5 * reach / len.norm().hi;
+            if !(r.is_finite() && r > 0.0) {
+                return None;
+            }
+            let m = w.mid();
+            *w = Ivl::new(m - r, m + r).hull(*w);
+        }
+        Some(near)
+    }
+
+    /// Whether the line crosses the other surface over all of `x`: its tangent is proved off
+    /// the other's tangent plane (`|t . N_o|` above 0), so the system's Jacobian is
+    /// nonsingular there and a root it holds is a point, not a stretch along which the line
+    /// lies in the surface. A floor box at a bound is read there only so (module docs,
+    /// "Floor boxes at a bound"): a run of floor boxes along a bound the line follows within
+    /// the coincidence (pin test 0145b3fe: 89,007 of them, each seeded) is the coincident
+    /// stretch's, not a root's.
+    fn transversal(&self, x: &[Ivl; 3]) -> bool {
+        let (Some(c), Some(o)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+            return false;
+        };
+        let t = if self.along_u { c.su } else { c.sv };
+        let d = t.dot(o.su.cross(o.sv));
+        d.lo > 0.0 || d.hi < 0.0
+    }
+
+    /// Whether the two surfaces' normals are proved apart over all of `x` (the line's
+    /// surface over `x[0]`, the other over `x[1] x x[2]`): they cross there, nowhere tangent.
+    fn crosses(&self, x: &[Ivl; 3]) -> bool {
+        let (Some(c), Some(o)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+            return false;
+        };
+        c.su.cross(c.sv).cross(o.su.cross(o.sv)).norm().lo > 0.0
+    }
+
+    /// The root of the line on the other surface between the touch `touch` (of
+    /// [`Iso::touch`]'s solve) and the line's parameter `far` (an end of the touch's box),
+    /// placed against `start` (module docs, "Edge touches").
+    ///
+    /// Along the line, the offset `lambda` of each point's foot on the other surface (as in
+    /// [`IsoTouch`]) has its only critical point in `near` at the touch (the module docs'
+    /// argument for the touch: the line's height over the surface has one critical point in
+    /// the box). So on this side `lambda` is strictly monotone: a sign at `far` opposite to
+    /// the touch's proves exactly one root there, and the same sign proves none.
+    /// The root is bracketed by halving the parameter at proved signs of `lambda` until the
+    /// bracket and its feet lie inside `start` or miss it: halving by a stated bound, not a
+    /// retry. Each halving costs one unit of the budget.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`].
+    fn root_beside(
+        &self,
+        touch: [Ivl; 4],
+        far: f64,
+        start: &[Ivl; 3],
+        budget: &mut Budget,
+    ) -> Result<Beside, SsiError> {
+        let [t, s, u, lambda] = touch;
+        // Whether `lambda` is proved above 0, below it, or neither.
+        let sign = |l: Ivl| (l.lo > 0.0 || l.hi < 0.0).then_some(l.lo > 0.0);
+        let Some(own) = sign(lambda) else {
+            return Ok(Beside::Undecided);
+        };
+        let from = [s.mid(), u.mid(), lambda.mid()];
+        let (lo, hi) = if far < t.lo { (far, t.lo) } else { (t.hi, far) };
+        if lo >= hi {
+            return Ok(Beside::Past);
+        }
+        let at = |tau: f64| self.foot(Ivl::from(tau), from).and_then(|f| sign(f[2]));
+        // The bracket's end at the touch keeps the touch's sign, the other end the other.
+        let (mut a, mut b) = if far < t.lo { (hi, lo) } else { (lo, hi) };
+        match at(b) {
+            None => return Ok(Beside::Undecided),
+            Some(x) if x == own => return Ok(Beside::Past),
+            Some(_) => {}
+        }
+        loop {
+            budget.charge(1)?;
+            let bracket = Ivl::new(a.min(b), a.max(b));
+            // The bracket's feet, all at once; a bracket too wide for one enclosure is halved.
+            if let Some(f) = self.foot(bracket, from) {
+                let root = [bracket, f[0], f[1]];
+                if !meets(&root, start) {
+                    return Ok(Beside::Past);
+                }
+                if root
+                    .iter()
+                    .zip(start)
+                    .all(|(r, b)| r.lo >= b.lo && r.hi <= b.hi)
+                {
+                    return Ok(Beside::Inside(root));
+                }
+            }
+            let m = 0.5 * (a + b);
+            if m == a || m == b {
+                return Ok(Beside::Undecided);
+            }
+            match at(m) {
+                None => return Ok(Beside::Undecided),
+                Some(x) if x == own => a = m,
+                Some(_) => b = m,
+            }
+        }
+    }
+
+    /// The feet `(s, t, lambda)` on the other surface of the line's points `tau`, `S(tau) -
+    /// S_o(s, t) = lambda N_o(s, t)`, enclosed for every point of `tau` at once by one
+    /// Krawczyk test (the value at the box's middle over all of `tau`) about Newton's foot of
+    /// `tau`'s middle from `from`; `None` where it is not proved.
+    fn foot(&self, tau: Ivl, from: [f64; 3]) -> Option<[Ivl; 3]> {
+        let enclosed = |tau: Ivl, x: [Ivl; 3]| -> Option<([Ivl; 3], [[Ivl; 3]; 3])> {
+            let c = self.curve_jet(tau)?;
+            let o = self.other.jet(x[0], x[1])?;
+            let n = o.normal();
+            let ns = o.suu.cross(o.sv) + o.su.cross(o.suv);
+            let nt = o.suv.cross(o.sv) + o.su.cross(o.svv);
+            let d = c.p - o.p - n * x[2];
+            let zero = Ivl::from(0.0);
+            let neg = |v: Vec3<Ivl>| [zero - v.x, zero - v.y, zero - v.z];
+            Some((
+                [d.x, d.y, d.z],
+                [neg(o.su + ns * x[2]), neg(o.sv + nt * x[2]), neg(n)],
+            ))
+        };
+        let mids = |e: ([Ivl; 3], [[Ivl; 3]; 3])| (e.0.map(Ivl::mid), e.1.map(|c| c.map(Ivl::mid)));
+        let tm = Ivl::from(tau.mid());
+        let point = |p: [f64; 3]| Ok::<_, Infallible>(enclosed(tm, p.map(Ivl::from)).map(mids));
+        let Ok(Some(m)) = newton(from, point) else {
+            return None;
+        };
+        let c = mids(enclosed(tm, m.map(Ivl::from))?)
+            .1
+            .inverse_of_columns()?;
+        let value = |y: [Ivl; 3]| Ok::<_, Infallible>(enclosed(tau, y).map(|e| e.0));
+        let jacobian = |y: [Ivl; 3]| Ok::<_, Infallible>(enclosed(tau, y).map(|e| e.1));
+        let Ok(proved) = krawczyk_region(m, c, value, jacobian);
+        proved.map(|r| r.root)
     }
 
     /// The seed of a root; `surface` is the curve's (0 or 1). `None` when the jets cannot
@@ -2244,6 +2523,177 @@ mod tests {
         }
         let n = NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap();
         Surface::Nurbs(Arc::new(n))
+    }
+
+    /// A flat sheet over `[0, 1]^2` through height `z` at `y = 0`, sloped across `y` (`x =
+    /// 2u - 1`, `y = 2v - 1`, `z + y / 2`): each line of constant `v` is straight along `x`.
+    fn flat(z: f64) -> Surface {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for i in 0..2_u32 {
+            for j in 0..2_u32 {
+                let y = 2.0 * f64::from(j) - 1.0;
+                pts.push([2.0 * f64::from(i) - 1.0, y, z + 0.5 * y]);
+            }
+        }
+        let n = NurbsSurface::new(kv(), kv(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// The touch of the flat sheet's middle line (`v = 0.5`, `z = -0.3 + 1e-8`) on
+    /// [`arched`] (`z = 0.3 x^2 - 0.3`) at `x = 0`, asked from a floor box about the root at
+    /// `u = 0.5 + h` (`h = sqrt(1e-8 / 0.3) / 2`), with the arched piece starting at `u =
+    /// 0.5 + cut`: the touch lies past the piece, and the piece's bound reads which root lies
+    /// inside (module docs, "Edge touches", row PF2397).
+    fn touch_past(cut: f64) -> Option<ProvedRoot<3>> {
+        let (line, arch) = (flat(-0.3 + 1e-8), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let start = [
+            Ivl::new(0.0, 1.0),
+            Ivl::new(0.5 + cut, 1.0),
+            Ivl::new(0.0, 1.0),
+        ];
+        let x = [
+            Ivl::new(0.500_09, 0.500_093),
+            Ivl::new(0.500_09, 0.500_093),
+            Ivl::new(0.5, 0.500_003),
+        ];
+        let mut budget = Budget::new(4096);
+        sys.touch(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_touch_just_past_a_piece_seeds_the_root_its_bound_holds() {
+        // PF2397: the line meets the arch at u = 0.5 -/+ h, h = 9.13e-5, its touch at 0.5.
+        // The piece from u = 0.5 + 5e-5 holds the second root alone; a box clipped at the
+        // piece's side held no touch, and the floor box stayed undecided.
+        let h = (1e-8_f64 / 0.3).sqrt() / 2.0;
+        let r = touch_past(5e-5).unwrap();
+        let [tau, s, t] = r.root;
+        assert!(tau.lo <= 0.5 + h && 0.5 + h <= tau.hi, "{tau:?}");
+        assert!(
+            s.lo >= 0.5 + 5e-5 && s.lo <= 0.5 + h && 0.5 + h <= s.hi,
+            "{s:?}"
+        );
+        assert!(t.lo <= 0.5 && 0.5 <= t.hi, "{t:?}");
+    }
+
+    /// The flat sheet's middle line at `z = -0.3` exactly touches [`arched`] at `x = 0`
+    /// (`u = 0.5`), its offset 0 to the rounding, asked from a floor box at the arched
+    /// piece's side `u = 0.5 + cut`.
+    fn touch_exact_past(cut: f64) -> Option<ProvedRoot<3>> {
+        let (line, arch) = (flat(-0.3), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let b = 0.5 + cut;
+        let start = [Ivl::new(0.0, 1.0), Ivl::new(b, 1.0), Ivl::new(0.0, 1.0)];
+        let x = [
+            Ivl::new(b, b + 3e-6),
+            Ivl::new(b, b + 3e-6),
+            Ivl::new(0.5, 0.500_003),
+        ];
+        let mut budget = Budget::new(4096);
+        sys.touch(&x, &start, 1e-5, [1e-5, 2.0], &mut budget, &Stop::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_undecided_touch_just_past_a_piece_is_read_at_its_bound() {
+        // PF2475 (12-09 ruling): a touch whose offset is within its rounding has no sign to
+        // bracket a root by. Just past the piece (1e-9 in u, 2e-9 in space, well inside the
+        // reach sqrt(1e-5 * 2)) it is the edge's touch at the piece's side; 0.01 past (0.02
+        // in space) it is not, and the floor box keeps its refusal.
+        let r = touch_exact_past(1e-9).unwrap();
+        assert_eq!(r.root[1], Ivl::from(0.5 + 1e-9), "{r:?}");
+        assert!(r.root[2].lo <= 0.5 && 0.5 <= r.root[2].hi, "{r:?}");
+        assert!(touch_exact_past(1e-2).is_none());
+    }
+
+    #[test]
+    fn a_touch_past_a_piece_that_holds_neither_root_decides_the_box_empty() {
+        // The piece from u = 0.5 + 2e-4 holds neither root: the touch is answered as it is,
+        // past the piece, so the edge's solve drops the box and keeps no seed.
+        let r = touch_past(2e-4).unwrap();
+        assert!(r.root[1].hi < 0.5 + 2e-4, "{r:?}");
+    }
+
+    #[test]
+    fn a_floor_box_is_read_at_a_bound_only_where_the_line_crosses() {
+        // OE2-1's CI (pin tests 0145b3fe, 6a51543d, abc02c36): a line following a bound within
+        // the coincidence left a run of floor boxes along it, each read at the bound as a root.
+        // The flat sheet's middle line at z = -0.27 crosses the arch at x = sqrt(0.1) (u =
+        // (1 + x) / 2); the arch's own middle line lies in the arch, so its floor boxes are a
+        // stretch's, not a root's.
+        let (line, arch) = (flat(-0.27), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (w, u) = (1e-6, 0.5 * (1.0 + 0.1_f64.sqrt()));
+        let x = [
+            Ivl::new(u - w, u + w),
+            Ivl::new(u - w, u + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let crossing = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        assert!(crossing.transversal(&x));
+        let lying = Iso::new(
+            Patch::new(&arch, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        assert!(!lying.transversal(&x));
+    }
+
+    #[test]
+    fn a_floor_box_at_a_bound_is_decided_there_by_its_image() {
+        // PF2397 (12-09 ruling): the flat sheet's middle line crosses the arch at its middle
+        // (0, 0, -0.3). A floor box about it that reaches the arch piece's low `u` bound is
+        // decided at that bound when its image is within the edge's reach; wider, or one
+        // reaching no bound, is not.
+        let (line, arch) = (flat(-0.3), arched());
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&arch, &whole).unwrap(),
+        );
+        let w = 1e-6;
+        let x = [
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+            Ivl::new(0.5 - w, 0.5 + w),
+        ];
+        let start = [
+            Ivl::new(0.0, 1.0),
+            Ivl::new(0.5 - w, 1.0),
+            Ivl::new(0.0, 1.0),
+        ];
+        let r = sys.at_bound(&x, &start, 1e-3).unwrap();
+        assert_eq!(r.root[1], Ivl::from(0.5 - w), "{r:?}");
+        assert_eq!(r.root[0], x[0]);
+        assert_eq!(r.region, x);
+        // the image (about 4e-6 across) is wider than a reach of 1e-6
+        assert!(sys.at_bound(&x, &start, 1e-6).is_none());
+        // a box inside the pieces reaches no bound
+        let inside = [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)];
+        assert!(sys.at_bound(&x, &inside, 1e-3).is_none());
     }
 
     #[test]
