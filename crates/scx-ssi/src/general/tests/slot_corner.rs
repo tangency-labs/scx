@@ -11,6 +11,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_surface::Surface;
 
+use scx_num::vector3d::Point3;
+
+use super::super::touch_end::{Contact, TouchEnd, covered, touch_end};
 use super::super::{Traced, intersect};
 use super::node_join::wall;
 use crate::SsiError;
@@ -65,7 +68,7 @@ const NODE: [f64; 3] = [-20.000_002, -9.047_885, -0.305_741];
 /// to the arc wall's extent, the bottom rim along the line wall (`NearTangent`) and the corner
 /// ruling's line below the bottom (`NearTangent`).
 #[test]
-#[ignore = "PF2542: the touch at both nets' knot corner is unresolved"]
+#[ignore = "PF2546: the march stalls leaving the top corner touch along its near-tangent arms"]
 fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
     let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
     let at_node = t
@@ -86,4 +89,71 @@ fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
         })
         .count();
     assert_eq!(at_node, 4, "{} branches", t.branches.len());
+}
+
+/// The top of the corner ruling, where the offsets touch again (the circle's end).
+const TOP: [f64; 3] = [-6.428_88, -3.214_44, 19.416_75];
+
+/// The survey's second refusal beside the node, `0.036` along the corner ruling below the
+/// bottom (the pin's `NearTangent` arm there): its middle and size.
+const RULING: ([f64; 3], f64) = (
+    [
+        -20.019_260_178_658_072,
+        -9.057_296_550_423_928,
+        -0.335_048_905_948_543_3,
+    ],
+    9.570_235_100_397_895e-6,
+);
+
+fn point([x, y, z]: [f64; 3]) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// The touch the judge makes at the square of middle `at` and size `size`.
+fn touch(at: Point3, size: f64) -> Option<(TouchEnd, Contact)> {
+    let [(a, ae), (b, be)] = walls();
+    let res = Resolution::DEFAULT.zone().mm();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    touch_end([&a, &b], [&ae, &be], at, size, res, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Both touches are the walls' knot corner pairs, decided from the knots (Newton from the
+/// feet lands on a tangency of the extension pieces, `1.7e-5` apart), and both are proved
+/// crossings from the quadrants' one-sided forms (row PF2542).
+#[test]
+fn the_touches_are_the_knot_corners_and_cross() {
+    use scx_num::vector2d::Point2;
+    for (at, v) in [(NODE, 0.0), (TOP, 1.0)] {
+        let (end, contact) = touch(point(at), 1e-5).unwrap_or_else(|| panic!("no touch at {at:?}"));
+        assert_eq!(end.uv, [Point2::new(0.0, v), Point2::new(4.0, v)], "{at:?}");
+        assert_eq!(contact, Contact::Crossing, "{at:?}");
+        assert!((end.point - point(at)).length() < 1e-5, "{:?}", end.point);
+    }
+}
+
+/// The node covers the survey's refusal `0.036` down the ruling, past the touch's reach cap
+/// (`sqrt(res * size) = 0.014`): along the ruling the nets stay within the resolution of each
+/// other (their relative form's null direction), proved from the one-sided jets. The same
+/// distance across the ruling toward the arc face, where the nets part faster (the arc
+/// wall's curvature against the line wall's), is not covered: the bound there is above the
+/// resolution, and a refusal there stands.
+#[test]
+fn the_corner_covers_its_ruling_but_not_across_it() {
+    let [(a, _), (b, _)] = walls();
+    let res = Resolution::DEFAULT.zone().mm();
+    let (end, _) = touch(point(NODE), 1e-5).unwrap_or_else(|| panic!("no touch"));
+    let (at, size) = (point(RULING.0), RULING.1);
+    assert!(covered([&a, &b], &end, at, size, res));
+    let along = at - end.point;
+    let n = a
+        .normal(end.uv[0], [scx_nurbs::Approach::Above; 2])
+        .unwrap_or_else(|| panic!("a normal"));
+    let across = n.as_vec().cross(along);
+    // Toward the arc face the nets part as the arc's curvature against the line wall's
+    // (relative form about 0.1 there): the bound is past the resolution at this distance, no
+    // cover. Toward the walls' extensions both are nearly flat across the ruling and stay
+    // within the resolution: covered.
+    assert!(!covered([&a, &b], &end, end.point - across, size, res));
+    assert!(covered([&a, &b], &end, end.point + across, size, res));
 }
