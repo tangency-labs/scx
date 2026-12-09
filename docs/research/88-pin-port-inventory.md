@@ -66067,3 +66067,23 @@ PF1155's build (find_profiles to a region pinched at a touch, prism with one fou
 All passed on first run: no kernel change. PF1155 point 4 (one touch predicate): the planar side is `pinch::touches_to_rounding` (closed form to rounding, a gap above rounding refused `Pinched`), the 3D side `scx-boolean` guard's flush reading (PF506b) and `ThinnerThanResolution`; same rule, two geometries, no shared function possible across 2D segments and 3D surfaces. Point 5 (later rows): sweeps of pinched profiles built (PF1946, PF1961), screw built (`profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes`), revolve refused on purpose (docs/12 `pinched-profile-turned-loses-its-holes`). Point 2's API: `Profile.region` stays `Region`; a pinched one carries `pinches()`, and ops that cannot hold one call `unpinched()` and refuse `PlanarError::Pinched` by name.
 - retries: none. slow-downs: none added (tests only). sampled: none. solidcore bugs: none new. pin-shape: none.
 
+## pinched-profiles-1 slice 2 as built (12-06, area-pinched1-2): PF1253, Boolean feature exits read their contacts from the body
+
+**Cause.** Every Boolean feature in scx-prismatic (cut, pocket, hole, extrude cut, up to next, pattern) proved its result under `Contacts::Refused`, so a result whose material meets itself along a line refused `(contract): non_manifold_edge`: a pocket or cut-through of a pinched profile (PF1155) whose island touches the wall, and a hole tangent to a side from inside (BO31's tangent bore, the pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`). The pin builds each, with two coincident edges on the line.
+
+**Built.** `scx_prismatic::contacts_of(&Brep)`: `Contacts::Radial` where the result has an edge of more than two fins, else `Contacts::Refused`. It is chosen up front from the result's topology (one pass over its edges), never after a refusal, and so decided by the body, not the input type (PF1155 ruling 3). `cut::subtract` (cut, pocket, hole, extrude cut), `extrude_to_next` and `pattern` exit through it. On a body with no such edge the verdict is `Refused`'s and the kept proof stays `Refused`, so the next edit's `contract_since` still proves only what it touched.
+
+**Audit (BO31c, unchanged here).** What later operations do with such a body: offset, shell, thin wall, terms and regions refuse `Boolean.Unsupported.NonManifold` (`scx_boolean::manifold`). Local replace and delete refuse `NonManifold { edge }`. Blends refuse `NotTwoFaces`. The STEP reader joins the writer's two edges (PF1070). Booleans, mass, classify and tessellation take the body (PF1155 slice 1 tests). So after such a cut, a fillet or a shell refuses by name, where the pin carries on with its hidden contact.
+
+**Tests.** scx-prismatic `contacts`, 3 new. Each checks the closed-form volume and exactly one four-fin edge on the touch line:
+- `a_pocket_of_a_pinched_profile_leaves_its_island_touching_the_wall`;
+- `a_cut_through_of_a_pinched_profile_leaves_its_pillar_touching_the_wall`;
+- `a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`.
+All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests are unchanged. No other crate depends on scx-prismatic, and no difftest or rig case reaches it.
+
+- retries: none.
+- slow-downs: one pass over the result's edges per Boolean feature exit. Measured `instructions:u` on one core, best of 3, whole test: cuts `a_pocket_removes_its_profile_times_its_depth` 299,027,647 -> 299,032,456 (+0.002%), `a_pocket_leaves_its_islands_standing` 26,778,378 -> 26,781,318 (+0.011%). A body with a contact pays a full contract (its base proof was `Refused`).
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+
