@@ -69447,7 +69447,7 @@ pt-0d678faf, 58114a79, 585c9b1b, bce1ee38, 949aefc8, a57b99b2 go from input (ope
 built, volumes the pin's (no differs line), no owed, checks clean. pt-d759922e and e734f14c
 (the slab 0.05 out, body f59353d4) now open and then refuse in the Boolean,
 `Unsupported(Nurbs { operand 0, at e14, site Imprint })`, which is imprint's name for
-`Defect(Trace { operand 0, face 6 })` beside a NURBS edge: a separate row. The three
+`Defect(Trace { operand 0, face 6 })` beside a NURBS edge: row PF2530. The three
 a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool calls (edge e1, 3.8e-3 off,
 past its tube of 2.8e-3 + 4.06e-4) and pt-8bd54e39 (pin refused too) still refuse at the open,
 now naming face 0 / face 64.
