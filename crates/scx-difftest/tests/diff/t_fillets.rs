@@ -2132,6 +2132,55 @@ fn pin_tests_fillets_progress() {
     side_progress(&PT);
 }
 
+/// One answer every run (PF2408): `pt-2ed1184276428415`'s march, whose stall text moved
+/// between two bless runs, lands to the bit the same run after run in one process, and the
+/// same on one worker as on several running it at once. (The move was a code change between
+/// the blessed line and the run, PF2346's settled creeping leg, not a varying march.)
+#[test]
+fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
+    let cs = calls_in(&pt_corpus(), |n| n == "pt-2ed1184276428415");
+    if cs.is_empty() {
+        return;
+    }
+    for c in &cs {
+        let first = guarded(|| scx_run(c));
+        assert!(
+            matches!(first, Land::Unsupported(_)),
+            "{}#{} lands {} {}",
+            c.case,
+            c.index,
+            first.category(),
+            first.why()
+        );
+        assert_eq!(
+            guarded(|| scx_run(c)),
+            first,
+            "{}#{} run twice",
+            c.case,
+            c.index
+        );
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4));
+        let lands: Vec<Land> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..workers)
+                .map(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(256 << 20)
+                        .spawn_scoped(s, || guarded(|| scx_run(c)))
+                        .unwrap()
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for l in lands {
+            assert_eq!(
+                l, first,
+                "{}#{} on {workers} workers at once",
+                c.case, c.index
+            );
+        }
+    }
+}
+
 /// blend-track's issue stand-ins, scx beside the pin's recorded landing and against each
 /// case's hand-derived truth ([`side_progress`]).
 #[test]
