@@ -587,8 +587,9 @@ fn ellipse(back: bool, shift: f64) -> Curve {
 
 /// SD36: one ellipse written twice, the second traced back or its knots shifted, stays with
 /// itself along the path its map pairs, to any radius (the gap is nought point for point);
-/// the bounded pieces took ~2000 per proof at `1e-5`. Ends the map does not pair are bounded
-/// as before, and a copy one control point off is not the same curve.
+/// the bounded pieces took ~2000 per proof at `1e-5`. A copy with its points rounded apart
+/// stays within their largest gap; ends the map does not pair are bounded as before, and a
+/// copy one control point off by more than the radius is not proved.
 #[test]
 fn one_curve_written_back_or_shifted_stays_with_itself() {
     let a = ellipse(false, 0.0);
@@ -611,4 +612,28 @@ fn one_curve_written_back_or_shifted_stays_with_itself() {
         *n = Arc::new(NurbsCurve::new(n.knot_vector().clone(), pts, w).unwrap());
     }
     assert!(!along(&a, &moved, [0.0, 4.0], [4.0, 0.0], 1e-6));
+    // the plate's top rim against its section on the ring's wall: the same ellipse 1.6 up,
+    // its heights a few ulps apart
+    let lift = |c: &Curve, dz: &[f64]| {
+        let Curve::Nurbs(n) = c else { unreachable!() };
+        let pts = n
+            .points()
+            .iter()
+            .zip(dz)
+            .map(|(p, d)| [p[0], p[1], 1.6 + d])
+            .collect();
+        let w = n.weights().map(<[f64]>::to_vec);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(n.knot_vector().clone(), pts, w).unwrap(),
+        ))
+    };
+    let rim = lift(&a, &[0.0; 9]);
+    let section = lift(
+        &back,
+        &[
+            4.4e-16, 2.2e-16, 0.0, -2.2e-16, 0.0, 2.2e-16, 4.4e-16, 6.7e-16, 4.4e-16,
+        ],
+    );
+    assert!(along(&section, &rim, [0.0, 4.0], [4.0, 0.0], 1e-12));
+    assert!(along(&rim, &section, [0.0, 4.0], [4.0, 0.0], 1e-12));
 }
