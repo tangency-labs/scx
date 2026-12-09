@@ -1285,6 +1285,19 @@ scx `area-ledger-num2-1` against main, user-mode instructions on one pinned core
 
 **Ideas left:** (1) narrow only the pieces whose `delta` the old box leaves undecided (neither far nor near), so pieces that the old box already decides skip it; (2) carry each piece's narrowed box down to its halves, so it is proved once rather than once per level.
 
+### Blend net series: exact zero partials kept exact (blend-series-cost-1 slice 1, 2026-12-06, SD4)
+
+scx `area-blend-series-cost-1-1` against main 703de1d27, user-mode instructions on one pinned core, the whole difftest case (test profile). The net certificate's series (`blend::net::ser::Ser`) runs the supports' de Boor triangles in duals (`D1<Ser>`, `net/deboor.rs`), and a partial in a variable a value does not depend on (the `u` partial through every `v` step, the `v` partial of each `u` ratio) is an exact zero series. Each sum with it was rounded outward, so it became a widened series that every later product took in full. De Boor's two steps over series duals (`D1::ratio`, `D1::lerp`, through the `Triangle` trait; plain numbers keep the ring's operations) now keep such a partial an exact zero: exact arithmetic, so each enclosure is the same or narrower, and every certificate still proves what it proved. A first form made every `Ser` sum with an exact zero exact; it cut more (-10.2% and -13.1% on the first two cases) but changed decisions outside the triangle (`zero_speed_spine::a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc` refused `RunOut`, and two fillets pin cases moved), so it is narrowed to the triangle.
+
+| Case | solidcore op | main | branch | Change |
+|---|---|---|---|---|
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 5.45G | 187.33G | 181.49G | -3.1% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 5.86G | 80.63G | 77.42G | -4.0% |
+
+Of the crease block's 20% growth since SD4 was filed, the cause is not the net: it is SSI27-1 (PF700, scx-ssi `Survey::plan` halving every pair before the critical trial, 155.0G -> 198.1G at its merge), filed as SD288.
+
+**Ideas left:** the rest of the first form's saving is in `feet_series`' own sums with exact zero series; taking it needs the decisions it moved understood first. `feet_series` solves the feet's coefficient `k` by running the whole system again to order `k + 1` (orders 2 to 6, then 6 again for the station), about 2.5 times the work of one system at full order; an incremental (relaxed) series would remove most of it, but it changes every enclosure's rounding. `decide` tries more spans that come out over than within (SD46's probe), and each try is a full certificate.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

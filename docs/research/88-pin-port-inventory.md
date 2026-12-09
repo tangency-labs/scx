@@ -71466,6 +71466,25 @@ once first. The moved unit tests move with their code (none removed).
 - sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
+
+## blend-series-cost-1 slice 1 as built (2026-12-06)
+
+SD4 (with SD3's 18823 bands-apart pair), tier P late. No pin function is ported; no ledger row moves.
+
+- **Step 1, SD4's growth since filing.** First-parent bisect of the whole difftest case (test profile, one pinned core)
+  from 2c64d0b87 (152.8G) to main fff46545 (187.2G): the step is the merge of SSI27-1 (PF700, scx-ssi `Survey::plan`
+  proves every pair apart by halving before the critical trial), 155.0G -> 198.1G; crossing pairs pay up to 64 halving
+  tries, each a NURBS split. Not series cost; filed as SD288 for scx-ssi's owner.
+- **Step 2, this slice.** De Boor's two steps over series duals (`D1::ratio`, `D1::lerp` in `net/ser.rs`, chosen
+  through a `Triangle` trait in `net/deboor.rs`; `f64` keeps the ring's operations) keep a partial that is an exact
+  zero exact: a partial in a variable the value does not depend on, which rounded outward became a widened series
+  every later product carried in full. Exact arithmetic: each enclosure is the same or narrower. Costs in docs/13
+  ("Blend net series: exact zero partials kept exact"): crease block -3.1%, 1207 bar -4.0%. A first form (every
+  `Ser` sum with an exact zero exact, -10.2% / -13.1%) moved `zero_speed_spine` to a `RunOut` refusal and two fillets
+  pin cases, so it was narrowed to the triangle.
+- Tests: `ser::tests::triangle_steps_keep_exact_zero_partials` (the steps keep the `u` partial exactly zero, and
+  every other coefficient lies within the ring's). None removed.
+- sampled: none. retries: none. slow-downs: none (a cost cut). solidcore bugs: none. pin-shape: none.
 ## PF2537 as built (12-06, area-import-orient-2): an imported face's side is proved over its extent
 
 **What.** `scx_import_sc::build::geom` read the side of a record's exact surface (cylinder,
