@@ -6409,14 +6409,9 @@ mod place_tests {
     use super::{Index, Of, Place, Want, place};
     use crate::geom::{Operands, Side};
 
-    /// Research 98 (PF2329 S3, `place` on a net): a sample off a NURBS face by more than the
-    /// face's own coincidence is outside it, unless it is by a rim entity whose record reaches
-    /// it. The unit block with its top written as its NURBS image and its top edge on y = 1
-    /// recorded 1e-3: a sample 5e-4 over the top's middle is outside (the whole rim's record
-    /// read it inside); one 5e-4 over the top by the recorded edge is not.
-    #[test]
-    fn a_sample_off_a_net_reads_rim_records_only_near_them() {
-        let doc = Document::default();
+    /// The unit block with its top written as its NURBS image, and the top's id; the top edge
+    /// on y = 1 carries a record of `rim` mm where given.
+    fn netted_top(rim: Option<f64>, doc: Document) -> (Brep, scx_brep::FaceId) {
         let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
         let top = made.faces.top;
@@ -6441,13 +6436,19 @@ mod place_tests {
         let image = face.surface().to_nurbs(&over).unwrap();
         let mut d = made.body.edit();
         d.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(image));
-        d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
-            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
-            basis: Basis::Measured,
-        }));
+        if let Some(rim) = rim {
+            d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(rim)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
         let body: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let ops = Operands { a: &body, b: &body };
-        let ix = Index {
+        (body, top)
+    }
+
+    /// An index with nothing in it: `place` reads the face alone.
+    fn bare_index() -> Index {
+        Index {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
@@ -6460,26 +6461,83 @@ mod place_tests {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
-        };
+        }
+    }
+
+    /// Where each of `at` (x, y, z) lies against the net face `top` of `body`.
+    fn places(body: &Brep, top: scx_brep::FaceId, at: &[[f64; 3]]) -> Vec<Place> {
+        let ops = Operands { a: body, b: body };
+        let ix = bare_index();
         let of = Of {
             side: Side::A,
             face: body.face(top).unwrap(),
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut at = |x: f64, y: f64| {
-            place(
-                ops,
-                &ix,
-                of,
-                Point3::new(x, y, 1.0 + 5e-4),
-                None,
-                Want::First,
-                &mut budget,
-                &stop,
-            )
-            .unwrap()
-        };
-        assert_eq!(at(0.5, 0.5), Place::Outside);
-        assert_ne!(at(0.5, 0.9995), Place::Outside);
+        at.iter()
+            .map(|&[x, y, z]| {
+                place(
+                    ops,
+                    &ix,
+                    of,
+                    Point3::new(x, y, z),
+                    None,
+                    Want::First,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// Research 98 (PF2329 S3, `place` on a net): a sample off a NURBS face by more than the
+    /// face's own coincidence is outside it, unless it is by a rim entity whose record reaches
+    /// it. The unit block with its top written as its NURBS image and its top edge on y = 1
+    /// recorded 1e-3: a sample 5e-4 over the top's middle is outside (the whole rim's record
+    /// read it inside); one 5e-4 over the top by the recorded edge is not.
+    #[test]
+    fn a_sample_off_a_net_reads_rim_records_only_near_them() {
+        let doc = Document::default();
+        let (body, top) = netted_top(Some(1e-3), doc);
+        let at = places(
+            &body,
+            top,
+            &[[0.5, 0.5, 1.0 + 5e-4], [0.5, 0.9995, 1.0 + 5e-4]],
+        );
+        assert_eq!(at[0], Place::Outside);
+        assert_ne!(at[1], Place::Outside);
+    }
+
+    /// `PF907`, TG74: a net ends at its rim, where the plane it was read as runs on. A sample
+    /// in that plane but past the rim is outside the face, past any side and past a corner, near
+    /// the rim or far; one inside is inside. (The rule in `place` that a foot farther than the
+    /// coincidence is outside holds the samples off the net: the tests that fail without it are
+    /// `nurbs::walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`,
+    /// `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid`, the two `split_nurbs` ones on
+    /// crossing sheets and `a_sample_off_a_net_reads_rim_records_only_near_them` above; the
+    /// uv test alone places a sample past a plain net's rim, as here.)
+    #[test]
+    fn a_sample_past_a_nets_rim_is_outside_it() {
+        let doc = Document::default();
+        let (body, top) = netted_top(None, doc);
+        let at = places(
+            &body,
+            top,
+            &[
+                [0.5, 0.5, 1.0],
+                // past each of the four sides, in the top's plane
+                [1.5, 0.5, 1.0],
+                [-0.5, 0.5, 1.0],
+                [0.5, 1.5, 1.0],
+                [0.5, -0.5, 1.0],
+                // past a corner, and a long way past a side
+                [1.25, 1.25, 1.0],
+                [40.0, 0.5, 1.0],
+            ],
+        );
+        assert_eq!(at[0], Place::Inside);
+        for (k, p) in at[1..].iter().enumerate() {
+            assert_eq!(*p, Place::Outside, "sample {}", k + 1);
+        }
     }
 }

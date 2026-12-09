@@ -53,9 +53,6 @@ pub const DEFER_KNOWN: &[(&str, &str, &str)] = &[
     // built (sampled RibTrace) -> refused blend_corner_solve
     ("fillets_pin_tests", "pt-0157961e8bbe9232#0", "PF2539"),
     ("fillets_pin_tests", "pt-62d2bfdbe5ba0d1b#0", "PF2539"),
-    // built -> built owing RibTrace
-    ("fillets_pin_tests", "pt-062092aada2c187e#0", "PF2539"),
-    ("fillets_pin_tests", "pt-bac8e6ead49a6121#0", "PF2539"),
 ];
 
 /// The open row of a case in [`DEFER_KNOWN`], under [`Proofs::Defer`] only.

@@ -21,7 +21,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::trace_refit::{
     Member, TraceMember, TraceRefit, TraceRefitError, collapse_short_runs, collapse_trace,
-    refit_trace,
+    refit_trace, smooth_trace,
 };
 
 /// `S(u, v) = (2 u, 3 v, u v / 2)` over the unit square: the bilinear patch on its corners.
@@ -57,12 +57,21 @@ fn trace() -> (NurbsCurve<3>, NurbsCurve<2>) {
     let mut ts = vec![0.0, 1e-7, 3e-6, 5e-5, 1e-3];
     ts.extend((1..40).map(|i| f64::from(i) / 40.0));
     ts.extend([1.0 - 4e-5, 1.0 - 1e-6, 1.0]);
+    hermite(&ts, |_| 0.0)
+}
+
+/// The cubic Hermite pieces through the path at the stations `ts`, each station's outgoing
+/// uv tangent turned by `turn(t)` radians in the uv plane (a C0 joint where it is not 0), the
+/// 3D curve the image of the stations with the image's tangents, on one knot vector.
+fn hermite(ts: &[f64], turn: impl Fn(f64) -> f64) -> (NurbsCurve<3>, NurbsCurve<2>) {
     let mut knots = vec![0.0; 4];
     let (mut p3, mut p2) = (Vec::new(), Vec::new());
     for (i, w) in ts.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         let h = b - a;
         let ((qa, da), (qb, db)) = (path(a), path(b));
+        let (c, s) = (turn(a).cos(), turn(a).sin());
+        let da = [c * da[0] - s * da[1], s * da[0] + c * da[1]];
         let (xa, xb) = (image(qa), image(qb));
         let dx =
             |q: [f64; 2], d: [f64; 2]| [2.0 * d[0], 3.0 * d[1], 0.5 * (d[0] * q[1] + q[0] * d[1])];
@@ -412,4 +421,95 @@ fn a_member_off_the_family_or_past_rounding_is_left_as_it_is() {
         );
     }
     assert_eq!(refit_trace(&[], 1e-4, 0.0), Err(TraceRefitError::NoMembers));
+}
+
+/// The largest turn, in degrees, of `c`'s tangent across any of its inner knots.
+fn largest_turn<const D: usize>(c: &NurbsCurve<D>) -> f64 {
+    let mut most = 0.0_f64;
+    let b = breaks(c.knots());
+    for &k in &b[1..b.len() - 1] {
+        let [_, l] = c.derivs::<2>(k, Approach::Below).unwrap();
+        let [_, r] = c.derivs::<2>(k, Approach::Above).unwrap();
+        let dot: f64 = l.iter().zip(&r).map(|(x, y)| x * y).sum();
+        let n = |v: &[f64; D]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        most = most.max((dot / (n(&l) * n(&r))).clamp(-1.0, 1.0).acos().to_degrees());
+    }
+    most
+}
+
+/// Row PF2478 (12-09 ruling): a trace that halves its steps into its end, each step's start
+/// turned 3 degrees (C0 joints, as a march into a tangent node writes them), has the end run
+/// and its neighbourhood refitted as one smooth piece: no joint turns past rounding (a ten-thousandth of a degree; the check's kink is one degree), no span
+/// under the floor is left, the start is kept to the bit and the end point too, each member
+/// is within its certified bound of its source at every parameter, and a budget under the move
+/// keeps the family as it is.
+#[test]
+fn a_kinked_end_run_and_its_neighbourhood_are_refitted_smooth_within_the_bound() {
+    let s = saddle();
+    let mut ts: Vec<f64> = (0..40).map(|i| f64::from(i) / 40.0).collect();
+    ts.extend((0..12).map(|i| 1.0 - 4e-5 + 3e-6 * f64::from(i)));
+    ts.push(1.0);
+    let turned = |t: f64| if t > 0.99 { 3f64.to_radians() } else { 0.0 };
+    let (c3, c2) = hermite(&ts, turned);
+    assert!(largest_turn(&c3) > 2.0, "{}", largest_turn(&c3));
+    let floor = 1e-5;
+    let members = [TraceMember::Space(&c3), TraceMember::OnSurface(&c2, &s)];
+    let budget = 1e-3;
+    let out = smooth_trace(&members, budget, floor).unwrap().unwrap();
+    let (f3, f2) = (space(&out.curves[0]), uv(&out.curves[1]));
+    assert_eq!(f3.knots(), f2.knots());
+    assert!(largest_turn(f3) < 1e-4, "{}", largest_turn(f3));
+    assert!(largest_turn(f2) < 1e-4, "{}", largest_turn(f2));
+    let b = breaks(f3.knots());
+    assert!(b.windows(2).all(|w| w[1] - w[0] >= floor), "{b:?}");
+    assert_eq!(f3.points().first(), c3.points().first());
+    assert_eq!(f3.points().last(), c3.points().last());
+    assert_eq!(f2.points().last(), c2.points().last());
+    assert!(out.after < out.before);
+    assert!(
+        out.bounds.iter().all(|&x| x > 0.0 && x <= budget),
+        "{:?}",
+        out.bounds
+    );
+    let mut samples = even(0.0, 1.0);
+    samples.extend(even(1.0 - 1e-4, 1.0));
+    within(&out, &c3, &c2, &samples);
+    // a budget under the move: left as it is
+    assert_eq!(
+        smooth_trace(&members, out.bounds[0] / 2.0, floor).unwrap(),
+        None
+    );
+}
+
+/// Row PF2478: a kinked run inside a trace is refitted between the derivatives of the pieces
+/// kept either side, so the curve is C1 across both ends of its window and the pieces outside
+/// it are the source's. A collapse of the same run keeps one joint, turning.
+#[test]
+fn a_kinked_inner_run_is_refitted_between_the_kept_pieces_derivatives() {
+    let s = saddle();
+    let mut ts: Vec<f64> = (0..=40).map(|i| f64::from(i) / 40.0).collect();
+    ts.extend((1..10).map(|i| 0.5 + 2e-6 * f64::from(i)));
+    ts.sort_by(f64::total_cmp);
+    let turned = |t: f64| {
+        if t > 0.5 && t < 0.5001 {
+            3f64.to_radians()
+        } else {
+            0.0
+        }
+    };
+    let (c3, c2) = hermite(&ts, turned);
+    assert!(largest_turn(&c3) > 2.0);
+    let floor = 1e-5;
+    let members = [TraceMember::Space(&c3), TraceMember::OnSurface(&c2, &s)];
+    let out = smooth_trace(&members, 1e-3, floor).unwrap().unwrap();
+    let (f3, f2) = (space(&out.curves[0]), uv(&out.curves[1]));
+    assert!(largest_turn(f3) < 1e-4, "{}", largest_turn(f3));
+    assert!(largest_turn(f2) < 1e-4, "{}", largest_turn(f2));
+    for t in [0.1, 0.3, 0.45, 0.55, 0.7, 0.9] {
+        assert_eq!(at(f3, t), at(&c3, t), "{t}");
+        assert_eq!(at(f2, t), at(&c2, t), "{t}");
+    }
+    within(&out, &c3, &c2, &even(0.49, 0.51));
+    let c = collapse_trace(&members, 1e-3, floor).unwrap().unwrap();
+    assert!(largest_turn(space(&c.curves[0])) > 1.0);
 }

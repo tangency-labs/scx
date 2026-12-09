@@ -24,7 +24,9 @@
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
 //! no longer met), when a built body breaks the contract, or when a built body misses its
-//! truth. A built body with a round closed at a tangent vertex (its accuracy a backward bound)
+//! truth. A call that lands as another line at the same rank (a changed cause, pin category or
+//! difference bucket) fails too, until the file is blessed (TG81): a cause moving inside one
+//! class would otherwise leave the file stale unseen. A built body with a round closed at a tangent vertex (its accuracy a backward bound)
 //! breaks the contract unless it passes [`forward::check`] (research 80 `BL52e`).
 //! A count line is `key outcome verdict pin=<pin's category> <cause>`, the cause being
 //! scx's name for a call it does not build (`-` for a build). A build by a ported method scx
@@ -640,6 +642,33 @@ fn holes_differ(scx: &Land, pin: &Land) -> Option<[usize; 2]> {
     match (scx, pin) {
         (Land::Opened { holes: s, .. }, Land::Opened { holes: p, .. }) if s != p => Some([*s, *p]),
         _ => None,
+    }
+}
+
+/// A call's count line after its key: scx's category and verdict, the pin's category, the cause
+/// and the bucket of a volume that differs from the pin's.
+fn count_line(r: &Row) -> String {
+    format!(
+        "{} {} pin={} {}{}",
+        r.scx.category(),
+        verdict_name(r.verdict),
+        r.pin.category(),
+        cause(&r.scx),
+        differs(&r.scx, &r.pin).map_or_else(String::new, |[s, p]| format!(
+            " differs={}",
+            bucket(rel(s, p))
+        ))
+    )
+}
+
+/// The verdict a count file's word names.
+fn verdict_of(word: &str) -> Verdict {
+    match word {
+        "truth" => Verdict::Met,
+        "MISSED" => Verdict::Missed,
+        "sampled" => Verdict::Sampled,
+        "ambiguous" => Verdict::Ambiguous,
+        _ => Verdict::None,
     }
 }
 
@@ -2010,19 +2039,7 @@ fn fillets_corpus_progress() {
     for r in &rows {
         let _ = writeln!(table, "{}", row_line(r));
         let off = differs(&r.scx, &r.pin);
-        let _ = writeln!(
-            count,
-            "{} {} {} pin={} {}{}",
-            r.key,
-            r.scx.category(),
-            verdict_name(r.verdict),
-            r.pin.category(),
-            cause(&r.scx),
-            off.map_or_else(String::new, |[s, p]| format!(
-                " differs={}",
-                bucket(rel(s, p))
-            ))
-        );
+        let _ = writeln!(count, "{} {}", r.key, count_line(r));
         if let Some([s, p]) = off
             && !DIFFERS.iter().chain(&KNOWN).any(|(k, _)| *k == r.key)
         {
@@ -2081,28 +2098,21 @@ fn fillets_corpus_progress() {
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str, bool)> = COUNT
+    let blessed: BTreeMap<&str, (&str, &str, bool, &str)> = COUNT
         .lines()
         .filter_map(|l| {
-            let mut w = l.split(' ');
-            let key = w.next()?;
+            let (key, rest) = l.split_once(' ')?;
+            let mut w = rest.split(' ');
             let (cat, verdict) = (w.next()?, w.next()?);
             let off = w.next_back().is_some_and(|w| w.starts_with("differs="));
-            Some((key, (cat, verdict, off)))
+            Some((key, (cat, verdict, off, rest)))
         })
         .collect();
     for r in &rows {
         let now = rank(r.scx.category(), r.verdict);
-        let was = blessed.get(r.key.as_str()).map(|(c, v, _)| {
-            let v = match *v {
-                "truth" => Verdict::Met,
-                "MISSED" => Verdict::Missed,
-                "sampled" => Verdict::Sampled,
-                "ambiguous" => Verdict::Ambiguous,
-                _ => Verdict::None,
-            };
-            rank(c, v)
-        });
+        let was = blessed
+            .get(r.key.as_str())
+            .map(|(c, v, ..)| rank(c, verdict_of(v)));
         if let Some(was) = was
             && now < was
         {
@@ -2113,8 +2123,21 @@ fn fillets_corpus_progress() {
                 r.scx.why()
             ));
         }
+        if let Some(was) = was
+            && let Some((.., line)) = blessed.get(r.key.as_str())
+            && super::bless::moved_at_equal_rank(line, &count_line(r), was, now)
+        {
+            fails.push(format!(
+                "{}: lands `{}` where {COUNT_FILE:?} records another at the same rank: judge \
+                 the change, then bless",
+                r.key,
+                count_line(r)
+            ));
+        }
         if let Some([s, p]) = differs(&r.scx, &r.pin)
-            && blessed.get(r.key.as_str()).is_some_and(|(.., off)| !off)
+            && blessed
+                .get(r.key.as_str())
+                .is_some_and(|(_, _, off, _)| !off)
         {
             fails.push(format!(
                 "{}: scx's volume {s:.9} is not the pin's {p:.9}, and {COUNT_FILE:?} records no \
@@ -2276,19 +2299,7 @@ fn side_progress(side: &Side) {
     let mut count = String::new();
     for r in &rows {
         let _ = writeln!(table, "{}", row_line(r));
-        let _ = writeln!(
-            count,
-            "{} {} {} pin={} {}{}",
-            r.key,
-            r.scx.category(),
-            verdict_name(r.verdict),
-            r.pin.category(),
-            cause(&r.scx),
-            differs(&r.scx, &r.pin).map_or_else(String::new, |[s, p]| format!(
-                " differs={}",
-                bucket(rel(s, p))
-            ))
-        );
+        let _ = writeln!(count, "{} {}", r.key, count_line(r));
     }
     let out = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
         .join(side.outcomes);
@@ -2299,27 +2310,21 @@ fn side_progress(side: &Side) {
         super::bless::write(side.count_file, &count);
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str)> = side
+    let blessed: BTreeMap<&str, (&str, &str, &str)> = side
         .count
         .lines()
         .filter_map(|l| {
-            let mut w = l.split(' ');
-            Some((w.next()?, (w.next()?, w.next()?)))
+            let (key, rest) = l.split_once(' ')?;
+            let mut w = rest.split(' ');
+            Some((key, (w.next()?, w.next()?, rest)))
         })
         .collect();
     let worse: Vec<&_> = rows
         .iter()
         .filter(|r| {
-            blessed.get(r.key.as_str()).is_some_and(|(c, v)| {
-                let v = match *v {
-                    "truth" => Verdict::Met,
-                    "MISSED" => Verdict::Missed,
-                    "sampled" => Verdict::Sampled,
-                    "ambiguous" => Verdict::Ambiguous,
-                    _ => Verdict::None,
-                };
-                rank(r.scx.category(), r.verdict) < rank(c, v)
-            })
+            blessed
+                .get(r.key.as_str())
+                .is_some_and(|(c, v, _)| rank(r.scx.category(), r.verdict) < rank(c, verdict_of(v)))
         })
         .collect();
     // Under Proofs::Defer, a case listed in `proofs::DEFER_KNOWN` may land worse (its row is
@@ -2335,6 +2340,20 @@ fn side_progress(side: &Side) {
                 r.scx.why()
             )
         });
+    // The same rank, another line: a cause moved inside its class (TG81).
+    let moved = rows.iter().filter_map(|r| {
+        let (c, v, line) = blessed.get(r.key.as_str())?;
+        let (now, was) = (rank(r.scx.category(), r.verdict), rank(c, verdict_of(v)));
+        super::bless::moved_at_equal_rank(line, &count_line(r), was, now).then(|| {
+            format!(
+                "{}: lands `{}` where {:?} records another at the same rank: judge the \
+                 change, then bless",
+                r.key,
+                count_line(r),
+                side.count_file
+            )
+        })
+    });
     let stale = rows
         .iter()
         .filter(|r| {
@@ -2348,7 +2367,7 @@ fn side_progress(side: &Side) {
                 super::proofs::known_worse(&r.key).unwrap_or_default()
             )
         });
-    let fails: Vec<String> = fails.chain(stale).chain(checks).collect();
+    let fails: Vec<String> = fails.chain(moved).chain(stale).chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 

@@ -1354,6 +1354,10 @@ pub(super) struct CellOut {
     /// The squares [`Cell::about`] proved a saddle, each holding one node at most, in the
     /// surface's uv: where a floor's end may join the crossing chain (row PF2415).
     pub(super) abouts: Vec<Extent2d>,
+    /// The node groups on the cell's inner edges whose own edges read no crossing and are not
+    /// proved clear of the zeros, in the surface's uv (row PF2528): each must lie in one of
+    /// the `abouts` squares that a floor's end is joined at, else the trace is refused.
+    pub(super) joins: Vec<Extent2d>,
     /// Some square was read on a remade field within its exact band (`Owed::BandNode`,
     /// row PF2450): the cell's answer is sampled there.
     pub(super) banded: bool,
@@ -2227,14 +2231,26 @@ impl<R: Rules> Cell<'_, R> {
 /// Which squares failed in an assembly pass (to split: graph squares, then node
 /// squares), else the arcs; or a node group refused where it lies (its box).
 enum Assembled {
-    Arcs(Vec<ArcOut>, BTreeMap<PortKey, Port>),
+    /// The arcs, their ports, and the node groups on the cell's inner edges left to the
+    /// floor join ([`CellOut::joins`]).
+    Arcs(Vec<ArcOut>, BTreeMap<PortKey, Port>, Vec<Extent2d>),
     Failed(Vec<usize>, Vec<usize>),
     Refused(Extent3d),
 }
 
-/// What [`Cell::node_arcs`] reads: the graph squares to split (a ring's, [`Cell::ring`]) and
-/// the node squares to split, or the box of a group it refuses.
-type NodeArcs = Result<(Vec<usize>, Vec<usize>), Extent3d>;
+/// What [`Cell::node_arcs`] reads, or the box of a group it refuses.
+type NodeArcs = Result<NodeRead, Extent3d>;
+
+/// What [`Cell::node_arcs`] read of a cell's node groups.
+#[derive(Default)]
+struct NodeRead {
+    /// The graph squares to split (a ring's, [`Cell::ring`]).
+    split: Vec<usize>,
+    /// The node squares to split.
+    failed: Vec<usize>,
+    /// The groups on the cell's inner edges left to the floor join ([`CellOut::joins`]).
+    joins: Vec<Extent2d>,
+}
 
 /// The `line` of a node's port key: no grid line has it.
 const NODE_LINE: u64 = u64::MAX;
@@ -2253,7 +2269,9 @@ enum Ring {
     Read(Vec<usize>),
     /// Touching graph squares larger than the group's squares, to split first.
     Split(Vec<usize>),
-    /// No ring to read.
+    /// No touching graph square holds an arc.
+    Empty,
+    /// A touching square is already another group's.
     Refused,
 }
 
@@ -2398,7 +2416,11 @@ impl<R: Rules> Cell<'_, R> {
             boxes,
             arcs: &spans,
         };
-        let (ring_failed, failed_nodes) = match self.node_arcs(
+        let NodeRead {
+            split: ring_failed,
+            failed: failed_nodes,
+            joins,
+        } = match self.node_arcs(
             nodes, &read, memo, &cuts, &mut arcs, &mut ports, budget, stop,
         )? {
             Ok(f) => f,
@@ -2410,7 +2432,7 @@ impl<R: Rules> Cell<'_, R> {
             failed.dedup();
         }
         Ok(if failed.is_empty() && failed_nodes.is_empty() {
-            Assembled::Arcs(arcs, ports)
+            Assembled::Arcs(arcs, ports, joins)
         } else {
             Assembled::Failed(failed, failed_nodes)
         })
@@ -2453,9 +2475,13 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         if !failed.is_empty() {
-            return Ok(Ok((Vec::new(), failed)));
+            return Ok(Ok(NodeRead {
+                failed,
+                ..NodeRead::default()
+            }));
         }
         let mut split = Vec::new();
+        let mut joins = Vec::new();
         // The graph squares taken into a group's ring, and their arcs, dropped at the end.
         let mut taken: Vec<usize> = Vec::new();
         let boxes: Vec<Extent3d> = nodes.iter().map(|n| n.1).collect();
@@ -2514,31 +2540,61 @@ impl<R: Rules> Cell<'_, R> {
             let mut ring_uv = None;
             let mut err = err;
             if seen.is_empty() {
-                // Proved clear: nothing to join. On the cell's edge the group's ring is cut by
-                // it (its other half is the next cell's squares), so it is dropped there
-                // as before: such a group's branches are the next cell's or a floor's, which
-                // joins the crossing there ([`CellOut::abouts`], row PF2415; 26766's wall
-                // crossing, `node_join::field_path_crossings_are_bounded_away_from_their_proved_node`).
-                let end = 1_u64 << MAX_LEVEL;
-                let on_edge = members.iter().any(|&k| {
-                    nodes.get(k).is_some_and(|(q, _)| {
-                        let [s0, s1, t0, t1] = q.grid();
-                        s0 == 0 || t0 == 0 || s1 == end || t1 == end
-                    })
-                });
-                if on_edge
-                    || members
-                        .iter()
-                        .all(|&k| nodes.get(k).is_some_and(|(q, _)| self.clear_of_zeros(q)))
+                // Proved clear: nothing to join.
+                if members
+                    .iter()
+                    .all(|&k| nodes.get(k).is_some_and(|(q, _)| self.clear_of_zeros(q)))
                 {
                     continue;
                 }
+                // On the cell's edge the group's ring is cut by it (row PF2528). On an inner
+                // edge (a knot line) its other half is the next cell's squares, which this
+                // cell cannot read: the group is left to the floor join, which places a node
+                // only inside a square proved a saddle about it, one node at most there
+                // ([`CellOut::joins`], row PF2415; 26766's wall crossing, its node on the
+                // fillet's `v = 5` knot line, `node_join::field_path_crossings_are_bounded_away_from_their_proved_node`),
+                // and refuses it where no floor joins one. On the rim the ring is read as
+                // inside, cut by the rim as the pin's crossing box is clamped to its cell
+                // (`trace2d::crossing`), whose branches leave by the roots on the box's
+                // edges; where no square beside the group holds an arc, nothing of the zero
+                // set inside the extent leaves the group's box (its inner edges read no
+                // crossing), so its branches leave by the rim, within the box: the pin's
+                // crossing with no ends, which it drops (22186's free caps, the round's
+                // corners on the opening).
+                let end = 1_u64 << MAX_LEVEL;
+                let mut sides = [false; 4];
+                for &k in &members {
+                    if let Some((q, _)) = nodes.get(k) {
+                        let [s0, s1, t0, t1] = q.grid();
+                        for (side, on) in
+                            sides
+                                .iter_mut()
+                                .zip([s0 == 0, s1 == end, t0 == 0, t1 == end])
+                        {
+                            *side |= on;
+                        }
+                    }
+                }
+                let rim = |k: usize| self.rim.get(k) == Some(&true);
+                if (0..4).any(|k| sides.get(k) == Some(&true) && !rim(k)) {
+                    let uv = members
+                        .iter()
+                        .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
+                        .reduce(Extent2d::union);
+                    let Some(uv) = uv else {
+                        return Ok(Err(bbox));
+                    };
+                    joins.push(uv);
+                    continue;
+                }
+                let rimmed = sides.contains(&true);
                 match Self::ring(&members, nodes, read, &taken) {
                     Ring::Split(ks) => {
                         split.extend(ks);
                         continue;
                     }
-                    Ring::Refused => return Ok(Err(bbox)),
+                    Ring::Empty if rimmed => continue,
+                    Ring::Empty | Ring::Refused => return Ok(Err(bbox)),
                     Ring::Read(ring) => {
                         let mut grown = bbox;
                         for &k in &ring {
@@ -2559,9 +2615,14 @@ impl<R: Rules> Cell<'_, R> {
                                 .map(|r| ring_uv.map_or(r, |u: Extent2d| u.union(r)));
                         }
                         // The chords now run across the ring: judged by the grown box as
-                        // the group is by its own above.
+                        // the group is by its own above. A node the rules proved (row
+                        // PF2513) is taken past that as the wide group is: its chords lie in
+                        // the grown box, `err` its diagonal.
                         err = diagonal(&grown);
-                        if err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f) {
+                        if proved.is_none()
+                            && err > self.tol
+                            && floor.is_none_or(|f| err > self.tol + 2.0 * f)
+                        {
                             return Ok(Err(grown));
                         }
                         taken.extend(ring);
@@ -2630,12 +2691,20 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         if !split.is_empty() {
-            return Ok(Ok((split, failed)));
+            return Ok(Ok(NodeRead {
+                split,
+                failed,
+                ..NodeRead::default()
+            }));
         }
         if !taken.is_empty() {
             drop_ring_arcs(&taken, read, arcs, ports);
         }
-        Ok(Ok((Vec::new(), failed)))
+        Ok(Ok(NodeRead {
+            failed,
+            joins,
+            ..NodeRead::default()
+        }))
     }
 
     /// The crossings of a node square's four edges, or `None` where one is not decided.
@@ -2680,9 +2749,10 @@ impl<R: Rules> Cell<'_, R> {
     /// g on its edges stands clear of the rounding band its roots are found against"), and
     /// are the group's outer crossings; the ring's own arcs, read from that rounding, are
     /// dropped. A touching square larger than the group's smallest member is split first
-    /// ([`Ring::Split`]), so the ring is no wider than the group's squares. Refused where no
-    /// square around holds arcs (the branches have nowhere to leave by), or one is already
-    /// another group's.
+    /// ([`Ring::Split`]), so the ring is no wider than the group's squares. Empty where no
+    /// square around holds arcs (inside, the branches have nowhere to leave by: refused; on
+    /// the rim they leave by it, [`Self::node_arcs`]); refused where one is already another
+    /// group's.
     fn ring(
         members: &[usize],
         nodes: &[(Square, Extent3d)],
@@ -2723,7 +2793,7 @@ impl<R: Rules> Cell<'_, R> {
         if !split.is_empty() {
             Ring::Split(split)
         } else if ring.is_empty() {
-            Ring::Refused
+            Ring::Empty
         } else {
             Ring::Read(ring)
         }
@@ -3347,7 +3417,7 @@ impl Trace {
             budget,
             stop,
         )? {
-            Assembled::Arcs(arcs, ports) => {
+            Assembled::Arcs(arcs, ports, joins) => {
                 self.touches.sort_by_key(|(k, _)| *k);
                 self.rims.sort_by_key(|(k, _)| *k);
                 return Ok(Some(CellOut {
@@ -3363,6 +3433,7 @@ impl Trace {
                         .map(|(_, r)| r)
                         .collect(),
                     abouts: std::mem::take(&mut self.abouts),
+                    joins,
                     banded: self.banded,
                 }));
             }

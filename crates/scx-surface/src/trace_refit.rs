@@ -50,7 +50,9 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots_spaced};
-use scx_nurbs::short_runs::{CollapsedRun, collapse_run, short_run, up};
+use scx_nurbs::short_runs::{
+    CollapsedRun, SmoothedWindow, collapse_run, short_run, smooth_window, up,
+};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::Surface;
@@ -115,6 +117,9 @@ pub struct TraceRefit {
     pub before: usize,
     /// The control points of each result curve.
     pub after: usize,
+    /// The parameters over which the curves may differ from their sources (each collapse's,
+    /// window's or the whole domain for a refit); outside them they are the sources to the bit.
+    pub over: Vec<[f64; 2]>,
 }
 
 impl TraceRefit {
@@ -129,6 +134,7 @@ impl TraceRefit {
             curves,
             before,
             after,
+            over: Vec::new(),
         }
     }
 }
@@ -282,11 +288,14 @@ pub fn collapse_short_runs(
         .zip(&grown)
         .map(|(&b, &g)| up(b + g))
         .collect();
+    let mut over = refit.over.clone();
+    over.extend(regions.iter().map(|(r, _)| *r));
     TraceRefit {
         curves,
         bounds,
         before: refit.before,
         after,
+        over,
     }
 }
 
@@ -494,11 +503,14 @@ fn refit_family(members: &[TraceMember<'_>], budget: f64, min_span: f64) -> Opti
         return None;
     }
     let after = curves.first().map_or(0, Member::point_count);
+    let dom = fit.knots.knots();
+    let over = vec![[*dom.first()?, *dom.last()?]];
     Some(TraceRefit {
         curves,
         bounds,
         before,
         after,
+        over,
     })
 }
 
@@ -553,4 +565,172 @@ fn corners(members: &[NurbsCurve<3>]) -> Option<Vec<HeldKnot>> {
         }
     }
     Some(held)
+}
+
+/// `members` (as [`collapse_trace`] takes them) with each run of spans under `min_span` and its
+/// neighbourhood refitted smooth (PF2478, 12-09 ruling): a march halving into a node leaves
+/// runs whose direction its steps do not determine, joined by C0 turns of degrees over
+/// nanometres, which a collapse keeps as one joint. Each run `[a, b]` is widened by its own
+/// length on either side, out to the breakpoints at or past that (or the domain's ends), and
+/// windows that meet are merged; each window is then one smooth piece in every member
+/// ([`smooth_window`]: the kept pieces' derivatives at an inner end, a free end at the
+/// domain's), where every member's bound stays within `budget` (with the bounds of earlier
+/// windows over the same parameters added); a window that does not is kept as it is. A
+/// window that would be the whole domain is not smoothed. `None` where nothing is smoothed,
+/// a member is rational with a weight other than 1, or the members are not on one knot
+/// vector and degree.
+///
+/// # Errors
+///
+/// As [`collapse_trace`].
+pub fn smooth_trace(
+    members: &[TraceMember<'_>],
+    budget: f64,
+    min_span: f64,
+) -> Result<Option<TraceRefit>, TraceRefitError> {
+    if members.is_empty() {
+        return Err(TraceRefitError::NoMembers);
+    }
+    if !(budget.is_finite() && budget > 0.0) {
+        return Err(TraceRefitError::Budget);
+    }
+    if !(min_span.is_finite() && min_span > 0.0) {
+        return Err(TraceRefitError::Floor);
+    }
+    let mut curves: Vec<Member> = members
+        .iter()
+        .map(|m| match *m {
+            TraceMember::Space(c) => Member::Space(c.clone()),
+            TraceMember::OnSurface(c, _) => Member::OnSurface(c.clone()),
+        })
+        .collect();
+    let polynomial = members.iter().all(|m| match *m {
+        TraceMember::Space(c) => c.weights().is_none_or(|w| w.iter().all(|&x| x == 1.0)),
+        TraceMember::OnSurface(c, _) => c.weights().is_none_or(|w| w.iter().all(|&x| x == 1.0)),
+    });
+    let Some(first) = curves.first() else {
+        return Err(TraceRefitError::NoMembers);
+    };
+    if !polynomial || curves.iter().any(|c| c.knots() != first.knots()) {
+        return Ok(None);
+    }
+    let before = first.point_count();
+    let windows = match members.first() {
+        Some(TraceMember::Space(c)) => smooth_windows(c.knot_vector(), min_span),
+        Some(TraceMember::OnSurface(c, _)) => smooth_windows(c.knot_vector(), min_span),
+        None => Vec::new(),
+    };
+    let mut regions: Vec<([f64; 2], Vec<f64>)> = Vec::new();
+    let mut grown = vec![0.0_f64; members.len()];
+    let mut changed = false;
+    for w in windows {
+        let Some((next, extra, over)) = smooth_family(members, &curves, w) else {
+            continue;
+        };
+        let mut sum = extra;
+        for (r, s) in &regions {
+            if r[0] < over[1] && over[0] < r[1] {
+                for (x, y) in sum.iter_mut().zip(s) {
+                    *x = up(*x + y);
+                }
+            }
+        }
+        if !sum.iter().zip(&grown).all(|(&e, &g)| e.max(g) <= budget) {
+            continue;
+        }
+        for (g, e) in grown.iter_mut().zip(&sum) {
+            *g = g.max(*e);
+        }
+        regions.push((over, sum));
+        curves = next;
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let after = curves.first().map_or(0, Member::point_count);
+    Ok(Some(TraceRefit {
+        curves,
+        bounds: grown,
+        before,
+        after,
+        over: regions.into_iter().map(|(r, _)| r).collect(),
+    }))
+}
+
+/// The windows [`smooth_trace`] refits on the knot vector `kv`: each maximal run of spans
+/// under `min_span` widened by its own length either side, out to the breakpoints at or past
+/// that (the domain's ends at most), windows that meet merged, in order; none that is the
+/// whole domain.
+fn smooth_windows(kv: &scx_nurbs::KnotVector, min_span: f64) -> Vec<[f64; 2]> {
+    let breaks: Vec<f64> = kv.breakpoints().map(|(k, _)| k).collect();
+    let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    let mut from = f64::NEG_INFINITY;
+    // (each pass moves past one run: at most one per breakpoint)
+    for _ in 0..breaks.len() {
+        let Some([a, b]) = short_run(kv, min_span, from) else {
+            break;
+        };
+        from = b;
+        let w = b - a;
+        let s = breaks
+            .iter()
+            .rev()
+            .copied()
+            .find(|&k| k <= a - w)
+            .unwrap_or(lo);
+        let e = breaks.iter().copied().find(|&k| k >= b + w).unwrap_or(hi);
+        match out.last_mut() {
+            Some(last) if last[1] >= s => last[1] = last[1].max(e),
+            _ => out.push([s, e]),
+        }
+        if b >= hi {
+            break;
+        }
+    }
+    out.retain(|w| !(w[0] <= lo && w[1] >= hi));
+    out
+}
+
+/// The family `curves` (of `members`) with the window `[s, e]` refitted smooth in every
+/// member ([`smooth_window`]), each member's bound in space (a uv member's through its
+/// surface's [`image_speed`] over the box of both curves' points there), and the parameters
+/// it moves them over; `None` where a member cannot be smoothed or bounded so, or the members
+/// part knot vectors.
+fn smooth_family(
+    members: &[TraceMember<'_>],
+    curves: &[Member],
+    window: [f64; 2],
+) -> Option<(Vec<Member>, Vec<f64>, [f64; 2])> {
+    let mut out = Vec::with_capacity(curves.len());
+    let mut extra = Vec::with_capacity(curves.len());
+    let mut over: Option<[f64; 2]> = None;
+    for (m, c) in members.iter().zip(curves) {
+        let (next, bound, moved_over) = match (m, c) {
+            (TraceMember::Space(_), Member::Space(c)) => {
+                let r: SmoothedWindow<3> = smooth_window(c, window)?;
+                (Member::Space(r.curve), r.moved, r.over)
+            }
+            (TraceMember::OnSurface(_, s), Member::OnSurface(c)) => {
+                let r: SmoothedWindow<2> = smooth_window(c, window)?;
+                let speed = image_speed(s, r.hull)?;
+                (Member::OnSurface(r.curve), up(speed * r.moved), r.over)
+            }
+            _ => return None,
+        };
+        if !bound.is_finite() || over.is_some_and(|o| o != moved_over) {
+            return None;
+        }
+        over = Some(moved_over);
+        out.push(next);
+        extra.push(bound);
+    }
+    let knots = out.first()?.knots();
+    if out.iter().any(|c| c.knots() != knots) {
+        return None;
+    }
+    Some((out, extra, over?))
 }
