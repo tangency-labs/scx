@@ -70517,6 +70517,76 @@ slice 1 under it, so the rim test's whole cost): booleans corpus 3.047030e12 -> 
 1.041563e12 (+0.003%). The along/across checks are a few interval operations on a square
 that already reached the rim test. sampled: none. retries: none. slow-downs: none beyond those
 figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
+## bool-pin-gaps-9 port slice 1 as built (12-06, area-bool-pin-gaps-9-1): PF2239, a bore's bottom rim on a clipped sphere's rim
+
+- **Case** (pt-1b63f902, ops_cases `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`):
+  a sphere of radius 10 clipped at z=7 and z=-6, less a bore whose bottom circle has radius
+  8+offset at z=-6. At offsets 1.01e-5 and 1.1e-5 the bore's seam vertex stands 1.01e-5 from the
+  sphere's rim vertex and 1.35e-5 below where the sphere's meridian crosses the bore's seam. The
+  pin builds it with 4 faces, 6 edges and 4 vertices, its bottom vertex at that crossing.
+- **Pin -> scx** (whole for this case; ledger notes only, the rows were already replaced/ported):
+  - `find_proto_vertex_within(_if)` -> `points::split_chains` + `points::apart` (and
+    `as_vertex`/`own_end`): one vertex per side, farther apart than their reach, with no
+    vertex-vertex contact, are two places however the component's contacts chain between them.
+    Their pieces are cut at each (`cut_twice`). Carried from bool-pin-gaps-8's work.
+  - `change_edge_point_class_to_near_vertex` + `curve_piece_runs_along_edge` ("Ends apart") ->
+    `faceface::collapsed`: a piece whose curve ends lie within coincidence, cut at a vertex of
+    the face's side with its middle in that vertex's ball, is that vertex and is dropped.
+  - `classify_edge_interval` (pin-shape) -> `faceface::on_face` + the one-point rule in `lying`.
+    A stage-2 span already proved lying within coincidence of an analytic face is placed by its
+    samples' feet on the surface (ruled 12-09 (a)). A loop closed at one point is placed by its
+    end's foot too, and dropped when it runs along a rim edge that does not hold the point.
+    Reach is unchanged.
+  - `faceface::sections`: a point that cuts a section only through its gap (its own place
+    farther than the reach off the curve) does not cut it when it stands beside a cut on the
+    same edge. Without this, the section circle ran from the crossing to the seam vertex.
+- **Results**:
+  - z=-6 at 1.01e-5 and 1.1e-5 now build, at the closed-form volume, area and shell count the
+    test already checks.
+  - New negative offset -1.01e-5: the rim inside the bottom plane, not proved lying, stays a cut
+    (annulus), checked by area.
+  - z=-8 at 1.25e-5 (pt-1c67c152) moves from `Classify` to `Refused(ShorterThanResolution)`.
+    scx keeps both rims (the sphere's at r=6 and the bore's at r=6+1.25e-5, 9.4e-6 below the
+    sphere), with a 1.25e-5 meridian piece between their seam vertices. The sphere's slope there
+    is 0.75, so the bore rim's foot stands 1.0e-5 along the sphere from the sphere's rim, on the
+    reach itself. The pin builds 4 faces, its bottom vertex at the meridian's crossing of the bore
+    with tolerance 3.75e-5, and keeps the bore's rim only. Left in expect_known for a later slice.
+  - `expect_known` now reads a refusal's name too.
+- **Difftests**: booleans_pin_tests moves three rows from failed to built clean:
+  pt-1b63f902 and pt-e40dbb08 (`imprint_trace`, PF2239) and pt-668ff33a (`undecided_span`,
+  PF2245, issue_3012's filleted boxes a sliver apart, which the same rules build; not analysed
+  separately). pt-1c67c152 (`classify_point`) still fails. The booleans corpus is unchanged.
+  Sampled: pt-668ff33a and pt-25c28c24 (another offset of the bore case, built before) owe
+  RunAlongSampled: the foot-placed samples put a piece along a rim edge where `runs_along`'s
+  certificate does not close. Without the foot reading pt-25c28c24 owes nothing and pt-668ff33a
+  fails `undecided_span`.
+- **Tests**: added `faceface::place_tests::a_lying_span_is_placed_on_the_face_a_section_in_space`
+  (unit: the foot on a block face; a section is left as it is). Changed: the bore case's offsets
+  gain -1.01e-5, and its known list drops the two built z=-6 cases. None removed.
+- **Cost** (instructions:u, op only, (101 runs - 1 run)/100, best of 3, one core; base main ->
+  head, pin): z=-6 off 1.01e-5 21.3M (refused) -> 19.2M built, pin 60.4M; 1.1e-5 21.4M (refused)
+  -> 19.0M built, pin 60.7M; 0 7.85M -> 7.88M, pin 52.9M; 1.25e-5 17.7M -> 17.7M; 2e-5 17.4M ->
+  17.4M; -1.01e-5 14.6M -> 14.7M, pin 35.8M; -1.25e-5 14.5M -> 14.7M; z=-8 off 1.25e-5 15.5M
+  (Classify) -> 33.8M (refused), pin 46.9M. A first cut read the foot through the face's
+  boundary as well (`face_foot`), which cost 2.3x on the offset-0 case; the surface-only foot
+  does not.
+  t_slice's work baseline: `cylinder-minus-itself` 199 -> 255 units (+28%, blessed): in a body
+  less itself every span lies, and each sample now takes one surface foot.
+- sampled: none. retries: none. slow-downs: one closed-form surface foot per lying-span sample
+  (surface only, no boundary read), one per merged component for `apart`, and the beside test per
+  widened cut. solidcore bugs: none. pin-shape: `classify_edge_interval`'s two-zone intersection
+  tolerance is read in scx as one reach plus the foot on the face (ledger note).
+
+## ssi-slot-tangent-1 slice 1 as built (12-06, area-ssi-slot-tangent-1-1): a touch on both nets' knot corner (PF2542)
+
+- **Cause.** `shell_slot_loft` shelled 1 inward on PF2409's extension: the slot's line and arc walls are tangent along the bottom of their corner ruling, so their offsets touch at the walls' corners, which are knot corners of both nets (mult-3 knots of the cubic nets at the face/extension joints, C0 in the parameters, G1 to within `5e-6` in the normals). The section continued below the open bottom runs through that touch. scx refused it three ways: (1) `touch_end`'s Newton from the feet reads one quadrant's polynomial per step and lands on a tangency of the extension pieces `1.7e-5` away (gap above the resolution), and its Krawczyk box cannot be proved at a C0 corner; (2) a second refusal `0.036` down the ruling (the pin's `NearTangent` arm there) is past a touch's reach cap `sqrt(res * size) = 0.014`; (3) the march (slice 2, PF2546).
+- **What.** scx-ssi `general/touch_end/corner.rs`: a square whose middle lies within its size (plus the resolution) of a crease corner of each net, the corners within the resolution of each other, is that corner pair, decided from the knots before any Newton step. Its certificate is read from one-sided (per-quadrant) jets only: in the common tangent plane's coordinates `x`, along a segment from the corner, the heights' difference obeys `|f(x)| <= gap + 2 slope |x| + max |x^T (H_A - H_B) x| / 2 + sum k J |x|`, the maximum over the quadrant pairs the segment may lie in (`height_hessian_over` on each quadrant's ball box, its side only), the sum over the curved knot lines it may cross (a ruling, second derivative enclosed as zero, is never crossed; a curved one only within `kappa r` of its ray): `J` the normals' turn across the line, enclosed from both pieces' own formulas over pieces halved toward the room left (`joint_jump`, at most 1024), `k` the line's degree along it (the most crossings a segment from the corner makes). The bound is anisotropic: a square is covered where it is within the resolution over all of it. `touch_end` makes the corner end where the bound covers its square, else under the old cap with each quadrant's tangent plane within the resolution over the reach (the cap stays where the bound is not proved). The survey's node judge accepts a refusal that a proved corner end covers (`touch_end::covered`). The contact is per sector (the plane cut by both nets' knot rays, one quadrant of each in a sector): `Crossing` where the leading form `d^T (H_A - H_B) d` is proved positive along one direction and negative along another (continuous around the corner, since both quadrants restrict to one curve along a knot line); else undecided (a point contact is never claimed; it refuses as undecided does).
+- **G1 from the net is not used.** The arc wall's control legs at its extension joint are 3.7 degrees apart (cos 0.9979; the joint is fitted, G1 only to `5e-6` geometrically), so the turn is enclosed from the surface, not read from the net.
+- **The slot.** Both touches (the bottom node `N` and the top `T`) are corner pairs and `Crossing`; the refusal `0.036` down the ruling certifies at `8.3e-6` (resolution `1e-5`): the ruling is a null direction of the relative form (`H_A - H_B` about `(1e-4, 0.007, -0.009)` beside the extensions, `(0.109, -0.063, 0.037)` beside the arc face, both nearly singular along it). The survey now passes; the march stalls `6e-5` from `T` on the branch leaving it along a near-tangent arm (step below the resolution): PF2546. The pin's own curves start about `8.6e-5` from `T`.
+- **Pin.** ba1011fe0d answers 7 curves (both orders, tol 1e-6 and 1e-5), four through `N`; rechecked on the current pin. The pin's survey has no node judge; its march skips the touching seeds.
+- Tests: scx-ssi `general::tests::slot_corner::the_touches_are_the_knot_corners_and_cross` (both corners, uv exact, `Crossing`), `the_corner_covers_its_ruling_but_not_across_it` (the ruling refusal covered; the same distance across the ruling toward the arc face, where the nets part faster, not covered: the negative; toward the extensions covered), and `the_offset_walls_meet_through_their_touch_below_the_bottom` (the whole pair, still ignored: PF2546).
+- Cost (side-channel counters in `touch_end` and `covered`, not committed; scx-ssi + scx-boolean + scx-offset suites, 2,176 tests, all pass): 501 `touch_end` calls each scan both nets' crease knots (3 find a corner pair, all in the slot tests, 3 corner ends); 209 judge `covered` calls, 206 stop at the crease check, 3 build a corner (2 covered). Counted, not timed.
+- sampled: none. retries: none. slow-downs: a crease-corner scan per `touch_end` call and per judged refusal beside a touch end (counts above), `// perf:` at the scan. solidcore bugs: none. pin-shape: none.
 ## defer-blend-1 slice 1 as built (12-06, area-fast-mode-defer-blend-1-1): a turn mitre's nets are proved under Defer (PF2539)
 
 - **Cause.** The dual-mode gate's first run (fast-mode-5 slice 2) listed six fillet cases that land
@@ -70604,3 +70674,62 @@ over a four-unit window once per traced link.
 Mapping: no pin function moved (scx's own march start; the pin's sampled trace has no such
 span). sampled: none. retries: none. slow-downs: none (both ops cheaper). solidcore bugs: none.
 pin-shape: none.
+## bool-open-pcurve-4 slice 1 as built (12-06, area-bool-open-pcurve-4-1): PF2530 + PF2532, the pin's capture distance holds a crossing
+
+**Pin probe (pt-d759922e, union; pt-e734f14c, intersect; the #17595 corner and the slab 0.05
+out).** The pin builds [10, 21, 14] / [10, 23, 15] at volume 792.4106925 / 13.1901954. Face 6's
+section end is *not* held at v3: the pin makes one vertex on e18 0.1366 from v3 (record
+tolerance 0.228), joining face 6's end (0.137 along) and face 8's start (0.193 along) by
+`is_same_edge_face_crossing`. v3 stays its own vertex. Why not at v3: every proto-vertex lookup
+(`find_proto_vertex_within`, `crossing_region`) is gated by `proto_vertex_contains_point`, the
+capture distance, which `intersect_insert_relate` sets to min(max(0.01, 2000 approx), max(half
+the nearest vertex pair of either operand, approx)). Here the nearest pair is 0.1406 (corner
+b0), so the pin's capture is 0.0703; scx's (zone 1e-5) is 0.01.
+
+**What changed.** scx's oblique cut (faceface `sections`) already is `crossing_region`: the
+reach along the curve is d / sine. It had no cap, so point 0 (holding v3, tangent through e3)
+held face 6's end 0.137 away. `Operands::capture` ports the pin's capture distance (its
+constants named as upstream's [B669]; nearest pair by the pin's x-sorted sweep), computed once
+per Boolean on first use (`Index::capture`). An oblique cut, and `spread_end`'s proved dip
+end, now hold a place only within max(capture, reach + gap). The WIP's `in_anchor_ball` is
+gone; there is no other narrowing. Face 6's end then gets its own point on e18 (`edge_end`,
+PF1124), and so does face 8's start (0.057 is past the capture): two vertices, with e18's 0.057
+stretch kept between them lying on the slab wall B. Every accuracy stays tight (v16 1.57e-3,
+the F6 x B section 6.4e-7; e23 keeps e18's stated 9.13e-3).
+
+**Against the pin.** One vertex more than the pin on both cases (15 / 16): the pin's single
+wide vertex (0.228) on e18 is two tight vertices here, ruled 12-09 (PF2532). Volumes the pin's.
+`is_same_edge_face_crossing` is not ported for this hold on purpose: it is the one-vertex
+merge the ruling replaced.
+`spread_end` takes the same cap: its point is tangent (a dip), and the pin's band hold
+(`find_proto_vertex_holding` by `is_same_edge_face_crossing`, not capture-gated) asks the edge
+to cross the face (sine at least COINCIDENT_TANGENT_SINE) at both ends, which a tangent end
+never does; so the pin holds a dip end only by the capture-gated radius. Where the capture is
+below reach + gap the cap leaves spread_end nothing beyond reach + gap to hold, as in the pin.
+The sweep, like the pin's, compares every pair at one x (no box tree): small vertex counts.
+
+**Results.** Booleans pin tests: pt-d759922e unsupported -> built (pin=built, no differs);
+pt-e734f14c unsupported -> built (owed NurbsEdgeFoot). No other line of the count file moved
+(full bless); booleans corpus unchanged. Check: e734f14c, 949aefc8 and a57b99b2 pass Full
+(warned: PcurveOffEdge at allowance); 949aefc8 and a57b99b2 come off checks::KNOWN (PF2532).
+050b126a stays built and Full-clean (its section end 1.15e-3 off v19 is within the capture).
+d759922e fails Full FacesCross F11 (corner face 6) x F16 (slab wall B), depth [9.137e-3,
+2.76e-2] against allowed 9.134e-3, beside the section's top vertex where face 6 lies within its
+accuracy of B: listed in checks::KNOWN under PF2547. The pin's own result fails scx's check
+too (WideVertex 0.114 > 0.02).
+
+**Tests.** scx-boolean `geom::tests::the_capture_distance_is_the_pins` (0.01 for two unit
+cubes; 0.002 with a 0.004 cube on either side). Case outcomes in the count file and KNOWN.
+None removed.
+
+sampled: none. retries: none. slow-downs: one sort and sweep of both operands' vertices per
+Boolean, only when a cut asks for the capture (`// perf:` on `Operands::capture`).
+Op-only instructions (difftest call without check, volume or area; base main vs head; the
+empty run, 172.6M, taken off): 949aefc8 260.8M -> 315.4M (+21%) and a57b99b2 262.5M -> 318.1M
+(+21%), the second point on e18 (its edge_end span proof and one more vertex and edge through
+imprint); 050b126a 1302.7M -> 1302.7M; d759922e 246.9M (refused) -> 360.0M and e734f14c
+246.9M (refused) -> 364.0M (now built).
+solidcore bugs: none. pin-shape: none.
+Mapping: pin crossing_region (its capture cap) -> scx_boolean::faceface::sections oblique cut
++ spread_end; pin intersect_insert_relate capture distance + nearest_vertex_pair_distance ->
+scx_boolean::geom::Operands::capture.

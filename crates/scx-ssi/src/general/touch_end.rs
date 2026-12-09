@@ -61,6 +61,8 @@ use crate::error::SsiError;
 
 use super::sampled::turn;
 
+mod corner;
+
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
 const STEPS: usize = 8;
@@ -105,6 +107,15 @@ pub(crate) fn touch_end(
 ) -> Result<Option<(TouchEnd, Contact)>, SsiError> {
     if !(size.is_finite() && res > 0.0) {
         return Ok(None);
+    }
+    // A touch on a crease corner of both nets is that corner pair, decided from the knots
+    // before any Newton step (row PF2542, [`corner`]).
+    // perf: a scan of both nets' crease knots per call (501 calls over the scx-ssi,
+    // scx-boolean and scx-offset suites, 3 corner pairs), counted, not timed.
+    if let Some(c) = corner::corner_pair([a, b], [ae, be], at, size, res)
+        && let Some(t) = corner_at([a, b], at, size, res, c)
+    {
+        return Ok(Some(t));
     }
     let mut foot = |s: &Surface, e: &Extent2d| match s.invert(at, None, Some(e), budget, stop) {
         Ok(f) => Ok(Some(f.into_foot().at)),
@@ -161,6 +172,49 @@ fn contact_at(
         err: reach,
     };
     Some((end, contact([a, b], [ua, ub])))
+}
+
+/// [`touch_end`] at the corner pair `c` of both nets ([`corner`]): the node covers the
+/// square where the one-sided jets prove the nets within the resolution of each other over
+/// it, or else, as at a smooth tangency, where the reach is within the cap and the tangent
+/// planes (each quadrant's) part by no more than the resolution over it. `None` where
+/// neither holds; the caller then tries the Newton path.
+fn corner_at(
+    [a, b]: [&Surface; 2],
+    at: Point3,
+    size: f64,
+    res: f64,
+    c: [Point2; 2],
+) -> Option<(TouchEnd, Contact)> {
+    let k = corner::Corner::new([a, b], c)?;
+    let p = k.point;
+    let reach = res.max((p - at).length() + size);
+    if !(k.covers(at, size, res) || k.planes_within(reach, res)) {
+        return None;
+    }
+    let end = TouchEnd {
+        point: p,
+        uv: c,
+        err: reach,
+    };
+    Some((end, k.contact(reach)))
+}
+
+/// The square of middle `at` and size `size` lies where a proved corner end `end` covers
+/// it ([`corner::Corner::covers`]): the judge's test for a refusal beside such an end,
+/// which no touch of its own resolves (the surfaces within the resolution of each other
+/// along a near-tangent arm past the end's reach).
+pub(crate) fn covered(
+    [a, b]: [&Surface; 2],
+    end: &TouchEnd,
+    at: Point3,
+    size: f64,
+    res: f64,
+) -> bool {
+    if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
+        return false;
+    }
+    corner::Corner::new([a, b], end.uv).is_some_and(|k| k.covers(at, size, res))
 }
 
 /// `uv` on `s` inside the extent `e`: as it is, or moved by whole periods along a periodic

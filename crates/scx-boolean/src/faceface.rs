@@ -42,7 +42,7 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
@@ -367,6 +367,8 @@ struct Index {
     /// The boundary edges whose small-angle window was left undecided
     /// ([`FaceFace::undecided`]).
     undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The operands' capture distance ([`Operands::capture`]), read on first need.
+    capture: OnceLock<f64>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -430,6 +432,12 @@ fn rims(ops: Operands<'_>, touched: &Touched, side: Side) -> BTreeMap<FaceId, Ri
 }
 
 impl Index {
+    /// The operands' capture distance ([`Operands::capture`]): the farthest a merged point
+    /// holds a place off its own reach.
+    fn capture(&self, ops: Operands<'_>) -> f64 {
+        *self.capture.get_or_init(|| ops.capture())
+    }
+
     fn of(ops: Operands<'_>, touched: &Touched, points: &[Point]) -> Self {
         let mut ix = Self {
             faces: [BTreeMap::new(), BTreeMap::new()],
@@ -444,6 +452,7 @@ impl Index {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            capture: OnceLock::new(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -752,7 +761,8 @@ fn judge(
                 (None, Some((side, held, _))) if *side == of.side => Want::Among(held),
                 _ => Want::First,
             };
-            match place(ops, ix, *of, p, acc, want, budget, stop)? {
+            let at = on_face(*of, p, read, budget, stop)?;
+            match place(ops, ix, *of, at, acc, want, budget, stop)? {
                 Place::Inside => {}
                 Place::Outside => return Ok(Verdict::Drop),
                 Place::Boundary(edges) => {
@@ -811,6 +821,7 @@ fn judge(
             // end at a point the merge holds on the edge is on it, with no foot to take.
             // Where that end is itself on a boundary, see `across`.
             let mut off = false;
+            let one_point = matches!(ends, [Some(p), Some(q)] if core::ptr::eq(p, q));
             for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
                 if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
                     continue;
@@ -818,7 +829,16 @@ fn judge(
                 // the merged point the end is cut at, where there is one: the merge kept it
                 // apart from the points within its reach, so its own place decides
                 let p = at.map_or_else(|| curve.point(end), |q| q.at);
-                if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)? {
+                // A lying span closed at one point is read on the face at its end as its
+                // samples are ([`on_face`]): the loop has no second place to stand at. Between
+                // two points the merge kept apart, each end's own place in space decides
+                // (`seam_vertex_ball` 1.3e-5: a seam's piece 1.3e-5 long on a step face, its
+                // feet by the face's edge, joins the seam vertex to its crossing and is a cut).
+                let on = match faces.iter().find(|o| o.side == side) {
+                    Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
+                    _ => p,
+                };
+                if !on_rim(ops, ix, side, nearest, on, acc, budget, stop)? {
                     if at.is_none()
                         && let Some(read) = read
                         && let Some(of) = faces.iter().find(|o| o.side == side)
@@ -866,6 +886,31 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// The point a sample `p` of a piece is placed at against `of`: for a stage-2 span (`read`
+/// given: the edge is proved to lie within coincidence of the face), its foot on an analytic
+/// face's surface, where the piece lies, so the face's rim edges are measured on the face; a
+/// section's sample, or one on a NURBS face (whose foot is not a closed form), as it is.
+///
+/// PF2239 (ruled 12-09 (a)): a bore's bottom rim 8.1e-6 off a clipped sphere lies on the
+/// sphere's face; read in space it stood 1.01e-5 from the face's own rim, past the reach, and
+/// was kept as a cut 6e-6 from that rim along the surface, a sliver band no point classifies.
+/// Its foot on the sphere is 6.06e-6 from the rim: it runs along the rim, as the exact
+/// geometry has it (the bore's rim never meets the sphere) and the pin builds it.
+// perf: one closed-form surface foot per sample of a lying span.
+fn on_face(
+    of: Of<'_>,
+    p: Point3,
+    read: Option<f64>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point3, BooleanError> {
+    if read.is_none() || matches!(of.face.surface(), Surface::Nurbs(_)) {
+        return Ok(p);
+    }
+    // the surface only: the face's boundary is not read here
+    Ok(surface_foot(of.face, of.side, p, budget, stop)?.1)
 }
 
 /// A straight piece with both ends at points the merge holds on one straight boundary edge `e`
@@ -1477,6 +1522,9 @@ fn across(
         }
     }
     let middle = curve.point(t.mid());
+    if let Some(v) = collapsed(ops, faces, curve, t, ends, middle, acc) {
+        return Ok(v);
+    }
     let mut on = None;
     for of in faces {
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
@@ -1488,6 +1536,47 @@ fn across(
         }
     }
     on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
+}
+
+/// The verdict on a piece that collapses onto a vertex of one of `faces`: [`Verdict::Drop`]
+/// where the curve's two ends are within coincidence of each other, one of the piece's ends
+/// is cut at a point the merge holds at a vertex `v` of that face's side, and the piece's
+/// middle is within coincidence of `v`. Such a piece has no span inside the face: it is `v`.
+///
+/// The pin reads a piece whose two ends are within the tolerance of each other as one point
+/// (`curve_piece_runs_along_edge`, "Ends apart": it runs along no stretch of an edge), and
+/// classifies it by its midpoint, which lands on the vertex whose ball holds it; an interval
+/// whose ends then both classify to one vertex is removed
+/// (`change_edge_point_class_to_near_vertex`, and `cleanup_and_validate`'s degenerate
+/// interval). `PF2239`: a sphere's meridian piece 6.1e-6 long from the sphere's rim vertex to
+/// a bore's seam vertex 1.01e-5 away, lying on the bore's wall with its middle 8.6e-6 from
+/// the seam vertex; the pin's body has neither vertex, only the meridian's crossing of the
+/// wall 1.35e-5 above. `None` for any other piece.
+fn collapsed(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    middle: Point3,
+    acc: Option<Accuracy>,
+) -> Option<Verdict> {
+    let length = curve.point(t.min()).distance(curve.point(t.max()));
+    faces.iter().find_map(|of| {
+        let body = ops.of(of.side);
+        ends.iter().flatten().find_map(|q| {
+            let [a, b] = &q.on;
+            let on = if of.side == Side::A { a } else { b };
+            on.iter().find_map(|o| {
+                let On::Vertex(v) = *o else {
+                    return None;
+                };
+                let vx = body.vertex(v)?;
+                let reach = ops.coincidence(recorded(vx.accuracy()), acc);
+                (length <= reach && middle.distance(vx.point()) <= reach).then_some(Verdict::Drop)
+            })
+        })
+    })
 }
 
 /// The defect of a sub-span no sample decides against `of`.
@@ -3877,15 +3966,32 @@ fn sections(
     // A speck at no merged point is no loop: it stays one open piece, refused if kept.
     let closed = closed && !speck;
     let mut oblique: Vec<(f64, usize)> = Vec::new();
+    let mut widened: Vec<(f64, usize)> = Vec::new();
     for &i in near.iter().filter(|_| !speck) {
         let Some(p) = merged(points, i) else {
             continue;
         };
         budget.charge(1)?;
         let d = reach + p.gap;
+        // An oblique cut is the pin's crossing region (`crossing_region`: a shallow crossing
+        // known along the curve to the tolerance over the sine of its angle), and like it
+        // reaches no farther than the capture distance ([`Operands::capture`]; the pin's proto
+        // vertex holds nothing past it, `proto_vertex_contains_point`). Past it the curve's
+        // crossing there is a place of its own (PF2530: a corner face's section 3.1e-3 off the
+        // slab wall at the corner meets the corner's edge 0.137 from the corner, and the pin
+        // makes a vertex there; held at the corner, the end 0.137 off it was dropped). A point
+        // made at a section's end ([`edge_end`]) holds the next face's section no farther either
+        // (PF2532: the corner's next face meets the edge 0.057 on, its own point, the edge
+        // between the two lying on the wall).
         if let Some(t) = on_curve.at(p.at, d) {
-            cuts.push((t, i));
-        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)? {
+            if c.curve.point(t).distance(p.at) > reach {
+                widened.push((t, i));
+            } else {
+                cuts.push((t, i));
+            }
+        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
+            && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
+        {
             oblique.push((t, i));
         }
     }
@@ -3896,17 +4002,26 @@ fn sections(
     // contact at a crossing's end: the crossing's end and the ends of the edges bounding the
     // strip there are one place).
     let line = matches!(c.curve, Curve::Line(_));
-    oblique.retain(|&(t, i)| {
+    let stands_beside = |(t, i): (f64, usize), cuts: &[(f64, usize)]| {
         let at = c.curve.point(t);
-        let Some(p) = merged(points, i) else {
-            return true;
-        };
-        !cuts.iter().any(|&(u, j)| {
-            merged(points, j).is_some_and(|q| {
-                c.curve.point(u).distance(at) <= reach + q.gap && on_edge_of(ops, p, q, line)
+        merged(points, i).is_some_and(|p| {
+            cuts.iter().any(|&(u, j)| {
+                merged(points, j).is_some_and(|q| {
+                    c.curve.point(u).distance(at) <= reach + q.gap && on_edge_of(ops, p, q, line)
+                })
             })
         })
-    });
+    };
+    let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
+    oblique.retain(|&cut| !stands_beside(cut, &all));
+    // So is a point that cuts the curve only through its gap (its own place farther than the
+    // reach off the curve, its members spread), beside a cut of a point within the reach on
+    // that edge (PF2239: a bore's seam vertex 1.35e-5 below where the sphere's meridian
+    // crosses the seam, held with the meridian's foot 8.1e-6 from it, cut the section circle
+    // at the crossing too, and the closed circle ran from the crossing's point to the vertex's).
+    // perf: one curve point per near merged point, and the beside test per widened cut.
+    widened.retain(|&cut| !stands_beside(cut, &cuts));
+    cuts.extend(widened);
     cuts.extend(oblique);
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
     // the dip's crossings (PF2250, [`dip_crossings`]).
@@ -4036,7 +4151,16 @@ fn sections(
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
                     _ => match spread_end(
-                        ops, points, near, of, &curve, t, ends, reach, budget, stop,
+                        ops,
+                        points,
+                        near,
+                        of,
+                        &curve,
+                        t,
+                        ends,
+                        (reach, ix.capture(ops)),
+                        budget,
+                        stop,
                     )? {
                         // The dip is proved a touch: the piece ends at its tangent point,
                         // which records the spread to the piece's open end.
@@ -4472,7 +4596,7 @@ fn spread_end(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<usize>; 2],
-    reach: f64,
+    (reach, capture): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spread>, BooleanError> {
@@ -4487,7 +4611,10 @@ fn spread_end(
             continue;
         };
         let within = reach + q.gap;
-        if (p - q.at).length() <= within {
+        // Past the capture distance the end is a place of its own, never the point's
+        // ([`Operands::capture`]).
+        let off = (p - q.at).length();
+        if off <= within || off > capture.max(within) {
             continue;
         }
         for (side, on) in [Side::A, Side::B].into_iter().zip(&q.on) {
@@ -5719,7 +5846,7 @@ fn lying(
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
-        let along = match judge(
+        let verdict = judge(
             ops,
             ix,
             &of,
@@ -5730,11 +5857,24 @@ fn lying(
             worst,
             budget,
             stop,
-        )? {
+        )?;
+        let along = match verdict {
             Verdict::Drop => continue,
             Verdict::Keep => None,
             Verdict::Along(_, e) => Some(e),
         };
+        // A loop from one point back to it along a boundary edge of the face that the merge
+        // does not hold the point on: a touch on that boundary, which stands for it, as for an
+        // open end below (04 SS4's depth rule). It shares no piece of the edge (the edge is not
+        // cut there), so it imprints nothing (PF2239: a bore's bottom rim along a clipped
+        // sphere's rim, read on the sphere ([`on_face`]), closed at the bore's seam vertex,
+        // which the merge keeps 1.01e-5 from the sphere's rim vertex).
+        if let (Some(e), [Some(i), Some(j)], [Some(p), _]) = (along, ends, at)
+            && i == j
+            && !held_on(ops, p, fside, e)
+        {
+            continue;
+        }
         let [Some(i), Some(j)] = ends else {
             if touch_end(points, ends) {
                 continue;
@@ -6406,7 +6546,7 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{Index, Of, Place, Want, place};
+    use super::{Index, Of, Place, Want, on_face, place};
     use crate::geom::{Operands, Side};
 
     /// The unit block with its top written as its NURBS image, and the top's id; the top edge
@@ -6461,6 +6601,7 @@ mod place_tests {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            capture: std::sync::OnceLock::new(),
         }
     }
 
@@ -6539,5 +6680,31 @@ mod place_tests {
         for (k, p) in at[1..].iter().enumerate() {
             assert_eq!(*p, Place::Outside, "sample {}", k + 1);
         }
+    }
+    /// PF2239 (ruled 12-09 (a)): a stage-2 span's sample (`read` given: proved to lie on the
+    /// face) is placed at its foot on an analytic face, so the face's rim edges are measured on
+    /// the face; a section's sample (no `read`) stays where it is. On the unit block's top, a
+    /// sample 8e-6 over the top and 1.01e-5 in space from its edge on y = 1 (6e-6 inside it):
+    /// as a span its foot is 6e-6 from that edge, within the reach; as a section it stays 1.01e-5
+    /// off it.
+    #[test]
+    fn a_lying_span_is_placed_on_the_face_a_section_in_space() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let top = made.faces.top;
+        let body = made.body;
+        let of = Of {
+            side: Side::A,
+            face: body.face(top).unwrap(),
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let dy = (1.01e-5_f64 * 1.01e-5 - 8e-6 * 8e-6).sqrt();
+        let p = Point3::new(0.5, 1.0 - dy, 1.0 + 8e-6);
+        let span = on_face(of, p, Some(1e-5), &mut budget, &stop).unwrap();
+        assert!((span.z - 1.0).abs() < 1e-15 && (span.y - p.y).abs() < 1e-15);
+        assert_eq!(on_face(of, p, None, &mut budget, &stop).unwrap(), p);
+        // the foot is within the reach of the edge on y = 1, the sample in space is not
+        assert!(1.0 - span.y < 1e-5 && p.distance(Point3::new(0.5, 1.0, 1.0)) > 1e-5);
     }
 }
