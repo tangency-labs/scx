@@ -69972,9 +69972,12 @@ by name before any row is built). Removed on purpose: the three `checks::KNOWN` 
 for PF2122 (22151 r2#5, pt-5b3b0eddc1937785#0, pt-9972ef444af579b4#0) and the rig's
 `CHECK_ROWS` line for blend_dropping NearlySingular: they listed this defect, now mended.
 
-**Cost.** Two distance tests per net build (each run end, each closing piece's end) and,
-where the ends meet, one row rewritten (3 to 5 points): no new solve. The three cases'
-instruction counts were not measured against main; the work is a few dozen flops per net.
+**Cost.** Two distance tests per net build (each run end, each closing piece's end, each
+edited net's new ends) and, where the feet meet, one row rewritten (3 to 5 points): no new
+solve. Instructions (user, one pinned core, two runs each, main e073e65a3f against the
+branch): the scx-surface `blend::net` tests (the same 51, the new ones skipped) 38,892.65M
+to 38,930.88M (+0.10%); `t_blend_replay::blend_replay_progress` 891,582M to 889,853M
+(-0.19%, not traced).
 
 **Checks.** 22151 r2#5 rig line now `built rig rig=pass`; both pin tests read clean with
 `SCX_CHECKS_SLOW=1`.
