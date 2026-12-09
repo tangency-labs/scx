@@ -191,7 +191,7 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     let mut sheets = Vec::with_capacity(pieces.len());
     for faces in &pieces {
         budget.charge(UNIT)?;
-        sheets.push(piece(body, faces, cx)?);
+        sheets.push(piece(body, faces, !solid, cx)?);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
     let (stitched, names) = stitched(&refs, want, gap, cx)?;
@@ -271,7 +271,14 @@ impl Slot {
 /// The sheet of `faces` of `body`: those faces, the edges and vertices they use and the
 /// shells and regions they lie in, each keeping its id in the body (the ids between are
 /// left unused), with the body's radial order on each edge.
-fn piece(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<Brep, StitchError> {
+///
+/// Where `sheet` (a body with no solid region), the faces lie in one shell of the outside on
+/// both sides, the piece's least: a closed shell that came in with its void sides apart (a
+/// union of sheets, PF2252) is then the sheet the stitch orients, so the space it encloses
+/// becomes the solid, as a stitch that closed the shell itself makes it (the pin's
+/// `fill_closed_shell`, `solidcore-ops/src/stitch.rs`, which sets such a body's void flags
+/// by nesting).
+fn piece(body: &Brep, faces: &[FaceId], sheet: bool, cx: &Cx<'_>) -> Result<Brep, StitchError> {
     let defect = || StitchError::Defect(StitchDefect::Draft);
     let mut shells: BTreeSet<ShellId> = BTreeSet::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
@@ -280,13 +287,22 @@ fn piece(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<Brep, StitchError
         shells.extend(face.record().sides);
         edges.extend(face.uses().map(|u| u.record().edge));
     }
+    let one = if sheet {
+        let least = shells.first().copied().ok_or_else(defect)?;
+        shells = BTreeSet::from([least]);
+        Some(least)
+    } else {
+        None
+    };
     let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
     for &e in &edges {
         vertices.extend(body.edge(e).ok_or_else(defect)?.geometry().ends);
     }
     let mut regions: BTreeSet<RegionId> = BTreeSet::new();
-    for &s in &shells {
-        regions.insert(body.shell(s).ok_or_else(defect)?.record().region);
+    if one.is_none() {
+        for &s in &shells {
+            regions.insert(body.shell(s).ok_or_else(defect)?.record().region);
+        }
     }
     regions.remove(&RegionId::OUTSIDE);
     let mut d = Draft::new();
@@ -299,7 +315,10 @@ fn piece(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<Brep, StitchError
     let mut at = Slot(0);
     for &s in &shells {
         at.take(&mut d, EntityKind::Shell, s.raw())?;
-        let region = body.shell(s).ok_or_else(defect)?.record().region;
+        let region = match one {
+            Some(_) => RegionId::OUTSIDE,
+            None => body.shell(s).ok_or_else(defect)?.record().region,
+        };
         d.add_shell(ShellRecord::new(region)).map_err(too_large)?;
     }
     let mut at = Slot(0);
@@ -317,7 +336,10 @@ fn piece(body: &Brep, faces: &[FaceId], cx: &Cx<'_>) -> Result<Brep, StitchError
     let mut at = Slot(0);
     for &f in faces {
         at.take(&mut d, EntityKind::Face, f.raw())?;
-        let rec = body.face(f).ok_or_else(defect)?.record().clone();
+        let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
+        if let Some(s) = one {
+            rec.sides = [s, s];
+        }
         d.add_face(rec).map_err(too_large)?;
     }
     for &e in &edges {

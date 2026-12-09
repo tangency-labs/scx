@@ -71,6 +71,7 @@ mod seam_start;
 mod seam_vertex_ball;
 mod section;
 mod section_regions;
+mod sheet_operands;
 mod shifted_corner;
 mod sliver;
 mod small_parts;
