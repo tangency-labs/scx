@@ -33581,7 +33581,7 @@ solidcore::sweep::screw::overlap::coincidence_at	solidcore-sweep	sweep/screw/ove
 solidcore::sweep::screw::overlap::coincident_class	solidcore-sweep	sweep/screw/overlap.rs	229	23	make	ported	scx_planar::stack::Stack::sides	JUDGED	PF656	#24205: the cover of each side of a strand
 solidcore::sweep::screw::overlap::ordered	solidcore-sweep	sweep/screw/overlap.rs	255	7	make	not-needed		JUDGED	PF656	#24205: strands are found by their two points
 solidcore::sweep::screw::overlap::copy_of	solidcore-sweep	sweep/screw/overlap.rs	264	6	make	ported	scx_planar::stack::moved_segment	JUDGED	PF656	#24205: a segment a step higher
-solidcore::sweep::screw::overlap::arrange	solidcore-sweep	sweep/screw/overlap.rs	280	204	make	ported	scx_planar::stack::Stack::new	JUDGED	PF656	#24205: the region cut against its copies
+solidcore::sweep::screw::overlap::arrange	solidcore-sweep	sweep/screw/overlap.rs	280	204	make	ported	scx_planar::stack::Stack::new	JUDGED	PF656	#24205: the region cut against its copies; SD19: cut by the copies met, as the pin, with cuts carried along shared stretches (stack::carried)
 solidcore::sweep::screw::overlap::Section::arcs	solidcore-sweep	sweep/screw/overlap.rs	493	3	make	ported	scx_planar::stack::Stack::strands	JUDGED	PF656	#24205: the strands of a range of copies
 solidcore::sweep::screw::overlap::Section::class	solidcore-sweep	sweep/screw/overlap.rs	499	16	make	ported	scx_planar::stack::Stack::sides	JUDGED	PF656	#24205: the cover of each side of a strand
 solidcore::sweep::screw::overlap::Section::exposed	solidcore-sweep	sweep/screw/overlap.rs	519	18	make	ported	scx_make::screw::meeting::Meeting::exposed	JUDGED	PF656	#24205: one side covered, the other not
