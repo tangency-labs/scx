@@ -175,7 +175,13 @@
 //! ball (`corner::hole`, from certified bounds on the surface's speeds and on the image of
 //! its box) is then taken out of every ask: a common point with either face's parameters in
 //! its hole lies in the ball, so the points left to find have both outside, and the asks
-//! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
+//! are the boxes less the holes (`corner::less`, at most four boxes a face). A hole's sides
+//! stop where its image's box first leaves the ball, and a uv box cannot cover the ball's
+//! disc on a face, so a point of the ball beside it may still be asked and not resolved
+//! (row `PF2331`: pt-11f84741's strip against its round, touching across at `0.76 r` from
+//! the vertex). So the part of each face's box the ball may reach is cut into cells, each
+//! kept when its image is proved in the ball (`corner::spent`), and the hole grows side by
+//! side over them as one box (`corner::grown`), so the asks stay boxes. A vertex whose
 //! ball is not proved leaves the asks whole, as before. An ask with either box's image
 //! inside a proved ball is not asked either (row `PF2378`), by the same proof as a hole's:
 //! the hole is one box about the foot, and the cuts by the bands and the holes leave
@@ -1076,6 +1082,13 @@ fn pair(
             ) else {
                 continue;
             };
+            // Each hole grown, as one box, over the cells beside it whose image lies in the
+            // ball (row `PF2331`, `corner::spent`, `corner::grown`).
+            let [ha, hb] = [(a, 0, ea, ha), (b, 1, eb, hb)].map(|(f, j, uv, h)| {
+                charted.get(j).map_or(h, |s| {
+                    corner::grown(h, &corner::spent(f, s, uv, k.vertex, at, r, h), uv)
+                })
+            });
             // Each face's hole and, where a tube dropped a run at the vertex, the run's own
             // hull beside it (`corner::run_hole`, row PF2458): the square about the foot stops
             // where its far corner across the run leaves the ball, short of the kept tube.
