@@ -68098,6 +68098,29 @@ Mapping: none.
 - **Tests.** Added `scx-surface` `enclose::tests::path_sweep_and_drafted_wall_normal_boxes_hold_the_normal` (a twisted line along a line then a quarter arc, over each piece, across the joint, whole and at a point; a drafted two-span cubic over narrow parts, across its knot and at a point: every sampled normal in the box and the point box along the unit normal, same way) and `scx-taper` `general::a_kinks_drafted_walls_have_their_radial_orders_decided` (two cubics kinked 0.3 past the band, round corner: Full check, nothing undecided). Changed `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions`: it asserted one `RadialOrder` `Enclosure` left; now nothing undecided. Removed: none. Local: scx-surface, scx-check, scx-taper, scx-make pass but the two main-break `faces_cross_shared` tests (gate 697).
 - sampled: none. retries: none (the definition's partials are the route for these kinds, chosen from the definition's kind; no fallback). slow-downs: the +0.41% and +0.40% above; corpora not measured here (case-cost per gate batch). solidcore bugs: none. pin-shape: none. Ledger: no row moves (an scx enclosure; the pin has no certified normal box).
 
+## check-walls-5 slice 2 as built (12-06, area-check-walls-5-2): PF2470 vertex-only kink walls
+
+The 5 scx-taper kink bodies left `SsiRefused { Unresolved }` on walls 1/3 (or 1/4): the two
+cubics' drafted walls, which share only the kink's bottom vertex (the corner face lies
+between them). Their corner rulings meet within a wedge about `1e-5` radians wide, far
+below the corner ball's quarter-degree bins (`corner::local` open), and their nets' pads
+(7e-7, 9e-7) leave no narrow rim strip, so the asks ran over whole boxes and met the
+near-coincident walls at the vertex (a 9.4e-6 box at z 3.7e-6). A trivial vertex ball
+does not help (probed at 0.5 and 0.9 of `allowed - gap`).
+
+Built (option (c), coordinator's choice over check-walls-4's wedge/region proof and over
+cutting every side of such pairs wide): on a pair that shares vertices and no edge,
+`cross::inner` cuts wide (`allowed - acc` on the net) each side whose wide strip holds the
+whole pcurve of a curve edge ending at a shared vertex, chosen from the topology before
+anything is asked. The proof is the existing rim-strip one (module doc): a point in the
+strip reaches a curve edge within the strip's image plus the face's accuracy, so `sd` is at
+most `allowed`. Seams and collapsed points still narrow or keep sides whole as before; other
+sides and pairs are unchanged, so verdicts elsewhere do not move by construction. No hole
+or ball change, no constant, no retry.
+
+Result: 12/12 kink probe bodies fully decided (5 Unresolved -> 0), the same as cutting
+every side wide. Cost of the 12 builds + Full checks (instructions:u, best of 3):
+38,329,277,794 -> 37,007,702,306 (-3.4%).
 ## repin-wall-mesh port slice 1 as built (12-06, PF2195): mesh import winds each sheet like most of its source facets
 
 Ledger group mesh-import-orient-like-source (pin #27300, 69 pin loc). Verified first: scx had the walk only inside
