@@ -23,9 +23,9 @@
 use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, InsertError, ScaleFound,
-    ScaleGrid, SetBack, SetbackWhy, Size, TooShortWhy, blend_with, g1_scale, plan, setback_fill,
-    setback_hole,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, HoleError, InsertError,
+    ScaleFound, ScaleGrid, SetBack, SetbackError, SetbackWhy, Size, TooShortWhy, blend_with,
+    g1_scale, plan, setback_fill, setback_hole,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -522,4 +522,98 @@ fn a_setback_where_its_round_only_ends_is_refused() {
     sound(&b.done.body);
     let want = 1000.0 - (1.0 - FRAC_PI_4) * 10.0;
     assert!((vol(&b.done.body) - want).abs() < 1e-9 * want);
+}
+
+/// The pin app's r5 box corner (`a_setback_not_past_the_radius_is_refused_naming_the_least`,
+/// #28329 and #28330): the 60 x 40 x 20 box, r5 rounds on the three edges at `(60, 40, 20)`.
+///
+/// - A setback asked at 2 or 5 does not reach past where the rounds' rails cross, 5 along
+///   each edge (at the crossing they would cross at their ends): refused naming the crossing,
+///   before any fill (the pin's `RailsCross`).
+/// - Just past it (5.000005) and at 5.5 it is refused as too short for the graph fill to bend
+///   one way, naming the scale of it that builds, at most twice the one asked
+///   (`SetbackTooShort` `ConvexFill`); asked at the setback it names, the corner builds.
+///   5.5 names 5.9345, as the pin. 5.000005 names 5.935005935, where the pin names 5.940941:
+///   its traced rounds' fill is not certified at 5.935005935 (docs/12
+///   `setback-least-on-traced-rounds`); scx's exact rounds' fill is.
+/// - The bodies the pin builds (at 5.9345 and 5.940941) match its volumes (probed at
+///   ba1011fe0d) to 1e-9.
+#[test]
+fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = made::block(&frame, [mm(60.0), mm(40.0), mm(20.0)], &Document::default())
+        .unwrap()
+        .body;
+    let edges = [
+        p(30.0, 40.0, 20.0),
+        p(60.0, 20.0, 20.0),
+        p(60.0, 40.0, 10.0),
+    ]
+    .map(|q| edge_at(&body, q));
+    let asks = [ask(edges.to_vec(), 5.0)];
+    let at = |d: f64| BlendOptions {
+        setbacks: edges
+            .map(|edge| SetBack {
+                edge,
+                vertex: None,
+                distance: mm(d),
+            })
+            .to_vec(),
+        ..BlendOptions::default()
+    };
+    for asked in [2.0, 5.0] {
+        let err = run(&body, &asks, &at(asked)).unwrap_err();
+        let InsertError::Fill {
+            cause: FillError::Hole(HoleError::Setback(SetbackError::TooShort { least, .. })),
+            ..
+        } = err
+        else {
+            panic!("setback {asked}: {err:?}")
+        };
+        assert!(
+            (least.mm() - 5.0).abs() < 1e-9,
+            "setback {asked}: {least:?}"
+        );
+        assert_eq!(err.kind(), ErrorKind::Refused);
+    }
+    // the pin refuses 5.935005935 (no figure); at 5.9345 it builds this volume
+    for (asked, scale, pin) in [
+        (5.000_005, 1.187, None),
+        (5.5, 1.079, Some(47_374.286_104_309)),
+    ] {
+        let err = run(&body, &asks, &at(asked)).unwrap_err();
+        let InsertError::Fill {
+            cause:
+                FillError::SetbackTooShort {
+                    builds: Some(builds),
+                    why: TooShortWhy::ConvexFill,
+                },
+            ..
+        } = err
+        else {
+            panic!("setback {asked}: {err:?}")
+        };
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert_eq!(builds, scale, "setback {asked}");
+        let made = run(&body, &asks, &at(builds * asked)).unwrap();
+        sound(&made.done.body);
+        assert_eq!(made.fills.len(), 1);
+        if let Some(pin) = pin {
+            let v = vol(&made.done.body);
+            assert!(
+                (v - pin).abs() < 1e-9 * pin,
+                "setback {asked}: {v} vs {pin}"
+            );
+        }
+    }
+    // the setback the pin names for 5.000005 builds too, to its volume
+    let made = run(&body, &asks, &at(5.940_941)).unwrap();
+    sound(&made.done.body);
+    let v = vol(&made.done.body);
+    assert!((v - 47_372.610_212_906).abs() < 1e-9 * v, "{v}");
 }
