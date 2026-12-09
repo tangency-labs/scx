@@ -338,3 +338,139 @@ fn a_rail_a_hair_off_a_section_is_held_through_it_and_reported() {
         })
     );
 }
+
+/// The natural cubic through `points` as one B-spline on `[0, 1]`: its Bezier pieces joined,
+/// knots at the chord-length parameters over the whole length, each inner one three times
+/// (the pin test's `natural`).
+fn natural(points: &[[f64; 3]]) -> NurbsCurve<3> {
+    let p: Vec<Point3> = points.iter().map(|&q| Point3::from_array(q)).collect();
+    let n = p.len() - 1;
+    let h: Vec<f64> = p.windows(2).map(|w| w[0].distance(w[1])).collect();
+    // second derivatives (0 at both ends) by the tridiagonal system
+    let mut m = vec![Vec3::new(0.0, 0.0, 0.0); n + 1];
+    let size = n - 1;
+    let mut diag: Vec<f64> = (1..n).map(|i| 2.0 * (h[i - 1] + h[i])).collect();
+    let mut rhs: Vec<Vec3> = (1..n)
+        .map(|i| ((p[i + 1] - p[i]) * (1.0 / h[i]) - (p[i] - p[i - 1]) * (1.0 / h[i - 1])) * 6.0)
+        .collect();
+    for i in 1..size {
+        let w = h[i] / diag[i - 1];
+        diag[i] -= w * h[i];
+        rhs[i] = rhs[i] - rhs[i - 1] * w;
+    }
+    m[size] = rhs[size - 1] * (1.0 / diag[size - 1]);
+    for i in (0..size - 1).rev() {
+        m[i + 1] = (rhs[i] - m[i + 2] * h[i + 1]) * (1.0 / diag[i]);
+    }
+    let total: f64 = h.iter().sum();
+    let mut controls = vec![p[0].to_array()];
+    let mut knots = vec![0.0; 4];
+    let mut t = 0.0;
+    for i in 0..n {
+        let (p0, p3, hi) = (p[i], p[i + 1], h[i]);
+        let chord = (p3 - p0) * (1.0 / hi);
+        let d0 = chord - (m[i] * 2.0 + m[i + 1]) * (hi / 6.0);
+        let d1 = chord + (m[i] + m[i + 1] * 2.0) * (hi / 6.0);
+        controls.extend([
+            (p0 + d0 * (hi / 3.0)).to_array(),
+            (p3 - d1 * (hi / 3.0)).to_array(),
+            p3.to_array(),
+        ]);
+        t += hi;
+        let at = if i + 1 == n { 1.0 } else { t / total };
+        knots.extend([at; 3]);
+    }
+    knots.push(1.0);
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), controls, None).unwrap()
+}
+
+// `tests/loft_rails.rs` `a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam`
+// (solidcore#27346, #25084): the fuselage of SolidCraft's four-rail shell test with each
+// section one closed ellipse starting at the end of its axis along y. Four natural cubic
+// rails along the top, the bottom and both sides; the side rail at +y runs through the first
+// ellipse's start and a little round from the others' (about 7 and 30 degrees), so it runs
+// beside the seam of the loft's one closed wall. Each guided span is certified within the
+// tolerance, the skin sampled along each rail is within it, and the capped loft is a solid.
+#[test]
+fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
+    let at = [
+        (30.0, 0.0, 22.0, 20.0),
+        (150.0, 5.0, 40.0, 40.0),
+        (380.0, 5.0, 10.0, 10.0),
+    ];
+    let sections: Vec<Section> = at
+        .iter()
+        .map(|&(x, z, a, b)| {
+            let plane = Frame::new(
+                Point3::new(x, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap();
+            let centre = Point2::new(0.0, z);
+            // A circle is one closed segment; a whole ellipse is two arcs here, from the end
+            // of its axis along y round to the other end and back.
+            let segments = if a == b {
+                vec![Segment::circle(centre, a, Sense::Forward)]
+            } else {
+                let (start, half) = (Point2::new(a, z), Point2::new(-a, z));
+                let arc = |from, to| {
+                    let major = scx_num::vector2d::Vec2::new(a, 0.0);
+                    Segment::ellipse(centre, major, b / a, [from, to], Sense::Forward)
+                };
+                vec![arc(start, half), arc(half, start)]
+            };
+            Section::new(plane, segments)
+        })
+        .collect();
+    let rails = [
+        natural(&[
+            [30.0, 0.0, 20.0],
+            [80.0, 0.0, 42.0],
+            [150.0, 0.0, 45.0],
+            [260.0, 0.0, 35.0],
+            [380.0, 0.0, 15.0],
+        ]),
+        natural(&[
+            [30.0, 0.0, -20.0],
+            [90.0, 0.0, -38.0],
+            [150.0, 0.0, -35.0],
+            [270.0, 0.0, -15.0],
+            [380.0, 0.0, -5.0],
+        ]),
+        natural(&[
+            [30.0, 22.0, 0.0],
+            [90.0, 40.0, 0.0],
+            [150.0, 39.686_269_665_968_86, 0.0],
+            [260.0, 26.0, 0.0],
+            [380.0, 8.660_254_037_844_386, 0.0],
+        ]),
+        natural(&[
+            [30.0, -22.0, 0.0],
+            [90.0, -40.0, 0.0],
+            [150.0, -39.686_269_665_968_86, 0.0],
+            [260.0, -26.0, 0.0],
+            [380.0, -8.660_254_037_844_386, 0.0],
+        ]),
+    ];
+    let tol = 0.05;
+    let m = railed(&sections, &rails, tol).unwrap();
+    // scx has no whole ellipse of one segment: each section is two half-ellipses, so two walls
+    // where the pin's one curve makes one.
+    assert_eq!(m.faces.walls.len(), 2);
+    assert_valid(&m.body);
+    assert_certified(&m, 4, tol);
+    for rail in &rails {
+        let off = sampled_off(&m, rail, 50);
+        assert!(off <= tol, "{off}");
+    }
+    let d = fine();
+    let report = scx_check::check(
+        &m.body,
+        &mut PlainCx::new().cx(&d),
+        scx_check::Scope::Import,
+    )
+    .unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid);
+}
