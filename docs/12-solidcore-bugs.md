@@ -116,6 +116,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
+- [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 
 **Curves and surfaces**
 
@@ -1235,6 +1236,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - scx: meshed at every chord, with no violation and the volume within the chord's bound (PF1558, `scx-boolean lens_near_pole::ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord`).
 - Evidence: a pin probe of `solidcore_tess::plan` at each chord, each triangle on the small sphere tested against the sphere's normal at its centroid; the mesh oracle of `scx-testkit` on scx's mesh; research 88, "tess-pole1 port slice 1 as built".
 - Seen: pin `303f928276`.
+
+### `grid-thinned-chord-not-held`
+
+**A face whose lattice would pass 150 000 points is thinned to that many and meshed, recording `Cap::GridThinned` but not holding the chord.**
+
+- Input: brep-bench `sweep/helical-pipe-forty-turns`, a pipe swept forty turns along a helix, meshed at the runner's chord of 2.5e-4; its wall is a NURBS face of about 300 000 lattice points a turn (11.2M in all).
+- Truth: the closed-form volume of the pipe, and the sag of a triangle against the face: a mesh at chord c is within c of the face everywhere.
+- solidcore (`ba1011fe0d`): `grid::thin` cuts the grid to `MAX_FACE_GRID` (150 000 points) after `uv::divide` has chosen its lines (at most `MAX_LINES`, 8192), and records `Cap::GridThinned`. The mesh is built, with no error, but its triangles are far longer than the chord asked, so the sag is over it and nothing in the answer says which bound holds.
+- scx: the lattice is bounded by the work budget and the `u32` index (`u32::MAX / 4` points), not by a cap; the face is meshed at its chord (57 s and 3.5 GB for the forty-turn pipe), or refused as `TessError::Exhausted` when the budget runs out, or `FaceTooFine` past the index. The slowdown against the pin is SD286.
+- Evidence: scx-tess grid.rs `a_lattice_of_more_than_four_million_points_is_laid`, `a_lattice_past_the_budget_is_refused_without_laying_past_it`; scx-make tests/helix_tess.rs; research 88, "PF2432 as built". Row PF2432.
+- Seen: current pin, by its source.
 
 ## Curves and surfaces
 
