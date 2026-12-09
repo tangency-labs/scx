@@ -67354,3 +67354,31 @@ still proves the node.
   1e-5 of the pin's, 41 samples a branch on both surfaces within 1e-5). Removed: none.
 - sampled: none. retries: none (slice 1's one knot-mode pass, now asked on the nearest inner side). solidcore bugs:
   none. pin-shape: none. Ledger: no row moves.
+
+## boss-seam-1 slice 1 as built (12-06: PF2463, a held rail foot at a closed edge's own vertex)
+
+Branch `area-boss-seam-1-1`. SolidCraft's `blend_fit::shallow_ellipse_boss_round_builds_at_and_below_its_height`
+regressed on scx 723f752cb: the foot of a shallow elliptic boss (semi-axes 4 and 2, 0.3 high, on a 20 x 20 x 2 plate,
+the ellipse four quarter conics joined into one closed wall), rounded at r 0.3, the boss's height, was refused
+`geom_rail_at_seam`.
+
+- Cause. First-parent bisect: 6a8d127704 (FA6-2, the Boolean's `pair_accuracy` in `coincident_corners`) is the first bad
+  merge, ea215758c2 the last good. FA6-2 only changes the joined body's recorded accuracies; it is kept as is. The fault
+  it exposes is in `scx_blend::trace` (the grazing rule, RFG19-1): at r equal to the height the wall rail runs along the
+  wall's top rim, so its feet read on or just off the face by rounding and are held. A closed edge is marched from its
+  middle both ways to the edge's own vertex (joined to itself); a foot still held at that limit was bracketed as an exit,
+  so the run ended `TraceEnd::Boundary` short of the seam with no leave, which `geom::ready` reads as `AtSeam`.
+- Fix (`Tracer::runs_on_round`): on a closed edge the limit at its own vertex is no end of the rail. Both legs end there
+  and the rail runs on from one into the other from the same foot, so a foot held there is a touch, as a held foot that
+  returns onto the face is. Where the rail truly leaves its face, a foot past the tolerance is proved in one of the legs,
+  as before. The bracket at a join to another link or at an open end is unchanged.
+- Test `tests/shallow_ellipse_boss.rs` (scx's own rebuild, not SolidCraft's body): four orientations (the ellipse drawn
+  either way round, the boss either operand of the Union), r 0.3 and 0.29: built, Full-check clean (r 0.29 leaves one check
+  undecided, as on main), Solid, volume to the closed form `V0 + r^2 (1 - pi/4) L + 2 pi r^3 (5/6 - pi/4)` (Steiner: the
+  section's area along the foot plus its moment times the foot's whole turn) within the faces' recorded accuracy times
+  the boundary's area. Measured 1.55e-5 (r 0.3) and 4.3e-6 (r 0.29) against a reach of 9.6e-3.
+- Left: the same body with the quarters' ends computed as `(4 cos t, 2 sin t)` at quarter turns (so off the axes by
+  rounding, about 1e-16), drawn counter-clockwise with the plate first, is still refused at r 0.3, `InsertError::AtSeam`
+  from the trim (`None if closed && seam`). It already failed before FA6-2 (0a62063442): row PF2471, slice 2.
+- sampled: none. retries: none. slow-downs: one edge lookup per held foot at a leg's limit (not measured on its own).
+  solidcore bugs: none. pin-shape: none.
