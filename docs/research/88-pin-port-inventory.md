@@ -68169,6 +68169,53 @@ and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## repin-snap-ends-3 slice 1 as built (12-09, PF2496): stale trims with no snap
+
+The rest of PF2161 (#25631) after repin-snap-ends-2: the pin's loop trim rebuild (pass 4c,
+`find_loop_offender_edgeuses`, `try_rebuild_loop_trims`) ran in scx only at a vertex whose
+end was snapped, and only on a face a snapped edge bounds.
+- `scx_repair::snap::snap`: at each vertex the hold takes (wide, not clear, or within
+  coincidence of another), every face with a use at the vertex held by a bound past the zone
+  (`snap::stale_faces`: a record's trim that strays from its edge, held by its bound and the
+  vertex's raised reach) is written again by `refit`, whether or not an end is snapped, on a
+  plane (exact) or any other face (a certified fit). The vertex is then lowered to what its
+  ends need, as after a snap. `NoEndOff` now means no end off and no such use.
+- `refit` rewrites on each face only the snapped edges that face's own rewrite needs (a
+  snapped edge on a plane keeps the exact pcurve `write` gave it) and the stale uses; edges
+  the edge pass refused keep their uses (the pin's pass 4c skips `pass2_refused`), and their
+  faces are not taken for them.
+- Item (4) of PF2496 (a non-plane face at the snapped vertex that no snapped edge bounds) is
+  this same route: its stale use is written again, where the snap was refused
+  `VertexFinish` before.
+- Not taken (decided, for review): a stale trim at a vertex under the ratio limit. The pin
+  rebuilds a trim at any loop failing `SmTrimmingTools` tests 0-2; scx's finish refuses such
+  a loop, so `Trust::Heal` holds an imported one by raising the vertex and the use's bound,
+  and that body is valid (the vertex is not wide). Only a vertex the hold takes is
+  narrowed. A rewrite there too would need a scan of every raised vertex on every hold.
+- The trim's own miss is not held to `max_gap`, as in the pin (its test rebuilds a 0.5 mm
+  stale trim at `max_gap` 0.2): the rewritten use is the edge's own image.
+- PF2496 item (3), the +9% reported for slice 2's along-line test (15.04M -> 16.42M): not
+  reproduced. Same host, same build, one pinned core, best of 3, the one test alone: main
+  3e7fd7bd3 14.881M, slice 1 7ead3b695 14.971M, slice 2 03ec0a780 14.978M (+0.05% on slice
+  1). The 16.42M figure was not from a like-for-like build.
+Tests (`scx-repair/tests/snap_ends.rs`): `a_stale_trim_at_a_wide_vertex_on_a_plane_is_written_again_with_no_end_off`
+(the pin's `repair_bad_gaps_rebuilds_stale_uv_trim_on_failing_loop`, 0.5 mm at `max_gap` 0.2),
+`a_stale_trim_at_a_wide_vertex_on_a_nurbs_face_is_written_again_with_no_end_off`,
+`a_stale_trim_on_a_face_no_snapped_edge_bounds_is_written_again` (item 4),
+`a_vertex_still_wide_once_its_ends_are_snapped_is_refused_on_the_limit` (test gap: VertexLimit).
+Item (5), end to end (`scx-import-sc/tests/open.rs`): `the_pin_s_box_opened_by_a_heal_has_its_end_snapped_by_the_hold`
+(the #25631 box pulled 0.05 sideways, opened by `Trust::Heal`, held within 0.1: snapped, every
+reach the zone, clean, the cube's volume and area to 1e-9; the pin keeps it). The pin's stale
+trim record does not reach the hold end to end: a plane face's pcurves are written exactly
+at open (`a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened`), so its rebuild is
+tested on drafted bodies above.
+Removed: none. Test gap NotClear/TooShort/partners still open.
+Cost (instructions:u, whole test, one core, best of 3, slice 2 -> this): along-line 14.979M ->
+14.983M, end past the gap 17.799M -> 17.801M, wide vertex no end off (refused) 5.8897M ->
+5.8919M (+0.04%), slot-wall snap 85.017M -> 85.020M, NURBS stale trim at a snap 71.852M ->
+71.848M, NURBS snap 71.296M -> 71.309M (+0.02%). The stale-only cases refused NoEndOff before.
+sampled: none (fits certified, an unproven one refused). retries: none. slow-downs: one scan of
+the uses at each held vertex (under +0.04% above). solidcore bugs: none. pin-shape: none.
 ## check-perf-696 slice 1 as built (12-09, PF2494): a knot whose foot lies past its follow piece
 A full check of one captured body ran 179M work units, about 18 minutes, and left one face pair undecided,
 `Exhausted`. The traced branch of the pair has about 75,000
