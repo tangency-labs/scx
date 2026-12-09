@@ -56,6 +56,7 @@ use scx_num::certified::gamma;
 use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -69,7 +70,7 @@ use crate::boolean::Interference;
 use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side};
+use crate::geom::{Operands, Side, accuracy_near};
 use scx_curve::circle_gap::distance_range;
 
 /// Two directions closer than this, in radians, are one: the chords decide.
@@ -2160,7 +2161,10 @@ pub(crate) fn record_plane_run(
 }
 
 /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
-/// end vertices record ([`ends_gap`]).
+/// end vertices record ([`ends_gap`]). The face reads its own accuracy with the records of
+/// its rim entities about the edge ([`accuracy_near`] over the edge's box grown by its own
+/// record and its ends' gap): a record counts where it is (research 98, PF2329 S3). An edge
+/// that cannot be boxed reads the whole rim.
 pub(crate) fn met(
     ops: Operands<'_>,
     draft: &Draft,
@@ -2176,7 +2180,23 @@ pub(crate) fn met(
     } else {
         Side::B
     };
-    let face = ops.of(side).face(f).and_then(scx_brep::Face::rim_accuracy);
+    let grow = acc.map_or(0.0, |a| a.length().mm()) + ends;
+    let at = view
+        .and_then(|v| match &v.geometry().shape {
+            EdgeShape::Curve { curve, interval } => {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                Extent3d::from_corners(
+                    Point3::new(p.x.lo, p.y.lo, p.z.lo),
+                    Point3::new(p.x.hi, p.y.hi, p.z.hi),
+                )
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .and_then(|b| b.expanded(grow));
+    let face = ops.of(side).face(f).and_then(|face| match at {
+        Some(b) => accuracy_near(face, &b),
+        None => face.rim_accuracy(),
+    });
     ops.coincidence(acc, face) + ends
 }
 
@@ -2770,5 +2790,74 @@ mod unbounded_tests {
         }
         assert_eq!(stated_record(cert(0.5)).unwrap().acc.length().mm(), 0.5);
         assert_eq!(measured(0.5).unwrap().acc.length().mm(), 0.5);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod met_tests {
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document, EdgeId};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::met;
+    use crate::geom::{Operands, Side};
+
+    /// The unit block's top edge whose ends both have `y`.
+    fn top_edge(body: &Brep, top: scx_brep::FaceId, y: f64) -> EdgeId {
+        body.face(top)
+            .unwrap()
+            .uses()
+            .find(|u| {
+                let e = u.edge();
+                (e.start().point().y - y).abs() + (e.end().point().y - y).abs() < 1e-9
+            })
+            .unwrap()
+            .edge()
+            .id()
+    }
+
+    /// Research 98 (PF2329 S3, `met`): an edge meets the other's face within the face's own
+    /// accuracy, and within a rim record of that face only near the recorded entity. Two unit
+    /// blocks; B's top edge on y = 1 records 1e-3. A's top edge on y = 0 meets B's top within
+    /// the resolution's reach (the whole rim's record made it 1e-3), A's on y = 1 within
+    /// B's edge's record.
+    #[test]
+    fn an_edge_meets_a_face_by_the_rim_records_near_it() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let a = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let far = top_edge(&made.body, made.faces.top, 1.0);
+        let mut d = made.body.edit();
+        d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let b: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let ops = Operands { a: &a.body, b: &b };
+        let draft = a.body.edit();
+        let none = ops.coincidence(None, None);
+        let near = met(
+            ops,
+            &draft,
+            top_edge(&a.body, a.faces.top, 0.0),
+            Side::B.operand(),
+            made.faces.top,
+        );
+        assert!(near <= none && near < 1e-3, "{near} against {none}");
+        let at = met(
+            ops,
+            &draft,
+            top_edge(&a.body, a.faces.top, 1.0),
+            Side::B.operand(),
+            made.faces.top,
+        );
+        assert!(at >= 1e-3, "{at}");
     }
 }
