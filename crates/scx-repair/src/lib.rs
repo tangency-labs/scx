@@ -42,6 +42,7 @@ mod rebuild;
 mod repair;
 mod sew;
 mod sliver;
+mod snap;
 mod tighten;
 
 pub use centre::centre_wide_vertices;
