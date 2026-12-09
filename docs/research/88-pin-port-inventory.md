@@ -69526,3 +69526,33 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+## bool-pin-gaps-5 slice 1 as built (PF2244)
+
+**Case.** pt-a67902b3 (pin `a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`,
+`d` 1e-5): an L-section bar less a cylinder whose seam vertex stands `d` off the bar's inner
+edge. scx refused it with `Defect(Seeds)`: two merged points at the seam vertex. Stage 3 made
+one (the vertex on the edge); stage 4 made a second for the seam's crossing of the step face,
+because that face's section was not cut at the first point (`on_curve.at` missed it by the
+1.12 `d` between the two contacts' midpoints).
+
+**Pin route.** `find_or_create_proto_vertex_crossing` finds the vertex's proto vertex for any
+crossing within the vertex's own ball (docs/booleans.md, "One point or two"). In scx the
+component join of stage 3 (`points::components`) joined contacts on a shared vertex only by
+the raw member; a contact on an edge within coincidence of its end joined only by midpoint.
+
+**Fix.** `components` reads each member as step 1 does (`as_vertex`), so every contact read as
+one vertex is in that vertex's component. This is the same reading `normalise` and `split`
+already used; the two were inconsistent before.
+
+Mapping: pin `ProtoTopologyManager::find_or_create_proto_vertex_crossing` -> scx
+`points::components` (replaced, note extended).
+
+**Tests.** `seam_vertex_ball::a_cut_whose_seam_vertex_is_a_hair_off_the_bars_edge_is_one_solid`
+(the pin's offsets 1e-9 to 1.3e-5, one solid, volume within the pin's swept-wall bound).
+booleans_pin_tests pt-a67902b3 failed -> built. None removed.
+
+**Cost.** One `end_near` per edge member in the component join (two vertex distances). The
+booleans corpus run: 3.048538e12 -> 3.048494e12 instructions (noise). booleans pin tests:
+1048 -> 1049 clean, no other change; corpus and rig unchanged.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
