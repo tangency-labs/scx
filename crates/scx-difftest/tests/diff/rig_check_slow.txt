@@ -48,7 +48,7 @@ fillets/cov-junction-tee-offset-round PF2126: the result's Full check took 40 s
 fillets/cov-junction-tee-unequal-round PF2126: the result's Full check took 36 s
 fillets/every-block-cylinder-crease-top-edge-after-arc-round-r1 PF2126: the result's Full check took 17 s
 fillets/every-box-corner-three-edges-r3-curvature-setback-3-5 PF2126: the result's Full check took 31 s
-fillets/every-hole-top-rim-r1-curvature PF2125: the result's Full check did not finish in 720 s
+fillets/every-hole-top-rim-r1-curvature PF2126: the result's Full check took 37 s (clean)
 fillets/report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues PF2126: the result's Full check took 10 s
 fillets/report-fillet-curvature-three-edges-at-bar-corner PF2126: the result's Full check took 127 s
 fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues PF2126: the result's Full check took 130 s
@@ -94,7 +94,7 @@ shell/25115-shell-half-torus-notched-at-its-seam PF2126: the result's Full check
 shell/4567-shell-spline-revolved-vase PF2126: the result's Full check took 52 s
 shell/566-shell-swept-bar-with-bend PF2126: the result's Full check took 14 s
 shell/cov-shell-plate-with-a-hole-through-its-arc-side PF2126: the result's Full check took 12 s
-surfaces/cov-patch-g1-fills-a-240-deg-window-in-a-cylinder PF2125: the result's Full check did not finish in 720 s
+surfaces/cov-patch-g1-fills-a-240-deg-window-in-a-cylinder PF2126: the result's Full check took 187 s (Exhausted at 2^24)
 sweeps/1856-disk-and-36-twisted-lofted-blades-joined PF2126: the result's Full check took 30 s
 sweeps/2005-closed-sweep-twisted-cut-inside-a-torus PF2126: the result's Full check took 11 s
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub PF2126: the result's Full check took 94 s
