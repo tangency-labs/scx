@@ -71466,3 +71466,22 @@ once first. The moved unit tests move with their code (none removed).
 - sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
+
+## Test gaps TG157-TG159 (test-gaps-strips-1) as built (12-09)
+
+TG159 (scx-boolean imprint `next`, G2 contact at a vertex): was covered only by the g2_round
+subtract. New unit test `imprint::next_tests::an_arc_and_a_g2_curve_leaving_a_vertex_are_ordered_by_the_third_order_term`
+puts an arc and a cubic Bezier `y = x^2/2R + c x^3` (the same tangent and curvature `1/R` at
+the vertex, so only the third-order term parts them) at one vertex of a plane, over lengths
+1:10 and 10:1, both signs of `c`, both candidate listings and both senses of both edges. The
+truth is closed form: the curve with the larger `y` leaves first clockwise from the way back
+(NURBS for `c > 0`, arc for `c < 0`), whatever either's length. Two magnitudes of `c` take the two
+readings in `next`: one parting the curves by over the zone within their reach (the
+`parted` reading), one never parting them (the common-length chords). Checked to bite:
+`next` with each half-edge's own-fraction chords and no `parted` reading fails it. Only
+the imprint's `Build` gained a constructor (`Build::new`, used by `imprint`), for the test.
+
+TG157 (scx-ssi swept.rs same-sweep extrusion pairs) and TG158 (a procedural extrusion against
+a cylinder, not routed to the swept roots) name behaviour that does not exist (the module
+docs: "Not built: two extrusions along one sweep"; `analytic/mod.rs` routes `Surface::Nurbs`
+only to `swept::cylinder`), not a missing test: capability gaps, no test written.
