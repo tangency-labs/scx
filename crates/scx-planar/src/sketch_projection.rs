@@ -70,7 +70,7 @@
 
 use core::fmt;
 
-use scx_curve::{Circle, Curve, Ellipse};
+use scx_curve::{Circle, Curve, Ellipse, Foot, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -951,9 +951,19 @@ pub fn project_arcs(
 /// controls, weights and parameter. A saved sketch can hold a projected edge as pieces that a
 /// fresh projection gives as one spline ([`classify_pieces`] merges its joints); its pieces
 /// are named from outside (a profile's loop), and it keeps them cut where they met, or at the
-/// knot nearest that after the edge moved. `None` when no point of `at` cuts it.
+/// knot nearest that after the edge moved. A point no knot passes that near cuts `curve` at
+/// its nearest point when that is within the same distance and inside the domain: the edge
+/// re-read on other knots (a round's rail built compactly, where the saved pieces were cut
+/// from its old stations) is the same curve within that distance, cut exactly there (knot
+/// insertion). `None` when no point of `at` cuts it.
 ///
-/// The pin's `spline_projection::split_planar_at` (behind ops `split_spline_at`).
+/// The pin's `spline_projection::split_planar_at` (behind ops `split_spline_at`), with its
+/// nearest-point cut (#27512). The pin finds that point by 16 samples a span and Gauss-Newton
+/// on the foot condition; here it is the certified nearest point of the curve over its
+/// domain ([`Curve::invert_within`], a branch and bound over its Bezier pieces), so a curve
+/// that comes back near the joint elsewhere cannot cut at a local foot. Unmetered: the pin's
+/// search takes no budget, and the certified one ends (its narrowest piece is settled by its
+/// ends).
 ///
 /// # Errors
 ///
@@ -993,6 +1003,31 @@ pub fn split_spline_at(
         }
         knot_points.push((u, point(curve.point(u, Approach::Below)?)));
     }
+    // The point of `curve` nearest `q` over its domain, certified: the curve in its plane
+    // (height zero), built once, only when a point of `at` passes near no knot.
+    let lifted = std::cell::OnceCell::new();
+    let nearest = |q: &Point2| -> Option<Foot<f64, Point3>> {
+        let lifted = lifted.get_or_init(|| {
+            NurbsCurve::new(
+                curve.knot_vector().clone(),
+                curve.points().iter().map(|&[x, y]| [x, y, 0.0]).collect(),
+                curve.weights().map(<[f64]>::to_vec),
+            )
+            .ok()
+            .map(|c| Curve::Nurbs(std::sync::Arc::new(c)))
+        });
+        // An unlimited budget and a clear stop: the only error left is a weight not positive,
+        // which a curve built from `curve`'s own weights cannot have.
+        match lifted.as_ref()?.invert_within(
+            Point3::new(q.x, q.y, 0.0),
+            Some(&domain),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ) {
+            Ok(Inversion::Inside(f)) => Some(f),
+            Ok(Inversion::Outside(_)) | Err(_) => None,
+        }
+    };
     let mut cuts: Vec<f64> = at
         .iter()
         .filter(|q| q.distance(first) > tol && q.distance(last) > tol)
@@ -1003,6 +1038,11 @@ pub fn split_spline_at(
                 .filter(|&(_, d)| d <= tol)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(u, _)| u)
+                .or_else(|| {
+                    nearest(q)
+                        .filter(|f| f.distance <= tol && f.at > lo && f.at < hi)
+                        .map(|f| f.at)
+                })
         })
         .collect();
     cuts.sort_by(f64::total_cmp);
