@@ -61,7 +61,7 @@ use crate::spec::{Ask, SpecAsk as _, TessSpec};
 const FIELD_SAMPLES: u32 = 8;
 
 /// How many times a face is triangulated again with the centroids of its failing triangles
-/// before the failure is a defect.
+/// before the failure is a defect: in each pass, the first and each after a shaping round.
 const ROUNDS: usize = 32;
 
 /// The relative room a triangle's bound has over the chord: the rounding of the bound's own
@@ -1982,7 +1982,12 @@ pub(crate) fn refine(
                 if shape_round(s, &tris, min, scale, zone, s.tol, surface, budget)
                     .map_err(failed)?
                 {
+                    // The shaping points make a new triangulation, held to the chord again in
+                    // rounds of its own: counted with the rounds before, a face whose shaping
+                    // takes many rounds of a few centroids each was a defect however each pass
+                    // ended (PF2395). Bounded still: at most `shape::ROUNDS` passes.
                     shaped += 1;
+                    round = 0;
                     continue;
                 }
             } else {

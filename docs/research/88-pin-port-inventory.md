@@ -66236,3 +66236,11 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## sc-hangs-2 slice 2 as built (12-06, area-sc-hangs-2-2): shaping on a wall drawn at an aspect (PF2395)
+
+- Cause: `shape::points` read a boundary segment's diametral circle in the face's scaled `uv`. Since PF1805 a NURBS face's lattice may be drawn at an aspect (up to 64), so that frame is not isometric: a long thin triangle on a curved side, short in space and long in the frame, had its space circumcentre land inside the segment's circle there, and the segment was cut in every cut round, the triangles on it as sharp as before. The cuts doubled the segments each round (work doubling, past a 2^32 budget at 480 s on the SolidCraft body).
+- Fix: the ball is read in space, `(p - a).(p - b) < 0` at the point on the surface, as the pin's `encroaches` does (`p.dist(mid) < 0.5 |ab|`); the "beyond" test stays in `uv`. One surface point per sharp triangle that reaches the segment scan, which the add needed anyway.
+- With the cuts gone, the shaping rounds ran their chord passes on one count (`curved::ROUNDS`, 32 for the whole face), and a face shaped over many rounds of a few centroids each ended `Defect(Refinement)` however each pass ended. The count is now per pass (reset after a shaping round), bounded by `shape::ROUNDS` passes; declared as a changed count.
+- Test: `scx-tess/tests/shape.rs::a_wall_drawn_at_an_aspect_is_shaped_in_bounded_work` (own one-face cubic-by-linear NURBS sheet): on main Exhausted at 2e7 units; now about 7e5, the face meshed, any face left sharper named.

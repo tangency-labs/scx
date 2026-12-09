@@ -552,3 +552,99 @@ fn a_half_annulus_narrower_than_the_chord_is_named_narrow() {
     let again = tessellate(&body, &s, &mut budget, &Stop::new()).unwrap();
     assert_eq!(again, mesh);
 }
+
+/// A sheet of one NURBS face, cubic along `u` (a quarter of a lobe, 20 mm across) and straight
+/// along `v` (15 mm high), its four sides the net's boundary rows.
+fn wall() -> Brep {
+    use scx_brep::{
+        Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+        UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::NurbsCurve;
+    let lobe = [[20.0, 0.0], [20.0, 11.0], [11.0, 20.0], [0.0, 20.0]];
+    let h = 15.0;
+    let row = |z: f64| lobe.map(|[x, y]| Point3::new(x, y, z));
+    let cubic = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let linear = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for p in row(0.0) {
+        pts.push([p.x, p.y, 0.0]);
+        pts.push([p.x, p.y, h]);
+    }
+    let surface = NurbsSurface::new(cubic(), linear(), Net::new(4, 2, pts).unwrap(), None).unwrap();
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let (lo, hi) = (row(0.0), row(h));
+    let [c00, c10, c11, c01] =
+        [lo[0], lo[3], hi[3], hi[0]].map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let along_u = |z: f64| {
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(cubic(), row(z).map(|p| [p.x, p.y, p.z]).to_vec(), None).unwrap(),
+        ))
+    };
+    let along_v = |k: usize| {
+        let pts = vec![row(0.0)[k], row(h)[k]]
+            .into_iter()
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(linear(), pts, None).unwrap()))
+    };
+    let mut side = |curve: Curve, ends| {
+        let shape = EdgeShape::Curve {
+            curve,
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+    };
+    let bottom = side(along_u(0.0), [c00, c10]);
+    let right = side(along_v(3), [c10, c11]);
+    let top = side(along_u(h), [c01, c11]);
+    let left = side(along_v(0), [c00, c01]);
+    let line = |o: [f64; 2], dir: [f64; 2]| UseGeom::Pcurve {
+        curve: Curve2::Line(
+            Line2::new(Point2::new(o[0], o[1]), Vec2::new(dir[0], dir[1])).unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let uses = vec![
+        EdgeUse::new(bottom, fw, line([0.0, 0.0], [1.0, 0.0])),
+        EdgeUse::new(right, fw, line([1.0, 0.0], [0.0, 1.0])),
+        EdgeUse::new(top, rv, line([0.0, 1.0], [1.0, 0.0])),
+        EdgeUse::new(left, rv, line([0.0, 0.0], [0.0, 1.0])),
+    ];
+    let face = FaceRecord::new(
+        Surface::Nurbs(Arc::new(surface)),
+        [outside, outside],
+        vec![LoopRecord::new(uses)],
+    );
+    d.add_face(face).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A NURBS wall straight along its height, whose lattice is drawn at an aspect (PF1805, long
+/// along the straight `v`): in the face's frame a segment of its curved sides is long and a
+/// triangle on it low, so its circumcentre in space, carried there, sat inside the segment's
+/// diametral circle, and the segment was cut every cut round, the triangles on it no less
+/// sharp (PF2395: work doubling a round, past any budget). The ball is read in space, as the
+/// angle is: the wall is meshed in bounded work, what is left sharper named, the same twice.
+#[test]
+fn a_wall_drawn_at_an_aspect_is_shaped_in_bounded_work() {
+    let body = wall();
+    let chord = 0.01;
+    let s = shaped(chord, MESH_MIN_ANGLE);
+    let mut budget = Budget::new(20_000_000);
+    let (mesh, stats) = plan(&body, &s, &mut budget, &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{stats:?}");
+    for u in &stats.unshaped {
+        assert!(u.angle > 0.0 && u.angle < MESH_MIN_ANGLE, "{u:?}");
+    }
+    // About 7e5 units; on the cuts in `uv` it ran past 2e7.
+    assert!(budget.used() < 2_000_000, "{}", budget.used());
+    assert_eq!(planned(&body, &s).0, mesh);
+}
