@@ -66493,6 +66493,31 @@ NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extrac
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
 
+## sc-hangs-4 slice 1 as built (12-09, area-sc-hangs-4-2): a pair refused whatever its bands proves none (PF2396)
+
+scx-only; the pin has no band proof, so no ledger row moves.
+- **Who calls Full.** SolidCraft's tapered-hole pattern test calls `scx_check::check(body, cx, Scope::Full)` itself,
+  about twenty times on the growing pattern body. No op self-checks. 80% of that test's time was in `check_proved`.
+- **Cause.** Pairs with a procedural face that has no exact net are refused at their first ask
+  (`SsiError::Procedural`), whatever the boxes. Before that ask, the pair's bands were proved in full (`band_of`,
+  `Tube::pieces`, `procedural_along`). On a private pattern body, two procedural-against-procedural pairs spent
+  131,974 and 131,980 units (1.9 s each) on bands and then were refused all the same.
+- **Rule.** The first ask is the first face's box less all its bands. A side band takes at most `WIDEST` of the box
+  across, and its part past the far side (`Band::past`) is in that ask whatever stretch the proof cuts it to. So where
+  every band laid on the first face is a side and that part of the box is not empty, the pair is refused exactly as
+  without bands, and no band is proved. Where a face is a tube, or the box lies within its bands, they are proved as
+  before. `band_of` is split into `laid_along` (the sides and their kinds, before any piece is cut) and `band_of`
+  (the proof). The operand is certain before the bands: the first face's where it is procedural as asked either way,
+  the second's only where the first is asked as no procedural surface either way.
+- **Cost (one core, whole probe incl. reading the record; one binary, the rule off and on).** Same 16 undecided items
+  (all `SsiRefused`, same operands). Units 832,980 -> 545,015; instructions:u 94.50e9 -> 20.25e9; wall 5.48 s ->
+  0.99 s. The two pairs: 131,974 and 131,980 -> 7 units each.
+- **Test.** `band::tests::a_pair_refused_whatever_its_bands_proves_none_past_its_side_bands` (a 10 mm block's
+  bottom and side at their crease): proved bands when not refused; none and less budget when refused; proved as
+  before, at the same cost, when the box as asked lies within the band. `a_crease_on_a_closed_surface_is_banded_by_tubes`
+  now goes through `banded`. None removed.
+- sampled: none. retries: none. slow-downs: none (work only removed; the kinds are laid once as before).
+  solidcore bugs: none. pin-shape: none.
 
 ### face-accuracy-6 slice 2 as built (12-09, PF2329 S3: coincident corners; (a1e) re-measured)
 

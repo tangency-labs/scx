@@ -165,7 +165,7 @@
 
 use core::cell::OnceCell;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
@@ -389,20 +389,26 @@ impl Band {
     /// edge's stretch; empty when nothing is left.
     pub(super) fn beyond(self, bx: Extent2d) -> Vec<Extent2d> {
         let (lo, hi) = self.across_of(bx);
-        let (past, strip) = if self.high {
-            (
-                self.with_across(bx, lo, hi.min(self.far())),
-                self.with_across(bx, lo.max(self.far()), hi),
-            )
+        let strip = if self.high {
+            self.with_across(bx, lo.max(self.far()), hi)
         } else {
-            (
-                self.with_across(bx, lo.max(self.far()), hi),
-                self.with_across(bx, lo, hi.min(self.far())),
-            )
+            self.with_across(bx, lo, hi.min(self.far()))
         };
-        past.into_iter()
+        self.past(bx)
+            .into_iter()
             .chain(strip.into_iter().flat_map(|x| self.off_stretch(x)))
             .collect()
+    }
+
+    /// The part of `bx` past the band's far side, whatever its stretch along the side: part
+    /// of [`Band::beyond`] for every stretch the proof may cut it to.
+    fn past(self, bx: Extent2d) -> Option<Extent2d> {
+        let (lo, hi) = self.across_of(bx);
+        if self.high {
+            self.with_across(bx, lo, hi.min(self.far()))
+        } else {
+            self.with_across(bx, lo.max(self.far()), hi)
+        }
     }
 
     /// The band's part of `bx`; `None` when there is none.
@@ -582,6 +588,14 @@ fn axes() -> [Vec3; 3] {
 /// The two faces' bands along each edge they share whose pcurves are sides of the faces'
 /// boxes and whose bands are proved (module doc), in the order of `shared`; an edge with no
 /// band is left to the pair's asks. `boxes` are the faces' uv boxes.
+///
+/// `refused` is, where the pair is refused at its first ask whatever its bands (a face
+/// procedural with no exact net, the `cross` module doc, "Blend faces"), the first face's box
+/// as asked. The first ask is that box less all the first face's bands. Where every band laid
+/// on the first face is a side of its box, the part of the box past the bands' far sides is
+/// in it whatever stretch the proofs cut them to ([`Band::past`]); where that part is not
+/// empty the pair is refused as it would be without bands, so none is proved (row `PF2396`).
+/// Decided from the bands as laid, before any piece is cut.
 pub(super) fn banded(
     body: &Brep,
     faces: [Face<'_>; 2],
@@ -592,38 +606,67 @@ pub(super) fn banded(
     shared: &[EdgeId],
     speeds: [Option<AxisSpeeds>; 2],
     allowed: f64,
+    refused: Option<Extent2d>,
     budget: &mut Budget,
 ) -> Vec<(EdgeId, [Strip; 2])> {
-    shared
+    let laid: Vec<(EdgeId, Laid<'_>)> = shared
         .iter()
         .filter_map(|&e| {
-            band_of(
-                body, faces, surfaces, boxes, ends, bounds, e, speeds, allowed, budget,
+            laid_along(
+                body, faces, surfaces, boxes, ends, e, speeds, allowed, budget,
             )
-            .map(|b| (e, b))
+            .map(|l| (e, l))
+        })
+        .collect();
+    if let Some(asked) = refused {
+        let past = laid
+            .iter()
+            .try_fold(vec![asked], |rest, (_, l)| match &l.sides[0].kind {
+                Kind::Side { band, .. } => {
+                    Some(rest.into_iter().filter_map(|x| band.past(x)).collect())
+                }
+                Kind::Tube(_) => None,
+            });
+        if past.is_some_and(|rest: Vec<Extent2d>| !rest.is_empty()) {
+            return Vec::new();
+        }
+    }
+    laid.into_iter()
+        .filter_map(|(e, l)| {
+            band_of(body, faces, surfaces, bounds, l, allowed, budget).map(|b| (e, b))
         })
         .collect()
 }
 
-/// The two faces' bands along the shared edge `e` when it is a crease or a smooth joint, each
-/// face's band a side of its box or a tube along its pcurve, and the bands are proved; `None`
+/// The two faces' sides along a shared edge, laid before anything is proved: each a side of
+/// its face's box or a tube along its pcurve, with the edge's curve, parameters and parting.
+struct Laid<'a> {
+    edge: Edge<'a>,
+    curve: &'a Curve,
+    span: (f64, f64),
+    theta: f64,
+    refused_unbanded: bool,
+    sides: [Side<'a>; 2],
+}
+
+/// The two faces' sides along the shared edge `e` when it is a crease or a smooth joint, each
+/// face's a side of its box or a tube along its pcurve ([`band_of`] proves them); `None`
 /// otherwise.
 /// `surfaces` are the faces' surfaces as the pair is asked (a blend's exact net, whose points
 /// the face's are at the same parameters, so the proof is the face's; PF1579), and `speeds`
 /// their [`axis_speeds`] over `boxes`.
 #[allow(clippy::too_many_arguments)]
-fn band_of(
-    body: &Brep,
-    faces: [Face<'_>; 2],
-    surfaces: [&Surface; 2],
+fn laid_along<'a>(
+    body: &'a Brep,
+    faces: [Face<'a>; 2],
+    surfaces: [&'a Surface; 2],
     boxes: [Extent2d; 2],
-    ends: [&[Extent2d]; 2],
-    bounds: [&[Bound<'_>]; 2],
+    ends: [&'a [Extent2d]; 2],
     e: EdgeId,
     speeds: [Option<AxisSpeeds>; 2],
     allowed: f64,
     budget: &mut Budget,
-) -> Option<[Strip; 2]> {
+) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -794,6 +837,35 @@ fn band_of(
         });
     }
     let [a, b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
+    Some(Laid {
+        edge,
+        curve,
+        span: (t0, t1),
+        theta,
+        refused_unbanded,
+        sides: [a, b],
+    })
+}
+
+/// The bands of the sides `laid` along a shared edge, proved (module doc); `None` where no
+/// count of pieces proves them.
+fn band_of(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
+    bounds: [&[Bound<'_>]; 2],
+    laid: Laid<'_>,
+    allowed: f64,
+    budget: &mut Budget,
+) -> Option<[Strip; 2]> {
+    let Laid {
+        edge,
+        curve,
+        span: (t0, t1),
+        theta,
+        refused_unbanded,
+        sides: [a, b],
+    } = laid;
     let closed = edge.ends()[0] == edge.ends()[1];
     // Through the edge a side's bound is at least `2 acc + acc'` (module doc, "Images measured
     // against each other"): where that reaches the allowance the images are linked instead,
@@ -2014,22 +2086,93 @@ mod tests {
         let [e] = shared[..] else { unreachable!() };
         let bounds = faces.map(|f| super::super::bounds(f).unwrap_or_else(|| unreachable!()));
         let mut budget = Budget::unlimited();
-        let strips = band_of(
+        let strips = banded(
             body,
             faces,
             surfaces,
             boxes,
             [&[], &[]],
             [&bounds[0], &bounds[1]],
-            e,
+            &[e],
             [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
             1e-5,
+            None,
             &mut budget,
         );
         assert!(
-            matches!(strips, Some([Strip::Tube(..), Strip::Tube(..)])),
+            matches!(strips[..], [(_, [Strip::Tube(..), Strip::Tube(..)])]),
             "{strips:?}"
         );
+    }
+
+    /// Row PF2396: a pair refused at its first ask whatever its bands (a procedural face
+    /// with no exact net) proves none where the first face's box as asked runs past the
+    /// far side of its side band: that part is asked whatever stretch the proof cuts the band
+    /// to, so the pair is refused as it would be without bands. Two faces of a 10 mm block at
+    /// their crease: the bands are proved when the pair is not refused, none is proved (and
+    /// less budget spent) when it is, and they are proved as before where the box as asked
+    /// lies within the band and the proof might leave nothing to ask.
+    #[test]
+    fn a_pair_refused_whatever_its_bands_proves_none_past_its_side_bands() {
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let doc = scx_brep::Document::default();
+        let frame = scx_num::frame::Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap_or_else(|| unreachable!());
+        let made = made::block(&frame, [Length::from_mm(10.0); 3], &doc)
+            .unwrap_or_else(|_| unreachable!());
+        let body = &made.body;
+        let faces = [made.faces.bottom, made.faces.sides[0]]
+            .map(|f| body.face(f).unwrap_or_else(|| unreachable!()));
+        let surfaces = faces.map(Face::surface);
+        let boxes = faces.map(|f| f.uv_box().unwrap_or_else(|| unreachable!()));
+        let shared: Vec<EdgeId> = faces[0]
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.edge().id())
+            .filter(|&e| {
+                faces[1]
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.edge().id() == e)
+            })
+            .collect();
+        assert_eq!(shared.len(), 1);
+        let bounds = faces.map(|f| super::super::bounds(f).unwrap_or_else(|| unreachable!()));
+        let bands = |refused: Option<Extent2d>| {
+            let mut budget = Budget::unlimited();
+            let found = banded(
+                body,
+                faces,
+                surfaces,
+                boxes,
+                [&[], &[]],
+                [&bounds[0], &bounds[1]],
+                &shared,
+                [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
+                1e-5,
+                refused,
+                &mut budget,
+            );
+            (found, budget.used())
+        };
+        let (proved, spent) = bands(None);
+        let [(_, [Strip::Side(band, _), Strip::Side(..)])] = proved[..] else {
+            panic!("{proved:?}")
+        };
+        let (none, less) = bands(Some(boxes[0]));
+        assert!(none.is_empty(), "{none:?}");
+        assert!(less < spent, "{less} {spent}");
+        // The box as asked within the band: its past part is empty, so the bands are proved.
+        let inside = band.within(boxes[0]).unwrap_or_else(|| unreachable!());
+        assert!(band.past(inside).is_none());
+        let (again, same) = bands(Some(inside));
+        assert_eq!(format!("{again:?}"), format!("{proved:?}"));
+        assert_eq!(same, spent);
     }
 
     /// The bands' sides bound a smooth joint and a crease to the slack `e` (a smooth joint to
