@@ -69912,3 +69912,40 @@ skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10
 -10.05% on the zone rule).
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
 work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
+## certify-rim-corner-1 slice 1 as built (12-06, area-certify-rim-corner-1-1): PF2521, one vertex on both knot lines
+
+Beyond the pin: the pin's march (surface_intersector p1/p2) sets no vertices at knot lines (only
+the #18488 C0 corner) and fits its curves to sampled points, so it has no construction for this
+corner. Ruled 12-09 (b), for review.
+
+**Cause of the no-bar breakage (CKC1-1's option (a)).** A probe build without slice 1's bar showed
+the failing spans are not 1e-11. 3779-chamfer-all-spline-spans#3: six `beside` pairs at the
+chamfer's box corners, spans 1.26e-8 to 2.77e-8, the two points straddling z = 9.9 by 4.3e-9 (the
+surfaces' own join gap), so the chord tilts about 43 degrees off the tangent; pcurve radius
+1.2e-5 to 1.7e-5 against the check's 1e-4 (TrimShape:Sharp). pt-e751d810366c7e39: two pairs at the
+cross hole's fold, (11, +-1.07e-10, +-2.5), span 2.1e-10; the points' rounding over that length
+tilts the chord about 1e-5 rad, curvature about 5e4 (CurveShape:Radius). The checks are right: a
+Hermite span whose length is near its ends' point accuracy has no meaningful direction, so two
+vertices closer than the resolution make a kink. Slice 1's bar kept them out of the corpora only by
+where the moves fell.
+
+**Fix.** In `certify`'s Knot arm, an inner vertex (no node, no turn) already on exactly one knot
+line that a solved cut lands within the resolution of is re-solved on both lines
+(`March::on_both_lines`): its parameters put on each line, the two free ones (one along each line)
+solved by Gauss-Newton to the nearest points of the two surfaces, its point their middle, from its
+own parameters with the cut's coordinate set. Only a step that brings the points nearer is taken,
+so the gap ends no wider than the plain move; the steps stop as `correct_to`'s do. The vertex is
+used where its gap meets the corrector's own bar for a solved vertex (`0.25 * min(aim, tol) * sin`,
+floor 16 eps of the size, as `correct_to`'s `gtol`); otherwise slice 1's handling stands (the move
+under the bar, or `beside` above it). The residual gap is read by the spans' residual and distance
+tests through the vertex's end terms, as the moved-parameter case. No new constant, no retry: the
+route is the ruling's condition on the solved vertex.
+
+**Results (WIP, not ready).** pt-062092aada2c187e on the power-form branch (ckc1-power, with
+slice 1 and this slice): built certified (`built -`), was `built w=100673 owed=RibTrace` with
+slice 1; Full check no fail (1 warning). On main: fillets corpus (121 s) and booleans pin tests
+(45 s, pt-e751d810366c7e39 included) land as their count files; but fillets pin tests land worse
+on pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0 (`built -` -> `w=119938 owed=RailMeetings`).
+There the re-solve fires 12 times, every time accepted with a gap of 0 to 2.5e-12 (moves 2.6e-11,
+2.8e-9, 5.7e-8), so the vertices are good; the cause of the RailMeetings concession downstream is
+not found yet. The rig was not run to the end.
