@@ -19,6 +19,23 @@ Each entry gives:
 
 ## Entries
 
+### Splitting by a whole NURBS torus (SD13, PF1243, scx-boolean, 2026-12-09)
+
+scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb9bc: user-mode instructions on one pinned core. The pin's op is a probe running its `split_body` on `make_box` and the tool as a `RationalSpline` record (the scx tool's own net, written out), less the run that only builds the box; scx's is `scx_boolean::split` alone, less the run that skips it. The tool is `split.rs`'s `a_box_by_a_whole_nurbs_torus` ring (R 6, r 2 about z, its exact NURBS image over the whole domain).
+
+| case | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| torus inside the box [-10, 10]^3 | 288.0e6 | 496.6e6 | 496.6e6 | 1.72 |
+| box top through the equator | 347.6e6 | 1457.0e6 | 1051.4e6 | 3.02 |
+| NURBS tube r 3 through [0, 10]^3 (`nurbs_tube`) | 324.3e6 | 18.6e6 | 18.6e6 | 0.06 |
+| quadric ring torus inside (for scale) | 277.4e6 | 21.6e6 | 21.6e6 | 0.08 |
+
+**Where the time goes.** Inside: 92% is `pinch::nest`'s `volume_sign` of the torus shell (the two shells either side of the sheet are mirrored, no face is planar, so neither `supported` nor `by_component` settles one, and the sign is measured by the certified enclosure, `scx_mass` Taylor cells on the rational patches). Equator (branch, sampled profile): faceface `runs_along` proving the traced sections along the sheet's seam (the torus's v = 0 seam is its outer equator, in the box's top plane) 36%, the general SSI trace 37%, the imprint's pcurve fits 18%. On main a further 28% went to recognising each torus face (`reading::read`) as a torus, which the readings then dropped (only a plane or cylinder is read); the branch no longer tries the cone and the torus there.
+
+**Ideas left (estimates, each a new decision rule or a result change, so for a ruling):** read a NURBS face proved to be a torus as that torus in stage 4, as planes and cylinders are read (the pin reads nets as surfaces of revolution when it makes them), so the plane x torus closed form answers the equator case; decide a closed shell's sign from a certified extreme point (the hull's top attained by an interpolated net point, the normal there along the direction) before measuring its volume.
+
+**Follow-up:** SD13 stays open on PF1243.
+
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)
 
 scx `area-blend-ribtrace-1-1` against solidcore ba1011fe0d and scx main f8ec764b37: user-mode instructions on one pinned core, best of 3. The pin's op is a probe running its `blend` (every SolidCraft fix) on the body, less the run that only builds the body; scx's is `scx_blend::blend` alone, less the run that skips it. The body is `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded.

@@ -24,7 +24,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Recognized, Surface, SurfaceKind, recognize};
+use scx_surface::{RecognizeKinds, Recognized, Surface, SurfaceKind, recognize_kinds};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::reach::finite;
@@ -153,6 +153,22 @@ impl<'a> FaceSurface<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Recognized>, BodyqError> {
+        self.recognized_kinds(accuracy, RecognizeKinds::All, budget, stop)
+    }
+
+    /// [`FaceSurface::recognized`]'s answer where its surface is one of `kinds`, else `None`
+    /// ([`scx_surface::recognize_kinds`]: the kinds left out cost nothing).
+    ///
+    /// # Errors
+    ///
+    /// As [`FaceSurface::recognized`].
+    pub fn recognized_kinds(
+        &self,
+        accuracy: Accuracy,
+        kinds: RecognizeKinds,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Recognized>, BodyqError> {
         // The face's box is grown by rounding past a NURBS surface's own knots: read it inside.
         let dom = self.surface().domain();
         let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
@@ -167,7 +183,7 @@ impl<'a> FaceSurface<'a> {
                 face: self.face.id(),
             })
         })?;
-        recognize(self.surface(), &over, accuracy, budget, stop)
+        recognize_kinds(self.surface(), &over, accuracy, kinds, budget, stop)
             .map_err(|e| BodyqError::of_surface(e, self.face.id()))
     }
 }

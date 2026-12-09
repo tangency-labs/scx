@@ -26,8 +26,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, Plane, Recognized, Sphere, Surface, SurfaceError, Torus, Written,
-    normals_oppose, recognize, recognize_written,
+    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Sphere, Surface, SurfaceError, Torus,
+    Written, normals_oppose, recognize, recognize_kinds, recognize_written,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -329,6 +329,74 @@ fn exact_rational_forms() {
         assert_eq!(again, r, "{name}");
         assert_eq!(again.deviation.mm().to_bits(), r.deviation.mm().to_bits());
     }
+}
+
+/// Asked only for a plane, a sphere or a cylinder ([`RecognizeKinds::UpToCylinder`], the
+/// Boolean's NURBS readings, SD13), each exact form and the generic patch get [`recognize`]'s
+/// answer to the bit where that is one of those, and `None` for a cone or a torus; the cone
+/// and the torus charge less of the budget, the rest the same.
+#[test]
+fn up_to_a_cylinder_is_recognize_without_the_cone_and_torus() {
+    let mut cases: Vec<(&'static str, Surface, Extent2d)> = exact_cases()
+        .into_iter()
+        .map(|(name, s, over)| {
+            let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+            (name, n, over_n)
+        })
+        .collect();
+    let (g, over_g) = generic();
+    cases.push(("generic", g, over_g));
+    for (name, n, over) in cases {
+        for a in [1e-6, 1e-3] {
+            let (mut all_b, mut up_b) = (Budget::unlimited(), Budget::unlimited());
+            let all = recognize(&n, &over, acc(a), &mut all_b, &Stop::new()).unwrap();
+            let up = recognize_kinds(
+                &n,
+                &over,
+                acc(a),
+                RecognizeKinds::UpToCylinder,
+                &mut up_b,
+                &Stop::new(),
+            )
+            .unwrap();
+            let kept = all.clone().filter(|r| {
+                matches!(
+                    r.surface,
+                    Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+                )
+            });
+            assert_eq!(up, kept, "{name} at {a}");
+            if let (Some(u), Some(k)) = (&up, &kept) {
+                assert_eq!(u.deviation.mm().to_bits(), k.deviation.mm().to_bits());
+            }
+            // A cone or a torus proved costs its certificate; the generic patch's cone and
+            // torus are refuted by the first samples, which charge nothing more.
+            match name {
+                "cone" | "torus" => assert!(up_b.used() < all_b.used(), "{name} at {a}"),
+                _ => assert_eq!(up_b.used(), all_b.used(), "{name} at {a}"),
+            }
+        }
+    }
+    // A whole torus, closed both ways, as the split's tool writes it.
+    let t = Torus::new(tilted(), mm(6.0), mm(2.0), Sense::Forward).unwrap();
+    let d = Surface::Torus(t).domain();
+    let span = |p: &scx_num::domain::ParamDomain| match *p {
+        scx_num::domain::ParamDomain::Periodic { period, base, .. } => (base, base + period),
+        _ => panic!("a torus is periodic both ways"),
+    };
+    let (n, over) = nurbs(t.to_nurbs(&ext(span(&d.u), span(&d.v))).unwrap());
+    let all = rec(&n, &over, 1e-6).unwrap();
+    assert!(matches!(all.surface, Surface::Torus(_)));
+    let up = recognize_kinds(
+        &n,
+        &over,
+        acc(1e-6),
+        RecognizeKinds::UpToCylinder,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(up, None);
 }
 
 /// `n` (one span of degree 1 along v) with the weights of its first line along v scaled by
