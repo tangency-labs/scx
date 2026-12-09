@@ -353,8 +353,9 @@ pub(super) fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
 /// has the least degree (`k` times the other side's degrees); on a tie the form of least
 /// degree `k`, then the side whose partner, the net side, has the smaller box (its longest
 /// side), so the choice depends on the pair, not on the order of the operands (row PF1148);
-/// on boxes whose sizes are within `zone` of each other, the first. `None` when neither side
-/// has a form (whatever `zone`).
+/// on boxes whose sizes are within `zone` of each other, the first. A side's form is its
+/// analytic kind's; for a pair of NURBS patches, a patch's proved plane
+/// ([`Implicit::planar`], row PF2114). `None` when neither side has a form (whatever `zone`).
 pub(crate) fn field_side(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
@@ -370,7 +371,14 @@ pub(crate) fn field_side(
             (f.degree().saturating_mul(degrees), f)
         })
     };
-    match (cost(Implicit::of(a), b, be), cost(Implicit::of(b), a, ae)) {
+    // A planar NURBS patch's plane, proved (row PF2114), is a form only where neither side
+    // has an analytic one: as the pin fits forms to a pair of NURBS patches alone
+    // (`patches::algebraic`), and an analytic side's form is exact.
+    let (fa, fb) = match (Implicit::of(a), Implicit::of(b)) {
+        (None, None) => (Implicit::planar(a, ae), Implicit::planar(b, be)),
+        forms => forms,
+    };
+    match (cost(fa, b, be), cost(fb, a, ae)) {
         (Some((x, f)), Some((y, g))) => {
             let order = (y, g.degree()).cmp(&(x, f.degree()));
             let second = order == Ordering::Less
@@ -1915,7 +1923,7 @@ fn runs_from(
 /// side (the side function is zero at the cut and changes sign across it); either is a curve
 /// the neighbours' pieces end on, kept as a crossing however short: a branch, or where it lies
 /// within the resolution and the coincidence of one point, that point, where the neighbours'
-/// pieces meet ([`at_corner`], PF2324), never a touch.
+/// pieces meet: a touch there ([`at_corner`], PF2324, PF2114 Q1), never a branch.
 ///
 /// `None` for a closed run, a run ending at a node or a seam, a run with no end on the field
 /// side's rim, a crossing, or a longer one.
@@ -1947,6 +1955,11 @@ fn rim_touch(
     if sides.any(|s| s != side) || run.iter().any(|v| off_side(out, v, side)) {
         return None;
     }
+    middle(out, run)
+}
+
+/// The run's middle vertex as a point of the answer ([`rim_touch`], [`at_corner`]).
+fn middle(out: &Out<'_>, run: &[Placed]) -> Option<Touch> {
     let mid = run.get(run.len() / 2)?;
     Some(Touch {
         point: mid.p,
@@ -1983,7 +1996,9 @@ fn at_one_point(run: &[Placed], sag: f64, tol: f64) -> bool {
 /// two") and so no edge of the piece between them. The depth rule (04 R73 Q3): topology is
 /// claimed up to the coincidence. On the crease trim's 18823 cases a W loft's corner line passes
 /// 5.6e-9 from where the curve leaves B's face, at a resolution of 1e-5: before, the dense
-/// cubic wrote that run after the march's refusal (PF1216).
+/// cubic wrote that run after the march's refusal (PF1216). The run is written as a touch at
+/// its middle vertex (PF2114 Q1, ruled 12-09): an empty answer there would claim the surfaces
+/// do not meet near the corner, a false proof (PF1073).
 ///
 /// A crossing past the resolution, however short against the coincidence, stays a branch
 /// the march proves (PF2280, PF2290: a corner clip 2.8e-7 long at a resolution of 1e-9). A
@@ -4462,7 +4477,12 @@ pub(super) fn traced(
             budget,
             stop,
         )? {
-            if let Some(t) = rim_touch(&out, &run, cuts, closed, chain.sag, tol) {
+            let point = rim_touch(&out, &run, cuts, closed, chain.sag, tol).or_else(|| {
+                at_corner(&run, cuts, closed, chain.sag, out.floor, tol)
+                    .then(|| middle(&out, &run))
+                    .flatten()
+            });
+            if let Some(t) = point {
                 if !traced
                     .touches
                     .iter()
@@ -4470,9 +4490,6 @@ pub(super) fn traced(
                 {
                     traced.touches.push(t);
                 }
-                continue;
-            }
-            if at_corner(&run, cuts, closed, chain.sag, out.floor, tol) {
                 continue;
             }
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {

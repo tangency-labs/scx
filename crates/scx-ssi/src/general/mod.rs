@@ -230,12 +230,12 @@ fn moved(
                     | SsiError::Unresolved { .. }
                     | SsiError::Stalled { .. }
             );
-            // A side proved planar (row PF2068) owes nothing for its form; a fitted form is
-            // sampled.
-            if let Some((t, proved)) =
+            // A fitted form is sampled (a side proved planar is the field side up front, row
+            // PF2114, and never comes here).
+            if let Some(t) =
                 algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
             {
-                return Ok((t, (!proved).then_some(Owed::FittedForm)));
+                return Ok((t, Some(Owed::FittedForm)));
             }
             if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
                 return Ok((t, Some(owed)));
@@ -380,9 +380,15 @@ fn traced_here(
                 let res = found.floor();
                 match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
                     Some((t, touch_end::Contact::Crossing)) => vec![t],
+                    // A NURBS pair the march traced whole before its planar side had a form
+                    // (row PF2114) is marched as it was, touch and all: the march reads a
+                    // touch it meets (row PF1072), as the pin's survey of such a pair does.
+                    _ if nurbs => Vec::new(),
                     _ => return Err(e),
                 }
             };
+            // Operands the field path took swapped into the march's order (`swap`) are marched
+            // so and turned back.
             let marched = if key(b, be) < key(a, ae) {
                 let [acc_a, acc_b] = acc;
                 let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
@@ -396,7 +402,7 @@ fn traced_here(
                     b,
                     be,
                     &survey,
-                    false,
+                    swap,
                     &ends,
                     Some(within),
                     budget,
