@@ -51,7 +51,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
@@ -127,6 +127,9 @@ pub(crate) struct Imprint {
     /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
     /// [`Owed::ScxRetry`] (PF1251), one edge per face as a pair's.
     pub(crate) spliced_late: Vec<Vec<EdgeId>>,
+    /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
+    /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
+    pub(crate) proofs: Proofs,
 }
 
 impl Imprint {
@@ -240,6 +243,7 @@ pub(crate) fn imprint(
     found: &Interference,
     ff: &FaceFace,
     doc: Document,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Imprint, BooleanError> {
@@ -257,6 +261,7 @@ pub(crate) fn imprint(
         made: Vec::new(),
         pieces: BTreeMap::new(),
         given: BTreeMap::new(),
+        proofs,
     };
     b.vertices(found)?;
     b.split(found)?;
@@ -320,6 +325,7 @@ pub(crate) fn imprint(
         retried,
         pairs,
         spliced_late: Vec::new(),
+        proofs: b.proofs,
         draft: b.draft,
         pieces: b.pieces,
         cuts,
@@ -415,6 +421,8 @@ struct Build<'a> {
     /// The pcurves the general intersector traced for each operand face's sections, in
     /// both senses (`BO23c`): the pcurve writer takes them in place of a fit.
     given: BTreeMap<(Side, FaceId), Vec<Given>>,
+    /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481).
+    proofs: Proofs,
 }
 
 impl Build<'_> {
@@ -1575,6 +1583,7 @@ impl Build<'_> {
                     .iter()
                     .map(|l| l.iter().map(|(p, s, _)| (p.edge, *s)).collect())
                     .collect();
+                let proofs = self.proofs;
                 let (lr, fitted) = self
                     .write_loops(
                         view.surface(),
@@ -1583,15 +1592,7 @@ impl Build<'_> {
                         budget,
                         stop,
                         |d, doc, budget| {
-                            d.fitted_loops(
-                                view.surface(),
-                                &seq,
-                                &given,
-                                doc,
-                                scx_brep::op::Proofs::Prove,
-                                budget,
-                                stop,
-                            )
+                            d.fitted_loops(view.surface(), &seq, &given, doc, proofs, budget, stop)
                         },
                     )
                     .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
@@ -1751,17 +1752,10 @@ impl Build<'_> {
         }
         // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
         // cycles (BO24).
+        let proofs = self.proofs;
         let (alone, fitted) =
             self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
-                d.fitted_loops_alone(
-                    surface,
-                    &seqs,
-                    given,
-                    doc,
-                    scx_brep::op::Proofs::Prove,
-                    budget,
-                    stop,
-                )
+                d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)
             })?;
         certified(&fitted, operand, f)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or

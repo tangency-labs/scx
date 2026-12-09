@@ -69379,12 +69379,75 @@ the closed-form helix within the aim, each stated bound at least what 2000 sampl
 `op::deferred` lists the edge, the body finishes and passes the dense judge). Removed: none.
 Gates: under Prove the code path is the same as main's (the deferral test reads a flag that is false;
 the basis and proof branches take main's arms), and CI's progress and rig tests pass unchanged on
-5fa8b97f5; record hashes were not compared separately. Under Defer, cost and outcomes: see the slice
-report (instructions:u, one pinned core per run, the writer's Proofs forced to Defer at every caller
-for the measurement only).
+5fa8b97f5; record hashes were not compared separately. Cost under Defer (instructions:u of the whole
+progress test, op and Full check together, one pinned core a run, same host, Prove -> Defer, the
+writer's Proofs forced to Defer at every caller, the boolean's too, for the measurement only):
+fillets_corpus_progress 5032.92G -> 5032.23G (-0.014%); blend_replay_progress 888.624G -> 888.654G
+(+0.003%); offset_replay 32.7544G -> 32.7544G (0.000%); booleans_corpus_progress 3035.11G -> 3187.71G
+(+5.03%); rig_corpus_progress 9552.18G -> 9713.66G (+1.69%). Every progress test passes under the
+forced Defer (outcomes, topology and verdicts as under Prove). The fits are a small part of each run
+(fast-mode-3's probe: rig fit_pcurve about 5 s of about 40 min), so the op saves little; a deferred
+use hands the check no proof, and the check proves the whole use again, which costs more than the
+span proofs skipped. The fast-mode case is the op alone (no Full check), so the op was measured alone
+too (same setup, the Full check's proof and gap findings skipped for the measurement only):
+booleans_corpus_progress 1352.38G -> 1344.62G (-0.57%); rig_corpus_progress 4992.42G -> 4999.52G
+(+0.14%). The op alone is flat, short of the several percent that would pay for threading `Proofs`
+through scx-boolean imprint and build, so the boolean writers are not switched (slice 2 skipped).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
-Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
-use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
+Prove (no added work); under Defer the op alone is flat (booleans -0.57%, rig +0.14%, forced) and the
+whole run (op plus Full check) costs up to +5.03% (booleans, forced) and +1.69% (rig, forced), the
+check proving the uses the writer no longer proves. solidcore bugs: none. pin-shape: none.
+
+## fast-mode-4 port slice 2 as built (12-06): given trims deferred, the Boolean passes its proofs (PF2481)
+
+Probe first (op alone, Prove, perf LBR cycles:u, one pinned core; LBR truncates stacks, so the shares
+are lower bounds): booleans_corpus_progress `pcurve_edge_gap` 9.5%, of it the writer's given trims
+(`scx_brep::pcurve::given_bound`) 8.7% (`between_bound` 6.9%, `standing_off` 1.9%), the fit's
+`EdgeGap` (slice 1) 0.7%; rig_corpus_progress `pcurve_edge_gap` 4.2%, `given_bound` 3.0%. So the
+given trims, not the fits, carry the Boolean's pcurve proofs.
+- `scx_brep::pcurve::given_bound` takes the fitting writer's `Proofs`. Under Defer a given trim with
+  no record, seen at most `s` from its edge (`seen_gap`: the same-parameter distance at 16 points a
+  span between the knots of the curve and the trim, at most 512 spans, the pin's
+  `sampled_trim_gap` measure), with `2 s` within the zone, records `2 s` as
+  `Deferred { PcurveEdgeGap }` and skips `between_bound`/`standing_off`. A trim seen nearer the
+  zone, or off it, is searched as under Prove, so a `PastReach` refusal is always proved. A trim on
+  its edge to rounding, which Prove records with no bound (`Between::Exact`), records its seen
+  distance deferred instead: a sample proves no exactness. The use's proof is `None` either way
+  (given trims hand the check none under Prove too); the check proves the deferred record, as it
+  trusts only Certified ones.
+- scx-boolean: `imprint` (stage 5) takes `proofs`, `Imprint::proofs` carries it to the build's two
+  writer calls (`slit`, `spliced`); `meet` passes `cx.settings.proofs` from `boolean`, `split`,
+  `merge` (2), and stage 5's other callers (`imprint_op`, `imprint_curves`, `split_faces`) pass
+  theirs. The interference query (`interference::shared`, a decision with no `Cx`) keeps Prove.
+- Ledger: no change (`sampled_trim_gap` already partial). Owed doc `PcurveEdgeGap.md` names the
+  given-trim site; docs/05 regenerated (deferred sites 2 -> 3).
+Tests: scx-brep `a_given_pcurve_under_defer_states_twice_what_it_saw` (a circle trim `off` from its
+edge's circle on a NURBS plane: off 0, 1e-9, 3e-6 and 0.4 zone record `Deferred` with
+`off <= bound <= 2 off`; 0.6 and 1.5 zones record exactly what Prove certifies; 3 zones is refused
+`PastReach` exactly as under Prove). Removed: none.
+Cost (instructions:u, op alone, the Full check's proof and gap findings skipped for the measurement,
+one pinned core, one host, Defer forced at the writer for every caller): booleans_corpus_progress
+1352.25G -> 1216.33G (-10.05%); rig_corpus_progress 4992.30G -> 4839.69G (-3.06%). Prove 1352.25G
+and 4992.30G against slice 1's 1352.38G and 4992.42G (Prove's path is unchanged; the Defer branch
+reads a flag that is false). Gate under the forced Defer, the Full check on (outcomes, topology and
+verdicts as under Prove): every progress test passes (booleans_corpus, pin_tests_booleans, rig_corpus,
+blend_replay, pin_tests_fillets; with the check's findings skipped, fillets_corpus, bt_fillets, side
+and offset_replay). The whole run with the check is no longer dearer under Defer:
+booleans_corpus_progress 3035.11G -> 3039.25G (+0.14%), rig_corpus_progress 9552.18G -> 9543.44G
+(-0.09%), the check proving the deferred trims at about the cost the writer's search saved. Under
+Prove the code path is main's: CI PASS on b00412ea6 (tree 1d1d6d386ef7), every test and difftest
+unchanged.
+sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove; under
+Defer the op alone falls (above) and the Full check proves the deferred trims itself (whole run
+about even). solidcore bugs: none. pin-shape: none.
+
+PF2483 (`March::certify`), probe only, for its own prototype later (same profile): booleans 6.2% of
+the op (the span proof, `residual` plus `krawczyk`, about 4.5%; `end_terms` 1.2%), rig 4.7%
+(`residual` 3.2%). Option (c) would keep the marched vertices and the knot and turn cuts and replace
+the span proof by a sampled midpoint distance (`Deferred { MarchCert }`): at most about 4.5% of
+booleans and 3% of rig. It needs a `Proofs` route into scx-ssi's intersect (none today), a Deferred
+state on `Certificate`, and every reader of it (the Boolean's loose test and others) to treat that
+state as unproved.
 
 
 ## ssi-contact-7 slice 1 as built (12-06, area-ssi-contact-7-1): a wide node group proved a crossing tangency is a node (PF2513)
@@ -69417,6 +69480,7 @@ could forget it. Now (coordinator's ask, 12-09) the guard is the type:
 - Test: `replace::kept::tests::a_loose_piece_is_refused_where_it_is_picked`. Removed: none.
 - Cost: none added (the same searches; the cache clones a `NewCurve` where it cloned its pieces). Not measured by
   counter. retries: none. slow-downs: none. sampled: none. solidcore bugs: none.
+
 ## blend-end-sheet-1 port slice 1 as built (12-06, area-blend-end-sheet-1): a smooth end across a step (PF2525)
 Truth: in the pin test `smooth_end_across_sloped_step_builds_without_crossed_faces` (both mirrors, r 5 and 15) the
 round ends at a smooth vertex whose cap plane (x = 4 or 16) is flush with a step face of the cheek. scx's `add_cap`
@@ -69829,3 +69893,22 @@ booleans corpus run: 3.048538e12 -> 3.048494e12 instructions (noise). booleans p
 1048 -> 1049 clean, no other change; corpus and rig unchanged.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## fast-mode-5 port slice 1 as built (12-06, area-fast-mode-5-1): fast-mode-4 slice 2 landed on BOP1-1's tube (PF2481)
+
+fast-mode-4 slice 2 (given trims deferred under `Proofs::Defer`) rebased onto PF2240 (BOP1-1), which
+holds a given trim to the edge's reach plus the face's own tolerance (`Draft::fitted_loops_in_face`, the
+pin's Edge test 13 tube) rather than plus the zone. The deferral now uses that same tube: a trim seen at
+most `s` off its edge, with `2 s` within `re + face`, records `2 s` as `Deferred { PcurveEdgeGap }`; seen
+nearer the tube, or off it, it is searched as under Prove, so a `PastReach` refusal is always proved.
+Under Prove `given_bound` is main's (the Defer branch reads a flag that is false; the tube is computed
+once, as on main). Test: `pcurve::a_given_pcurve_under_defer_states_twice_what_it_saw` now asserts the
+tube (deferred to 0.45 of it, proved at 0.6 and 0.75 of it, refused at 1.5 of it alike under both
+modes) and a face tolerance of three zones widening the tube for the deferral as for the proof.
+Removed: none. Checks: scx-brep, scx-import-sc and scx-boolean tests pass; pin_tests_booleans_progress
+passes under Prove and under forced Defer (the writer's Proofs forced to Defer at every caller, for the
+measurement only). Op-only cost (booleans_corpus_progress, instructions:u, the check's findings
+skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10.10%; fast-mode-4's
+-10.05% on the zone rule).
+sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
+work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.

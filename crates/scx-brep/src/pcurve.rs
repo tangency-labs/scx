@@ -824,6 +824,10 @@ impl Draft {
             Sense::Reversed => view.end(),
         }
         .map(|v| (v.point(), reach(v.accuracy(), zone)));
+        let proofs = match &*mode {
+            Mode::Fit(f) => f.proofs,
+            _ => Proofs::Prove,
+        };
         let given = match &*mode {
             Mode::Fit(f) => f
                 .given
@@ -849,7 +853,7 @@ impl Draft {
                     _ => None,
                 };
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
-                    let bound = given_bound(g, surface, curve, interval, (zone, face), re)?;
+                    let bound = given_bound(g, surface, curve, interval, (zone, face), re, proofs)?;
                     (g.pcurve.clone(), false, bound, None)
                 } else {
                     let exact = pcurve_standing(curve, surface, interval, res);
@@ -921,8 +925,15 @@ impl Draft {
                                 return Err(refusal(edge, cause, re));
                             };
                             if let Some(g) = given {
-                                let bound =
-                                    given_bound(&g, surface, curve, interval, (zone, face), re)?;
+                                let bound = given_bound(
+                                    &g,
+                                    surface,
+                                    curve,
+                                    interval,
+                                    (zone, face),
+                                    re,
+                                    proofs,
+                                )?;
                                 (g.pcurve, false, bound, None)
                             } else {
                                 let rec =
@@ -1935,6 +1946,14 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
 /// `re` plus `face`, the face's own tolerance (the zone where its caller states none,
 /// [`Draft::fitted_loops_in_face`]): a trim whose image stands off the curve past the edge's
 /// own reach but inside that tube is taken, with its certified gap as its bound.
+///
+/// Under [`Proofs::Defer`] (the fitting writer's, [`Draft::fitted_loops`]) a trim whose curve is
+/// seen at most `s` from it ([`seen_gap`]), with `2 s` within that same tube, states `2 s` recorded
+/// `Deferred { PcurveEdgeGap }` and skips the search, as the pin's Certify Geometry off mode
+/// leaves twice the sampled distance (`sampled_trim_raise_distance`, #27716). A trim seen
+/// nearer the tube, or off it, is searched as under Prove, so a `PastReach` refusal is
+/// always proved.
+#[allow(clippy::too_many_arguments)]
 fn given_bound(
     g: &Given,
     surface: &Surface,
@@ -1942,17 +1961,73 @@ fn given_bound(
     interval: Extent1d,
     (zone, face): (f64, f64),
     re: f64,
+    proofs: Proofs,
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     if g.bound.is_some() {
         return Ok(g.bound.clone());
     }
     let tube = re + face;
+    if matches!(proofs, Proofs::Defer)
+        && let Some(seen) = seen_gap(surface, &g.pcurve, curve, interval)
+        && 2.0 * seen <= tube
+    {
+        return Ok(Accuracy::new(Length::from_mm(2.0 * seen)).map(|acc| {
+            Arc::new(Recorded {
+                acc,
+                basis: Basis::Deferred {
+                    owed: Owed::PcurveEdgeGap,
+                },
+            })
+        }));
+    }
     match standing_of(&g.pcurve, curve, surface, interval) {
         Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, tube),
         Standing::Near => {
             standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, tube).map(certified)
         }
     }
+}
+
+/// Samples [`seen_gap`] takes in each span between the knots of the curve and its pcurve, as
+/// the fit's span certificate does (`EdgeGap::seen`).
+const SEEN_PER_SPAN: u32 = 16;
+
+/// Spans [`seen_gap`] reads at most; past it the trim is searched (proved).
+const SEEN_SPANS: usize = 512;
+
+/// The largest same-parameter distance `|S(p(t)) - C(t)|` seen at [`SEEN_PER_SPAN`] points
+/// inside each span of `interval` between the knots of `curve` and `pc` (the pin's
+/// `sampled_trim_gap` measures a trim the same way). A distance the trim is known to reach,
+/// never a bound. `None` for a distance not finite or more than [`SEEN_SPANS`] spans.
+fn seen_gap(surface: &Surface, pc: &Curve2, curve: &Curve, interval: Extent1d) -> Option<f64> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut breaks = vec![lo, hi];
+    if let Curve::Nurbs(n) = curve {
+        breaks.extend(n.knots().iter().copied());
+    }
+    if let Curve2::Nurbs(n) = pc {
+        breaks.extend(n.knots().iter().copied());
+    }
+    breaks.retain(|&k| k >= lo && k <= hi);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
+    if breaks.len() > SEEN_SPANS + 1 {
+        return None;
+    }
+    let mut most = 0.0_f64;
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        for i in 1..=SEEN_PER_SPAN {
+            let s = (f64::from(i) - 0.5) / f64::from(SEEN_PER_SPAN);
+            let t = a * (1.0 - s) + b * s;
+            let d = (surface.point(pc.point(t)) - curve.point(t)).length();
+            if !d.is_finite() {
+                return None;
+            }
+            most = most.max(d);
+        }
+    }
+    Some(most)
 }
 
 /// The largest gap `|S(p(t)) - C(t)|` that [`pcurve_of`]'s pcurve leaves on `surface` for a
