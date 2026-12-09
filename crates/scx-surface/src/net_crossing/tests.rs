@@ -55,16 +55,19 @@ fn a_line_through_a_nurbs_cylinder_is_refined_onto_it() {
     }
 }
 
-/// A line tangent to the cylinder has no proved crossing (the system is singular there),
-/// and one whose crossing lies past the curve's interval has none either.
+/// A line tangent to the cylinder, started off the net, has no proved crossing (the system
+/// is singular at the touch; started on the touch the start is answered as it stands, the
+/// caller routing only crossing hits here), and one whose crossing lies past the curve's
+/// interval has none either.
 #[test]
 fn a_tangent_line_or_a_crossing_past_the_interval_is_not_answered() {
     let net = net();
     let tangent =
         Curve::Line(Line::new(Point3::new(R, -3.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap());
     let interval = Extent1d::new(0.0, 6.0).unwrap();
+    // Started a tenth short of the touch (off the net), the solve meets the singular root.
     assert_eq!(
-        net_crossing(&tangent, interval, &net, 3.0, Point2::new(0.0, 0.0)),
+        net_crossing(&tangent, interval, &net, 2.9, Point2::new(0.0, 0.0)),
         None
     );
     let (o, d) = (Point3::new(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
@@ -74,4 +77,54 @@ fn a_tangent_line_or_a_crossing_past_the_interval_is_not_answered() {
     let start = Point2::new(R * core::f64::consts::PI, 0.0);
     assert_eq!(net_crossing(&line, short, &net, 2.5, start), None);
     assert!(net_crossing(&line, Extent1d::new(0.0, 4.0).unwrap(), &net, 2.9, start).is_some());
+}
+
+/// A pie net: a degree-1 sheet over the triangle (0, 0, 0), (1, 0, 0), (0, 1, 0), its `u = 0`
+/// row collapsed to the apex, where `S_v` vanishes and the solve's system is singular.
+fn pie() -> NurbsSurface<3> {
+    let k1 = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    NurbsSurface::new(
+        k1(),
+        k1(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// A line through a pie net's apex, started there (a hit a reading placed on the net, as at
+/// a weld's pie corner): the start lies on the net, so it is the crossing, with its bound the
+/// start's distance from the net (0 within its enclosure), though the solve has no footing at the apex. A start a
+/// tenth off the net is not taken as it is.
+#[test]
+fn a_start_already_on_the_net_is_the_crossing_even_at_a_collapsed_row() {
+    let net = pie();
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0)).unwrap());
+    let interval = Extent1d::new(0.0, 2.0).unwrap();
+    let got = net_crossing(&line, interval, &net, 1.0, Point2::new(0.0, 0.5)).unwrap();
+    assert_eq!(got.t, 1.0);
+    assert_eq!(got.uv, Point2::new(0.0, 0.5));
+    assert_eq!(got.point, Point3::new(0.0, 0.0, 0.0));
+    assert!(got.bound <= 1e-15, "bound {}", got.bound);
+    // The start past the interval is none of the curve's.
+    assert_eq!(
+        net_crossing(
+            &line,
+            Extent1d::new(0.0, 0.5).unwrap(),
+            &net,
+            1.0,
+            Point2::new(0.0, 0.5)
+        ),
+        None
+    );
+    // Off the net by 0.1: the start is no crossing as it stands.
+    let off = net_crossing(&line, interval, &net, 0.9, Point2::new(0.0, 0.5));
+    assert!(off.is_none_or(|x| x.t != 0.9), "{off:?}");
 }

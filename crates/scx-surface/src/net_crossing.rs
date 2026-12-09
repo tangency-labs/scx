@@ -73,10 +73,33 @@ fn system(net: &NurbsSurface<3>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(
     (ok(&f) && ok(&su) && ok(&sv) && ok(&minus)).then_some((f, [su, sv, minus]))
 }
 
+/// The diagonal of the box of `net`'s control points (`nurbs_invert`'s size of the problem).
+fn diagonal(net: &NurbsSurface<3>) -> f64 {
+    let (lo, hi) = net.points().points().iter().fold(
+        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+        |(lo, hi), p| {
+            let [a, b, c] = *p;
+            (
+                [lo[0].min(a), lo[1].min(b), lo[2].min(c)],
+                [hi[0].max(a), hi[1].max(b), hi[2].max(c)],
+            )
+        },
+    );
+    let [x, y, z] = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    (x * x + y * y + z * z).sqrt()
+}
+
 /// The crossing of `curve` (over `interval`) with `net` nearest the start `(t, uv)`, proved
 /// by Krawczyk's test (module docs). `None` where Newton does not settle, the system is
 /// singular at its root (a tangent contact), the proved box's `t` lies wholly past
 /// `interval`, or the box is not proved.
+///
+/// A start whose curve point lies on the net at `uv` within the gap a certified foot is
+/// known to (`GAP_REL` of the control net's diagonal, as `Surface::invert` proves it) is the
+/// crossing's place already: no solve places it closer than the foot that gave `uv`, and the
+/// answer is the start, its bound that enclosed distance. This is decided before any solve,
+/// from the start alone; it is where the solve has no footing too (a start at a net's pole
+/// or on a collapsing side, where `S_u` or `S_v` vanishes and the system is singular).
 #[must_use]
 pub fn net_crossing(
     curve: &Curve,
@@ -89,6 +112,21 @@ pub fn net_crossing(
     let o = [start.x, start.y, start.z];
     if !o.iter().all(|c| c.is_finite()) {
         return None;
+    }
+    // perf: one enclosure of the system at the start, and one pass over the control points.
+    let (f0, _) = system(net, curve, &[uv.x, uv.y, t].map(Ivl::from), o)?;
+    let off = f0
+        .iter()
+        .fold(0.0_f64, |m, x| m + x.mag() * x.mag())
+        .sqrt()
+        .next_up();
+    if off <= crate::nurbs_invert::GAP_REL * diagonal(net) {
+        return (t >= interval.min() && t <= interval.max()).then_some(NetCrossing {
+            t,
+            uv,
+            point: start,
+            bound: off,
+        });
     }
     let at = |y: [f64; 3]| -> Result<Linearised<3>, Infallible> {
         Ok(system(net, curve, &y.map(Ivl::from), o)
