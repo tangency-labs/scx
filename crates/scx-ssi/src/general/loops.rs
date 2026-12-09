@@ -131,8 +131,11 @@
 //! inside it and is answered as before. Halving comes first because a pair the solve cannot
 //! finish spends the whole trial before anything else can drop it: the walls of a bent tube
 //! and its bore (`968-loft-hollow-elbow`, row PF700) are dropped in a few parts each, after
-//! 256 boxes of the trial when the trial ran first. A crossing pair pays the halving's tries
-//! before its solve. The trial and the halving are choices of method, not caps: what is
+//! 256 boxes of the trial when the trial ran first. A pair where a descent finds a point of
+//! each piece within the coincidence of the other's ([`Survey::meet`], row SD288) is not
+//! halved: no part holding the two points is ever proved apart, so halving could only fail,
+//! after its tries; a crossing pair the descent does not meet pays them before its solve.
+//! The trial, the descent and the halving are choices of method, not caps: what is
 //! answered never depends on them.
 //!
 //! # Split before the sweep
@@ -868,6 +871,101 @@ impl<'s> Survey<'s> {
         Ok(true)
     }
 
+    /// Whether a point of each piece of `pair` is found within the coincidence of the other's:
+    /// Gauss-Newton on `S_A(u, v) - S_B(s, t)` from the pieces' middles (the least-norm step
+    /// of the three equations in four unknowns, each step clamped into the pieces' uv), until
+    /// the certified distance between the two points (interval jets, rounded up) is at most
+    /// the coincidence, or a step fails to halve the residual [`PATIENCE`] times in a row, or
+    /// leaves the point where it is, or after [`DESCENT`] steps. One unit per step.
+    ///
+    /// `true` is a proof that [`Survey::apart_by_halving`] cannot prove the pair apart: every
+    /// proof of [`Candidates::apart`] and [`Candidates::apart_along`] drops a pair only when
+    /// its pieces are apart by more than the coincidence in the reals, and every part halving
+    /// makes holds the part of each piece that holds its point, so that part pair is never
+    /// dropped. It is decided first because it costs a few jets where halving a crossing pair
+    /// takes its [`APART_NODES`] tries, each a NURBS split (row SD288). `false` proves nothing:
+    /// halving runs as before.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    fn meet(&self, p: &PiecePair, budget: &mut Budget, stop: &Stop) -> Result<bool, SsiError> {
+        let [sa, sb] = self.surfaces;
+        let tol = self.found.tolerance();
+        let rects = [
+            ivl_u(&p.a.uv),
+            ivl_v(&p.a.uv),
+            ivl_u(&p.b.uv),
+            ivl_v(&p.b.uv),
+        ];
+        let mut x = rects.map(Ivl::mid);
+        let mut last = f64::INFINITY;
+        let mut slow = 0_usize;
+        for _ in 0..DESCENT {
+            budget.charge(1)?;
+            stop.check()?;
+            let (Some(pa), Some(pb)) = (
+                Patch::at(sa, Point2::new(x[0], x[1])),
+                Patch::at(sb, Point2::new(x[2], x[3])),
+            ) else {
+                return Ok(false);
+            };
+            let (Some(ja), Some(jb)) = (
+                pa.jet(Ivl::from(x[0]), Ivl::from(x[1])),
+                pb.jet(Ivl::from(x[2]), Ivl::from(x[3])),
+            ) else {
+                return Ok(false);
+            };
+            let d = ja.p - jb.p;
+            if d.norm().hi <= tol {
+                return Ok(true);
+            }
+            let f = mid(d);
+            let residual = f.dot(f);
+            if residual > 0.5 * last {
+                slow += 1;
+                if slow >= PATIENCE {
+                    return Ok(false);
+                }
+            } else {
+                slow = 0;
+            }
+            last = last.min(residual);
+            // The Jacobian's columns: S_u, S_v, -T_s, -T_t.
+            let cols = [mid(ja.su), mid(ja.sv), -mid(jb.su), -mid(jb.sv)];
+            // J J^T (3 x 3, symmetric) by columns, with a Levenberg term as in `descend`.
+            let [mut m0, mut m1, mut m2] = cols.iter().fold([Vec3::ZERO; 3], |[a, b, c], k| {
+                [a + *k * k.x, b + *k * k.y, c + *k * k.z]
+            });
+            let scale = m0.x.max(m1.y).max(m2.z);
+            if !(scale.is_finite() && scale > 0.0) {
+                return Ok(false);
+            }
+            m0.x += 1e-12 * scale;
+            m1.y += 1e-12 * scale;
+            m2.z += 1e-12 * scale;
+            let m = [m0, m1, m2].map(|c| [c.x, c.y, c.z]);
+            let Some(inv) = m.inverse_of_columns() else {
+                return Ok(false);
+            };
+            // y = (J J^T)^-1 f, step = -J^T y.
+            let y = inv.map(|row| row[0] * f.x + row[1] * f.y + row[2] * f.z);
+            let mut moved = false;
+            for ((n, c), r) in x.iter_mut().zip(cols).zip(rects) {
+                let old = *n;
+                *n = (old - (c.x * y[0] + c.y * y[1] + c.z * y[2])).clamp(r.lo, r.hi);
+                if !n.is_finite() {
+                    return Ok(false);
+                }
+                moved |= (*n - old).abs() > 4.0 * f64::EPSILON * old.abs().max(1.0);
+            }
+            if !moved {
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+
     /// The children of `pair` with one piece halved in the uv direction whose partial along
     /// `t` spreads its range along `t` most (the mean-value form's width), each child kept
     /// unless [`Candidates::apart`] drops it; `None` when no piece can be halved there.
@@ -993,7 +1091,11 @@ impl<'s> Survey<'s> {
         // proved apart has no intersection, whatever critical points the solve would find,
         // and no valley either: a valley is two points of the pieces within the coincidence,
         // which no part proved apart (by more than the coincidence) can hold.
-        if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
+        // A pair with a point of each piece within the coincidence of the other's cannot be
+        // proved apart, so halving is not run on it (row SD288).
+        if !self.meet(p, budget, stop)?
+            && self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)?
+        {
             return Ok(Ok(None));
         }
         if let Some(c) = self.valley(p, pa, pb, [&ca, &cb], budget, stop)? {
@@ -2723,5 +2825,57 @@ mod tests {
         let mut budget = Budget::new(64);
         let r = sys.touch(&x, &start, floor, [tol, 2.0], &mut budget, &Stop::new());
         assert!(matches!(r, Ok(None)), "{r:?}");
+    }
+
+    /// The survey of two whole sheets over `[0, 1]^2`, accuracy and resolution `1e-9` mm.
+    fn survey_of<'s>(a: &'s Surface, b: &'s Surface, whole: &'s Extent2d) -> Survey<'s> {
+        let acc = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+        let mut budget = Budget::unlimited();
+        Survey::new(
+            a,
+            whole,
+            b,
+            whole,
+            [acc, acc],
+            res,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// Row SD288: the sloped flat sheet (`z = c + y / 2`) crosses the arched one (`z = 0.3
+    /// x^2 - 0.3`) for `c = -0.1` (along `y = 0.6 x^2 - 0.4`, inside both: closed form),
+    /// so [`Survey::meet`] finds a point of each within the coincidence, and halving, which
+    /// can then never prove the pair apart, is not run: the halving still answers `false`.
+    /// Two flat sheets `0.01` apart in `z` (`0.0089` square to them) hold no such point, so
+    /// `meet` answers `false` (their pieces, paired by hand: the slab proof drops the pair).
+    #[test]
+    fn a_crossing_pair_meets_and_a_parallel_pair_does_not() {
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (line, arch) = (flat(-0.1), arched());
+        let s = survey_of(&line, &arch, &whole);
+        let pairs = s.candidates().pairs().to_vec();
+        assert!(!pairs.is_empty());
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        for p in &pairs {
+            assert!(s.meet(p, &mut budget, &stop).unwrap(), "{p:?}");
+            let e = Vec3::new(0.0, 0.0, 1.0);
+            assert!(
+                !s.apart_by_halving(p, e, APART_NODES, &mut budget, &stop)
+                    .unwrap()
+            );
+        }
+        let (low, high) = (flat(0.0), flat(0.01));
+        let s = survey_of(&low, &high, &whole);
+        let found = s.candidates();
+        let p = PiecePair::new(
+            found.piece_of_a(whole).unwrap(),
+            found.piece_of_b(whole).unwrap(),
+        );
+        assert!(found.apart(&p));
+        assert!(!s.meet(&p, &mut budget, &stop).unwrap());
     }
 }

@@ -487,7 +487,7 @@ fn bounds_hold_each_kind_and_are_tight_for_the_conics() {
 }
 
 /// `Segment::split_at` and `part` (PF1591 B17, sheet metal's `Seg::split_at`): each piece is
-/// of its kind (a circle's an arc), the halves meet at `point_at(s)` and keep the given
+/// of its kind (a circle's an arc), the halves meet at `points().point(s)` and keep the given
 /// ends, and every piece's points lie on the segment where its parameter says (a
 /// hyperbola's piece, whose weights are put back in standard form, lies on the curve).
 #[test]
@@ -520,7 +520,7 @@ fn parts_keep_their_kind_and_lie_on_the_segment() {
         assert!(halves.is_some(), "{seg:?}");
         if let Some((a, b)) = halves {
             assert_eq!(a.end(), b.start());
-            assert_eq!(a.end(), seg.point_at(0.4));
+            assert_eq!(a.end(), seg.points().point(0.4));
             assert_eq!((a.start(), b.end()), (seg.start(), seg.end()));
         }
         assert_eq!(seg.part(0.0, 1.0), Some(seg));
@@ -528,9 +528,22 @@ fn parts_keep_their_kind_and_lie_on_the_segment() {
         assert!(seg.split_at(f64::NAN).is_none() && seg.part(0.5, 0.5).is_none());
         assert!(seg.part(-0.1, 0.5).is_none() && seg.part(0.5, 1.1).is_none());
     }
-    // a sliver of an arc whose ends round together is refused, never read as a whole turn
-    let arc = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    // a sliver of an arc whose ends round past each other is refused, never read as a whole
+    // turn: a quarter turn on from the start's angle, the float nearest pi/2, the plain point
+    // a hair further on reads that angle again, whose cosine (6.1e-17) puts it just before the
+    // start
+    let arc = Segment::arc(p(0.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0), Sense::Forward);
     assert!(arc.part(0.0, 1e-300).is_none());
+    // a sliver whose ends stay apart is that sliver (PF2583: the interval middle rounded its
+    // far end onto the start, so it was refused before), its length the share of the turn
+    let arc = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    let sliver = arc.part(0.0, 1e-300);
+    assert!(sliver.is_some_and(|s| {
+        s.start() == p(1.0, 0.0)
+            && s.end().x == 1.0
+            && s.end().y > 0.0
+            && s.length(0.0).is_some_and(|l| l.max() < 2e-300)
+    }));
 }
 
 /// `Segment::length` (PF1591 B22, sheet metal's `Seg::length`): an enclosure that holds each

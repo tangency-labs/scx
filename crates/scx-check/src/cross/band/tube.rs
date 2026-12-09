@@ -76,6 +76,10 @@ use scx_surface::Surface;
 
 use super::{Cut, Piece, WIDEST, axes};
 
+mod near;
+
+use near::Near;
+
 /// The most pieces, as a share of the count, that may drop from the tube at each end of the
 /// edge. A choice of method: the dropped ends are asked with the rest of the box.
 pub(super) const END_RUN: usize = 8;
@@ -400,10 +404,12 @@ impl Tube<'_> {
             }
         }
         let at = |k: usize| self.pcurve.enclose_over(cut(k), cut(k));
+        let dom = self.surface.domain();
+        let near = Near::new(&encl, &others, [dom.u.period(), dom.v.period()]);
         let mut kept: Vec<Option<(Piece, Extent2d)>> = Vec::with_capacity(n);
         for k in 0..n {
             budget.charge(1).map_err(|_| Spent)?;
-            kept.push(self.piece(k, n, &cut, &encl, &jets, &others, &at, far));
+            kept.push(self.piece(k, n, &cut, &encl, &jets, &others, &near, &at, far));
         }
         let first = kept.iter().position(Option::is_some);
         let last = kept.iter().rposition(Option::is_some);
@@ -441,6 +447,7 @@ impl Tube<'_> {
         encl: &[Extent2d],
         jets: &[Vec2<Ivl>],
         others: &[Extent2d],
+        near: &Near,
         at: &impl Fn(usize) -> Point2<Ivl>,
         far: &mut f64,
     ) -> Option<(Piece, Extent2d)> {
@@ -511,30 +518,16 @@ impl Tube<'_> {
         }
         // `H`: the box and the pcurve over `T`.
         let h = encl.get(lo..hi)?.iter().fold(b, |h, x| h.union(*x));
-        // No other piece of the boundary meets a segment (module doc).
+        // No other piece of the boundary meets a segment (module doc): the edge's own pieces
+        // outside `lo1..hi1` and the rest, and on a closed surface the lifts of the whole
+        // boundary by whole periods, the pcurve's own pieces in `T` included ("Closed
+        // surfaces"). Read through the grid of `near`: only the boxes that can meet `H`.
         let clear = |x: &Extent2d| {
             let gx = g_of(*x, d, self.sense);
             x.are_disjoint(&h, 0.0) || gx.hi < gb.lo || gx.lo > gb.hi
         };
-        if !encl
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j < lo1 || *j >= hi1)
-            .all(|(_, x)| clear(x))
-            || !others.iter().all(clear)
-        {
+        if !near.all_clear(h, lo1..hi1, clear) {
             return None;
-        }
-        // On a closed surface, the lifts of the whole boundary by whole periods, the pcurve's
-        // own pieces in `T` included (module doc, "Closed surfaces").
-        let dom = self.surface.domain();
-        let periods = [dom.u.period(), dom.v.period()];
-        if periods.iter().any(Option::is_some) {
-            for x in encl.iter().chain(others) {
-                if !lifts(*x, h, periods)?.iter().all(clear) {
-                    return None;
-                }
-            }
         }
         // The face's own point test agrees that the far side holds no face point.
         let m = self.pcurve.point(0.5 * (cut(k) + cut(k + 1)));

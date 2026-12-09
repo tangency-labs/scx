@@ -15,6 +15,23 @@
 //! the other sign, or one still undecided when it can be split no more, refuses it. No
 //! angle is bounded: only the sign is proved.
 //!
+//! A torus piece the boxes above leave unsigned is read a second time about the axis turned
+//! to the piece (row `PF2562`). On a thin tube round a large core (major 500, minor 0.5) a
+//! box about the world axes is as wide as the piece's arc, and the field `|r| w - R r` over
+//! it holds zero long after the piece is narrower than the tube. So take a frame `e1` (the
+//! piece's middle, square to the axis), `e2 = z x e1`, `z`, and enclose `q = M w` row by row
+//! ([`Surface::range_along`]'s mean-value form; each row is linear in the point, so any
+//! vectors do). Then `|r|^2 = |w|^2 - (2 - |z|^2) h^2` with `h = q_3` and `|w|^2 = q^T (M
+//! M^T)^{-1} q`, the inverse held by `I - E` and the Neumann tail `|E|^2 / (1 - |E|)` (`E = M
+//! M^T - I`, rounding small), and the field is `(|r| - R) w + R h z`: its distance from the
+//! core is as wide as the piece's sagitta about the axis, not its arc. The given normal is
+//! met there with the piece's tight jet's `S_u x S_v` (its Taylor form met with its Bernstein
+//! form). Both are met with the first boxes, so a piece's sign is only ever added; a piece the
+//! first boxes call singular stays so. A torus piece is also split by its sagitta: halved
+//! across one side alone while its knot cell's bound on `|S_uu| du^2` (or `|S_vv| dv^2`),
+//! quartered at each halving, is more than four times the other's, else quartered; each side
+//! is still halved [`ANGLE_SPLITS`] times at most, so the last pieces are the same.
+//!
 //! Two exceptions, stated, each an unproved site that owes a tag. The first is
 //! [`Owed::SingularPiece`]: a piece of the last split whose forward box comes no farther from
 //! the zero vector than it is wide is not counted. Its points reach as near the kind's own
@@ -204,7 +221,20 @@ pub(super) fn opposed(
     // restricted net's sliver span there has no finite enclosure); it owes
     // `Owed::UnreadSpan` (module docs)
     let wide = |c: &[f64; 2], lo: f64, hi: f64| c[1] - c[0] > f64::EPSILON * lo.abs().max(hi.abs());
-    let mut stack: Vec<(Extent2d, usize)> = Vec::new();
+    // a torus piece's sagitta along u and v (its knot cell's bound on `|S_uu| du^2` and
+    // `|S_vv| dv^2`, a quarter of it each time that side is halved), so a piece bent far more
+    // along one side is halved across that side alone (module docs); `None` for another kind
+    let lengths = |r: &Extent2d| -> Option<[f64; 2]> {
+        if !matches!(forward, Forward::Torus { .. }) {
+            return None;
+        }
+        let j = given.jet_over(*r)?;
+        let (lo, hi) = (r.min(), r.max());
+        let (du, dv) = (hi.x - lo.x, hi.y - lo.y);
+        let l = [j.suu.norm().hi * du * du, j.svv.norm().hi * dv * dv];
+        l.iter().all(|x| x.is_finite()).then_some(l)
+    };
+    let mut stack: Vec<(Extent2d, [usize; 2], Option<[f64; 2]>)> = Vec::new();
     let us = cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U)));
     let vs = cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V)));
     let mut unread = false;
@@ -220,15 +250,16 @@ pub(super) fn opposed(
     for x in xs {
         for y in &ys {
             if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
-                stack.push((r, 0));
+                stack.push((r, [0, 0], lengths(&r)));
             }
         }
     }
     let mut side: Option<bool> = None;
     let mut singular = false;
-    while let Some((r, depth)) = stack.pop() {
+    while let Some((r, splits, len)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let last = splits.iter().all(|&k| k >= ANGLE_SPLITS);
         match piece_sign(given, &r, forward, &poles) {
             Piece::Sign(neg) => {
                 if side.is_some_and(|s| s != neg) {
@@ -237,11 +268,9 @@ pub(super) fn opposed(
                 side = Some(neg);
             }
             // the kind's own singular set, not counted: owes `Owed::SingularPiece` (module docs)
-            Piece::Singular if depth >= ANGLE_SPLITS => singular = true,
-            Piece::Undecided if depth >= ANGLE_SPLITS => return Ok(None),
-            Piece::Singular | Piece::Undecided => {
-                stack.extend(quarters(r).into_iter().map(|q| (q, depth + 1)));
-            }
+            Piece::Singular if last => singular = true,
+            Piece::Undecided if last => return Ok(None),
+            Piece::Singular | Piece::Undecided => stack.extend(split(r, splits, len)),
         }
     }
     let owed = [(unread, Owed::UnreadSpan), (singular, Owed::SingularPiece)]
@@ -294,16 +323,132 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
     let Some(b) = given.box_over(*r) else {
         return Piece::Undecided;
     };
-    let f = forward.over(boxed(b));
-    match normal_sign(given, r, f, poles) {
-        Some(neg) => Piece::Sign(neg),
-        None if near_zero(f) => Piece::Singular,
-        None => Piece::Undecided,
+    let p = boxed(b);
+    let f = forward.over(p);
+    let n = given.normal_direction_over(*r);
+    if let Some(neg) = normal_sign(given, r, f, n, poles) {
+        return Piece::Sign(neg);
+    }
+    // a torus piece whose box about the world axes is wider than the tube: its field read
+    // about the axis turned to the piece (module docs), met with the first
+    if let Forward::Torus { o, z, big } = forward {
+        let turned = turned_torus(given, r, o, z, big, p).and_then(|t| meet(f, t));
+        // `S_u x S_v` from the piece's tight jet (its Taylor form met with its Bernstein
+        // form), met with the first; a procedural surface has none
+        let tight = given.jet1_over(*r).map(|j| j.su.cross(j.sv));
+        let n = match (n, tight) {
+            (Some(a), Some(b)) => meet(a, b),
+            (a, b) => a.or(b),
+        };
+        if let Some(neg) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
+            return Piece::Sign(neg);
+        }
+    }
+    // the singular set is read from the box about the world axes, as before the turned box
+    // (a piece it calls singular stays so; only signs are added)
+    if near_zero(f) {
+        Piece::Singular
+    } else {
+        Piece::Undecided
     }
 }
 
-/// The sign of the given normal over `r` against the field's box `f`, or `None`.
-fn normal_sign(given: &Surface, r: &Extent2d, f: Vec3<Ivl>, poles: &Poles) -> Option<bool> {
+/// A box holding a positive multiple of the torus field `|r| w - R r` (`R` is `big`, `w = p -
+/// o`, `r = w - z (w . z)`) at every point `p` of `given` over `r`, its distance from the
+/// axis read about the axis turned to the piece: module docs. `w` is the piece's box less
+/// `o`. `None` where the piece's middle lies on the axis or a range has no enclosure.
+fn turned_torus(
+    given: &Surface,
+    r: &Extent2d,
+    o: Point3,
+    z: Vec3,
+    big: f64,
+    p: Vec3<Ivl>,
+) -> Option<Vec3<Ivl>> {
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let w = p - iv(o.to_vec());
+    // the frame: `e1` towards the piece's middle square to the axis, `e2 = z x e1`, `z`
+    let c = w.map(Ivl::mid);
+    let e1 = (c - z * c.dot(z)).normalized()?.as_vec();
+    let rows = [e1, z.cross(e1), z];
+    // `q = M w`, each row's range over the piece (linear in the point: any vector will do)
+    let form = given.along_form(*r)?;
+    let mut q = [Ivl::from(0.0); 3];
+    for (qi, e) in q.iter_mut().zip(rows) {
+        *qi = form.range_along(e)? - iv(e).dot(iv(o.to_vec()));
+        if !qi.is_finite() {
+            return None;
+        }
+    }
+    // `|w|^2 = q^T (M M^T)^-1 q`, `(M M^T)^-1 = (I + E)^-1` held by `I - E` and a tail of
+    // at most `|E|^2 / (1 - |E|)` per entry (the Neumann series, `|E|` the row-sum norm)
+    let one = |i: usize, j: usize| Ivl::from(if i == j { 1.0 } else { 0.0 });
+    let mut i = 0;
+    let e = rows.map(|a| {
+        let mut j = 0;
+        let row = rows.map(|b| {
+            let d = iv(a).dot(iv(b)) - one(i, j);
+            j += 1;
+            d
+        });
+        i += 1;
+        row
+    });
+    let norm = e
+        .iter()
+        .map(|row| {
+            row.iter()
+                .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x.mag()))
+        })
+        .fold(0.0, |a: f64, s| a.max(s.hi));
+    if !(norm < 0.5) {
+        return None;
+    }
+    let tail = (Ivl::from(norm) * Ivl::from(norm) / (Ivl::from(1.0) - Ivl::from(norm))).hi;
+    let g = |x: Ivl, id: f64| Ivl::from(id) - x + Ivl::new(-tail, tail);
+    let [[e00, e01, e02], [_, e11, e12], [_, _, e22]] = e;
+    let (g00, g11, g22) = (g(e00, 1.0), g(e11, 1.0), g(e22, 1.0));
+    let (g01, g02, g12) = (g(e01, 0.0), g(e02, 0.0), g(e12, 0.0));
+    let sq = |x: Ivl| {
+        let s = x * x;
+        Ivl::new(s.lo.max(0.0), s.hi)
+    };
+    // `|r|^2 = |w|^2 - (2 - |z|^2) h^2`, `h = z . w = q[2]`, the `h^2` terms taken together
+    let zz = iv(z).dot(iv(z));
+    let two = Ivl::from(2.0);
+    let [x, y, h] = q;
+    let rr = g00 * sq(x)
+        + g11 * sq(y)
+        + (g22 - two + zz) * sq(h)
+        + two * (g01 * x * y + g02 * x * h + g12 * y * h);
+    let rho = Ivl::new(rr.lo.max(0.0), rr.hi).sqrt();
+    if !rho.is_finite() {
+        return None;
+    }
+    // `|r| w - R r = (|r| - R) w + R h z`
+    let big = Ivl::from(big);
+    Some(w * (rho - big) + iv(z) * (big * h))
+}
+
+/// The componentwise meet of two boxes each holding the same values; `None` where they miss
+/// (a box not finite).
+fn meet(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
+    let one = |a: Ivl, b: Ivl| {
+        let m = Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
+        (m.lo <= m.hi).then_some(m)
+    };
+    Some(Vec3::new(one(a.x, b.x)?, one(a.y, b.y)?, one(a.z, b.z)?))
+}
+
+/// The sign of the given normal over `r` against the field's box `f`, or `None`; `n` is
+/// [`Surface::normal_direction_over`] over `r`.
+fn normal_sign(
+    given: &Surface,
+    r: &Extent2d,
+    f: Vec3<Ivl>,
+    n: Option<Vec3<Ivl>>,
+    poles: &Poles,
+) -> Option<bool> {
     let sign = |n: Vec3<Ivl>| {
         let d = n.dot(f);
         if d.lo > 0.0 {
@@ -314,7 +459,7 @@ fn normal_sign(given: &Surface, r: &Extent2d, f: Vec3<Ivl>, poles: &Poles) -> Op
             None
         }
     };
-    if let Some(s) = given.normal_direction_over(*r).and_then(sign) {
+    if let Some(s) = n.and_then(sign) {
         return Some(s);
     }
     // along a pole side: the mean-value form (module docs); a piece on two is not read
@@ -360,14 +505,48 @@ fn boxed(b: Extent3d) -> Vec3<Ivl> {
     )
 }
 
-/// `r` quartered.
-fn quarters(r: Extent2d) -> Vec<Extent2d> {
+/// `r` split, with the times each side has been halved and its lengths: quartered, or
+/// halved across `u` (or `v`) alone where `r` is more than twice as long along it as along
+/// the other, or where the other has been halved [`ANGLE_SPLITS`] times. Without lengths
+/// it is quartered (both sides halved together, so both reach the last split at once).
+fn split(
+    r: Extent2d,
+    splits: [usize; 2],
+    len: Option<[f64; 2]>,
+) -> Vec<(Extent2d, [usize; 2], Option<[f64; 2]>)> {
+    let [su, sv] = splits;
+    let open = [su < ANGLE_SPLITS, sv < ANGLE_SPLITS];
+    let (along_u, along_v) = match len {
+        Some([lu, lv]) => match open {
+            [true, true] if lu > 4.0 * lv => (true, false),
+            [true, true] if lv > 4.0 * lu => (false, true),
+            [u, v] => (u, v),
+        },
+        None => (true, true),
+    };
     let (lo, hi, m) = (r.min(), r.max(), r.mid());
+    let xs: &[[f64; 2]] = if along_u {
+        &[[lo.x, m.x], [m.x, hi.x]]
+    } else {
+        &[[lo.x, hi.x]]
+    };
+    let ys: &[[f64; 2]] = if along_v {
+        &[[lo.y, m.y], [m.y, hi.y]]
+    } else {
+        &[[lo.y, hi.y]]
+    };
+    let splits = [su + usize::from(along_u), sv + usize::from(along_v)];
+    let len = len.map(|[lu, lv]| {
+        [
+            if along_u { lu / 4.0 } else { lu },
+            if along_v { lv / 4.0 } else { lv },
+        ]
+    });
     let mut out = Vec::with_capacity(4);
-    for x in [[lo.x, m.x], [m.x, hi.x]] {
-        for y in [[lo.y, m.y], [m.y, hi.y]] {
+    for x in xs {
+        for y in ys {
             if let Some(q) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
-                out.push(q);
+                out.push((q, splits, len));
             }
         }
     }

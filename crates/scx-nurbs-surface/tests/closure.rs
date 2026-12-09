@@ -23,6 +23,7 @@
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
+use scx_nurbs_surface::closure::join_lines;
 use scx_nurbs_surface::closure::{
     BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closes, closure, ends_within, join, knot_joins,
     periodic, third_join,
@@ -868,4 +869,98 @@ fn an_exact_length_takes_the_exact_period() {
         p.param_domain(ParamAxis::U),
         ParamDomain::periodic(1.0, 0.5).unwrap()
     );
+}
+
+/// A surface of three rows along u (degree 1, knots `0 0 1 2 2`, one interior knot at 1) and
+/// `cols` columns along v (`v_degree` on `v_knots`): row `i` of column `k` is `(i x_k, y_k,
+/// z_k)` with `x_k = 0` for a pole column (all three rows at one point) and `1` otherwise.
+/// An iso line along u at a v is a blend of the columns, a pole where it blends poles only.
+fn poled(v_degree: usize, v_knots: &[f64], cols: &[(bool, f64, f64)]) -> NurbsSurface<3> {
+    let rows: Vec<Vec<P>> = (0..3)
+        .map(|i| {
+            cols.iter()
+                .map(|&(pole, y, z)| [if pole { 0.0 } else { f64::from(i) }, y, z])
+                .collect()
+        })
+        .collect();
+    surface(
+        kv(1, &[0.0, 0.0, 1.0, 2.0, 2.0]),
+        kv(v_degree, v_knots),
+        &rows,
+        None,
+    )
+}
+
+/// The quadratic `0 0 0 1 1 2 2 2` in v: its value at `1` is the third column's, at `0` the
+/// first's, at `2` the fifth's, at `0.5` the blend `1/4, 1/2, 1/4` of the first three.
+const DOUBLED: [f64; 8] = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+
+/// The pin's `calculate_continuities` skips a degenerate iso line (one whose control box is
+/// within `EFF_ZERO`). With no line read yet and the sample before it tried, a line halfway
+/// back replaces it: the first column a pole (the line at `v = 0`) and the third one too (the
+/// line at the doubled knot `v = 1` is the third column), so the first two samples are
+/// poles and the line at `0.5`, a blend with the middle column, is read in their place; the
+/// last sample is read as itself.
+#[test]
+fn a_pole_at_the_first_two_breakpoints_reads_the_line_halfway_back() {
+    let s = poled(
+        2,
+        &DOUBLED,
+        &[
+            (true, 0.0, 0.0),
+            (false, 1.0, 0.5),
+            (true, 2.0, 0.0),
+            (false, 3.0, -0.5),
+            (false, 4.0, 0.0),
+        ],
+    );
+    assert_eq!(join_lines(&s, ParamAxis::U), [0.5, 2.0]);
+    // across the interior knot of u the line at 0.5 is read: straight, evenly spaced
+    let k = knot_joins(&s, ParamAxis::U);
+    assert_eq!(k.at, [(1.0, Some(Join::TOP))]);
+    assert_eq!(k.min, Some(Join::TOP));
+    // along v the samples are u's breakpoints 0, 1, 2: no pole among the lines along v
+    assert_eq!(join_lines(&s, ParamAxis::V), [0.0, 1.0, 2.0]);
+}
+
+/// A pole at a sample after a line has been read is skipped without a retry: the line
+/// halfway back is read only while nothing has been read yet.
+#[test]
+fn a_pole_at_a_middle_breakpoint_is_skipped_and_not_replaced() {
+    let s = poled(
+        1,
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+        &[(false, 0.0, 0.0), (true, 1.0, 1.0), (false, 2.0, 0.0)],
+    );
+    assert_eq!(join_lines(&s, ParamAxis::U), [0.0, 2.0]);
+    // the last sample a pole: the same, the lines before it read
+    let s = poled(
+        1,
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+        &[(false, 0.0, 0.0), (false, 1.0, 1.0), (true, 2.0, 0.0)],
+    );
+    assert_eq!(join_lines(&s, ParamAxis::U), [0.0, 1.0]);
+}
+
+/// When the line halfway back is a pole too (the first three columns all poles, so the blend
+/// at `0.5` is one) nothing is read at it; the next sample is then tried with the first
+/// sample's line already behind it. Every column a pole: no line is read, and the joins are
+/// unknown at the knot and at the minimum.
+#[test]
+fn poles_all_the_way_leave_no_line_to_read() {
+    let cols = [
+        (true, 0.0, 0.0),
+        (true, 1.0, 0.0),
+        (true, 2.0, 0.0),
+        (false, 3.0, 0.0),
+        (false, 4.0, 1.0),
+    ];
+    let s = poled(2, &DOUBLED, &cols);
+    assert_eq!(join_lines(&s, ParamAxis::U), [2.0]);
+    let all: Vec<_> = cols.iter().map(|&(_, y, z)| (true, y, z)).collect();
+    let s = poled(2, &DOUBLED, &all);
+    assert_eq!(join_lines(&s, ParamAxis::U), Vec::<f64>::new());
+    let k = knot_joins(&s, ParamAxis::U);
+    assert_eq!(k.at, [(1.0, None)]);
+    assert_eq!(k.min, None);
 }

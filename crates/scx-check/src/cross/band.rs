@@ -150,8 +150,11 @@
 //! (`corner::ball_size`), and the finest proved is taken. At a crease the faces part at first
 //! order and the run's asks find them apart anyway, as "Runs within the ball" has it; so too
 //! where they part within the rim's least ball (rig 16806's walls, left at their first count).
-//! Decided from the sides, not after a refusal. Only where both sides are floored: one
-//! floored side beside a provable one is asked whole as before. The accuracies are those
+//! Decided from the sides, not after a refusal. One slanted side beside a provable side
+//! band (row `PF2564`: 11429's upright round, its pcurve on the revolved face 0.149 mm off
+//! the box's side, the plane's side clean) gets a tube as wide as its own certified offset
+//! from the side, no chosen factor, and the provable side keeps its band; rig 16806's walls
+//! keep their verdicts. The accuracies are those
 //! measured again where they leave no band ("Measured edges", row `PF2436`): where that
 //! refit leaves room, `slanted` reads the refit accuracies, and floored tubes are still
 //! linked through their images where those lie closer than the two accuracies together;
@@ -976,7 +979,10 @@ fn laid_along<'a>(
         // pcurve's certified offset from the side at the speed across): where both sides are
         // so, every pair of pieces fails at every count (`proved`'s `floored`), so both get
         // tubes instead (row `PF1541`, below).
-        floored.push(slanted.then_some(tubed));
+        floored.push(slanted.then_some(tube::Tube {
+            reach: off,
+            ..tubed
+        }));
         // Past the edge's ends the band's points are no image's, and the pieces' slack would
         // hold that shortfall at any count (a triangle's side in its box). So where the edge
         // stops short of the side's ends by more than the allowance allows, the band is cut
@@ -1019,14 +1025,31 @@ fn laid_along<'a>(
     // perf: two tubes where the pair was asked whole, and at a smooth joint finer counts up
     // to MAX_FINER (rig 15513 942.4e9 -> 995.8e9 instructions, undecided 8 -> 4; 16806
     // 159.2e9 -> 158.2e9; docs/research/88 "check-undecided-14 slice 1").
-    let floored =
-        if let [Some(ta), Some(tb)] = <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
-            a.kind = Kind::Tube(ta);
-            b.kind = Kind::Tube(tb);
+    // A slanted side beside a provable side band (row `PF2564`, 11429's upright round: its
+    // pcurve on the revolved face 0.149 mm off the box's side, the plane's side clean) gets a
+    // tube as wide as its measured certified offset from the side, `off`, no chosen factor:
+    // the provable side keeps its band. Decided from the sides before any piece is cut.
+    // perf: row PF2564: a tube where the pair was asked whole.
+    let one_slanted = |t: &Option<tube::Tube<'_>>, other: &Side<'_>| {
+        t.is_some() && matches!(other.kind, Kind::Side { .. })
+    };
+    let floored = match <[Option<tube::Tube<'_>>; 2]>::try_from(floored).ok()? {
+        [Some(ta), Some(tb)] => {
+            // Both floored: each keeps the crease's reach (above).
+            a.kind = Kind::Tube(tube::Tube { reach, ..ta });
+            b.kind = Kind::Tube(tube::Tube { reach, ..tb });
             true
-        } else {
+        }
+        [ta, None] if one_slanted(&ta, &b) => {
+            a.kind = Kind::Tube(ta?);
             false
-        };
+        }
+        [None, tb] if one_slanted(&tb, &a) => {
+            b.kind = Kind::Tube(tb?);
+            false
+        }
+        _ => false,
+    };
     Some(Laid {
         edge,
         curve,

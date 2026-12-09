@@ -86,6 +86,7 @@ mod segment_closest;
 mod segment_curve;
 mod segment_measure;
 mod segment_piece;
+mod segment_point;
 mod sketch_projection;
 pub mod spline;
 mod stack;
@@ -157,6 +158,7 @@ pub use segment::{
     circle_point, seam_axes, seam_axis,
 };
 pub use segment_measure::MAX_POLYLINE_PIECES;
+pub use segment_point::SegmentPoints;
 pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,

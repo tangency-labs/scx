@@ -3147,6 +3147,44 @@ fn smooth_net_joints_whose_band_pieces_meet_far_along_are_banded() {
     }
 }
 
+/// Row PF2564 slice 2: 11429's upright round at the 17 degree turn (call 6), whose edge E24
+/// on the revolved face F8 runs 0.149 mm off F8's box side while the plane F10's side is
+/// clean. Neither face is narrow or procedural, so the pair was asked whole and refused at
+/// the joint. The slanted side now gets a tube as wide as its certified offset beside the
+/// plane's side band (`band::laid_along`), and F8/F10 is decided.
+#[test]
+fn a_slanted_side_beside_a_provable_one_is_tubed() {
+    if !bt_corpus().is_dir() {
+        return;
+    }
+    let case = "11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1";
+    let cs: Vec<Call> = calls_in(&bt_corpus(), |n| n == case)
+        .into_iter()
+        .filter(|c| c.index == 6)
+        .collect();
+    let c = cs.first().expect("the call is in the blend-track corpus");
+    let read = scx_built(c, |body, _, _, cx, _| {
+        let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+            .map_err(|e| format!("check {e:?}"))?;
+        if !found.list.is_empty() {
+            return Err(format!("{}: {:?}", found.class.name(), found.list));
+        }
+        let joint = |u: &scx_check::Undecided| {
+            matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                if matches!((a.index(), b.index()), (8, 10) | (10, 8)))
+        };
+        if found.undecided.iter().any(joint) {
+            return Err(format!("undecided {:?}", found.undecided));
+        }
+        Ok(())
+    });
+    match read {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => panic!("{why}"),
+        Err(land) => panic!("{} {}", land.category(), land.why()),
+    }
+}
+
 /// Blend-track stand-ins (credit @dudedagger42) where scx built a wrong body and the pin
 /// refuses: each now refuses too. 20516 #3 (row `PF2366`): the 3x2 corner's crossing lies past
 /// the side face's 7.5r extension (the pin's `IntersectionEndsOffFace`); 20980 r4 #8 (row
