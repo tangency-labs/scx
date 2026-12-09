@@ -42,6 +42,14 @@
 //! one direction and negative along another, `f` changes sign about the corner: branches
 //! pass through it, a crossing ([`Contact::Crossing`]). Anything else is left undecided
 //! (a definite form refuses as an undecided one does).
+//!
+//! The branches through a crossing corner run out of it along its arms ([`Arm`], row
+//! PF2546): in each sector, the directions where the sector's leading form, read at the
+//! corner from the two quadrants' one-sided jets, is zero, kept where they lie inside the
+//! sector. An arc the march brings into the corner arrives along the arm nearest its way,
+//! with that arm's quadrants' uv velocities: one quadrant's form read for every sector (the
+//! smooth node's null directions) gives directions that no branch runs along in the other
+//! sectors, and the last span bent to them misses the seeds beside the branch.
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan2, hypot};
@@ -135,6 +143,16 @@ fn rounding(pa: Point3, pb: Point3) -> f64 {
         .map(|q| q.x.abs().max(q.y.abs()).max(q.z.abs()))
         .fold(0.0_f64, f64::max);
     1024.0 * f64::EPSILON * scale
+}
+
+/// A direction a branch runs out of a crossing corner along (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Arm {
+    /// Unit, in the common tangent plane, out of the corner.
+    pub(crate) d: Vec3,
+    /// The quadrant of each net the arm runs into: its sides about the corner, `u` then
+    /// `v`, as [`Surface::jet`] reads them.
+    pub(crate) sides: [[Approach; 2]; 2],
 }
 
 /// One quadrant of a net about its corner.
@@ -347,10 +365,10 @@ impl<'s> Corner<'s> {
         (!out.is_empty()).then_some((out, lines))
     }
 
-    /// How the surfaces meet at the corner (module docs), over the quadrants' boxes of
-    /// reach `r`.
-    pub(super) fn contact(&self, r: f64) -> Contact {
-        // Every knot line's ray of both nets, by angle.
+    /// The sectors the knot lines' rays of both nets cut the plane into, by angle: each
+    /// with its bounding rays (unit), its angle from the first and its bisector. A sector
+    /// of no width (two nets' rays along one line) or of a half turn or more is left out.
+    fn sectors(&self) -> Vec<Sector> {
         let mut rays: Vec<Vec2> = self
             .nets
             .iter()
@@ -358,7 +376,7 @@ impl<'s> Corner<'s> {
             .filter_map(|v| v.normalized().map(UnitVec2::as_vec))
             .collect();
         rays.sort_by(|p, q| atan2(p.y, p.x).total_cmp(&atan2(q.y, q.x)));
-        let (mut pos, mut neg) = (false, false);
+        let mut out = Vec::new();
         for (i, &lo) in rays.iter().enumerate() {
             let Some(&hi) = rays.get((i + 1) % rays.len()) else {
                 continue;
@@ -372,19 +390,40 @@ impl<'s> Corner<'s> {
                 continue;
             }
             // The bisector, the sector being less than a half turn.
-            let Some(m) = (lo + hi).normalized().map(UnitVec2::as_vec) else {
+            let Some(mid) = (lo + hi).normalized().map(UnitVec2::as_vec) else {
                 continue;
             };
-            let sector = Cone::ray(m);
+            out.push(Sector {
+                lo,
+                hi,
+                from: t0,
+                span,
+                mid,
+            });
+        }
+        out
+    }
+
+    /// The quadrant of `net` the sector of bisector `mid` lies in.
+    fn quadrant_in<'n>(net: &'n Net<'_>, mid: Vec2) -> Option<&'n Quadrant> {
+        let sector = Cone::ray(mid);
+        net.quads.iter().find(|q| sector.meets_sector(q.rays))
+    }
+
+    /// How the surfaces meet at the corner (module docs), over the quadrants' boxes of
+    /// reach `r`.
+    pub(super) fn contact(&self, r: f64) -> Contact {
+        let (mut pos, mut neg) = (false, false);
+        for sc in self.sectors() {
             let pick = |net: &Net<'_>| -> Option<[Ivl; 3]> {
-                let q = net.quads.iter().find(|q| sector.meets_sector(q.rays))?;
+                let q = Self::quadrant_in(net, sc.mid)?;
                 height_hessian_over(net.s, quadrant_box(net, q, r)?, self.frame)
             };
             let (Some(ha), Some(hb)) = (pick(&self.nets[0]), pick(&self.nets[1])) else {
                 return Contact::Undecided;
             };
             let mm = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
-            for d in [lo, m, hi] {
+            for d in [sc.lo, sc.mid, sc.hi] {
                 let (x, y) = (Ivl::from(d.x), Ivl::from(d.y));
                 let q = mm[0] * x * x + Ivl::from(2.0) * mm[1] * x * y + mm[2] * y * y;
                 pos |= q.lo > 0.0;
@@ -397,6 +436,129 @@ impl<'s> Corner<'s> {
             Contact::Undecided
         }
     }
+
+    /// The arms out of the corner (module docs): per sector, the zeros of its leading form
+    /// `d^T (H_A - H_B) d` read at the corner from the sector's quadrants
+    /// ([`hessian_at`]), kept where they lie inside the sector (to [`ARM_SLACK`] of its
+    /// rays: a zero on a knot line's ray is the same arm read from the sectors either side),
+    /// one arm per direction. An estimate, as the march's predictor is: the spans the arcs
+    /// make along them are proved, not the directions.
+    pub(super) fn arms(&self) -> Vec<Arm> {
+        let [e1, e2, _] = self.frame;
+        let mut out: Vec<Arm> = Vec::new();
+        for sc in self.sectors() {
+            let (Some(qa), Some(qb)) = (
+                Self::quadrant_in(&self.nets[0], sc.mid),
+                Self::quadrant_in(&self.nets[1], sc.mid),
+            ) else {
+                continue;
+            };
+            let (Some(ha), Some(hb)) = (
+                hessian_at(self.nets[0].s, self.nets[0].c, qa.sides, self.frame),
+                hessian_at(self.nets[1].s, self.nets[1].c, qb.sides, self.frame),
+            ) else {
+                continue;
+            };
+            let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+            for (x, y) in zeros(m) {
+                let off = (atan2(y, x) - sc.from).rem_euclid(2.0 * core::f64::consts::PI);
+                let inside =
+                    off <= sc.span + ARM_SLACK || off >= 2.0 * core::f64::consts::PI - ARM_SLACK;
+                let d = e1 * x + e2 * y;
+                if inside
+                    && !out
+                        .iter()
+                        .any(|a| a.d.dot(d) >= 1.0 - ARM_SLACK * ARM_SLACK)
+                {
+                    out.push(Arm {
+                        d,
+                        sides: [qa.sides, qb.sides],
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How far past a sector's rays, in angle, a zero of its form is still read as its arm
+/// ([`Corner::arms`]): the rounding of the angles, where a zero lies on a ray.
+const ARM_SLACK: f64 = 1e-9;
+
+/// A sector about the corner ([`Corner::sectors`]).
+#[derive(Clone, Copy, Debug)]
+struct Sector {
+    lo: Vec2,
+    hi: Vec2,
+    /// The angle of `lo`.
+    from: f64,
+    /// The angle from `lo` to `hi`.
+    span: f64,
+    /// The bisector.
+    mid: Vec2,
+}
+
+/// The unit directions `(x, y)` where `m0 x^2 + 2 m1 x y + m2 y^2` is zero, each both ways;
+/// none where the form is definite or zero.
+fn zeros([m0, m1, m2]: [f64; 3]) -> Vec<(f64, f64)> {
+    let disc = m1 * m1 - m0 * m2;
+    if disc.is_nan() || disc <= 0.0 {
+        return Vec::new();
+    }
+    let r = disc.sqrt();
+    // The stable pair of roots: `q` and the product's quotient.
+    let q = -(m1 + if m1 < 0.0 { -r } else { r });
+    let dirs = if m0.abs() >= m2.abs() {
+        // m0 x^2 + 2 m1 x + m2 = 0 with y = 1.
+        [(q / m0, 1.0), (m2 / q, 1.0)]
+    } else {
+        // m0 + 2 m1 y + m2 y^2 = 0 with x = 1.
+        [(1.0, q / m2), (1.0, m0 / q)]
+    };
+    let mut out = Vec::new();
+    for (x, y) in dirs {
+        let l = hypot(x, y);
+        if l.is_finite() && l > 0.0 {
+            out.push((x / l, y / l));
+            out.push((-x / l, -y / l));
+        }
+    }
+    out
+}
+
+/// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`
+/// at `c`, from the one-sided partials of the quadrant `sides` there (the point value of
+/// [`height_hessian_over`]'s enclosure); `None` where the partials cannot be read or the
+/// plane's coordinates are no chart there.
+fn hessian_at(
+    s: &Surface,
+    c: Point2,
+    sides: [Approach; 2],
+    [e1, e2, n]: [Vec3; 3],
+) -> Option<[f64; 3]> {
+    let j = s.jet::<2>(c, sides);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+    let (a11, a12, a21, a22) = (su.dot(e1), su.dot(e2), sv.dot(e1), sv.dot(e2));
+    let det = a11 * a22 - a12 * a21;
+    if det.is_nan() || det == 0.0 {
+        return None;
+    }
+    let inv = [a22 / det, -a12 / det, -a21 / det, a11 / det];
+    let (gu, gv) = (su.dot(n), sv.dot(n));
+    let y1 = inv[0] * gu + inv[1] * gv;
+    let y2 = inv[2] * gu + inv[3] * gv;
+    let sec = |d: Vec3| d.dot(n) - y1 * d.dot(e1) - y2 * d.dot(e2);
+    let (q11, q12, q22) = (sec(suu), sec(suv), sec(svv));
+    let (b11, b12, b21, b22) = (inv[0], inv[1], inv[2], inv[3]);
+    let row = |p: f64, q: f64| [p * q11 + q * q12, p * q12 + q * q22];
+    let (r1, r2) = (row(b11, b12), row(b21, b22));
+    let h = [
+        r1[0] * b11 + r1[1] * b12,
+        r1[0] * b21 + r1[1] * b22,
+        r2[0] * b21 + r2[1] * b22,
+    ];
+    h.iter().all(|x| x.is_finite()).then_some(h)
 }
 
 /// How far, in angle, the knot line of ray `k` of quadrant `q` bends from its ray
