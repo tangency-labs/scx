@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_curve::circle_gap::arc_gap;
 use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -924,6 +925,17 @@ fn unnamed_crossings(
 /// pin test of one weld's beads, a line edge of the tee along a straight cubic edge of the
 /// bead over 6 mm).
 ///
+/// Two circles that are one circle within the rounding of copies over the ranges searched
+/// ([`one_circle`]) are not searched either, for the same reason: they meet all along their
+/// overlap, a line of answers up to rounding, so no crossing there is isolated. Every answer
+/// is then part of that band: a stretch or point ending at an end of `g`'s arc, which is
+/// `g`'s vertex; or, where `g`'s arc covers the whole span, a stretch whose ends lie on
+/// `g` up to rounding, whose sides are no crossing (the refining search over one circle
+/// answers a stretch again, never one proved point). No contact can come of it, and the
+/// search was costly on a long overlap (`ladder/02-booleans/025-flush-chord-layers-joined`:
+/// two layered discs whose rims are arcs of one circle of radius 37, four searches of 12 to
+/// 17 ms each, all answered by `g`'s vertices; SD283).
+///
 /// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
 /// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
 /// Decided up front: the second search refines the stretch the first answered, and runs only
@@ -958,6 +970,9 @@ fn band_crossings(
     };
     let straight = rounding_of_copies(ops.size()).mm();
     if ec.line_within(*ei, straight).is_some() && gc.line_within(*gi, straight).is_some() {
+        return Ok(Vec::new());
+    }
+    if one_circle(ec, s.t, gc, *gi, straight) {
         return Ok(Vec::new());
     }
     // the plane both edges lie on: a plane face of one edge the other lies on by a span
@@ -1080,6 +1095,17 @@ fn band_crossings(
         ));
     }
     Ok(made)
+}
+
+/// Whether `a` over `ta` and `b` over `tb` are two circles that are one circle within `tol`
+/// over those ranges: each piece within `tol` of the other's circle, by the closed-form bound
+/// [`arc_gap`] (which reads the planes, centres and radii, its own rounding bounded). Both
+/// ways, so a short arc that only touches another circle is not taken for it.
+fn one_circle(a: &Curve, ta: Extent1d, b: &Curve, tb: Extent1d, tol: f64) -> bool {
+    let (Curve::Circle(ca), Curve::Circle(cb)) = (a, b) else {
+        return false;
+    };
+    arc_gap(ca, ta, cb) <= tol && arc_gap(cb, tb, ca) <= tol
 }
 
 /// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets
@@ -2394,5 +2420,78 @@ mod parts_tests {
         assert_eq!(read(0.1, 0.1, &mut budget), None);
         let at_edge = read(0.8, 1.0, &mut budget).unwrap();
         assert!(at_edge.length().mm() >= 1e-3, "{at_edge:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod band_tests {
+    use core::f64::consts::PI;
+
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::tol::rounding_of_copies;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::one_circle;
+
+    fn circle(c: Point3, r: f64, z: Vec3) -> Curve {
+        let frame = Frame::new(c, z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    fn arc(a: f64, b: f64) -> Extent1d {
+        Extent1d::new(a, b).unwrap()
+    }
+
+    /// SD283: two rims that are arcs of one circle (025-flush-chord-layers-joined's radius 37,
+    /// one made reversed and offset in angle) are one circle and are not band-searched; a
+    /// centre moved by 1e-9, a radius by 1e-9, a plane tilted by 1e-9 rad, a parallel plane
+    /// 1e-9 away, or a circle of another radius touching along a short arc, are not, and
+    /// keep the search.
+    #[test]
+    fn arcs_of_one_circle_are_one_circle_and_others_are_not() {
+        let o = Point3::new(0.0, 0.0, 1.2);
+        let tol = rounding_of_copies(37.0).mm();
+        let e = circle(o, 37.0, Vec3::Z);
+        let (te, tg) = (arc(3.5, 3.86), arc(0.0, 0.35));
+        // the same circle, turned about its axis: g's arc starts at angle 3.5 of e
+        let turned =
+            Frame::new(o, Vec3::Z, Vec3::new(fmath::cos(3.5), fmath::sin(3.5), 0.0)).unwrap();
+        let g = Curve::Circle(Circle::new(turned, Length::from_mm(37.0), Sense::Forward).unwrap());
+        assert!(one_circle(&e, te, &g, tg, tol));
+        assert!(one_circle(&g, tg, &e, te, tol));
+        // the same circle reversed
+        let rev = Frame::new(o, -Vec3::Z, Vec3::X).unwrap();
+        let back = Curve::Circle(Circle::new(rev, Length::from_mm(37.0), Sense::Forward).unwrap());
+        assert!(one_circle(
+            &e,
+            te,
+            &back,
+            arc(2.0 * PI - 3.86, 2.0 * PI - 3.5),
+            tol
+        ));
+        let apart = [
+            circle(Point3::new(1e-9, 0.0, 1.2), 37.0, Vec3::Z),
+            circle(o, 37.0 + 1e-9, Vec3::Z),
+            circle(o, 37.0, Vec3::new(1e-9, 0.0, 1.0)),
+            circle(Point3::new(0.0, 0.0, 1.2 + 1e-9), 37.0, Vec3::Z),
+            // radius 40 touching e from outside at angle 3.68 (inside: e lies within it)
+            circle(
+                o + Vec3::new(fmath::cos(3.68), fmath::sin(3.68), 0.0) * -3.0,
+                40.0,
+                Vec3::Z,
+            ),
+        ];
+        for g in &apart {
+            assert!(!one_circle(&e, te, g, te, tol), "{g:?}");
+            assert!(!one_circle(g, te, &e, te, tol), "{g:?}");
+        }
+        // a line is never a circle here
+        let line = Curve::Line(scx_curve::Line::new(o, Vec3::X).unwrap());
+        assert!(!one_circle(&e, te, &line, arc(0.0, 1.0), tol));
     }
 }
