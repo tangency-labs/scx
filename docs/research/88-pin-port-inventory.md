@@ -71030,3 +71030,27 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 `circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
+
+## blend-trim-sheet-1 slice 1 (12-06, area-blend-trim-sheet-1-1): PF1290 census, a cone wall over a chain (PF2558, PF2559; test and ledger only)
+
+Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of over three edges, StripBelowResolution), measured on main 703de1d27 against pin ba1011fe0d from the blessed count files (fillets, fillets_pin_tests, fillets_bt, blend_replay, rig) and the pin's records.
+
+| cause | pin built, scx refuses | both refuse |
+|---|---|---|
+| `RollWhy::Concave` | 0 | 8: 20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5 #7, #22, #25; pin tests pt-047fc483, pt-34d9b975, pt-42331184, pt-7dcd5abb, pt-a909e066 (the pin: too large) |
+| `RollWhy::Crowded` | 0 | 3: pt-39e5ba4f (the pin: no room); 3295 tripod, three concave and three convex edges |
+| `StripBelowResolution` | 0 | none; ported by blend-port1 slice 1 |
+| cone wall | 0 | none; built by blend-trim2 slice 1 and LB61-1 |
+
+- No other `blend_unrolled` cause has a pin-built gap. The rig line `fillets/24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5` reads pin=built from the app's trace, but the pin at ba1011fe0d refuses it (too large, 0.767). Its closed-form truth builds, so it is beyond the pin.
+- The rows these causes were split into are done: PF1545, PF2014, PF1986, PF2008, PF2009, PF1996, PF1997, PF2007.
+- **A cone wall over a chain of more than one edge** (the ledger's last item) is reachable in the pin.
+  - Case (`cone_wall.rs` `arc_wedge`): the trapezoid (0, 0) (5, 0) (7.5, 5) turned 0.4 rad about y, its slanted side run on by a tangent arc of radius 3 into an upright side. The start plane's chain is the ruling (cone), the arc (torus) and the upright (cylinder).
+  - The pin (ba1011fe0d, every SolidCraft fix) builds rounds and chamfers of 0.5 to 1.4 on two and three links valid. scx builds them at the pin's volumes to about 1e-12 relative, so these do not leave the cone.
+  - Equal chamfers 1.45, 1.5 and 1.55 leave the cone over the far side. A copy of the pin with two eprintlns added (no logic changed) shows `cliff_overflow` set and `trim_sheet_into` entered. All build valid: 83.620567186233, 82.151436122785 and 80.597403609715 on three links, 89.112481409796, 88.113873496501 and 87.057470433576 on two (body 100.256561562336).
+  - scx refuses those `Unrolled{Leaves, ConeWall{cause: None}}`, because `cone_wall::cone_wall` takes one link. Row PF2558 (ruled 12-09, route (2)): they go through `crease_sheet`, the pin's route, once PF101's steps 4-6 land. `cone_wall` is not generalised to a chain of runs, so one implementation carries the multi-support sheet.
+  - Rounds of 1.45 and up are refused by both (NoRoom). So is the single ruling's chamfer 1.5 (scx `Partway`, the pin TooLarge).
+  - Found beside it: the single ruling's round at r 1.1 to 1.3 refuses `Geom RibTrace Uncertified` on the torus at the end vertex (7.5, 5). The pin builds 1.1 and 1.2 valid (97.913501682191, 97.355522748269), and its 1.3 is invalid. Row PF2559.
+- `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
+- tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
