@@ -65934,3 +65934,20 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: `normal_on` reads up to one edge foot per edge of
   the face when a point misses the face's own coincidence (+30% on the test's op above; nothing
   on points on the face). solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-4 slice 3 as built (12-09, PF2329 S3: scx-bodyq tight boxes)
+
+- `scx_bodyq::tight` face box: the face's raw box grown by the face's own accuracy, joined
+  with each rim edge's box (grown by its own record) and each recorded end vertex's ball;
+  the body box (`whole`) likewise adds each recorded edge and vertex where it is, after the
+  faces. The old reader grew the whole face box by the rim's largest record on every side.
+  The search's cap (`FaceIn::margin`) still takes the rim growth back off `Face::bounding_box`,
+  which grows by the rim's records.
+- Test: scx-bodyq `tight_box::a_record_grows_the_tight_box_only_where_it_is` (unit cube, the
+  top edge along y = 0 recorded 1e-3: the top's and the body's boxes reach 1e-3 past that
+  edge, and the far side y = 1 stays within the zone; was 1e-3 on every side). Fails on the
+  old reader. Removed: none.
+- Cost (as slice 1): whole `tight_box::` 15,621,315,204 -> 15,621,585,356 (+0.002%); the new
+  test's op 1,637,554 -> 1,574,040.
+- sampled: none. retries: none. slow-downs: one memoized edge box per recorded rim edge and one
+  ball per recorded vertex (+0.002% on the file). solidcore bugs: none. pin-shape: none.
