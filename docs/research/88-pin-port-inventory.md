@@ -72030,6 +72030,21 @@ sampled: none. retries: none. slow-downs: none (less work on every case moved). 
   `Param`'s enclosures), `plain_ends_are_the_segments_own`. None removed.
 - retries: none. slow-downs: none (the change removes work). sampled: none. solidcore bugs: none.
   pin-shape: none (the pin's own plain evaluation, prepared once instead of per call).
+## union-edge-cost-1 slice 1 as built (12-09, area-sd36-1): SD36, a shared-basis copy proved along by its control points
+
+**Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36, row PF1471's newly built union). Remeasured on main 620cf7533e against the pin ba1011fe0d, op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op): scx 7.435e9, the pin 272.5e6 (27.3x; the 12-06 figure of 76x was against an older pin and main).
+
+**Cause.** 77% of the op was `Curve::proved_along` (the paired path, the pin's `curves_stay_within`), reached from `faceface::runs_along` and from `Curve::meetings` (the rims search and `contact::ef`). It ran 28 times; 13 of them bounded 1726 to 1997 pieces each (25,419 pieces in all), every one the same ellipse against itself: the plate's rim against the ring's inner rim (the same control points and weights read backwards, knots `t -> 4 - t`), a rim against its copy, and the plate's top rim against its section on the ring's wall (the same ellipse 1.6 up, its heights a few ulps apart). Each piece encloses both curves' first two derivatives over its stretch (about 290e3 instructions), and the enclosures cannot cancel the two curves' terms, so the second-order bound shrinks only as the piece does.
+
+**Fix (`scx_curve::proximity`).** A third bound on the paired path's first piece, the straight path from `from` to `to`: where the two curves are NURBS on one basis (the second's knots exactly a shift or a reversal of the first's, the same degree and weights to the bit, `Reparam::between`) and that map pairs the path's two ends exactly, the gap along the straight path is the NURBS of the paired control points' differences on that basis, so within the largest of them (convex hull; each bounded above in `Ivl`, nought for a point written twice). Where it is within the radius the path is proved with no pieces; otherwise the pieces are bounded as before. The bound is read on the first piece before any is halved, as the other two are: refinement by a stated bound, not a retry.
+
+Mapping: pin `solidcore-kernel curve::curves_stay_within` -> `scx_curve::Curve::proved_along` (unchanged mapping; scx adds a bound the pin does not have). Ledger unchanged.
+
+**Cost (op alone, as above).** 6848 #2: 7.435e9 -> 1.461e9 (5.1x less); the pin 272.5e6, now 5.4x. What is left: the general NURBS wall pair's sampled step (`scx_ssi::general::intersect_sampled`, 55%: the rim-curve trace through `intersect_curve_ranged` 32%, the rims search 20%, the field trace 14%) and `contact::ef`'s `intersect_curve_ranged` (29%). Other cases not measured (case-cost is the coordinator's batch); the added work is one knot, weight and control-point comparison per NURBS pair asked, none of it per piece.
+
+**Tests.** scx-curve `pt43_truth::one_curve_written_back_or_shifted_stays_with_itself` (the case's ellipse reversed, shifted and in place at radius 0; the plate rim against its ulp-apart section at 1e-12; ends the map does not pair and a control point 1e-3 off still bounded and refused). Removed: none.
+
+sampled: none. retries: none (a bound on the first piece, read before any piece is halved). slow-downs: none added (measured 6848 #2 only, above). solidcore bugs: none. pin-shape: none.
 
 ## band-lifts-1 slice 1 as built (12-06, area-band-lifts-1-1): a tube piece reads only the boundary near it (PF2579, SD295)
 

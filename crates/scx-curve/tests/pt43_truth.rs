@@ -557,3 +557,83 @@ fn a_path_not_finite_proves_nothing() {
     assert!(!along(&a, &a, [0.0, 0.0], [1.0, 1.0], f64::INFINITY));
     assert!(!along(&a, &a, [0.0, 0.0], [1.0, 1.0], -1.0));
 }
+
+/// The ellipse of SolidCraft #6848 (semi-axes 28.4 and 15.2, four rational quadratic
+/// quarters over `[0, 4]`), from `(28.4, 0)` round anticlockwise or, `back`, clockwise.
+fn ellipse(back: bool, shift: f64) -> Curve {
+    let w = FRAC_1_SQRT_2;
+    let mut pts = vec![
+        [28.4, 0.0, 0.0],
+        [28.4, 15.2, 0.0],
+        [0.0, 15.2, 0.0],
+        [-28.4, 15.2, 0.0],
+        [-28.4, 0.0, 0.0],
+        [-28.4, -15.2, 0.0],
+        [0.0, -15.2, 0.0],
+        [28.4, -15.2, 0.0],
+        [28.4, 0.0, 0.0],
+    ];
+    if back {
+        pts.reverse();
+    }
+    let weights = vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0];
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0]
+        .iter()
+        .map(|k| k + shift)
+        .collect();
+    let n = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, Some(weights)).unwrap();
+    Curve::Nurbs(Arc::new(n))
+}
+
+/// SD36: one ellipse written twice, the second traced back or its knots shifted, stays with
+/// itself along the path its map pairs, to any radius (the gap is nought point for point);
+/// the bounded pieces took ~2000 per proof at `1e-5`. A copy with its points rounded apart
+/// stays within their largest gap; ends the map does not pair are bounded as before, and a
+/// copy one control point off by more than the radius is not proved.
+#[test]
+fn one_curve_written_back_or_shifted_stays_with_itself() {
+    let a = ellipse(false, 0.0);
+    let back = ellipse(true, 0.0);
+    let shifted = ellipse(false, -4.0);
+    assert!(along(&a, &back, [0.0, 4.0], [4.0, 0.0], 0.0));
+    assert!(along(&back, &a, [1.0, 3.0], [2.5, 1.5], 0.0));
+    assert!(along(&shifted, &a, [-4.0, 0.0], [-0.0, 4.0], 0.0));
+    assert!(along(&a, &a, [0.5, 0.5], [3.0, 3.0], 0.0));
+    // traced the same way round, the reversed copy is the other side of the ellipse
+    assert!(!along(&a, &back, [1.0, 1.0], [3.0, 3.0], 1e-5));
+    // the same ends one way round, the pieces bounded as before: the whole ellipse against
+    // a half of its reversal parts at once
+    assert!(!along(&a, &back, [0.0, 4.0], [4.0, 2.0], 1e-5));
+    let mut moved = ellipse(true, 0.0);
+    if let Curve::Nurbs(n) = &mut moved {
+        let mut pts = n.points().to_vec();
+        pts[4][1] += 1e-3;
+        let w = n.weights().map(<[f64]>::to_vec);
+        *n = Arc::new(NurbsCurve::new(n.knot_vector().clone(), pts, w).unwrap());
+    }
+    assert!(!along(&a, &moved, [0.0, 4.0], [4.0, 0.0], 1e-6));
+    // the plate's top rim against its section on the ring's wall: the same ellipse 1.6 up,
+    // its heights a few ulps apart
+    let lift = |c: &Curve, dz: &[f64]| {
+        let Curve::Nurbs(n) = c else { unreachable!() };
+        let pts = n
+            .points()
+            .iter()
+            .zip(dz)
+            .map(|(p, d)| [p[0], p[1], 1.6 + d])
+            .collect();
+        let w = n.weights().map(<[f64]>::to_vec);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(n.knot_vector().clone(), pts, w).unwrap(),
+        ))
+    };
+    let rim = lift(&a, &[0.0; 9]);
+    let section = lift(
+        &back,
+        &[
+            4.4e-16, 2.2e-16, 0.0, -2.2e-16, 0.0, 2.2e-16, 4.4e-16, 6.7e-16, 4.4e-16,
+        ],
+    );
+    assert!(along(&section, &rim, [0.0, 4.0], [4.0, 0.0], 1e-12));
+    assert!(along(&rim, &section, [0.0, 4.0], [4.0, 0.0], 1e-12));
+}
