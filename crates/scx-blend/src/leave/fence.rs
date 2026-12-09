@@ -15,7 +15,7 @@
 //! | plane | line in the plane | the plane through the line holding the plane's normal |
 //! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
-//! | NURBS extrusion | a ruling (line along the sweep) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
+//! | NURBS extrusion | a ruling (line along the sweep, or a straight spline: row PF2410) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
 //!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
@@ -81,9 +81,8 @@ pub(super) fn fence(
     if let Surface::Nurbs(_) = support {
         // the plane through the ruling holding the normal, as a plane support's line below
         let n = ruling?;
-        let l = c.curve.as_line()?;
-        let d = l.direction().normalized()?.as_vec();
-        let f = Frame::new(l.origin(), d.cross(n), n)?;
+        let (o, d) = straight(c)?;
+        let f = Frame::new(o, d.cross(n), n)?;
         return Implicit::of(&Surface::Plane(Plane::new(f)));
     }
     let Surface::Plane(p) = support else {
@@ -262,13 +261,10 @@ pub(super) fn ruling_normal(
     let Surface::Nurbs(net) = support else {
         return Ok(None);
     };
-    let (Some(a), Some(l)) = (net.extrusion_within(c.accuracy), c.curve.as_line()) else {
+    let (Some(a), Some((_, d))) = (net.extrusion_within(c.accuracy), straight(c)) else {
         return Ok(None);
     };
-    let Some(d) = l.direction().normalized() else {
-        return Ok(None);
-    };
-    if d.as_vec().cross(a).length() > ALONG {
+    if d.cross(a).length() > ALONG {
         return Ok(None);
     }
     let [(_, p), (_, q)] = c.ends;
@@ -294,4 +290,18 @@ pub(super) fn ruling_normal(
     Ok(support
         .normal(foot.at, sides)
         .map(scx_num::math::UnitVec3::as_vec))
+}
+
+/// Candidate `c`'s edge as a line, a point on it and its unit direction: a line, or a spline
+/// whose control points lie on its chord to the edge's accuracy and run one way, as a
+/// blend's rail or seam is (row PF2410; the plane support's reading, rows PF898 and PF2002).
+fn straight(c: &Candidate<'_>) -> Option<(scx_num::vector3d::Point3, Vec3)> {
+    if let Some(l) = c.curve.as_line() {
+        return Some((l.origin(), l.direction().normalized()?.as_vec()));
+    }
+    let Curve::Nurbs(_) = c.curve else {
+        return None;
+    };
+    let over = scx_num::extent1d::Extent1d::new(c.interval[0], c.interval[1])?;
+    c.curve.line_within(over, c.accuracy)
 }
