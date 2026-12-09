@@ -68886,3 +68886,27 @@ than an scx-idiom estimate type; see the report.
 - **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
+
+## PF2504 as built (12-06, area-brep-widen-1-1): a net's bound widens a gap's width once
+`standing_off` (scx-brep `pcurve.rs`), on a procedural surface read through its net (not exactly its net, gap not
+read by its definition, `2b` past `fine = zone/64`), asked `pcurve_edge_gap` for the width `fine + 2b` (PF960), and
+`pcurve_edge_gap` widens a width aim by `2b` again on the net path (`Aim::widened`, PF1648), so a straddling bracket
+could end `fine + 4b` wide. The widening that holds is PF1648's: it sits with the padding (each piece's bracket less
+and plus the net's bound) inside `pcurve_edge_gap`, which every caller shares, and its doc promises at most the width
+plus `2b`. PF960's predates it and became the duplicate. No other caller of `pcurve_edge_gap` adds the bound.
+- `standing_off` now asks `fine` (the `Aim::Decide` straddle width, and the re-search's `Aim::Width`), and re-searches
+  only a bracket wider than a search to `fine` ends at through the net (`fine + 2b`, rounded as `Aim::widened`
+  rounds). The bound stays certified: every bracket is still the net's gap less and plus the bound.
+- Reach, by a local probe printing both answers at each call: no case of the offset, blend, fillets, pcurve, taper,
+  rig, step, defeature, Booleans or cadir difftest groups reaches the branch (0 calls), nor any scx-offset or
+  scx-surface test run. Only `scx-brep pcurve::a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach` does: its
+  straddling gap past the zone goes from `[3.611e-5, 4.606e-5]` (9.95e-6 wide, past `fine + 2b` = 8.16e-6) to
+  `[3.611e-5, 4.414e-5]` (8.03e-6). Results only tighter; no case moves landing.
+- Test: that test now also bounds the refused bracket's width by `fine + 2b` and its recorded top by
+  `gap + fine + 2b` (was `gap + 2b + zone/32`); it fails with the old double widening.
+- Cost: on that test the straddling re-search reads 1025 points instead of 257 (three calls), the whole test
+  110.35M -> 354.39M instructions:u (one pinned core, three runs each, spread under 0.01%). The first, deciding search
+  is unchanged (257 and 5 points). No corpus case reaches it. Declared as a slow-down; no pin comparison (the pin has
+  no such search: scx's net bound is its own certification).
+- retries: none (the existing re-search for a bracket straddling the reach stays, asked narrower). sampled: none.
+  solidcore bugs: none. pin-shape: none.
