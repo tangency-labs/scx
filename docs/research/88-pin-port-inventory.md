@@ -69118,6 +69118,33 @@ Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_
 - **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## ssi-tube-flare-1 slice 1 as built (12-06, area-ssi-tube-flare-1): a seam tangency kept in its extent (PF2510)
+
+scx-only (the touch end, row PF1102, has no pin function; no ledger row moves). On
+offset-fit-cert-2 slice 2's knots, `offset_tube_flare` shelled 2 was refused `Unresolved` at
+`(98, -80, 92)`: the tube round's cylinder touches the flare's offset wall there, on the
+cylinder's seam, and the two branches cross. The field path refuses that square on main too;
+main got past it because `touch_end::contact_at` proved the crossing. On the new knots its
+Newton tangency came back at `u = -6e-14`, a rounding below the seam and outside the extent
+`[0, 2 pi r]`, and the containment test dropped it. `contact_at` now moves a tangency by whole
+periods of a periodic direction into the extent (`in_extent`): the same point, with no
+tolerance and no retry.
+
+Tests (added): `general::tests::seam_tangency::a_crossing_node_on_a_cylinder_s_seam_is_kept_in_its_extent`
+(the dumped pair, `pf2510_flare_two.txt`: one crossing node within 1e-5 of the closed form and
+four transversal branches on both surfaces) and
+`touch_end::tests::a_contact_on_a_sphere_s_seam_is_found_on_either_side_of_it`. Both fail
+without the fix. Changed: `cyl_torus::a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s`
+asserted the refusal at the cylinder-seam tangency `(0, 6, 0)`. It now answers, and the test
+checks the five crossings (`(0, 6, 0)` and `(+-4 sqrt 3, 4, +-2)`, four ends each) and every
+branch against both closed-form surfaces. Removed: none.
+
+Cost (instructions:u, best of 3): the seam pair goes from 12.54e9 (refused) to 17.91e9 (built:
+the march that runs once the node is proved). `knot_fork` two thick 1.1686e9 before and after;
+`knot_fork` stalling 13.6248e9 before, 13.6243e9 after. The scx-ssi suite takes 45.7 s against
+47.3 s on main (noise). With the fix under it, `offset_tube_flare` two thick builds on
+ed20123f3 (12.7 s), and six thick and the round's section still pass.
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## blend-rails-6 port slice 1 as built (12-09, PF1664 close-out; PF2526, PF2527 found)
 
 **Gap.** On main, PF1664's own cases and its later rows all build: cylinder, sphere,

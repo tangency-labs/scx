@@ -619,6 +619,7 @@ mod rim_seed;
 mod rims;
 mod saddles;
 mod seam_cut_span;
+mod seam_tangency;
 mod shared;
 mod tangent;
 mod tube_top;
