@@ -1905,6 +1905,20 @@ fn ready(
     let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
     let verts = (edge.start().id(), edge.end().id());
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
+    // row PF2402: at an end where a rail crossed a split of its own surface, the end faces
+    // are read round from the face across it, which the rail ends on
+    let split_faces = |end: usize| {
+        let mut faces = run.faces();
+        let planned = crate::corner::planned_of(plan, e);
+        for (j, slot) in faces.iter_mut().enumerate() {
+            if let Some(c) = planned.and_then(|p| p.split_cross(e, j))
+                && c.end == end
+            {
+                *slot = c.onto;
+            }
+        }
+        faces
+    };
     // each rail's run: from where it leaves (the certified window's middle), else the middle
     // of the trace's bracket where it met its face's boundary, else the traced end
     let mut runs = run.rails();
@@ -1946,7 +1960,7 @@ fn ready(
         let (Some(a), Some(b), Some(c)) = (leave(0, end), leave(1, end), plan.end_others(v)) else {
             return false;
         };
-        crate::corner::end_chain(body, &c, run.faces(), [a.onto(), b.onto()]).is_some()
+        crate::corner::end_chain(body, &c, split_faces(end), [a.onto(), b.onto()]).is_some()
     };
     // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     let mut capped = [false; 2];
@@ -2456,7 +2470,7 @@ fn ready(
         // edges
         let two = || {
             plan.end_others(v)
-                .and_then(|c| crate::corner::two_end_faces(body, &c, run.faces()))
+                .and_then(|c| crate::corner::two_end_faces(body, &c, split_faces(end)))
         };
         Ok(match (leave(0, end), leave(1, end), a, b) {
             (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => EndAt::Cut(v, a.onto()),
@@ -2465,7 +2479,7 @@ fn ready(
                 // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
                 // the cut crosses that face too
                 _ => match plan.end_others(v).and_then(|c| {
-                    crate::corner::end_chain(body, &c, run.faces(), [a.onto(), b.onto()])
+                    crate::corner::end_chain(body, &c, split_faces(end), [a.onto(), b.onto()])
                 }) {
                     Some((faces, edges)) => {
                         Chain::of(&faces, &edges).map_or(EndAt::Corner(v), |c| EndAt::Cuts(v, c))
@@ -2480,7 +2494,7 @@ fn ready(
             | (_, None, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. })
                 if on_end =>
             {
-                match (end_face(body, plan, v, run.faces()), two()) {
+                match (end_face(body, plan, v, split_faces(end)), two()) {
                     (Some(f), _) => {
                         // a rail that left its plane partway along across a smooth seam (its
                         // fence's crossing, row PF1143): the round runs off its face short of
@@ -2624,7 +2638,7 @@ fn ready(
         };
         let round = plan
             .end_others(v)
-            .and_then(|c| crate::corner::faces_round(body, &c, run.faces()));
+            .and_then(|c| crate::corner::faces_round(body, &c, split_faces(end)));
         matches!(kind, Some(CornerKind::End(_)))
             && round.is_some_and(|(round, _)| {
                 (0..2).any(|j| leave(j, end).is_some_and(|l| !round.contains(&l.onto())))
