@@ -17,7 +17,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Sphere, Surface};
 
-use super::{Fault, faults, stretch};
+use super::{Fault, faults, limit_normal, stretch};
 use crate::findings::TrimFault;
 
 /// The bilinear patch over the unit square spanning `x` along u by `y` along v.
@@ -373,4 +373,50 @@ fn a_corner_inside_a_zero_speed_stretch_is_sharp() {
     let [.., f] = &got[..] else { panic!("{got:?}") };
     assert_eq!(f.kind, TrimFault::Sharp, "{got:?}");
     assert!(f.at < a && f.value < f.tol, "{f:?}");
+}
+
+/// The biquadratic patch `(u^2, v^2, 0)` over the unit square: `S_u x S_v = (0, 0, 4uv)`
+/// vanishes at the corner `(0, 0)` and along both sides through it.
+fn pinched_corner() -> Surface {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let b = [0.0, 0.0, 1.0];
+    let pts = b
+        .iter()
+        .flat_map(|&x| b.iter().map(move |&y| [x, y, 0.0]))
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+    ))
+}
+
+/// Row `PF2421` (ruling 12-09): a face with no normal at an edge's end is read by its
+/// one-sided limit normal along the pcurve. Into the pinched corner along the diagonal the
+/// first term of `S_u x S_v` that does not vanish is `4 t^2` (order 2, within the patch's
+/// degree), and the limit is the patch's plane normal, read from either end of the pcurve;
+/// along the side `v = 0` every term vanishes, so there is no limit and the reading stays
+/// `None` (the caller's finding).
+#[test]
+fn a_limit_normal_is_read_along_the_pcurve_and_only_where_a_term_survives() {
+    let s = pinched_corner();
+    let line = |to: [f64; 2]| {
+        scx_curve::Curve2::Nurbs(Arc::new(curve(1, &[0.0, 0.0, 1.0, 1.0], &[[0.0, 0.0], to])))
+    };
+    let whole = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let n = limit_normal(&s, &line([1.0, 1.0]), whole, 0.0).expect("a limit along the diagonal");
+    assert!(
+        n.as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-12,
+        "{n:?}"
+    );
+    // the same corner from the far end of a pcurve running into it
+    let back = scx_curve::Curve2::Nurbs(Arc::new(curve(
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[[1.0, 1.0], [0.0, 0.0]],
+    )));
+    let m = limit_normal(&s, &back, whole, 1.0).expect("a limit from the far end");
+    assert!(
+        m.as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-12,
+        "{m:?}"
+    );
+    assert_eq!(limit_normal(&s, &line([1.0, 0.0]), whole, 0.0), None);
 }

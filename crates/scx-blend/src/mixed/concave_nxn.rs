@@ -156,18 +156,6 @@ pub enum ConcaveNxNStep {
     },
     /// Two of the corner's points coincide.
     NoRoom,
-    /// `K` is a chamfer: the pin's rail-rail interpolation for a `Linear` opposite edge is the
-    /// line between the mates (`calc_rail_rail_interpolation`'s `create_line_segment`), and
-    /// its concave N x N corner then tests the line's side at the corner vertex
-    /// (`test_rail_rail_interpolation_curve`), whose unitize of the line's zero curvature
-    /// refuses: the pin refuses every such corner on a plane `T` (row `PF1288`; docs/12
-    /// `concave-nxn-chamfer-k-refuses`). On a curved `T` the pin's line is drawn in `T`'s
-    /// parameters and lifted, so it bends and the pin builds; scx does not build it yet (row
-    /// `PF2421`). Decided up front from the asks.
-    ChamferK {
-        /// `K`'s edge.
-        edge: EdgeId,
-    },
     /// `T` is procedural and its definition has no NURBS image over the corner's window
     /// certified within [`T_FIT_AIM`] of the corner's size (the kind's fit stopping past the
     /// aim), or the side leaves the window (row `PF2045`).
@@ -191,7 +179,6 @@ impl ConcaveNxNStep {
             Self::Crossing { .. } => "concave_nxn_crossing",
             Self::Mate { .. } => "concave_nxn_mate",
             Self::NoRoom => "concave_nxn_no_room",
-            Self::ChamferK { .. } => "concave_nxn_chamfer_k",
             Self::TFit => "concave_nxn_t_fit",
             Self::Patch { .. } => "concave_nxn_patch",
         }
@@ -217,7 +204,7 @@ const fn patch(step: MixedStep) -> CornerError {
 /// # Errors
 ///
 /// [`CornerError::Mixed`] with [`MixedError::ConcaveNxN`] naming the step
-/// ([`ConcaveNxNStep::ChamferK`] where `K` is a chamfer, the pin's refusal), or the round
+/// (a chamfered `K` builds, row `PF2421`), or the round
 /// patch's [`MixedError::NotClosedForm`]; [`CornerError::Faces`] where the rounds' face
 /// ends are not the corner's three; [`CornerError::Trim`] where a rail does not reach its
 /// new end; [`CornerError::Pcurve`] for a pcurve.
@@ -294,11 +281,7 @@ pub(crate) fn corner(
     let (&[k], true) = (odd.as_slice(), bends.iter().all(Option::is_some)) else {
         return Err(refuse(ConcaveNxNStep::Roles));
     };
-    // the pin's Linear opposite edge: its line side refuses at the corner test (the step's doc)
     let ek = edges.get(k).copied().ok_or(CornerError::Faces)?;
-    if crate::corner::ask_of(plan, asks, ek).is_some_and(|x| x.section == Section::Chord) {
-        return Err(refuse(ConcaveNxNStep::ChamferK { edge: ek }));
-    }
     let (a, b) = match k {
         0 => (1, 2),
         1 => (0, 2),
@@ -341,6 +324,11 @@ pub(crate) fn corner(
         ) => None,
         _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
+    // the pin's Linear opposite edge: K's flat strip (`chamfer_patch`, row `PF2421`); the
+    // pin refuses it on a plane T (docs/12 `concave-nxn-chamfer-k-refuses`), scx builds it
+    // there by the same path (ruling 12-09)
+    let chamfer =
+        crate::corner::ask_of(plan, asks, ek).is_some_and(|x| x.section == Section::Chord);
 
     // the mates on T: each of A's and B's rail on T at its section through fa or fb
     let mate = |all: &mut [Vec<BlendFace>], i: usize, from: (FaceId, Point3)| {
@@ -429,6 +417,11 @@ pub(crate) fn corner(
      -> Result<(Srf, [f64; 2], [f64; 2]), CornerError> {
         let e = edge_of(i)?;
         let f = face_at(all, x_of(&xs, i)?)?;
+        // a chamfered K along a line (row `PF2421`): its flat strip
+        if let (Some(scx_surface::blend::ExactRound::Plane(pl)), true) = (&f.exact, i == k) {
+            return chamfer_patch(pl, from.1, to.point())
+                .ok_or(CornerError::Mixed(MixedError::NotClosedForm { edge: e }));
+        }
         if f.exact.is_some() {
             let to = to.point();
             let srf = round_patch(plan, e, from.1, to).map_err(CornerError::Mixed)?;
@@ -448,7 +441,11 @@ pub(crate) fn corner(
     // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
     // side is the line between its ends in K's parameters
     let pin = crate::overflow::leaves_past(body, plan, v);
-    let (s0, s1) = if pin {
+    // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
+    // A's or B's round meet at an angle ([`kinked_fill`]); the sides leave those points at
+    // zero speed, K's side the line between them
+    let kinked = !pin && chamfer;
+    let (s0, s1) = if pin || kinked {
         (uk1 - uk0, uk1 - uk0)
     } else {
         (
@@ -456,10 +453,20 @@ pub(crate) fn corner(
             slope(&srf_k, k1, &srf_a, a0).map_err(patch)?,
         )
     };
-    let pc_k = in_params(k0, k1, [s0, s1]);
-    let side_k = image(&srf_k, k0, k1, [s0, s1]).map_err(patch)?;
-    let side_a = image(&srf_a, a0, a1, [0.0, 0.0]).map_err(patch)?;
-    let side_b = image(&srf_b, b0, b1, [0.0, 0.0]).map_err(patch)?;
+    // a kinked corner's sides leave fa and fb at zero speed ([`kinked_fill`]): K's the line
+    // between them, A's and B's their sections
+    let (pc_k, pc_a, pc_b) = if kinked {
+        (vec![k0, k0, k1, k1], vec![a0, a0, a1], vec![b0, b0, b1])
+    } else {
+        (
+            in_params(k0, k1, [s0, s1]),
+            in_params(a0, a1, [0.0, 0.0]),
+            in_params(b0, b1, [0.0, 0.0]),
+        )
+    };
+    let side_k = image_of(&srf_k, &pc_k).map_err(patch)?;
+    let side_a = image_of(&srf_a, &pc_a).map_err(patch)?;
+    let side_b = image_of(&srf_b, &pc_b).map_err(patch)?;
     let (conic, across) = match &top_chart {
         TChart::Plane(p) => {
             let lift = |q: Point2| {
@@ -494,10 +501,33 @@ pub(crate) fn corner(
     };
     let face = if let Some(t) = ring {
         Surface::Torus(t)
+    } else if kinked {
+        // K's ribbon along L, K's rail direction, toward T
+        let x = match &face_at(all, x_of(&xs, k)?)?.exact {
+            Some(scx_surface::blend::ExactRound::Plane(pl)) => pl.frame().x().as_vec(),
+            _ => return Err(patch(MixedStep::Table)),
+        };
+        let toward = (ta - fa) + (tb - fb);
+        let along = if toward.dot(x) >= 0.0 { x } else { -x };
+        let reach = 0.5 * (fa.distance(ta) + fb.distance(tb));
+        let srf = kinked_fill(
+            &side_k.0,
+            along * reach,
+            &side_a,
+            &side_b,
+            &conic,
+            &across,
+            size,
+        )?;
+        Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?))
     } else {
         coons_face(
             pin,
-            [&side_k, &side_a, &side_b],
+            [
+                &(side_k.0.clone(), side_k.1.clone()),
+                &(side_a.0.clone(), side_a.1.clone()),
+                &(side_b.0.clone(), side_b.1.clone()),
+            ],
             &conic,
             &across,
             &top_chart,
@@ -532,8 +562,6 @@ pub(crate) fn corner(
         None
     };
     let mut ribs = Vec::with_capacity(3);
-    let pc_a = in_params(a0, a1, [0.0, 0.0]);
-    let pc_b = in_params(b0, b1, [0.0, 0.0]);
     for (slot, (i, side, pc)) in [
         (k, &side_k, &pc_k),
         (a, &side_a, &pc_a),
@@ -887,6 +915,111 @@ fn exact_fill(
     .map_err(patch)?;
     let [s0, s1, s2, s3] = &sides;
     algebra::coons(s0, s1, s2, s3).map_err(patch)
+}
+
+/// The fill of a corner whose `K` is a chamfer (row `PF2421`, ruling 12-09 amended): G1 to
+/// each side along its whole length, kinked only at `fa` and `fb`, where the inputs kink
+/// (the round `A` or `B` is tangent to the shared face there, `K`'s flat strip meets it at
+/// its chamfer angle, so no one tangent plane holds both).
+///
+/// A regular corner has one tangent plane, spanned by its two sides' tangents, and every
+/// ribbon's end is the neighbouring side's tangent; so G1 to both `K` and `A` up to `fa`
+/// needs each side's tangent there in the other's tangent plane, which only a tangent along
+/// the strip's rail meets, and that pinches a face to a cusp. Here the sides leave `fa` and
+/// `fb` at zero speed instead (`K`'s side the line between them, `A`'s and `B`'s their
+/// sections: the same curves, `side_k`, `side_a` and `side_b` as built by the caller), so
+/// the patch has no tangent plane at those two points, and each side's ribbon there and its
+/// derivative are 0: the corner's first-order and twist conditions hold for any ribbons that
+/// vanish to second order there, with no twist shared between the two sides, as a Gregory
+/// corner leaves them unshared (each side's own twist; a Gregory patch's rational twists
+/// would need a zero weight at the corner, which a NURBS face cannot hold). The normal
+/// fans from `K`'s to `A`'s about the rail line: that fan is the kink.
+///
+/// - `A`'s and `B`'s ribbons are the pin's sides (`SmMxSide`, [`algebra::ribbon`]) in the
+///   round's tangent plane, spanned by the round's `S_v` along the side (`T`, since the
+///   side's own derivative vanishes at its start) and `S_u`: 0 with zero derivative at the
+///   kinked end, the side on `T`'s tangent at the mate, twists solved with `T`'s.
+/// - `T`'s side is the interpolant and its field, as [`exact_fill`] takes it.
+/// - `K`'s ribbon is `along` (in `K`'s plane, transversal to the line, toward `T`) times
+///   the quartic `16 u^2 (1 - u)^2`, 0 to second order at both ends: `K` is flat, so it is in
+///   `K`'s tangent plane everywhere.
+///
+/// # Errors
+///
+/// [`ConcaveNxNStep::Patch`] where a ribbon's end or the twists at `ta` and `tb` are not
+/// met.
+fn kinked_fill(
+    side_k: &Crv,
+    along: Vec3,
+    side_a: &(Crv, Crv, Crv),
+    side_b: &(Crv, Crv, Crv),
+    conic: &Crv,
+    across: &Crv,
+    size: f64,
+) -> Result<Srf, CornerError> {
+    let table = || patch(MixedStep::Table);
+    let mut sides: [Side; 4] = Default::default();
+    // 0 is K's, given its own ribbon below; 1 T's, 2 B's, 3 A's
+    if let Some(s) = sides.get_mut(0) {
+        s.c = side_k.clone();
+    }
+    for (s, (c, dir, t)) in sides.iter_mut().skip(1).zip([
+        (conic.clone(), across.clone(), None),
+        (side_b.0.clone(), side_b.1.clone(), Some(side_b.2.clone())),
+        (side_a.0.clone(), side_a.1.clone(), Some(side_a.2.clone())),
+    ]) {
+        s.c = c;
+        s.dir = dir;
+        if let Some(t) = t {
+            s.t = t;
+            s.has_t = true;
+        }
+        algebra::side_ends(s).map_err(patch)?;
+    }
+    // first order: B's and A's kinked ends meet K's zero-speed ends (0), the others as
+    // [`exact_fill`]
+    for (s, e, from, at) in [
+        (1, 0, 2, 1.0),
+        (1, 1, 3, 1.0),
+        (2, 0, 0, 0.0),
+        (2, 1, 1, 0.0),
+        (3, 0, 0, 1.0),
+        (3, 1, 1, 1.0),
+    ] {
+        let target =
+            algebra::crv_deriv_at(&sides.get(from).ok_or_else(table)?.c, at, 1).map_err(patch)?;
+        algebra::first_order(sides.get_mut(s).ok_or_else(table)?, e, target, size)
+            .map_err(patch)?;
+    }
+    // the twists at tb and ta; at fb and fa each ribbon's derivative stays 0
+    let term = |side: usize, e: usize, sign: f64| TwistTerm { side, e, sign };
+    algebra::twists(
+        &mut sides,
+        &[
+            [term(1, 0, 1.0), term(2, 1, -1.0)],
+            [term(1, 1, 1.0), term(3, 1, -1.0)],
+        ],
+        size,
+        false,
+    )
+    .map_err(patch)?;
+    let bump = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![
+            algebra::dir(Vec3::splat(0.0)),
+            algebra::dir(Vec3::splat(0.0)),
+            algebra::dir(along * (16.0 / 6.0)),
+            algebra::dir(Vec3::splat(0.0)),
+            algebra::dir(Vec3::splat(0.0)),
+        ]],
+    };
+    let [_, s1, s2, s3] = &sides;
+    let (r1, r2, r3) = (
+        algebra::ribbon(s1).map_err(patch)?,
+        algebra::ribbon(s2).map_err(patch)?,
+        algebra::ribbon(s3).map_err(patch)?,
+    );
+    algebra::coons_ribbons([side_k, &s1.c, &s2.c, &s3.c], [&bump, &r1, &r2, &r3]).map_err(patch)
 }
 
 /// Pieces of the cubic Hermite fit of a pin tangent field (`approximate_tangent_field`, which
@@ -2056,6 +2189,44 @@ fn local(srf: &Srf, [u, v]: [f64; 2]) -> Result<[Vec3; 4], MixedStep> {
     Ok([n, pu, pv, Vec3::new(ku, kv, 0.0)])
 }
 
+/// A chamfer's flat strip along a line (row `PF2421`) as one bilinear patch: `u` the
+/// distance along the line (the plane frame's `x`, the chord class's edge direction), `v`
+/// from the line through `from` (`v = 0`) to the parallel through `to` (`v = 1`), with the
+/// points' parameters. `None` where `from` and `to` lie on one line along `x`.
+fn chamfer_patch(
+    pl: &scx_surface::Plane,
+    from: Point3,
+    to: Point3,
+) -> Option<(Srf, [f64; 2], [f64; 2])> {
+    let (o, x) = (pl.frame().origin(), pl.frame().x().as_vec());
+    let h = |p: Point3| (p - o).dot(x);
+    let (hf, ht) = (h(from), h(to));
+    let across = (to - x * ht) - (from - x * hf);
+    let width = across.length();
+    if width.is_nan() || width <= 0.0 {
+        return None;
+    }
+    let (lo, hi) = (hf.min(ht), hf.max(ht));
+    let pad = 0.5 * (hi - lo) + across.length();
+    let (h0, h1) = (lo - pad, hi + pad);
+    let mut p = Vec::with_capacity(4);
+    for hh in [h0, h1] {
+        p.push(algebra::point(from + x * (hh - hf), 1.0));
+        p.push(algebra::point(to + x * (hh - ht), 1.0));
+    }
+    Some((
+        Srf {
+            du: 1,
+            dv: 1,
+            ub: vec![h0, h1],
+            vb: vec![0.0, 1.0],
+            p: vec![p],
+        },
+        [hf, 0.0],
+        [ht, 1.0],
+    ))
+}
+
 /// The slope `du/dv` at which a side of `K`'s patch leaves `(u, v)` so the twists agree there
 /// with the neighbour's side, its section (the v line at `nb`, a principal direction of a
 /// cylinder round): the second fundamental forms must agree on the two sides' directions,
@@ -2085,24 +2256,18 @@ fn unit(d: Vec3) -> Option<Vec3> {
     d.normalized().map(UnitVec3::as_vec)
 }
 
-/// The image in `srf` of the curve in its parameters from `p0` to `p1`, v linear from 0 to
-/// 1 and u a cubic leaving its ends at the slopes `du/dv` given: the side (end weights 1)
-/// and the patch's `S_u` along it, the transversal field. A side of constant u and no
-/// slopes is the line's image.
-fn image(srf: &Srf, p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Result<(Crv, Crv), MixedStep> {
+/// The image in `srf` of the polynomial curve in its parameters with Bezier control points
+/// `pts` over `[0, 1]`: the side (end weights 1), the patch's `S_u` along it (the transversal
+/// field) and its `S_v` along it.
+fn image_of(srf: &Srf, pts: &[[f64; 2]]) -> Result<(Crv, Crv, Crv), MixedStep> {
     let pc = Crv {
         brk: vec![0.0, 1.0],
-        seg: vec![
-            in_params(p0, p1, slopes)
-                .into_iter()
-                .map(|[u, v]| [u, v, 0.0, 1.0])
-                .collect(),
-        ],
+        seg: vec![pts.iter().map(|&[u, v]| [u, v, 0.0, 1.0]).collect()],
     };
     let c = algebra::unit_weights(&algebra::compose(srf, &pc)?)?;
     let su = algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(srf)?)?)?;
-    let d = algebra::compose(&su, &pc)?;
-    Ok((c, d))
+    let sv = algebra::srf_deriv_v(srf)?;
+    Ok((c, algebra::compose(&su, &pc)?, algebra::compose(&sv, &pc)?))
 }
 
 /// The Bezier control points of [`image`]'s curve in the patch's parameters: the line from
