@@ -69444,7 +69444,10 @@ is the only one with open refusals.
 
 **Results** (booleans pin tests, a_join_whose_wall_crosses_a_loose_spline_edge_at_a_shallow_angle_keeps_the_tool):
 pt-0d678faf, 58114a79, 585c9b1b, bce1ee38, 949aefc8, a57b99b2 go from input (open refused) to
-built, volumes the pin's (no differs line), no owed, checks clean. pt-d759922e and e734f14c
+built, volumes the pin's (no differs line), no owed; 0d678faf, 58114a79, 585c9b1b and bce1ee38
+Full-clean, 949aefc8 and a57b99b2 (shift 0) fail WideEdge on the Boolean's cut edge 38
+(accuracy 3.4e-2, past 1000 zones; the pin's limit is 1000 body zones, 0.4), listed in
+checks::KNOWN under PF2532. pt-d759922e and e734f14c
 (the slab 0.05 out, body f59353d4) now open and then refuse in the Boolean,
 `Unsupported(Nurbs { operand 0, at e14, site Imprint })`, which is imprint's name for
 `Defect(Trace { operand 0, face 6 })` beside a NURBS edge: row PF2530. The three
