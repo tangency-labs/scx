@@ -462,15 +462,16 @@ impl Work<'_, '_> {
             Some(NewCurve::Seam(c) | NewCurve::Carried(c, _) | NewCurve::Given(c)) => {
                 Some(c.clone())
             }
-            Some(NewCurve::Pieces(ps, _)) => {
-                match nearest_piece(ps, near, &mut self.feet, self.budget, self.stop) {
-                    Some(c) => {
-                        self.certified(e, &c)?;
-                        Some(c)
-                    }
-                    None => None,
-                }
-            }
+            Some(c @ (NewCurve::Pieces(..) | NewCurve::Kept(_))) => c
+                .picks()
+                .map(|ps| {
+                    ps.pick(e, |ps| {
+                        nearest_piece(ps, near, &mut self.feet, self.budget, self.stop)
+                    })
+                })
+                .transpose()?
+                .flatten()
+                .map(|pc| pc.curve.clone()),
             Some(NewCurve::Coincident) => None,
             // An edge between two kept faces keeps its curve.
             None => match &self

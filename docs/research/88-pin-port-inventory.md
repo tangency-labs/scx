@@ -69373,3 +69373,23 @@ for the measurement only).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
 Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
 use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
+
+## PF2487 slice 2 as built (12-09, area-shell-slot-loft-2): the loose-branch guard by type
+Slice 1 kept a loose branch in `Work::loose` and asked each pick site to call `Work::certified`; a new pick site
+could forget it. Now (coordinator's ask, 12-09) the guard is the type:
+- A section with a loose branch is `NewCurve::Kept(kept::Kept)`, made only by `Work::edge_section`; its pieces are
+  private to `replace/kept.rs`. Every other section is `NewCurve::Pieces` as before, certified by construction
+  (`section`, `section_of` refuse a loose branch).
+- Pick sites reach pieces through `NewCurve::picks() -> Picks`, for `Pieces` and `Kept` alike: `Picks::pick(e,
+  choose)` hands `choose` all pieces (certified first) and gives back the chosen one, or the `Section` `Uncertified`
+  refusal where it is loose; `Picks::certified` holds the certified pieces alone (joints, saddle ends);
+  `Picks::loose` is the refusal left over where no piece is found.
+- The five sites (edge curve, vertex candidates, leaving point, cap, split) go through `pick`. `Work::loose`,
+  `Work::loose_at` and `Work::certified` are gone. The replacement's per-pair section cache holds the `NewCurve`
+  itself, so a cached `Kept` stays `Kept`.
+- One behaviour change, stricter: a vertex candidate that is a loose branch is now refused where it is picked as a
+  candidate, not only where it places the vertex. Every case that holds a loose branch refused before slice 1;
+  the slot loft at 2 still builds at the same volume, and the scx-local and scx-offset suites pass unchanged.
+- Test: `replace::kept::tests::a_loose_piece_is_refused_where_it_is_picked`. Removed: none.
+- Cost: none added (the same searches; the cache clones a `NewCurve` where it cloned its pieces). Not measured by
+  counter. retries: none. slow-downs: none. sampled: none. solidcore bugs: none.
