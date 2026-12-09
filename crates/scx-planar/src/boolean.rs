@@ -549,6 +549,7 @@ fn chorded_region(
                         seg: *seg,
                         s0: (i - 1) as f64 / n as f64,
                         s1,
+                        ends: [from, to],
                     });
                     from = to;
                 }

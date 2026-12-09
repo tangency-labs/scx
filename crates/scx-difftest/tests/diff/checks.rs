@@ -104,11 +104,6 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-ecf33cd2271a5893#0",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2251",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",

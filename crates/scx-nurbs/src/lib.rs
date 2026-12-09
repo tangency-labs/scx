@@ -75,6 +75,7 @@ pub mod piece_bounds;
 mod point;
 mod product;
 pub mod proportion;
+pub mod radial;
 mod reduce;
 mod reduce_points;
 mod removal;
