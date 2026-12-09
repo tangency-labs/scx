@@ -66266,6 +66266,14 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## sc-hangs-2 slice 2 as built (12-06, area-sc-hangs-2-2): shaping on a wall drawn at an aspect (PF2395)
+
+- Cause: `shape::points` read a boundary segment's diametral circle in the face's scaled `uv`. Since PF1805 a NURBS face's lattice may be drawn at an aspect (up to 64), so that frame is not isometric: a long thin triangle on a curved side, short in space and long in the frame, had its space circumcentre land inside the segment's circle there, and the segment was cut in every cut round, the triangles on it as sharp as before. The cuts doubled the segments each round (work doubling, past a 2^32 budget at 480 s on the SolidCraft body).
+- Fix: the ball is read in space, `(p - a).(p - b) < 0` at the point on the surface, as the pin's `encroaches` does (`p.dist(mid) < 0.5 |ab|`); the "beyond" test stays in `uv`. One surface point per sharp triangle that reaches the segment scan, which the add needed anyway.
+- With the cuts gone, the chord's rounds after each shaping round ran on the face's one count (`curved::ROUNDS`, 32), and a face shaped over many rounds of a few centroids each (5 rounds first, then 0-2 a shaping round) ended `Defect(Refinement)`. The count stays 32 for the face; once shaping has begun, a face whose rounds run out ends at its last triangulation held to the chord (kept before each shaping round), named unshaped with `ShapeLimit::Points`, where the pin's `shape` (mesher/shape.rs, one queue for sag, length and angle under `MAX_MESH_REFINE` points) ends. perf: one copy of the triangles a shaping round.
+- Test: `scx-tess/tests/shape.rs::a_wall_drawn_at_an_aspect_is_shaped_in_bounded_work` (own one-face cubic-by-linear NURBS sheet): on main Exhausted at 2e7 units; now about 7e5, the face meshed, any face left sharper named.
 ## offset-extend-1 port slice 2 as built (12-09): PF2410, the holed block rounded all round
 
 - **Bug:** the holed block (30 x 20 x 10 less a hole with a cubic wall) rounded r1 on every edge in one ask: scx refused `Plan(Trace ContinuesTangentially)`, the pin builds it (5425.8630851739). The concave hole edges go first (BL11); the convex pass's first plan, read before BL32's `wraps` adds the concave rounds' arcs, refused in two places:
