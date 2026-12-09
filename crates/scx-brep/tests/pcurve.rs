@@ -917,7 +917,13 @@ fn the_fitting_writer_fits_a_circle_on_a_nurbs_disk() {
             Err(PcurveWriteError::NeedsFit { .. })
         ));
         let fitted = d
-            .write_pcurves_fitting(disk, &doc(), &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                disk,
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
         assert_eq!(fitted.len(), 1);
         let f = fitted[0];
@@ -927,6 +933,91 @@ fn the_fitting_writer_fits_a_circle_on_a_nurbs_disk() {
         );
         assert!(f.fits >= 1);
         let (b, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+        judge(&b);
+    }
+}
+
+/// Fast mode (research 99, PF2481): the same circle written fitting under `Proofs::Defer`
+/// takes the same route, but a span seen within half the aim states twice what was seen and
+/// skips its proof. The use's bound is recorded `Deferred { PcurveEdgeGap }`, the writer
+/// hands the check no proof of it (`fitted_loops_proved`), `op::deferred` lists the edge,
+/// and the check proves the use itself: the body finishes and passes the dense judge, its
+/// pcurve within the aim of the circle by truth (the dense judge's samples).
+#[test]
+fn a_fit_under_defer_records_its_gap_deferred_and_proves_nothing() {
+    use scx_brep::op::{Proofs, deferred};
+    let zone = doc().resolution().zone().mm();
+    for frame in frames() {
+        let mut d = cap(frame, 1.0, 0.3);
+        let disk = d.faces().nth(1).unwrap().id();
+        let flat = d
+            .face(disk)
+            .unwrap()
+            .surface()
+            .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+            .unwrap();
+        d.edit_face(disk, |r| r.surface = Surface::Nurbs(flat.into()))
+            .unwrap();
+        let surface = d.face(disk).unwrap().surface().clone();
+        let loops: Vec<Vec<(EdgeId, Sense)>> = d
+            .face(disk)
+            .unwrap()
+            .record()
+            .loops
+            .iter()
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let written = |proofs| {
+            d.fitted_loops_proved(
+                &surface,
+                &loops,
+                &[],
+                &[],
+                &doc(),
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let (proved, fast) = (written(Proofs::Prove), written(Proofs::Defer));
+        assert_eq!((proved.fitted.len(), fast.fitted.len()), (1, 1));
+        let (p, f) = (proved.fitted[0], fast.fitted[0]);
+        assert!(p.proved && !p.deferred && p.raise.is_none(), "{p:?}");
+        assert!(
+            f.deferred && f.bound <= zone / 2.0 && f.raise.is_none(),
+            "{f:?}"
+        );
+        assert_eq!((proved.proofs.len(), fast.proofs.len()), (1, 0));
+        let fitted = d
+            .write_pcurves_fitting(
+                disk,
+                &doc(),
+                Proofs::Defer,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        assert!(fitted.len() == 1 && fitted[0].deferred, "{fitted:?}");
+        let e = fitted[0].edge;
+        let bounds: Vec<Basis> = d
+            .face(disk)
+            .unwrap()
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == e)
+            .filter_map(|u| u.bound.as_ref().map(|r| r.basis))
+            .collect();
+        assert_eq!(
+            bounds,
+            vec![Basis::Deferred {
+                owed: Owed::PcurveEdgeGap
+            }]
+        );
+        let (b, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+        assert_eq!(deferred(&b), vec![(e.into(), Owed::PcurveEdgeGap)]);
         judge(&b);
     }
 }
@@ -961,6 +1052,7 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
             &[vec![(e, FWD)]],
             &[given],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -1037,6 +1129,7 @@ fn an_end_claim_does_not_widen_the_pcurve_reach() {
             &[vec![(e, FWD)]],
             &[given],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -1115,6 +1208,7 @@ fn an_edge_of_many_spans_records_its_distance() {
             &[vec![(e, FWD)]],
             &[given],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -1148,6 +1242,7 @@ fn the_fitting_writer_fits_each_edge_once() {
             &loops,
             &[],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -1176,6 +1271,7 @@ fn the_fitting_writer_fits_each_edge_once() {
             &loops[..1],
             &[],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -1235,6 +1331,7 @@ fn an_edge_off_its_face_within_the_sum_is_fitted() {
             &[vec![(e, FWD)]],
             &[],
             &doc(),
+            scx_brep::op::Proofs::Prove,
             &mut Budget::unlimited(),
             &Stop::new(),
         );
@@ -1855,8 +1952,16 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
             bound: None,
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        d.fitted_loops(&s, &[vec![(e, FWD)]], &[given], &doc(), &mut budget, &stop)
-            .map(|(recs, _)| recs[0].uses[0].bound.as_ref().map(|r| r.acc.length().mm()))
+        d.fitted_loops(
+            &s,
+            &[vec![(e, FWD)]],
+            &[given],
+            &doc(),
+            scx_brep::op::Proofs::Prove,
+            &mut budget,
+            &stop,
+        )
+        .map(|(recs, _)| recs[0].uses[0].bound.as_ref().map(|r| r.acc.length().mm()))
     };
     let reach = |d: &mut Draft, r: f64| {
         d.edge_mut(e).unwrap().accuracy = Accuracy::new(mm(r)).map(|acc| {
@@ -2087,7 +2192,15 @@ fn a_given_exact_form_keeps_its_certified_record() {
     let written = |given: &[Given]| {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let (recs, _) = d
-            .fitted_loops(&s, &[uses.clone()], given, &doc(), &mut budget, &stop)
+            .fitted_loops(
+                &s,
+                &[uses.clone()],
+                given,
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
             .unwrap();
         recs[0].uses[0].clone()
     };

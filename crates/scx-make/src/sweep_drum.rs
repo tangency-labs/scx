@@ -318,7 +318,15 @@ pub(crate) fn slide(
             given(up_start, R, column(u0)?, unit),
         ];
         let (records, _) = draft
-            .fitted_loops(&wall, &[ring], &pcurves, &doc, &mut budget, cx.stop)
+            .fitted_loops(
+                &wall,
+                &[ring],
+                &pcurves,
+                &doc,
+                cx.settings.proofs,
+                &mut budget,
+                cx.stop,
+            )
             .map_err(MakeError::from)?;
         draft
             .add_face(FaceRecord::new(wall, sides, records))

@@ -607,11 +607,18 @@ fn write_rewired(
             UseGeom::Point(_) => None,
         })
         .collect();
-    let (records, fitted) =
-        match draft.fitted_loops(&surface, &loops, &given, cx.doc, budget, cx.stop) {
-            Ok(done) => done,
-            Err(e) => return Some(Err(pcurve(e))),
-        };
+    let (records, fitted) = match draft.fitted_loops(
+        &surface,
+        &loops,
+        &given,
+        cx.doc,
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    ) {
+        Ok(done) => done,
+        Err(e) => return Some(Err(pcurve(e))),
+    };
     if fitted.iter().any(|u| !u.proved || u.raise.is_some()) {
         return None;
     }

@@ -259,7 +259,7 @@ fn nurbs_image(b: &Brep, faces: &[FaceId]) -> Brep {
         d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
     }
     for &f in faces {
-        d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+        d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
     d.finish(&doc).map_err(|u| u.cause).unwrap().0

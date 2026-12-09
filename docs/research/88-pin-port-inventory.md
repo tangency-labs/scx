@@ -69086,6 +69086,55 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape:
 Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
 (partial: the ledger's list of parts still left is unchanged).
 
+## PF2506 slice 1 as built (12-06): the fan's transversal rims (check-fan-rims-1)
+
+**What.** Beyond the pin (scx-check's own hold, row PF2206 design). A torus R10 r2 slid square
+by 5 (`sweep_selected::a_torus_slid_square_by_less_than_its_hole_checks`) had 72
+`ShellsTouch` findings at vertices two faces share, within 2e-5..1e-2 of the vertex. 44 of
+them sit where the rims leave the vertex at angles to one another: the two tori's tangent
+nodes (2.5, +-9.68, +-2), where the top circles cross the ring pair's branches (24 plane over
+torus, 16 torus against torus), and the slid cylinder walls at (2.5, +-9.84, +-1.99) (4
+cylinder against cylinder). The fan's hold (`cross/fan.rs`) took only rims along one line or
+square to it, so it refused all of them.
+
+**Route** (`cross/fan/cone.rs`). Where a rim is not of the fan's four kinds, each rim's part
+near the vertex lies in the cone of its projected first derivative
+(`Curve::enclose_derivs_centred` over its range up to where it first leaves the radius; the
+remainder shown farther by halved boxes); each face fills the sector between its rims' cones
+that a probe in the wider gap finds it in. Two angular sets with least angle `g` between them
+bound a point within `e_x` of one and `e_y` of the other to `(e_x + e_y) / sin(min(g, pi/2)) +
+min(e_x, e_y)`. A face against a face: `e = r_v` and `beat + r_v`. A plane face over a cylinder
+or torus whose tangent plane it is along a contact line or circle: the plane face's points
+within the beat lie within `x_b + r_v` of the contact's two opposite cones (`x_b^2 = b (2 rho +
+x_b)`, as in the fan's "Over a plane"), paired with either face's sector. The hold is the least
+such bound, lifted to space, plus `r_v`, within the fan's reach. Rims that are of the four kinds
+keep the old route, unchanged. Rims leaving along one ray at first order are not held: that is
+the second-order route (slice 2).
+
+**Result.** On the h = 5 body the 44 are held (holds 2.2e-4 for the face pairs, 1.43e-2 for the
+plane over a torus); 28 remain, all at the meridian vertices x = 0 and x = 5, where a branch and
+a cylinder or torus rim leave along one ray (the handoff counted 19 there, 63 in all, on the
+earlier body). The `_checks` test's KNOWN allowance is narrowed to those vertices.
+
+**Cost.** Full check of the h = 5 body (instructions:u, one pinned core): main 2,258.99G,
+branch 2,264.53G (+0.25%), the cones and probes on the 44 pairs' vertices. Other bodies'
+vertices reach the route only where the old one refused at a rim's kind, as before.
+
+**Tests.** `cross::fan::cone::tests`: sectors' least angle (across the turn's end, touching),
+the apart bound against a grid of points, a box of directions' cone, a top circle's and a
+cylinder's band. The slow-tier `_checks` test asserts no `ShellsTouch` but at the meridian
+vertices. None removed.
+
+sampled: none (the cones are interval enclosures). retries: none. slow-downs: +0.25% on the
+Full check of the h = 5 body, measured. solidcore bugs: none. pin-shape: none.
+## split-band-1 slice 3 as built (12-06, area-split-band-1-3): a split put back across a G2 rail (PF2351)
+
+- **Cause.** box_slant_g2: `split_back` takes the slanted split out for the G2 round and imprints its line back on the top (`scx_boolean::imprint_curves`). The G2 round's rail on the top is a curved NURBS edge, and the plane route's merged points refused a point placed on such an edge through its foot (`Unsupported Nurbs EdgeFoot`, "not read here yet"). The Boolean itself already places such points and records what it builds from them owing `Owed::NurbsEdgeFoot` (80 `BO23k`), as the pin drops the point on the curve.
+- **Change (scx-boolean `imprint_curves`).** `merged` keeps the foot on a curved NURBS edge and collects that edge; `imprint_kept` passes the set to stage 5 as the face pair's `feet`, so `Imprint::record_sampled` records the pieces owing `NurbsEdgeFoot`, exactly as the Boolean does. The uv route passes none (it places no edge feet).
+- **Lines moved (split suite).** box_slant_g2 built, Full-clean, at the closed form (parity row: the pin fails it). corner3_slant_top_chamfer2 is ruled a parity refusal (12-09, coordinator): the split ends on an asked edge and is kept for a chamfer; own_splits for chamfers goes beyond the pin and is in PF2509 (tier L). PF2351 has no other row left.
+- Mapping: none (the pin's sampled edge-foot drop, already the Boolean's; no ledger row moves).
+- Tests: box_slant_g2 un-ignored; + scx-blend `split_invariance::the_slanted_split_put_back_across_a_g2_rail_owes_its_foot` (the body has an edge owing `NurbsEdgeFoot`). None removed.
+- sampled: scx-boolean imprint_curves.rs `merged` (edge foot on a curved NURBS edge), `Owed::NurbsEdgeFoot` (existing tag, the same proof the Boolean owes: a point dropped on a curved NURBS edge, pin's foot drop); cases box_slant_g2. A certified foot exists, but what stage 5 builds through it is not proved, as in the Boolean. retries: none. slow-downs: none (a refused case now builds; one edge foot per merged point, as before). solidcore bugs: none. pin-shape: none.
 ## PF2487 as built (12-09, area-shell-slot-loft-1): a loose branch refused only where it is taken
 The pin's #26579 engine case (a 40x20 slot lofted to a circle r8 at z 20, shelled with the bottom open) refused at
 t 2 with `Replace` `Section { edge 2, cause: Uncertified }`. Traced to its decision:
@@ -69146,6 +69195,60 @@ saddle ends are made of certified pieces alone; a curve joined through a crossin
 - **Cost.** No answer changes (the mirror is not reached yet; the swap test itself is one `matches!`).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+### ssi-node-gap-1 slice 1 as built (12-06, area-ssi-node-gap-1-1): PF2516 node group with no crossings
+
+**What.** `scx_ssi::general::zeros::Cell::node_arcs` dropped a node group whose squares read no
+crossing on any edge. With the analytic plane `z = 0` against the saddle
+`z = (x^2 - 4 y^2) / 40` (a knot of `u` at 0.5025, beside the node), the field path splits to two
+stacked level-25 node squares with the node inside their edges, 6e-8 from either side. There `g`
+is about 1e-16, below the cell's rounding (about 1.8e-14). Every edge read `Some(0)`, the group
+was dropped, and the four branches were linked as two turning arcs (nodes 0, branches 2). The
+march path (bilinear flat) was right; the field path was wrong on main.
+
+**Change.** A group with no crossings is dropped only where every member's field is proved clear
+of the exact zeros (`field::signed_past` at the rules' exact bound; strictly signed for rules with
+no weight power). That proof holds for the gaps of +-3e-7 and +-6e-7, whose hyperbola lies 1.7e-3
+or more away. Otherwise the group's crossings are read one ring out (`Cell::ring`). The ring is the
+graph squares that touch a member and hold arcs. A touching square larger than the group's smallest
+square is split first (through `Assembled::Failed`), so the ring is no wider than the group's
+squares. Crossings seen once among the group and its ring are the outer crossings. They are joined
+to the node by chords bounded by the grown box's diagonal, and that box is judged by the group's own
+tolerance test. The ring's own arcs, read inside the rounding, are dropped with the ports only they
+ended at (`drop_ring_arcs`). The ring is refused where no touching square holds arcs, or where a
+square is already another group's. This follows the pin's route: `trace2d::crossing` sizes its box
+about the saddle so that `g` on the box's edges stands clear of the rounding (100 sqrt(clear/|H|)),
+and its branches leave by the roots on those edges. scx's grid cannot hold a free box, because ports
+are shared grid segments, so the ring of grid squares is that box.
+
+A group touching the cell's edge keeps the old drop. Its ring is cut by the edge, and its branches
+belong to the next cell or to a floor that joins the crossing there (PF2415). 26766's wall crossing
+(`node_join::field_path_crossings_are_bounded_away_from_their_proved_node`) lost its away bound when
+such a group was read through a one-sided ring. That residual is not refused. It is stated here and
+in the hand-back: the row's "or refuse" is not applied on the cell edge, because 26766 would go from
+built to refused.
+
+**Mapping.** `solidcore_ssi::patches::trace2d::crossing -> scx_ssi::general::zeros::Cell::node_arcs + Cell::ring`
+(replaced, as before; the box sized clear of the rounding is now the ring).
+
+**Tests.** `march::the_field_path_reads_a_gap_as_the_exact_hyperbola` is new. It runs the plane
+against `gap_saddle` and checks against closed form (PF2114 Q2 ruling). At gap 0 there is one crossing
+node within 1e-6 of the origin, and four branches, one per quadrant, along `x = +-2 y`. At +-3e-7 and
++-6e-7 there are no nodes, and the two hyperbola branches run rim to rim on their own sides, past the
+vertex (`|y| >= sqrt(10 gap)` or `|x| >= 2 sqrt(-10 gap)`), with every sample within 4e-6 of
+`x^2 - 4 y^2 + 40 gap = 0` and of the plane. It fails on main at gap 0. In
+`march::branches_a_gap_apart_meet_at_one_node`, the march path, the saddle builder moved to
+`gap_saddle`/`GAPS` and the doc names the ruling (the single node is the march's tolerant reading).
+Its assertions are unchanged. No test was removed. All 539 scx-ssi tests pass (release nextest).
+
+**Cost.** The op alone (instructions:u, one P-core, best of 3, minus the empty binary), main ->
+branch: gap 0 548.9M -> 476.1M (-13%; main's answer was wrong); 3e-7 441.77M -> 441.64M;
+-3e-7 481.55M -> 481.33M; 6e-7 467.80M -> 467.72M; -6e-7 450.84M -> 450.63M (all within noise).
+The ring is read only for a group with no crossings that is not proved clear and is off the cell
+edge. Every other group pays one `Range` per graph square, plus the clear proof where `seen` is empty.
+
+sampled: none. retries: none (the ring split goes through the existing Failed re-assembly, which is
+the ordinary split of squares that do not fit, decided before reading; not a retry after a refusal).
+slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
 ## ssi-tube-flare-1 slice 1 as built (12-06, area-ssi-tube-flare-1): a seam tangency kept in its extent (PF2510)
 
 scx-only (the touch end, row PF1102, has no pin function; no ledger row moves). On
@@ -69238,3 +69341,47 @@ Hermite / eased G2 / 4x2 non-Mate as before.
 - **Left (PF700).** Field trace march certify (15% of the 60deg op), `nurbs_hits`, and the test-side Full check's own SSI.
 - **Tests.** scx-ssi `apart::a_bent_tubes_walls_are_proved_apart_by_halving_before_the_trial`: units 6,924 -> 6,588, bound tightened from 10,000 to 6,700. Removed: none.
 - sampled: none. retries: none. slow-downs: a crossing pair's failed halving now runs before its valley search (no case rose; see cost). solidcore bugs: none. pin-shape: none.
+## fast-mode-4 port slice 1 as built (12-06): fitted pcurve gaps deferred under Proofs::Defer (PF2481, F2b)
+
+Design: coord handoff of fast-mode-3 and research 99 (refinement-only, never a decision; the sampled
+rule (b) as ruled for PF2492). The pin's Certify Geometry off mode samples a trim's distance from its
+edge curve (`sampled_trim_gap`) and leaves a tolerance of twice the largest distance seen
+(`sampled_trim_raise_distance`, #27716, the factor #25181 takes); scx does the same in its pcurve fit
+only when the caller asks for `Proofs::Defer`.
+- `scx_surface::fit_pcurve`: `PcurveAim::proofs` (`with_proofs`, default Prove). In the span
+  certificate `EdgeGap::certify`, under Defer a span whose largest distance seen at its 16 samples
+  (`EdgeGap::seen`, the same-parameter distance less rounding, never less than the pin's nearest-point
+  one) is `s`, with `2 s` within the aim, states `2 s` and skips `pcurve_edge_gap`; a span seen nearer
+  the aim is proved as under Prove. Rounds seen past the aim, the stall test and the off-surface
+  refusals are unchanged, so no span is halved that Prove would not halve on its samples alone.
+  `FittedPcurve::deferred` says some span of the search was stated (said of the whole search: a fit
+  whose last round proved every span may still be marked, never the other way).
+- `scx_brep` fitting writer: `Draft::fitted_loops`, `fitted_loops_proved`, `fitted_loops_alone` and
+  `write_pcurves_fitting` take `proofs: Proofs` (after `doc`), carried by `Fitter` into the aim. A
+  deferred fit records the use's bound `Basis::Deferred { owed: Owed::PcurveEdgeGap }` (Owed 179, doc
+  `cert/owed/PcurveEdgeGap.md`), `FittedUse::deferred`, and gives no `UseProof`, so the check proves the
+  use itself (gaps.rs trusts only Certified). Raises are decided as under Prove.
+- Threading: the Draft carries no per-call settings, so `Proofs` is an argument (one route). Callers
+  holding a `Cx` pass `cx.settings.proofs`: scx-offset thicken (3) and open_lens, scx-local crossing,
+  crossing/itself, delete, replace, extend, scx-make sweep_drum and spline_body, scx-repair snap,
+  scx-stitch touch. Callers with no `Cx` in reach pass `Proofs::Prove` and still prove under Defer:
+  scx-boolean imprint (2) and build (2), scx-offset sheets (2), scx-stitch edges, scx-repair patch,
+  scx-step assemble, scx-import-sc build; tests pass Prove. Not switched either: the direct
+  `fit_pcurve`/`spline_pcurve` callers (scx-blend insert, turn, mixed, tight, cone_wall; scx-boolean
+  imprint_curves; scx-ssi rims; scx-deform), which record their own bounds.
+Ledger: `edgeuse::p3::sampled_trim_raise_distance` -> partial (target `Draft::fitted_loops`),
+`edgeuse::p3::sampled_trim_gap` -> partial (target `EdgeGap::certify`); `sampled_other_trims_gap`
+stays not-needed (it only lets the pin lower a raise; scx never lowers a recorded accuracy).
+Tests: scx-surface `a_fit_under_defer_states_twice_what_it_saw_and_skips_the_proof` (helix on a
+cylinder: deferred, less budget than Prove, and by truth each span's certified gap and the distance from
+the closed-form helix within the aim, each stated bound at least what 2000 samples see); scx-brep
+`a_fit_under_defer_records_its_gap_deferred_and_proves_nothing` (Deferred record, no UseProof,
+`op::deferred` lists the edge, the body finishes and passes the dense judge). Removed: none.
+Gates: under Prove the code path is the same as main's (the deferral test reads a flag that is false;
+the basis and proof branches take main's arms), and CI's progress and rig tests pass unchanged on
+5fa8b97f5; record hashes were not compared separately. Under Defer, cost and outcomes: see the slice
+report (instructions:u, one pinned core per run, the writer's Proofs forced to Defer at every caller
+for the measurement only).
+sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
+Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
+use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.

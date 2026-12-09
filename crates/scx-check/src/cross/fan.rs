@@ -65,6 +65,12 @@
 //! second item near `V` keeps [`super::kept`]'s radius and is still found, and any other
 //! configuration keeps the bare radius. No tolerance is chosen: `H` follows from the rims'
 //! exact forms and the vertex's radius.
+//!
+//! **Transversal rims** (row `PF2506`, [`cone`]). Where a rim is not of the four kinds (a
+//! branch curve, or a line or circle at an angle to `l`), the faces' parts near `V` are
+//! bounded by the cones of their rims' derivatives instead, and held where they lie apart
+//! at first order (or the plane face's band about its contact lies apart from the curved
+//! face). Rims that leave `V` along one ray at first order are not held there.
 
 use core::f64::consts::FRAC_PI_2;
 
@@ -76,6 +82,8 @@ use scx_ssi::general;
 use scx_surface::Surface;
 
 use super::{Bound, Halt, Item, Pair, box_lower};
+
+mod cone;
 
 /// A rim of a face at the vertex, seen on the tangent plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -543,17 +551,25 @@ impl Pair<'_> {
                 .any(|&t| (b.curve.point(t) - q).length() <= rv)
         };
         // Each face's two rims at `V`.
-        let mut shapes: Vec<[Shape; 2]> = Vec::with_capacity(2);
+        let mut at_v: Vec<[&Bound<'_>; 2]> = Vec::with_capacity(2);
         for bounds in &self.bounds {
             let rims: Vec<&Bound<'_>> = bounds.iter().filter(|b| ends_at(b)).collect();
             let [x, y] = rims[..] else {
                 return Ok(None);
             };
-            let (Some(sx), Some(sy)) = (self.shape(x, q, n, rv), self.shape(y, q, n, rv)) else {
-                return Ok(None);
-            };
-            shapes.push([sx, sy]);
+            at_v.push([x, y]);
         }
+        let [ra, rb] = at_v[..] else {
+            return Ok(None);
+        };
+        // Rims along one line or square to it ([`Shape`]); any other fan's rims leave `V`
+        // at angles ([`cone`], row `PF2506`).
+        let shaped =
+            |[x, y]: [&Bound<'_>; 2]| Some([self.shape(x, q, n, rv)?, self.shape(y, q, n, rv)?]);
+        let (Some(sa), Some(sb)) = (shaped(ra), shaped(rb)) else {
+            return self.transversal(q, [ra, rb], n, rv, tilt, r_min, budget, stop);
+        };
+        let shapes = [sa, sb];
         // `l`: a curved rim's direction, else the first rim's.
         let first = shapes.iter().flatten().find_map(|s| match s {
             Shape::Curved { d, .. } => Some(*d),
@@ -572,7 +588,7 @@ impl Pair<'_> {
         for pair in &shapes {
             let (Some(x), Some(y)) = (rim_of(pair[0], &tan, tilt), rim_of(pair[1], &tan, tilt))
             else {
-                return Ok(None);
+                return self.transversal(q, [ra, rb], n, rv, tilt, r_min, budget, stop);
             };
             rims.push([x, y]);
         }

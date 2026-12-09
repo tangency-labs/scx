@@ -88,7 +88,7 @@ fn tube() -> (Brep, [FaceId; 3]) {
     let face = m.body.face(wall).unwrap();
     let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
     d.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
-    d.write_pcurves_fitting(wall, &doc, &mut budget, &stop)
+    d.write_pcurves_fitting(wall, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
         .unwrap();
     let stretch = Affine::from_axes(
         Vec3::new(1.5, 0.0, 0.0),

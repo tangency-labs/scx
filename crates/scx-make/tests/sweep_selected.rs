@@ -789,11 +789,12 @@ fn a_torus_slid_square_by_less_than_its_hole_fills_its_sweep() {
 }
 
 /// [`a_torus_slid_square_by_less_than_its_hole_fills_its_sweep`] through the Full check:
-/// every finding is a face between two solid cells, but for KNOWN `ShellsTouch` findings
-/// (row `PF2506`): faces tangent at a vertex they share whose rims leave it at an angle (the
-/// two tori's tangent nodes, and where a branch crosses the meridian the slid cylinder
-/// touches the torus along), which the fan's holds (`PF2206`) do not cover yet. Each lies
-/// within 2e-2 of such a vertex. About a minute.
+/// every finding is a face between two solid cells. The faces tangent at the two tori's
+/// nodes and at the slid cylinder's walls, whose rims leave the shared vertex at angles, are
+/// held by the fan's transversal rims (row `PF2506`). KNOWN `ShellsTouch` findings remain
+/// where a branch crosses a meridian the slid cylinder touches a torus along (`x = 0` and
+/// `x = 5`): there two rims leave the vertex along one ray, which needs the second-order
+/// route (`PF2506`, next slice). Each lies within 2e-2 of such a vertex. About three minutes.
 #[test]
 #[ignore = "Full check of the slid torus, about two and a half minutes: CI's slow tier"]
 fn a_torus_slid_square_by_less_than_its_hole_checks() {
@@ -824,13 +825,16 @@ fn a_torus_slid_square_by_less_than_its_hole_checks() {
     for f in &found.list {
         match f {
             scx_check::Finding::NotSolid { .. } => {}
-            // KNOWN (PF2506): a contact a shared vertex holds, the fan's transversal rims.
+            // KNOWN (PF2506): a contact a shared vertex on a meridian holds, two rims along
+            // one ray.
             scx_check::Finding::ShellsTouch { a, b, witness, .. } => {
                 let of_b = corners(*b);
+                let meridian = |p: &Point3| p.x.abs() < 1e-6 || (p.x - 5.0).abs() < 1e-6;
                 assert!(
                     corners(*a)
                         .iter()
                         .any(|(v, p)| of_b.iter().any(|(w, _)| w == v)
+                            && meridian(p)
                             && p.distance(*witness) <= 2e-2),
                     "{f:?}"
                 );
