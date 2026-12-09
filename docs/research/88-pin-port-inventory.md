@@ -72133,3 +72133,35 @@ Row SD293: the single ruling round on `cone_wall.rs`'s `arc_wedge` (PF2559) cost
 - Cost (op only, instructions:u, best of 3, one core, pin from docs/13): r 1.0 5.379e9 -> 5.379e9 (pin 2.048e9, 2.6x); r 1.1 14.93e9 -> 6.169e9 (2.9x); r 1.2 21.03e9 -> 6.165e9 (2.9x); r 1.3 7.283e9 -> 7.168e9 (3.3x). The corpora (fillets, blend-replay, rig) were not measured: the 12-06 COMPUTE ruling leaves case-cost to the coordinator's gate batch. The change only skips work.
 - Results: the PF2559 volumes and every `cone_wall::` test are unchanged (13 pass). The rib is the march's in both, so the body is the same. A loose piece's curve is now the unrefitted one, which is at most the refit's move (within the bar) away. Whether its feet fall within the rib's reach could flip only for a foot within that move of the reach; none did in the cases run, and CI runs the rest.
 - tests: `scx-ssi` `compact::tests::a_crossing_branch_already_past_a_refusing_caller_s_need_is_left_as_traced` (new: a branch past a refusing caller's need is kept to the bit; the same branch is refitted for any other caller, or a need it is within). Removed: none. sampled: none. retries: none. slow-downs: none added (SD293 stays open at 2.6-3.3x the pin). solidcore bugs: none. pin-shape: none.
+### planar-point-eval port slice 2 as built (12-06, area-planar-point-eval-2-1): PF2583 / SD85, `Segment::part` on plain points
+
+- `Segment::part` (and so `split_at` and `length`'s halving) reads its two ends with `SegmentPoints::point` (the
+  segment's parameter read once for both ends, as the pin's `Seg2::point_at`) instead of `Segment::point_at`'s
+  interval middle, twice. Contract docs of `part` and `split_at` say so; no tolerance changed. Ruling PF2583.
+- Caller audit (every call found by the compiler, the methods marked deprecated for one `cargo check --workspace
+  --all-targets`; scx-bench and scx-pin-record have none): `part` in scx-planar `split_at` and `length` (an ellipse
+  arc's quarter pieces, the halving of a curve's pieces); `split_at` in scx-sheetmetal `chart::parts` (halves read
+  by the chart's `Proof`, itself on `SegmentPoints` since slice 1) and `cross::part` (a curve's piece by two splits,
+  read by `cross::portion`, `relief` and `rip`'s trims; a line's part was already made from `SegMeasure::at`, which
+  is `SegmentPoints`); the rest are scx-planar and scx-sheetmetal tests. None compares a piece's end with
+  `point_at` by equality: the halves still meet at one point (both made from the same `point(s)`), the ends at 0
+  and 1 are still the segment's own. The one test that did (`general_segments::parts_keep_their_kind_and_lie_on_
+  the_segment`, `a.end() == point_at(0.4)`) now reads `points().point(0.4)`. Sheet metal's line and curve parts now
+  read their ends the same way.
+- Moved ends (side-channel log over scx-planar and scx-sheetmetal tests, ~63k part calls): conic 15845 of 19065
+  calls, ellipse 23748 of 31391, cubic 6613 of 8183, Bezier 1378 of 4094 move an end; the furthest by 1.8e-15
+  (cubic, unit-size segments; large ulp counts only at coordinates near 0). Every piece end within a few ulps of the
+  segment's size of `point_at`.
+- Moved results: one. A quarter arc's `part(0.0, 1e-300)` from (1, 0) was refused (the interval middle put the far
+  end exactly on the start, read as a whole turn) and is now the true sliver, end (1, 1.6e-300), length 1.6e-300:
+  more correct. The guard it tested (ends rounding past each other are refused, never a whole turn) is still
+  tested, on the arc starting at (0, 1), where the plain point a hair past the float nearest pi/2 lands just before
+  the start. t_sheet: every case's measures and fingerprint (`dev` and `fold` by Debug) bit-identical base vs head.
+  scx-planar and scx-sheetmetal tests pass unchanged otherwise. The rig and the other difftest groups do not reach
+  `part` (no dependency on scx-sheetmetal, no call in scx-planar outside segment_measure).
+- Cost (instructions:u, one pinned core, best of 3, main e56f2a0250 -> branch): seg test program 63.96M -> 41.12M
+  (-36%); its `lengths_contain_their_closed_forms` 61.70M -> 38.90M.
+- Tests: `parts_keep_their_kind_and_lie_on_the_segment` changed as above (the old 1e-300 sliver refusal now
+  asserts the sliver; the refusal is asserted on the arc where the ends do round past). None removed.
+- retries: none. slow-downs: none (removes work). sampled: none. solidcore bugs: none. pin-shape: none (the pin's
+  own plain point).

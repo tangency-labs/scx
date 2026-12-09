@@ -60,8 +60,8 @@ impl Segment {
     }
 
     /// It cut at `s`, strictly inside `(0, 1)`, into the piece before and the piece after,
-    /// meeting at the one point [`Segment::point_at`] gives for `s`; each piece is of its
-    /// kind (a circle's are arcs). `None` for an `s` outside, or where a piece cannot be made
+    /// meeting at the one point [`crate::SegmentPoints::point`] gives for `s`; each piece is of
+    /// its kind (a circle's are arcs). `None` for an `s` outside, or where a piece cannot be made
     /// (a number not finite). Sheet metal's `Seg::split_at`.
     #[must_use]
     pub fn split_at(&self, s: f64) -> Option<(Self, Self)> {
@@ -72,12 +72,14 @@ impl Segment {
     }
 
     /// The piece over `[s0, s1]` of [`Segment::point_at`]'s parameter, `0 <= s0 < s1 <= 1`,
-    /// of the same kind (a circle's proper part is an arc), its ends the points `point_at`
-    /// gives (the given ends at 0 and 1): a line's sub-line; an arc's or an ellipse arc's
-    /// sub-arc on the same carrier; a cubic's and a Bezier's de Casteljau sub-curve; a held
-    /// conic's by [`crate::profiles::part`] (its homogeneous controls put back in standard
-    /// form; a part whose weight rounds to 1 is its parabola's cubic). The whole range is the segment itself. `None` for a
-    /// range outside or empty, or a conic piece so short its ends round to one point.
+    /// of the same kind (a circle's proper part is an arc), its ends the plain points
+    /// [`crate::SegmentPoints::point`] gives (the given ends at 0 and 1; within a few units in
+    /// the last place of the segment's size of `point_at`'s interval middle): a line's
+    /// sub-line; an arc's or an ellipse arc's sub-arc on the same carrier; a cubic's and a
+    /// Bezier's de Casteljau sub-curve; a held conic's by [`crate::profiles::part`] (its
+    /// homogeneous controls put back in standard form; a part whose weight rounds to 1 is its
+    /// parabola's cubic). The whole range is the segment itself. `None` for a range outside or
+    /// empty, or a conic piece so short its ends round to one point.
     /// SolidCraft's `Seg2Geom::part` and `split_at` (which clamp a cut to 1e-9 from an end).
     #[must_use]
     pub fn part(&self, s0: f64, s1: f64) -> Option<Self> {
@@ -87,16 +89,10 @@ impl Segment {
         if s0 == 0.0 && s1 == 1.0 {
             return Some(*self);
         }
-        let at = |s: f64| {
-            if s == 0.0 {
-                self.start()
-            } else if s == 1.0 {
-                self.end()
-            } else {
-                self.point_at(s)
-            }
-        };
-        let (a, b) = (at(s0), at(s1));
+        // the plain points (exact at 0 and 1), as the pin's `Seg2::point_at` gives them, the
+        // parameter read once for both ends (PF2583): no proof reads a piece end's last bits
+        let pts = self.points();
+        let (a, b) = (pts.point(s0), pts.point(s1));
         if !(a.is_finite() && b.is_finite()) {
             return None;
         }
@@ -119,7 +115,7 @@ impl Segment {
                 }
             }
             // the one subdivision of a held conic ([`crate::profiles::part`]), its ends put at
-            // the points `point_at` gives: a part whose weight rounds to 1 is its parabola
+            // the plain points: a part whose weight rounds to 1 is its parabola
             Self::Conic { .. } => match crate::profiles::part(self, s0, s1) {
                 Self::Conic { apex, weight, .. } => Self::Conic {
                     start: a,
