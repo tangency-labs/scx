@@ -67282,6 +67282,13 @@ sampled: none. retries: none (the knot mode of `valley::piece` runs once, only w
 `EdgeOn` stall on a knot side; it is a different question on the same piece, declared here). solidcore bugs: none.
 pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes from its marcher).
 
+## repin-boundary-1 port slice 1 as built (12-06, area-boundary-3side-1): PF2155 boundary-3side (#27655)
+
+- **What.** The pin's #27655 (solidcraft#17053): two curves that meet at one end and one curve across their other ends. With one curve across, a side it leaves uncrossed where every section ends at one point (within the zone of the first) is that point, stored once in every control point of the side, as the loft's #25336 side. scx builds this network in `gordon::lone` (`S = L1 + V - T`); it now runs the loft's `gordon::met_ends` on the sides `u0` leaves free (`met_ends` gained a `free: [bool; 2]` argument; the loft passes both). Without it, `V - T` carried the curve's sag along the patch to the met side (the quarter disc of two radii and an arc stuck out past its centre), and sections met only to rounding left a side that long. The other half of #27655, a single crossing at an end to rounding placed at the end exactly, was already scx's (`crossed_once` snaps within the zone). Two or more curves across cross both ends (the pin says so too), so the general network needs nothing.
+- **Mapping.** `network::build -> gordon::lone + met_ends (whole)`; `network::construct -> gordon::met_ends (whole)`; `network::common_end -> met_ends (whole: its ends-meet test)`; `network::collapse_sides -> duplicate of gordon::met_ends`; `network::network_params` note only (already scx's).
+- **Tests (pin tests ported).** `one_cross_curve_ending_on_a_curve_to_rounding_crosses_it_at_its_end` and `one_curved_cross_curve_over_two_curves_that_meet_fills_the_patch` in scx-make tests/gordon.rs (the swapped call added to the second). The pin's net-fold check (`fails_net_fold_test`) has no scx twin; the side stored as one point bit for bit is what it guards.
+- **Cost** (instructions:u, one pinned core, best of 3, op only = (11 runs - 1 run) / 10; scx release, the pin's network_surface in a probe). Arc-and-line with the curve across (built on main too): main 1.3218M, branch 1.3244M (+0.2%: the ends' check, two point evaluations a section), pin 41.99M. The quarter disc (refused on main, NurbsFace, at 2.046M): branch 2.170M, pin 25.90M.
+- sampled: none. retries: none. slow-downs: none over 1.2x; +0.2% on the arc-and-line case as above. solidcore bugs: none. pin-shape: none.
 ## PF2142 owed tags as built (12-06)
 
 RMK1-3 (PF2093) ported two sampled queries with no `Owed` tag. Both now carry one on what they return.
