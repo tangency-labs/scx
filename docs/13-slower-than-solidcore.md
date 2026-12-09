@@ -51,6 +51,16 @@ scx `area-blend-ribtrace-1-1` against solidcore ba1011fe0d and scx main f8ec764b
 - Tried: nothing beyond measuring. Marching such an end without the general intersector first is the route the END RIB ROUTE ruling (12-06) keeps out.
 - Ideas left (estimates): decide a tangent end up front from the rail end on the seam and both faces' normals, so the intersector is asked only away from it; or bound the intersector's refinement near a tangent contact.
 - Follow-up: SD293.
+- 12-09, `area-blend-trace-cost-1-1` (same host and method, scx main f57912cf against the branch; the pin's figures above): most of the cut's cost was not the trace but the refit of the loose branches after it. The field path traces the torus cut in 66 ms (r 1.1) and 61 ms (r 1.2) as two crossing branches whose claims, 2.7e-5 and 8.2e-5 mm, are past the 5e-6 the rib needs. `compact` then refits both (PF2150/PF2478), and because the 3D claim is past the bar it re-proves each curve against both surfaces over the whole branch, 365 ms and 629 ms. The refit can only add its move to a crossing claim, so the branch stays loose, and `cut_through` refuses it either way. The rib cut now calls `scx_ssi::general::intersect_within`, which leaves such a branch as traced. The march (certified by `on_surfaces` at all four sizes) and the body are unchanged.
+
+| r | pin op | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| 1.0 | 2.048e9 | 5.379e9 | 5.379e9 | 2.6 |
+| 1.1 | 2.098e9 | 14.93e9 | 6.169e9 | 2.9 |
+| 1.2 | 2.099e9 | 21.03e9 | 6.165e9 | 2.9 |
+| 1.3 | 2.146e9 | 7.283e9 | 7.168e9 | 3.3 |
+
+- Left (not tried): the rest over the pin is the net and the march, as at r 1.0 (2.6x), where the cut's trace is 69 ms. The other blend cuts that take `general::intersect` and refuse a loose branch (`corner.rs`, `crease_ring.rs`, `mixed/three_two.rs`, `turn.rs`) could take `intersect_within` too, once each is read to refuse every loose branch it gets.
 
 ### The slanted block's chain round rolling from the strip onto the 90 round (SD236, PF2222, fillets pin tests, 2026-12-06)
 

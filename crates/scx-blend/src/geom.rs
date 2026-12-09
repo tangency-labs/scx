@@ -4957,8 +4957,9 @@ impl Ctx<'_> {
         }
         match self.cut_through(surface, re, f, p, end, budget) {
             // perf: SD293 (PF2559): the general intersector's trace that comes back loose
-            // (the cone wall's single ruling round ending on the tangent torus, 1.4 s of 1.9
-            // s at r 1.1) is paid in full before the march replaces it; 11-16x the pin's op
+            // (the cone wall's single ruling round ending on the tangent torus) is paid
+            // before the march replaces it, 66 ms of the op's 0.27 s at r 1.1 (its refit no
+            // longer, `intersect_within`); the op is 2.6-3.3x the pin's at r 1.0-1.3
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() =>
             {
@@ -5579,7 +5580,8 @@ impl Ctx<'_> {
             ) => Err(general),
             _ => {
                 let within = self.res.approx();
-                let traced = scx_ssi::general::intersect(
+                // a loose piece is refused below, so its runs are not refitted (SD293)
+                let traced = scx_ssi::general::intersect_within(
                     surface,
                     re,
                     fs,
