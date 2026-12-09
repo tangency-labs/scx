@@ -102,7 +102,15 @@
 //!
 //! Where they cost several boxes of the cheaper ([`SurfaceFn::deep_is_costly`]; an offset's
 //! do), a cell's first boxes do not take them, since most small fits close without, and a half
-//! takes them only within [`COSTLY_REACH`] of what is needed (88 "PF655 as built").
+//! takes them only within [`COSTLY_REACH`] of what is needed (88 "PF655 as built"). The first
+//! boxes' bounds from the cheaper ones are then far past the error (40 to 1100 times the final
+//! bound on a loft side's offset), and the round that ends within the aim halves every cell's
+//! first box once or more to prove it, its halves taking the deep enclosures: on a random
+//! 14-gon loft's shell that proof was half of the op. Where the cell's lead is within the aim,
+//! so the cell is likely to close, a first box takes the deep enclosures before it is halved,
+//! and most then close without halving (88 "offset-fit-cert-4 slice 1 as built"). The rank is
+//! still the cheaper bound's (the deep one is asked for only past the first boxes, with the
+//! aim), so the knots do not move.
 //!
 //! What a box takes of the source, these and the cheaper ones, does not depend on the fit and
 //! is kept, so a box the next round meets again (its cell's knots unchanged) takes it with the
@@ -136,10 +144,14 @@
 //!
 //! A round needs only its answer, whether every cell is within the aim, and the ranks, so it
 //! takes every cell's first boxes before it halves any. If a cell is then surely past the aim
-//! the round is over. Otherwise the cells are finished from the largest rank down (the first
-//! in order where two tie), and the round is over at the first that ends past the aim. The
-//! cells left open have their ranks already, so the next knots are the same as if every cell
-//! had been finished. Near the rounding, where a finished cell's bound may stop the search,
+//! the round is over. Otherwise the cells are finished from the largest lead down (a lead
+//! that is not positive giving the rank, as for the halving; then the larger rank, then the
+//! first in order where two tie), and the round is over at the first that ends past the aim:
+//! the lead is the cell's likely error, so a cell past the aim tends to come first. The order
+//! decides only how much is finished: a round is within the aim when every cell's branch and
+//! bound ends within it, whatever the order, and the cells left open have their leads and
+//! ranks already, so the next knots are the same as if every cell had been finished (88
+//! "offset-fit-cert-4 slice 1 as built"). Near the rounding, where a finished cell's bound may stop the search,
 //! every cell is finished ([`NEAR_FLOOR`]; 88 "PF719 as built").
 //!
 //! The halving also stops once the cell is surely past the aim: the lower end of `|g|` at one
@@ -768,8 +780,17 @@ fn decide<const D: usize>(
     }
     let mut order: Vec<usize> = (0..measured.len()).collect();
     if !all {
-        let rank = |k: usize| measured.get(k).map_or(0.0, |(_, m)| m.rank);
-        order.sort_by(|&a, &b| rank(b).total_cmp(&rank(a)).then(a.cmp(&b)));
+        // The largest lead first (a lead that is not positive gives the rank, as for the
+        // halving), then the largest rank, then the first in order (module docs).
+        let key = |k: usize| {
+            measured.get(k).map_or((0.0, 0.0), |(_, m)| {
+                (if m.lead > 0.0 { m.lead } else { m.rank }, m.rank)
+            })
+        };
+        order.sort_by(|&a, &b| {
+            let ((la, ra), (lb, rb)) = (key(a), key(b));
+            lb.total_cmp(&la).then(rb.total_cmp(&ra)).then(a.cmp(&b))
+        });
     }
     for k in order {
         let Some((cell, m)) = measured.get_mut(k) else {
@@ -1258,9 +1279,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     }
 
     /// A box's bound from the enclosures over it, at its centre, and of `|g|` at its corners.
-    /// Past `need` (and within [`REACH`] of it), the Taylor form from the source's deep
-    /// enclosures is met with the first unless `tight`, the parent's outcome, is
-    /// [`Tight::Failed`] (module docs).
+    /// Past `need` (and within [`REACH`] of it, or however far past it where `any_reach`),
+    /// the Taylor form from the source's deep enclosures is met with the first unless
+    /// `tight`, the parent's outcome, is [`Tight::Failed`] (module docs).
     #[allow(clippy::too_many_arguments)]
     fn over_box(
         &mut self,
@@ -1270,6 +1291,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         corners: [Ivl; 4],
         need: f64,
         tight: Tight,
+        any_reach: bool,
         budget: &mut Budget,
     ) -> Result<Piece, ApproximateError> {
         budget.charge(2)?;
@@ -1340,11 +1362,12 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         };
         let mut out = bound_of(&SurfaceJet::from_fn(|i, j| diff(f.get(i, j), s.get(i, j))));
         let mut tight = tight;
-        let in_reach = if source.deep_is_costly() {
-            out.0 <= COSTLY_REACH * need
-        } else {
-            need == 0.0 || out.0 <= REACH * need
-        };
+        let in_reach = any_reach
+            || if source.deep_is_costly() {
+                out.0 <= COSTLY_REACH * need
+            } else {
+                need == 0.0 || out.0 <= REACH * need
+            };
         if out.0 > need && tight != Tight::Failed && in_reach {
             if taken.deep.is_none() {
                 taken.deep = source.partials_over_deep(u, v).map(|over| {
@@ -1386,6 +1409,8 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                 } else {
                     Tight::Failed
                 };
+            } else if any_reach {
+                tight = Tight::Absent;
             }
         }
         let (upper, eu, ev) = out;
@@ -1626,6 +1651,9 @@ enum Tight {
     /// Taken, and left the bound above [`TIGHTEN`] of the cheaper: the halves do not take
     /// them.
     Failed,
+    /// Asked for, and the source had none for this box: the halves may still ask, as an
+    /// untried box's do.
+    Absent,
 }
 
 impl PartialEq for Piece {
@@ -1744,6 +1772,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     // Need 0: the first boxes give the rank, which is not to depend on the aim.
                     0.0,
                     Tight::Untried,
+                    false,
                     budget,
                 )?);
             }
@@ -1801,6 +1830,9 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             largest,
             least,
         } = open;
+        // A cell whose lead is within the aim is likely to close: where the deep enclosures
+        // are costly, its first boxes, which did not take them, take them before halving.
+        let likely = self.source.deep_is_costly() && measured.lead <= within;
         let width = &mut measured.width;
         let mut finished = true;
         while let Some(&top) = heap.peek() {
@@ -1816,6 +1848,28 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             let (a, b) = top.u;
             let (c, d) = top.v;
             let [gac, gbc, gad, gbd] = top.g;
+            if likely && top.tight == Tight::Untried {
+                // A first box of a cell likely to close (module docs): the deep enclosures
+                // before it is halved. Not a retry: the same box, its bound met with a
+                // tighter enclosure, as a half within reach takes it.
+                heap.pop();
+                let mut again = self.over_box(
+                    fit,
+                    cell.spans,
+                    (a, b, c, d),
+                    top.g,
+                    within.max(close),
+                    Tight::Untried,
+                    true,
+                    budget,
+                )?;
+                again.upper = again.upper.min(top.upper);
+                if again.tight == Tight::Untried {
+                    again.tight = Tight::Absent;
+                }
+                heap.push(again);
+                continue;
+            }
             let by_u = top.eu >= top.ev;
             let split = match (by_u, middle(a, b), middle(c, d)) {
                 (true, Some(m), _) | (false, Some(m), None) => Some((true, m)),
@@ -1835,6 +1889,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [gac, lo, gad, hi],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 let y = self.over_box(
@@ -1844,6 +1899,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [lo, gbc, hi, gbd],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 *largest = largest.max(lo.mag()).max(hi.mag());
@@ -1860,6 +1916,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [gac, gbc, lo, hi],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 let y = self.over_box(
@@ -1869,6 +1926,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                     [lo, hi, gad, gbd],
                     need,
                     top.tight,
+                    false,
                     budget,
                 )?;
                 *largest = largest.max(lo.mag()).max(hi.mag());
