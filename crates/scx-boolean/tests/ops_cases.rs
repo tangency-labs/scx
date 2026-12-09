@@ -124,8 +124,10 @@ impl Log {
         let mut seen: Vec<String> = defects
             .iter()
             .map(|d| {
-                let (case, defect) = d.split_once(": DEFECT Defect(").unwrap_or((d, ""));
-                let name = defect.split([' ', '(', ')']).next().unwrap_or("");
+                // `Defect(Name {..})` or `Refused(Name)`: the inner name
+                let (case, error) = d.split_once(": DEFECT ").unwrap_or((d, ""));
+                let inner = error.split_once('(').map_or(error, |(_, rest)| rest);
+                let name = inner.split([' ', '(', ')']).next().unwrap_or("");
                 format!("{case}: {name}")
             })
             .collect();
@@ -1576,8 +1578,8 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
         (
             -6.0,
             &[
-                -1e-5, -1e-4, -2e-5, -1.5e-5, -1.25e-5, -5e-6, 0.0, 1.01e-5, 1.1e-5, 1.25e-5,
-                1.5e-5, 2e-5,
+                -1e-5, -1e-4, -2e-5, -1.5e-5, -1.25e-5, -1.01e-5, -5e-6, 0.0, 1.01e-5, 1.1e-5,
+                1.25e-5, 1.5e-5, 2e-5,
             ],
             [1.0, 0.0, 0.0],
         ),
@@ -1637,23 +1639,16 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
     }
     // Rows proposed in research 81's "PR1j as built"; the sub-reach -5e-6 `LooseSpan` is
     // cleared by PR1i's touch rule (04 12-01), and -1.25e-5's `NearWithoutBoundary` by a hit
-    // past a face's uv box being no contact (PF941).
+    // past a face's uv box being no contact (PF941). PF2239 builds 1.01e-5 and 1.1e-5 at
+    // their closed forms, as the pin does: the bore's seam vertex and the sphere's rim vertex
+    // are two places, the section circle closes at the crossing, and the bore's bottom rim,
+    // lying on the sphere, runs along its rim on the face. z = -8 is left (the pin builds it).
     log.expect_known(
         &[],
-        &[
-            (
-                "z -6, offset 0.0000101, seam [1.0, 0.0, 0.0] Subtract",
-                "Trace",
-            ),
-            (
-                "z -6, offset 0.000011, seam [1.0, 0.0, 0.0] Subtract",
-                "Trace",
-            ),
-            (
-                "z -8, offset 0.0000125, seam [1.0, 0.0, 0.0] Subtract",
-                "Classify",
-            ),
-        ],
+        &[(
+            "z -8, offset 0.0000125, seam [1.0, 0.0, 0.0] Subtract",
+            "ShorterThanResolution",
+        )],
     );
 }
 
