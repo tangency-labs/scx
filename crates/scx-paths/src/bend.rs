@@ -31,34 +31,47 @@ use scx_curve::{Curve, Measure};
 use scx_make::{MakeError, Refusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use std::sync::Arc;
 
+use crate::fold::{Fold, SweepFold};
 use crate::path_sweep::PathSweepCause;
 use crate::point_path::PathCause;
 use crate::space_path::{PathSeg, SpaceBezier};
 
-/// Every piece of `segs` bends about a radius more than `zone` beyond `reach` (module docs).
+/// Every piece of `segs` bends about a radius more than `zone` beyond `reach` (module docs);
+/// under [`SweepFold::Allow`] each piece that does not is returned as a [`Fold`] instead of
+/// refused, in path order (empty when the path is clear).
 ///
 /// # Errors
 ///
-/// [`Refusal::TightArc`] (`piece` the segment), or [`PathSweepCause::Bend`] when the search
-/// for a span's greatest curvature gives no answer (its budget, a stop, a span that stops).
+/// [`Refusal::TightArc`] (`piece` the segment) under [`SweepFold::Refuse`], or
+/// [`PathSweepCause::Bend`] when the search for a span's greatest curvature gives no answer
+/// (its budget, a stop, a span that stops).
 pub(crate) fn clear_of_bends(
     segs: &[PathSeg],
     reach: f64,
     zone: f64,
+    fold: SweepFold,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), PathSweepCause> {
+) -> Result<Vec<Fold>, PathSweepCause> {
     // a curvature at or above this reaches within the zone of the centre of curvature
     let limit = 1.0 / (reach + zone);
-    let tight = |piece: usize, radius: f64| {
-        PathSweepCause::Make(MakeError::Refused(Refusal::TightArc {
-            piece,
-            radius,
-            reach,
-        }))
+    let mut folds = Vec::new();
+    let mut tight = |f: Fold| match fold {
+        SweepFold::Refuse => Err(PathSweepCause::Make(MakeError::Refused(
+            Refusal::TightArc {
+                piece: f.piece,
+                radius: f.radius,
+                reach,
+            },
+        ))),
+        SweepFold::Allow => {
+            folds.push(f);
+            Ok(())
+        }
     };
     for (i, seg) in segs.iter().enumerate() {
         match *seg {
@@ -67,12 +80,18 @@ pub(crate) fn clear_of_bends(
                 a, centre, axis, ..
             } => {
                 let d = a - centre;
-                let radius = match axis.normalized() {
-                    Some(k) => (d - k.as_vec() * k.as_vec().dot(d)).length(),
-                    None => f64::NAN,
-                };
+                let off = axis
+                    .normalized()
+                    .map(|k| d - k.as_vec() * k.as_vec().dot(d));
+                let radius = off.map_or(f64::NAN, Vec3::length);
                 if radius.is_nan() || radius - reach <= zone {
-                    return Err(tight(i, radius));
+                    tight(Fold {
+                        piece: i,
+                        radius,
+                        reach,
+                        at: a,
+                        toward: off.and_then(|o| (-o).normalized()).map(UnitVec3::as_vec),
+                    })?;
                 }
             }
             PathSeg::Bezier(b) => {
@@ -84,12 +103,25 @@ pub(crate) fn clear_of_bends(
                     .greatest(over, Measure::Curvature, gap, budget, stop)
                     .map_err(PathSweepCause::Bend)?;
                 if most.value.is_nan() || most.value + gap >= limit {
-                    return Err(tight(i, 1.0 / most.value));
+                    let jet = curve.jet::<2>(most.at, Approach::Above);
+                    let [d1, d2] = jet.d;
+                    let along = d1.length_squared();
+                    let toward = (along > 0.0)
+                        .then(|| d2 - d1 * (d1.dot(d2) / along))
+                        .and_then(Vec3::normalized)
+                        .map(UnitVec3::as_vec);
+                    tight(Fold {
+                        piece: i,
+                        radius: 1.0 / most.value,
+                        reach,
+                        at: jet.point,
+                        toward,
+                    })?;
                 }
             }
         }
     }
-    Ok(())
+    Ok(folds)
 }
 
 /// The span as a curve on `[0, 1]`: one Bezier piece of its degree, rational with its weights.

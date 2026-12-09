@@ -72429,3 +72429,43 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
   newly built shifted cases: op cost vs the pin not measured.
 - retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
   `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
+
+## sweep-path-gaps port slice 2 as built (12-06)
+
+PF2591 (a), a SolidCraft swap blocker: a circle swept round a hole's rim, wider than the rim's tightest bend, cuts
+round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_rims_tightest_bend_cuts_round_it`,
+`a_join_that_keeps_a_swept_fold_is_refused_naming_the_fold`); scx refused it up front (`Refusal::TightArc`, PF1091).
+
+- Pin: the curve sweep skins the stations whatever the bend; `solidcore_ops::boolean::after_boolean` runs
+  `shrink_folded_faces` (#26959) on every result: each B-spline face failing net test 5 is shrunk to its trim
+  curves (`face::p1::shrink_geometry`). A cut whose fold lies in the hole keeps only the unfolded side; a join keeps
+  the fold and the check refuses it.
+- Ruled 12-09 coordinator, for review: option (1), gated, in the pin's order (the boolean sees the folded tool, its
+  result is shrunk; the first ruling's "trim before classifying" replaced). A plain `sweep_point_path` keeps
+  refusing (`TightArc`). `sweep_point_path_with(.., SweepFold::Allow, ..)` builds the folded skin and lists each
+  tight piece on `PathSwept::folds` (`Fold { piece, radius, reach, at, toward }`, `toward` the side the walls fold
+  on). `combine_folded(body, &made, op, cx)` is the one way to use it: no folds, the plain boolean (unmarked
+  operands: same route, no added work); folds and not a subtract, `PathSweepCause::Folds`; a subtract, the boolean
+  and then the result's folding faces restricted to their uv extent (`NurbsSurface::restrict`, parameters kept, so
+  pcurves and edges do not move); a face still folding, `PathSweepCause::Folds`. Lives in scx-paths, not
+  scx-boolean: only a marked sweep can carry a fold, so the plain boolean needs no shrink step.
+- One step past the pin's default: a uv extent ending within rounding (`EFF_ZERO_PARAM (1 + |t|)`) of a knot is
+  snapped onto it, the pin's own `TrimOptions::snap_roundoff_to_knots` (#472); the default shrink moves the end away
+  from the knot, which leaves a sliver span. Without the snap, the closed rim's r = 2.2 cut ended 3e-16 past knot
+  0.75 and the check read the sliver as `Crease { axis: U, knot: 0.75 }`; with it the check is clean.
+- Left: SolidCraft's own radius, 2.5, fails in the boolean's surface intersection, `SsiPair` Unresolved, on the
+  closed rim next to the fold (11.49, -1.44, 7.5) and on an open half rim at its end cap (0.15, 5, 7.5): PF2601,
+  not fixed here (r = 2.1 to 2.6 otherwise cut). A path of lines and arcs takes the exact route, which still refuses
+  a tight arc under `Allow` (scx-make's own `TightArc`).
+- Mapping: `p4::shrink_folded_faces -> scx_paths::fold::combine_folded (whole for marked sweeps)`;
+  `assert_valid::fails_net_fold_test -> duplicate of scx_surface::nurbs_health (Flaw::Folds)`; `face::p1::
+  shrink_geometry`'s domain snap -> `fold::snapped`.
+- Tests (`scx-paths/tests/fold_cut.rs`): the holed block closed rim, r = 2 plain and r = 2.2 allowed: both check
+  clean, SolidCraft's bounds (removed > 0, wider > inside, wider <= the Steiner band); a plain r = 2.2 sweep is
+  `TightArc` (radius 25/12, reach 2.2), the allowed join is `Folds` at (12, 0, 10) towards -x. None removed.
+- retries: none. slow-downs: none for unmarked operands (combine_folded with no folds is the plain boolean; the
+  sweep's fold choice is read only on the refusal branch); a marked cut adds a health test per NURBS face of the
+  result and a restrict per folding face, not measured vs the pin. sampled: the fold verdict is nurbs_health's
+  (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
+  (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
+  pin-shape: none.
