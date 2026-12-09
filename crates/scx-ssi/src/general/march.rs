@@ -167,7 +167,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
-use super::touch_end::{self, Arm, TouchEnd};
+use super::touch_end::{self, Arm, Clear, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -752,6 +752,9 @@ struct March<'a, 'b> {
     /// order (empty for any other end): the directions its branches arrive along (row
     /// PF2546).
     arms: Vec<Vec<Arm>>,
+    /// The wedges about each such end proved clear of the curve within its node bound's
+    /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
+    clear: Vec<Vec<Clear>>,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -788,6 +791,7 @@ impl<'a, 'b> March<'a, 'b> {
             along,
             touch: &[],
             arms: Vec::new(),
+            clear: Vec::new(),
             budget,
             stop,
             tries: 0,
@@ -1004,6 +1008,12 @@ pub(crate) fn march(
     let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
     m.touch = touch;
     m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
+    // perf: per crossing-corner touch end, its lobes' first- and second-order terms over
+    // pieces of at most 0.01 rad (a Hessian enclosure per held quadrant per piece).
+    m.clear = touch
+        .iter()
+        .map(|t| touch_end::clear([sa, sb], t, m.touch_cap(t)))
+        .collect();
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
         // there to march along, and the branches through it arrive from the others
@@ -2208,6 +2218,17 @@ impl March<'_, '_> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The point `p`, `dist` from touch end `t`, lies in a wedge about it proved clear of
+    /// the curve ([`Clear`]) outside the radius the proof holds from: a span from `p` to the
+    /// end crosses the wedge where no curve point lies.
+    fn pinched(&self, t: &TouchEnd, p: Point3, dist: f64) -> bool {
+        self.touch
+            .iter()
+            .position(|o| o == t)
+            .and_then(|i| self.clear.get(i))
+            .is_some_and(|w| w.iter().any(|c| dist > c.within && c.holds(p - t.point)))
+    }
+
     /// The reach of touch end `t`'s node bound ([`node_reach`]'s cap at its point).
     fn touch_cap(&self, t: &TouchEnd) -> f64 {
         node_reach(self.tol, t.point.max_dimension()).1
@@ -2410,7 +2431,13 @@ impl March<'_, '_> {
                 // PF2550): the pair of its arms the slope term pinches off turns back short of it.
                 // perf: up to log2(dist / cap) more halvings per corner arrival (49 on the slot
                 // pair).
-                if dist > h || (!self.arms_of(&t).is_empty() && dist > self.touch_cap(&t)) {
+                // Nor across a wedge about it proved clear of the curve (row PF2533): a strand
+                // there turns back short of the end (a hairpin) or bends out of the wedge on
+                // its way in, so the walk goes on.
+                if dist > h
+                    || (!self.arms_of(&t).is_empty() && dist > self.touch_cap(&t))
+                    || self.pinched(&t, st.p, dist)
+                {
                     h = 0.5 * dist;
                 } else {
                     let d = (t.point - st.p) * (1.0 / dist);

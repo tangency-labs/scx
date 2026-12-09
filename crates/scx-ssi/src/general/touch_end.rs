@@ -63,7 +63,7 @@ use super::sampled::turn;
 
 mod corner;
 
-pub(crate) use corner::Arm;
+pub(crate) use corner::{Arm, Clear};
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
@@ -258,6 +258,15 @@ pub(crate) fn arms([a, b]: [&Surface; 2], end: &TouchEnd) -> Vec<Arm> {
         return Vec::new();
     }
     corner::Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.arms())
+}
+
+/// The wedges about a crossing corner end `end` proved clear of the curve within `reach`
+/// ([`corner`]'s, row PF2533); empty for any other end.
+pub(crate) fn clear([a, b]: [&Surface; 2], end: &TouchEnd, reach: f64) -> Vec<Clear> {
+    if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
+        return Vec::new();
+    }
+    corner::Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.clear(reach))
 }
 
 /// `uv` on `s` inside the extent `e`: as it is, or moved by whole periods along a periodic
@@ -481,8 +490,17 @@ pub fn height_hessian(s: &Surface, uv: Point2, reach: f64, frame: [Vec3; 3]) -> 
 /// where those parameters lie: the box stays convex, so a chart proved over it holds for
 /// them, and it keeps the enclosure off parameters outside a patch's domain.
 #[must_use]
-pub fn height_hessian_over(s: &Surface, bx: Extent2d, [e1, e2, n]: [Vec3; 3]) -> Option<[Ivl; 3]> {
-    let j = s.jet_over(bx)?;
+pub fn height_hessian_over(s: &Surface, bx: Extent2d, frame: [Vec3; 3]) -> Option<[Ivl; 3]> {
+    height_hessian_of(&s.jet_over(bx)?, frame)
+}
+
+/// [`height_hessian_over`] from the enclosed jet `j` of a surface over a box (one piece's
+/// polynomial continued past it, [`scx_surface::patch::Patch::jet`], as well as the
+/// surface's own).
+pub(crate) fn height_hessian_of(
+    j: &scx_surface::patch::Jet,
+    [e1, e2, n]: [Vec3; 3],
+) -> Option<[Ivl; 3]> {
     let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
     let (e1, e2, n) = (iv(e1), iv(e2), iv(n));
     // A = [[Su.e1, Su.e2], [Sv.e1, Sv.e2]] and its inverse.

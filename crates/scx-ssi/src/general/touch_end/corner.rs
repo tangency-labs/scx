@@ -50,9 +50,24 @@
 //! with that arm's quadrants' uv velocities: one quadrant's form read for every sector (the
 //! smooth node's null directions) gives directions that no branch runs along in the other
 //! sectors, and the last span bent to them misses the seeds beside the branch.
+//!
+//! Clear wedges (row PF2533): near the corner `f` is `f(0) + r L + r^2 Q / 2` along a ray
+//! in a sector, `L` the first-order term from the quadrants' one-sided normals (their
+//! slopes against the frame's) and `Q` the form above, enclosed over the quadrants' boxes.
+//! The arms are where `Q` is zero; a strand along an arm bends to where `r = -2 L / Q`.
+//! In a lobe between two arms where `L` keeps one sign, no strand reaches the corner (that
+//! needs `L` zero): the two arms' strands meet in a hairpin, or bend out of the lobe. Over
+//! a piece of such a lobe `|f| >= |L| r - c - Q' r^2` (`c` the corners' gap and rounding,
+//! `Q'` the part of the form against `L`'s sign), so between that quadratic's roots no curve
+//! point lies there: a wedge clear of the curve. A span from a point in it to the corner
+//! leaves the curve, and the march walks on instead ([`super::super::march`]). Where a
+//! curved knot line may cross the segment to a point, each quadrant the point may lie in is
+//! read by its own polynomial continued past the line (the point is on it, the segment on
+//! its continuation), not by a turn across the joint.
 
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{atan2, hypot};
+use scx_num::fmath::{atan2, cos, hypot, sin};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -61,7 +76,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::patch::Patch;
 
-use super::{Contact, height_hessian_over};
+use super::{Contact, height_hessian_of, height_hessian_over};
 
 /// The quadrants' sides about a corner, `u` then `v`.
 const SIDES: [[Approach; 2]; 4] = [
@@ -165,6 +180,9 @@ struct Quadrant {
     /// The rays of its two knot lines in the plane: the `v`-line (along `su`, stepping `u`
     /// to this side) and the `u`-line (along `sv`).
     rays: [Vec2; 2],
+    /// The one-sided gradient of the height over the frame's plane at the corner, from the
+    /// one-sided normal.
+    grad: Vec2,
 }
 
 /// A curved knot line's half from the corner that segments into a region may cross.
@@ -233,6 +251,7 @@ impl<'s> Corner<'s> {
                     su,
                     sv,
                     rays: [plane(su * sign(sides[0])), plane(sv * sign(sides[1]))],
+                    grad: Vec2::new(-nq.dot(e1) / cos, -nq.dot(e2) / cos),
                 });
             }
             Some(Net { s, c, quads })
@@ -283,8 +302,8 @@ impl<'s> Corner<'s> {
         let [ha, hb] = [&self.nets[0], &self.nets[1]].map(|net| self.held(net, &cone, r));
         let ((qa, la), (qb, lb)) = (ha?, hb?);
         let mut worst = 0.0_f64;
-        for ha in &qa {
-            for hb in &qb {
+        for (_, ha) in &qa {
+            for (_, hb) in &qb {
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
                 let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
                 worst = worst.max(0.5 * q.mag());
@@ -311,7 +330,7 @@ impl<'s> Corner<'s> {
         b.is_finite().then_some(b)
     }
 
-    /// The Hessians of `net`'s quadrants that segments into `cone` may lie in, over their
+    /// The Hessians of `net`'s quadrants (by index) that segments into `cone` may lie in, over their
     /// boxes of reach `r`, and the curved knot lines (halves from the corner) such a
     /// segment may cross; `None` where an enclosure fails.
     ///
@@ -319,7 +338,12 @@ impl<'s> Corner<'s> {
     /// line: the half's distance from the segment's line is a polynomial of that degree in
     /// the line's parameter (the net's homogeneous coordinates for a rational one), with a
     /// root at the corner.
-    fn held(&self, net: &Net<'_>, cone: &Cone, r: f64) -> Option<(Vec<[Ivl; 3]>, Vec<Crossed>)> {
+    fn held(
+        &self,
+        net: &Net<'_>,
+        cone: &Cone,
+        r: f64,
+    ) -> Option<(Vec<(usize, [Ivl; 3])>, Vec<Crossed>)> {
         let Surface::Nurbs(n) = net.s else {
             return None;
         };
@@ -353,13 +377,12 @@ impl<'s> Corner<'s> {
             }
         }
         let mut out = Vec::new();
-        for (q, held) in net.quads.iter().zip(near) {
+        for (i, (q, held)) in net.quads.iter().zip(near).enumerate() {
             if held {
-                out.push(height_hessian_over(
-                    net.s,
-                    quadrant_box(net, q, r)?,
-                    self.frame,
-                )?);
+                out.push((
+                    i,
+                    height_hessian_over(net.s, quadrant_box(net, q, r)?, self.frame)?,
+                ));
             }
         }
         (!out.is_empty()).then_some((out, lines))
@@ -479,6 +502,289 @@ impl<'s> Corner<'s> {
         }
         out
     }
+}
+
+impl Corner<'_> {
+    /// The wedges of the lobes between neighbouring arms proved clear of the curve within
+    /// `reach` (module docs, "Clear wedges"): from each arm into its lobe, the pieces over
+    /// which `f` is proved nonzero, out to the first that is not.
+    pub(super) fn clear(&self, reach: f64) -> Vec<Clear> {
+        let [e1, e2, n] = self.frame;
+        let mut arms: Vec<f64> = self
+            .arms()
+            .iter()
+            .map(|a| atan2(a.d.dot(e2), a.d.dot(e1)))
+            .collect();
+        arms.sort_by(f64::total_cmp);
+        let tau = 2.0 * core::f64::consts::PI;
+        let dir = |t: f64| e1 * cos(t) + e2 * sin(t);
+        let mut out = Vec::new();
+        for (i, &from) in arms.iter().enumerate() {
+            let Some(&to) = arms.get((i + 1) % arms.len()) else {
+                continue;
+            };
+            let mut span = to - from;
+            if span <= 0.0 {
+                span += tau;
+            }
+            if arms.len() < 2 || span >= core::f64::consts::PI {
+                continue;
+            }
+            let pieces = self.pieces(from, span);
+            // A lobe where the first-order term changes sign holds the direction a strand
+            // reaches the corner along (where `L` is zero, `f ~ r L` there): its arms' joins
+            // pass the curve, and only a lobe of one sign is a hairpin's.
+            if !self.one_sign(&pieces, reach) {
+                continue;
+            }
+            // From the lobe's first arm forward, then from its last backward, until a piece
+            // is not proved; the whole lobe once where every piece is.
+            let (fwd, n_fwd) = self.grow(pieces.iter().copied(), reach);
+            let back = if n_fwd < pieces.len() {
+                self.grow(pieces.iter().rev().copied(), reach).0
+            } else {
+                None
+            };
+            for (a, b, within, far) in fwd.into_iter().chain(back) {
+                out.push(Clear {
+                    lo: dir(a),
+                    hi: dir(b),
+                    n,
+                    within,
+                    far,
+                });
+            }
+        }
+        out
+    }
+
+    /// The lobe from angle `from` through `span` in pieces: cut at every knot line's ray of
+    /// both nets inside it (each piece then lies in one sector), and to at most
+    /// [`LOBE_PIECE`] of angle.
+    fn pieces(&self, from: f64, span: f64) -> Vec<(f64, f64)> {
+        let mut cuts = vec![0.0, span];
+        for net in &self.nets {
+            for q in &net.quads {
+                for r in q.rays {
+                    let off = (atan2(r.y, r.x) - from).rem_euclid(2.0 * core::f64::consts::PI);
+                    if off > 0.0 && off < span {
+                        cuts.push(off);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            let [a, b] = [w[0], w[1]];
+            let k = ((b - a) / LOBE_PIECE).ceil().max(1.0);
+            for j in 0..k as usize {
+                let t0 = from + a + (b - a) * (j as f64 / k);
+                let t1 = from + a + (b - a) * ((j + 1) as f64 / k);
+                out.push((t0, t1));
+            }
+        }
+        out
+    }
+
+    /// The first-order term `L` keeps one sign over every piece of `pieces`, for every pair
+    /// of quadrants a piece's segments within `reach` may lie in.
+    fn one_sign(&self, pieces: &[(f64, f64)], reach: f64) -> bool {
+        let [na, nb] = &self.nets;
+        let mut sign = 0.0_f64;
+        for &(t0, t1) in pieces {
+            let x = arc_box(t0, t1);
+            let cone = Cone::Between(
+                Vec2::new(cos(t0), sin(t0)),
+                Vec2::new(cos(t1), sin(t1)),
+            );
+            let (Some((qa, _)), Some((qb, _))) =
+                (self.held(na, &cone, reach), self.held(nb, &cone, reach))
+            else {
+                return false;
+            };
+            for (ia, _) in &qa {
+                for (ib, _) in &qb {
+                    let (Some(a), Some(b)) = (na.quads.get(*ia), nb.quads.get(*ib)) else {
+                        return false;
+                    };
+                    let g = a.grad - b.grad;
+                    let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
+                    let round = 64.0 * f64::EPSILON * (a.grad.length() + b.grad.length());
+                    let here = if l.lo > round {
+                        1.0
+                    } else if l.hi < -round {
+                        -1.0
+                    } else {
+                        return false;
+                    };
+                    if sign != 0.0 && here != sign {
+                        return false;
+                    }
+                    sign = here;
+                }
+            }
+        }
+        sign != 0.0
+    }
+
+    /// The pieces taken in order while each is proved clear and the radii proved for all of
+    /// them still meet: the wedge's angles (counterclockwise), the radii its proof holds
+    /// between, and how many pieces it took.
+    fn grow(
+        &self,
+        pieces: impl Iterator<Item = (f64, f64)>,
+        reach: f64,
+    ) -> (Option<(f64, f64, f64, f64)>, usize) {
+        let (mut within, mut far) = (0.0_f64, reach);
+        let mut wedge: Option<(f64, f64)> = None;
+        let mut taken = 0;
+        for (t0, t1) in pieces {
+            let Some((lo, hi)) = self.piece(t0, t1, reach) else {
+                break;
+            };
+            if lo.max(within) >= hi.min(far) {
+                break;
+            }
+            (within, far) = (lo.max(within), hi.min(far));
+            wedge = Some(wedge.map_or((t0, t1), |(a, b)| (a.min(t0), b.max(t1))));
+            taken += 1;
+        }
+        (wedge.map(|(a, b)| (a, b, within, far)), taken)
+    }
+
+    /// The quadrants of `net` (by index) that points of `cone` within `r` may lie in, each
+    /// with the Hessian of its own polynomial's height over the segments from the corner to
+    /// them ([`Self::held`]'s). Where a curved knot line may cross such a segment, the
+    /// quadrant's polynomial is continued past the line (over the box of all four
+    /// quadrants): a point in the quadrant is on that polynomial, and the segment to it, part
+    /// of which may lie past the line, on its continuation (module docs, "Clear wedges").
+    fn continued(&self, net: &Net<'_>, cone: &Cone, r: f64) -> Option<Vec<(usize, [Ivl; 3])>> {
+        let (qs, lines) = self.held(net, cone, r)?;
+        if lines.is_empty() {
+            return Some(qs);
+        }
+        let mut bx: Option<Extent2d> = None;
+        for q in &net.quads {
+            let b = quadrant_box(net, q, r)?;
+            bx = Some(bx.map_or(b, |a| a.union(b)));
+        }
+        let bx = bx?;
+        let (u, v) = (
+            Ivl::new(bx.x_min(), bx.x_max()),
+            Ivl::new(bx.y_min(), bx.y_max()),
+        );
+        qs.iter()
+            .map(|&(i, _)| {
+                let q = net.quads.get(i)?;
+                let j = Patch::at_from(net.s, net.c, q.sides)?.jet(u, v)?;
+                Some((i, height_hessian_of(&j, self.frame)?))
+            })
+            .collect()
+    }
+
+    /// One piece of a lobe, angles `t0` to `t1`: the radii between which `f` is proved
+    /// nonzero over it, up to `reach` (module docs, "Clear wedges").
+    fn piece(&self, t0: f64, t1: f64, reach: f64) -> Option<(f64, f64)> {
+        let x = arc_box(t0, t1);
+        let (u0, u1) = (Vec2::new(cos(t0), sin(t0)), Vec2::new(cos(t1), sin(t1)));
+        let cone = Cone::Between(u0, u1);
+        let [na, nb] = &self.nets;
+        let qa = self.continued(na, &cone, reach)?;
+        let qb = self.continued(nb, &cone, reach)?;
+        // For every pair of quadrants the piece's segments may lie in: the least of
+        // `|L|` (the first-order term along a unit direction of the piece, of one sign over
+        // it) and the most of the second-order term against `L`'s sign.
+        let mut pairs = Vec::new();
+        let mut hmag = 0.0_f64;
+        for (ia, ha) in &qa {
+            for (ib, hb) in &qb {
+                let (ga, gb) = (na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad);
+                let g = ga - gb;
+                let l = Ivl::from(g.x) * x[0] + Ivl::from(g.y) * x[1];
+                // The gradients' rounding, a few ulps of their size.
+                let round = 64.0 * f64::EPSILON * (ga.length() + gb.length());
+                let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+                let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
+                let (lead, against) = if l.lo > round {
+                    (l.lo - round, -q.lo)
+                } else if l.hi < -round {
+                    (-l.hi - round, q.hi)
+                } else {
+                    return None;
+                };
+                pairs.push((lead, 0.5 * against.max(0.0)));
+                for h in ha.iter().chain(hb) {
+                    hmag = hmag.max(h.mag());
+                }
+            }
+        }
+        // `f` at `r` along the piece is `f(0) + r L + r^2 Q / 2`, the corners `gap` apart
+        // about the origin: `f(0)` and the shift of each net's expansion to its own corner
+        // are at most `c`. Then `|f| >= lead r - c - against r^2`: nonzero between that
+        // quadratic's roots.
+        let gap = self.gap;
+        let c = gap * (1.0 + 2.0 * self.slope) + (2.0 * reach + gap) * gap * hmag;
+        let round = gamma(16);
+        let (mut within, mut far) = (0.0_f64, reach);
+        for (lead, against) in pairs {
+            let disc = lead * lead - 4.0 * against * c;
+            if !(lead > 0.0 && disc > 0.0 && c.is_finite()) {
+                return None;
+            }
+            let root = disc.sqrt();
+            within = within.max(2.0 * c / (lead + root) * (1.0 + round));
+            if against > 0.0 {
+                far = far.min((lead + root) / (2.0 * against) * (1.0 - round));
+            }
+        }
+        (within < far).then_some((within, far))
+    }
+}
+
+/// A wedge of a lobe between two neighbouring arms of a crossing corner where `f` is
+/// proved nonzero at every radius from `within` out to the reach it was proved for (module
+/// docs, "Clear wedges"): no curve point lies there, so a span from a point of the wedge
+/// to the corner leaves the curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Clear {
+    /// The wedge's bounding unit directions, `lo` then `hi` counterclockwise about `n`.
+    lo: Vec3,
+    hi: Vec3,
+    n: Vec3,
+    /// The radius inside which nothing is proved.
+    pub(crate) within: f64,
+    /// The radius out to which the proof holds.
+    pub(crate) far: f64,
+}
+
+impl Clear {
+    /// The direction `v` (from the corner) lies inside the wedge.
+    pub(crate) fn holds(&self, v: Vec3) -> bool {
+        self.lo.cross(v).dot(self.n) > 0.0 && v.cross(self.hi).dot(self.n) > 0.0
+    }
+}
+
+/// The most angle of one piece of a lobe ([`Corner::lobe`]): its directions' box is then
+/// tight to about a hundredth.
+const LOBE_PIECE: f64 = 0.01;
+
+/// The box of the unit directions at angles `t0` to `t1` (less than a half turn apart).
+fn arc_box(t0: f64, t1: f64) -> [Ivl; 2] {
+    let (c0, c1, s0, s1) = (cos(t0), cos(t1), sin(t0), sin(t1));
+    let tau = 2.0 * core::f64::consts::PI;
+    // Whether the arc passes angle `a`.
+    let passes = |a: f64| (a - t0).rem_euclid(tau) <= t1 - t0;
+    let pad = 4.0 * f64::EPSILON;
+    let x = Ivl::new(
+        if passes(core::f64::consts::PI) { -1.0 } else { c0.min(c1) - pad },
+        if passes(0.0) { 1.0 } else { c0.max(c1) + pad },
+    );
+    let y = Ivl::new(
+        if passes(1.5 * core::f64::consts::PI) { -1.0 } else { s0.min(s1) - pad },
+        if passes(0.5 * core::f64::consts::PI) { 1.0 } else { s0.max(s1) + pad },
+    );
+    [x, y]
 }
 
 /// How far past a sector's rays, in angle, a zero of its form is still read as its arm

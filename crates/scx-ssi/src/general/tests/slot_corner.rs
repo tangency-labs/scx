@@ -14,7 +14,7 @@ use scx_surface::Surface;
 
 use scx_num::vector3d::Point3;
 
-use super::super::touch_end::{Contact, TouchEnd, arms, covered, touch_end};
+use super::super::touch_end::{Contact, TouchEnd, arms, clear, covered, touch_end};
 use super::super::{Traced, intersect};
 use super::node_join::wall;
 use crate::SsiError;
@@ -124,6 +124,8 @@ fn ends_at(b: &super::super::Branch, at: Point3, r: f64) -> usize {
 struct Heights {
     a: Surface,
     b: Surface,
+    ca: scx_num::vector2d::Point2,
+    cb: scx_num::vector2d::Point2,
     p0: Point3,
     e1: scx_num::vector3d::Vec3,
     e2: scx_num::vector3d::Vec3,
@@ -134,7 +136,11 @@ impl Heights {
     fn new() -> Self {
         use scx_num::vector2d::Point2;
         let [(a, _), (b, _)] = walls();
-        let (ca, cb) = (Point2::new(0.0, 0.0), Point2::new(4.0, 0.0));
+        Self::of(a, b, [Point2::new(0.0, 0.0), Point2::new(4.0, 0.0)])
+    }
+
+    /// The walls `a` and `b` about their corners `ca` and `cb`.
+    fn of(a: Surface, b: Surface, [ca, cb]: [scx_num::vector2d::Point2; 2]) -> Self {
         let p0 = a.point(ca) + (b.point(cb) - a.point(ca)) * 0.5;
         let j = a.jet::<1>(ca, [scx_nurbs::Approach::Above; 2]);
         let su = j.get(1, 0).unwrap_or_else(|| panic!("a u partial"));
@@ -147,6 +153,8 @@ impl Heights {
         Self {
             a,
             b,
+            ca,
+            cb,
             p0,
             e1,
             e2,
@@ -159,10 +167,8 @@ impl Heights {
     }
 
     fn f(&self, r: f64, th: f64) -> f64 {
-        use scx_num::vector2d::Point2;
         let q = self.at(r, th);
-        height(&self.a, Point2::new(0.0, 0.0), q, self.n)
-            - height(&self.b, Point2::new(4.0, 0.0), q, self.n)
+        height(&self.a, self.ca, q, self.n) - height(&self.b, self.cb, q, self.n)
     }
 
     /// The least `f` at radius `r` over the angles `30` to `90` degrees (about the corner
@@ -356,6 +362,63 @@ fn a_touch_found_from_the_feet_beside_a_corner_is_that_corner() {
         .collect();
     assert_eq!(through.len(), 1, "{} branches", t.branches.len());
     assert_eq!(ends_at(through[0], mirror(TOP), 1e-5), 1);
+}
+
+/// The top corner of the walls of PF2409's shell of the slot loft at `t = 2`
+/// (`pf2533_slot_t2.txt`, the `x = -20` corner as the shell's replace asks it), uv `(0, 1)`
+/// and `(4, 1)`.
+const T2: [f64; 3] = [-5.702_347_36, -2.851_173_68, 18.833_495_02];
+
+/// The node bound's reach cap at [`T2`] (`node_reach`'s, the march's coincidence there).
+const T2_CAP: f64 = 1.37e-2;
+
+/// The top corner at `t = 2` (row PF2533) has four arms; about it the walls' height
+/// difference is `f ~ L r + Q r^2 / 2` per sector, the first-order term `L` from the
+/// one-sided normals (about `1e-5`). The wedges `clear` proves from the arms into their lobes
+/// hold no curve point between their radii: read from the walls themselves (Newton on the
+/// one-sided jets), `f` keeps one sign there on every ring. Between the arms at `219` and
+/// `250` degrees the strands meet in a hairpin about `1.5e-3` from the corner (four sign
+/// changes on the ring at `2e-3`, two at `1e-3`), inside the wedge proved from the first.
+#[test]
+fn the_top_corner_s_clear_wedges_hold_no_curve_point() {
+    use scx_num::vector2d::Point2;
+    let [(a, ae), (b, be)] = walls_of(include_str!("pf2533_slot_t2.txt"));
+    let res = Resolution::DEFAULT.zone().mm();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (end, contact) = touch_end([&a, &b], [&ae, &be], point(T2), 1e-5, res, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no touch"));
+    assert_eq!(end.uv, [Point2::new(0.0, 1.0), Point2::new(4.0, 1.0)]);
+    assert_eq!(contact, Contact::Crossing);
+    assert_eq!(arms([&a, &b], &end).len(), 4);
+    let wedges = clear([&a, &b], &end, T2_CAP);
+    let h = Heights::of(a, b, end.uv);
+    let dir = |th: f64| h.e1 * cos(th) + h.e2 * sin(th);
+    let ring = 3600;
+    let mut tested = 0;
+    for w in &wedges {
+        assert!(w.within < 1e-5 && w.far > w.within, "{w:?}");
+        for k in 0..=8 {
+            let r = w.within.max(1e-6) * (w.far / w.within.max(1e-6)).powf(f64::from(k) / 8.0);
+            let mut signs = (false, false);
+            for i in 0..ring {
+                let th = core::f64::consts::TAU * f64::from(i) / f64::from(ring);
+                if w.holds(dir(th)) {
+                    let x = h.f(r, th);
+                    signs.0 |= x > 0.0;
+                    signs.1 |= x < 0.0;
+                    tested += 1;
+                }
+            }
+            assert!(!(signs.0 && signs.1), "{w:?} at r {r:e}");
+        }
+    }
+    assert!(tested > 0);
+    // The hairpin's strands at 2e-3 lie in the wedge from the arm at 219 degrees.
+    let hair = [223.7_f64, 243.6].map(|d| dir(d.to_radians()));
+    for v in hair {
+        assert!(wedges.iter().any(|w| w.holds(v)), "{v:?}");
+    }
 }
 
 /// The top of the corner ruling, where the offsets touch again (the circle's end).
