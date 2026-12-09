@@ -1025,14 +1025,17 @@ pub(super) fn local(
     };
     #[allow(clippy::cast_precision_loss)]
     let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
-    let cap = cap(bounds, body, vertex, v);
+    let chart = 0.25 / kappa;
+    // The cap needs reading only as far as the ball would reach uncut: twice the reach's
+    // term (it stops half way to the cap) and the rim's and the run's radii.
+    let uncut = (beat / rim).max(2.0 * (4.0 * reach).min(chart)).max(least);
+    let cap = cap(bounds, body, vertex, v, uncut);
     // The reach's term stops half way to the cap: an edge from the vertex ends on another
     // edge at least the cap away, so it leaves a ball of half that before it ends (an
     // osculating pair, whose reach has no bound, would otherwise lie whole in the ball). It
     // stops too at `1 / (4 kappa)`: `general::ball_box` takes a box reaching about twice the
     // radius, over which each face's normal then turns by about half a radian at most, so
     // each face stays a graph over the plane there.
-    let chart = 0.25 / kappa;
     let r = (beat / rim)
         .max((4.0 * reach).min(0.5 * cap).min(chart))
         .max(least)
@@ -1938,7 +1941,7 @@ pub(super) fn widest(
     });
     if let Some((v, kappa)) = read {
         return Some(Widest {
-            r: (0.25 / kappa).min(cap(bounds, body, vertex, v)),
+            r: (0.25 / kappa).min(cap(bounds, body, vertex, v, 0.0)),
             vanishing: false,
         });
     }
@@ -1948,7 +1951,7 @@ pub(super) fn widest(
         .reduce(f64::min)?;
     let v = body.vertex(vertex)?.point();
     Some(Widest {
-        r: r.min(cap(bounds, body, vertex, v)),
+        r: r.min(cap(bounds, body, vertex, v, 0.0)),
         vanishing: true,
     })
 }
@@ -1984,7 +1987,7 @@ pub(super) fn ball_size(
     )?;
     #[allow(clippy::cast_precision_loss)]
     let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
-    let cap = cap(bounds, body, vertex, at.v);
+    let cap = cap(bounds, body, vertex, at.v, 0.0);
     let least = allowed / rim;
     let r = (4.0 * reach).min(0.5 * cap).min(0.25 / kappa).min(cap);
     (r.is_finite() && r > least).then_some(r)
@@ -2043,7 +2046,7 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
 /// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower
 /// bound on the distance from `v` to every boundary edge in `bounds` (both faces') that does
 /// not end at `vertex` ([`edge_lower`]).
-fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f64 {
+fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3, want: f64) -> f64 {
     let ends_here = |bd: &Bound<'_>| {
         body.edge(bd.edge)
             .is_some_and(|e| e.start().id() == vertex || e.end().id() == vertex)
@@ -2052,8 +2055,57 @@ fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f
         .iter()
         .flat_map(|x| x.iter())
         .filter(|bd| !ends_here(bd))
-        .map(|bd| edge_lower(v, bd.curve, &bd.bx))
+        .map(|bd| {
+            let d = edge_lower(v, bd.curve, &bd.bx);
+            if d >= want {
+                return d;
+            }
+            d.max(split_lower(
+                v,
+                bd.curve,
+                bd.over.min(),
+                bd.over.max(),
+                want,
+                CAP_DEPTH,
+            ))
+        })
         .fold(f64::INFINITY, f64::min)
+}
+
+/// How many times [`split_lower`] halves an edge's interval at most.
+const CAP_DEPTH: u32 = 12;
+
+/// A lower bound on the distance from `v` to `curve` over `[lo, hi]`, read from the
+/// certified boxes of halves of the interval while a half's box lies nearer than `want`
+/// (row PF2523): a long curved edge's whole box may hold a vertex its curve passes far from
+/// (26766's outer fillet, whose edge down to the floor boxes the round's corner at its far
+/// end, so the corner's ball was capped at nothing). Halves at most `depth` times. A half is
+/// not halved again once its box's bound is at least half the distance from `v` to the
+/// curve's point at the half's middle: that distance is at least the half's true least
+/// distance, so the bound is then within a factor of two of it, and halving further could at
+/// most double it. An edge truly within `want` (which must cover the ball's uncut radius)
+/// never proves `want`; without this stop it halved every level, about 8,000 boxes an edge.
+/// perf: a few boxes per level, only for an edge whose whole box lies nearer than the
+/// ball's uncut radius (row PF2523; counts in docs/research/88, ssi-contact-8).
+fn split_lower(v: Point3, curve: &Curve, lo: f64, hi: f64, want: f64, depth: u32) -> f64 {
+    let p = curve.enclose_over(lo, hi);
+    let d = box_lower(v, &[p.x, p.y, p.z]);
+    if d >= want || depth == 0 || !d.is_finite() {
+        return d;
+    }
+    let mid = 0.5 * (lo + hi);
+    if !(lo < mid && mid < hi) || d >= 0.5 * curve.point(mid).distance(v) {
+        return d;
+    }
+    let halves = split_lower(v, curve, lo, mid, want, depth - 1).min(split_lower(
+        v,
+        curve,
+        mid,
+        hi,
+        want,
+        depth - 1,
+    ));
+    d.max(halves)
 }
 
 /// A lower bound on the distance from `v` to an edge on `curve` whose certified box is `bx`:
@@ -2644,6 +2696,59 @@ mod tests {
         assert!(d <= exact && d > exact - 1e-12, "{d}");
         let off = Point3::new(12.0, 13.0, 0.0);
         assert!(edge_lower(off, &curve, &bx) >= box_lower(off, &bx));
+    }
+
+    /// A long curved edge whose whole box holds the vertex (row PF2523, 26766's fillet edge
+    /// boxing the round's corner): a quarter circle of radius 10 about the origin, whose box
+    /// `[0, 10]^2` holds `(5, 5)`, `10 - 5 sqrt 2` from it. The box reads nothing; its halves
+    /// read the distance to within a factor of two, never past the true distance.
+    #[test]
+    fn a_curved_edge_s_halves_bound_its_distance_where_its_box_holds_the_vertex() {
+        let frame = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X)
+            .unwrap_or_else(|| unreachable!());
+        let curve = Curve::Circle(
+            scx_curve::Circle::new(
+                frame,
+                scx_num::units::Length::from_mm(10.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap_or_else(|_| unreachable!()),
+        );
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let p = curve.enclose_over(0.0, quarter);
+        let v = Point3::new(5.0, 5.0, 0.0);
+        assert_eq!(box_lower(v, &[p.x, p.y, p.z]), 0.0);
+        let exact = 10.0 - 5.0 * core::f64::consts::SQRT_2;
+        let near = split_lower(v, &curve, 0.0, quarter, 2.0, CAP_DEPTH);
+        assert!(near >= 0.5 * exact && near <= exact, "{near}");
+        let full = split_lower(v, &curve, 0.0, quarter, f64::INFINITY, CAP_DEPTH);
+        assert!(full >= 0.5 * exact && full <= exact, "{full}");
+        // Nothing wanted: the box alone.
+        assert_eq!(split_lower(v, &curve, 0.0, quarter, 0.0, CAP_DEPTH), 0.0);
+    }
+
+    /// An edge truly nearer than `want` never proves it (row PF2523's cost: one rig cap read
+    /// 326k boxes). The halving stops on each half once its box is within a factor of two of
+    /// the curve's distance, so it ends after a few boxes a level even with no depth limit
+    /// worth the name (`2^64` halves were it to halve every level), and the bound is still
+    /// within a factor of two of the truth: the quarter circle passes 1 from `(7.78, 7.78)`.
+    #[test]
+    fn halving_an_edge_within_want_stops_within_a_factor_of_two() {
+        let frame = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X)
+            .unwrap_or_else(|| unreachable!());
+        let curve = Curve::Circle(
+            scx_curve::Circle::new(
+                frame,
+                scx_num::units::Length::from_mm(10.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap_or_else(|_| unreachable!()),
+        );
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let s = 9.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let v = Point3::new(s, s, 0.0);
+        let d = split_lower(v, &curve, 0.0, quarter, f64::INFINITY, 64);
+        assert!((0.5..=1.0).contains(&d), "{d}");
     }
 
     const DEG: f64 = core::f64::consts::PI / 180.0;
