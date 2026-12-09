@@ -1,0 +1,451 @@
+// Written for solidcorex. Apache-2.0.
+//! One net per group of a chain's faces on the same two supports (row `PF2489`, ruled 12-09
+//! (a) refined): the pin builds one fillet geometry per smooth edge sequence
+//! (`create_smooth_edge_sequence`, solidcore-blend `fillet_executive/p1.rs`) and splits it
+//! into faces by the rails' classification intervals (`split_fillet_geom`,
+//! `fillet_solver/p1.rs`), so its faces of consecutive links on one pair of supports are
+//! pieces of one surface. Here a group is a maximal path of a chain's faces (runs and roll-on
+//! pieces) of different links, on the same two supports in the same order, each meeting the
+//! next at a [`EndAt::Join`] on the same vertex. Its first member's run is marched on along
+//! the spine joined across the group's links ([`crate::trace::joined_run`]), the net is built
+//! once over the whole group, and each member's face is built on that one net (the same
+//! `Arc`) over its own part, its spine parameters read through the joined spine's maps.
+//! Insert then merges the faces across their Join ribs, keyed by that shared surface.
+//!
+//! A face whose run or ends the shared net does not carry (a closed form, a pole, a mitred
+//! net, a lens, a cap, a spoke, a crest, an open end, a law's size, a round's section until
+//! row PF2544) keeps its own net, as
+//! does every face of a group whose joined spine or march does not hold.
+//!
+//! **Cost.** One march over the group's span and one net in place of a net per member (the
+//! groove block's nine faces certify five nets, not nine); the members' own runs are traced
+//! as before (`perf:` the joined march repeats them, row SD279). The net's first spans end at
+//! the joined spine's joints, so no span is certified across a member's end.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
+use scx_num::units::Resolution;
+use scx_surface::blend::{NetFit, Section, Size as BlendSize};
+
+use super::{BlendFace, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
+use crate::{Leave, Run};
+
+/// One face of a chain, made ready, before it is built.
+pub(super) struct Item<'r> {
+    pub(super) run: Cow<'r, Run>,
+    pub(super) ready: Ready,
+    pub(super) leaves: &'r [Leave],
+    pub(super) net: NetBy,
+    pub(super) proofs: Proofs,
+    /// Whether the run's leaves owing a proof are recorded on its face's ends (a run's, not a
+    /// roll-on piece's).
+    pub(super) owes: bool,
+}
+
+/// Each leave of `leaves` owing a proof recorded on `face`'s end it is at (its own end, or the
+/// other where the face's ends are `swapped` against its run's), on its rail (the other
+/// where `flip`: the face's supports are in the other order from its run's).
+pub(super) fn owe_leaves(face: &mut BlendFace, leaves: &[Leave], swapped: bool, flip: bool) {
+    for l in leaves {
+        let end = if swapped { 1 - l.end() } else { l.end() };
+        let rail = if flip { 1 - l.rail() } else { l.rail() };
+        if let (Some(owed), Some(slot)) = (
+            l.owed,
+            face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)),
+        ) {
+            *slot = Some((owed, l.gap()));
+        }
+    }
+}
+
+/// The faces of `items` built on one net per group (module docs), by item; `None` for an item
+/// in no group (or in one that does not hold), which the caller builds on its own.
+///
+/// # Errors
+///
+/// The build's ([`Ctx::on_shared`]), the budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn shared(
+    body: &Brep,
+    items: &mut [Item<'_>],
+    tol: f64,
+    fit: NetFit,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Option<BlendFace>>, GeomError> {
+    let mut out: Vec<Option<BlendFace>> = vec![None; items.len()];
+    for path in paths(body, items) {
+        if let Some(faces) = group(body, items, &path, tol, fit, res, budget, stop)? {
+            for (m, f) in path.iter().zip(faces) {
+                if let Some(slot) = out.get_mut(m.item) {
+                    *slot = Some(f);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A member of a group: its item, and its end toward the member before (none for the first).
+#[derive(Debug, Clone, Copy)]
+struct Member {
+    item: usize,
+    from: Option<usize>,
+    to: Option<usize>,
+}
+
+/// Whether `it`'s face can be built on a shared net: on a net (not a closed form, a pole or a
+/// mitred net), each end one the shared net carries. A run whose blend is an exact round
+/// but whose face geom builds on a net (its rails no rigid copies of its spine, as a chamfer
+/// between two planes along a conic spine) is on a net. Only a chord section (a chamfer):
+/// a round's group drifts from the pin's volume by fit noise (`tangent_chain_wide_faces`,
+/// 1.2e-5 on 114), and rounds join groups only once a truth check shows the grouped round
+/// at least as close as the pin (row PF2544, ruled 12-09).
+fn eligible(it: &Item<'_>) -> bool {
+    let r = &it.ready;
+    it.net == NetBy::Fit
+        && it.run.blend().section() == Section::Chord
+        && r.exact.is_none()
+        && it.run.closed().is_none()
+        && r.caps.iter().all(Option::is_none)
+        && r.ends.iter().all(|e| {
+            matches!(
+                e,
+                EndAt::Join(..) | EndAt::Seam(..) | EndAt::Cut(..) | EndAt::Cuts(..)
+            )
+        })
+}
+
+/// Whether an edge with one face on both sides (a closed surface's seam) ends at `v`: the
+/// pin splits its fillet geometry where a rail crosses an edge of its support
+/// (`split_fillet_geom` by the classification intervals), a seam edge too, so its faces on
+/// either side of such a Join are two (`open_shaft_flat`'s round across the seam's vertex:
+/// the pin's 6 faces).
+fn on_a_seam(body: &Brep, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges().any(|e| {
+            let mut faces = e.fins().map(|f| f.face);
+            matches!((faces.next(), faces.next(), faces.next()), (Some(a), Some(b), None) if a == b)
+        })
+    })
+}
+
+/// The Join ends of the eligible items, each `(item, end)`, by vertex and sorted supports.
+type JoinEnds = BTreeMap<(VertexId, [FaceId; 2]), Vec<(usize, usize)>>;
+
+/// The groups of `items` (module docs), each in order from one end of its path, two
+/// members or more. A Join at a vertex a closed support's seam edge ends at ([`on_a_seam`])
+/// does not join a group.
+fn paths(body: &Brep, items: &[Item<'_>]) -> Vec<Vec<Member>> {
+    // each Join end of an eligible item off a seam, by its vertex and the item's supports
+    let mut at = JoinEnds::new();
+    for (i, it) in items.iter().enumerate() {
+        if !eligible(it) {
+            continue;
+        }
+        for (end, e) in it.ready.ends.iter().enumerate() {
+            if let EndAt::Join(v, _) = e {
+                if on_a_seam(body, *v) {
+                    continue;
+                }
+                let [a, b] = it.run.faces();
+                at.entry((*v, [a.min(b), a.max(b)]))
+                    .or_default()
+                    .push((i, end));
+            }
+        }
+    }
+    // per item and end, the item across its Join and that item's end there
+    let mut next: Vec<[Option<(usize, usize)>; 2]> = vec![[None, None]; items.len()];
+    for pair in at.values() {
+        let [(a, ea), (b, eb)] = pair[..] else {
+            continue;
+        };
+        let (Some(ia), Some(ib)) = (items.get(a), items.get(b)) else {
+            continue;
+        };
+        if a == b || ia.run.edge() == ib.run.edge() {
+            continue;
+        }
+        if let Some(sa) = next.get_mut(a).and_then(|n| n.get_mut(ea)) {
+            *sa = Some((b, eb));
+        }
+        if let Some(sb) = next.get_mut(b).and_then(|n| n.get_mut(eb)) {
+            *sb = Some((a, ea));
+        }
+    }
+    let mut seen = vec![false; items.len()];
+    let mut out = Vec::new();
+    for start in 0..items.len() {
+        let Some(&[n0, n1]) = next.get(start) else {
+            continue;
+        };
+        // a path starts at an item linked at one end only
+        let to = match (n0, n1) {
+            (Some(_), None) => 0,
+            (None, Some(_)) => 1,
+            _ => continue,
+        };
+        if seen.get(start).copied().unwrap_or(true) {
+            continue;
+        }
+        let mut path = vec![Member {
+            item: start,
+            from: None,
+            to: Some(to),
+        }];
+        let mut cur = next.get(start).and_then(|n| n.get(to)).copied().flatten();
+        while let Some((i, from)) = cur {
+            if path.iter().any(|m| m.item == i) {
+                break;
+            }
+            let out_end = 1 - from;
+            let onward = next.get(i).and_then(|n| n.get(out_end)).copied().flatten();
+            path.push(Member {
+                item: i,
+                from: Some(from),
+                to: onward.map(|_| out_end),
+            });
+            cur = onward;
+        }
+        for m in &path {
+            if let Some(s) = seen.get_mut(m.item) {
+                *s = true;
+            }
+        }
+        if path.len() >= 2 {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The largest length a blend's size names, as the joined spine's turn is judged at; `None`
+/// for a law (its faces keep their own nets).
+fn scale_of(size: &BlendSize) -> Option<f64> {
+    match size {
+        BlendSize::Constant(l) | BlendSize::ChordWidth(l) => Some(l.mm()),
+        BlendSize::Offsets([a, b]) | BlendSize::Setbacks([a, b]) => Some(a.mm().max(b.mm())),
+        _ => None,
+    }
+}
+
+/// `ready` read on the joined spine through `map` (a member's own parameter to the spine's):
+/// its span, rails and ends' parameters mapped, and its ends swapped where the map runs
+/// backwards, so end 0 is the spine's lower, and its rails swapped where `flip` (its
+/// supports in the other order from the group's). With whether its ends were swapped.
+fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option<(Ready, bool)> {
+    let span = |x: Extent1d| -> Option<(Extent1d, bool)> {
+        let (a, b) = (map(x.min())?, map(x.max())?);
+        Some((Extent1d::new(a.min(b), a.max(b))?, a > b))
+    };
+    let (along, swapped) = span(ready.along)?;
+    let [o0, o1] = ready.overs;
+    let mut overs = [span(o0)?.0, span(o1)?.0];
+    let end = |e: &EndAt| -> Option<EndAt> {
+        Some(match e {
+            EndAt::Join(v, t) => EndAt::Join(*v, map(*t)?),
+            EndAt::Seam(v, t) => EndAt::Seam(*v, map(*t)?),
+            EndAt::Cut(..) | EndAt::Cuts(..) => e.clone(),
+            _ => return None,
+        })
+    };
+    let [e0, e1] = &ready.ends;
+    let mut ends = [end(e0)?, end(e1)?];
+    // a crest's cap is no end of a group's member ([`eligible`])
+    if ready.caps.iter().any(Option::is_some) {
+        return None;
+    }
+    let caps = [None, None];
+    let (mut crossed, mut turned, mut ahead) = (ready.crossed, ready.turned, ready.ahead);
+    let mut owed = ready.owed;
+    // a member whose supports are the group's in the other order: its rails swapped to the
+    // group's
+    if flip {
+        overs.swap(0, 1);
+        owed.swap(0, 1);
+    }
+    if swapped {
+        ends.swap(0, 1);
+        crossed.swap(0, 1);
+        turned.swap(0, 1);
+        ahead.swap(0, 1);
+        for o in &mut owed {
+            o.swap(0, 1);
+        }
+    }
+    Some((
+        Ready {
+            ends,
+            caps,
+            crossed,
+            turned,
+            along,
+            overs,
+            exact: None,
+            ahead,
+            owed,
+            busy: ready.busy.clone(),
+        },
+        swapped,
+    ))
+}
+
+/// The faces of the group `path` built on one net (module docs), in path order; `None` where
+/// the group's joined spine or march does not hold, or a member does not map onto it.
+#[allow(clippy::too_many_arguments)]
+fn group(
+    body: &Brep,
+    items: &[Item<'_>],
+    path: &[Member],
+    tol: f64,
+    fit: NetFit,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<BlendFace>>, GeomError> {
+    let (Some(first), Some(last)) = (path.first(), path.last()) else {
+        return Ok(None);
+    };
+    let (Some(m0), Some(mk), Some(end0)) = (items.get(first.item), items.get(last.item), first.to)
+    else {
+        return Ok(None);
+    };
+    let Some(size) = scale_of(&m0.run.blend().size()) else {
+        return Ok(None);
+    };
+    let links: Vec<_> = path
+        .iter()
+        .skip(1)
+        .filter_map(|m| items.get(m.item).map(|it| it.run.edge()))
+        .collect();
+    let k = path.len() - 1;
+    // the march runs to the last member's far end, its own span's
+    let far = last.from.map_or(1, |f| 1 - f);
+    let far_u = if far == 0 {
+        mk.ready.along.min()
+    } else {
+        mk.ready.along.max()
+    };
+    let to = |jr: &crate::trace::JoinedRun| jr.t(k, far_u);
+    let typed = |cause| match cause {
+        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+        _ => GeomError::Stopped,
+    };
+    let Some(jr) =
+        crate::trace::joined_run(body, &m0.run, end0, &links, to, size, tol, budget, stop)
+            .map_err(typed)?
+    else {
+        return Ok(None);
+    };
+    // each member's ready read on the joined spine
+    let mut members = Vec::with_capacity(path.len());
+    for (i, m) in path.iter().enumerate() {
+        let Some(it) = items.get(m.item) else {
+            return Ok(None);
+        };
+        let flip = it.run.faces() != m0.run.faces();
+        let Some(r) = mapped(&it.ready, flip, |u| jr.t(i, u)) else {
+            return Ok(None);
+        };
+        // a run on past its end before the net (row PF1008) only at the group's own ends
+        let inner = [m.from, m.to].map(|e| e.is_some());
+        let inner = if r.1 { [inner[1], inner[0]] } else { inner };
+        if r.0.ahead.iter().zip(inner).any(|(a, i)| *a && i) {
+            return Ok(None);
+        }
+        members.push((it, r, flip));
+    }
+    let Some(wide) = members
+        .iter()
+        .map(|(_, (r, _), _)| r.along)
+        .reduce(Extent1d::union)
+    else {
+        return Ok(None);
+    };
+    let along = wide;
+    let busy = m0.ready.busy.clone();
+    let ctx = Ctx {
+        body,
+        run: &jr.run,
+        busy: &busy,
+        crossed: [false, false],
+        blend: jr.run.blend(),
+        tol,
+        fit,
+        net: NetBy::Fit,
+        proofs: m0.proofs,
+        res,
+        stop,
+    };
+    // the group's own ends run on before the net where a member's are (rows PF953, PF1008),
+    // as [`super::build_face`] runs a run's
+    let (mut run_ahead, mut wide) = (jr.run.clone(), wide);
+    for end in 0..2 {
+        let on = members.iter().any(|(_, (r, _), _)| {
+            r.ahead.get(end).copied().unwrap_or(false)
+                && (if end == 0 {
+                    r.along.min() <= along.min()
+                } else {
+                    r.along.max() >= along.max()
+                })
+        });
+        if !on {
+            continue;
+        }
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+            (run_ahead, wide) = (r, over);
+        } else {
+            wide = spans_on(&jr.run, wide, along, end);
+        }
+    }
+    let on = Ctx {
+        run: &run_ahead,
+        blend: run_ahead.blend(),
+        ..ctx
+    };
+    let [o0, _] = members
+        .first()
+        .map_or([along, along], |(_, (r, _), _)| r.overs);
+    let net = on.shared_net(wide, along, o0.mid(), budget, stop)?;
+    let mut out = Vec::with_capacity(members.len());
+    for (it, (r, swapped), flip) in members {
+        let Ready {
+            ends,
+            crossed,
+            turned,
+            along,
+            overs,
+            owed,
+            busy,
+            ..
+        } = r;
+        let mine = Ctx {
+            busy: &busy,
+            crossed,
+            ..on
+        };
+        let mut face = mine.on_shared(&net, wide, along, overs, ends, true, budget)?;
+        face.edge = it.run.edge();
+        face.turned = turned;
+        face.against = swapped;
+        for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
+            for (slot, owed) in slots.iter_mut().zip(owed) {
+                if slot.is_none() {
+                    *slot = owed.map(|o| (o, 0.0));
+                }
+            }
+        }
+        if it.owes {
+            owe_leaves(&mut face, it.leaves, swapped, flip);
+        }
+        out.push(face);
+    }
+    Ok(Some(out))
+}

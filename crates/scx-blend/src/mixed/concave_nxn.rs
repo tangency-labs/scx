@@ -2351,6 +2351,7 @@ mod tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
+            against: false,
         }
     }
 

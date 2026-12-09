@@ -2819,8 +2819,8 @@ fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
     if ok { Ok(()) } else { Err(NetError::Refused) }
 }
 
-/// The first span ends: the run's ends, a NURBS spine's knots inside it and the spine's own
-/// ends where the run goes on past them.
+/// The first span ends: the run's ends, the spine's breaks inside it (a NURBS spine's knots,
+/// a joined spine's joints) and the spine's own ends where the run goes on past them.
 ///
 /// The end piece's polynomial is the spine past its domain, so no proof needs the last two.
 /// They are where the round leaves its own edge and other faces start to trim it, and what

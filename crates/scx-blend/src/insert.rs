@@ -6708,8 +6708,12 @@ fn once_routed(
     )?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
+    let joined = ins.joined.clone();
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
+    // the faces built on one group's shared net (row PF2489) become one face across their
+    // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
+    crate::made_merge::across_shared_nets(&mut draft, &joined, &mut made, cx);
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
@@ -9002,6 +9006,7 @@ impl Insert<'_> {
                             .push((r.face(), news.iter().map(|u| u.edge).collect()));
                     }
                     let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
                 }
@@ -9026,6 +9031,7 @@ impl Insert<'_> {
                     && self.creased_closed().is_none_or(|(e, _)| e != f.edge())
                 {
                     let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
                 }
@@ -9072,7 +9078,11 @@ impl Insert<'_> {
                     // a piece to its run's own end (row PF1002): the seam it rolled on over
                     // now ends where the rails cross it, the part past them taken
                     // (the end the piece runs to: its end that is not the seam's)
-                    let own = self.draft.edge(f.edge()).map(scx_brep::Edge::ends);
+                    // (a face read against its edge, row PF2489, has its ends the other way)
+                    let own = self.draft.edge(f.edge()).map(|x| {
+                        let [a, b] = x.ends();
+                        if f.against { [b, a] } else { [a, b] }
+                    });
                     let to = own.and_then(|own| {
                         f.ends()
                             .iter()
@@ -9100,6 +9110,7 @@ impl Insert<'_> {
                     continue;
                 }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                let against = against != f.against;
                 self.replace_use(r.face(), old, &news, against)?;
             }
             let [a, b] = pair;
@@ -10323,6 +10334,7 @@ impl Insert<'_> {
         // the pole rail lies on its support (row PF1702)
         self.draft.derive(id, Origin::Face(r.face()))?;
         let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+        let against = against != f.against;
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();
         let empty = self
