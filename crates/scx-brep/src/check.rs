@@ -18,7 +18,7 @@ mod orient;
 pub(crate) use orient::shells_enclose;
 mod radial;
 
-pub(crate) use geometry::{jumps, past_a_period};
+pub(crate) use geometry::{jumps, one_use, past_a_period};
 
 use std::collections::BTreeSet;
 

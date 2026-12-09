@@ -29,6 +29,9 @@
 //!   leaves the other kink: the least-squares cubic on 8 even spans heals it.
 //! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
 //!   passes (`split_sharp_ends`).
+//! - **A trim leaving a bounded side.** A pcurve along a flat patch's side `v = 0` that leaves
+//!   it, with the pin's 2D spike: its rebuilt fits ring past the side and are clamped into
+//!   the patch's box (`UvBox::boxed`, the pin's `UvClamp`).
 //! - **A vertical control pair** over close knots (PF2407): the shape tests decide it.
 //! - **Nothing to heal** and **cancelled**: a smooth sheet is left unchanged; a set stop is
 //!   `Cancelled`.
@@ -1203,4 +1206,162 @@ fn a_rational_curve_with_two_kinks_heals_by_least_squares() {
             .sqrt();
         assert!(d <= 2.5e-3, "{t}: {d}");
     }
+}
+
+/// A sheet on a flat bounded patch (`x = 10 u`, `y = 10 v` over `[0, 1]^2`, `z = 0`) whose
+/// first edge runs along the patch's side `v = 0` and leaves it: a cubic on `[0, 10]` with
+/// `y` exactly `0` up to `t = 4.5` and rising to `2` after (control points `0.3`, `1`, `2`
+/// past the knot `4.5`), its pcurve the same spline in `(u, v)` but for the pin's 2D spike
+/// (one control point `2e-4` into the patch over a cluster of knots `2e-4` wide about
+/// `t = 2.5`), which fails the trim radius test (test 13). Lines close it through `(10, 10)`
+/// and `(0, 10)`; every accuracy `5e-3`.
+fn side_sheet() -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots: Vec<f64> = [
+        0.0, 0.0, 0.0, 0.0, 1.25, 2.499, 2.4998, 2.5, 2.5002, 2.501, 3.75, 4.5, 6.0, 8.0, 10.0,
+        10.0, 10.0, 10.0,
+    ]
+    .to_vec();
+    let n = knots.len() - 4;
+    let greville = |i: usize| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+    let ys = |i: usize| match i {
+        11 => 0.3,
+        12 => 1.0,
+        13 => 2.0,
+        _ => 0.0,
+    };
+    let edge: Vec<[f64; 3]> = (0..n).map(|i| [greville(i), ys(i), 0.0]).collect();
+    let pc: Vec<[f64; 2]> = (0..n)
+        .map(|i| [greville(i) / 10.0, if i == 5 { 2e-4 } else { ys(i) / 10.0 }])
+        .collect();
+    let first = spline(knots.clone(), edge);
+    let first_pc = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pc, None).unwrap(),
+    ));
+    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ],
+    )
+    .unwrap();
+    let surface = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(lin(), lin(), net, None).unwrap(),
+    ));
+    let corners = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 2.0, 0.0),
+        Point3::new(10.0, 10.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+    ];
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let vs: Vec<VertexId> = corners
+        .iter()
+        .map(|&p| {
+            let mut r = VertexRecord::new(p);
+            r.accuracy = recorded(5e-3);
+            d.add_vertex(r).unwrap()
+        })
+        .collect();
+    let mut uses = Vec::new();
+    for k in 0..4 {
+        let (a, b) = (k, (k + 1) % 4);
+        let (curve, over, c2) = if k == 0 {
+            (
+                first.clone(),
+                Extent1d::new(0.0, 10.0).unwrap(),
+                first_pc.clone(),
+            )
+        } else {
+            let (p, q) = (corners[a], corners[b]);
+            let line = Line::new(p, q - p).unwrap();
+            let uv = |p: Point3| [p.x / 10.0, p.y / 10.0];
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let c2 = Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(kv, vec![uv(p), uv(q)], None).unwrap(),
+            ));
+            (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), c2)
+        };
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve,
+                interval: over,
+            },
+            [vs[a], vs[b]],
+        );
+        g.accuracy = recorded(5e-3);
+        let e = d.add_edge(g).unwrap();
+        let mut u = EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: c2,
+                interval: over,
+            },
+        );
+        u.bound = recorded(5e-3);
+        uses.push(u);
+    }
+    d.add_face(FaceRecord::new(
+        surface,
+        [outer, outer],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The surface's box on a rebuilt trim (the pin's `UvClamp` in `validate_2d_uv_trim_candidate`):
+/// [`side_sheet`]'s first pcurve runs along the patch's side `v = 0` and then leaves it, so
+/// the least-squares fits of its trace ring past the side where it leaves; each fit's inner
+/// control points are clamped into the patch's box before it is offered. Healed, the full
+/// check lists nothing, every control point of the rebuilt pcurve is in `[0, 1]^2` and an
+/// inner one stands on the side exactly (clamped there), the edge count is kept and no
+/// accuracy grew.
+#[test]
+fn a_trim_fit_past_a_bounded_side_is_clamped_into_the_box() {
+    let b = side_sheet();
+    let full = |b: &Brep| {
+        run(b, &Stop::new(), |b, cx| {
+            scx_check::check(b, cx, scx_check::Scope::Full)
+        })
+        .unwrap()
+    };
+    let before = full(&b);
+    assert_eq!(sharp_trims(&before), 1, "{before:?}");
+    assert_eq!(before.list.len(), 1, "{before:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(!done.changes.is_empty());
+    let after = full(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    let e = b.edges().next().unwrap().id();
+    let u = done.body.edge(e).unwrap().uses().next().unwrap();
+    let UseGeom::Pcurve {
+        curve: Curve2::Nurbs(pc),
+        ..
+    } = u.geom()
+    else {
+        panic!()
+    };
+    let pts = pc.points();
+    assert!(
+        pts.iter()
+            .all(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1])),
+        "{pts:?}"
+    );
+    assert!(pts[1..pts.len() - 1].iter().any(|p| p[1] == 0.0), "{pts:?}");
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(&b, &done.body);
 }
