@@ -51,6 +51,7 @@ mod patch;
 mod polyhedron;
 mod prism;
 mod radial;
+mod rechart;
 mod revolve;
 mod ruled;
 mod screw;
@@ -110,6 +111,7 @@ pub use patch::{
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
+pub use rechart::{Chart, RechartError, rechart};
 pub use revolve::{
     RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_joined,
     revolve_open, revolve_sheet, revolve_with,

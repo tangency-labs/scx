@@ -71030,3 +71030,77 @@ circle against the NURBS circle over a whole turn, which a bracket-only first dr
 `circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
 
 - sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
+
+## forms-rechart-1 slice 1 as built (12-06, area-forms-rechart-1-1): PF2543, the body-level rechart of a singular tensor chart (SolidCraft kernel crate `fill.rs` L1-L135, `fill/rechart.rs`)
+
+- **What.** `scx_make::rechart(source, wire, tolerance, cx) -> Made<Chart>`: the source net's
+  sheet over one simple trim, on regular charts. A rectangular trim of a net with a singular
+  corner (its two inward partials within half a degree of parallel,
+  `scx_forms::fill::rechart::chart::singular_corner`) is the pole atlas: the trim cut at the net's
+  knots into Bézier cells (`atlas_domains`), each cell its exact restriction
+  (`NurbsSurface::restrict_direct`), and a cell whose own corner is singular two exact Duffy
+  triangles about it (`scx_forms::fill::rechart::triangle`), each a face whose pole side is a
+  collapsed edge (`nurbs_sheet` on the triangle net), the cells stitched by `scx_stitch::stitch`
+  (`Want::Sheets`, the document's coincidence; the pin's SMLib stitch at 1e-7). A rectangle with
+  no singular corner (a corner the caller flags another way, a pole) is quartered (`quarters`),
+  each quarter exact or its own pole atlas. Every other trim (3 to 16 points) takes one fitted
+  chart: `iso_fill` on the trim's exact sides (iso-curves, or the net on an oblique line,
+  `parameter_line::extract`, as the region sheet's edges are), G1 to the source along them
+  (`Source::frame`), through guide points of the source added worst first for up to three
+  rounds (`Source::fit`) until the sampled two-way distance is within the tolerance:
+  `Chart::Fitted { distance, basis: Sampled { owed: GuidedFit } }`. The exact routes answer
+  `Chart::Exact` and take no share of the tolerance (0 is accepted there, as the pin's
+  `recharted` accepts it). Errors are typed: `RechartError::{Tolerance, Forms, Distance, Make,
+  Patch, Stitch, Unjoined}`.
+- **Route up front, not a check-and-retry.** The pin checks each exact cell's sheet with SMLib
+  (`checked_rechart`) and recharts a cell that fails; it refits a trim whose fit failed by
+  partitioning it (depth up to 3). Here the route is read from the net before building: a cell
+  with a singular corner takes the pole charts, any other the exact sheet. With that, the pin's
+  fit-failure partition is unreachable (a rectangular trim never fits: the pin reaches the fit
+  for a rectangle only after an exact cell failed its check), so it is not ported and there is
+  no retry. Ops don't self-check (12-08 ruling): the tests hold every sheet Full-clean.
+- **Mapping.** `fill.rs rechart_tensor`, `rechart_tensor_at_depth` -> `scx_make::rechart`
+  (whole: route decided up front). `partition_tensor` -> `rechart::quartered` (whole).
+  `checked_rechart` -> not needed (the route is read from the net; tests check Full).
+  `fill/rechart.rs pole_atlas` -> `rechart::pole_atlas` (whole). `pole_triangle` ->
+  `nurbs_sheet` on `scx_forms::fill::rechart::triangle` (whole; the edges are the triangle
+  net's iso boundaries, the same curves as the pin's source parameter lines). `restricted` ->
+  `NurbsSurface::restrict_direct` (already). `fit` -> `rechart::fitted` with `Source::fit`
+  (whole). `quilt_body`, `loop_pieces`, `iso_edge`, `on_record`, `vertex_on`, `middle`,
+  `hold_gap` on the rechart path -> replaced by `iso_fill`'s own sheet on the trim's exact sides
+  (the pin builds the quilt on the region body's record edges; scx's sides are the same exact
+  curves, and the patch's border rows are those sides, certified by `IsoFaces::sides`).
+  `pole.rs triangle` -> `scx_forms::fill::rechart::triangle` (already). The pin function ledger
+  has no keys for SolidCraft's kernel crate; the survey row `fill.rs:L1-L135` (marked D) is
+  corrected in the survey to C, built here.
+- **Tests** (scx-make `tests/rechart.rs`; the pin tests these routes only through `tspline.rs`'s
+  fitted makers, slice 2):
+  - `a_singular_corner_takes_two_exact_pole_charts`: the pin test's cusped bicubic
+    (`planar_support_never_flattens…` fixture) on its box: `Chart::Exact`, two faces, two
+    collapsed pole edges, Full-clean, four open edges on the source and the box, area the net
+    sheet's to 1e-9. The pin's fixture moves the `v` tangent's control onto the `u` one; here it
+    goes halfway along it (still parallel), since with equal lengths the Duffy chart's first row
+    is point sized and scx's Full check flags it (`DegenerateRow`) where SMLib's position-based
+    row test passes it (`bug:degenerate-row-test-depends-on-position`; coord test gap).
+  - `a_diamond_trim_takes_one_fitted_chart_on_its_exact_rim`: Fitted within 0.04, Sampled
+    `GuidedFit`, Full-clean, every open edge on the source (1e-9) and on the diamond (1e-7).
+  - `an_error_budget_out_of_range_and_a_two_point_trim_are_refused`.
+  - `singular_subdivision_patches_take_exact_pole_charts_on_their_rim` and
+    `leaf_trims_of_a_singular_patch_keep_its_curves`: the patches SolidCraft's `fit_patches`
+    gives for the pin tests' cages (an open face with point 2 or 4 raised, a cube with an edge
+    dissolved, a face thickened sharp), recorded once from the pin into
+    `tests/data/rechart/*.txt`; each singular patch takes exact pole charts with its rim kept,
+    and the raised face's first patch keeps its curves under its two half trims and a diamond
+    (the pin's `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`). These
+    sheets have no finding, but the Full check leaves each pole chart's meeting with its
+    neighbour cell undecided (`SsiRefused`, unresolved at about 1e-5); the tests assert no
+    finding and only those undecided items (coord test gap).
+- **Cost.** New capability; the pin op links SMLib and is not measured. Op-only, instructions
+  (one host, minus the fixture): the cusped box (two pole charts and the stitch) 0.61 G, the
+  diamond's fitted chart 7.8 G.
+- sampled: the fitted chart, `Basis::Sampled { owed: Owed::GuidedFit }` (the pin's sampled
+  two-way distance, as `Source::fit` reads it). retries: none (the pin's SMLib check-and-recharter
+  and its fit-failure partition are not ported; the route is read up front). slow-downs: none
+  known (new capability). solidcore bugs: `degenerate-row-test-depends-on-position` (the pin's
+  equal-length cusp passes only by it). pin-shape: none (no setters, out-params or failing
+  defaults; errors typed).
