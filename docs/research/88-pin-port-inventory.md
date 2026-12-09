@@ -66088,6 +66088,7 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports` checks the piece count, the slope link's three pieces meeting at shared parameters with the wall kept and the other support changed, every net within the tolerance, every corner on a support of its face within the bound, and neighbours sharing one edge each. Also `crease_sheet::tests::a_loop_of_four_uses_is_put_head_to_tail`. None removed.
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::crease_sheet` (partial: step 1 only; left: split by the creases and keep in material, take-off and extensions, sew and reroute).
 - sampled: none. retries: none. slow-downs: none on any route (new code not called by any route yet). solidcore bugs: none. pin-shape: none.
+
 ## repin-trace-refit-1 slice 2 as built (12-06, area-repin-trace-refit-2): a traced family refitted compact (PF2150, #28389)
 
 - **What.** `scx_nurbs::fit::fit_shared_knots_spaced` (the pin's knot floor: no source knot added closer than `min_span` to a knot of the fit or an end; `fit_shared_knots` is it with 0), and `scx_surface::trace_refit::refit_trace` (the pin's `refit_trace`, `fit_family`, `corners`, `inside`): the 3D curve and the uv curves fitted as one family (uv lifted to height 0, so one call gives one knot vector), ends and end derivatives kept, corners (a first-derivative jump over the pin's `CORNER_JUMP`) held, each uv member within `min(g, budget / L)` in uv, `g` the pin's `GROW_SHARE` of its extent and `L` the image speed over its control box grown by `g` and cut to the surface's domain; then the fit's runs under the floor collapsed (slice 1). `image_speed` now bounds an analytic or procedural surface through its exact net over the box (`Surface::to_nurbs`, same parameters).
@@ -66279,6 +66280,48 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## split-gaps-5 slice 3 (WIP, 12-06, area-split-gaps-5-3): Reader A wired into the corner ball; setback3's pole is not exact
+
+- **Built (scx-check `cross/corner.rs`, module doc "A face collapsed to the vertex").**
+  - `pole_at_foot` finds the one smooth pole whose side holds the face's foot.
+  - `pole_read` reads the band along the side in `POLE_CELLS` (32) cells. Each cell is read over the shortest run `[0, λ1]` from the side (`POLE_RUNS`) for which `past_reach` proves the rest of the cell past the reach by image enclosures. A cell no run proves refuses the whole read. Over that run it reads the plane reading and `m~`. It returns `kmax = max |ratio|`, the largest `lean`, the gradient `-(m~ . e1, m~ . e2) / (m~ . n)` widened by `lean`, the orientation, and the fan's direction bins.
+  - `at_vertex(.., read_poles)` takes the pole's frame for the plane. `widest` passes `false`, so its sizing is unchanged, and so is the vanishing face's (review condition 9).
+  - `meet_reach` sizes a pole face with `2 kmax`. That is sizing only.
+  - In `local`, a pole face gives the sector orientation, the slope, `2 kmax` for `hmag`, `lean r` added to the apex offset, and its gradient to the apart cone. A fan covering every bin is Open.
+  - With a pole face the tangent branch returns `Tangent`. Condition 7 (both faces expanded about `A`) is not built.
+- **Review conditions in this slice.**
+  - (2) `lean` is in the collapsed face's gradient and lift. The tangent `g` is not read, because that branch is not taken.
+  - (5) `m~ . n` is proved of one sign per cell, else Open. The fan misses a direction bin, else Open.
+  - (7) Not built. The tangent case is undecided.
+  - (8) Every unread cell, every cell where `|P|` is not kept from zero, and every rest not proved past the ball is Open. The `λ` bound is replaced by the image proof of the rest: one span across means every point of the face is on the band.
+  - (9) As above.
+- **Tests.**
+  - `a_sphere_octant_s_pole_is_read_over_its_band`: kmax is at least 1/2, lean is below 1e-12, the gradient is small, and the fan holds a quarter turn. The whole octant at reach 1.5 is refused.
+  - `a_pole_whose_leaving_direction_vanishes_is_not_read`: `P(1/4) = 0` refuses the read, while the half of the side away from it is read.
+- **Why setback3 (PF2377) is still undecided.** Face 9's pole is factored, but it is not exact: `shift_res > 0`, residual 1.2e-14. Its pole row's homogeneous coefficients are not exactly `A w`. The rational is evaluated from them, so the face's side is a curve within about 1e-14 of `A`, not one point. The readings correctly refuse, `pole_read` is `None`, and the corner stays Open (`local` returns at the sizing read).
+- **Next step, a design for review.** Read a nearly collapsed pole as `S = S' + E`, where `S'` is the exact-pole surface of the factor and `|E| <= shift_res / w_least` (plus the residual's share), with `E`'s partials bounded the same way. The ball then takes `|E|` into the apex offset `e` and the edge band. `m~` gives `S'`'s orientation, and the face lies within `|E|` of `S'`'s graph. Near the side (`λ |P_u| <~ |E_u|`), the true normal is not `m~`'s, but those points are within about `|E|` of `A`, inside the inner disc.
+  - Open questions for review: whether every claim the ball makes is stable under a `|E|` perturbation (the sectors read the edges, not the surface; the apart cone needs `grad D` of the true face, not `S'`); and whether to snap the setback patch's pole row in scx-blend instead, so its homogeneous coefficients are exact (a build change of about 1e-14).
+- sampled: none. retries: none. slow-downs: `pole_read` is run twice per pole corner (sizing, then the ball). Each run reads 32 cells, each with up to 5 runs; a run with `NEAR_HALVINGS` image halvings of its rest costs up to 4^4 image enclosures. It runs only where a face's foot is on a factored pole, and its cost is not measured. solidcore bugs: none. pin-shape: none.
+
+## split-gaps-6 slice 1 as built (12-06, area-split-gaps-6-1): setback3's pole is exact in its Cartesian net; the corner is decided (PF2382, PF2377; with split-gaps-5 slice 3)
+
+- **Face 9's net (probe).** Setback3's corner patch is a rational biquadratic, 3 x 3, its `v = 1` column the pole. The Cartesian control points of that column are all exactly (4, 4, 20); its weights are `[1, 1/sqrt 2, 1]`. The stored homogeneous points are `fl(A w)`: `20 / sqrt 2` rounds (by 1.2e-15), so the homogeneous side row is not `A w` and slice 3's `PoleFactor` found `shift_res > 0` (residual 1.2e-14) and refused. Per the 12-09 amended ruling (first branch), the pole is exact in the represented geometry `(P, w)`, and `PoleFactor` now tests that.
+- **Built (`scx-nurbs-surface` `pole_factor.rs`).** In `PoleFactor::at`: where the net is rational and the side's Cartesian points are one point bit for bit, `A` is that point, and the factor is of `(P, w)`. The side's shifted coefficients are `(A - A) w = 0` exactly, so nothing is zeroed (`shift_res = 0`, the pole `exact` with one span across). Every other stored `fl(P w)` is within `|P w - fl(P w)|` of `P w`. `fma(P, w, -fl(P w))` gives that exactly, and its largest value off the side enters the residual as a shifted coefficient's error does (`q (shift_res + stored_res)`). New `PoleFactor::apex()` returns `A`. New `PoleFactor::stored_gap()` returns `max |P w - fl(P w)| / w_least`, the farthest the surface evaluated from the stored points lies from `(P, w)`; it is 0 unless this branch is taken. A side that is one point only in the homogeneous net (the sphere's, unit weights) or only to the tolerance is read as before.
+- **Corner (`scx-check` `cross/corner.rs`).** `pole_read` reads the pole from `PoleFactor::apex`, no longer from an evaluation of the stored surface. It proves the rest of each cell past `reach + stored_gap`. `local` adds `stored_gap` to the apexes' offset `e`, beside `lean r`. For setback3 the gap is about 3e-15.
+- **Setback3 decided, against truth.** At V12 both pairs (7, 9) and (8, 9) are `Ball { r = 0.380, inner = 1e-5 }`, decided on the shared-edge path. (14, 17 are the patch's other corners, which were already balls.) `setback3_none_round` and `setback3_split_far_round` are Full-clean. Volume 23729.728536208 and area 5043.442619 equal the pin's, probed with the suite's recipe at ba1011fe0d (valid there). `setback3_strip_near_round` now fails before the check: the split body's fill refuses (Hole Setback TooLong 1.99). The pin refuses it too (NoRoom), so this is parity, and the row stays ignored with that cause.
+- **Cost (instructions:u, one pinned core, best of 3).** `setback3_none_round`: 1,983.7M with pole reading, 1,422.0M with it switched off by a local-only switch, where the corner stays open and the check refuses. So reading the pole adds 562M instructions, about 0.15 s, for 2 pole corners. `pole_read` runs twice per corner (sizing, then the ball), over 32 cells with up to 5 runs each, plus the `past_reach` image halvings. The pin builds and checks this body in 0.13 s in all. SD row requested. The `// perf:` note is at `pole_read`. Elbow tests (PF2295, CU5-1): `elbow_halves` rounds, seams together 1,241.83G with pole reading vs 1,242.22G without, seams at the tangent points 1,193.78G vs 1,193.31G. Both within ±0.04%, which is noise. Both pass, with 26 corner reads each and the same verdicts. No elbow face is a factored pole, and `widest` does not read poles.
+- **Tests.** New `pole_factor::tests::a_side_one_point_in_the_cartesian_net_is_an_exact_pole`: setback3's face-9 net, the stored side coefficient not `A w`, the factor's apex is (4, 4, 20), the gap is positive and below 1e-13, every one of 32 boxes over half the band is read (`plane_reading_over` and `reduced_over`), and every sampled point of the stored surface has its height within `ratio ρ² ± (lean ρ + 4 gap)`. New `split_invariance::setback3_has_the_pin_s_volume_and_area`. Un-ignored: `setback3_none_round`, `setback3_split_far_round`. Re-labelled: `setback3_strip_near_round` (parity). Removed: none.
+- Mapping: none (scx's own check; the factor is PF971/PF1106's port). No ledger row moves.
+- sampled: none. retries: none. slow-downs: +562M instructions on setback3's check (above; SD row requested). solidcore bugs: none. pin-shape: none.
+- Still open: review condition 7 (the tangent branch, both faces expanded about `A`). Setback3 does not need it, because its pairs decide on the shared-edge path. Reader B (PF2335).
+## blend-seams-3 slice 2 as built (12-06, area-blend-seams-3-2): PF101's sheet split by the body, the pieces in material kept
+
+- **Built.** `CreaseSheet::inside` (pin `trim_sheet_into` step 2: each sheet face split along its creases, the pieces outside the body deleted). It is one cellular Boolean of the body and the sheet (`scx_boolean::combine`). The rule keeps no cell solid. It keeps only the faces with operand 0's material on both sides (`m.intersection(o).contains(0)`, whatever the merge names the sheet's sides). The merge cuts each sheet face where the body's faces cross it, certified as any Boolean's section is. A concave chain's sheet (the pin keeps its pieces in the void) is refused (`None`), as `crease_trim` takes no concave chain. The sheet now carries its chain's `Bend`.
+- **On the 10 apart rows of 18823**: the sheet has 5 faces and 5 are kept on every row. The piece run past the chain's end out of the part is cut where it leaves and that end dropped.
+- **Cost** (instructions:u, side-channel counter, release, one pinned core, called at the top of `crease_trim` beside the old steps). On every row the sheet (slice 1) is 379M and `inside` is 1.61-1.72G. The old route's sheet + slab + `loft ∩ slab` is 0.38-0.40G and its `B \ W` 0.66-0.70G. So `inside` as one merge costs 2.4 times the `B \ W` it is meant to replace. It intersects the sheet with every face of the body whose box meets it, the supports included, and the sheet touches the supports along its rails. The pin sections only the faces that do not hold a rail. Not on a route: no count line moves. Next: section the sheet only by the faces that hold no rail (the pin's `edge_on_surface` test), through `split_faces` with those faces as a sheet tool, and classify the pieces, before routing.
+- Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_keeps_its_pieces_inside_the_part` checks that a piece of the sheet lies outside the part, that the kept lamina has no solid region and keeps as many faces as the sheet, and that each kept face's inner point classifies inside the part. None removed.
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::CreaseSheet::inside` (partial: steps 1-2; left: rounds keeping a length, edges onto creases and imprint, take-off and extensions, sew and reroute).
+- sampled: none. retries: none. slow-downs: none on any route (`inside` is called by no route; its own cost is above and is not to be routed as is). solidcore bugs: none. pin-shape: none.
 ## sc-hangs-3 slice 2 as built (12-06, area-sc-hangs-3-2): a chorded Boolean reads its chords' ends as drawn (PF2427)
 
 `boolean_chorded` on two sheet outlines sharing many cut-outs whose sides are degree-7 Béziers (an application test of folded sheet cuts: 94 calls over 0.5 s, the slowest 13.7 s and 7.0 s, each answering one piece). Not a port; a cost in scx's restore of exact curves after the chorded arrangement.
@@ -66364,3 +66407,62 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   - checks.rs `Known` entry for pt-ecf33cd2 (PF2251) removed on purpose: the case is clean.
   - Removed: none.
 - sampled: none (the cut place is a floating-point choice; the rest is certified by the check, and the tail by its ball and the dip gap). retries: none (one cut, certified or left alone; no second try). slow-downs: one `ShapeCheck` run (`sharp_end_cut`) and one curve-surface gap per held tangent end, only where that end is off the curve; not measured for cost on this slice beyond the case's run. solidcore bugs: none. pin-shape: none.
+
+### face-accuracy-6 slice 1 as built (12-09, PF2329 S3: scx-boolean contact Parts)
+
+- `scx_boolean::contact::Parts::off_vertices` (a face's accuracy away from its vertices, read by
+  stage 2's and stage 4's contact tests and the classifier's sides) joined every edge record
+  of the face, so one edge's miss reached every test against the face. It is now the uses'
+  pcurve bounds only (`Face::accuracy`). The edges recorded past it go in `Parts::wide_edges`
+  (widest first, each with its box grown by its own record and the resolution; an edge is
+  boxed only once it is wide). `Parts::accuracy_by` widens to such an edge only where the
+  reader says the other entity comes near it, as it does for the wide vertices: `pair_accuracy`
+  where the edge's box meets the other face's box (the cross check's pair-reach box rule,
+  rulings 12-08), `face_accuracy_for_edge` where it meets the other edge's box, `vf` where it
+  holds the vertex within the vertex's record. A wide vertex's reach against the other face
+  reads that face's wide edges near the vertex (`Parts::edges_at`). Research 98: a record
+  counts where it is.
+- Not moved: `points::coincident_corners` still reads `Parts::accuracy` (the whole rim) for
+  its plane pairs; it says it makes stage 4's call, and stage 4 now reads `pair_accuracy`.
+  Left for a later slice (it has no budget for `pair_accuracy`'s feet).
+- Tests: `contact::parts_tests::a_face_pair_reads_an_edge_record_only_near_that_edge`,
+  `contact::parts_tests::an_edge_reads_a_face_edge_record_only_near_that_edge` (unit block B,
+  top edge on y = 1 recorded 1e-3; a 0.2 block on B's top at y 0.1..0.3 reads B's pcurve
+  bounds, one at y 0.8..1.0 the edge's 1e-3). Each fails on the old reader (it read 1e-3
+  everywhere). Removed: none.
+- Corpus: booleans corpus and booleans pin-test gates pass, no line better or worse; t_rig
+  `booleans/` the same as blessed.
+- Cost (instructions:u, one run each, RAYON_NUM_THREADS=1): `booleans_corpus_progress`
+  2,959.157G -> 2,959.001G (-0.005%); `pin_tests_booleans_progress` 6,420.173G -> 6,418.850G
+  (-0.02%); t_rig `booleans/` 5,312.183G -> 5,312.268G (+0.002%).
+- sampled: none. retries: none. slow-downs: none measured (+0.002% on t_rig booleans/, noise;
+  one box per wide edge per face's parts). pin-shape: none. solidcore bugs: none.
+## contact-bounds-1 port slice 1 as built (12-06, PF1846)
+
+Branch `area-contact-bounds-1`. The pin's `query::contact::face_nurbs_radial_bounds` reads each Bezier piece's box, and
+`body_inside_cylinder` a curve edge's box. Over a rational quarter arc either box takes in the arc's control apex
+(`r sqrt 2` on the axis), so a peg whose wall and rims are rational circles reads `r sqrt 2.5` (wall pieces) or
+`r sqrt 2` (rims), no tighter than the whole box, and a loft peg clearing its bore was `Interiors::Undecided`
+(scx-make `tests/peg_nurbs_bore.rs`, r 0.8 in R 1); the analytic peg is `Disjoint`. Beyond the pin (truth over pin).
+
+- `scx_nurbs::radial::radial_sq_range` (new): a certified range of a rational Bezier piece's squared distance from an
+  axis, curve (`q = 0`) or patch: `N / D` with `N = a^2 + b^2`, `D = w^2` raised to degree `(2p, 2q)` by the Bernstein
+  product rule, the range between the least and greatest coefficient quotients (`D_k > 0` with positive weights). On a
+  circle about the axis `N = r^2 D` identically, so it is `r^2` to rounding (width 1e-14 on the loft's patches, 3.6e-13
+  on a quintic circle). Its upper end is never above the convex hull's. Interval arithmetic throughout.
+- `NurbsCurve::<3>::radial_sq_range(lo, hi, ..)`: per knot-span piece, from the enclosed blossoms that
+  `piece_bounds` already made (factored into `piece_coefficients`, no change to `piece_bounds`' result).
+- `scx_nurbs_surface::bezier::Patch::radial_sq_range`, `scx_surface::BezierPatch::radius_range` (pad carried) and
+  `Surface::radius_range(uv, ..)` (patches clipped to the face's uv box, joined).
+- `scx_bodyq::contact::cylinder`: `patch_radii` meets a NURBS or procedural face's box range with its patches' range
+  where the boxes alone do not prove it (`radii_hold`); `edge_radii` meets a NURBS edge's box range with its spans'.
+- Test un-ignored: `peg_nurbs_bore::a_peg_with_a_spline_wall_clearing_the_bore_is_disjoint` (now `Disjoint`, gap
+  bracket holds 0.2). Added: `scx-nurbs radial::tests::a_rational_circle_is_its_radius` (quadratic, quartic,
+  quintic; whole and a part inside a span; off-axis samples held), `scx-nurbs-surface radial::tests::{a_rational_arc_is_its_radius,
+  off_axis_range_holds_samples}` (off-axis upper end at most the hull's). Removed: none. The pin has no focused test.
+
+sampled: none. retries: none (the patch and span ranges are a second certified bound met with the boxes', computed only
+where the boxes leave a face unproved: a fixed order, not a retry after a refusal). slow-downs: work added only on a
+NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
+products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
+undecided). pin-shape: none.
