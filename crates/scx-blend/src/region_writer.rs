@@ -220,8 +220,7 @@ pub(crate) fn closed_region(
 }
 
 /// One open face as a sheet (the round a crease trim sections, row `PF1545`): its surface,
-/// one loop of `edges` over `vertices`, both sides outside. The loop is turned to run
-/// counter-clockwise in uv, so the face's front is the side its surface's normal points to.
+/// one loop of `edges` over `vertices`, both sides outside ([`open_sheet`] of one face).
 ///
 /// # Errors
 ///
@@ -232,6 +231,26 @@ pub(crate) fn open_face(
     face: RegionFace,
     doc: Document,
 ) -> Result<(Brep, FaceId), RegionError> {
+    let (body, ids) = open_sheet(vertices, edges, vec![face], doc)?;
+    let id = ids.first().copied().ok_or(RegionError::Index)?;
+    Ok((body, id))
+}
+
+/// Open faces as one sheet (a crease trim's lamina of a round's pieces, row `PF101`): each
+/// face its surface and one loop of `edges` over `vertices`, both sides outside, an edge two
+/// faces share used by both. Each loop is turned to run counter-clockwise in its surface's
+/// uv, so a face's front is the side its surface's normal points to: faces whose normals
+/// agree run a shared edge in opposite turns. Their ids in `faces`' order.
+///
+/// # Errors
+///
+/// [`RegionError`], each variant as it says.
+pub(crate) fn open_sheet(
+    vertices: &[Point3],
+    edges: Vec<RegionEdge>,
+    faces: Vec<RegionFace>,
+    doc: Document,
+) -> Result<(Brep, Vec<FaceId>), RegionError> {
     let mut draft = Draft::new();
     let outside = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let vs: Vec<VertexId> = vertices
@@ -254,36 +273,39 @@ pub(crate) fn open_face(
         ids.push((draft.add_edge(g)?, e.over, e.curve));
     }
     let res = doc.resolution();
-    let mut uses: Vec<Placed> = Vec::with_capacity(face.uses.len());
-    for u in face.uses {
-        let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
-        let pcurve = match u.pcurve {
-            Some(c) => c,
-            None => {
-                pcurve_of(curve, &face.surface, *over, res).map_err(|_| RegionError::Pcurve {
-                    face: 0,
-                    edge: u.edge,
-                })?
-            }
-        };
-        uses.push((*id, *over, u.sense, pcurve, u.bound));
+    let mut out = Vec::with_capacity(faces.len());
+    for (i, face) in faces.into_iter().enumerate() {
+        let mut uses: Vec<Placed> = Vec::with_capacity(face.uses.len());
+        for u in face.uses {
+            let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
+            let pcurve = match u.pcurve {
+                Some(c) => c,
+                None => pcurve_of(curve, &face.surface, *over, res).map_err(|_| {
+                    RegionError::Pcurve {
+                        face: i,
+                        edge: u.edge,
+                    }
+                })?,
+            };
+            uses.push((*id, *over, u.sense, pcurve, u.bound));
+        }
+        let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: i })?;
+        let records = uses
+            .into_iter()
+            .map(|(edge, interval, sense, curve, bound)| {
+                let mut u = EdgeUse::new(edge, sense, UseGeom::Pcurve { curve, interval });
+                u.bound = bound;
+                u
+            })
+            .collect();
+        out.push(draft.add_face(FaceRecord::new(
+            face.surface,
+            [outside, outside],
+            vec![LoopRecord::new(records)],
+        ))?);
     }
-    let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: 0 })?;
-    let records = uses
-        .into_iter()
-        .map(|(edge, interval, sense, curve, bound)| {
-            let mut u = EdgeUse::new(edge, sense, UseGeom::Pcurve { curve, interval });
-            u.bound = bound;
-            u
-        })
-        .collect();
-    let id = draft.add_face(FaceRecord::new(
-        face.surface,
-        [outside, outside],
-        vec![LoopRecord::new(records)],
-    ))?;
     match draft.finish(&doc) {
-        Ok((body, _)) => Ok((body, id)),
+        Ok((body, _)) => Ok((body, out)),
         Err(un) => Err(RegionError::Finish(un.cause)),
     }
 }

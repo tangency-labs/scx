@@ -5005,8 +5005,7 @@ impl Ctx<'_> {
                 // (a rib at a standoff is off the end surface by it: no such claim)
                 let on_both = if m.tangent_end && march.owed.is_none() && m.standoff.is_none() {
                     on_surfaces(
-                        [surface, fs],
-                        [&on_blend, &on_face],
+                        &[(surface, &on_blend), (fs, &on_face)],
                         &m.curve,
                         m.over,
                         tol,
@@ -5629,32 +5628,20 @@ impl Ctx<'_> {
     }
 
     /// The net as a procedural blend surface turned so its normal agrees with support 0's
-    /// at its rail at spine parameter `t`.
+    /// at its rail at spine parameter `t` ([`facing`]).
     fn oriented(&self, net: BlendNet, along: Extent1d, t: f64) -> Result<Procedural, GeomError> {
         let e = self.edge();
         let orient = GeomError::Orient { edge: e };
-        let procedural = |s: BlendSurface| {
-            Procedural::new(Definition::Blend(s))
-                .map_err(|cause| GeomError::Surface { edge: e, cause })
-        };
         let [s0, _] = self.blend.supports();
-        let leader = net.leader();
-        let probe = procedural(BlendSurface::from(net.clone()))?;
-        let d = probe.net().domain();
-        let at = Point2::new(leader.u(along.mid()), d.y_interval().min());
-        let toward = Surface::Procedural(Arc::new(probe.clone()))
-            .normal(at, ABOVE)
-            .ok_or(orient)?;
         let want = s0
             .surface()
             .normal(s0.rail().point(t), ABOVE)
             .ok_or(orient)?;
-        if Vec3::from(toward).dot(Vec3::from(want)) < 0.0 {
-            let s = BlendSurface::placed(net, &scx_num::math::Affine::IDENTITY, [false, true])
-                .map_err(|_: SurfaceError| orient)?;
-            return procedural(s);
-        }
-        Ok(probe)
+        let u = net.leader().u(along.mid());
+        facing(net, u, want.into()).map_err(|f| match f {
+            Some(cause) => GeomError::Surface { edge: e, cause },
+            None => orient,
+        })
     }
 
     /// The short rails of a net's ends ([`Ctx::short`], row `PF823`): an end on two faces
@@ -6109,13 +6096,13 @@ enum Off {
     Stopped,
 }
 
-/// The record of a rib `curve` over `over` proved within `tol` of both `surfaces` at its
-/// pcurves `pcs` there ([`pcurve_edge_gap`]): [`Claim::CurveOnSurfaces`], the claim a tangent
-/// section makes, bounded by the larger gap (row `PF1001`, a tangent end's rib). `None` where
-/// either gap is not proved within `tol`.
-fn on_surfaces(
-    surfaces: [&Surface; 2],
-    pcs: [&Curve2; 2],
+/// The record of a `curve` over `over` proved within `tol` of each surface at its pcurve
+/// there ([`pcurve_edge_gap`]): [`Claim::CurveOnSurfaces`], the claim a tangent section
+/// makes, bounded by the largest gap (row `PF1001`, a tangent end's rib; row `PF101`, a
+/// crease sheet's section shared by two pieces). `None` where a gap is not proved within
+/// `tol`.
+pub(crate) fn on_surfaces(
+    on: &[(&Surface, &Curve2)],
     curve: &Curve,
     over: Extent1d,
     tol: f64,
@@ -6123,7 +6110,7 @@ fn on_surfaces(
     stop: &Stop,
 ) -> Result<Option<Arc<Recorded>>, GeomError> {
     let mut most = 0.0_f64;
-    for (s, pc) in surfaces.into_iter().zip(pcs) {
+    for &(s, pc) in on {
         // a straddle within [`scx_surface::NEAR`] of `tol` is not proved (PF1895)
         match pcurve_edge_gap(s, pc, curve, &over, Aim::near(tol), budget, stop) {
             Ok(b) if b.exceeds(tol) == Some(false) => most = most.max(b.upper()),
@@ -6985,6 +6972,29 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
 struct March {
     tol: f64,
     owed: Option<Owed>,
+}
+
+/// `net` as a procedural blend surface turned so its normal at `u` on its first `v` side
+/// points along `want` (flipped in `v` where it points against it): one rule for every face
+/// made on a net. `Err(Some(_))` where the procedural surface is refused, `Err(None)` where
+/// it has no normal there or will not flip.
+pub(crate) fn facing(
+    net: BlendNet,
+    u: f64,
+    want: Vec3,
+) -> Result<Procedural, Option<ProceduralError>> {
+    let probe = Procedural::new(Definition::Blend(BlendSurface::from(net.clone())))?;
+    let d = probe.net().domain();
+    let at = Point2::new(u, d.y_interval().min());
+    let toward = Surface::Procedural(Arc::new(probe.clone()))
+        .normal(at, ABOVE)
+        .ok_or(None)?;
+    if Vec3::from(toward).dot(want) < 0.0 {
+        let s = BlendSurface::placed(net, &scx_num::math::Affine::IDENTITY, [false, true])
+            .map_err(|_: SurfaceError| None)?;
+        return Ok(Procedural::new(Definition::Blend(s))?);
+    }
+    Ok(probe)
 }
 
 /// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
