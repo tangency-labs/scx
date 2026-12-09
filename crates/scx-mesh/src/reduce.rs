@@ -215,6 +215,8 @@ struct OnLink {
 /// The mesh as reduction edits it.
 struct Work<'a> {
     positions: &'a [Point3],
+    /// The input's accuracy: the kept positions are its own.
+    accuracy: Length,
     origin: Point3,
     faces: Vec<Option<[u32; 3]>>,
     /// Each face's normal.
@@ -312,6 +314,7 @@ impl<'a> Work<'a> {
         let n = faces.len();
         let mut work = Self {
             positions,
+            accuracy: mesh.accuracy(),
             origin,
             faces: faces.into_iter().map(Some).collect(),
             face_normals,
@@ -827,7 +830,10 @@ impl<'a> Work<'a> {
                 out.push(n);
             }
         }
-        Ok((TriMesh::checked(positions, triangles)?, normals))
+        Ok((
+            TriMesh::checked(positions, triangles, self.accuracy)?,
+            normals,
+        ))
     }
 }
 

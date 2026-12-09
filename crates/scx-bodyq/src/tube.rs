@@ -9,9 +9,12 @@
 //! Frenet frame: `k` is defined, and small, where the edge is straight), and folds over
 //! itself past it.
 //!
-//! **One piece.** On a piece of `t`, `c'` and `c''` are enclosed from the edge's curve over
-//! the piece, and the normals from the faces ([`Side::normal_over`]: a field's closed form,
-//! a NURBS face's use). `max over the arc of u . k` is bounded:
+//! **One piece.** On a piece of `t` (never across a knot of the curve), `c'` and `c''` are
+//! enclosed by the curve's jet over the piece, on a NURBS curve met with the ranges of their
+//! Taylor models at the piece's middle ([`Edge::turn`]: the exact jet there, and a remainder
+//! that is zero past a polynomial piece's degree), as the pin's `curve_derivs_over` takes the
+//! span's Taylor polynomial at the middle; the normals are from the faces ([`Side::normal_over`]: a field's closed form, a NURBS face's use).
+//! `max over the arc of u . k` is bounded:
 //!
 //! - from above by `|k|` (every unit `u` has `u . k <= |k|`), which needs no normals: a piece
 //!   whose normals are not read keeps it, with no lower bound;
@@ -40,12 +43,13 @@
 //! interval evaluation at the piece's box.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use crate::along::{Edge, Faces, Field, Side};
+use crate::along::{Edge, Faces, Field, Side, Tm};
 use crate::error::{BodyqError, BodyqRefusal};
 
 /// Halvings of one piece [`tube_regularity`] makes before leaving it undecided (the pin's).
@@ -195,6 +199,17 @@ fn pieces(edge: &Edge<'_>, sides: [&Side<'_>; 2]) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// `v` cut to the range of `m`, both enclosures of one vector. An end of `v` that is NaN (a
+/// jet not read) gives way to `m`'s; were they disjoint, `v` is kept.
+fn meet(v: Vec3<Ivl>, m: &Vec3<Tm>) -> Vec3<Ivl> {
+    let cut = |x: Ivl, t: &Tm| {
+        let r = t.range();
+        let (lo, hi) = (x.lo.max(r.lo), x.hi.min(r.hi));
+        if lo <= hi { Ivl::new(lo, hi) } else { x }
+    };
+    Vec3::new(cut(v.x, &m.x), cut(v.y, &m.y), cut(v.z, &m.z))
+}
+
 /// One edge's tube, read for the decision.
 struct Tube<'e, 'a> {
     edge: &'e Edge<'a>,
@@ -299,11 +314,23 @@ impl Tube<'_, '_> {
     /// `(-inf, |k|)` where the normals are not read there.
     fn bounds(&self, a: f64, z: f64) -> Option<(f64, f64)> {
         let one = Ivl::from(1.0);
+        // c' and c'' over the piece: the jet over the whole piece, and on a NURBS curve met
+        // with their Taylor models' ranges at the middle (the pin's `curve_derivs_over`, the
+        // span's Taylor polynomial at the middle). Both enclose them. A NURBS jet's basis
+        // form alone grows with the control points' size and is too wide to prove the speed
+        // non-zero on a long span (PF2433); a conic's jet is its closed form, and the model
+        // is no narrower there.
         let jet = self
             .edge
             .curve
             .jet_over::<Ivl, 2>(Ivl::new(a, z), Approach::Above);
-        let [c1, c2] = jet.d;
+        let [mut c1, mut c2] = jet.d;
+        if let Curve::Nurbs(_) = self.edge.curve
+            && let Some((m1, m2)) = self.edge.turn(a, z)
+        {
+            c1 = meet(c1, &m1);
+            c2 = meet(c2, &m2);
+        }
         let speed2 = c1.dot(c1);
         if !speed2.is_positive() {
             return None;
@@ -365,10 +392,52 @@ mod tests {
     //! The pin's `tube_initial_spans_spend_the_piece_budget` (#25823).
     use std::sync::Arc;
 
-    use scx_curve::Curve;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    /// A cubic B-spline on a quarter circle r 10 about `(40, 10, 0)`, eight unit spans (PF2433):
+    /// the tube of radius 1 is regular (`d |k|` about 0.1), decided with at most one halving a
+    /// span (about 20 pieces). The jet over a whole span at once (its basis form grows with the
+    /// control points' distance from the origin) took over 500, and an edge of a few hundred
+    /// spans ran out of pieces.
+    #[test]
+    fn a_long_cubic_spans_tube_is_decided_without_halving() {
+        let spans = 8usize;
+        #[allow(clippy::cast_precision_loss)]
+        let points: Vec<[f64; 3]> = (0..spans + 3)
+            .map(|i| {
+                let a = std::f64::consts::FRAC_PI_2 * i as f64 / (spans + 2) as f64;
+                [
+                    40.0 + 10.0 * scx_num::fmath::cos(a),
+                    10.0 + 10.0 * scx_num::fmath::sin(a),
+                    0.0,
+                ]
+            })
+            .collect();
+        let mut knots = vec![0.0; 4];
+        #[allow(clippy::cast_precision_loss)]
+        knots.extend((1..spans).map(|i| i as f64));
+        #[allow(clippy::cast_precision_loss)]
+        knots.extend([spans as f64; 4]);
+        let curve = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap(),
+        ));
+        #[allow(clippy::cast_precision_loss)]
+        let edge = Edge::across(&curve, 0.0, spans as f64, Faces::Same);
+        let tube = Tube {
+            edge: &edge,
+            sides: None,
+            sigma: 1.0,
+            pieces: edge.pieces(),
+        };
+        assert_eq!(tube.pieces.len(), spans);
+        let mut budget = Budget::unlimited();
+        let run = tube.run(1.0, false, &mut budget, &Stop::new()).unwrap();
+        assert!(matches!(run, Run::Regular));
+        // At most one halving a span.
+        assert!(budget.used() <= 3 * spans as u64, "{}", budget.used());
+    }
 
     /// A straight line has zero curvature, so every visited span certifies at radius 1.
     /// Exactly the budget can certify the whole line; an extra first span is left undecided,

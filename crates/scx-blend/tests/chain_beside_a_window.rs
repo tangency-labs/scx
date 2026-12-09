@@ -487,9 +487,22 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
     // what is kept is a lamina, every face of it inside the part: the piece run past the
     // chain's end out of the part is cut where it leaves and that end dropped, so as many
     // faces are kept as the sheet has
-    assert_eq!(inside.faces().count(), sheet.faces().len());
-    assert!(inside.regions().all(|r| !r.is_solid()));
-    for f in inside.faces() {
+    let kept = inside.body();
+    assert_eq!(kept.faces().count(), sheet.faces().len());
+    assert!(kept.regions().all(|r| !r.is_solid()));
+    // each kept piece is of one sheet face, every sheet face keeps one, and so every link of
+    // the chain keeps a length (step 3)
+    assert_eq!(inside.pieces().len(), kept.faces().count());
+    for i in 0..sheet.faces().len() {
+        assert_eq!(
+            inside.pieces().iter().filter(|p| p.1 == i).count(),
+            1,
+            "{i}"
+        );
+    }
+    assert!(inside.pieces().iter().all(|p| kept.face(p.0).is_some()));
+    assert_eq!(inside.bare_edge(&sheet), None);
+    for f in kept.faces() {
         let c = class(f.inner_point().unwrap());
         assert!(solid(&c), "{c:?}");
     }

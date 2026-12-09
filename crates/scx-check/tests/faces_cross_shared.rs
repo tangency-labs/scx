@@ -682,3 +682,58 @@ fn a_smooth_joint_shorter_than_its_box_side_is_banded() {
         assert!((witness.x + back).abs() < 1e-6 && witness.z.abs() < 1e-6);
     }
 }
+
+/// A flat wall on the plane `z = R` and the cylinder's wall leaving it smoothly along the
+/// shared line `theta = 0`, `y` from 0 to 8, both as NURBS images. The flat wall runs on below
+/// the line's start to `y = -1`, its side there on the joint's line; the round one steps down
+/// to `y = -1` at `theta = 0.3`, so its box runs on below the start too.
+fn smooth_joint_past_both_boxes() -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let rim = [0.0, 8.0].map(|y| s.v(at(R, 0.0, y)));
+    let shared = s.line(rim[0], rim[1]);
+    let flat = [(-3.0, -1.0), (0.0, -1.0), (-3.0, 8.0)].map(|(x, y)| s.v(Point3::new(x, y, R)));
+    let flat = vec![
+        s.line(flat[0], flat[1]),
+        s.line(flat[1], rim[0]),
+        shared,
+        s.line(rim[1], flat[2]),
+        s.line(flat[2], flat[0]),
+    ];
+    let step = 0.3;
+    let low = [(step, 0.0), (step, -1.0), (1.0, -1.0), (1.0, 8.0)].map(|(t, y)| s.v(at(R, t, y)));
+    let round_wall = vec![
+        s.arc(0.0, 0.0, step, rim[0], low[0]),
+        s.line(low[0], low[1]),
+        s.arc(-1.0, step, 1.0, low[1], low[2]),
+        s.line(low[2], low[3]),
+        s.arc(8.0, 1.0, 0.0, low[3], rim[1]),
+        (shared.0, Sense::Reversed),
+    ];
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, R), Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(round(0.0), Length::from_mm(R), Sense::Forward).unwrap());
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    for (surface, uses) in [(plane, flat), (cylinder, round_wall)] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    twin(&s.d.finish(&doc).map_err(|u| u.cause).unwrap().0, |_| true)
+}
+
+/// Row PF2392: walls joined smoothly along a shared edge, both boxes running on past the edge's
+/// start along the joint (a loft split at its knots, the next section's face trimmed short).
+/// The bands are cut to the edge's stretch (row PF1503), so the round wall's strip past it is
+/// asked against the flat one's whole box, where the two surfaces touch along the joint's line
+/// for a millimetre. The intersector refused there (on a loft's spline walls the search ran
+/// along the line until its budget ran out). The corner ball at the edge's start takes that
+/// touch out of the asks, and the walls are proved clean.
+#[test]
+fn walls_joined_smoothly_past_both_boxes_are_clean() {
+    let b = smooth_joint_past_both_boxes();
+    let f = found_within(&b, 200_000);
+    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+}

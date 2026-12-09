@@ -300,26 +300,17 @@ fn boxes_meet(a: Option<&Extent3d>, b: Option<&Extent3d>, slack: f64) -> bool {
     }
 }
 
-/// The larger of two optional accuracies.
-fn worse(a: Option<Accuracy>, b: Option<Accuracy>) -> Option<Accuracy> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(if b > a { b } else { a }),
-        (a, b) => a.or(b),
-    }
-}
-
 impl Parts {
     pub(crate) fn of(face: Face<'_>) -> Self {
         let mut vertices: Vec<VertexId> = Vec::new();
         let mut edges: Vec<EdgeId> = Vec::new();
-        let mut off = None;
+        let off = face.accuracy();
         let mut records = Vec::new();
         let mut ends = Vec::new();
         for u in face.uses() {
             let ed = u.edge();
             vertices.push(u.start().id());
             edges.push(ed.id());
-            off = worse(off, recorded(u.bound()));
             records.extend(recorded(ed.accuracy()).map(|a| (ed.id(), a, ed)));
             for v in [ed.start(), ed.end()] {
                 ends.extend(recorded(v.accuracy()).map(|a| (v.id(), a)));

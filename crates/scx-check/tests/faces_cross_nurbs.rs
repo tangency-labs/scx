@@ -545,3 +545,25 @@ fn reach_size(b: &Brep) -> f64 {
             .fold(0.0, |m: f64, x| m.max(x.abs()))
     })
 }
+
+/// The rig's `shell/report-shell-drafted-box-r36-corners-r10-loop-1mm` #9 result (the 1 mm
+/// shell of the drafted box, 35 faces), as main built it before PF2419, as its record. Its
+/// four NURBS side bands (faces 19, 21, 23, 25, the R36 rounds' copies beside their smooth
+/// joints) run tangent to the forms of the tilted cylinders 28, 30, 32 and 34 only past
+/// those cylinders' boxes, in height: the squares there drop by their feet proved past the
+/// extent (PF2419), where before their floors did not chain and the four pairs were refused
+/// `Unresolved`. With PF2420's cut side bands, every pair is decided.
+#[test]
+fn the_r36_shells_bands_tangent_to_a_cylinders_form_past_its_box_are_decided() {
+    let doc = Document::default();
+    let b = scx_record::decode(
+        include_bytes!("data/r36_shell_1mm.scxr"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(b.faces().len(), 35);
+    let f = found(&b, Scope::Full);
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+}

@@ -636,7 +636,7 @@ fn sever(
         }
         Join::Remove
     };
-    let one = |half: &[[u32; 3]]| match pieces(mesh.positions(), half) {
+    let one = |half: &[[u32; 3]]| match pieces(mesh.positions(), half, mesh.accuracy()) {
         Ok(mut p) if p.len() == 1 => Ok(p.pop().map(Ok)),
         Ok(_) => Ok(None),
         Err(MeshError::Refused(r)) => Ok(Some(Err(r))),
