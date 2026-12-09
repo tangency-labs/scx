@@ -7,6 +7,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -134,6 +135,41 @@ impl<'a> Operands<'a> {
 /// The accuracy of a recorded bound.
 pub(crate) fn recorded(r: Option<&Recorded>) -> Option<Accuracy> {
     r.map(|r| r.acc)
+}
+
+/// The reach of a test over the region `bx` of `face`: the face's own accuracy joined with
+/// the records of those of its rim edges and their end vertices whose boxes (grown by their
+/// own records and the resolution) meet `bx`. A record counts where it is (research 98,
+/// PF2329 S3; the cross check's pair reach, rulings 12-08 PF2329 S2): an edge's or vertex's
+/// record reaches a test about that entity, never one across the face's middle or at the far
+/// side of its rim. `None` where nothing is recorded there. An entity's box is built only
+/// when its record would raise the reach, so a rim with no records costs a pass over its
+/// uses.
+pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
+    let mut worst = face.accuracy();
+    let mut take = |r: Option<&Recorded>, at: &dyn Fn() -> Option<Extent3d>| {
+        if let Some(r) = r
+            && worst.is_none_or(|w| r.acc > w)
+            && at().is_none_or(|b| !b.are_disjoint(bx, 0.0))
+        {
+            worst = Some(r.acc);
+        }
+    };
+    let mut edges = std::collections::BTreeSet::new();
+    let mut vertices = std::collections::BTreeSet::new();
+    for u in face.uses() {
+        let e = u.edge();
+        if !edges.insert(e.id()) {
+            continue;
+        }
+        take(e.accuracy(), &|| e.bounding_box());
+        for v in [e.start(), e.end()] {
+            if vertices.insert(v.id()) {
+                take(v.accuracy(), &|| v.bounding_box());
+            }
+        }
+    }
+    worst
 }
 
 /// The nearest point of a face's surface to `p`, its uv placed in the face's uv box, and

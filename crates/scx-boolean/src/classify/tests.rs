@@ -13,7 +13,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, far_from, strip_gap, turned_box_far};
+use super::{Turned, far_from, piece_reach, strip_gap, turned_box_far};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -256,4 +256,75 @@ fn a_piece_round_more_than_a_half_turn_has_no_angle_bound() {
         .map(|&t| turned_at(&c, t, 1.0))
         .collect();
     assert!(turned_box_far(&c, &plane, &points, 0.0).is_none());
+}
+
+/// Research 98 (PF2329 S3, `lies_on`): a lone piece is one place with the other's face within
+/// each face's own accuracy, and within an edge's or vertex's record only near that entity.
+/// Two unit blocks, B's top at z = 1 with its edge on y = 0 recorded 1e-3 and its far corner
+/// (1, 1, 1) recorded 2e-3: a piece about the top's middle reads the resolution's reach
+/// (the whole rim's record, 2e-3, made a piece 5e-4 off read as on the face); a piece at the
+/// recorded edge reads the edge's record, and one at the corner the corner's.
+#[test]
+fn a_piece_reads_rim_records_only_where_they_are() {
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::extent3d::Extent3d;
+    use scx_num::units::Accuracy;
+    use scx_testkit::bodies::made::block;
+
+    use crate::geom::Operands;
+
+    let doc = Document::default();
+    let unit = || block(&world(), [Length::from_mm(1.0); 3], &doc).unwrap();
+    let a = unit();
+    let made = unit();
+    let top = made.faces.top;
+    let record = |mm: f64| {
+        Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let near = |p: Point3, x: f64, y: f64| (p.x - x).abs() < 1e-9 && (p.y - y).abs() < 1e-9;
+    let face = made.body.face(top).unwrap();
+    let edge = face
+        .uses()
+        .find(|u| {
+            let e = u.edge();
+            (e.start().point().y.abs() + e.end().point().y.abs()) < 1e-9
+        })
+        .unwrap()
+        .edge()
+        .id();
+    let corner = face
+        .uses()
+        .map(|u| u.edge().start())
+        .find(|v| near(v.point(), 1.0, 1.0))
+        .unwrap()
+        .id();
+    let mut d = made.body.edit();
+    d.edge_mut(edge).unwrap().accuracy = record(1e-3);
+    d.vertex_mut(corner).unwrap().accuracy = record(2e-3);
+    let b: Brep = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let ops = Operands { a: &a.body, b: &b };
+    let (fa, gb) = (a.body.face(a.faces.top).unwrap(), b.face(top).unwrap());
+    let piece = |lo: [f64; 3], hi: [f64; 3]| {
+        Extent3d::from_corners(
+            Point3::new(lo[0], lo[1], lo[2]),
+            Point3::new(hi[0], hi[1], hi[2]),
+        )
+        .unwrap()
+    };
+    let none = ops.coincidence(None, None);
+    // About the middle: the resolution's reach, 5e-4 is off the face.
+    let middle = piece_reach(ops, fa, gb, &piece([0.3, 0.3, 1.0], [0.7, 0.7, 1.0005]));
+    assert!(middle <= none && middle < 5e-4, "{middle} against {none}");
+    // At the recorded edge: its record, not the corner's.
+    let at_edge = piece_reach(ops, fa, gb, &piece([0.3, 0.0, 1.0], [0.7, 0.2, 1.0005]));
+    assert!((1e-3..2e-3).contains(&at_edge), "{at_edge}");
+    // At the recorded corner: the corner's.
+    let at_corner = piece_reach(ops, fa, gb, &piece([0.8, 0.8, 1.0], [1.0, 1.0, 1.0005]));
+    assert!(at_corner >= 2e-3, "{at_corner}");
 }
