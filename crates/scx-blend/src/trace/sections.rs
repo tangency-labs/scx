@@ -61,6 +61,26 @@ struct Rolling<'a> {
 /// A section solved where a foot lies on a seam: its parameter and section (the module docs).
 pub(crate) type SeamSection = (f64, Chord);
 
+/// A support swap the march made ([`Rolling::swap`]): the seam section where the foot
+/// crosses, and the blend and faces it rolls on past it, away from the middle of the rails.
+struct Swapped {
+    at: SeamSection,
+    blend: Blend,
+    faces: [FaceId; 2],
+    /// Whether the march met it going up the run (the blend holds above `at`), else down.
+    up: bool,
+}
+
+/// One piece of a run's sheet between support swaps (the pin's `Recovery::split_rail`): the
+/// blend on the pair of supports its feet roll on, their faces, and its run of spine
+/// parameters, from a seam section or the run's reach ([`span`]) to the next.
+#[derive(Debug, Clone)]
+pub(crate) struct Piece {
+    pub(crate) blend: Blend,
+    pub(crate) faces: [FaceId; 2],
+    pub(crate) over: [f64; 2],
+}
+
 /// The most false-position steps of a seam section's solve.
 const SEAM_STEPS: usize = 40;
 
@@ -91,7 +111,7 @@ pub(crate) fn chords_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Chord>, TraceError> {
-    marched(body, run, ts, proved, tol, None, budget, stop)
+    marched(body, run, ts, proved, tol, None, &mut 0, budget, stop)
 }
 
 /// [`chords_at`] proved, with the seam sections between them: for each pair of neighbouring
@@ -110,13 +130,95 @@ pub(crate) fn chords_and_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Chord>, Vec<SeamSection>), TraceError> {
-    let mut seams = Vec::new();
-    let chords = marched(body, run, ts, true, tol, Some(&mut seams), budget, stop)?;
+    let mut swaps = Vec::new();
+    let chords = marched(
+        body,
+        run,
+        ts,
+        true,
+        tol,
+        Some(&mut swaps),
+        &mut 0,
+        budget,
+        stop,
+    )?;
+    let mut seams: Vec<SeamSection> = swaps.into_iter().map(|s| s.at).collect();
     seams.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok((chords, seams))
 }
 
-/// [`chords_at`], collecting the seam sections into `seams` where given.
+/// The pieces of `run`'s sheet over its whole reach ([`span`]), in increasing parameter: the
+/// run marched at `ts` as [`chords_and_seams`] does, split at each support swap's seam
+/// section, each piece on the blend the march rolls on there. `None` where a swap's seam
+/// section does not solve or bracket (where the piece would end is not known), or two swaps
+/// fall out of order.
+///
+/// # Errors
+///
+/// As [`chords_at`].
+pub(crate) fn pieces(
+    body: &Brep,
+    run: &Run,
+    ts: &[f64],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Piece>>, TraceError> {
+    let mut swaps = Vec::new();
+    let mut swapped = 0;
+    marched(
+        body,
+        run,
+        ts,
+        true,
+        tol,
+        Some(&mut swaps),
+        &mut swapped,
+        budget,
+        stop,
+    )?;
+    if swaps.len() != swapped {
+        return Ok(None);
+    }
+    let [lo, hi] = span(run);
+    let (mut up, mut down): (Vec<Swapped>, Vec<Swapped>) = swaps.into_iter().partition(|s| s.up);
+    up.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    down.sort_by(|a, b| b.at.0.total_cmp(&a.at.0));
+    // the middle piece on the run's own supports, then outward both ways
+    let from = down.first().map_or(lo, |s| s.at.0);
+    let to = up.first().map_or(hi, |s| s.at.0);
+    let mut below: Vec<Piece> = Vec::with_capacity(down.len());
+    for (k, s) in down.iter().enumerate() {
+        let end = down.get(k + 1).map_or(lo, |n| n.at.0);
+        below.push(Piece {
+            blend: s.blend.clone(),
+            faces: s.faces,
+            over: [end, s.at.0],
+        });
+    }
+    below.reverse();
+    let mut out = below;
+    out.push(Piece {
+        blend: run.blend().clone(),
+        faces: run.faces(),
+        over: [from, to],
+    });
+    for (k, s) in up.iter().enumerate() {
+        let end = up.get(k + 1).map_or(hi, |n| n.at.0);
+        out.push(Piece {
+            blend: s.blend.clone(),
+            faces: s.faces,
+            over: [s.at.0, end],
+        });
+    }
+    if out.iter().any(|p| !(p.over[0] < p.over[1])) {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+/// [`chords_at`], collecting the swaps into `seams` where given (each with its seam section,
+/// where that solves) and counting every swap made in `swapped`.
 #[allow(clippy::too_many_arguments)]
 fn marched(
     body: &Brep,
@@ -124,7 +226,8 @@ fn marched(
     ts: &[f64],
     proved: bool,
     tol: f64,
-    mut seams: Option<&mut Vec<SeamSection>>,
+    mut seams: Option<&mut Vec<Swapped>>,
+    swapped: &mut usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Chord>, TraceError> {
@@ -180,8 +283,11 @@ fn marched(
                 let s = r.blend.station_from(t, seed).map_err(station_err)?;
                 let (faces, blend) = (r.faces, seams.is_some().then(|| r.blend.clone()));
                 let s = r.on_faces(t, s, tol, budget, stop)?;
-                if let (Some(out), Some(blend), Some(seam)) =
-                    (seams.as_deref_mut(), blend, r.seam.take())
+                let seam = r.seam.take();
+                if seam.is_some() {
+                    *swapped += 1;
+                }
+                if let (Some(out), Some(blend), Some(seam)) = (seams.as_deref_mut(), blend, seam)
                     && let Some(first) = [true, false]
                         .into_iter()
                         .find(|&f| pick(faces, f) != pick(r.faces, f))
@@ -200,7 +306,12 @@ fn marched(
                         stop,
                     )?
                 {
-                    out.push(found);
+                    out.push(Swapped {
+                        at: found,
+                        blend: r.blend.clone(),
+                        faces: r.faces,
+                        up: into_out,
+                    });
                 }
                 seed = s.uv();
                 Chord {

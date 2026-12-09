@@ -66055,6 +66055,34 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: none (three reads per edge). solidcore bugs: none.
   pin-shape: none.
 
+## blend-seams-3 slice 1 as built (12-06, area-blend-seams-3-1): PF101's sheet as one lamina of a piece per pair of supports
+
+- **Instruction counts per step** (side-channel counter around each step of `crease_trim`, instructions:u on one pinned core, release, the 10 apart rows of 18823 through `t_fillets`, main 189bcc95f; one run each, the steps repeat to within 2% across rows). Row s1p65-top5p1-d0p4:
+  | step | instructions |
+  | --- | --- |
+  | `plan_past` (the plan traced past its face, before `crease_trim`) | 1.452G |
+  | `started` (first stations and seam sections) | 42.2M |
+  | end planes | 0.01M |
+  | `cuts_into` | 0.96M |
+  | `sheet` (stations refined, 2 rounds, 57 stations; lofts 32.2M of it) | 194.0M |
+  | slab and `loft ∩ slab` | 198.6M |
+  | the probe face | 5.5M |
+  | `B \ W` | 687.2M |
+  | the record and finish | 0.5M |
+  The trim itself is about 1.13G on every apart row (1.10-1.16G), of which the two Booleans are 0.88G; `plan_past` is 1.40-1.45G on every row. The pin's whole op is 0.81G. So the port's steps 2-6 can at best remove the 0.88G of Booleans and the 0.24G of the stations, sheet and loft: the plan traced past the face (1.45G) is the larger share and is not touched by `trim_sheet_into`'s port. That cost is in the trace past the face (`trace_past`) and is the next thing to look at for the 10x.
+- **Built.** `scx_blend::crease_sheet` (pin `trim_sheet_into` step 1: the round's sheet on the supports continued and swapped across seams, `Recovery::split_rail`). `trace::pieces` marches a run as `chords_and_seams` does. Each support swap (`Rolling::swap`) now hands back its seam section's parameter and the blend and faces past it, so a run is split into pieces, one per pair of supports, from a seam section or the run's reach (`span`) to the next. A swap whose seam section does not solve refuses: where the piece would end is unknown. Each piece is its blend's certified net (`Blend::to_nurbs`, `NetFit::Exact`, within the tolerance), turned to agree with its first support's normal at the piece's middle (`geom::facing`, the rule `geom`'s `oriented` now calls). The pieces are written in chain order as one lamina (`region_writer::open_sheet`; `open_face` is its one-face case). Each face is bounded by its two rails (the net's `v` sides) and its two end sections. Neighbours share a section: the earlier piece's iso line is the edge. The later piece uses it with its own end line as the pcurve, proved within the tolerance by `pcurve_edge_gap` (`geom::on_surfaces`, generalised from two surfaces to any number, `Claim::CurveOnSurfaces`). The two chain ends are the runs' reach, past the end faces, for the creases to cut.
+- **On 18823 s1p65-top5p1** (the chain alone): five faces, one on the groove's link, one on the round's, and three on the slope's. The slope's link run (span 3.60 to 6.75, the run blend-seams-2 probed as the third run) is split at 3.80660 and 4.81441 (blend-seams-2 read 3.807 and 4.814). Run on past the slope, its foot steps across the seams onto the round and then the groove beside the wall. Net bounds are 8.8e-14 to 2.2e-6.
+- **Not yet on a route:** `crease_trim` still subtracts `B \ W`; no count line moves. Its own cost: the test's sheet call, body build included, runs in about 0.16 s debug.
+- Tests: scx-blend `chain_beside_a_window::the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports` checks the piece count, the slope link's three pieces meeting at shared parameters with the wall kept and the other support changed, every net within the tolerance, every corner on a support of its face within the bound, and neighbours sharing one edge each. Also `crease_sheet::tests::a_loop_of_four_uses_is_put_head_to_tail`. None removed.
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::crease_sheet` (partial: step 1 only; left: split by the creases and keep in material, take-off and extensions, sew and reroute).
+- sampled: none. retries: none. slow-downs: none on any route (new code not called by any route yet). solidcore bugs: none. pin-shape: none.
+## repin-trace-refit-1 slice 2 as built (12-06, area-repin-trace-refit-2): a traced family refitted compact (PF2150, #28389)
+
+- **What.** `scx_nurbs::fit::fit_shared_knots_spaced` (the pin's knot floor: no source knot added closer than `min_span` to a knot of the fit or an end; `fit_shared_knots` is it with 0), and `scx_surface::trace_refit::refit_trace` (the pin's `refit_trace`, `fit_family`, `corners`, `inside`): the 3D curve and the uv curves fitted as one family (uv lifted to height 0, so one call gives one knot vector), ends and end derivatives kept, corners (a first-derivative jump over the pin's `CORNER_JUMP`) held, each uv member within `min(g, budget / L)` in uv, `g` the pin's `GROW_SHARE` of its extent and `L` the image speed over its control box grown by `g` and cut to the surface's domain; then the fit's runs under the floor collapsed (slice 1). `image_speed` now bounds an analytic or procedural surface through its exact net over the box (`Surface::to_nurbs`, same parameters).
+- **No caller.** The coordinator's ruling (A) put the collapse and refit on a finished `scx_ssi` branch. It was built and measured on PF2251 (`booleans_pin_tests` pt-ecf33cd2): the refit takes 8 of the 9 branches with short runs within the room under the bar (52 to 5, 66 to 7, 46 to 7, 154 to 67 control points, bounds 1e-7 to 2.2e-6), but the case's findings stay: its edges 54 and 58 turn 65 and 21 degrees within their first or last 1e-4 mm (the march's halving follows a real hook at the near-touch vertex), which no fit within 2.3e-6 removes. The findings read the real shape; the fix is at the vertex (PF2422). With no body served, the hook was not merged (it would fit every short-run branch for compactness alone); it is kept with the area's handoff. The pin's `compact_refused_trim` is not ported: no consumer.
+- **Mapping.** `trace_refit::refit_trace -> scx_surface::trace_refit::refit_trace` (partial: offsets, extensions, creases, the clamping charge and the half-budget second fit left); `fit_family -> refit_family` (partial, same); `corners -> corners` (whole); `inside -> inside` (whole); `uv_budget` (partial); `surface_bound -> image_speed` (partial, analytic surfaces now); `nurbs::crv_fit::shared::fit_shared_knots_spaced -> scx_nurbs::fit::fit_shared_knots_spaced` (whole); `topology::edgeuse::p3::compact_refused_trim` (not ported: no consumer).
+- **Tests.** Ported the pin's `a_trace_with_tiny_steps_is_refitted_compact_within_its_budget_and_keeps_its_ends` and `a_member_off_any_proved_surface_or_off_the_family_is_left_as_it_is` (as `a_member_off_the_family_or_past_rounding_is_left_as_it_is`; the offset half is not ported); the image speed test now bounds a cylinder's chords through its net. Removed: none.
+- **Cost.** No caller: no op changes. sampled: none. retries: none (the fitter's knot search is its adaptive refinement, as before). slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## check-undecided-8 slice 1 as built (12-09, area-check-undecided-8-1): a blend face's hulls are its net's (SD249 cause, part)
 
 - **Why the cut asks lost decisions** (check-undecided-7's near-cells patch, re-run on the elbow halves with traces). Two causes, neither the scorer reading the ask's extents:
@@ -66077,6 +66105,26 @@ PF1155's build (find_profiles to a region pinched at a touch, prism with one fou
 All passed on first run: no kernel change. PF1155 point 4 (one touch predicate): the planar side is `pinch::touches_to_rounding` (closed form to rounding, a gap above rounding refused `Pinched`), the 3D side `scx-boolean` guard's flush reading (PF506b) and `ThinnerThanResolution`; same rule, two geometries, no shared function possible across 2D segments and 3D surfaces. Point 5 (later rows): sweeps of pinched profiles built (PF1946, PF1961), screw built (`profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes`), revolve refused on purpose (docs/12 `pinched-profile-turned-loses-its-holes`). Point 2's API: `Profile.region` stays `Region`; a pinched one carries `pinches()`, and ops that cannot hold one call `unpinched()` and refuse `PlanarError::Pinched` by name.
 - retries: none. slow-downs: none added (tests only). sampled: none. solidcore bugs: none new. pin-shape: none.
 
+## pinched-profiles-1 slice 2 as built (12-06, area-pinched1-2): PF1253, Boolean feature exits read their contacts from the body
+
+**Cause.** Every Boolean feature in scx-prismatic (cut, pocket, hole, extrude cut, up to next, pattern) proved its result under `Contacts::Refused`, so a result whose material meets itself along a line refused `(contract): non_manifold_edge`: a pocket or cut-through of a pinched profile (PF1155) whose island touches the wall, and a hole tangent to a side from inside (BO31's tangent bore, the pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`). The pin builds each, with two coincident edges on the line.
+
+**Built.** `scx_prismatic::contacts_of(&Brep)`: `Contacts::Radial` where the result has an edge of more than two fins, else `Contacts::Refused`. It is chosen up front from the result's topology (one pass over its edges), never after a refusal, and so decided by the body, not the input type (PF1155 ruling 3). `cut::subtract` (cut, pocket, hole, extrude cut), `extrude_to_next` and `pattern` exit through it. On a body with no such edge the verdict is `Refused`'s and the kept proof stays `Refused`, so the next edit's `contract_since` still proves only what it touched.
+
+**Audit (BO31c, unchanged here).** What later operations do with such a body: offset, shell, thin wall, terms and regions refuse `Boolean.Unsupported.NonManifold` (`scx_boolean::manifold`). Local replace and delete refuse `NonManifold { edge }`. Blends refuse `NotTwoFaces`. The STEP reader joins the writer's two edges (PF1070). Booleans, mass, classify and tessellation take the body (PF1155 slice 1 tests). So after such a cut, a fillet or a shell refuses by name, where the pin carries on with its hidden contact.
+
+**Tests.** scx-prismatic `contacts`, 3 new. Each checks the closed-form volume and exactly one four-fin edge on the touch line:
+- `a_pocket_of_a_pinched_profile_leaves_its_island_touching_the_wall`;
+- `a_cut_through_of_a_pinched_profile_leaves_its_pillar_touching_the_wall`;
+- `a_hole_tangent_to_a_side_from_inside_opens_the_side_along_a_line`.
+All three refused `non_manifold_edge` on main. The other 58 scx-prismatic tests are unchanged. No other crate depends on scx-prismatic, and no difftest or rig case reaches it.
+
+- retries: none.
+- slow-downs: one pass over the result's edges per Boolean feature exit. Measured `instructions:u` on one core, best of 3, whole test: cuts `a_pocket_removes_its_profile_times_its_depth` 299,027,647 -> 299,032,456 (+0.002%), `a_pocket_leaves_its_islands_standing` 26,778,378 -> 26,781,318 (+0.011%). A body with a contact pays a full contract (its base proof was `Refused`).
+- sampled: none.
+- solidcore bugs: none.
+- pin-shape: none.
+
 ## perf-mem-1 slice 2 as built (12-08, area-perf-mem-2): node-square groups without listing their pairs (PF2340)
 
 - **Found.** The fillets pin-test program's growth (lane OOMs 12-08) was on branches, not main: `pt-93fc87e4bfd7c7e7` on closing-piece-1's intermediate tip a265e87ff reached 2.85G by 32 s and was OOM-killed under a 6G cap. There `Trace::node_arcs` -> `box_groups` -> `BoxTree::self_pairs` listed the pairs of 107,264 node squares that nearly all meet (about n^2 / 2 pairs). Measured on one thread, release: current main 3901fb2d0 (with CP1-1's final tip) 31MB, 2.97 s; CP1-1's parent bfe147b99 23MB, 3.92 s; the whole program on main, 8 workers, 1.82G peak, 383 s.
@@ -66086,6 +66134,42 @@ All passed on first run: no kernel change. PF1155 point 4 (one touch predicate):
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## sc-hangs-1 slice 2 as built (12-08, area-hangs-1-2): a stitch takes a refined or split fit of an edge from its control points (PF2391)
+
+- Cause: `edges::tightened` runs `curve_curve_gap` to 1e-9 for every joined pair of curved edges. Two fits of one edge answer from their control points only when they share one net shape (`shared_net_bound`, PF1773). Sheets refined beside unrefined ones carry the same edge as a Bezier on one side and, on the other, the Bezier with knots inserted, or split in two (the middle knot `p` times, each half its own edge). Those pairs fell through to the search, and each one cost about a second. Two stitches of 260 and 164 sheets took 80 s and 197 s on main (release), and about 92% of that was this search.
+- Fix: `gap::refined_net_bound`, tried after `shared_net_bound` when that does not meet the aim.
+  - Each curve over its range becomes a curve of its own on `[0, 1]`. The range's ends must be domain ends or knots of multiplicity at least the degree. The piece is that run of control points on the knots between the ends, and each knot is carried to `[0, 1]` only where floating point maps it exactly (two-sum and fused residual checks).
+  - Where one piece's knots are the other's, or the other's with knots inserted, either way round, the coarser net is refined to the finer's by Boehm's insertion carried in intervals. The farthest corresponding pair then bounds the gap, as in PF1773.
+  - It applies to polynomial curves, and to rational ones with one weight throughout (the net is the stored `w P` over that weight, enclosed). Any other pair still searches.
+- Numbers (release, the two stitches): 80.4 s -> 0.04 s (488 joined) and 196.7 s -> 0.04 s (360 joined). The results are the same.
+- Tests: `gap::tests::a_refined_fit_of_one_edge_is_bounded_by_its_points` (own curves): insertions at 0.25 and 0.5, a split at 0.5, forwards and backwards, polynomial and one-weight rational; each half of a split against that half's own Bezier; and non-refinement knots still search. The bound is the lift plus about 2e-14. None removed.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: none measured. A pair that is neither shared nor refined pays two short knot scans before its search.
+### face-accuracy-5 slice 1 as built (12-09, PF2329 S3: scx-boolean classify lies_on)
+
+- `scx_boolean::classify::lies_on` (a lone piece one place with the other's face when its
+  whole box lies within the pair's coincidence): the reach was `coincidence(rim_accuracy(fa),
+  rim_accuracy(gb))`, the largest record of either face's whole rim. It is now
+  `classify::piece_reach`: each face's own accuracy joined with the records of those of its
+  rim edges and end vertices whose boxes (grown by their own records and the resolution)
+  meet the piece's box (`geom::accuracy_near`, the rule of the cross check's pair reach,
+  rulings 12-08 PF2329 S2). The piece's box corners sit near its rim, where those records
+  count; a record on a far part of either rim no longer reaches the piece.
+- `geom::accuracy_near(face, box)` is the one scx-boolean helper for "a face's accuracy over a
+  region" (slice 2 reads it at a point and along an edge); an entity's box is built only when
+  its record would raise the reach.
+- Test: scx-boolean `classify::tests::a_piece_reads_rim_records_only_where_they_are` (two unit
+  blocks, B's top edge y = 0 recorded 1e-3, its corner (1, 1, 1) recorded 2e-3: a piece about
+  the middle reads the resolution's reach, one at the edge its 1e-3, one at the corner 2e-3).
+  Fails on the old reader (checked). Removed: none.
+- Corpus: booleans corpus and booleans pin-test gates pass, no line better or worse; t_rig
+  `booleans/` (170 cases) the same as blessed, `booleans/21687-insert-intersect-chamfered-block-corner#7`
+  stays built truth (the (a1e) case: (a1e) itself, the face-accuracy change in scx-brep, was
+  not re-measured in this slice).
+- Cost (instructions:u, one pinned core, best of 3, minus a no-case run): t_rig
+  21687 360,042,330 -> 360,052,780 (+10,450, +0.003%; whole rig case incl. its check).
+- sampled: none. retries: none. slow-downs: one pass over each face's uses per lies_on call
+  (+0.003% on 21687). pin-shape: none. solidcore bugs: none.
 ## blend-rails-3 port slice 1 as built (12-09, PF1288 close-out, PF2421 found)
 
 Branch `area-blend-rails-3-1`: docs and the ledger only, plus one doc comment (`ConcaveNxNStep::ChamferK`). What was left of
@@ -66145,3 +66229,10 @@ narrowed to a plane `T`, and the curved-`T` crease added. pin-shape: none.
 - sampled: none. retries: none. slow-downs: none (Rolle's tests read the end coefficients
   already computed and `F'` at two points; they fire only where the halving would continue).
   solidcore bugs: none. pin-shape: none.
+## trace-refit-2 (PF2428) as built (12-09): the rest of the refit family not needed
+
+The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller outside its tests: the trim writer's `topology::edgeuse::p3::compact_refused_trim`. No offset or extension code in the pin calls it. scx writes no dropped trim, so that caller is not needed (its ledger row says so), and the Branch hook was shown not to help PF2251 (PF2422). Coordinator ruling 12-09: the rest of the family is not port work, because nothing can reach it.
+- Not needed (24 ledger keys): `refit_trace_or_skip`, `shortest_span`, `refit_round_spans`, `clamps_past`, `charged`, `CreaseSide::holds`, `keeps_sides`, `split_speed`, `slice`, `same_ends` and `join` in `intersect::trace_refit`; `c0_lines_inside` and `MoveBound::{of_refit, of_offset_extension, offset_domain, speed_over, speed_over_or_why, speed_over_across_knots, unproved_knot_lines, knot_line_jump}` in `boundary_moves`. The half-budget second fit in `refit_trace_or_skip` is not needed either, so there is no RD row and no PinRetry.
+- `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
+- Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
+- No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.

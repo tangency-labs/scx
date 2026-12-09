@@ -28,7 +28,6 @@
 use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, TransformError};
-use scx_check::Contacts;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::Affine;
@@ -789,12 +788,13 @@ pub fn pattern(
         report,
     } = done;
     let report = Report::new(report.warnings, skipped, report.raised, report.work);
+    let contacts = crate::exit::contacts_of(&result);
     exit_since(
         Feature::Pattern,
         body,
         Done::new(result, changes, report),
         cx,
-        Contacts::Refused,
+        contacts,
     )
 }
 

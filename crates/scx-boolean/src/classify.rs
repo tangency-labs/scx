@@ -37,11 +37,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Along, BodyqError, BodyqUnsupported, PointClass, classify_point, sides_along};
-use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -53,7 +54,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, face_foot, recorded};
+use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
 
 #[cfg(test)]
@@ -591,14 +592,11 @@ fn lies_on(
     // Within the coincidence and the gap its boundary's merged points record, as stage 4
     // read the piece's edges onto `g` (`imprint::ends_gap`).
     let ends = crate::imprint::ends_gap(&m.draft, view.uses().map(|u| u.record().edge));
-    let reach = ops.coincidence(fa.rim_accuracy(), gb.rim_accuracy()) + ends;
-    let Some(corners) = view
-        .uv_box()
-        .and_then(|uv| view.surface().box_over(uv))
-        .map(|b| b.corners())
-    else {
+    let Some(piece) = view.uv_box().and_then(|uv| view.surface().box_over(uv)) else {
         return Ok(None);
     };
+    let reach = piece_reach(ops, fa, gb, &piece) + ends;
+    let corners = piece.corners();
     let near = |d: Option<f64>| d.is_some_and(|d| d <= reach);
     if !near(far_from(gb.surface(), &corners)) && !near(turned_far(m, f, gb.surface())) {
         return Ok(None);
@@ -621,6 +619,15 @@ fn lies_on(
     Ok(Some(Class::On {
         same: normals == (backs[0] == backs[1]),
     }))
+}
+
+/// The coincidence of the faces `fa` and `gb` over a piece whose box is `piece`: each face's
+/// own accuracy joined with the records of its rim edges and vertices whose boxes meet the
+/// piece's ([`accuracy_near`]). The piece's box corners sit near its rim, where those
+/// records do count, so the rim's are taken there, not over the whole face: a record on a
+/// far part of either rim does not reach a piece away from it (research 98, PF2329 S3).
+fn piece_reach(ops: Operands<'_>, fa: Face<'_>, gb: Face<'_>, piece: &Extent3d) -> f64 {
+    ops.coincidence(accuracy_near(fa, piece), accuracy_near(gb, piece))
 }
 
 /// The class of a component of `side` with `faces` at the middle of one of its first

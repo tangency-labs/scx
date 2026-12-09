@@ -375,3 +375,72 @@ fn orders() -> Vec<[usize; 4]> {
     }
     out
 }
+
+/// Row `PF101`, the crease trim's sheet (the pin's `trim_sheet_into`, step 1): the chain alone,
+/// traced past its face, as one lamina of certified blend faces, one per pair of supports its
+/// feet roll on. The slope's link, run on past the slope, rolls over two smooth seams (row
+/// `PF2260`), so its run is three pieces; the sheet is written in chain order, neighbours sharing their
+/// section, and every rail lies on its piece's support.
+#[test]
+fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let edges = vec![
+        edge(&b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(&b, p, q),
+        edge(&b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let ask = BlendAsk {
+        edges: edges.clone(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
+        section: Section::Chord,
+    };
+    let tol = Document::default().resolution().approx();
+    let sheet =
+        with_cx(|cx| scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx))
+            .unwrap()
+            .expect("the sheet");
+    let faces = sheet.faces();
+    // one piece on each of the round's and the groove's links, three on the slope's: run on
+    // past the slope, its foot rolls onto the round and the groove across their seams, each
+    // piece on its own support beside the wall, each net certified within the tolerance
+    assert_eq!(faces.len(), 5);
+    let slope: Vec<_> = faces.iter().filter(|f| f.edge() == edges[0]).collect();
+    assert_eq!(slope.len(), 3);
+    for w in slope.windows(2) {
+        assert_eq!(w[0].over()[1], w[1].over()[0]);
+        assert_eq!(w[0].supports()[1], w[1].supports()[1]);
+        assert_ne!(w[0].supports()[0], w[1].supports()[0]);
+    }
+    for f in faces {
+        assert!(f.bound() <= tol.mm(), "{}", f.bound());
+    }
+    let lamina = sheet.body();
+    assert_eq!(lamina.faces().count(), faces.len());
+    // each piece's corners (its rails' ends, the feet there) on its supports' surfaces,
+    // within its net's bound and the tolerance
+    for f in faces {
+        let face = lamina.face(f.face()).unwrap();
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let e = lamina.edge(u.record().edge).unwrap();
+                let mid = e.start().point();
+                let near = f.supports().iter().any(|&s| {
+                    let surf = b.face(s).unwrap().surface();
+                    let inv = surf
+                        .invert(mid, None, None, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                    (surf.point(inv.foot().at) - mid).length() <= f.bound() + tol.mm()
+                });
+                assert!(near, "{:?} {mid:?}", f.supports());
+            }
+        }
+    }
+    // neighbours share their section: every edge but the rails and the two ends twice
+    let shared = lamina.edges().filter(|e| e.fins().count() == 2).count();
+    assert_eq!(shared, faces.len() - 1);
+}
