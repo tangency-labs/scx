@@ -69445,6 +69445,31 @@ the wall of a step face flush with the cap: the side face ends at the section ar
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
 
+## weld-test-gaps-1 as built (12-06)
+
+Tests only, no kernel change; each pins what the code does today against a closed form.
+
+- TG95 (PF1005, `setback_fill_g2` at turns and joins): closed by the G2 turn mitre (PF1971), which removed that
+  fill from turns: `g2_turn_mitre.rs` `a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails` holds the turn's
+  volume at `2 A (40 - s)` (`A`, `s` of the G2 section read from the one round alone) and
+  `a_g2_turn_left_to_auto_is_the_mitre` the same for Auto. No new test.
+- TG98 (blend-feet 12, 13): `foot/proof.rs` `no_toe_on_a_tube_is_decided_past_its_diameter` (`Joint::decided`
+  turns a not-settled miss into `NoToe` on a tube face exactly past its diameter: 45 and 40.1 decided, 39.9 and 30
+  not, a miss the solve ended on or any other left as it is) and `a_zone_s_shrunk_legs_name_no_size`
+  (`Joint::leg_size` names the leg at the joint's own legs, none at a zone's shrunk legs). The toe at a sphere's pole
+  (NotCertified) is code, not a test: still open.
+- TG99 (blend-feet 2, crowned wraps): `corners.rs` `crowned_beads_round_an_outside_corner_wrap_by_pappus` (the
+  crowned wrap, convex and concave, at 60, 90 and 120 degrees, is `2 A L + A y turn` with the segment's centroid in
+  closed form; within 1e-6). scx_boolean joins the crowned wraps now. Shaped ends at a corner are
+  `spans_that_reach_a_corner_shape_only_the_free_ends`; lean tests were written by tg-batch16.
+- TG104 (blend-feet 10): `bead.rs` `beads_on_a_t_of_sheets_take_either_side_of_the_stem` on a flat T of sheets made
+  by union (a stitch does not build three fins on an edge): either side of the stem, either order, flat and convex,
+  at the closed-form volume and on its side; no pair refused `NotTwoFaces`, the two flanges `NotInsideCorner`.
+  Not written: the pin's split joint of a T (any imprint that splits the joint also splits the flange and stem
+  faces, so the two pieces do not name the same faces).
+- TG97 residual (run-on into an uncertified floor span with the cut kept short) and TG102 (ball enclosure past
+  0.42 R, pinned by `ball_leg_past_its_reach_names_the_leg_that_fits`) need code or a probe that finds the case:
+  no test written.
 
 ## bool-open-pcurve-1 port slice 1 as built (12-06, area-bool-open-pcurve-1): PF2240, a record's trim held to the pin's Edge test 13 tube
 
