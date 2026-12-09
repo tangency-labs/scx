@@ -333,22 +333,49 @@ fn a_field_zero_along_two_edges_is_their_corner() {
     // s + s^2 = [0, 1/2, 2] and t = [0, 1] in Bernstein form.
     let st = field([[0.0, 0.0], [0.0, 0.5], [0.0, 2.0]], 0.0);
     // Exact coefficients leave the quotient's own rounding: zeros within ~3e-8 of the edges.
-    assert!(off_corner(&st, 0, 2).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
-    let (sign, root) =
-        off_corner(&field([[0.0, 0.0], [0.0, 0.5], [0.0, 2.0]], 1e-12), 0, 2).unwrap();
+    assert!(off_corner(&st, 0, 2, None).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
+    let (sign, root) = off_corner(
+        &field([[0.0, 0.0], [0.0, 0.5], [0.0, 2.0]], 1e-12),
+        0,
+        2,
+        None,
+    )
+    .unwrap();
     // eps >= (err g + err h) / max H, with err h >= 2 n err g and max H = 2.
     assert_eq!(sign, 1);
     assert!(root >= (2.5e-12_f64).sqrt() && root < 1e-5, "{root}");
     // (1 - s)(1 - t): [1, 1/2, 0] times [1, 0].
     let far = field([[1.0, 0.0], [0.5, 0.0], [0.0, 0.0]], 0.0);
-    assert!(off_corner(&far, 1, 3).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
-    assert_eq!(off_corner(&far, 0, 2), None);
+    assert!(off_corner(&far, 1, 3, None).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
+    assert_eq!(off_corner(&far, 0, 2, None), None);
     // s (t + 1): zero along s = 0 only.
     let one = field([[0.0, 0.0], [0.5, 1.0], [1.0, 2.0]], 0.0);
-    assert_eq!(off_corner(&one, 0, 2), None);
+    assert_eq!(off_corner(&one, 0, 2, None), None);
     // s t (s - 1/2): s^2 - s/2 = [0, -1/4, 1/2].
     let third = field([[0.0, 0.0], [0.0, -0.25], [0.0, 0.5]], 0.0);
-    assert_eq!(off_corner(&third, 0, 2), None);
+    assert_eq!(off_corner(&third, 0, 2, None), None);
+}
+
+/// The exact edges bound the corner's blur where the field's rounding does not (row PF1858):
+/// `s t (1 + s)` scaled to the size of a plane tangent to a crown at its corner, `H` ~ 3e-11
+/// against a rounding of 7e-14, leaves `sqrt(eps)` near 0.08 of the square on the rounding
+/// alone; edges proved exactly in the plane leave no blur past underflow, and edges proved
+/// within 1e-17 of it leave `sqrt((1e-17 + 2 n 1e-17) / min H)`, an ulp-sized blur. The exact
+/// bound only narrows: a looser one than the rounding's keeps the rounding's.
+#[test]
+fn exact_edges_bound_a_tangent_corner() {
+    let h = 1.5e-11;
+    let tangent = field([[0.0, 0.0], [0.0, 0.5 * h], [0.0, 2.0 * h]], 6.9e-14);
+    let (_, rounded) = off_corner(&tangent, 0, 2, None).unwrap();
+    assert!(rounded > 0.05, "{rounded}");
+    let (sign, exact) = off_corner(&tangent, 0, 2, Some([0.0, 0.0])).unwrap();
+    assert_eq!(sign, 1);
+    assert!(exact < 1e-100, "{exact}");
+    let (_, near) = off_corner(&tangent, 0, 2, Some([1e-17, 1e-17])).unwrap();
+    // eps = (1e-17 + 4e-17) / min H, min H = h less its rounding: sqrt(3.5e-6) = 1.86e-3.
+    assert!(near > 1.8e-3 && near < 1.9e-3, "{near}");
+    let (_, loose) = off_corner(&tangent, 0, 2, Some([1.0, 1.0])).unwrap();
+    assert_eq!(loose.to_bits(), rounded.to_bits());
 }
 
 /// Every pair tested, as the node squares' and the touches' groups were found before the box

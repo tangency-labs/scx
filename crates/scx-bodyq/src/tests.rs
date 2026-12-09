@@ -449,3 +449,32 @@ fn every_clean_ray_and_the_fallback_agree() {
         "{points} points, {rays} rays"
     );
 }
+
+/// Research 98 (PF2329 S3, the ray's face hits): a hit is a clean crossing past the face's
+/// own coincidence, not its rim's. The unit cube's top edge along y = 0 records 1e-3: a ray up
+/// from 5e-4 below the top's middle crosses the top cleanly from the solid (the whole rim's
+/// reach read the hit as at the ray's start and the cast as unclean); the edge, 0.5 away, is
+/// read on its own record and stays clear of the ray.
+#[test]
+fn a_face_hit_is_clean_past_its_own_accuracy_not_its_edges_record() {
+    let cube = common::unit_cube();
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-2;
+    let edge = cube
+        .edges()
+        .find(|e| {
+            e.bounding_box()
+                .is_some_and(|b| close(b.mid().y, 0.0) && close(b.mid().z, 1.0))
+        })
+        .expect("the top edge along y = 0");
+    let mut d = cube.edit();
+    d.edge_mut(edge.id()).expect("edge").accuracy =
+        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(mm(1e-3)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+    let (body, _) = d.finish(&doc()).unwrap();
+    assert_eq!(
+        ray(&body, [0.5, 0.5, 1.0 - 5e-4], [0.0, 0.0, 1.0]),
+        Cast::Clean(Some(solid(&body)))
+    );
+}

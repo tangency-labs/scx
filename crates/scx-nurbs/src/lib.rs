@@ -82,6 +82,7 @@ mod reverse;
 mod run_tree;
 mod runs;
 mod shape;
+pub mod short_runs;
 pub mod span_tree;
 pub mod step;
 mod trim;
