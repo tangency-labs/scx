@@ -623,8 +623,9 @@ pub enum HoldCause {
         /// The writer's cause.
         cause: Option<PcurveWriteError>,
     },
-    /// No curve end at the vertex stands off it past the zone: its reach is not from its
-    /// ends, and a snap does not narrow it.
+    /// No curve end at the vertex stands off it past the zone and no use at it carries a
+    /// bound past the zone (a stale trim): its reach is not from its ends, and a snap does
+    /// not narrow it.
     NoEndOff {
         /// The vertex.
         vertex: VertexId,

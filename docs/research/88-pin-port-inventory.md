@@ -68024,3 +68024,29 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## repin-snap-ends-3 slice 1 as built (12-09, PF2496): stale trims with no snap
+
+The rest of PF2161 (#25631) after repin-snap-ends-2: the pin's loop trim rebuild (pass 4c,
+`find_loop_offender_edgeuses`, `try_rebuild_loop_trims`) ran in scx only at a vertex whose
+end was snapped, and only on a face a snapped edge bounds.
+- `scx_repair::snap::snap`: at each vertex the hold takes (wide, not clear, or within
+  coincidence of another), every face with a use at the vertex held by a bound past the zone
+  (`snap::stale_faces`: a record's trim that strays from its edge, held by its bound and the
+  vertex's raised reach) is written again by `refit`, whether or not an end is snapped, on a
+  plane (exact) or any other face (a certified fit). The vertex is then lowered to what its
+  ends need, as after a snap. `NoEndOff` now means no end off and no such use.
+- `refit` rewrites on each face only the snapped edges that face's own rewrite needs (a
+  snapped edge on a plane keeps the exact pcurve `write` gave it) and the stale uses; edges
+  the edge pass refused keep their uses (the pin's pass 4c skips `pass2_refused`), and their
+  faces are not taken for them.
+- Item (4) of PF2496 (a non-plane face at the snapped vertex that no snapped edge bounds) is
+  this same route: its stale use is written again, where the snap was refused
+  `VertexFinish` before.
+- Not taken (decided, for review): a stale trim at a vertex under the ratio limit. The pin
+  rebuilds a trim at any loop failing `SmTrimmingTools` tests 0-2; scx's finish refuses such
+  a loop, so `Trust::Heal` holds an imported one by raising the vertex and the use's bound,
+  and that body is valid (the vertex is not wide). Only a vertex the hold takes is
+  narrowed. A rewrite there too would need a scan of every raised vertex on every hold.
+- The trim's own miss is not held to `max_gap`, as in the pin (its test rebuilds a 0.5 mm
+  stale trim at `max_gap` 0.2): the rewritten use is the edge's own image.
