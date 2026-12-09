@@ -18,23 +18,33 @@
 //! on the top face: from there to P the round is the one between the top face and the wall,
 //! its rail on the top face the circle of radius 21 + r at z = 10, and the cap's edge on the
 //! top face is the top face's line in P from that rail to V.
+//!
+//! Beyond the closed forms of edges, the checks cover the rolled rail's crease, each round's section at the seam and in P (points and normals), the R2-side rail's feet, and the rounds' record round trip.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -112,6 +122,8 @@ const MIDDLE: [f64; 3] = [
 ];
 /// The closed forms' tolerance: off them by rounding only (the pin's).
 const EXACT_TOL: f64 = 1e-9;
+/// The R2 round's radius, its axis along x at (y, z) = (-21 + 2, 10 - 2).
+const FRONT_R: f64 = 2.0;
 
 /// The pin's #851 plate with its concave R21 corner wall.
 fn plate() -> Brep {
@@ -239,6 +251,107 @@ fn assert_ends_at(b: &Brep, e: EdgeId, what: &str, want: Point3, tol: f64) {
     assert!(d <= tol, "{what}: ends {ends:?}, want {want:?} ({d:e} off)");
 }
 
+/// Edge `e`'s `n + 1` points, each with its image in every face that uses it: the face's
+/// surface and the use's pcurve at the same parameter.
+fn images(b: &Brep, e: EdgeId, n: u32) -> Vec<(Point3, Vec<(&Surface, Point2)>)> {
+    let edge = b.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("edge {e:?} is collapsed");
+    };
+    (0..=n)
+        .map(|i| {
+            let t = interval.min() + interval.length() * f64::from(i) / f64::from(n);
+            let on = edge
+                .uses()
+                .map(|u| {
+                    let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                        panic!("edge {e:?} has a use with no pcurve");
+                    };
+                    (u.face().surface(), curve.point(t))
+                })
+                .collect();
+            (curve.point(t), on)
+        })
+        .collect()
+}
+
+/// `s`'s unit normal at `uv`, as a vector.
+fn unit_normal(s: &Surface, uv: Point2) -> Vec3 {
+    s.normal(uv, [Approach::Above; 2]).unwrap().into()
+}
+
+/// The angle between two lines along `a` and `b` (radians), to rounding near 0.
+fn angle(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b).abs())
+}
+
+/// The largest angle between the normals of the two faces of edge `e`, along it.
+fn crease(b: &Brep, e: EdgeId) -> f64 {
+    images(b, e, 16)
+        .iter()
+        .map(|(_, on)| {
+            let [(s0, uv0), (s1, uv1)] = on.as_slice() else {
+                panic!("edge {e:?} is not between two faces");
+            };
+            angle(unit_normal(s0, *uv0), unit_normal(s1, *uv1))
+        })
+        .fold(0.0, f64::max)
+}
+
+/// How far a round's normal may be off the definition's: rounding where the net is certified,
+/// else (a sampled net, r 1.9: measured 4.2e-9 at Q) the tolerance it was fitted to.
+fn normal_bar(round: &Surface) -> f64 {
+    let Surface::Procedural(p) = round else {
+        panic!("the round is not a net");
+    };
+    let Definition::Blend(d) = p.definition() else {
+        panic!("the round is not a blend");
+    };
+    if d.base().bound().is_some() {
+        EXACT_TOL
+    } else {
+        d.base().tolerance()
+    }
+}
+
+/// The round (a blend definition) among the faces of edge `e`: the one whose surface is a
+/// blend and, its supports' kinds sorted, those named by `supports`.
+fn blend_use<'a>(b: &'a Brep, e: EdgeId, supports: [&str; 2]) -> &'a Surface {
+    let kind = |s: &Surface| match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Cone(_) => "cone",
+        Surface::Nurbs(_) => "nurbs",
+        _ => "other",
+    };
+    let found: Vec<&Surface> = b
+        .edge(e)
+        .unwrap()
+        .uses()
+        .map(|u| u.face().surface())
+        .filter(|s| {
+            let Surface::Procedural(p) = s else {
+                return false;
+            };
+            let Definition::Blend(d) = p.definition() else {
+                return false;
+            };
+            let mut got = d
+                .base()
+                .blend()
+                .supports()
+                .each_ref()
+                .map(|s| kind(s.surface()));
+            got.sort_unstable();
+            let mut want = supports;
+            want.sort_unstable();
+            got == want
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "edge {e:?}: {} such rounds", found.len());
+    found[0]
+}
+
 /// Checks the middle edge rounded `r` at its top End: the rail rolls over T onto the top
 /// face, the round from there to P is the top face's and the wall's, and the cap's edges
 /// lie on the faces' sections by P. The rolled rail's edge is the rail's fitted curve: off
@@ -308,6 +421,148 @@ fn check_top_end(b: &Brep, r: f64, rail_tol: f64) {
     });
     eprintln!("r {r}: the rollover seam off its circle by {off:e}");
     assert_ends_at(b, seam, "the seam at T", t.q, EXACT_TOL);
+
+    // TG149, the checks the first port left out. The rolled rail is G1 to the top face (the
+    // round's normal along it is the top face's, up to rounding).
+    let c = crease(b, rail);
+    eprintln!("r {r}: the rolled rail's crease {c:e}");
+    assert!(c <= EXACT_TOL, "the rolled rail is not G1: {c:e}");
+
+    // The rounds on both sides of the seam are the ball's by their definitions: the round on
+    // the R2 round (and the wall) up to Q, the round on the top face (and the wall) from Q to
+    // P. Each one's section at Q is the ball's circle there, its normals along it the ball's
+    // radii, and they meet G1.
+    let before = blend_use(b, seam, ["cylinder", "cylinder"]);
+    let rolled = blend_use(b, seam, ["cylinder", "plane"]);
+    assert!(!core::ptr::eq(before, rolled));
+    let mut worst = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (p, on) in images(b, seam, 16) {
+        let [(s0, uv0), (s1, uv1)] = on.as_slice() else {
+            panic!("the seam is not between two faces");
+        };
+        for (s, uv) in [(s0, uv0), (s1, uv1)] {
+            let q = s.point(*uv);
+            let off = ((q - t.centre_q).length() - r)
+                .abs()
+                .max((q - t.centre_q).dot(nq).abs())
+                .max((q - p).length());
+            worst.0 = worst.0.max(off);
+            worst.1 = worst.1.max(angle(unit_normal(s, *uv), q - t.centre_q));
+        }
+        worst.2 = worst
+            .2
+            .max(angle(unit_normal(s0, *uv0), unit_normal(s1, *uv1)));
+    }
+    eprintln!(
+        "r {r}: the definitions at Q off the ball's circle by {:e}, their normals off its radii by {:e}, across the seam by {:e}",
+        worst.0, worst.1, worst.2
+    );
+    assert!(worst.0 <= EXACT_TOL, "the sections at Q: {:e}", worst.0);
+    let bar = normal_bar(before).max(normal_bar(rolled));
+    assert!(worst.1 <= bar, "the normals at Q: {:e}", worst.1);
+    assert!(worst.2 <= bar, "the seam is not G1: {:e}", worst.2);
+
+    // The rolled round's section in P (the end rib's image in it) is the ball's circle on P,
+    // with the ball's radii for normals.
+    let mut worst = (0.0_f64, 0.0_f64);
+    for (_, on) in images(b, rib, 16) {
+        for (s, uv) in on {
+            if !core::ptr::eq(s, rolled) {
+                continue;
+            }
+            let q = s.point(uv);
+            worst.0 = worst
+                .0
+                .max(((q - t.centre_p).length() - r).abs().max(t.past_p(q).abs()));
+            worst.1 = worst.1.max(angle(unit_normal(s, uv), q - t.centre_p));
+        }
+    }
+    eprintln!(
+        "r {r}: the rolled round's section in P off the ball's circle by {:e}, its normals off the radii by {:e}",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= EXACT_TOL, "the section in P: {:e}", worst.0);
+    assert!(
+        worst.1 <= normal_bar(rolled),
+        "the normals in P: {:e}",
+        worst.1
+    );
+
+    // The rail on the R2 round runs up to T at Q, the ball on it touching the wall: at each
+    // point the round's foot on the R2 round is on it, the ball's centre there (r in from it)
+    // is 21 + r from the wall's axis, and the round's normal is the R2 round's (G1).
+    let on_round = |p: Point3| {
+        let (dy, dz) = (p.y + 21.0 - FRONT_R, p.z - 10.0 + FRONT_R);
+        (fmath::hypot(dy, dz) - FRONT_R).abs()
+    };
+    let r2_rails: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| e.id() != seam && e.id() != rail)
+        .filter(|e| {
+            let ends = e.ends().map(|v| b.vertex(v).unwrap().point());
+            ends.iter().any(|p| (*p - t.q).length() <= EXACT_TOL)
+                && samples(b, e.id(), 16).iter().any(|p| p.z < 10.0 - r)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(r2_rails.len(), 1, "the rail on the R2 round: {r2_rails:?}");
+    let r2_rail = r2_rails[0];
+    let round = blend_use(b, r2_rail, ["cylinder", "cylinder"]);
+    // The face is a net fitted within its certified bound of the definition and meets it at
+    // the feet, so the feet and the balls hold to rounding; its normal there is the net's, off
+    // the definition's by an angle well inside that bound (measured at most 7e-9 against bounds
+    // of 8e-7 to 5e-6; a sampled net, r 1.9, has no bound and its fitted tolerance serves), the
+    // bar for the normal.
+    let Surface::Procedural(p) = round else {
+        panic!("the round is not a net");
+    };
+    let Definition::Blend(d) = p.definition() else {
+        panic!("the round is not a blend");
+    };
+    let normal_bar = d.base().bound().unwrap_or_else(|| d.base().tolerance());
+    let mut worst = [0.0_f64; 4];
+    for (p, on) in images(b, r2_rail, 32) {
+        let (s, uv) = on
+            .iter()
+            .find(|(s, _)| core::ptr::eq(*s, round))
+            .copied()
+            .unwrap();
+        let foot = s.point(uv);
+        let (dy, dz) = (foot.y + 21.0 - FRONT_R, foot.z - 10.0 + FRONT_R);
+        let l = fmath::hypot(dy, dz);
+        let radial = Vec3::new(0.0, dy / l, dz / l);
+        let centre = foot - radial * r;
+        worst = [
+            worst[0].max(on_round(foot)),
+            worst[1].max((rho(centre) - (WALL + r)).abs()),
+            worst[2].max(angle(unit_normal(s, uv), radial)),
+            worst[3].max((p - foot).length()),
+        ];
+    }
+    eprintln!(
+        "r {r}: the round's feet off the R2 round by {:e}, their balls off the wall by {:e}, its normal off the R2 round's by {:e}; the rail {:e} off them",
+        worst[0], worst[1], worst[2], worst[3]
+    );
+    assert!(
+        worst[0] <= EXACT_TOL,
+        "the feet off the R2 round: {:e}",
+        worst[0]
+    );
+    assert!(
+        worst[1] <= EXACT_TOL,
+        "the balls off the wall: {:e}",
+        worst[1]
+    );
+    assert!(
+        worst[2] <= normal_bar,
+        "the round is not G1 to the R2 round: {:e}, net bound {normal_bar:e}",
+        worst[2]
+    );
+    assert!(
+        worst[3] <= EXACT_TOL,
+        "the rail off the round's feet: {:e}",
+        worst[3]
+    );
 }
 
 /// The middle edge rounded 0.25 builds: its rail rolls over T onto the top face before the
@@ -439,4 +694,76 @@ fn the_front_edge_rounded_after_the_arc_top_edge_builds_as_the_pin() {
     let arc = round(&plate, &[edge_near(&plate, ARC_TOP)], 2.0).unwrap();
     sound("arc top", &arc);
     check_front_after_arc_top("made", &arc);
+}
+
+/// TG149 (the pin's `the_rounds_by_their_definitions_round_trip`): the two rounds the middle
+/// edge's rolled rail leaves, each a blend definition of a ball of radius r (one on the wall and
+/// the R2 round, one on the wall and the top face), go to the body's record and back
+/// unchanged: the same surface, the same points bit for bit.
+#[test]
+fn the_rounds_by_their_definitions_round_trip() {
+    let r = 0.25;
+    let b = middle(&front_rounded(), r).unwrap();
+    let text = scx_record::write_text(&b).unwrap();
+    let back =
+        scx_record::read_text(&text, &Document::default(), scx_record::Limits::default()).unwrap();
+    let rounds = |body: &Brep| -> Vec<Surface> {
+        body.faces()
+            .map(|f| f.surface().clone())
+            .filter(|s| matches!(s, Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_))))
+            .collect()
+    };
+    let (rounds, read) = (rounds(&b), rounds(&back));
+    assert_eq!(rounds.len(), 2);
+    assert_eq!(read.len(), 2);
+    let mut kinds = Vec::new();
+    for s in &rounds {
+        let Surface::Procedural(p) = s else {
+            unreachable!()
+        };
+        let Definition::Blend(d) = p.definition() else {
+            unreachable!()
+        };
+        let mut supports = d
+            .base()
+            .blend()
+            .supports()
+            .each_ref()
+            .map(|s| match s.surface() {
+                Surface::Plane(_) => "plane",
+                Surface::Cylinder(_) => "cylinder",
+                _ => "other",
+            });
+        supports.sort_unstable();
+        kinds.push(supports);
+        assert_eq!(
+            d.base().blend().size(),
+            scx_surface::blend::Size::Constant(mm(r))
+        );
+        // the same definition on the way back, evaluating alike bit for bit
+        let again = read
+            .iter()
+            .find(|t| *t == s)
+            .expect("a round read back as itself");
+        let dom = s.domain();
+        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
+            panic!("a round's domain is not bounded");
+        };
+        for i in 0..=4 {
+            for j in 0..=4 {
+                let uv = Point2::new(
+                    u.min() + u.length() * f64::from(i) / 4.0,
+                    v.min() + v.length() * f64::from(j) / 4.0,
+                );
+                let (p, q) = (s.point(uv), again.point(uv));
+                assert_eq!(
+                    [p.x, p.y, p.z].map(f64::to_bits),
+                    [q.x, q.y, q.z].map(f64::to_bits),
+                    "at {uv:?}"
+                );
+            }
+        }
+    }
+    kinds.sort_unstable();
+    assert_eq!(kinds, [["cylinder", "cylinder"], ["cylinder", "plane"]]);
 }

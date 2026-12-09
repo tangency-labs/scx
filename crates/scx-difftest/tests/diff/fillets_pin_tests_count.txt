@@ -362,7 +362,7 @@ pt-3b00333edd228914#0 built - pin=built -
 pt-3b1aa87652e1a25e#0 built - pin=built -
 pt-3b1bbbae6452f27f#0 built sampled pin=built owed=RailBand
 pt-3b1cace50ff3cac2#0 built - pin=built -
-pt-3b55f1bc13b899e2#0 built sampled pin=built owed=RibTrace
+pt-3b55f1bc13b899e2#0 built - pin=built -
 pt-3b8a208cd6c2fad9#0 built - pin=built -
 pt-3bcb4c3cc3509107#0 unsupported - pin=refused BL16: blend_unrolled Blocked
 pt-3bcdafb31ec710fa#0 built - pin=built -
@@ -1035,7 +1035,7 @@ pt-9bcb72880d3a2e28#0 built - pin=built -
 pt-9c0a755104bfe4b3#0 built - pin=built -
 pt-9c1142f78790bdde#0 built - pin=refused -
 pt-9c177653667a7d37#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
-pt-9c4050fffb0588f5#0 built sampled pin=built owed=RibTrace
+pt-9c4050fffb0588f5#0 built - pin=built -
 pt-9c45e97bc4e5c1ac#0 refused - pin=refused plan_trace trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)
 pt-9c48775abe9ce096#0 built - pin=built -
 pt-9c4be826f09409c5#0 built - pin=built -
