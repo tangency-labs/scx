@@ -183,6 +183,11 @@ fn inverse2(m: [[Ivl; 2]; 2]) -> Option<[[Ivl; 2]; 2]> {
 
 /// `raw` clamped into `[lo, hi]` with its gradient and slack (module docs).
 fn clamp(raw: Ivl, g: V, lo: f64, hi: f64) -> (Ivl, V, Ivl) {
+    // Inside the domain nothing is clamped: no slack (the pin's #27527; `round_up(0.0)`
+    // would add a tiny non-zero one to every certificate's bound).
+    if raw.lo >= lo && raw.hi <= hi {
+        return (raw, g, ZERO);
+    }
     if raw.hi <= lo {
         return (Ivl::from(lo), VZ, ZERO);
     }
@@ -361,7 +366,12 @@ impl SurfaceMorph {
                 return None;
             }
         }
-        let slack = du * base.rho_u + dv * base.rho_v;
+        // Nothing clamped, no slack: the rounded products of a zero would widen it.
+        let slack = if base.rho_u == ZERO && base.rho_v == ZERO {
+            VZ
+        } else {
+            du * base.rho_u + dv * base.rho_v
+        };
         finite(slack).then_some(Jacobian { rows, slack })
     }
 
