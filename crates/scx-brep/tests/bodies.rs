@@ -610,3 +610,49 @@ fn cells_fill_the_same_bits_on_every_thread() {
         assert_eq!(box_bits(&again), want);
     }
 }
+
+/// `Brep::without_faces`: the unit block less its top and front faces is the sheet of the
+/// other four, the edge only those two shared gone, every vertex still on an edge, no region
+/// solid, and every kept record's id unchanged.
+#[test]
+fn a_block_less_two_faces_is_a_sheet_of_the_other_four() {
+    let (body, _) = check_body(block());
+    let gone: Vec<FaceId> = body
+        .faces()
+        .filter(|f| {
+            let b = f.bounding_box().unwrap();
+            b.z_min() > 0.5 || b.y_max() < 0.5
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(gone.len(), 2);
+    let sheet = body.without_faces(&gone, &Document::default()).unwrap();
+    assert_eq!(sheet.faces().len(), 4);
+    assert_eq!(sheet.edges().len(), 11);
+    assert_eq!(sheet.vertices().len(), 8);
+    assert!(sheet.regions().all(|r| !r.is_solid()));
+    for f in body.faces().filter(|f| !gone.contains(&f.id())) {
+        assert!(sheet.face(f.id()).is_some());
+    }
+    // the edge the two faces shared is gone; the six others each now have one fin
+    let one = sheet.edges().filter(|e| e.fins().count() == 1).count();
+    assert_eq!(one, 6);
+    // nothing left to remove: the same sheet
+    let again = sheet.without_faces(&[], &Document::default()).unwrap();
+    assert_eq!(again.faces().len(), 4);
+    // less its four sides, the top and bottom are apart: a shell each
+    let sides: Vec<FaceId> = body
+        .faces()
+        .filter(|f| {
+            let b = f.bounding_box().unwrap();
+            b.z_max() - b.z_min() > 0.5
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(sides.len(), 4);
+    let ends = body.without_faces(&sides, &Document::default()).unwrap();
+    assert_eq!(ends.faces().len(), 2);
+    assert_eq!(ends.edges().len(), 8);
+    assert_eq!(ends.shells().len(), 2);
+    assert!(ends.regions().all(|r| !r.is_solid()));
+}
