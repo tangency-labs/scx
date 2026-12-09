@@ -87,6 +87,29 @@ impl<const D: usize> NurbsCurve<D> {
         u: T,
         side: Approach,
     ) -> ([T; D], [[T; D]; K]) {
+        self.jet_over_with(u, side, false)
+    }
+
+    /// [`NurbsCurve::jet_over`] with each derivative of an order below `K` also centred on
+    /// the next ([`NurbsCurve::centred`]): never wider, and much narrower over a piece far
+    /// shorter than its span. For a search that halves pieces down to the floats (the
+    /// property search, PF2407); `jet_over`'s other callers keep its derivatives as they are.
+    #[must_use]
+    pub fn jet_centred_over<T: Ranged, const K: usize>(
+        &self,
+        u: T,
+        side: Approach,
+    ) -> ([T; D], [[T; D]; K]) {
+        self.jet_over_with(u, side, true)
+    }
+
+    /// [`NurbsCurve::jet_over`], with `derivs` [`NurbsCurve::jet_centred_over`].
+    fn jet_over_with<T: Ranged, const K: usize>(
+        &self,
+        u: T,
+        side: Approach,
+        derivs: bool,
+    ) -> ([T; D], [[T; D]; K]) {
         let undefined = ([T::undefined(); D], [[T::undefined(); D]; K]);
         if K > MAX_ORDER {
             return undefined;
@@ -115,7 +138,7 @@ impl<const D: usize> NurbsCurve<D> {
             },
             |s0, s1| self.run_hull::<T, K>(s0, s1),
         );
-        self.centred(u, side, jet)
+        self.centred(u, side, jet, derivs)
     }
 
     /// The point of `jet` (the enclosures over `u`) met with the centred form
@@ -126,14 +149,25 @@ impl<const D: usize> NurbsCurve<D> {
     /// enclosure grows with the control points' size (each term's width is the basis
     /// function's times `|P|`), the centred one only with the derivative's, which is what a
     /// box much shorter than its span needs. An `f64` and a point interval are as they were.
+    ///
+    /// With `derivs`, each derivative `C^(k)`, `k < K`, the same way from `C^(k+1)`, highest first (so each
+    /// reads the next one already met), where `C^(k)` is continuous over `u`: every knot of
+    /// the domain's inside in `[lo, hi]` held at most `p - k` times (PF2407). The basis form's
+    /// `k`-th derivative grows as `|P|` over the knot spacing to the `k`-th power times `u`'s
+    /// width: on a curve with spans of `1e-6` at `|P| = 5` the second derivative's enclosure
+    /// over a piece one float wide was 900 wide where its value is 120, so a radius search
+    /// halved to the floats' resolution along a stretch of `3e-8` without deciding it. The
+    /// point is met with the first derivative as the basis form reads it, so it is the same
+    /// whatever `K`; a derivative may be narrower for a higher `K` (it has a next order).
     fn centred<T: Ranged, const K: usize>(
         &self,
         u: T,
         side: Approach,
         jet: ([T; D], [[T; D]; K]),
+        derivs: bool,
     ) -> ([T; D], [[T; D]; K]) {
-        let (mut point, d) = jet;
-        let Some(first) = d.first() else {
+        let (mut point, mut d) = jet;
+        let Some(&first) = d.first() else {
             return (point, d);
         };
         if !self.spread(u) {
@@ -141,16 +175,78 @@ impl<const D: usize> NurbsCurve<D> {
         }
         let (lo, hi) = u.ends();
         let m = 0.5 * lo + 0.5 * hi;
-        let mid = self.point_over(T::lift(m), side);
         let dt = u - T::lift(m);
-        for ((x, c), &dx) in point.iter_mut().zip(mid).zip(first) {
+        let meet = |x: &mut T, c: T, dx: T| {
             let (a, b) = (c + dx * dt).ends();
             let (pl, ph) = x.ends();
             if a <= ph && b >= pl {
                 *x = x.clip(a, b);
             }
+        };
+        // The centred form of order `k` is as wide as `C^(k+1)`'s size times `u`'s width at
+        // least: where no order's basis enclosure is wider than that, it cannot narrow one, and
+        // the middle's jet is not taken.
+        let held = self.held_inside(lo, hi);
+        let p = self.degree();
+        let narrows = |k: usize| {
+            let (Some(this), Some(next)) = (d.get(k), d.get(k + 1)) else {
+                return false;
+            };
+            this.iter().zip(next).any(|(&x, &dx)| {
+                let (xl, xh) = x.ends();
+                let (nl, nh) = dx.ends();
+                xh - xl > nl.abs().max(nh.abs()) * (hi - lo)
+            })
+        };
+        // perf: one more jet, at the middle, where it narrows a derivative (PF2407): +14% to
+        // +17% on the shape-check suites, property search only (docs/research/88,
+        // repair-cusps-4 slice 1)
+        if derivs && K > 1 && held < p && (0..K - 1).any(|k| k + 1 + held <= p && narrows(k)) {
+            let (_, mid) = self.jet_over::<T, K>(T::lift(m), side);
+            for k in (0..K - 1).rev() {
+                // `d[k]` is the derivative of order `k + 1`
+                if k + 1 + held > p {
+                    continue;
+                }
+                let (Some(&next), Some(&at)) = (d.get(k + 1), mid.get(k)) else {
+                    continue;
+                };
+                if let Some(slot) = d.get_mut(k) {
+                    for ((x, c), dx) in slot.iter_mut().zip(at).zip(next) {
+                        meet(x, c, dx);
+                    }
+                }
+            }
+        }
+        // the point from the first derivative as read (not met above), so it is the same
+        // whatever `K`
+        let mid = self.point_over(T::lift(m), side);
+        for ((x, c), dx) in point.iter_mut().zip(mid).zip(first) {
+            meet(x, c, dx);
         }
         (point, d)
+    }
+
+    /// The most times a knot of the domain's inside in `[lo, hi]` is held (0 for none).
+    fn held_inside(&self, lo: f64, hi: f64) -> usize {
+        let ks = self.knots();
+        let (low, high) = self.knot_vector().ends();
+        let (a, b) = (
+            ks.partition_point(|&k| k < lo.max(low) || k <= low),
+            ks.partition_point(|&k| k <= hi.min(high) && k < high),
+        );
+        let mut most = 0;
+        let mut run = 0;
+        let mut prev = f64::NAN;
+        for &k in ks.get(a..b).unwrap_or(&[]) {
+            if k == prev {
+                run += 1;
+            } else {
+                (run, prev) = (1, k);
+            }
+            most = most.max(run);
+        }
+        most
     }
 
     /// Whether `u` is wider than a point, with finite ends, and the curve is continuous
@@ -1130,6 +1226,97 @@ mod tests {
         for j in p.iter().chain(&q).chain(&d) {
             assert!(j.d1.hi - j.d1.lo > 1e-3, "{j:?}: a constant");
         }
+    }
+
+    /// PF2407: the derivatives over a piece much shorter than its span are centred on the
+    /// piece's middle. A cubic with spans of `8e-7` about `1/2` and control points near `5`:
+    /// over a piece one float wide just past the knot `1/2 - 1e-6`, the basis form's second
+    /// derivative was 900 wide (its value 120); now within a unit, and every enclosure holds
+    /// the `f64` jet at the piece's ends (from inside) and middle. A piece across a knot held
+    /// twice (where `C''` jumps) keeps both sides' second derivatives.
+    #[test]
+    fn derivatives_over_a_short_piece_are_centred() {
+        let (a, b) = (0.5 - 1e-6, 0.5 + 1e-6);
+        let k = KnotVector::new(
+            3,
+            vec![
+                0.,
+                0.,
+                0.,
+                0.,
+                0.25,
+                a,
+                0.5 - 2e-7,
+                0.5,
+                0.5 + 2e-7,
+                b,
+                0.75,
+                1.,
+                1.,
+                1.,
+                1.,
+            ],
+        )
+        .unwrap();
+        let pts = vec![
+            [0., 0.],
+            [0.1, 0.],
+            [2.5, 0.],
+            [10. * a, 0.],
+            [10. * a, 3e-4],
+            [5., 1e-3],
+            [10. * b, 3e-4],
+            [10. * b, 0.],
+            [7.5, 0.],
+            [9., 0.],
+            [10., 0.],
+        ];
+        let c = NurbsCurve::new(k, pts, None).unwrap();
+        let holds_jet = |c: &NurbsCurve<2>, lo: f64, hi: f64| {
+            let (_, d) = c.jet_centred_over::<Ivl, 3>(Ivl::new(lo, hi), Approach::Above);
+            // each end from inside the piece, the middle from both sides
+            let at = [
+                (lo, Approach::Above),
+                (0.5 * lo + 0.5 * hi, Approach::Below),
+                (0.5 * lo + 0.5 * hi, Approach::Above),
+                (hi, Approach::Below),
+            ];
+            for (t, side) in at {
+                {
+                    let (_, e) = c.jet::<3>(t, side).unwrap();
+                    for (x, y) in d.iter().zip(e).take(2) {
+                        for (x, y) in x.iter().zip(y) {
+                            assert!(x.lo <= y && y <= x.hi, "[{lo}, {hi}] at {t}: {x:?} {y}");
+                        }
+                    }
+                }
+            }
+            d
+        };
+        for off in [1e-12, 1e-11, 1e-10, 1e-9] {
+            let lo = a + off;
+            let d = holds_jet(&c, lo, lo + 5.6e-17);
+            assert!(d[1][0].hi - d[1][0].lo < 1.0, "{off}: {:?}", d[1][0]);
+            // `jet_over` keeps the basis form's
+            let (_, plain) = c.jet_over::<Ivl, 3>(Ivl::new(lo, lo + 5.6e-17), Approach::Above);
+            assert!(
+                plain[1][0].hi - plain[1][0].lo > 1.0,
+                "{off}: {:?}",
+                plain[1][0]
+            );
+        }
+        for w in [1e-12, 1e-9, 1e-7] {
+            let _ = holds_jet(&c, a + 2e-7, a + 2e-7 + w);
+        }
+        // a knot held twice: `C'` continuous, `C''` jumps
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 0.5, 1., 1., 1., 1.]).unwrap();
+        let pts = vec![[0., 0.], [1., 2.], [2., 0.], [3., 1.], [5., 5.], [6., 0.]];
+        let c = NurbsCurve::new(k, pts, None).unwrap();
+        let (_, l) = c.jet::<3>(0.5, Approach::Below).unwrap();
+        let (_, r) = c.jet::<3>(0.5, Approach::Above).unwrap();
+        assert!((l[1][1] - r[1][1]).abs() > 1.0);
+        let _ = holds_jet(&c, 0.5 - 1e-9, 0.5 + 1e-9);
+        let _ = holds_jet(&c, 0.5 - 1e-12, 0.5 + 1e-12);
     }
 
     #[test]

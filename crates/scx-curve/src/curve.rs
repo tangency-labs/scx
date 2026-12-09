@@ -352,7 +352,17 @@ impl Curve {
     /// the run sees as an ill-conditioned system (research 80, `BL31c`); the hulls are not.
     #[must_use]
     pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
-        self.derivs_over::<K>(t, false)
+        self.derivs_over::<K>(t, false, false)
+    }
+
+    /// [`Curve::enclose_derivs_over`] with a NURBS curve's derivatives of each order below
+    /// `K` also centred on the next ([`NurbsCurve::jet_centred_over`]): never wider, much
+    /// narrower over a piece far shorter than its spans. For the property search, which
+    /// halves pieces down to the floats (PF2407: a radius search on spans `1e-6` long did
+    /// not end).
+    #[must_use]
+    pub fn enclose_derivs_centred<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        self.derivs_over::<K>(t, false, true)
     }
 
     /// [`Curve::enclose_derivs_over`] that also reads a NURBS curve over a range wholly past
@@ -364,12 +374,16 @@ impl Curve {
     /// interval evaluator's enclosure.
     #[must_use]
     pub fn enclose_derivs_continued<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
-        self.derivs_over::<K>(t, true)
+        self.derivs_over::<K>(t, true, false)
     }
 
-    /// [`Curve::enclose_derivs_over`], with `past` [`Curve::enclose_derivs_continued`].
-    fn derivs_over<const K: usize>(&self, t: Ivl, past: bool) -> CurveJet<K, Ivl> {
-        let mut j = self.jet_over::<Ivl, K>(t, Approach::Above);
+    /// [`Curve::enclose_derivs_over`], with `past` [`Curve::enclose_derivs_continued`] and
+    /// with `centre` [`Curve::enclose_derivs_centred`].
+    fn derivs_over<const K: usize>(&self, t: Ivl, past: bool, centre: bool) -> CurveJet<K, Ivl> {
+        let mut j = match self {
+            Self::Nurbs(n) if centre => jet3(n.jet_centred_over::<Ivl, K>(t, Approach::Above)),
+            _ => self.jet_over::<Ivl, K>(t, Approach::Above),
+        };
         let Self::Nurbs(n) = self else {
             return j;
         };

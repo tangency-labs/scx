@@ -691,7 +691,8 @@ fn frame_ivl_at(curve: &Curve, t: f64, side: Approach, about: Point3) -> Frame<I
 
 /// The frame enclosed over `[a, b]`, inside one piece.
 fn frame_over(curve: &Curve, a: f64, b: f64, about: Point3) -> Frame<Ivl> {
-    let j = curve.enclose_derivs_over::<5>(Ivl::new(a, b));
+    // centred: the search halves pieces down to the floats (PF2407)
+    let j = curve.enclose_derivs_centred::<5>(Ivl::new(a, b));
     frame(j.point, j.d, about)
 }
 
