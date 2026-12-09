@@ -372,6 +372,72 @@ fn a_trim_past_its_edges_reach_is_refused_exactly_and_raised_once_by_a_heal() {
     );
 }
 
+/// [`bowed_trim`] with every tolerance of the record (the body's, each edge's and vertex's) `t`
+/// (a diameter, mm).
+fn bowed_trim_within(by: f64, t: f64) -> record::Brep {
+    let mut r = bowed_trim(by);
+    r.tolerance = t;
+    for e in &mut r.edges {
+        e.tolerance = t;
+    }
+    for v in &mut r.vertices {
+        v.tolerance = t;
+    }
+    r
+}
+
+/// PF2240: a record's own trim of a spline face is held, as the pin's Edge test 13 holds it, to
+/// its edge's reach plus the face's own tolerance (the pin's: the least of the face's edges'
+/// and the body's, half of it), not plus the zone. At tolerance 1.6e-4 (reach 8e-5), a trim
+/// bowed 1e-4 off is past the edge's reach plus the zone (9e-5) but within its reach plus the
+/// face's (1.6e-4): it opens as written, its use's bound the certified gap. Bowed 2e-4 it is
+/// past that tube and refused, at the face named. One edge of the face at the zone takes the
+/// face down to the zone, and the 1e-4 trim is refused again.
+#[test]
+fn a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written() {
+    let (by, t) = (1e-4, 1.6e-4);
+    let o = opened(&bowed_trim_within(by, t), Trust::Exact).unwrap();
+    assert!(o.report.raised.is_empty(), "{:?}", o.report.raised);
+    let bounds: Vec<f64> = o
+        .body
+        .faces()
+        .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+        .filter_map(|u| u.bound.as_ref())
+        .filter(|b| matches!(b.basis, Basis::Certified(_)))
+        .map(|b| b.acc.length().mm())
+        .collect();
+    assert!(
+        bounds.iter().any(|&g| g >= by && g <= 0.5 * t + 0.5 * t),
+        "{bounds:?}"
+    );
+
+    let e = opened(&bowed_trim_within(2e-4, t), Trust::Exact).unwrap_err();
+    assert!(
+        matches!(
+            e.cause,
+            OpenCause::Build(BuildCause::Pcurve(PcurveWriteError::PastReach { .. }))
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.site, Some(Site::Face(0)), "{e:?}");
+    assert!(
+        e.to_string()
+            .starts_with("body record did not open at face 0: "),
+        "{e}"
+    );
+
+    let mut tight = bowed_trim_within(by, t);
+    tight.edges[1].tolerance = 2.0000000001e-5;
+    let e = opened(&tight, Trust::Exact).unwrap_err();
+    assert!(
+        matches!(
+            e.cause,
+            OpenCause::Build(BuildCause::Pcurve(PcurveWriteError::PastReach { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
 /// [`hollow`] with its void's tetrahedron turned inside out: the inner cycles as the outer
 /// ones run, so the void's faces point into the material (the Platte record's four voids).
 fn hollow_inside_out() -> record::Brep {

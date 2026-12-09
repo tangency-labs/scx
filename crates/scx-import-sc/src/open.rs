@@ -181,12 +181,7 @@ impl From<BuildError> for OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.site {
-            Some(s) => write!(
-                f,
-                "body record did not open at {}: {}",
-                s.name(),
-                self.cause
-            ),
+            Some(s) => write!(f, "body record did not open at {s}: {}", self.cause),
             None => write!(f, "body record did not open: {}", self.cause),
         }
     }

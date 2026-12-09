@@ -144,23 +144,40 @@ impl Work<'_, '_> {
                 .point();
             let (curve, running) = match curves.get(&id) {
                 Some(NewCurve::Seam(c)) => (c.clone(), true),
-                Some(NewCurve::Pieces(ps, _)) => {
-                    let mut best: Option<(f64, Curve, bool)> = None;
-                    for pc in ps {
-                        let d = self
-                            .feet
-                            .invert(&pc.curve, old, None, self.budget, self.stop)?
-                            .foot()
-                            .distance;
-                        if best.as_ref().is_none_or(|b| d < b.0) {
-                            best = Some((d, pc.curve.clone(), pc.contact == Contact::Tangent));
-                        }
-                    }
-                    let Some((_, c, t)) = best else {
+                Some(c @ (NewCurve::Pieces(..) | NewCurve::Kept(_))) => {
+                    // The nearest piece, refused where it is a loose branch (row PF2487).
+                    let Some(ps) = c.picks() else {
                         return Ok(None);
                     };
-                    self.certified(id, &c)?;
-                    (c, t)
+                    let mut failed = None;
+                    let picked = ps.pick(id, |ps| {
+                        let mut best: Option<(f64, &Curve)> = None;
+                        for pc in ps {
+                            match self
+                                .feet
+                                .invert(&pc.curve, old, None, self.budget, self.stop)
+                            {
+                                Ok(i) => {
+                                    let d = i.foot().distance;
+                                    if best.is_none_or(|b| d < b.0) {
+                                        best = Some((d, &pc.curve));
+                                    }
+                                }
+                                Err(e) => {
+                                    failed = Some(e);
+                                    return None;
+                                }
+                            }
+                        }
+                        best.map(|(_, c)| c.clone())
+                    })?;
+                    if let Some(e) = failed {
+                        return Err(e.into());
+                    }
+                    let Some(pc) = picked else {
+                        return Ok(None);
+                    };
+                    (pc.curve.clone(), pc.contact == Contact::Tangent)
                 }
                 _ => return Ok(None),
             };

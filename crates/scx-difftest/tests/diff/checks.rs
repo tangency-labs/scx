@@ -74,20 +74,23 @@ const KNOWN: &[Known] = &[
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
     },
+    // #17595's corner joined with the slab at shift 0 (PF2240 opens it): the Boolean's cut
+    // edge near the shallow crossing carries accuracy 3.4e-2, past 1000 zones; the pin's own
+    // limit is 1000 times the body's zone (4.06e-4). Same volume as the pin.
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-949aefc8f5dea092#0",
+        kinds: "WideEdge",
+        row: "PF2532",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-a57b99b2c6cc43cc#0",
+        kinds: "WideEdge",
+        row: "PF2532",
+    },
     Known {
         case: "fillets:22151-fillet-wing-cusps-tangent-chain-r2#5",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
-    },
-    // The sloped step's smooth-end round (pin test smooth_end_across_sloped_step_builds_
-    // without_crossed_faces, both mirrors, r 5 and 15): the cheek's side face keeps the slope
-    // segment above the round's section arc, and the end cap covers the whole lens, so the two
-    // doubly cover the lens below the step (void on both sides). Read since PF2464 (a tied fold
-    // on one plane); the pin trims the side face at the arc and caps only above the step.
-    Known {
-        case: "fillets_pin_tests:pt-0a4b738d70c42f4a#0",
-        kinds: "FacesCross",
-        row: "PF2525",
     },
     Known {
         case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
@@ -103,26 +106,6 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-9972ef444af579b4#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-a0512a39dbdc302e#0",
-        kinds: "FacesCross",
-        row: "PF2525",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
-        kinds: "WideEdge",
-        row: "PF2140",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-db652d229c288211#0",
-        kinds: "FacesCross",
-        row: "PF2525",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-e6c65d5958312ddd#0",
-        kinds: "FacesCross",
-        row: "PF2525",
     },
 ];
 

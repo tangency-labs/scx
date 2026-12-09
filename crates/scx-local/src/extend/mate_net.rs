@@ -165,7 +165,9 @@ impl Grow<'_, '_> {
         let pieces = match self.work.section_of(e, &exact, mating, &corners)? {
             NewCurve::Pieces(pieces, _) => pieces,
             NewCurve::Coincident => return Err(ExtendRefusal::OnMating(e).into()),
-            NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) => Vec::new(),
+            NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) | NewCurve::Kept(_) => {
+                Vec::new()
+            }
         };
         let mut ordered: Vec<(f64, Curve)> = Vec::with_capacity(pieces.len());
         for piece in pieces {

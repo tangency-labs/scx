@@ -502,7 +502,6 @@ impl<'a, 'b> Grow<'a, 'b> {
                 fits: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
-                loose: Vec::new(),
                 held: crate::delete::Held::WORLD,
                 open: BTreeSet::new(),
             },
@@ -1209,8 +1208,11 @@ impl Grow<'_, '_> {
         let pieces = match self.work.section_of(e, &s, &mating, &corners)? {
             NewCurve::Pieces(pieces, _) => pieces,
             NewCurve::Coincident => return Err(ExtendRefusal::OnMating(e).into()),
-            // A section of two surfaces gives pieces or one surface, never these.
-            NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) => Vec::new(),
+            // A section of two surfaces gives pieces or one surface, never these (a kept
+            // section is the replacement's own edges').
+            NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) | NewCurve::Kept(_) => {
+                Vec::new()
+            }
         };
         let curve = nearest_piece(pieces, mid, self.work.budget, self.work.stop)?
             .ok_or(ExtendRefusal::NoSection(e))?;

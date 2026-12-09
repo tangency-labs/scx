@@ -69398,3 +69398,143 @@ use itself (work moved from the op to the check, not added). solidcore bugs: non
 - Tests: scx-ssi `general::tests::rim_saddle` (fixture `pf2513_fillet.txt`, the check's ask: the rim tangency proved on the box side; the ask traced through one crossing node at the closed-form corner, on the cylinder to `1e-9`, the fillet's normal radial to `1e-7`, both long crossings ending at it, branch samples on the cylinder within their bounds); `node_join::wall` reads a rational net. Both new tests fail on main. Changed on purpose: scx-boolean `nurbs::a_tube_is_read_as_a_cylinder_up_to_half_the_zone` asserted 4 undecided `SsiRefused Unresolved` at the two tangency points; the full check now decides them (0 undecided, nothing found). Removed: none.
 - Cost (instructions:u): the ask 150.6e6 (refused) -> 1,126e6 (traced). Suites (wall, one build host): scx-ssi + scx-boolean + scx-offset 517 s -> 532 s, rig 423 s -> 348 s (load noise); rig verdicts identical (871 clean, 41 warned, 2 fail; every case's status the same).
 - sampled: none. retries: none (wide_node is decided from the width up front, where main refused). slow-downs: none on any ask that answered before (`wide_node` runs only where main refused). solidcore bugs: none. pin-shape: none.
+## PF2487 slice 2 as built (12-09, area-shell-slot-loft-2): the loose-branch guard by type
+Slice 1 kept a loose branch in `Work::loose` and asked each pick site to call `Work::certified`; a new pick site
+could forget it. Now (coordinator's ask, 12-09) the guard is the type:
+- A section with a loose branch is `NewCurve::Kept(kept::Kept)`, made only by `Work::edge_section`; its pieces are
+  private to `replace/kept.rs`. Every other section is `NewCurve::Pieces` as before, certified by construction
+  (`section`, `section_of` refuse a loose branch).
+- Pick sites reach pieces through `NewCurve::picks() -> Picks`, for `Pieces` and `Kept` alike: `Picks::pick(e,
+  choose)` hands `choose` all pieces (certified first) and gives back the chosen one, or the `Section` `Uncertified`
+  refusal where it is loose; `Picks::certified` holds the certified pieces alone (joints, saddle ends);
+  `Picks::loose` is the refusal left over where no piece is found.
+- The five sites (edge curve, vertex candidates, leaving point, cap, split) go through `pick`. `Work::loose`,
+  `Work::loose_at` and `Work::certified` are gone. The replacement's per-pair section cache holds the `NewCurve`
+  itself, so a cached `Kept` stays `Kept`.
+- One behaviour change, stricter: a vertex candidate that is a loose branch is now refused where it is picked as a
+  candidate, not only where it places the vertex. Every case that holds a loose branch refused before slice 1;
+  the slot loft at 2 still builds at the same volume, and the scx-local and scx-offset suites pass unchanged.
+- Test: `replace::kept::tests::a_loose_piece_is_refused_where_it_is_picked`. Removed: none.
+- Cost: none added (the same searches; the cache clones a `NewCurve` where it cloned its pieces). Not measured by
+  counter. retries: none. slow-downs: none. sampled: none. solidcore bugs: none.
+## blend-end-sheet-1 port slice 1 as built (12-06, area-blend-end-sheet-1): a smooth end across a step (PF2525)
+Truth: in the pin test `smooth_end_across_sloped_step_builds_without_crossed_faces` (both mirrors, r 5 and 15) the
+round ends at a smooth vertex whose cap plane (x = 4 or 16) is flush with a step face of the cheek. scx's `add_cap`
+took the step face's edge along the slope as a Split spoke, so the cheek's side face kept that segment as an edge
+shared with the cap, and below the step the side face and the cap covered one lens twice (row PF2525, found by
+heal-thin-box slice 1). The pin (`split_smooth_end_at_step_face`, end_smooth.rs) splits the rib where it crosses
+the wall of a step face flush with the cap: the side face ends at the section arc and the cap covers only y >= 0.
+- scx-blend `Insert::step_wall`: for a Split spoke whose host face is flush with the cap plane, finds the host's
+  wall edge at the vertex (two faces, the other the wall face) that the rib crosses, by `Curve::meetings`, away from
+  both rib ends and the vertex. `Insert::cut_step`: puts a vertex at the crossing on both faces, re-ends the wall
+  there and adds the wall's piece on the cap plane as a new edge, splits the rib into its cap piece and its piece on
+  the step face (new edge), and closes both faces' gaps. `add_face` walks a stepped rib's two pieces in the round's
+  loop. Any other Split spoke is built as before.
+- Ledger: end_smooth `split_smooth_end_at_step_face`, `find_step_wall_crossing`, `build_split_rib_edge` ported;
+  `plane_normal_at`, `split_rib_uv_curve` replaced (rule PF2525).
+- Tests: `a_smooth_end_across_a_sloped_step_builds` now asserts the pin's counts (11 faces, 26 edges, 17 vertices),
+  that on the cap plane the side face stays at y <= 0 and the cap at y >= 0, and a Full-clean check (fails on main).
+  checks::KNOWN loses its four PF2525 entries; the fillets corpus, fillets pin tests, bt fillets and rig count files
+  are unchanged.
+- Cost (the four sloped-step rounds, 10 times each, one test binary, instructions:u, 3 runs, one pinned core; spread
+  under 1k): 592.94M -> 626.77M, +0.85M a round (about 14.8M -> 15.7M). The added work is the flush test and the
+  rib-wall `meetings` at the stepped spoke, the cut, and the extra edges and vertices the trimmed body has. Any
+  other Split spoke pays one flush test.
+- The pin sets `end_cap` for smooth ends and for two capped ends in blend_corner/end.rs; scx runs the split for
+  any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
+- retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
+  correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
+
+
+## bool-open-pcurve-1 port slice 1 as built (12-06, area-bool-open-pcurve-1): PF2240, a record's trim held to the pin's Edge test 13 tube
+
+**Cause.** The imported #17595 corner (record tolerance 8.1e-4 for the body and its edges)
+has a rational spline face 8 whose own trim of spline edge 13 stands 4.5e-4 to 5.4e-4 off
+the edge's curve. scx held a given trim to the edge's reach plus the document's zone
+(4.06e-4 + 1e-5), so the open refused it as written. The pin keeps the trim unmeasured and
+holds the edge to its tube, every point of the curve within the edge's tolerance plus the
+face's (its validity doc 5.2, Edge test 13). The face's tolerance is the one its import gives
+it (`own_tolerances` in its record conversion): the least of its loops' edges' and vertex
+loops' vertices' zone tolerances and the body's. Here that is 4.06e-4, so the tube is 8.1e-4.
+
+**Fix.** `scx_import_sc::build::face_tolerance` is the pin's face rule over the record (a
+diameter; its half is stated as `build::stated` states an edge's). A face with one written
+past the zone is written by `Draft::fitted_loops_in_face`, which holds a given trim to the
+edge's reach plus that tolerance instead of plus the zone (`given_bound`). The use's bound is
+still the certified gap (Basis::Certified), so the body is held to what was measured, and
+nothing is raised: `report.raised` stays empty. A face whose tolerance is within the zone is
+written as before. No constant is added; the tolerance is the record's.
+
+**Reach.** Only a trim whose certified gap's lower end lies between the old tube and the new
+one is searched or decided differently; every trim that opened before takes the same searches
+and bound, and every trim still refused reports the same bracket (the count file's numbers are
+unchanged for the 4 still refused). So no other suite changes; the booleans pin-test count file
+is the only one with open refusals.
+
+**Naming.** `OpenError`'s message names the record entity by position (`Site`'s new
+`Display`: `face 8`, `edge 13`, `use 2 of loop 0 of face 8`), not only its kind ("a face").
+
+**Results** (booleans pin tests, a_join_whose_wall_crosses_a_loose_spline_edge_at_a_shallow_angle_keeps_the_tool):
+pt-0d678faf, 58114a79, 585c9b1b, bce1ee38, 949aefc8, a57b99b2 go from input (open refused) to
+built, volumes the pin's (no differs line), no owed; 0d678faf, 58114a79, 585c9b1b and bce1ee38
+Full-clean, 949aefc8 and a57b99b2 (shift 0) fail WideEdge on the Boolean's cut edge 38
+(accuracy 3.4e-2, past 1000 zones; the pin's limit is 1000 body zones, 0.4), listed in
+checks::KNOWN under PF2532. pt-d759922e and e734f14c
+(the slab 0.05 out, body f59353d4) now open and then refuse in the Boolean,
+`Unsupported(Nurbs { operand 0, at e14, site Imprint })`, which is imprint's name for
+`Defect(Trace { operand 0, face 6 })` beside a NURBS edge: row PF2530. The three
+a_join_past_an_imported_edge_that_lies_off_its_face_keeps_the_tool calls (edge e1, 3.8e-3 off,
+past its tube of 2.8e-3 + 4.06e-4) and pt-8bd54e39 (pin refused too) still refuse at the open,
+now naming face 0 / face 64.
+
+**Cost.** Refused cases: unchanged searches (same brackets). The six built: the open is the
+one before plus the given trims' gap search, which ran before too (it refused after it).
+Op-only against the pin not measured (no pin-test cost tool at this pin).
+
+**Tests.** scx-import-sc `open::a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written`:
+a trim bowed 1e-4 at tolerance 1.6e-4 opens with a certified bound; bowed 2e-4 it is refused
+at face 0 and the message says `face 0`; one edge of the face at the zone takes the face down
+and the 1e-4 trim is refused. None removed.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: pin solidcore_convert::brep::own_tolerances -> scx_import_sc::build::face_tolerance
+(the face part; edges and vertices keep their stated accuracy, no body tolerance, as before).
+## check-fails-2 slice 1 as built (12-06, area-cfails2-1): a wide edge remade as a piece of one operand edge is inherited (PF2140)
+
+**Case.** fillets_pin_tests pt-a0537c98ef42b37e#0 is the pin test
+`a_chamfer_past_a_bevelled_foot_s_corner_facet_builds_at_an_imported_tolerance` at the part
+tolerance 0.02. Every operand edge states accuracy 0.01, which is the ratio limit at the
+default resolution (1000 zones). So the operand already holds 21 WideEdge findings. The pin
+passes its check(All) because its limit is 1000 times the body tolerance. scx reads the
+result less what it inherits (`scx_rig::check::inherited`). That waived 12 untouched edges
+and 4 trimmed ones, and left two, edges 23 and 26. The chamfer rebuilds faces 3, 5, 6 and 8
+under new ids, so operand edges 13 and 20, which lie between rebuilt faces, come back as new
+edges with origins exactly `[Edge(13)]` and `[Edge(20)]`. Each is the operand edge's curve
+value over a sub-range of its interval, at the same stated 0.01. The op widens nothing, and
+the body is no worse than its input.
+
+**Fix (scx-rig, the exemption).** The trim route (`trimmed_from`, which replaces
+`same_trimmed`) now also takes a new edge whose origins are exactly one operand edge. A new
+edge's `Origin::Edge` is always a piece (scx-brep changes.rs). The finding is matched against
+the operand's WideEdge on that edge, with an accuracy no wider, and each operand finding
+still waives only one result finding. Merges, splits, refits, other origins and wider
+accuracies are still kept and still fail. This is the 12-08 ruling's "pure trim of one
+operand edge" applied to an edge the op renumbered. No kernel code changed.
+
+**Tests.** Added `a_wide_edge_made_as_a_piece_of_one_operand_edge_is_inherited_from_it`
+(scx-rig). It checks that:
+- a split piece is inherited from its operand edge;
+- a wider piece is kept, with its rise recorded;
+- one operand finding waives only one of two pieces;
+- an edge whose origins are an edge and a face is kept;
+- a piece whose curve belongs to another operand edge is kept.
+
+Removed on purpose: the checks::KNOWN entry for pt-a0537c98ef42b37e (PF2140). The case now
+reads clean (12 inherited untouched, 6 by trim).
+
+**Cost.** One origins lookup and one curve comparison per result WideEdge that is not
+untouched. No check is added: the operand check already ran for these results.
+
+sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
+measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
+pin-shape: none.
