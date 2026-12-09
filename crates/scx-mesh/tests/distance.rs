@@ -835,6 +835,69 @@ fn tiny_triangles_about_a_many_sided_prism_meet_the_nearest_rim() {
     }
 }
 
+/// PF2329 (a1e, research 98): a face's boundary lies on its surface within each use's
+/// pcurve bound of its edge's curve, which the rims stand for. A 10 mm cube whose top edge
+/// along `y = 0` is recorded 1e-3 and whose two uses of it are bounded 5e-4 (inside the
+/// edge's record, so `Face::accuracy` skips them): a point off that edge, `sqrt 2` from it,
+/// has an upper bound that covers a boundary 5e-4 off the edge, and a lower bound still
+/// under the exact distance.
+#[test]
+fn a_rim_is_padded_by_its_uses_bounds_its_edges_record_holds() {
+    use scx_num::cert::{Basis, Recorded};
+    use std::sync::Arc;
+    let rec = |x: f64| {
+        Some(Arc::new(Recorded {
+            acc: scx_num::units::Accuracy::new(mm(x)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let cube = cube_body(10.0);
+    let edge = cube
+        .edges()
+        .find(|e| {
+            e.bounding_box().is_some_and(|b| {
+                let m = b.mid();
+                m.y.abs() < 1e-2 && (m.z - 10.0).abs() < 1e-2
+            })
+        })
+        .unwrap()
+        .id();
+    let users: Vec<_> = cube
+        .faces()
+        .filter(|f| f.uses().any(|u| u.edge().id() == edge))
+        .map(scx_brep::Face::id)
+        .collect();
+    let mut d = cube.edit();
+    d.edge_mut(edge).unwrap().accuracy = rec(1e-3);
+    for f in users {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+            .filter(|u| u.edge == edge)
+        {
+            u.bound = rec(5e-4);
+        }
+    }
+    let (body, _) = d.finish(&doc()).unwrap();
+    assert!(body.faces().all(|f| f.accuracy().is_none()), "(a1e)");
+    let q = p(5.0, -1.0, 11.0);
+    let m = mesh(&[[
+        q,
+        q + Vec3::new(0.1, 0.0, 0.0),
+        q + Vec3::new(0.0, -0.1, 0.0),
+    ]]);
+    let truth = 2f64.sqrt();
+    let at = m.positions().iter().position(|&x| x == q).unwrap();
+    let got = vertex_distances(&m, &body, &Stop::new()).unwrap()[at];
+    assert!(
+        got.upper.mm() >= truth + 5e-4 - 1e-12 && got.lower.mm() <= truth,
+        "{got:?}"
+    );
+}
+
 // ---- Refusals and endings ----------------------------------------------------------------
 
 #[test]

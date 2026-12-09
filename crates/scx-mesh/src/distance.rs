@@ -937,7 +937,15 @@ impl<'b> Faces<'b> {
                     }
                 }
             }
-            let acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+            // The rims are the edges' curves, standing for the face's boundary: the boundary
+            // lies on the surface within each use's pcurve bound of its edge's curve, so every
+            // use's bound pads the face, including those its edge's record holds, which
+            // `Face::accuracy` skips (PF2329 (a1e), research 98).
+            let acc = face
+                .uses()
+                .filter_map(scx_brep::Use::bound)
+                .map(|r| r.acc.length().mm())
+                .fold(face.accuracy().map_or(0.0, |a| a.length().mm()), f64::max);
             if place.len() <= id.index() {
                 place.resize(id.index() + 1, None);
             }

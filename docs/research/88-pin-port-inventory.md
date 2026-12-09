@@ -66960,3 +66960,42 @@ Evidence (base FA6-2 34040f67f): booleans/21687#7 built truth -> with (a1e) alon
 `failed build`. Tests: `planes::tests::*` (the pin's two `edge_parts` tests ported:
 curved edge between samples, rational quarter circle and its cut quarter; plus 21687's
 corner edge at the 1e-5 and 4e-5 bands). No test removed. sampled: none. retries: none.
+
+### face-accuracy-8 slice 1 as built (12-09, PF2329: reader audit after (a1e))
+
+- **Open PF2329 steps (12-09).** Research 98 §8: 1 (a1) done (FA2-1), 2 end claims out of the
+  pcurve aim done (FA2-2), (a1e) done (FA7-1 with the pin's `planes_part`), 3 boundary readers
+  done reader by reader (FA3 to FA6) except what this audit found; 4 (the surface's span-bound
+  term in face accuracy, docs/01 §4.1) is open for a ruling only.
+- **Audit.** Every `Face::accuracy` call site in the workspace (70, the compiler's list with
+  the method marked deprecated for one `cargo check --workspace --all-targets`; not kept).
+  Production readers of `Face::rim_accuracy` that remain: `Face::bounding_box` (by design,
+  research 98 §5 point 2), `scx_bodyq::tight` (`FaceIn::margin` takes that growth back off),
+  `scx_boolean::contact::Parts::accuracy` and `imprint::met` (fallbacks only where the other
+  entity is missing or the edge cannot be boxed). Most `Face::accuracy` readers test points
+  on the face's surface (feet, closed forms, SSI accuracies, cell enclosures, body-wide
+  maxima that also read every edge) and are fine with the narrower value. Three were not:
+  1. `scx_blend::room::apart` took a face box ([`Face::bounding_box`], grown by the rim's
+     records) back by the face's accuracy alone, so a recorded rim edge's growth stayed in
+     the box and two faces on either side of each other's planes were no longer proved
+     apart (since FA2-1). It now takes back `rim_accuracy`, what the box was grown by.
+  2. `scx_deform::morph::unpadded` took the body box back by the largest face accuracy (the
+     largest record of all, before FA2-1). A body flush with the base's domain with a
+     recorded edge then read outside it and lost the exact plane-to-plane motion. It is now
+     the union of each face's box less that face's own growth (its rim and the zone), which
+     also no longer cuts a face short where another face's margin was larger.
+  3. `scx_mesh::distance` stands each face's boundary in by its edges' curves (rims) padded
+     by the face's accuracy. Under (a1e) a use bound its edge's record holds is not in face
+     accuracy, so a rim distance could miss the boundary by that bound. The pad is now the
+     face's accuracy joined with every use's pcurve bound.
+  - `scx_local::delete::held` doc corrected (its turned-frame box grows by the face's own
+    accuracy, not as the stored box does).
+- Tests (each new, each fails on the old reader, checked): scx-blend
+  `room::tests::a_rim_record_is_taken_back_off_the_face_box`, scx-deform
+  `a_recorded_edge_keeps_a_flush_body_inside_the_domain`, scx-mesh
+  `a_rim_is_padded_by_its_uses_bounds_its_edges_record_holds`. Removed: none.
+- Pin map: none moved (readers of scx's own face cell; the pin's face tolerance is
+  `SmFace::GetTolerance`, research 98 §2).
+- sampled: none. retries: none. slow-downs: one pass over a face's uses per `apart` call
+  (room), per face once per morph (deform), per face once per distance query set (mesh); not
+  measured as instructions. solidcore bugs: none. pin-shape: none.
