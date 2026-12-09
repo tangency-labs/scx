@@ -65592,3 +65592,12 @@ Two application calls that never returned. Neither is a port; both are hangs in 
   far copies now build.
 - sampled: none. retries: none. slow-downs: none (two linear evaluations per
   along-the-axis cylinder/plane section). solidcore bugs: none. pin-shape: none.
+
+## determinism-1 slice 1 as built (12-06, area-determinism-1-1): PF2408, the pt-2ed1184276428415 stall text is one answer
+
+- **Finding.** The march is not host- or run-dependent. At one commit (main 617a904cc) the case lands to the byte the same `trace_stalled` text (t = -0.922383618025802, step 4.540359872727918e-9) in 8 runs on one host, 6 on a second with the same program, and 6 on a third with its own build: three CPUs (two Intel generations, one AMD Zen 5) and two independent builds. It is the same pinned to one core and to sixteen, with the thread variable at 1 and 16.
+- **Cause of the move.** A code change, not a varying march: a bisect over df9c37a7c..617a904cc (the commit that blessed the old line to main) names PF2346 ("a creeping leg off its face ends inside the edge when settled", scx-blend trace.rs) as the first commit with the new text. Its parent gives the old text (t = -0.9223907001196605, step 5.3e-13). The count check compares only a line's category and verdict, so the cause text went stale without failing.
+- **Static scan (no other source found).** Hash maps in kernel crates either use scx-num's fixed hasher or are read by key or counted (cdt.rs's order-free check is test code); no thread-local or static mutable state beyond constant tables; no time or environment reads in kernel code (work budgets are counted units); `mul_add` and `two_prod` give the same bits by either path (eft.rs); no target-cpu flags; the kernel's parallel sites go through the Executor (serial by default).
+- **Follow-up for the coordinator.** Cause texts in count files can go stale silently (the count check reads two words); a check of the text, or a bless after every kernel merge, would catch the next one.
+- Tests: t_fillets `a_stalled_march_lands_the_same_every_run_and_on_any_worker_count` (new: the case twice in one process, then on 2-4 workers at once, all equal to the bit). Count file: pt-2ed1184276428415's text refreshed to what main gives. Removed: none.
+- Mapping: none (test harness). sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
