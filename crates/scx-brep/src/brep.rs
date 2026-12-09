@@ -205,6 +205,147 @@ impl Brep {
         self.at().edges()
     }
 
+    /// The sheet of this body's faces but `gone`: those faces removed, with the edges no
+    /// other face uses and the vertices left on no edge, and every region void. What is left
+    /// bounds no material (a lamina, or a sheet with free edges) and keeps its records' ids.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfinished`] where what is left does not finish under `doc`.
+    pub fn without_faces(
+        &self,
+        gone: &[FaceId],
+        doc: &crate::Document,
+    ) -> Result<Self, Box<crate::Unfinished>> {
+        let orphan: Vec<EdgeId> = self
+            .edges()
+            .filter(|e| e.fins().all(|f| gone.contains(&f.face)))
+            .map(Edge::id)
+            .collect();
+        let lone: Vec<VertexId> = self
+            .vertices()
+            .filter(|v| v.edges().all(|e| orphan.contains(&e.id())))
+            .map(Vertex::id)
+            .collect();
+        // each kept face bounds its void side on both sides, as a sheet's face does: the
+        // shell on its void side (a sheet's face has the same shell on both)
+        let mut sides: Vec<(FaceId, ShellId)> = Vec::new();
+        for f in self.faces().filter(|f| !gone.contains(&f.id())) {
+            let front = f.shell(crate::FaceSide::Front);
+            let back = f.shell(crate::FaceSide::Back);
+            let void = if front.region().is_solid() {
+                back
+            } else {
+                front
+            };
+            sides.push((f.id(), void.id()));
+        }
+        let kept: Vec<ShellId> = {
+            let mut k: Vec<ShellId> = sides.iter().map(|&(_, s)| s).collect();
+            k.sort_unstable();
+            k.dedup();
+            k
+        };
+        let unused: Vec<ShellId> = self
+            .shells()
+            .map(Shell::id)
+            .filter(|s| kept.binary_search(s).is_err())
+            .collect();
+        // a shell left in pieces is one shell a piece: faces joined at a common vertex (as
+        // the finish check joins them) stay in one
+        let mut parent: Vec<usize> = (0..sides.len()).collect();
+        let root = |parent: &mut Vec<usize>, mut i: usize| {
+            while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
+                if let Some(&g) = parent.get(p)
+                    && let Some(slot) = parent.get_mut(i)
+                {
+                    *slot = g;
+                }
+                i = p;
+            }
+            i
+        };
+        let mut at: Vec<(VertexId, usize)> = Vec::new();
+        for (i, &(f, _)) in sides.iter().enumerate() {
+            if let Some(face) = self.face(f) {
+                for l in face.loops() {
+                    for u in l.uses() {
+                        at.push((u.edge().start().id(), i));
+                        at.push((u.edge().end().id(), i));
+                    }
+                }
+            }
+        }
+        at.sort_unstable();
+        for w in at.windows(2) {
+            if let [(v0, a), (v1, b)] = *w
+                && v0 == v1
+            {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                if let Some(slot) = parent.get_mut(ra.max(rb)) {
+                    *slot = ra.min(rb);
+                }
+            }
+        }
+        let mut draft = self.edit();
+        // each piece after a shell's first gets a shell of its own in the same region
+        let mut first: Vec<(ShellId, usize)> = Vec::new();
+        let mut moved: Vec<(usize, ShellId)> = Vec::new();
+        for i in 0..sides.len() {
+            let r = root(&mut parent, i);
+            let Some(&(_, s)) = sides.get(i) else {
+                continue;
+            };
+            match first.iter().find(|&&(fs, _)| fs == s) {
+                None => first.push((s, r)),
+                Some(&(_, fr)) if fr == r => {}
+                Some(_) => {
+                    let to = if let Some(&(_, to)) = moved.iter().find(|&&(mr, _)| mr == r) {
+                        to
+                    } else {
+                        let region = self.shell(s).map_or(RegionId::OUTSIDE, |x| x.region().id());
+                        // a full table leaves the piece in its shell: the finish refuses it
+                        let Ok(to) = draft.add_shell(ShellRecord::new(region)) else {
+                            continue;
+                        };
+                        moved.push((r, to));
+                        to
+                    };
+                    if let Some(slot) = sides.get_mut(i) {
+                        slot.1 = to;
+                    }
+                }
+            }
+        }
+        for &f in gone {
+            draft.remove_face(f);
+        }
+        for e in orphan {
+            draft.remove_edge(e);
+        }
+        for v in lone {
+            draft.remove_vertex(v);
+        }
+        for (f, s) in sides {
+            if let Some(rec) = draft.face_mut(f) {
+                rec.sides = [s; 2];
+            }
+        }
+        for s in unused {
+            draft.remove_shell(s);
+        }
+        // a region left with no shell is gone; every other one is void
+        for r in self.regions() {
+            let id = r.id();
+            if r.shells().all(|s| kept.binary_search(&s.id()).is_err()) {
+                draft.remove_region(id);
+            } else if let Some(rec) = draft.region_mut(id) {
+                rec.solid = false;
+            }
+        }
+        draft.finish(doc).map(|(b, _)| b)
+    }
+
     /// The body's own splits (`PF1686`): each edge with exactly two fins on two different
     /// faces whose surfaces are equal (`==`, [`Draft::heal`]'s test of one surface), ascending.
     /// A face merge would take such an edge out; an operation keeps it unless its caller

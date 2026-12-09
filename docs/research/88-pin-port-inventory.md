@@ -66640,6 +66640,29 @@ Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing comm
 - sampled: none. retries: none. solidcore bugs: none (scx's own follow bound).
 - slow-downs: none; a cheaper follow wherever the parametrisations differ.
 - pin-shape: none.
+## blend-seams-4 slice 1 as built (12-06, area-blend-seams-4-1): PF101 step 2 sectioned as the pin sections it, step 3
+
+- **Built.** `CreaseSheet::inside` (pin `trim_sheet_into` step 2) no longer merges the whole body with the sheet. The pin sections each sheet face only by the body's faces that hold none of its rails (`held`, by `edge_on_surface`); here the faces that hold a rail are known from the trace (each piece's two supports), so the body less those faces, as one sheet (`Brep::without_faces`, new in scx-brep), cuts every face of the sheet in one pass (`scx_boolean::split_faces`, `Tool::Sheet`). Each piece's inner point is classified against the body (`scx_bodyq::classify_point`, as the pin's `in_material`); the pieces outside are dropped, and a piece on the body's boundary refuses (`None`), as the pin's `PieceOnBoundaryAwayFromCreases` does. It returns `Inside`: the kept lamina (empty when nothing is in material) and, for each kept piece, the sheet face it was cut from (from the split's `Changes`).
+- **Step 3.** `Inside::bare_edge`: the first chain edge whose sheet faces keep no piece (the pin's check after step 2, `CornersTakeWholeEdge` / `OverflowKeepsNothing`). The route will turn it into `RollWhy::KeepsNothing`.
+- **`Brep::without_faces`.** The sheet of a body's faces but some: the faces removed with the edges and vertices only they used, each kept face's sides put on its void side's shell (a sheet face's are already one), a shell left in pieces split into one shell a piece (joined at common vertices, as the finish check joins them), shells and regions left empty removed, every region void. scx-make's `sheet_blend::trim::keep_faces` now calls it (one implementation).
+- **Difference from the pin.** The pin decides `held` per sheet face, geometrically; here a face held by any piece is left out of every piece's section. A support of one piece meets the other pieces only at their shared sections on the 18823 chain; a case where it crosses another piece would keep that crossing uncut (an outside piece kept or dropped whole). Not seen; noted for the route slice.
+- **Cost** (instructions:u, one pinned core, dev profile (opt 2), best of 2; op = probe with the step less probe without it, the sheet built in both), on the 10 apart rows of 18823 (`part(s, top)` with the row's chamfer):
+  | row | new `inside` | old `inside` (one combine) |
+  | --- | --- | --- |
+  | s1p65-top5p15-d0p4 | 70.1M | 1946.8M |
+  | s1p65-top5p1-d0p4 | 68.6M | 1947.9M |
+  | s1p65-top5p2-d0p3881 | 75.2M | 1953.9M |
+  | s1p75-top5p05-d0p4 | 70.6M | 1948.9M |
+  | s1p75-top5p15-d0p376 | 69.6M | 2085.5M |
+  | s1p75-top5p2-d0p3557 | 66.7M | 1956.7M |
+  | s1p85-top4p95-d0p4 | 71.0M | 1946.5M |
+  | s1p85-top5p1-d0p3616 | 70.6M | 2094.1M |
+  | s1p8-top5-d0p4 | 70.7M | 1942.1M |
+  | s1p9-top4p95-d0p4 | 71.6M | 1947.7M |
+  About 28x less than the one combine, and about a tenth of the `B \ W` it is to replace (0.66-0.70G, release, blend-seams-3). Step 2 is cheap enough to route; routing waits on steps 4-6 (imprint, take-off and extensions, sew), since `inside` alone does not make the body.
+- Tests: + scx-brep `bodies::a_block_less_two_faces_is_a_sheet_of_the_other_four` (closed counts: 4 faces, 11 edges, 8 vertices, 6 one-fin edges, ids kept; less its four sides, two faces in two shells, 8 edges); + scx-blend `crease_sheet::tests::a_link_with_no_piece_kept_is_named_bare`; changed `chain_beside_a_window::the_chain_s_sheet_keeps_its_pieces_inside_the_part` (now also: each kept piece names one sheet face, every face keeps one, `bare_edge` is `None`). None removed.
+- Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_sheet::CreaseSheet::inside + Inside::bare_edge` (partial: steps 1-3; left: edges onto creases and imprint (4), take-off and extensions (5), sew and reroute (6)).
+- sampled: none. retries: none. slow-downs: none on any route (`inside` is called by no route); its own cost fell 1.9-2.1G -> 67-75M. solidcore bugs: none. pin-shape: none.
 
 ## tube-pieces-1 slice 1 as built (12-06, area-tube-pieces-1-1): a NURBS edge's tube reads c' and c'' from Taylor models (PF2433)
 

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Cutting a sheet back: faces removed with the edges and vertices only they used.
 
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, FaceId};
 
 use super::error::SheetBlendError;
 use crate::error::{Defect, MakeError};
@@ -13,28 +13,8 @@ pub(super) fn keep_faces(
     gone: &[FaceId],
     doc: Document,
 ) -> Result<Brep, SheetBlendError> {
-    let orphan: Vec<EdgeId> = body
-        .edges()
-        .filter(|e| e.fins().all(|f| gone.contains(&f.face)))
-        .map(scx_brep::Edge::id)
-        .collect();
-    let lone: Vec<_> = body
-        .vertices()
-        .filter(|v| v.edges().all(|e| orphan.contains(&e.id())))
-        .map(scx_brep::Vertex::id)
-        .collect();
-    let mut draft = body.edit();
-    for &f in gone {
-        draft.remove_face(f);
-    }
-    for e in orphan {
-        draft.remove_edge(e);
-    }
-    for v in lone {
-        draft.remove_vertex(v);
-    }
-    match draft.finish(&doc) {
-        Ok((b, _)) => Ok(b),
+    match body.without_faces(gone, &doc) {
+        Ok(b) => Ok(b),
         Err(un) => Err(SheetBlendError::Make(MakeError::Defect(Defect::Finish(
             un.cause,
         )))),
