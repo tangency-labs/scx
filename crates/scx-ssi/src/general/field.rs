@@ -401,6 +401,8 @@ fn net_before((a, ae): (&Surface, &Extent2d), (b, be): (&Surface, &Extent2d), zo
 struct FieldRules<'a> {
     ns: &'a Surface,
     fs: &'a Surface,
+    /// The net side's extent.
+    ne: &'a Extent2d,
     fe: &'a Extent2d,
     partners: Vec<Extent3d>,
     tol: f64,
@@ -483,6 +485,34 @@ impl Rules for FieldRules<'_> {
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
+    }
+
+    /// The common tangency [`touch_end`] proves from the group's box (its middle and its
+    /// diagonal, at the floor), where the surfaces cross there and the point lies in the
+    /// box: its parameters on the net side.
+    fn wide_node(
+        &self,
+        _cell: &Cell<'_, Self>,
+        bbox: &Extent3d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, Halt<SsiError>> {
+        let found = touch_end(
+            [self.ns, self.fs],
+            [self.ne, self.fe],
+            bbox.mid(),
+            diagonal(bbox),
+            self.floor,
+            budget,
+            stop,
+        )
+        .map_err(Halt::Rule)?;
+        Ok(match found {
+            Some((t, NodeContact::Crossing)) if bbox.contains_point(t.point, 0.0) => {
+                t.uv.first().copied()
+            }
+            _ => None,
+        })
     }
 
     /// The field over the square's own net about its middle ([`Implicit::field_about`]):
@@ -4167,6 +4197,7 @@ pub(super) fn traced(
         let piece = FieldRules {
             ns,
             fs,
+            ne,
             fe,
             partners,
             tol,
@@ -4265,6 +4296,7 @@ pub(super) fn traced(
         let piece = FieldRules {
             ns,
             fs,
+            ne,
             fe,
             partners,
             tol,

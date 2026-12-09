@@ -832,6 +832,12 @@ impl Draft {
                 .cloned(),
             _ => None,
         };
+        // The face's own tolerance, the pin's tau_f of Edge test 13: a given trim is held to
+        // the edge's reach plus it ([`given_bound`]); the zone where the caller states none.
+        let face = match &*mode {
+            Mode::Fit(f) => f.face.map_or(zone, |t| t.mm().max(zone)),
+            _ => zone,
+        };
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
@@ -843,7 +849,7 @@ impl Draft {
                     _ => None,
                 };
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
-                    let bound = given_bound(g, surface, curve, interval, zone, re)?;
+                    let bound = given_bound(g, surface, curve, interval, (zone, face), re)?;
                     (g.pcurve.clone(), false, bound, None)
                 } else {
                     let exact = pcurve_standing(curve, surface, interval, res);
@@ -915,7 +921,8 @@ impl Draft {
                                 return Err(refusal(edge, cause, re));
                             };
                             if let Some(g) = given {
-                                let bound = given_bound(&g, surface, curve, interval, zone, re)?;
+                                let bound =
+                                    given_bound(&g, surface, curve, interval, (zone, face), re)?;
                                 (g.pcurve, false, bound, None)
                             } else {
                                 let rec =
@@ -1925,20 +1932,21 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
 /// A given pcurve is the face's own trim, read as the file has it. The pin keeps it unmeasured
 /// and holds the edge to its tube: every point of the curve within the edge's tolerance plus
 /// the face's (its validity doc section 5.2, Edge test 13). So its reach here is the edge's
-/// `re` plus the face's, the zone: a trim whose image stands off the curve past the edge's own
-/// reach but inside that tube is taken, with its certified gap as its bound.
+/// `re` plus `face`, the face's own tolerance (the zone where its caller states none,
+/// [`Draft::fitted_loops_in_face`]): a trim whose image stands off the curve past the edge's
+/// own reach but inside that tube is taken, with its certified gap as its bound.
 fn given_bound(
     g: &Given,
     surface: &Surface,
     curve: &Curve,
     interval: Extent1d,
-    zone: f64,
+    (zone, face): (f64, f64),
     re: f64,
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     if g.bound.is_some() {
         return Ok(g.bound.clone());
     }
-    let tube = re + zone;
+    let tube = re + face;
     match standing_of(&g.pcurve, curve, surface, interval) {
         Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, tube),
         Standing::Near => {
@@ -2886,6 +2894,8 @@ struct Fitter<'a> {
     /// ([`PcurveAim::with_proofs`]).
     proofs: Proofs,
     given: &'a [Given],
+    /// The face's own tolerance, where its caller states one ([`Draft::fitted_loops_in_face`]).
+    face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
     done: Vec<(EdgeId, Fit)>,
@@ -3340,6 +3350,40 @@ impl Draft {
         Ok((placed(surface, alone)?, fitted))
     }
 
+    /// As [`Draft::fitted_loops`], on a face whose own tolerance is `face` (a record's: the
+    /// pin's face zone tolerance, the least of its loops' edges' and vertex loops' vertices'
+    /// zones and the body's). A [`Given`] trim is then held to its edge's reach plus `face`, the
+    /// tube of the pin's Edge test 13, rather than plus the zone; a `face` within the zone is
+    /// the zone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::fitted_loops`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn fitted_loops_in_face(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        face: Length,
+        doc: &Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
+        let (alone, fitted) = self.fitted_loops_near(
+            surface,
+            loops,
+            (given, Some(face)),
+            &[],
+            *doc,
+            proofs,
+            budget,
+            stop,
+        )?;
+        Ok((placed(surface, alone)?, fitted))
+    }
+
     /// As [`Draft::fitted_loops`], with the proofs of the uses written ([`UseProof`]): a
     /// proved fit's, and an exact form's of a curve one of `near` proves near `surface`.
     ///
@@ -3358,8 +3402,16 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Written, PcurveWriteError> {
-        let (alone, fitted) =
-            self.fitted_loops_near(surface, loops, given, near, *doc, proofs, budget, stop)?;
+        let (alone, fitted) = self.fitted_loops_near(
+            surface,
+            loops,
+            (given, None),
+            near,
+            *doc,
+            proofs,
+            budget,
+            stop,
+        )?;
         self.placed_proved(surface, alone, fitted)
     }
 
@@ -3444,7 +3496,16 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
-        self.fitted_loops_near(surface, loops, given, &[], *doc, proofs, budget, stop)
+        self.fitted_loops_near(
+            surface,
+            loops,
+            (given, None),
+            &[],
+            *doc,
+            proofs,
+            budget,
+            stop,
+        )
     }
 
     /// [`Draft::fitted_loops_alone`], an exact form proved where `near` proves its curve.
@@ -3453,7 +3514,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
-        given: &[Given],
+        (given, face): (&[Given], Option<Length>),
         near: &[OnSurface],
         doc: Document,
         proofs: Proofs,
@@ -3466,6 +3527,7 @@ impl Draft {
             stop,
             proofs,
             given,
+            face,
             near,
             done: Vec::new(),
             out: Vec::new(),
