@@ -567,7 +567,10 @@ pub fn classify(
                     || (!lines() && crate::turn::closes(body, plan, corner))
                     || crate::turn::side_face_turn(body, plan, corner)
                     || crate::turn::exact_turn(body, plan, corner)
-                    || crate::turn::mixed_round_turn(body, plan, corner)))
+                    || crate::turn::mixed_round_turn(body, plan, corner)
+                    // two rounds that share no support, stepped (row `PF2459`, the pin's
+                    // `calc_rail_limited_fillet_pair` for rounds as for chamfers)
+                    || crate::turn::stepped(body, plan, corner)))
             // a turn ending on the face between its two side edges (row `PF1619`)
             || (matches!(event, CornerEvent::Turn(_)) && crate::end_face::takes(body, corner))
     };

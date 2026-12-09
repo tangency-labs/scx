@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -339,11 +338,13 @@ fn a_line_asked_alone_runs_out_at_the_smooth_seam_of_a_nurbs_round() {
 }
 
 #[test]
-fn a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_hollow_nurbs_round() {
-    // the arc turns away from the top instead, and the part goes on past the vertex: nothing
-    // ends the round at the seam, so the ball rolls on onto the NURBS round. The line runs on
-    // smoothly into the arc, which no ask names: the call is refused, the edge continuing
-    // tangentially (row `BL16v`, 1207)
+fn a_line_asked_alone_is_capped_where_its_rail_meets_the_seam_of_a_hollow_nurbs_round() {
+    // the arc turns away from the top instead, and the part goes on past the vertex. The wall
+    // rail meets the seam onto the NURBS round exactly on the End's plane `x = 10`, where the
+    // cap cuts the round: nothing rolls on (row PF2414; the pin's End at a smooth vertex finds
+    // the rail's end on the End's plane on its own face, #2406). Truth: the round of the
+    // straight edge alone, capped at both ends, `V - (1 - pi / 4) r^2 L` with `L` 10, `r` 1;
+    // the pin (ba1011fe0d) builds 319.314165294230 from 321.460183660255.
     let q = Point2::new;
     let doc = Document::default();
     let segs = vec![
@@ -364,20 +365,39 @@ fn a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_hollow_nurbs_round(
         .id();
     let body = as_nurbs(&body, wall);
     let line = edge_at(&body, p(5.0, 0.0, 4.0));
-    let s = core::f64::consts::FRAC_1_SQRT_2;
-    let arc = edge_at(&body, p(10.0 + 5.0 * s, -5.0 + 5.0 * s, 4.0));
-    let err = plan_of(&body, &[ask(vec![line], 1.0)]).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            PlanError::Trace {
-                ask: 0,
-                cause: TraceError::ContinuesTangentially { edge, next, .. },
-            } if edge == line && next == arc
-        ),
-        "{err:?}"
+    let plan = plan_of(&body, &[ask(vec![line], 1.0)]).unwrap();
+    assert!(plan.overflows().is_empty(), "{:?}", plan.overflows());
+    let (settings, mut scratch, stop) = (
+        scx_brep::op::Settings::new(),
+        scx_brep::op::Scratch::new(),
+        Stop::new(),
     );
-    assert_eq!(err.kind(), ErrorKind::Refused, "{err:?}");
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let got = scx_blend::blend(&body, &[ask(vec![line], 1.0)], &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let report = scx_check::check(&got, &mut cx, scx_check::Scope::Import).unwrap();
+    assert_eq!(report.class, scx_check::Class::Solid, "{report:?}");
+    let v = |b: &Brep| {
+        scx_mass::volume(
+            b,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let want = v(&body) - (1.0 - core::f64::consts::FRAC_PI_4) * 10.0;
+    let got = v(&got);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    assert!(
+        (got - 319.314_165_294_230).abs() <= 1e-9 * got,
+        "{got} vs the pin's"
+    );
 }
 
 #[test]

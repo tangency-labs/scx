@@ -1,14 +1,28 @@
 // Written for solidcorex. Apache-2.0.
 //! The loft's certificate: a proved bound of the distance between a surface and a rail
 //! between two nodes (research 75 §4.3, solidcore's `span_bound`).
+//!
+//! **Across a closed surface's seam** (solidcore#27346, its `seams` and `across_seam`). Where
+//! the surface closes on itself in a direction (its two boundary curves there within the
+//! zone, [`closes`]), a rail along or beside the seam can have one node near the low end of
+//! the parameter and the next near the high end. The line between them runs the long way,
+//! across the whole surface, and no halving brings it back (a closed section given as one
+//! curve, a rail through its start). A piece whose nodes lie more than half the domain apart in
+//! that direction is taken the short way instead ([`across_seam`]): from its first node to the
+//! seam at one end of the domain, and from the other end on to its second node, the seam reached
+//! at the rail parameter and other surface parameter that fraction of the way along. Each of
+//! the two is a correspondence like any other, so its bound holds for it whatever the seam's
+//! gap; the closure test only steers.
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{EPS, curve_spans, defect, forms, local_net, max_ratio, restricted};
@@ -111,6 +125,9 @@ struct Prepared {
     knots: [Vec<f64>; 3],
     /// The largest diagonal degree `p + q`.
     most: usize,
+    /// Per direction (`u`, then `v`) the ends of the domain where the surface closes across
+    /// them ([`seams`]).
+    seams: [Option<[f64; 2]>; 2],
     binomials: Vec<Vec<f64>>,
 }
 
@@ -157,8 +174,10 @@ impl Prepared {
         } else {
             pascal(most)
         };
+        let seams = seams(surface);
         Ok(Self {
             centre,
+            seams,
             forms_of: vec![None; patches.len()],
             patches,
             rails,
@@ -233,6 +252,7 @@ impl<'a> SpanCertificate<'a> {
             rails,
             knots,
             binomials,
+            seams,
             ..
         } = prepared;
         let (centre, unit) = (*centre, UNIT);
@@ -249,6 +269,10 @@ impl<'a> SpanCertificate<'a> {
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             segments += 1;
+            if let Some(parts) = across_seam(seg, seams) {
+                work.extend(parts);
+                continue;
+            }
             if let Some(parts) = cut(seg, knots) {
                 work.extend(parts);
                 continue;
@@ -375,6 +399,71 @@ struct Segment {
     uv1: Point2,
     t1: f64,
     depth: usize,
+}
+
+/// Per direction (`u`, then `v`) the ends of the surface's domain where it closes on itself
+/// across them: its two boundary curves in that direction within the zone (the pin's
+/// `zone_tol_3d`, [`ZONE_DEFAULT`]) by [`closes`]; `None` for a direction that does not close
+/// (the pin's `seams`).
+fn seams(surface: &NurbsSurface<3>) -> [Option<[f64; 2]>; 2] {
+    [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let (lo, hi) = surface.knot_vector(axis).ends();
+        (lo < hi && closes(surface, axis, Tol::Within(ZONE_DEFAULT))).then_some([lo, hi])
+    })
+}
+
+/// `seg` taken the short way across a seam of `seams` where its nodes lie more than half the
+/// domain apart in that direction (the [module](self)'s "Across a closed surface's seam"; the
+/// pin's `across_seam`): from its first node to the seam at one end of the domain, and from
+/// the other end on to its second node, a part of no length left out. `None` where it crosses
+/// no seam that way.
+fn across_seam(seg: Segment, seams: &[Option<[f64; 2]>; 2]) -> Option<Vec<Segment>> {
+    for (axis, ends) in seams.iter().enumerate() {
+        let Some([lo, hi]) = *ends else {
+            continue;
+        };
+        let pick = |p: Point2| if axis == 0 { (p.x, p.y) } else { (p.y, p.x) };
+        let put = |along: f64, other: f64| {
+            if axis == 0 {
+                Point2::new(along, other)
+            } else {
+                Point2::new(other, along)
+            }
+        };
+        let ((a, oa), (b, ob)) = (pick(seg.uv0), pick(seg.uv1));
+        // A node off the domain or not finite crosses nothing.
+        let inside = |x: f64| (lo..=hi).contains(&x);
+        if !(inside(a) && inside(b) && 2.0 * (b - a).abs() > hi - lo) {
+            continue;
+        }
+        // The first node's way to its end of the domain, and the second node's from the other.
+        let (end_a, end_b, to_seam, from_seam) = if a > b {
+            (hi, lo, (hi - a).max(0.0), (b - lo).max(0.0))
+        } else {
+            (lo, hi, (a - lo).max(0.0), (hi - b).max(0.0))
+        };
+        let sum = to_seam + from_seam;
+        let f = if sum > 0.0 { to_seam / sum } else { 0.0 };
+        let t = seg.t0 + (seg.t1 - seg.t0) * f;
+        let other = oa + (ob - oa) * f;
+        let mut out = Vec::with_capacity(2);
+        if f > 0.0 {
+            out.push(Segment {
+                uv1: put(end_a, other),
+                t1: t,
+                ..seg
+            });
+        }
+        if f < 1.0 {
+            out.push(Segment {
+                uv0: put(end_b, other),
+                t0: t,
+                ..seg
+            });
+        }
+        return Some(out);
+    }
+    None
 }
 
 /// `seg` cut where it crosses a knot line (`knots`: the surface's `u` and `v` lines and the
@@ -541,4 +630,83 @@ fn segment_bound(
     }
     let bound = up(sum.sqrt() * (1.0 + 4.0 * EPS));
     Ok(bound.is_finite().then_some(bound))
+}
+
+#[cfg(test)]
+mod seam_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn seg(uv0: (f64, f64), uv1: (f64, f64)) -> Segment {
+        Segment {
+            uv0: Point2::new(uv0.0, uv0.1),
+            t0: 0.0,
+            uv1: Point2::new(uv1.0, uv1.1),
+            t1: 1.0,
+            depth: 0,
+        }
+    }
+
+    /// Each part as `[u0, v0, t0, u1, v1, t1]`.
+    fn parts(s: Segment, seams: &[Option<[f64; 2]>; 2]) -> Option<Vec<[f64; 6]>> {
+        across_seam(s, seams).map(|ps| {
+            ps.iter()
+                .map(|p| [p.uv0.x, p.uv0.y, p.t0, p.uv1.x, p.uv1.y, p.t1])
+                .collect()
+        })
+    }
+
+    const V_CLOSED: [Option<[f64; 2]>; 2] = [None, Some([0.0, 1.0])];
+
+    // The pin's `seam_tests` (solidcore#27346), each figure exact.
+    #[test]
+    fn nodes_on_either_side_of_the_seam_go_the_short_way_across_it() {
+        // v 0.125 to 0.875: an eighth to the seam at v = 0, an eighth on from v = 1, so the
+        // seam is reached halfway, at u and t halfway too
+        assert_eq!(
+            parts(seg((0.25, 0.125), (0.75, 0.875)), &V_CLOSED),
+            Some(vec![
+                [0.25, 0.125, 0.0, 0.5, 0.0, 0.5],
+                [0.5, 1.0, 0.5, 0.75, 0.875, 1.0]
+            ])
+        );
+        // the other way round crosses from v = 1 to v = 0
+        assert_eq!(
+            parts(seg((0.25, 0.875), (0.75, 0.125)), &V_CLOSED),
+            Some(vec![
+                [0.25, 0.875, 0.0, 0.5, 1.0, 0.5],
+                [0.5, 0.0, 0.5, 0.75, 0.125, 1.0]
+            ])
+        );
+        // across a seam in u the same way
+        assert_eq!(
+            parts(seg((0.875, 0.25), (0.125, 0.75)), &[Some([0.0, 1.0]), None]),
+            Some(vec![
+                [0.875, 0.25, 0.0, 1.0, 0.5, 0.5],
+                [0.0, 0.5, 0.5, 0.125, 0.75, 1.0]
+            ])
+        );
+    }
+
+    #[test]
+    fn a_node_on_the_seam_starts_from_its_other_side() {
+        // v = 0 is v = 1 across the seam: the whole piece runs from v = 1 to 0.875
+        assert_eq!(
+            parts(seg((0.25, 0.0), (0.75, 0.875)), &V_CLOSED),
+            Some(vec![[0.25, 1.0, 0.0, 0.75, 0.875, 1.0]])
+        );
+    }
+
+    #[test]
+    fn nodes_within_half_the_domain_or_off_it_cross_nothing() {
+        assert!(parts(seg((0.25, 0.125), (0.75, 0.625)), &V_CLOSED).is_none());
+        // the same nodes on a surface that does not close in v, or closes in u only
+        assert!(parts(seg((0.25, 0.125), (0.75, 0.875)), &[None, None]).is_none());
+        assert!(parts(seg((0.25, 0.125), (0.75, 0.875)), &[Some([0.0, 1.0]), None]).is_none());
+        // a node off the domain or not finite is left to the checks after
+        for bad in [1.5, -0.5, f64::NAN, f64::INFINITY] {
+            assert!(parts(seg((0.25, 0.125), (0.75, bad)), &V_CLOSED).is_none());
+        }
+    }
 }
