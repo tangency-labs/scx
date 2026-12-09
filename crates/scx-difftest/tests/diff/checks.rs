@@ -54,63 +54,29 @@ const KNOWN: &[Known] = &[
         row: "PF2137",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-0a77922038bcab23#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-3a0081acf089aa75#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
         kinds: "LoopsCross",
         row: "PF2250",
     },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-6ca2424b22cd8ad5#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
+    // Inherited from the operand (the pin test's input): b0 holds the same findings (two
+    // cubes written with two vertices at the corner they touch); the union leaves it as the
+    // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).
     Known {
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
         kinds: "ShellsTouch,VerticesWithinCoincidence",
         row: "PF2249",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-8f99631baf9fdf77#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-b3ba3cc356aa4326#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-c883c8017492030a#0",
         kinds: "EdgesWithinCoincidence",
         row: "PF2119",
     },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
+    // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
+    // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
+    // pin refuses it (EmptyRefuted); ops do not check their operands.
     Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-fb7205c3721bc004#0",
-        kinds: "FacesCross",
         row: "PF2248",
     },
     Known {
