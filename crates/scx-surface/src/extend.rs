@@ -34,6 +34,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::AtLength;
@@ -438,6 +439,53 @@ pub fn extend_by_side_margins(
         }
         _ => first,
     }
+}
+
+/// How a face's surface is continued past its box when a caller asks for `asked`: the pin's
+/// rule "analytic kinds as themselves" (`Surface::extended_sides_with` ->
+/// `analytic_extended_sides`, `surface/extend/sides.rs` and `analytic.rs`, row PF1512). A
+/// plane, cylinder, cone, sphere or torus is continued by its own form, [`ContinueAs::Natural`],
+/// whatever continuity is asked, so the continuation stays on the analytic surface; so is a
+/// NURBS surface that [`crate::recognize`] proves to be one of them over face box `fb` within
+/// `accuracy` (a certificate over every patch, not a fit: the pin reads the face's analytic
+/// label, which scx's NURBS faces do not carry, and drops a label its form does not prove).
+/// Every other surface is continued as asked. Decided once, before anything is extended: one
+/// rule for every caller that continues a face (the offset executive's meets, the face
+/// replacement's widening, a blend's end boxes).
+///
+/// The pin's analytic route also builds the points past the joint on the analytic from its
+/// definition and caps the turn round its axis at a quarter of what the face leaves open;
+/// here the Natural continuation of an exact form is the same conic row by row, and the
+/// callers' grown box ([`grown_by_sides`]) caps a periodic direction at half the period left
+/// and stops at a pole.
+///
+/// `budget` and `stop` are the recognition certificate's (a leaf query: one unit per patch
+/// piece, its first step refutes a free-form surface from a few samples).
+///
+/// # Errors
+///
+/// [`crate::recognize`]'s: [`SurfaceError::Exhausted`], [`SurfaceError::Stopped`], an `fb`
+/// outside the surface's domain, a defect of its Bernstein form.
+pub fn continuation_for(
+    s: &Surface,
+    fb: Extent2d,
+    asked: ContinueAs,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ContinueAs> {
+    Ok(match s {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => ContinueAs::Natural,
+        Surface::Nurbs(_) => match crate::recognize(s, &fb, accuracy, budget, stop)? {
+            Some(_) => ContinueAs::Natural,
+            None => asked,
+        },
+        Surface::Procedural(_) => asked,
+    })
 }
 
 /// The pin's `STOP` (`surface/extend.rs`): the length across the side is enclosed within
