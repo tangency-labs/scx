@@ -66588,3 +66588,37 @@ Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing comm
 - sampled: none. retries: none. solidcore bugs: none (scx's own follow bound).
 - slow-downs: none; a cheaper follow wherever the parametrisations differ.
 - pin-shape: none.
+
+## tube-pieces-1 slice 1 as built (12-06, area-tube-pieces-1-1): a NURBS edge's tube reads c' and c'' from Taylor models (PF2433)
+
+- **Cause.** The plate with a hole through to its open end (scx-offset `shell_open_features`, `plate(60)`, open at
+  x = 42.5), shelled -2 with `Join::Round`, refused `TopologyChanges`: the slug's rim edge, a cubic NURBS
+  intersection curve of 336 spans between two analytic faces, was `TubeNotCertified`. Its tube starts at 336
+  pieces (the curve's knots; both faces are fields, so no pcurve knots), not about 3900 as the row read: every
+  span was halved, and the halvings spent the 4096-piece budget before the last spans (t 29.1 to 32.8) were
+  reached. Those were left at depth 0, so "cannot be halved" was the budget, not the pieces. The halving was
+  forced by `Tube::bounds` reading `c'` and `c''` from the curve's jet over the whole piece at once: its basis
+  form grows with the control points' size (here about 40 from the origin), and on a 0.1-long span `c'` came out
+  as about [-2.6, 4.4] per axis, which does not prove the speed non-zero. The pin's `tube_bounds` reads
+  `curve_derivs_over`, the span's Taylor polynomial at the middle, which is tight.
+- **Rule.** On a NURBS curve the jet over the piece is met with the ranges of `c'`'s and `c''`'s Taylor models at
+  the piece's middle (`Edge::turn`, the same model as `Edge::piece`, one order up). For a polynomial piece of
+  degree at most N the remainder is exactly zero, so no jet over the piece is read for it. Pieces stay cut at
+  every curve knot: the models need a piece inside one span. On a conic the jet is its closed form and is kept
+  as it was (the model alone was wider on a circle's wide first piece). No tolerance, constant or retry added;
+  `MAX_TUBE_PIECES` unchanged.
+- **Counts (tube pieces visited).** scx-offset tests: 13320 -> 9560; the plate's edge 4096 undecided -> 336
+  regular; four runs 39/47 -> 31; nothing else moves; every test passes, the PF2433 one included. scx-bodyq `tangent_edge`
+  tube tests: 37536 -> 37536. difftest `t_offset` and the `shell/` rig cases reach no tube (0 runs).
+- **Cost (instructions:u, one pinned core, best of 3).** The tube decision alone on the plate (repeated 20 times
+  in-process, less the plain run): 1193M on main (to its refusal, edges 20 and 21 once) against 148M for every
+  tube call of the built run. `a_rims_tube_folds_past_its_radius_on_the_axis_side_only` 50.161G -> 50.157G;
+  `a_sheets_tubes_are_decided_on_the_curvature_alone` 107.4M -> 104.4M. The pin's op on this input is not
+  measured: the case is scx-made geometry with no pin record.
+- **Tests.** `scx-offset` `shell_open_features::a_plate_with_a_hole_through_to_its_open_end_shells_rounded_to_its_closed_form` (offset-analytic-1's, un-ignored)
+  (closed form 12438.739937682087 within 1e-9, Full check Solid; refused before). `scx-bodyq` `tube::tests::a_long_cubic_spans_tube_is_decided_without_halving`
+  (8 spans decided in at most 24 pieces, 20 when measured; 546 before). Removed: none.
+- **Ledger:** note on `tangent_edge::tube_bounds`.
+- **sampled:** none. **retries:** none (two enclosures of the same value met, no second attempt). **slow-downs:** none measured
+  (op cost down on the plate, equal on the tube tests); `Edge::turn` adds one point jet of order 8 a NURBS piece.
+  **solidcore bugs:** none. **pin-shape:** none.

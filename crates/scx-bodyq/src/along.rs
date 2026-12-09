@@ -698,13 +698,53 @@ impl<'a> Edge<'a> {
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
     /// `s = (t - m) / delta`, `m` the middle ([`Span`]); `None` if the jets are not finite.
     pub(crate) fn piece(&self, lo: f64, hi: f64) -> Option<(Vec3<Tm>, Vec3<Tm>)> {
+        let [c, dc] = self.models::<{ N + 1 }, 2>(lo, hi, 0)?;
+        Some((c, dc))
+    }
+
+    /// The curve's first and second derivatives over `[lo, hi]` as Taylor models, as
+    /// [`Edge::piece`]'s: each its Taylor polynomial at the middle from the exact jet there,
+    /// and the Lagrange remainder from the jet over the piece, which is zero past a
+    /// polynomial piece's degree. Their ranges are far narrower than the jet over the whole
+    /// piece at once, whose basis form grows with the control points' size (as the pin's
+    /// `curve_derivs_over` takes the span's Taylor polynomial at the middle). The piece must
+    /// not straddle a knot of the curve. `None` if the jets are not finite.
+    pub(crate) fn turn(&self, lo: f64, hi: f64) -> Option<(Vec3<Tm>, Vec3<Tm>)> {
+        let [dc, ddc] = self.models::<{ N + 2 }, 2>(lo, hi, 1)?;
+        Some((dc, ddc))
+    }
+
+    /// Whether the curve is a polynomial of degree below `N + 1` on each knot span (a
+    /// NURBS curve with no weights): its derivatives of order `N + 1` and above are then
+    /// exactly zero on a piece within a span, and [`Edge::turn`]'s remainders need no jet
+    /// over the piece.
+    fn low_polynomial(&self) -> bool {
+        matches!(self.curve, Curve::Nurbs(n) if n.weights().is_none() && n.degree() <= N)
+    }
+
+    /// The models of the curve's derivatives `first..first + M` over `[lo, hi]` (the 0th its
+    /// point), from its jets of order `K` (at least `first + M - 1 + N`) at the middle and
+    /// over the piece.
+    fn models<const K: usize, const M: usize>(
+        &self,
+        lo: f64,
+        hi: f64,
+        first: usize,
+    ) -> Option<[Vec3<Tm>; M]> {
         let span = Span::of(lo, hi);
         let at = self
             .curve
-            .jet_over::<Ivl, 7>(Ivl::from(span.m), Approach::Above);
-        let over = self
-            .curve
-            .jet_over::<Ivl, 7>(Ivl::new(lo, hi), Approach::Above);
+            .jet_over::<Ivl, K>(Ivl::from(span.m), Approach::Above);
+        // A low polynomial's remainders past `first` are exactly zero (no jet over the piece).
+        let zero = first >= 1 && self.low_polynomial();
+        let over = if zero {
+            None
+        } else {
+            Some(
+                self.curve
+                    .jet_over::<Ivl, K>(Ivl::new(lo, hi), Approach::Above),
+            )
+        };
         let p0 = Vec3::new(at.point.x, at.point.y, at.point.z);
         // derivative k of C at m (k = 0 the point), and over the piece
         let der = |k: usize| -> Option<Vec3<Ivl>> {
@@ -714,21 +754,30 @@ impl<'a> Edge<'a> {
                 at.d.get(k - 1).copied()
             }
         };
-        let der_over = |k: usize| over.d.get(k - 1).copied();
+        let der_over = |k: usize| match &over {
+            Some(o) => o.d.get(k - 1).copied(),
+            None => Some(Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0))),
+        };
         let model = |shift: usize| -> Option<Vec3<Tm>> {
             let r = der_over(N + shift)?;
             let axis =
                 |f: fn(&Vec3<Ivl>) -> Ivl| span.model(|k| der(k + shift).map(|v| f(&v)), f(&r));
             Some(Vec3::new(axis(|v| v.x)?, axis(|v| v.y)?, axis(|v| v.z)?))
         };
-        let c = model(0)?;
-        let dc = model(1)?;
         let finite = |v: &Vec3<Tm>| {
             [v.x, v.y, v.z]
                 .iter()
                 .all(|t| t.rem.is_finite() && t.c.iter().all(|x| x.is_finite()))
         };
-        (finite(&c) && finite(&dc)).then_some((c, dc))
+        let mut out = [Vec3::new(Tm::whole(), Tm::whole(), Tm::whole()); M];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let m = model(first + i)?;
+            if !finite(&m) {
+                return None;
+            }
+            *slot = m;
+        }
+        Some(out)
     }
 
     /// Whether the piece `[lo, hi]` is at the rounding of the curve's point: the curve moves
