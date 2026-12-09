@@ -6708,8 +6708,12 @@ fn once_routed(
     )?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
+    let joined = ins.joined.clone();
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
+    // the faces built on one group's shared net (row PF2489) become one face across their
+    // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
+    crate::made_merge::across_shared_nets(&mut draft, &joined, &mut made, cx);
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps

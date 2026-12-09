@@ -122,6 +122,8 @@ const CHECKS: usize = 9;
 /// The share of each side an extent is widened by before a closed-form cut.
 const PAD: f64 = 0.25;
 
+mod groups;
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// One run's blend face: its surface, the two rails it meets its supports along, and how it
@@ -1341,7 +1343,7 @@ pub(crate) fn chain_faces(
     for run in runs {
         rail_past_end_face(body, plan, run, tol)?;
     }
-    let mut ready_all = Vec::with_capacity(runs.len());
+    let mut items: Vec<groups::Item<'_>> = Vec::with_capacity(n);
     for (i, run) in runs.iter().enumerate() {
         stop.check()?;
         budget.charge(1)?;
@@ -1355,24 +1357,18 @@ pub(crate) fn chain_faces(
         if let Some(p) = past.as_ref().filter(|p| p.before == i) {
             r.lens(p, runs)?;
         }
-        ready_all.push((run, r, leaves));
-    }
-    for (run, r, leaves) in ready_all {
         let (net, proofs) = nets.of(run.edge());
-        let mut face = build(body, run, r, tol, fit, net, proofs, res, budget, stop)?;
-        for l in leaves {
-            if let (Some(owed), Some(slot)) = (
-                l.owed,
-                face.ends_owed
-                    .get_mut(l.rail())
-                    .and_then(|e| e.get_mut(l.end())),
-            ) {
-                *slot = Some((owed, l.gap()));
-            }
-        }
-        out.push(face);
-        blends.push(run.blend().clone());
+        items.push(groups::Item {
+            run: std::borrow::Cow::Borrowed(run),
+            ready: r,
+            leaves,
+            net,
+            proofs,
+            owes: true,
+        });
     }
+    // the roll-on pieces, made ready once every run's face is; nothing is built before all
+    // are ready, so the faces on one pair of supports can share one net (row PF2489)
     for s in planned.seams() {
         stop.check()?;
         budget.charge(1)?;
@@ -1380,10 +1376,37 @@ pub(crate) fn chain_faces(
         let seams = planned.seam_ends(s.piece);
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
-        out.push(face(
-            body, plan, &piece, leaves, seams, tol, fit, res, budget, stop,
-        )?);
-        blends.push(piece.blend().clone());
+        let r = ready(body, plan, &piece, leaves, seams, tol, res, budget, stop)?;
+        items.push(groups::Item {
+            run: std::borrow::Cow::Owned(piece),
+            ready: r,
+            leaves,
+            net: NetBy::Fit,
+            proofs: Proofs::Prove,
+            owes: false,
+        });
+    }
+    let mut built = groups::shared(body, &mut items, tol, fit, res, budget, stop)?;
+    for (item, slot) in items.into_iter().zip(&mut built) {
+        let groups::Item {
+            run,
+            ready,
+            leaves,
+            net,
+            proofs,
+            owes,
+        } = item;
+        let face = if let Some(f) = slot.take() {
+            f
+        } else {
+            let mut face = build(body, &run, ready, tol, fit, net, proofs, res, budget, stop)?;
+            if owes {
+                groups::owe_leaves(&mut face, leaves, false, false);
+            }
+            face
+        };
+        out.push(face);
+        blends.push(run.blend().clone());
     }
     Ok((out, blends))
 }
@@ -1802,35 +1825,6 @@ impl Ready {
         }
         Ok(())
     }
-}
-
-/// A run's face (the module docs), made ready and built.
-#[allow(clippy::too_many_arguments)]
-fn face(
-    body: &Brep,
-    plan: &Plan,
-    run: &Run,
-    leaves: &[Leave],
-    seams: [Option<crate::plan::SeamEnd>; 2],
-    tol: f64,
-    fit: NetFit,
-    res: Resolution,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<BlendFace, GeomError> {
-    let r = ready(body, plan, run, leaves, seams, tol, res, budget, stop)?;
-    build(
-        body,
-        run,
-        r,
-        tol,
-        fit,
-        NetBy::Fit,
-        Proofs::Prove,
-        res,
-        budget,
-        stop,
-    )
 }
 
 /// Row `PT17`: the face of `run` with rail `j` over `overs[j]`, each end cut by the plane
@@ -3013,6 +3007,17 @@ fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d 
         )
     };
     over.unwrap_or(wide)
+}
+
+/// A net built once over a run's span, with what its faces read off it ([`Ctx::shared_net`]).
+struct SharedNet {
+    surface: Surface,
+    grid: scx_nurbs_surface::NurbsSurface<3>,
+    leader: Leader,
+    proof: NetProof,
+    net_bound: Option<f64>,
+    sampled: Option<Basis>,
+    floor: Option<f64>,
 }
 
 struct Ctx<'a> {
@@ -5894,8 +5899,24 @@ impl Ctx<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendFace, GeomError> {
+        let [o0, _] = overs;
+        let n = self.shared_net(wide, along, o0.mid(), budget, stop)?;
+        self.on_shared(&n, wide, along, overs, ends, false, budget)
+    }
+
+    /// The net over `wide` that faces keep over `along` (the run's span, or the hull of a
+    /// group's members', row `PF2489`), certified as [`Ctx::on_net`] reads it and turned to
+    /// face support 0's side at spine parameter `t`: one surface, which every face built on
+    /// it ([`Ctx::on_shared`]) holds by the same `Arc`.
+    fn shared_net(
+        &self,
+        wide: Extent1d,
+        along: Extent1d,
+        t: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SharedNet, GeomError> {
         let e = self.edge();
-        let orient = GeomError::Orient { edge: e };
         let (net, owed) = self
             .closing_net(wide, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
@@ -5930,17 +5951,46 @@ impl Ctx<'_> {
         } else {
             None
         };
-        let mut sampled = sampled;
-        let [o0, _] = overs;
         // the net's `u` at a spine parameter: itself, or on a revolution net the arcs map's
         // (ruled 12-06, "exact rational rounds, amended")
         let leader = net.leader();
-        let p = self.oriented(net, along, o0.mid())?;
+        let p = self.oriented(net, along, t)?;
         let proof = p.proof();
         let grid = p.net().clone();
+        let surface = Surface::Procedural(Arc::new(p));
+        Ok(SharedNet {
+            surface,
+            grid,
+            leader,
+            proof,
+            net_bound,
+            sampled,
+            floor,
+        })
+    }
+
+    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
+    /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
+    /// `PF2489`). `member` where the face is one of a group's faces, the net over the group.
+    #[allow(clippy::too_many_arguments)]
+    fn on_shared(
+        &self,
+        n: &SharedNet,
+        wide: Extent1d,
+        along: Extent1d,
+        overs: [Extent1d; 2],
+        ends: [EndAt; 2],
+        member: bool,
+        budget: &mut Budget,
+    ) -> Result<BlendFace, GeomError> {
+        let e = self.edge();
+        let orient = GeomError::Orient { edge: e };
+        let (net_bound, floor, leader, proof) = (n.net_bound, n.floor, n.leader, n.proof);
+        let mut sampled = n.sampled;
+        let surface = n.surface.clone();
+        let grid = &n.grid;
         let d = grid.domain();
         let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
-        let surface = Surface::Procedural(Arc::new(p));
         let traced = net_bound.map(|b| b + self.run.bound());
         let mut rails = Vec::with_capacity(2);
         let sides = self
@@ -6039,6 +6089,27 @@ impl Ctx<'_> {
                 standoff: None,
             })
         };
+        // a group member's (`member`): the shared net's box cut back to this face's own part
+        // on the sides it meets the group's other faces, so an end face cut over the whole net
+        // does not also meet it over another member's part
+        let own_part = |re: Extent2d| -> Extent2d {
+            if !member {
+                return re;
+            }
+            let x = re.x_interval();
+            let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
+            let (lo, hi) = (u0.min(u1), u0.max(u1));
+            let up = u1 >= u0;
+            // the group's lower and upper spine ends, as `u` runs
+            let (low_inner, high_inner) = if up {
+                (along.min() > wide.min(), along.max() < wide.max())
+            } else {
+                (along.max() < wide.max(), along.min() > wide.min())
+            };
+            let min = if low_inner { lo.max(x.min()) } else { x.min() };
+            let max = if high_inner { hi.min(x.max()) } else { x.max() };
+            Extent1d::new(min, max).map_or(re, |x| re.with_x_interval(x))
+        };
         let mut out = Vec::with_capacity(2);
         for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
             out.push(match at {
@@ -6093,6 +6164,7 @@ impl Ctx<'_> {
                     } else {
                         // else the net cut by the face, through both rails' ends (row BL7p)
                         let (net, re) = exact_net(&surface).ok_or(general)?;
+                        let re = own_part(re);
                         self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
                     FaceEnd::Cut {
@@ -6111,6 +6183,7 @@ impl Ctx<'_> {
                         face: chain.head.0,
                     };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
+                    let re = own_part(re);
                     let (cuts, chain) =
                         self.round_cuts(&net, Some(&re), &rails, end, &chain, budget)?;
                     FaceEnd::Cuts {
@@ -6125,8 +6198,16 @@ impl Ctx<'_> {
                     let t = if end == 0 { along.min() } else { along.max() };
                     let sec = section(t, budget)?;
                     let (link, gone) = *link;
-                    let (ribs, lens) =
-                        self.lens(&surface, &rails, end, sec, f, (&link, gone), budget, stop)?;
+                    let (ribs, lens) = self.lens(
+                        &surface,
+                        &rails,
+                        end,
+                        sec,
+                        f,
+                        (&link, gone),
+                        budget,
+                        self.stop,
+                    )?;
                     FaceEnd::Lens {
                         vertex,
                         face: f,
