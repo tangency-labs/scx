@@ -13,6 +13,7 @@
 //! | `collapse_short_runs` | [`collapse_short_runs`] |
 //! | `short_run`, `collapse_run` (one member) | [`scx_nurbs::short_runs`] |
 //! | `surface_bound` (`MoveBound::of_refit`, `speed_over_across_knots`) on a plane or a B-spline surface | [`image_speed`]: a plane's axes, [`crate::no_width::partial_bounds`] on a NURBS surface |
+//! | `refit_trace`, `fit_family`, `corners`, `inside` | [`refit_trace`] (plane, NURBS and analytic surfaces) |
 //! | `InvalidInput` texts | [`TraceRefitError`] |
 //!
 //! **What for.** The pin's intersector writes one cubic Hermite piece per trace step, its
@@ -35,17 +36,33 @@
 //! only where every member stays within the budget; otherwise it is kept as it is and the next
 //! run is tried.
 //!
-//! Not here yet (PF2150's later slices): the compact refit itself (`refit_trace`,
-//! `fit_shared_knots_spaced`), offset surfaces and their extensions and creases
-//! (`MoveBound::of_offset_extension`, `knot_line_jump`), and the trim writer's use of it.
+//! **The refit.** [`refit_trace`]: the family fitted compact by
+//! [`scx_nurbs::fit::fit_shared_knots_spaced`], then its runs collapsed (its docs).
+//!
+//! Not here: offset surfaces and their extensions and creases (`MoveBound::of_offset_extension`,
+//! `knot_line_jump`, `refit_round_spans`, the clamping charge), the pin's second fit within half
+//! the budget, and a caller. The pin calls this from its trim writer
+//! (`topology::edgeuse::p3::compact_refused_trim`); scx writes no dropped trim, and the one body
+//! a branch-level caller was measured on (PF2251) holds a real hook at its vertex (PF2422), not
+//! short legs. So no scx operation calls it yet.
 
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::fit::{HeldKnot, fit_shared_knots_spaced};
 use scx_nurbs::short_runs::{CollapsedRun, collapse_run, short_run, up};
+use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::Surface;
 use crate::no_width::partial_bounds;
+
+/// The share of a uv member's extent its control box grows by for the image bound (`g`, the
+/// pin's `GROW_SHARE`, `intersect::trace_refit`).
+const GROW_SHARE: f64 = 0.01;
+
+/// A relative jump in a member's first derivative across a knot past which the knot is a
+/// corner of the trace, held by the refit as the source holds it (the pin's `CORNER_JUMP`).
+const CORNER_JUMP: f64 = 1e-6;
 
 /// A member of a traced family ([`collapse_trace`]).
 #[derive(Clone, Copy, Debug)]
@@ -315,10 +332,15 @@ fn collapse_family(
 }
 
 /// An upper bound of `sqrt(|S_u|^2 + |S_v|^2)` over the uv box `hull` (`[lo, hi]` in `u`, then
-/// in `v`), rounding included: a plane's axes, or a NURBS surface's certified partials over the
-/// box ([`partial_bounds`]); `None` for any other surface, or partials not proved there.
+/// in `v`), rounding included: a plane's axes, or the certified partials over the box
+/// ([`partial_bounds`]) of a NURBS surface, or of any other surface's exact net over the box
+/// ([`Surface::to_nurbs`], on the same parameters: its rounding is a few units in the last
+/// place, taken by one more [`up`]); `None` where the net or its partials are not proved there.
+/// A box of no width along a side is read as one of the least width past it.
 #[must_use]
 pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
+    let wide = |[lo, hi]: [f64; 2]| [lo, if hi > lo { hi } else { lo.next_up() }];
+    let ([u0, u1], [v0, v1]) = (wide(u), wide(v));
     let (su, sv) = match s {
         Surface::Plane(p) => {
             let f = p.frame();
@@ -327,12 +349,208 @@ pub fn image_speed(s: &Surface, [u, v]: [[f64; 2]; 2]) -> Option<f64> {
             (norm([x.x, x.y, x.z]), norm([y.x, y.y, y.z]))
         }
         Surface::Nurbs(n) => {
-            let uv = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?;
+            let uv = Extent2d::from_bounds(u0, v0, u1, v1)?;
             let ([su, sv], _) = partial_bounds(n, &uv)?;
             (su, sv)
         }
-        _ => return None,
+        _ => {
+            let uv = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            let net = s.to_nurbs(&uv).ok()?;
+            let ([su, sv], _) = partial_bounds(&net, &uv)?;
+            (up(su), up(sv))
+        }
     };
     let l = up(hypot(su, sv));
     l.is_finite().then_some(l)
+}
+
+/// `members` (as [`collapse_trace`] takes them) refitted together on one coarser knot vector
+/// with no span added under `min_span` (`0` for any), each within `budget` in space, then their runs under
+/// the floor collapsed ([`collapse_short_runs`]): the pin's `refit_trace` (#28389).
+///
+/// The fit is [`fit_shared_knots_spaced`] on the members lifted into space (a uv member at
+/// height 0), so all share one knot vector, through their ends with their end derivatives, a
+/// knot where a member's first derivative jumps (a corner, [`CORNER_JUMP`]) held as the source
+/// holds it. A uv member on `S` is fitted within `min(g, budget / L)` in uv, `g` a
+/// [`GROW_SHARE`] of its uv extent and `L` [`image_speed`] over its control box grown by `g`
+/// and cut to `S`'s domain: the source lies in the box, the fit within `g` of it and in the
+/// domain (its control points are), so the segment between their points at one parameter is in
+/// the box cut to the domain, which is convex, and their images are within `L` times the uv
+/// bound. `None` where the family is not one the fitter takes, a uv member leaves its
+/// surface's domain or has no bounded image speed, or the fit is past a budget or has no
+/// fewer control points.
+///
+/// # Errors
+///
+/// As [`collapse_trace`].
+pub fn refit_trace(
+    members: &[TraceMember<'_>],
+    budget: f64,
+    min_span: f64,
+) -> Result<Option<TraceRefit>, TraceRefitError> {
+    if members.is_empty() {
+        return Err(TraceRefitError::NoMembers);
+    }
+    if !(budget.is_finite() && budget > 0.0) {
+        return Err(TraceRefitError::Budget);
+    }
+    if !(min_span.is_finite() && min_span >= 0.0) {
+        return Err(TraceRefitError::Floor);
+    }
+    Ok(refit_family(members, budget, min_span)
+        .map(|refit| collapse_short_runs(members, refit, budget, min_span)))
+}
+
+/// [`refit_trace`]'s fit, before its runs are collapsed.
+fn refit_family(members: &[TraceMember<'_>], budget: f64, min_span: f64) -> Option<TraceRefit> {
+    let polynomial = |w: Option<&[f64]>| w.is_none_or(|w| w.iter().all(|&x| x == 1.0));
+    let source_knots = match members.first()? {
+        TraceMember::Space(c) => c.knots(),
+        TraceMember::OnSurface(c, _) => c.knots(),
+    };
+    let before = match members.first()? {
+        TraceMember::Space(c) => c.points().len(),
+        TraceMember::OnSurface(c, _) => c.points().len(),
+    };
+    // each member lifted into space, its uv budget and image speed (none for a space member)
+    let mut lifted = Vec::with_capacity(members.len());
+    let mut budgets = Vec::with_capacity(members.len());
+    let mut speeds = Vec::with_capacity(members.len());
+    for m in members {
+        match *m {
+            TraceMember::Space(c) => {
+                if !polynomial(c.weights()) || c.knots() != source_knots {
+                    return None;
+                }
+                lifted.push(
+                    NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), None).ok()?,
+                );
+                budgets.push(budget);
+                speeds.push(None);
+            }
+            TraceMember::OnSurface(c, s) => {
+                if !polynomial(c.weights()) || c.knots() != source_knots {
+                    return None;
+                }
+                let dom = s.domain();
+                let axes = [dom.u, dom.v];
+                if !c.points().iter().all(|q| inside(&axes, *q)) {
+                    return None;
+                }
+                let mut hull = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+                for q in c.points() {
+                    for (h, &x) in hull.iter_mut().zip(q) {
+                        h[0] = h[0].min(x);
+                        h[1] = h[1].max(x);
+                    }
+                }
+                let g = GROW_SHARE * (hull[0][1] - hull[0][0]).max(hull[1][1] - hull[1][0]);
+                if !(g > 0.0 && g.is_finite()) {
+                    return None;
+                }
+                let mut grown = hull;
+                for (h, axis) in grown.iter_mut().zip(&axes) {
+                    let (lo, hi) = bounds_of(axis);
+                    *h = [(h[0] - g).max(lo), (h[1] + g).min(hi)];
+                }
+                let speed = image_speed(s, grown)?;
+                budgets.push(g.min(budget / speed));
+                speeds.push(Some(speed));
+                let pts = c.points().iter().map(|&[u, v]| [u, v, 0.0]).collect();
+                lifted.push(NurbsCurve::new(c.knot_vector().clone(), pts, None).ok()?);
+            }
+        }
+    }
+    let held = corners(&lifted)?;
+    let fit = fit_shared_knots_spaced(&lifted, &budgets, &held, true, min_span).ok()?;
+    if !fit.within(&budgets) || fit.knots.knots().len() >= source_knots.len() {
+        return None;
+    }
+    let mut curves = Vec::with_capacity(members.len());
+    let mut bounds = Vec::with_capacity(members.len());
+    for ((m, c), (&b, speed)) in members
+        .iter()
+        .zip(&fit.curves)
+        .zip(fit.bounds.iter().zip(&speeds))
+    {
+        if let (TraceMember::OnSurface(_, s), Some(l)) = (m, speed) {
+            let dom = s.domain();
+            let axes = [dom.u, dom.v];
+            let pts: Vec<[f64; 2]> = c.points().iter().map(|&[u, v, _]| [u, v]).collect();
+            if !pts.iter().all(|q| inside(&axes, *q)) {
+                return None;
+            }
+            // (dropping the height moves no point further from its source)
+            curves.push(Member::OnSurface(
+                NurbsCurve::new(c.knot_vector().clone(), pts, None).ok()?,
+            ));
+            bounds.push(up(l * b));
+        } else {
+            curves.push(Member::Space(c.clone()));
+            bounds.push(b);
+        }
+    }
+    if !bounds.iter().all(|&b| b <= budget) {
+        return None;
+    }
+    let after = curves.first().map_or(0, Member::point_count);
+    Some(TraceRefit {
+        curves,
+        bounds,
+        before,
+        after,
+    })
+}
+
+/// A direction's ends: infinite where it has none (a periodic direction is not cut).
+fn bounds_of(d: &ParamDomain) -> (f64, f64) {
+    match *d {
+        ParamDomain::Bounded(e) => (e.min(), e.max()),
+        ParamDomain::AtLeast { from, .. } => (from, f64::INFINITY),
+        ParamDomain::AtMost { to, .. } => (f64::NEG_INFINITY, to),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    }
+}
+
+/// Whether `q` is in the domain `axes`.
+fn inside(axes: &[ParamDomain; 2], q: [f64; 2]) -> bool {
+    axes.iter().zip(q).all(|(a, x)| {
+        let (lo, hi) = bounds_of(a);
+        lo <= x && x <= hi
+    })
+}
+
+/// The source's inner knots where a member's first derivative jumps by more than
+/// [`CORNER_JUMP`] of its size, each held as often as the source holds it (the pin's
+/// `corners`).
+fn corners(members: &[NurbsCurve<3>]) -> Option<Vec<HeldKnot>> {
+    let first = members.first()?;
+    let (lo, hi) = first.knot_vector().ends();
+    let mut inner: Vec<(f64, usize)> = Vec::new();
+    for &u in first.knots().iter().filter(|u| **u > lo && **u < hi) {
+        match inner.last_mut() {
+            Some((v, m)) if *v == u => *m += 1,
+            _ => inner.push((u, 1)),
+        }
+    }
+    let len = |d: &[f64; 3]| hypot(hypot(d[0], d[1]), d[2]);
+    let mut held = Vec::new();
+    for &(u, m) in &inner {
+        let mut corner = false;
+        for c in members {
+            let [_, dl] = c.derivs::<2>(u, Approach::Below).ok()?;
+            let [_, dr] = c.derivs::<2>(u, Approach::Above).ok()?;
+            let jump = [dl[0] - dr[0], dl[1] - dr[1], dl[2] - dr[2]];
+            if len(&jump) > CORNER_JUMP * len(&dl).max(len(&dr)) {
+                corner = true;
+            }
+        }
+        if corner {
+            held.push(HeldKnot {
+                at: u,
+                multiplicity: m,
+            });
+        }
+    }
+    Some(held)
 }

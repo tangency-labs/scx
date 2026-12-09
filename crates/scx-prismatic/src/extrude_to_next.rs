@@ -24,7 +24,6 @@ use scx_boolean::stop::{Side, Work, side, without};
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
-use scx_check::Contacts;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
@@ -241,10 +240,11 @@ pub fn extrude_to_next(
         without(result, &kept, *cx.doc).ok_or_else(|| fail(Stage::Select, UpToCause::Build))?;
     let changes = done.changes.clone().then(last, &body, |op| op);
     let report = Report::empty(done.report.work.saturating_add(budget.used()));
+    let contacts = crate::exit::contacts_of(&body);
     exit(
         Feature::ToNext,
         Done::new(body, changes, report),
         cx,
-        Contacts::Refused,
+        contacts,
     )
 }

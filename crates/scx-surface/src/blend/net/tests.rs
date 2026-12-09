@@ -840,6 +840,60 @@ fn a_blend_face_answers_as_its_net() {
     assert!(got.upper() <= bound + 1e-7, "{got:?} against {bound:e}");
 }
 
+/// Row SD249: a blend face's hulls, Bézier patches and distance floor are its net's, with no
+/// pad, whatever the net's bound to the rolling-ball surface (research 74 §89): the face is its
+/// net. A net unproven over a span (here every span: a Gⁿ section with no series, bound
+/// none, as the elbow rounds' vanishing ends are) left them all `None` before, its infinite
+/// bound padding every control point.
+#[test]
+fn a_blend_faces_hulls_and_floor_are_its_nets_unproven_or_not() {
+    use crate::procedural::{BlendSurface, Procedural};
+    use scx_num::extent2d::Extent2d;
+    let section = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::MiddleRadius(mm(2.0)),
+    };
+    let unproven = net(&square(1.0, section, x_line(1.0)), run(0.0, 1.0), 1e-4);
+    assert!(unproven.bound().is_none());
+    let proven = net(
+        &square(1.0, Section::Circle, x_line(1.0)),
+        run(-1.0, 3.0),
+        1e-6,
+    );
+    assert!(proven.bound().unwrap() > 0.0);
+    for n in [unproven, proven] {
+        let d = n.net().domain();
+        let nurbs = Surface::Nurbs(Arc::new(n.net().clone()));
+        let p = Procedural::new(BlendSurface::from(n)).unwrap();
+        assert_eq!(p.net_pad(), 0.0);
+        let face = Surface::Procedural(Arc::new(p));
+        let (lo, hi) = (d.min(), d.max());
+        let uv = Extent2d::from_bounds(lo.x, lo.y, 0.5 * (lo.x + hi.x), hi.y).unwrap();
+        let boxes = |h: &crate::hull::Hulls| {
+            (0..)
+                .map_while(|k| h.get(k))
+                .map(|c| c.bbox().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let over = boxes(&nurbs.hulls_over(&uv).unwrap());
+        assert!(!over.is_empty());
+        assert_eq!(boxes(&face.hulls_over(&uv).unwrap()), over);
+        assert_eq!(
+            boxes(&face.hulls().unwrap()),
+            boxes(&nurbs.hulls().unwrap())
+        );
+        assert_eq!(
+            face.bezier_patches().unwrap().len(),
+            nurbs.bezier_patches().unwrap().len()
+        );
+        // A point 5 above the face: the floor proves it at least 4 away, as the net's does.
+        let far = Point3::new(1.0, 1.0, 5.0);
+        let floor = face.distance_floor(far, Some(&uv), 4.0).unwrap();
+        assert_eq!(Some(floor), nurbs.distance_floor(far, Some(&uv), 4.0));
+        assert!(floor >= 4.0, "{floor}");
+    }
+}
+
 // ---- a stored net (row PF729) ----------------------------------------------------------------
 
 /// What a record stores of `n`.

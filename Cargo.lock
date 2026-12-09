@@ -584,6 +584,7 @@ dependencies = [
  "scx-stitch",
  "scx-surface",
  "scx-teeth",
+ "scx-tess",
  "scx-testkit",
 ]
 

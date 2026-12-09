@@ -115,6 +115,28 @@ pub fn fit_shared_knots<const D: usize>(
     held: &[HeldKnot],
     end_derivatives: bool,
 ) -> Result<SharedFit<D>, FitError> {
+    fit_shared_knots_spaced(members, budgets, held, end_derivatives, 0.0)
+}
+
+/// [`fit_shared_knots`] with no source knot added closer than `min_span` (in parameter) to a
+/// knot the fit already has or to an end of the domain (the pin's `fit_shared_knots_spaced`,
+/// #28389): a compact refit of a trace whose steps shrink next to its ends keeps no span
+/// under the floor but where the held knots put one. `0` adds any.
+///
+/// # Errors
+///
+/// As [`fit_shared_knots`], and [`FitError::Budgets`] for a `min_span` not finite or
+/// negative.
+pub fn fit_shared_knots_spaced<const D: usize>(
+    members: &[NurbsCurve<D>],
+    budgets: &[f64],
+    held: &[HeldKnot],
+    end_derivatives: bool,
+    min_span: f64,
+) -> Result<SharedFit<D>, FitError> {
+    if !(min_span.is_finite() && min_span >= 0.0) {
+        return Err(FitError::Budgets);
+    }
     let first = members.first().ok_or(FitError::NoCurves)?;
     if budgets.len() != members.len() || !budgets.iter().all(|e| e.is_finite() && *e > 0.0) {
         return Err(FitError::Budgets);
@@ -174,7 +196,7 @@ pub fn fit_shared_knots<const D: usize>(
     loop {
         // enough control points for the ends held: two of them at each end with the derivatives
         while p + 1 + mult.iter().sum::<usize>() < 2 * fixed {
-            if !add_middle(&inner, &mut mult, lo, hi) {
+            if !add_middle(&inner, &mut mult, (lo, hi), (lo, hi), min_span) {
                 return Ok(as_is(members, source_kv, fits));
             }
         }
@@ -234,7 +256,7 @@ pub fn fit_shared_knots<const D: usize>(
             let (Some(&a), Some(&b)) = (breaks.get(j), breaks.get(j + 1)) else {
                 continue;
             };
-            if add_middle(&inner, &mut mult, a, b) {
+            if add_middle(&inner, &mut mult, (a, b), (lo, hi), min_span) {
                 grew = true;
                 continue;
             }
@@ -326,12 +348,28 @@ fn as_is<const D: usize>(members: &[NurbsCurve<D>], kv: &KnotVector, fits: usize
 }
 
 /// Adds the source knot nearest the middle of `(a, b)` not yet in the fit (`mult` 0), once;
-/// whether one was.
-fn add_middle(inner: &[(f64, usize)], mult: &mut [usize], a: f64, b: f64) -> bool {
+/// whether one was. A knot closer than `min_span` to a knot of the fit or to an end of the
+/// domain `(lo, hi)` is not added.
+fn add_middle(
+    inner: &[(f64, usize)],
+    mult: &mut [usize],
+    (a, b): (f64, f64),
+    (lo, hi): (f64, f64),
+    min_span: f64,
+) -> bool {
     let mid = 0.5 * a + 0.5 * b;
+    // whether `u` keeps `min_span` from the fit's knots and the domain's ends
+    let spaced = |u: f64| {
+        u - lo >= min_span
+            && hi - u >= min_span
+            && inner
+                .iter()
+                .zip(mult.iter())
+                .all(|((v, _), m)| *m == 0 || (u - *v).abs() >= min_span)
+    };
     let mut best: Option<(usize, f64)> = None;
     for (i, ((u, _), m)) in inner.iter().zip(mult.iter()).enumerate() {
-        if *u > a && *u < b && *m == 0 {
+        if *u > a && *u < b && *m == 0 && (min_span == 0.0 || spaced(*u)) {
             let d = (*u - mid).abs();
             if best.is_none_or(|(_, e)| d < e) {
                 best = Some((i, d));
