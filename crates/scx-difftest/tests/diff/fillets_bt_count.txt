@@ -25,14 +25,14 @@
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#8 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#11 built - pin=built -
 13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#14 built - pin=built -
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#17 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#20 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#29 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 unsupported - pin=built geom_crossing
-13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#38 unsupported - pin=built geom_crossing
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#17 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#20 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#23 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#26 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#29 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#32 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#35 built - pin=built -
+13706-chamfer-octahedron-edges-one-after-another-mitred-d2-449#38 built truth pin=built -
 13730-fillet-g2-round-of-a-cylinder-rim-just-short-of-the-full-width-r9-99#3 built sampled pin=refused owed=TraceContraction
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49#3 built truth pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#3 built - pin=built -
@@ -55,10 +55,10 @@
 16404-fillet-foot-circle-of-an-off-centre-boss-touching-the-base-rim-r2#5 refused - pin=refused blend_face_closes_to_point
 16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682#7 built - pin=built -
 16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682#10 built - pin=built -
-16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#5 unsupported - pin=built geom_crossing
+16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#5 built - pin=built -
 16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#10 failed - pin=refused blend_corner_solve
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#7 built sampled pin=built owed=SideFaceTurn
-16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=refused geom_crossing
+16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=refused BL7n: geom_rib_needs_general
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell#3 built - pin=built -
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open#3 built - pin=built -
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built - pin=built -
