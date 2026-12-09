@@ -3528,6 +3528,81 @@ pub(crate) fn trace(
     .map(Some)
 }
 
+/// Whether `v` lies strictly inside `q`.
+fn strictly_inside(q: &Extent2d, v: Point2) -> bool {
+    v.x > q.x_min() && v.x < q.x_max() && v.y > q.y_min() && v.y < q.y_max()
+}
+
+/// The node a valley floor's end with no partner is joined to the crossing chains at (row
+/// PF2415, ruled 12-09): only where the certified enclosure `e` of the floor's end and an
+/// open crossing chain's vertex both lie in one square the trace proved a saddle about it
+/// (`abouts`, [`Cell::about`]: one node at most there). The vertex lies strictly inside the
+/// square, so the square it was traced in lies inside it too. The node is named `base` plus
+/// the square's index; `None` (the floors are refused) otherwise. A join within the floor's
+/// slack alone is not taken.
+fn node_join(e: &Extent2d, abouts: &[Extent2d], chains: &[Chain], base: usize) -> Option<usize> {
+    abouts.iter().enumerate().find_map(|(k, q)| {
+        let holds = e.is_contained_by(q, 0.0)
+            && chains
+                .iter()
+                .any(|c| c.ends.is_some() && c.verts.iter().any(|v| strictly_inside(q, v.0)));
+        holds.then_some(base + k)
+    })
+}
+
+/// Splits the crossing chains at the nodes the tangent chains' ends were joined at
+/// ([`node_join`]): at the vertex inside the node's square nearest the floor's end, both
+/// halves ending at the node, which the tangent chain shares (the pin's Crossing,
+/// Crossing, Tangent, row PF2415). The first half keeps the chain's place; the second is
+/// added after the others.
+fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d], base: usize) {
+    for t in tangent {
+        let Some(ends) = t.ends else { continue };
+        let tips = [t.verts.first(), t.verts.last()];
+        for (end, tip) in ends.iter().zip(tips) {
+            let (&Open::Node(r), Some(tip)) = (end, tip) else {
+                continue;
+            };
+            let Some(q) = r.checked_sub(base).and_then(|k| abouts.get(k)) else {
+                continue;
+            };
+            // Already split there by another floor's end.
+            if chains
+                .iter()
+                .any(|c| c.ends.is_some_and(|e| e.contains(&Open::Node(r))))
+            {
+                continue;
+            }
+            let near = |p: Point2| scx_num::fmath::hypot(p.x - tip.0.x, p.y - tip.0.y);
+            let at = chains
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.ends.is_some())
+                .flat_map(|(k, c)| {
+                    c.verts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| strictly_inside(q, v.0))
+                        .map(move |(i, v)| (k, i, near(v.0)))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            let Some((k, i, _)) = at else { continue };
+            let Some(c) = chains.get_mut(k) else { continue };
+            let Some([a, b]) = c.ends else { continue };
+            let tail = Chain {
+                verts: c.verts.get(i..).map_or_else(Vec::new, <[_]>::to_vec),
+                ends: Some([Open::Node(r), b]),
+                sag: c.sag,
+                net: c.net,
+                d2: c.d2,
+            };
+            c.verts.truncate(i + 1);
+            c.ends = Some([a, Open::Node(r)]);
+            chains.push(tail);
+        }
+    }
+}
+
 /// [`trace`] by the field path, `side` the field side and its form.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn traced(
@@ -3587,6 +3662,8 @@ pub(super) fn traced(
     let mut near = Vec::new();
     let mut spans = Vec::new();
     let mut floors = Vec::new();
+    // The squares the cells' traces proved a saddle about them (row PF2415).
+    let mut abouts: Vec<Extent2d> = Vec::new();
     // The pieces whose only answer is touches: a run of them along a curve may be a
     // tangency (research 73 §38).
     let mut touched = Vec::new();
@@ -3740,6 +3817,7 @@ pub(super) fn traced(
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+        abouts.extend(o.abouts);
     }
     // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
     // floors, follows a crossing. Its arcs link with the others' by place.
@@ -3787,6 +3865,7 @@ pub(super) fn traced(
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
         spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+        abouts.extend(o.abouts);
     }
     let mut chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
     if !spans.is_empty() {
@@ -3870,10 +3949,12 @@ pub(super) fn traced(
             touches(&out, &rest, &arcs, tol, budget, stop)?
         }
     };
+    // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
+    let base = ports.len();
     let tangent = if floors.is_empty() {
         Vec::new()
     } else {
-        valley::chains(ne, &floors).ok_or_else(|| {
+        valley::chains(ne, &floors, |e| node_join(e, &abouts, &chains, base)).ok_or_else(|| {
             let at = floors
                 .first()
                 .and_then(valley::Floor::first)
@@ -3881,6 +3962,7 @@ pub(super) fn traced(
             unresolved_at(ns.point(at), tol)
         })?
     };
+    split_at_joins(&mut chains, &tangent, &abouts, base);
     let mut traced = Traced {
         touches: found,
         ..Traced::default()

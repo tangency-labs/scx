@@ -579,20 +579,10 @@ fn a_cylinder_wall_slid_aslant_is_its_closed_form() {
     // arc's extrusion cut by a plane along it, on its exact arcs), so the four plane and rim
     // wall pairs are decided rather than refused as procedural; that line leaves the rim
     // wall's corner at the vertex at about 19 degrees and is held there (the wedge hold), no
-    // touch. Left undecided: the radial order at the vertices where every face is tangent
-    // (`Why::Precision`), ten edges.
-    assert_eq!(found.undecided.len(), 10, "{:?}", found.undecided);
-    assert!(
-        found.undecided.iter().all(|u| matches!(
-            u,
-            scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Precision,
-                ..
-            }
-        )),
-        "{:?}",
-        found.undecided
-    );
+    // touch. At the silhouette vertices, where the cylinder, the plane and the rim walls are
+    // all tangent, each pair's angle goes to zero at the edge's end; its order there is
+    // proved by its certified first-order term (row PF2437), so nothing is left undecided.
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     // `24 pi + 16 sqrt(10)` less the lens integral: about 112.80.
     let (r, h, a) = (2.0_f64, 4.0_f64, 10.0_f64.sqrt());
     let sum = PI * r * r * h + PI * r * r * 2.0 + 2.0 * r * h * a;

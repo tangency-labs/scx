@@ -38,9 +38,12 @@
 
 use std::f64::consts::PI;
 
-use scx_num::fmath::{hypot, powi};
+use scx_num::fmath::{self, hypot, powi};
 
 use super::{BUDGET, Cx, Document, NoTrace, Scratch, Settings, Stop};
+use scx_brep::op::PlainCx;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 
 /// The spandrel of a unit round: the corner square less the quarter disc.
 const SPANDREL: f64 = 1.0 - PI / 4.0;
@@ -269,4 +272,123 @@ fn ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume() {
     let (before, after) = blended(key);
     near(key, "ring", before, ring);
     near(key, "chamfered", after, want);
+}
+
+/// Edge `at` of `b`, found by walking each edge's curve (a body built here has no case key).
+fn edge_through(b: &scx_brep::Brep, at: Point3) -> scx_brep::EdgeId {
+    use scx_brep::EdgeShape;
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=400).any(|i| {
+                let t = interval.min() + interval.length() * f64::from(i) / 400.0;
+                (curve.point(t) - at).length() < 1e-2
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// `b` with the edge through `at` chamfered `d` by `d`, and its volume taken off.
+fn chamfered_off(b: &scx_brep::Brep, at: Point3, d: f64) -> f64 {
+    use scx_blend::{BlendAsk, Chamfer, Size};
+    let ask = BlendAsk {
+        edges: vec![edge_through(b, at)],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: scx_surface::blend::Section::Chord,
+    };
+    let doc = Document::default();
+    let done = scx_blend::blend(b, &[ask], &mut PlainCx::new().cx(&doc))
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    super::scx_volume(b).unwrap() - super::scx_volume(&done.done.body).unwrap()
+}
+
+/// Row PF1377, the open-chamfer end rule (ruling 12-09): the truth for a chamfer that ends on a
+/// face oblique to its edge is the chamfer's surface continued along its spine past the edge's
+/// end and cut by that face. Checked here where the closed form is simple: a box 10 wide
+/// (y) and 6 high (z), its top edge at y = 0 chamfered d x d along x, ending on the plane
+/// `x = C - A y` (the box runs from x = 0). The chamfer is a plane, so continuing it is
+/// moot, and the removed part is the triangle `y + (6 - z) <= d` along x up to the plane:
+/// `integral (C - A y) dA = C d^2/2 - A (d^2/2)(d/3)` (the triangle's first moment about
+/// y = 0 is its area times d/3). scx meets it for a plane tilted either way, and square
+/// (A = 0): 59.333333333333 for C 30, A 0.5, d 2. The pin (probe on ba1011fe0d, 12-09) removes
+/// 59.33333333333349, 59.99999999999977 and 60.66666666666652 for A = 0.5, 0, -0.5, the same
+/// closed forms to 3e-15: neither kernel sits under the rule here, so the sloped boss's gap
+/// is not in the end rule (see the D test below and 88 blend-oracles-2).
+#[test]
+fn chamfer_ending_on_an_oblique_plane_meets_the_box_closed_form() {
+    let (c, d) = (30.0, 2.0);
+    for a in [0.5, 0.0, -0.5] {
+        let pts = [[0.0, 0.0], [c, 0.0], [c - 10.0 * a, 10.0], [0.0, 10.0]];
+        let doc = Document::default();
+        let segs = (0..4)
+            .map(|i| {
+                let (p, q) = (pts[i], pts[(i + 1) % 4]);
+                scx_planar::Segment::line(
+                    scx_num::vector2d::Point2::new(p[0], p[1]),
+                    scx_num::vector2d::Point2::new(q[0], q[1]),
+                )
+            })
+            .collect();
+        let region = scx_planar::Region::new(segs, vec![], doc.resolution()).unwrap();
+        let b = scx_make::extrude(
+            &region,
+            &scx_num::frame::Frame::WORLD,
+            scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(6.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let want = d * d / 2.0 * c - a * (d * d / 2.0) * d / 3.0;
+        let got = chamfered_off(&b, Point3::new(c / 2.0, 0.0, 6.0), d);
+        near("oblique-box", &format!("removed, A {a}"), got, want);
+    }
+}
+
+/// Row PF1377, the same rule on a curved chamfer: a cylinder of radius R = 3, 6 high, cut by
+/// the wall `x = S0` (it keeps `x < S0`), its top rim's arc (from the wall round through
+/// x = -3 to the wall) chamfered 1 by 1. The chamfer is a cone about the axis; continued past
+/// the arc's ends and cut by the wall, what it takes off is
+/// `integral_{R-d}^{R} r (d - R + r) (2 pi - 2 acos(S0 / r)) dr`: at radius `r` (the cone's
+/// section is the triangle `R - r + (6 - z) <= d`) the sector of angles with `r cos t < S0`.
+/// For S0 = 1.5: 5.785717566268. scx: within 1e-14 of it. The pin (probe, 12-09): 5.785717566268.
+#[test]
+fn rim_chamfer_ending_on_a_wall_meets_the_cone_cut_by_it() {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    let (r, h, d, s0) = (3.0, 6.0, 1.0, 1.5);
+    let doc = Document::default();
+    let cyl = scx_make::cylinder(
+        &Frame::WORLD,
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let cutter = scx_make::block(
+        &Frame::new(Point3::new(s0, -5.0, -1.0), Vec3::Z, Vec3::X).unwrap(),
+        [
+            Length::from_mm(5.0),
+            Length::from_mm(10.0),
+            Length::from_mm(h + 2.0),
+        ],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_boolean::boolean(&cyl, &cutter, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let want = integral(
+        &|q: f64| q * (d - r + q) * (2.0 * PI - 2.0 * fmath::acos(s0 / q)),
+        r - d,
+        r,
+        8,
+    );
+    let got = chamfered_off(&b, Point3::new(-r, 0.0, h), d);
+    near("d-rim", "removed", got, want);
 }

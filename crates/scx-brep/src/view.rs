@@ -33,7 +33,11 @@ use crate::record::{
 };
 use crate::table::Id;
 use crate::tables::Tables;
+use scx_curve::Curve2;
+use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
+
+use crate::finish::GeometryCause;
 
 mod sealed {
     pub trait Sealed {}
@@ -531,6 +535,44 @@ impl<'a, S: Stage> Use<'a, S> {
     #[must_use]
     pub fn bound(self) -> Option<&'a Recorded> {
         self.rec.bound.as_deref()
+    }
+
+    /// The finish's checks of this one use (its ends at their vertices; its samples in the
+    /// surface's domain and lifting onto the edge; no jump across a period, the pin's
+    /// Edgeuse 7; the pole rules: no dog-leg, the pin's Edgeuse 20, and no pole inside it,
+    /// Face 24) asked with `pcurve` over `interval` offered in place of its image, under
+    /// `res`: `Err` with the cause the finish would give the use once `pcurve` is installed.
+    /// The edge, vertices, bound and face are read as they stand. The loop and face checks,
+    /// which read the use's neighbours (closure, orientation, wrap), are not asked.
+    ///
+    /// For a writer choosing among pcurves for one use, so that one the finish would refuse
+    /// is passed over for the next (the per-fit checks of the pin's
+    /// `validate_2d_uv_trim_candidate`). Over a draft, `None` while the edge's curve is not
+    /// attached.
+    pub fn offered(
+        self,
+        pcurve: &Curve2,
+        interval: Extent1d,
+        res: Resolution,
+    ) -> S::Look<Result<(), GeometryCause>> {
+        let face = self.lp.face;
+        let at = face.at;
+        let edge = self.rec.edge;
+        let checked =
+            at.t.edges
+                .get(edge)
+                .filter(|_| !at.s.is_pending(edge))
+                .map(|g| {
+                    let u = EdgeUse {
+                        geom: UseGeom::Pcurve {
+                            curve: pcurve.clone(),
+                            interval,
+                        },
+                        ..self.rec.clone()
+                    };
+                    crate::check::one_use(at.t, res, face.id, face.rec, &u, g)
+                });
+        S::look(checked)
     }
 
     /// Its fin in the edge's radial order.
