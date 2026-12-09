@@ -604,7 +604,10 @@ fn a_touching_pairs_loop_is_a_parabola_seen_from_its_nodes() {
 /// numbers put `R - |c| - 2 r_k` a rounding (`3e-15`) above zero: the square form took the
 /// pair and its walk crawled at steps of `2e-15`, without end. Within `cu`'s rounding the
 /// pair is the equality's, not the closed form's: the general method answers it, here over
-/// the whole surfaces refusing at the tangency `(0, 6, 0)`, at once.
+/// the whole surfaces, at once. The pair touches at five points, each a crossing of two
+/// branches: `(0, 6, 0)` on the torus's inner equator, and `(+-4 sqrt 3, 4, +-2)` on its top
+/// and bottom circles. `(0, 6, 0)` lies on the cylinder's seam; it was refused `Unresolved`
+/// there while the touch end's tangency came back a rounding past the seam (row PF2510).
 #[test]
 fn a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s() {
     let t = Torus::new(
@@ -641,8 +644,51 @@ fn a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s() {
         &mut Budget::unlimited(),
         &Stop::new(),
     );
-    assert!(
-        matches!(got, Err(scx_ssi::SsiError::Unresolved { at, .. }) if (at - Point3::new(0.0, 6.0, 0.0)).length() < 1e-9),
-        "{got:?}"
-    );
+    let got = got.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(got.touches.is_empty());
+    let r3 = 4.0 * 3f64.sqrt();
+    let mut truth = vec![[0.0, 6.0, 0.0]];
+    for (x, z) in [(r3, 2.0), (r3, -2.0), (-r3, 2.0), (-r3, -2.0)] {
+        truth.push([x, 4.0, z]);
+    }
+    let crossings: Vec<_> = got
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Crossing)
+        .collect();
+    assert_eq!(crossings.len(), truth.len(), "{:?}", got.nodes);
+    for t in &truth {
+        let at = Point3::new(t[0], t[1], t[2]);
+        let Some(i) = got
+            .nodes
+            .iter()
+            .position(|n| (n.point - at).length() <= 1e-5)
+        else {
+            panic!("no node at {t:?}: {:?}", got.nodes)
+        };
+        assert_eq!(got.nodes[i].kind, NodeKind::Crossing);
+        // Two branches crossing: four ends there.
+        let ends = got
+            .branches
+            .iter()
+            .flat_map(|b| match b.ends {
+                Ends::Open { start, end } => vec![start, end],
+                Ends::Closed => vec![],
+            })
+            .filter(|e| *e == End::Node(i))
+            .count();
+        assert_eq!(ends, 4, "{t:?}");
+    }
+    // On the torus (radius 8 about z, tube 2) and the cylinder (radius 2 about y = 4,
+    // z = 0) along every branch.
+    for b in &got.branches {
+        let d = b.curve.domain();
+        for i in 0..=20 {
+            let s = d.min() + (d.max() - d.min()) * f64::from(i) / 20.0;
+            let [x, y, z] = b.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            let cyl = (hypot(y - 4.0, z) - 2.0).abs();
+            let tor = (hypot(hypot(x, y) - 8.0, z) - 2.0).abs();
+            assert!(cyl <= 1e-5 && tor <= 1e-5, "{x} {y} {z}: {cyl} {tor}");
+        }
+    }
 }
