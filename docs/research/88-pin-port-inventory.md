@@ -65805,6 +65805,49 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - sampled: none. retries: none. slow-downs: none (a new function, no caller yet). solidcore bugs: none. pin-shape: none.
 - **Fix (12-06, second commit).** The first commit widened `Z` by the residual, which is not sound near the side: a side coefficient of `R_n` zeroed to its tolerance (the plane's normal rounded, `z_res`) enters `R_n` as itself, not times `λ`, so the height has a part linear in `ρ` whose quotient by `ρ²` grows without bound at the pole; and a side whose control points are one point only to the tolerance (`shift_res > 0`) is not `A + λ R` at all. Now: (i) the readings are given for exact poles only (`PoleFactor::exact`, every shifted side coefficient exactly zero; setback3's and the sphere's are); (ii) with `R` within `ε0 = residual / w_least` of `(P_x, P_y, λ Z)`, the height is `ratio ρ²` within `lean ρ`, `PlaneReading::lean = ε0 / |P + δP|`, `ratio = Z / |P + δP|²`, `along = P` widened by `ε0`; (iii) `PoleFactor::reduced_over(uv, side)` encloses `m~` from the factor's interval partials (`partials_over::<1>`), `R` widened by `ε0` and its partials by `ε1 = (2 p residual / L + ε0 2 p (w_max - w_least) / L) / w_least` (`L` the least knot span along that direction): the corner wiring's orientation and gradient on the band. Tests: the plane-reading test checks the height within `lean ρ`; new `the_reduced_normal_over_a_pole_holds_the_normal_and_its_limit` (the factor's own `m~` at 25 points of each of 32 boxes lies in the box's enclosure, along the sphere's normal, the enclosure kept from zero along it, side boxes included); new `a_pole_collapsed_only_to_the_tolerance_is_not_read_over_boxes` (one pole control point 1 ulp off: factored, neither reading given).
 - **Review conditions (coord/notes/review-pf2382-readerA.md, 12-09), where met.** In this slice: (finding 2) exact poles only, `lean` carried: `PoleFactor::slack`, `PlaneReading::lean`; (finding 3) the `q == 1` branch of `PoleFactor::at` records the dropped `n` part of the leaving direction in `z_res` (so in `residual`; for the offset this widens the residual of degree-1-across poles by that part, more correct, no other change); (finding 4) exact also requires one span across (`restrict` then copies the face's own net), test `a_pole_with_more_than_one_span_across_is_not_read_over_boxes`; (finding 6, `|P|²`) an even square (`Ranged::sqr`), test `the_plane_reading_reads_a_box_whose_direction_straddles_an_axis`; (finding 10 / binding 2) `reduced_over` takes Bernstein (B-spline difference) derivative bounds of the residual and shares the one `m~` form with `reduced` (`PoleFactor::reduced_of`; `reduced` itself forms `λ Z` from `Z`, which the error's `n` part, not a multiple of `λ`, cannot be put through). For the corner wiring (slice 3): `lean` into the tangent test's `g` and the collapsed gradient (2); `m~ . n` one sign per cell and the fan's turn under a turn on the shared-edge path (5); both faces expanded about `A` (7); every `None` cell, `|P| = 0`, `λ` bound above 1 or an off-band part not proved past the ball gives Open, with a test (8); `widest` kept on its path, PF2295 elbow tests rerun (9).
+## corner-rim-1 slice 1 as built (12-09, area-corner-rim-1): PF1858 two-rim corner from the exact edges
+
+- Case: beads of different legs round the block's outside foot corner (`scx-weld` beads
+  `beads_of_different_legs_round_an_outside_corner_blend_their_sections`, the pin's Q06
+  wrap). The bead's cap plane meets the blended wrap's NURBS crown along two of the crown's
+  rims (the section's and the axis's), which meet at the bead's top corner, where the plane
+  is tangent to the crown. Brett 12-08: a proper two-rim corner solve, no loosening of the
+  rim span's bar of an eighth of the tolerance.
+- Why it stalled: in the corner square `g = g0 + d h0 + d e H` (`zeros::off_corner`), every
+  zero lies within `sqrt(eps)` of one edge or the other, `eps = (|g0| + |h0|) / min |H|`.
+  `g0` and `h0` were bounded by the field's rounding (7e-14 and 1.4e-13, of the size of
+  the net's coordinates, about 40), while `H` is of the order of the square's side squared,
+  so the blur `sqrt(err / |H|)` was about 5.6e-6 mm in space at every level, over the bar.
+- scx now: the bound comes from the edges themselves, exactly. A plane's field is linear in
+  the net, `Z . (H - O W)` per control point, so its coefficients along the piece's edge are
+  summed exactly (`Implicit::plane_edge`, `scx_num::expansion`), with none of the field's
+  rounding. A square's coefficients on its piece of that edge are convex combinations of
+  them, so the exact field's `g0` is bounded by them at every level, and `h0` (whose
+  coefficients are `n / (i + 1)` times differences along the other edge) by `2 n` times the
+  other edge's. `Rules::edge_exact` hands them to `Cell::corner_spans` where the cell
+  carries the piece's field as made (`FieldRules::plain`, not a square made again about its
+  middle); `off_corner` takes the smaller of each bound. The bar is unchanged.
+- On the case: one corner's edges lie exactly in the plane (exact bounds 0, rounded up to
+  underflow), the other's within 8.9e-16 and 0; the double quotient's root is 1.2e-8 of the
+  piece (rounded field alone: 1.8e-7 and 3.3e-7), and `corner_spans` answers the whole
+  piece at level 0 instead of stalling at the floor.
+- Volumes match the pin's (its `bead_body`, legs `[6, 4]` and `[4, 6]` on the second
+  edge): 647.123889803847 and 638.840704496667, to 1e-8 relative.
+- Tests: scx-weld `beads_of_different_legs_round_an_outside_corner_blend_their_sections`
+  un-ignored, now also against the pin's volumes; scx-ssi
+  `exact_edges_bound_a_tangent_corner` (the corner bound on the rounding alone, with exact
+  edges at 0 and at 1e-17, and a looser exact bound keeping the rounding's) and
+  `a_planes_field_along_an_edge_is_bounded_exactly` (against `scx_testkit::rat` over the
+  tilted plane forms and both nets; 0 along an edge lying in the plane; `None` for the other
+  kinds). No pin test: the pin has no different-legs wrap test (its Q06 tests are equal
+  legs, already ported). Removed: none.
+- Ledger: no rows (scx's own field trace; the pin marches this curve).
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: added work: one exact sum per control point of two edges (a few expansions)
+  per corner square that reaches `corner_spans`, only where both edges are rim runs. Op-only
+  instructions:u (one pinned core, best of 3, weld call only): legs `[6, 4]` scx 3,360.9M
+  vs pin 2,530.2M (1.33x); legs `[4, 6]` scx 343.6M vs pin 3,249.5M (0.11x). Both refused
+  on main before this slice. Corpus case-cost: not run (per gate batch, by the coordinator).
 
 ## blend-station-3 slice 1 as built (12-06, area-blend-station-3-1): BS2-2's cost, 3374 #15's check, a canal surface about a curved core
 

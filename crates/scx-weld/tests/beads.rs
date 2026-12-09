@@ -598,19 +598,22 @@ fn beads_round_an_outside_corner_are_one_wrapped_weld() {
 /// Beads of different legs round the block's outside foot corner wrap too (the pin's Q06, its
 /// blended revolve): the wrap's section blends from one bead's into the other's, and lies
 /// between the two sections' own quarter revolves. Each leg in turn: the wall's, then the
-/// floor's. Ignored: the wrap is built, but the Boolean does not join it to the beads yet
-/// (`PF1858`: a bead's cap plane is tangent to the wrap's crown at its corner, where both rim
-/// edges lie on the plane; the rounding blurs that corner to about 5.6e-6 mm, over the rim
-/// span's bar of an eighth of the tolerance).
+/// floor's. A bead's cap plane is tangent to the wrap's crown at its corner, where both rim
+/// edges lie on the plane (row PF1858): the corner is read from the edges' exact distance
+/// from the plane, not the field's rounding, which blurs it to about 5.6e-6 mm. The volumes
+/// are the pin's for the same welds (its `bead_body`, legs `[6, 4]` and `[4, 6]` on the
+/// second edge: 647.123889803847 and 638.840704496667).
 #[test]
-#[ignore = "PF1858"]
 fn beads_of_different_legs_round_an_outside_corner_blend_their_sections() {
     let p = block_on_plate();
     let a = edge_at(&p, [50.0, 40.0, 10.0]);
     let b = edge_at(&p, [40.0, 50.0, 10.0]);
     let flat = 0.5 * LEG * LEG;
     let q = core::f64::consts::FRAC_PI_2;
-    for other in [joint(b, LEG, 4.0), joint(b, 4.0, LEG)] {
+    for (other, pin) in [
+        (joint(b, LEG, 4.0), 647.123_889_803_847),
+        (joint(b, 4.0, LEG), 638.840_704_496_667),
+    ] {
         let ws = run_welds(&p, &[joint(a, LEG, LEG), other], Crown::Flat).unwrap();
         let [w] = &ws[..] else {
             panic!("{} welds", ws.len())
@@ -624,6 +627,7 @@ fn beads_of_different_legs_round_an_outside_corner_blend_their_sections() {
             ends.iter().copied().fold(0.0, f64::max),
         );
         assert!(blended > lo && blended < hi, "{lo} {blended} {hi}");
+        close_to(volume(w.body()), pin, 1e-8);
     }
 }
 

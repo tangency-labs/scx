@@ -450,6 +450,16 @@ impl Rules for FieldRules<'_> {
         wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
+    /// A plane's field along the piece's edge `k`, summed exactly over the net's control
+    /// points there ([`Implicit::plane_edge`]), where the cell carries the piece's field as
+    /// made.
+    fn edge_exact(&self, k: usize) -> Option<f64> {
+        if !self.plain {
+            return None;
+        }
+        self.form.plane_edge(self.net, k)
+    }
+
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
     }
