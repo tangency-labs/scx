@@ -69694,6 +69694,57 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+
+## check-pole-read-3 slice 1 as built (12-06): PF2515 + PF2503, rig 1207 F7/F10 decided
+
+Beyond the pin (scx-check's corner balls have no pin counterpart; the pin's `Body::check(All)` on
+b16 reports 0 failures, and truth is clean: both kernels join F7/F10 within the G1 target). No
+ledger rows move.
+- PF2515 (from check-pole-read-2, squashed in): `PoleFactor::leaning_pole_factors` (a fan leaning
+  off its plane by micro-radians, carried in the residual) and `PoleFactor::reduced_about_corner`
+  (`m~ = ±R_t x W` with `R_t` expanded about the cell's corner on the collapsed side, exact where
+  the leaving directions stop turning). `corner::pole_read` meets the middle and corner forms and
+  reads every cell of F10's band at every reach up to 0.119. The pin's `smooth_pole_boundary`
+  gamma(64) rejects F10's pole, so the reader goes past the pin (12-09 PF2503 ruling: a certified
+  bound read from the net, no tolerance raised).
+- PF2503 band change (a): `band.rs` also takes a band proved only by dropping failing end pieces at
+  a smooth joint that ends where a face's NURBS side collapses to the vertex and
+  `corner::pole_at_foot` reads it (`refused_unbanded || at_pole()`, both sites; new
+  `corner::pole_side_at`, read lazily and only when a Failing verdict comes up). The dropped runs end
+  at the corner balls at V10 and V12. CI on the first version, `|| smooth` at every smooth joint,
+  failed `touching_flat::a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii` at r 11
+  (sphere ball F29/F30 refused, where main's whole ask decided it). The narrowing is decided up front
+  from the geometry; it is not a retry.
+- Why edge_ball declined edge 21 at both ends: its band bound `acc (1 + 2 g)`, `g` the larger
+  face's `sqrt(1 + |grad h|^2)`, is at least `3 acc`; with the trims measured within 3.33e-6 that is
+  0.999 of the 1e-5 allowance, so V12 missed by 0.3% (g 1.0063) and V10 by far (g 288: F10's
+  gradient read at its pole). F10's true normal turns 41 degrees about its pole within about 1e-4 mm
+  (point normals in the pole frame: gradient 0.88 along the end edge it shares with the face across
+  edge 26, falling to 0.02 at 2.7e-3 mm along edge 21), so even an exact reading of F10 gives
+  `g >= 1.33` there. The corner cells' bound of 225 comes from `m_0`'s `x` term (±0.011 against an
+  `n` part of 5e-5): `R_t`'s `n` slack, the zeroed lean coefficients bounded by `2 p residual / L`
+  (p = 10).
+- Fix (corner.rs `edge_ball`, module doc "A shared edge decides its own band"): a point of both
+  faces over the band is within `acc` of `E`'s projection in the plane (past that, it is outside one
+  face's trim) and within `acc (1 + 2 G)` of `E(s)`'s height, using a trim point at the same
+  parameter `s` (the measured and recorded bounds both bound `|S(p(s)) - E(s)|` at every `s`). So
+  the bound is `acc sqrt(1 + (1 + 2 G)^2)`, with `G` the lesser of the two faces' gradient bounds,
+  because the point lies on both graphs. The centred slope takes the lesser of the two faces too.
+  At V10 the lesser is F7's (slope 1.0054), and at V12 slope 1.0017: both balls are proved.
+- Test: `t_rig::rig_1207_together_corner_rims_are_decided` now expects no refusal and nothing
+  undecided (it expected the one F7/F10 refusal). Removed: none in this slice. The check-pole-read-2
+  part removed the two pole_factor tests "not read over boxes" on purpose, replacing them with "read
+  within its spread" and "read within the insertion bound".
+sampled: none. retries: none. slow-downs: SD281 (instructions:u, best of 3, one pinned core,
+against main 58f5f8ff). `rig_1207_together_corner_rims_are_decided` (round + check) went from 58.63G
+to 132.36G (2.26x; 132.42G re-taken after the `at_pole` narrowing): main refused F7/F10 at its first whole ask, and the branch decides the pair. In
+the branch profile the SSI asks over the dropped runs and the rest of the band take about 25-30%,
+band `fitted` / `image_tangent` about 10%, and `corner::local` + `pole_read` about 2-4%. The other
+rig 1207/1525 tests moved by +0.01% or less. The scx-check `cross::corner::` unit tests went from
+429.8M to 593.1M (+38%), from the corner-form pole reading. The band change can take more
+dropped-run bands at smooth joints elsewhere, which means more corner balls and asks there; the
+coordinator's case-cost run measures it. The `// perf: SD281` comment at band.rs's failing-band site
+is in. solidcore bugs: none. pin-shape: none.
 ## bool-pin-gaps-7 port slice 1 as built (12-06, area-bool-pin-gaps-7-1): a NURBS revolution against a coaxial cylinder (PF2241)
 Truth: the pin test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` (six captured calls)
 cuts a block whose bore is a cylinder r = 18 with a tool whose face 1 is an exact 3x3 rational revolution about the
