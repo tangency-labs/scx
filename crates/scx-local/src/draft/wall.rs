@@ -29,7 +29,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Resolution;
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -41,6 +41,12 @@ use crate::error::{LocalDefect, LocalError};
 /// How far past the face's own span of heights the wall is built, as a fraction of that
 /// span, at each end (the pin's `WALL_MARGIN`).
 pub(super) const WALL_MARGIN: f64 = 0.125;
+
+/// The drafted wall's net is certified within this fraction of the zone of the wall (the
+/// pin's `wall_target`, `0.1 * zone_tol_3d`). A wall is a face's own surface after the draft,
+/// held as its net, so the net's distance from the drafted surface is what the drafted
+/// body's measures miss by (row `PF2557`).
+pub(super) const WALL_TARGET: f64 = 0.1;
 
 /// How a drafted face's rulings stand, for the smooth edges between it and a drafted wall
 /// ([`given_edges`]).
@@ -128,7 +134,9 @@ impl Lean {
 
 /// The drafted wall of a face on `net` (module docs), its outward sense `out` (+1 where the
 /// net's normal points out of the material): the wall's certified net as the new surface,
-/// how it moved, and its lean.
+/// how it moved, its lean, and the net's certified bound from the wall (the replace's fit
+/// accuracy, as an offset's net carries its bound from the exact offset, row `PF2557`;
+/// `None` for a bound of 0).
 ///
 /// # Errors
 ///
@@ -143,7 +151,7 @@ pub(super) fn wall_draft(
     d: &Pull,
     face: FaceId,
     res: Resolution,
-) -> Result<(Surface, Move, Lean), LocalError> {
+) -> Result<(Surface, Move, Lean, Option<Accuracy>), LocalError> {
     let not_swept = || LocalError::from(DraftRefusal::NotSweptAlongPull { face });
     let straight = |axis| net.degree(axis) == 1 && net.knots(axis).len() == 4;
     let swapped = if straight(ParamAxis::V) {
@@ -235,14 +243,22 @@ pub(super) fn wall_draft(
         ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
         e => defect(e),
     };
-    let wall = DraftWall::new(&generator, range, p, slope, heights, res.approx()).map_err(folds)?;
+    let wall = DraftWall::new(
+        &generator,
+        range,
+        p,
+        slope,
+        heights,
+        res.zone() * WALL_TARGET,
+    )
+    .map_err(folds)?;
     if let Fold::Undecided { .. } = wall.fold() {
         return Err(DraftUnsupported::WallUndecided { face }.into());
     }
     let surface = Procedural::new(wall).map_err(folds)?;
-    if !matches!(surface.proof(), NetProof::Certified { .. }) {
+    let NetProof::Certified { bound } = surface.proof() else {
         return Err(DraftUnsupported::WallNotCertified { face }.into());
-    }
+    };
     Ok((
         Surface::Nurbs(Arc::clone(surface.shared_net())),
         Move::Wall,
@@ -251,6 +267,7 @@ pub(super) fn wall_draft(
             range,
             slope,
         },
+        Accuracy::new(Length::from_mm(bound)),
     ))
 }
 

@@ -70985,7 +70985,21 @@ halved, 98% of them already within it. The cell holding the error had a rank of 
   about 40 degrees, offset by 1.5: 27 by 27 spans by ranks, 26 by 16 by leads; the biquadratic, offset by 0.3: 23
   by 23 by ranks, 18 by 18 by leads; certified within the aim either way). Slice 1's twisted patch goes from 17 by
   50 to 17 by 33.
-- Open: `offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends` is refused with these
-  knots (`Replace(Section { edge 10, Unresolved at (98.0, -80.0, 92.0), size 2.8e-4 })`, the general intersector
-  undecided where the tube's and the flare's offset rounds meet near tangent); it builds with the pair's knots.
-- retries: none. slow-downs: star14 +0.3%, rail +0.4%, l3495 +0.7% (other knots, no added work per cell; declared). sampled: none. solidcore bugs: none. pin-shape: none.
+- The tube-flare shell (`offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends`) and
+  the slot loft (`shell_slot_loft`) were refused with these knots on the base before OFC3-2 (PF2548: a gap span off
+  the surfaces keeps its node's bound); on it, both build.
+- The spline plate's draft (`pin_move_pm1_4c::a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch`, the
+  pin's #26774) missed its closed form by rel 1.13e-9 with these knots (bar 1e-9; 9.8e-10 before). Measured, the
+  closed form holds (the plate and the plate with bosses meet it at 1e-9), and each drafted wall's net was within
+  its certified bound of the drafted surface both ways (bounds 4.7e-6 to 5.0e-6; net from definition 0.4e-6 to
+  3.4e-6 before, 1.1e-6 to 3.6e-6 after, worst at the wall's top row). The bound was the aim: scx fitted a wall to
+  half the zone (`Resolution::approx`), the pin to a tenth of it (`wall_target`, its rows to a quarter of that),
+  and the pin's own test of the case meets its bar at rel 7.2e-12. A drafted wall now aims at the pin's tenth of
+  the zone (`draft::wall::WALL_TARGET`), and its certified bound goes to the replace as an offset's net's does
+  (`Work::fits`, PF2557; the draft passed none). That is a tighter aim on one surface kind, the pin's own; no bar,
+  tolerance or retry moves.
+- Cost of the draft's tighter aim (scx-offset's 45 draft tests, instructions:u on one pinned core, main 19809f2882
+  -> this branch): 890.2G -> 916.7G (+3.0%), all of it in the two spline walls, the only drafted NURBS walls in the
+  suite: `a_spline_extrusions_side_drafts` 41.7G -> 61.6G (+48%), the spline plate 18.5G -> 25.2G (+36%); every other
+  draft test unchanged to 0.1%. scx-local's draft tests 0.848G both ways.
+- retries: none. slow-downs: star14 +0.3%, rail +0.4%, l3495 +0.7% (other knots, no added work per cell; declared); a drafted spline wall +36% to +48% (the pin's aim, five times tighter; declared). sampled: none. solidcore bugs: none. pin-shape: none.
