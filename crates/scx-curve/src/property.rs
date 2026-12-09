@@ -35,8 +35,9 @@
 //! with culls by box for some properties; a zero between guesses that no guess reached was
 //! missed, and a stretch on which the property is zero was found only when three guesses
 //! landed on their own start. Here every zero is in an answer, and every answer holds one or
-//! cannot rule one out. One unit of the [`Budget`] for each piece looked at; the [`Stop`] is
-//! polled at the same place.
+//! cannot rule one out. One unit of the [`Budget`] for each piece looked at, more for a
+//! NURBS curve of high degree (`piece_units`, PF2125); the [`Stop`] is polled at the same
+//! place.
 
 use core::fmt;
 use core::ops::{Add, Div, Mul, Neg, Sub};
@@ -733,6 +734,30 @@ pub(crate) fn charge(budget: &mut Budget, stop: &Stop) -> Result<()> {
     stop.check().map_err(|_| PropertyError::Stopped)
 }
 
+/// The units one piece enclosure of `curve` costs in the property searches
+/// ([`Curve::property_zeros`], [`Curve::least`], [`Curve::greatest`] and the shape check's
+/// speed pieces): `ceil((p + 1)^2 / 16)` for a NURBS curve of degree `p` (1 up to degree 3, 3
+/// at 5, 7 at 9), 1 for any other kind. An enclosure's work grows about as the square of the
+/// order (measured: 20, 41 and 104 us a piece at degrees 3, 5 and 9 for a rational curve), so
+/// a unit costs about the same at every degree and the budget bounds the search's time
+/// (PF2125: a degree-9 edge's radius search took 56 us a unit, about 940 s under 2^24; the
+/// measured figures are in [`Budget`]'s doc).
+pub(crate) fn piece_units(curve: &Curve) -> u64 {
+    match curve {
+        Curve::Nurbs(n) => {
+            let order = n.degree() as u64 + 1;
+            (order * order).div_ceil(16).max(1)
+        }
+        _ => 1,
+    }
+}
+
+/// [`charge`] of `units` units.
+pub(crate) fn charge_units(budget: &mut Budget, stop: &Stop, units: u64) -> Result<()> {
+    budget.charge(units).map_err(PropertyError::Exhausted)?;
+    stop.check().map_err(|_| PropertyError::Stopped)
+}
+
 pub(crate) fn tolerance(tol: f64) -> Result<f64> {
     if tol.is_finite() && tol > 0.0 {
         Ok(tol)
@@ -1029,8 +1054,9 @@ impl Search<'_> {
     ) -> Result<()> {
         // Right halves wait under left ones, so the zeros come out in order.
         let mut stack = vec![(a, b)];
+        let units = piece_units(self.curve);
         while let Some((lo, hi)) = stack.pop() {
-            charge(budget, stop)?;
+            charge_units(budget, stop, units)?;
             let e = self.over(lo, hi);
             if !self.touch_within(e.touch) {
                 continue;
@@ -1207,6 +1233,7 @@ fn extreme(
     if !measure.defined() {
         return Err(PropertyError::Tolerance { tol: f64::NAN });
     }
+    let units = piece_units(curve);
     let cuts = pieces(curve, over)?;
     if matches!(measure, Measure::Curvature)
         && let Some(cusp) = stops(curve, &cuts, greatest)?
@@ -1255,7 +1282,7 @@ fn extreme(
         if w.bound >= incumbent - gap {
             break;
         }
-        charge(budget, stop)?;
+        charge_units(budget, stop, units)?;
         let (g, slope) = enclose(w.lo, w.hi);
         let mid = 0.5 * w.lo + 0.5 * w.hi;
         meet(mid, point(mid, w.a, w.b), &mut best);

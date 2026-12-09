@@ -62,9 +62,10 @@ fn within<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// less than the tolerance there, as it does where a rail has left its face (row `PF1087`),
 /// or sooner, once the step there taken for every span the cap still allows falls short of the
 /// leg's limit (SD46 slice 2). The chamfer fit builds in under 25,000 units and the round fit
-/// in under 35,000; with the first stop alone they spent about 48,000 and 60,000, and marched
-/// to the 65,536-span cap at both ends about 550,000.
-const FIT_BUDGET: u64 = 40_000;
+/// in under 41,000 (since a survey cell of a surface pair costs a unit, PF2125; under 40,000
+/// before); with the first stop alone they spent about 48,000 and 60,000, and marched to the
+/// 65,536-span cap at both ends about 550,000.
+const FIT_BUDGET: u64 = 48_000;
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
