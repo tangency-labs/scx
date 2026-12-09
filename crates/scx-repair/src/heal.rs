@@ -92,6 +92,7 @@ use scx_surface::{Bracket, Plane, Surface};
 
 pub use self::ends::EmptyPieces;
 use self::ends::Reshaped;
+pub(crate) use self::ends::{moved, on_plane, trim};
 pub use self::into::squeezed_into;
 use crate::error::{HealCause, RepairCause, RepairDefect, RepairError};
 use crate::sliver::{Apart, Collapse, Side, Sliver, apart, keep_first, lift_line, side, slivers};
@@ -257,7 +258,7 @@ fn norm(v: Vec3<Ivl>) -> Option<Bracket> {
 }
 
 /// The enclosed distance between two stored points; `None` when it overflows.
-fn distance(p: Point3, q: Point3) -> Option<Bracket> {
+pub(crate) fn distance(p: Point3, q: Point3) -> Option<Bracket> {
     norm(ivl3(p) - ivl3(q))
 }
 
@@ -378,7 +379,7 @@ fn enclosed_distance(curve: &Curve, interval: Extent1d, p: Point3) -> Option<Bra
 /// The pcurve of the line from `e0` along `dir` on `plane` (its projection over `[0, 1]`)
 /// and the larger of its lift's gaps from the line at its two ends; `None` when it
 /// overflows. The gap is affine in the parameter, so the larger end bounds it everywhere.
-fn lift(plane: &Plane, e0: Point3, dir: Vec3) -> Option<(Line2, Bracket)> {
+pub(crate) fn lift(plane: &Plane, e0: Point3, dir: Vec3) -> Option<(Line2, Bracket)> {
     let f = plane.frame();
     let (o, x, y) = (f.origin(), *f.x(), *f.y());
     let uv = |e: Point3| {

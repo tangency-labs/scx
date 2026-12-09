@@ -17,7 +17,7 @@ pin_tests/pt-04136fc9590ea6cf#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-044fbd40dc961d04#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-04579b29400eeeb0#0 built pin=built -
 pin_tests/pt-046b94d1c25d1fdc#0 built pin=built -
-pin_tests/pt-048a595ecfc17bc3#0 failed pin=built build
+pin_tests/pt-048a595ecfc17bc3#0 built pin=built -
 pin_tests/pt-04b5897d7ade57bd#0 built pin=built owed=TangentContact
 pin_tests/pt-04ce581dd55233d1#0 built pin=built -
 pin_tests/pt-04f2e97c27b221dd#0 built pin=built -

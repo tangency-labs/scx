@@ -1376,20 +1376,11 @@ fn the_front_edge_of_a_round_beside_a_cubic_wall_rounds_as_the_pin() {
         let (tol, stop) = (doc.resolution().approx(), Stop::new());
         plan(&once, &ask, tol, &mut Budget::unlimited(), &stop)
             .unwrap_or_else(|e| panic!("{r}: {e:?}"));
-        // across the seams the crossing is certified on the net's iso line: the ball would
-        // roll on along the wall's upright edge, which no ask names
+        // across the seams the crossing is certified on the net's iso line, on the End's
+        // plane: the cap cuts the rail there and nothing rolls on (row PF2414)
         let across =
             scx_blend::plan_across_seams(&once, &ask, tol, &mut Budget::unlimited(), &stop);
-        assert!(
-            matches!(
-                across,
-                Err(scx_blend::PlanError::Trace {
-                    cause: scx_blend::TraceError::ContinuesTangentially { .. },
-                    ..
-                })
-            ),
-            "{r}: {across:?}"
-        );
+        assert!(across.is_ok(), "{r}: {across:?}");
         let got = rounded(&once, &[front], r)
             .unwrap_or_else(|e| panic!("{r}: {e:?}"))
             .done
