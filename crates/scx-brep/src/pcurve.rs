@@ -59,7 +59,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -1648,21 +1648,26 @@ fn standing_off(
     let fine = zone / 64.0;
     // A surface held by its definition is read through its net, so no bracket of its gap is
     // narrower than the net's recorded bound on either side. Where that is past the width asked
-    // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
-    // lets nothing further off through. A surface whose gap is read by its own formula
-    // (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
+    // for, `pcurve_edge_gap` asks the width of the net's own gap, so a straddling bracket ends
+    // at most `fine` plus twice the bound wide (row PF1648; asking that sum here as well
+    // widened it twice, row PF2504), and only a gap proved within the reach is taken: the
+    // wider bracket lets nothing further off through. A surface whose gap is read by its own
+    // formula (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
     if let Surface::Procedural(p) = surface
         && p.exact_net().is_none()
         && !p.gap_by_definition()
         && 2.0 * p.bound() > fine
     {
-        let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
+        let reach = zone.max(re);
         let mut gap = search(Aim::Decide {
             allowance: zone,
-            width,
+            width: fine,
         })?;
-        if gap.upper() > reach && gap.lower() <= reach && gap.width() > width {
-            gap = search(Aim::Width(width))?;
+        // The widest bracket a search to `fine` ends at through the net, rounded as
+        // `pcurve_edge_gap` widens the aim.
+        let ends_at = round_up(fine + round_up(2.0 * p.bound()));
+        if gap.upper() > reach && gap.lower() <= reach && gap.width() > ends_at {
+            gap = search(Aim::Width(fine))?;
         }
         return if gap.upper() <= reach {
             Ok(Length::from_mm(gap.upper()))
