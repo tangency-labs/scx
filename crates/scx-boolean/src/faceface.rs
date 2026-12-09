@@ -868,8 +868,17 @@ fn judge(
             // The samples read the piece along the edge; the certificate proves it (the pin's
             // `classify_edge_interval`). Where it does not close, the pin classifies the
             // piece by its midpoint against the face, which reads it on the boundary too: the
-            // verdict stands, owing the proof.
-            let owing = match runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)? {
+            // verdict stands, owing the proof. A stage-2 span placed by its feet on a revolved
+            // face is proved by its feet, where the kinds give the closed form (PF2549,
+            // [`foot_runs_along`]); the route is chosen from the kinds and the placement before
+            // either proof is tried, so neither stands in for the other.
+            let proof = match read
+                .and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc))
+            {
+                Some(proof) => proof,
+                None => runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)?,
+            };
+            let owing = match proof {
                 RunProof::Proved => None,
                 RunProof::Retried => Some(&ix.retried),
                 RunProof::Unproved => Some(&ix.runs),
@@ -911,6 +920,50 @@ fn on_face(
     }
     // the surface only: the face's boundary is not read here
     Ok(surface_foot(of.face, of.side, p, budget, stop)?.1)
+}
+
+/// Whether the feet of a stage-2 span lying on `side`'s face (the first of `faces` of that side,
+/// which `on_face` placed its samples on) that holds the rim edge `e` run along `e` within the
+/// edge's coincidence ([`crate::foot_along`]): the verdict the feet gave, proved in closed form
+/// for a line or circle piece against a parallel circle of a cylinder, cone, sphere or ring
+/// torus. `None` where the kinds or the placement are not that proof's (the face, the edge or
+/// the piece; an edge that is no parallel of the face's surface), decided before the bound is
+/// read: [`runs_along`] proves those in space.
+///
+/// PF2549: pt-25c28c24 (a bore's rim 1.25e-5 inside a clipped sphere's rim, its foot 7.5e-6
+/// along the sphere from it) and pt-668ff33a (a line tangent to a fillet's rim arc, its end
+/// 2.5e-5 off the cylinder, its foot on the rim) stand farther than the coincidence from the
+/// rim in space, so the paired path did not close, though their feet are on the rim.
+fn foot_runs_along(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    acc: Option<Accuracy>,
+) -> Option<RunProof> {
+    let of = faces.iter().find(|o| o.side == side)?;
+    if !of
+        .face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .any(|u| u.edge().id() == e)
+    {
+        return None;
+    }
+    let ed = ops.of(side).edge(e)?;
+    let EdgeShape::Curve {
+        curve: edge,
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    let [v, w] = ed.ends();
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    crate::foot_along::foot_along(of.face.surface(), curve, t, edge, *interval, v == w, reach)
+        .map(along)
 }
 
 /// A straight piece with both ends at points the merge holds on one straight boundary edge `e`

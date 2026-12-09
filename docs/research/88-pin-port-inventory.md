@@ -70634,6 +70634,25 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
 
+## PF2065 as built (12-09, area-recognize-normal-1): a recognised surface takes the given normals' proved side
+
+- Cause: `scx_surface::recognize` oriented its result by the given normal at one point, the middle of the extent, and only by its sign. SolidCraft's #26882 (0.078 x 0.058 x 0.0104, file uncertainty 0.01) has side bands that are vertical extruded rational cubics 0.010368 tall. The horizontal plane through their middle is within 0.0052 of every point, so it was proved within the stated 0.01 and replaced faces whose normals are horizontal everywhere, a quarter turn from the plane's.
+- Fix: `recognize/agree.rs`. After the certificate proves a candidate, the sign of `N . F` is proved over the whole extent (on the levelled, restricted net the certificate read), where `N` is the given `S_u x S_v` enclosed per piece (`normal_direction_over`) and `F` is a positive multiple of the recognised kind's forward normal at the foot of every point of the piece's certified box. The extent is cut at the net's knots, and pieces are quartered up to `ANGLE_SPLITS` (8, the pin's constant from `normal_angle`). All pieces positive keep the surface, all negative reverse it, and anything else refuses the candidate, as an unproved certificate does, so the next kind is tried. No angle bound is used, only the sign. Along an exactly collapsed side (a pole, `Surface::collapse` at reach 0), the direction comes from the mean-value form (`S_uv x S_v` or `S_u x S_uv`, `swept_jet_over`). The same check replaces the midpoint orientation in `recognize_revolution`. The cone closed form (cone to plane or cylinder) is unchanged: its sign is analytic, `|k| cos > 0` on the cone's own domain.
+- Stated exceptions, each now an unproved site with an Owed tag (ruled 12-09; `Recognized::owed` records the ones that applied, `Side::owed` inside `agree::opposed`): `Owed::UnreadSpan` (181): a knot span no wider than the rounding of its parameter range (a face box rounded outward past a net's end, `iso_line::a_flat_revolution...`: a span of width 7.8e-303) is not read while a wider span exists on its axis, its enclosures being infinite. `Owed::SingularPiece` (180): a last-split piece whose forward box lies no farther from zero than it is wide is not counted. That piece's points come as close to the kind's own singular set (a cone's apex at the given's pole, the axis a nearly horn torus touches) as the piece is wide, so no box separates the directions there. This never arises for a plane, so the #26882 class is fully proved. (Existing tests `a_cylinder_or_cone_starting_past_its_frames_x_axis...` with the apex cone, and `hard_tori...` with the nearly horn torus, need it.) Test `the_side_proofs_unread_pieces_are_recorded`: a band's plane owes nothing; an apex cone over three ranges owes exactly `SingularPiece`.
+- Effect: the #26882 band (and a half-circle band on its diameter, either way round) is no longer the plane. The plane is refused, and the band is the sphere through its arc, deviation 0.0012, with normals that agree with the band's within its turn of latitude.
+- Sweep of the other callers: every caller goes through `recognize` / `recognize_revolution`, so all are covered (scx-step geom, scx-blend flat/still/runout/stand_in, scx-bodyq measure/face_surface/prism, scx-hlr, scx-local, scx-offset holes, scx-surface extend/shape, scx-weld). The prism comment that cited the midpoint rule is updated. A separate one-point orientation remains outside recognize: `scx-import-sc build/geom.rs form_normal_opposes` orients the record's exact surface by its NURBS form's normal at the form's middle. It is not a recognised replacement, so it is left alone and reported.
+- Tests: `recognize::a_band_shorter_than_the_accuracy_is_not_the_plane_across_it` (the file's band #27982 and two half-circle bands; none may be the plane; normals checked at a 9 x 9 grid). It fails on main, where each band is the horizontal plane. `cone_thresholds` also checks a reversed steep cone band's plane. Removed: none.
+- Cost (12-09, instructions:u, release difftest, main f7a0bc05a3 vs branch, whole-test runs pinned to P cores; two repeats agree to 0.01%, so one count per side is the count; no op-only switch exists in these tests, so each figure includes volume and checks): booleans_corpus_progress 2813.5G -> 2817.2G (+0.13%); step_replay_count 6.689G -> 6.693G (+0.06%); rig_corpus_progress (slow list skipped) 8988.2G -> 9084.9G (+1.08%). Per case (rig, one process each, fixed process cost subtracted), cases over 2%: `booleans/23062-notch-through-thin-round-on-large-half-torus` 168.77G -> 251.45G (+49.0%, 71% of the whole rig rise); `shell/25733-shell-pocket-rim-round-crossed-by-a-patterned-pocket` 1.20G -> 1.69G (+40.7%); `fillets/1080-chamfer-sloped-basin-1-mm-rim-half-its-width` 0.32G -> 0.39G (+20.1%); `ladder/09-shells-and-offsets/011-part-shell` 71.34G -> 75.31G (+5.6%); `fillets/1080-fillet-sloped-basin-1-mm-rim-r0-5` +4.4%; `shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge` +4.1%. Cause (23062, counted with a temporary probe): one `agree::opposed` call on a torus (thin tube on a large major radius) made 697,512 pieces, 6,328 decided and 691,184 singular at the last split (`Piece::Singular` at depth 8, `Owed::SingularPiece`): a piece's forward box `|r| w - R r` is wider than the field is long until the piece is under about minor/major of the extent, so every piece splits to the limit and is then not counted. Not a quick fix: splitting less would widen the unproved set past the ruled exception. Filed as an SD row (P late): prove the torus sign from the foot-on-core parametrisation, or stop splitting where the given normal's box already agrees with the field's box direction.
+- sampled: two sites, both in `crates/scx-surface/src/recognize/agree.rs` `opposed` (pin method: none, scx's own recognizer, SU7). `Owed::SingularPiece` (180) at the last-split `Piece::Singular` arm; cases: the apex cone and nearly horn torus pieces of `recognize` tests (no corpus case lands on it: no count-file line owes it, as `Recognized::owed` is not yet read by a caller). Proof owed: the sign over such a piece from the kind's own structure (given normal against the direction toward the singular point, mean-value form at it). `Owed::UnreadSpan` (181) at the `keep` filter; case: a face box rounded past a net's end (`iso_line::a_flat_revolution...`). Proof owed: an enclosure of the given normal over a sub-eps span, or that its normal is the limit from the adjacent wide span. Not attempted here: both proofs are new enclosures at the singular set, outside the 12-09 ruling (tag the sites); the tags and the `Owed:` sentences in their docs carry them.
+- retries: none. solidcore bugs: none (scx's recognizer is SU7's own; the pin's `recognise_analytic` has no such replacement). pin-shape: none.
+### band-search-cost-1 slice 1 as built (12-06, area-band-search-cost-1-1): SD283, two arcs of one circle are not band-searched
+
+- **What the search did.** Each case of SD283 was run with a side-channel print in `band_crossings` (not committed) and counted with the search switched off (instructions:u, one pinned core, best of 3, release difftest, same host). `025-flush-chord-layers-joined` (1.634G with the search, 0.437G without: 1.196G in it): eight searches, four of them 12 to 17 ms each, all between the rim of the lower disc (a full circle of radius 37) and an arc of the upper disc's rim, which is an arc of the same circle (`arc_gap` 9.9e-14 both ways, rounding of copies 1.5e-13). Each answered one stretch over the whole of `g`'s arc, whose ends are `g`'s vertices, so nothing was made. The stretch was decided before the search started: two arcs of one circle meet all along their overlap. `4286-split-body-and-join-pieces-back` (0.358G -> 0.334G off: 24.6M in it): every searched pair is two arcs of one circle of radius 6 (gap 1.6e-14), answered by a point at the shared vertex, one search of 25 ms. `1263-concave-arc-knife-edge-plate` (3.8M in it): a line against a circle on a span ending at the line's end; answered at that vertex. `pt-c883c8017492030a`: the search is not reached on current main (no call; 1.167G with and without it), so its x1.71 in BC4-1's figures is not this search's on today's main.
+- **Rule.** `band_crossings` skips a pair that is one circle within the rounding of copies over the ranges searched: both `Curve::Circle`, the edge's piece over the span within that rounding of `g`'s circle and `g`'s piece over its interval within it of the edge's circle (`scx_curve::circle_gap::arc_gap`, closed form with its own rounding bounded; `contact::one_circle`). The argument is the one that already skips two lines: the two meet all along their overlap, a line of answers up to rounding, so no crossing there is isolated; every answer is part of that band, ending at an end of `g`'s arc (a vertex, nothing made) or, where `g` covers the whole span, a stretch on `g` whose refining search answers a stretch again (nothing made). Both ways, so a short arc that only touches another circle keeps the search. Decided up front from the geometry; no constant, no budget, nothing widened.
+- **Cost** (instructions:u per case, one pinned core, best of 3, release difftest, whole test process, main 7ab80fe860 vs this tip, same host): `025-flush-chord-layers-joined` 1.654G -> 0.462G (x0.28); `4286-split-body-and-join-pieces-back` 0.376G -> 0.351G (x0.94); `pt-46f70275f0f1460c` 2.192G -> 2.180G (-11.4M, its one circle pair); `1263-concave-arc-knife-edge-plate` 0.290G both; `1140-hollow-lofted-tube-cut-in-half-and-joined` 43.915G -> 43.920G (+0.01%, noise); `pt-c883c8017492030a` 1.158G both.
+- **Not covered.** `1140-hollow-lofted-tube-cut-in-half-and-joined` (about 0.93G of its 41G in the search, x1.022) and `pt-46f70275f0f1460c` (90M, x1.04) search cubic and quadratic NURBS pairs on spans that end at the edge's own vertex; every answer was that vertex or none. No up-front proof found that skips them without changing what a stretch through the vertex ball decides (pruning boxes within reach of a vertex would cut such a stretch and change its side test). `1263`'s line-circle pair (3.8M) likewise. They stay under SD283 with these figures.
+- Tests: `scx-boolean contact::band_tests::arcs_of_one_circle_are_one_circle_and_others_are_not` (one circle turned and reversed is one circle; centre, radius, tilt, plane offset by 1e-9 and an internally tangent circle of radius 40 are not; a line is not). The corpus case 025 and 4286 count lines are the regression. Removed: none.
+- Mapping: none (stage 2's crossing rule is scx's own). sampled: none. retries: none (a skip decided before the search from the two circles; nothing runs after a failure). slow-downs: none added (the skip only removes work; two `arc_gap` calls per circle pair searched). solidcore bugs: none. pin-shape: none.
 ## check-trim-sweep-1 slice 1 as built (12-06, area-check-trim-sweep-1-1): PF2536, the twisted sweep's rail trim
 
 **Finding.** scx-check `Full` on the twisted-sweep concave N x N corner bodies (K 0.3 and 1.0)
@@ -70761,3 +70780,170 @@ it), and with nothing conceded the whole pair refused. On main the same branch c
 - Mapping: none (scx's own certificate; no pin function ported; the pin's marcher has no span proof); no ledger row
   moves.
 - sampled: none. retries: none. slow-downs: none measured past noise. solidcore bugs: none. pin-shape: none.
+## bool-pin-gaps-10 port slice 1 as built (12-06, area-bool-pin-gaps-10-1): a foot-placed span's run along a rim, proved by its feet (PF2549)
+
+- **Cause.** BPG9-1 placed a stage-2 span's samples on an analytic face by their surface feet
+  (ruled 12-09 (a)), so a lying piece whose feet are within the reach of a rim edge is read Along
+  it. The certificate (`runs_along`) still proved the piece in space, where it may stand farther
+  than the reach from the rim, so two pin-built cases owed `RunAlongSampled`:
+  - pt-25c28c24 (the clipped-sphere bore, z=-6, offset -1.25e-5): the bore's rim of radius
+    `8 - 1.25e-5` is 1.25e-5 from the sphere's rim in space, its foot on the sphere 7.5e-6 along
+    the meridian (`10 * 6 * 1.25e-5 / 100`);
+  - pt-668ff33a (issue_3012's filleted boxes): a line 0.01 long tangent to a fillet's rim arc in
+    the rim's plane, its far end 2.5e-5 off the cylinder; its feet are an arc of the rim itself.
+- **What.** New `scx_boolean::foot_along`: on a cylinder, cone, sphere or ring torus a point's
+  foot lies in its meridian half-plane at the profile foot of its `(rho, h)`, and a parallel meets
+  that half-plane in one point, so the foot's distance to the parallel is a function of `(rho, h)`
+  alone, greatest at a corner of the piece's `(rho, h)` box (affine along a line profile; a chord
+  monotone in each coordinate about a circle profile's centre outside the box). A line piece's box
+  is exact (height affine, distance from the axis convex); a circle piece about the axis has one
+  point (tilt and shift box it). The edge circle is read on its parallel with a bound on
+  `|E(t) - P(t)|`; an arc edge needs the piece's angles inside its interval (a point past an end by
+  `eps` costs `rho0 eps`). The bound with its rounding is compared with the edge's coincidence;
+  nothing is sampled. `faceface::foot_runs_along` takes this route for a stage-2 span (read
+  given) when the face, edge and piece are its kinds and the edge is a parallel within the reach
+  (a torus's tube circle is not); every other piece keeps `runs_along`. The route is chosen up
+  front from the kinds and the placement, so neither proof stands in for the other.
+- **Pin -> scx** (ledger note on `curve_piece_runs_along_edge`, state unchanged `ported`):
+  `classify_edge_interval`'s lying-interval run along -> `faceface::foot_runs_along` +
+  `foot_along::foot_along` for foot-placed spans; `runs_along` for the rest.
+- **Results.** booleans_pin_tests: pt-25c28c24 and pt-668ff33a built owing `RunAlongSampled` ->
+  built, owing nothing. pt-1c67c152's stale line `failed classify_point` re-blessed to what main
+  already lands, `refused shorter_than_resolution` (no change by this slice). The booleans corpus
+  is unchanged. A first cut read every edge circle as a parallel and the cone's height along its
+  frame z (not z turned by its sense), and an arc edge running against the axis read its angles
+  the wrong way: seven cases (3191, 3897, 3012-reversed, pt-0702a96a, pt-08fb8142, pt-39e634ef,
+  pt-877d4a29) went from certified to owing; each is now a unit test or excluded up front (3897's
+  edge is a torus tube circle), and none moves.
+- **Tests** (scx-boolean `foot_along::tests`, all against closed forms): the sphere rim (along at
+  1e-5 and 7.6e-6, not at 7e-6: the true foot distance 7.5e-6), a parallel at another height (not
+  along), the fillet line (along; raised 2e-5 or run 0.02 rad past the arc's start, not), an arc
+  edge running against the axis (pt-08fb8142), a reversed cone (pt-0702a96a; 2e-5 wider is
+  1.41e-5 along the generator, not along), a torus tube circle (not this proof), other kinds
+  (none). None removed.
+- **Cost** (instructions:u, op only, (101 runs - 1 run)/100, best of 3, one core; main -> head):
+  z=-6 off -1.25e-5 (pt-25c28c24) 14.59M -> 14.46M (-0.9%); z=-6 off 0 7.797M -> 7.800M (+0.03%);
+  z=-8 off 1.25e-5 (pt-1c67c152, refused both) 33.67M -> 33.65M. pt-668ff33a, the whole filtered
+  difftest run: 417.0M -> 379.0M (-9.1%): the closed form replaces a paired path.
+- **pt-1c67c152 (PF2239's last row) is not built here.** Numbers (z=-8, bore radius 6.0000125,
+  reach 1.0000000036e-5): the bore's bottom rim B is 7.5e-6 outside the sphere, its foot
+  9.99999e-6 along the sphere from the sphere's rim A (`10 * 8 * 1.25e-5 / 100`, less 7.5e-12), and
+  1.25e-5 from A in space; the true section S (cylinder and sphere, z=-7.999990625) is 9.4e-6 from
+  B and 1.56e-5 from A. Under ruling (a) B's feet are within the reach of A, so B runs along A (now
+  proved, before sampled) and the sphere stays bounded by A; but A is 1.25e-5 from the bore's wall,
+  so the wall keeps its own rim B, and A lying 1.25e-5 inside the bore's cap cuts an annulus of
+  the cap between them: a body whose 1.25e-5 piece at the seams is refused as shorter than its
+  reach. The pin's body (4 faces, 6 edges, 4 vertices, B as the sphere-wall edge) is the true
+  topology and is certifiable at the reach (B within 7.5e-6 of the sphere, the vertex at the
+  meridian's crossing 9.4e-6 from B), but it needs B kept as a cut on the sphere (its foot is on
+  the reach, so the foot reading says along) and the sphere strip between A and B, 1.0e-5 wide,
+  classified inside the bore (every point of it is within the reach of the bore's cap and wall,
+  so no point decides it). Neither follows from the current rules without either reading the
+  foot strictly inside the reach or a coincident-strip classification rule; left for a ruling.
+- sampled: none (two sites certified). retries: none. slow-downs: none measured (table); the
+  closed form runs in place of the paired path, never after it. solidcore bugs: none. pin-shape:
+  none.
+## edge-band-trim-1 slice 1 as built (12-06, area-edge-band-trim-1-1): PF2541, measured trims for unbanded shared edges
+
+Beyond the pin (scx-check's corner balls have no pin counterpart, as in check-pole-read-3 slice 1 and
+ssi-contact-7 slice 2). No ledger rows move.
+- **Cause** (ssi-contact-8 handoff). 26766#2 warned at the cavity's R5 round end `V2` (90.95, 31.91, 36.18):
+  f3 x f5 `FacesCross` `AtAllowance`. `edge_ball` read the shared edge E10's band as its recorded accuracy,
+  6.533e-5, the allowance itself, because measured trims reached `edge_ball` only for edges whose band
+  `band_of` proved, and E10's is not proved. Any band bound is at least `sqrt 2` times the band, so the ball
+  never formed.
+- **(1) Trims for every laid edge** (band.rs `banded`). Each side's accuracy in `laid_along` is a certified
+  bound on its pcurve image's distance from the edge over the whole span (the recorded use bound, else
+  `image_gap`'s mean-value bound, else `fitted`'s refit under a cap), whatever `band_of` then proves. The
+  corner ball's proof ("A shared edge decides its own band") reads only that distance, so `Banded::trims` now
+  holds every laid edge's two side accuracies, banded or not. No new work: the sides were already laid and
+  measured for `band_of`.
+- **(2) Each face's own trim and slope** (corner.rs `edge_ball`). With face `f`'s trim within `t_f <= acc` of
+  `E` (`acc` the larger), a point of both faces over the band is within `acc` of `E`'s projection, its trim
+  point at the same parameter within `t_f`, so `|x - x'| <= acc + t_f` and `|p - E(s)| <= sqrt(acc^2 + (t_f +
+  (acc + t_f) G_f)^2)`, the lesser over the two faces (module doc). With both trims at `acc` this is the
+  PF2503 bound `acc sqrt(1 + (1 + 2 G)^2)`, so no ball that held before is lost. `Reach` carries both faces'
+  slopes and `centred` both centred slopes (it read the lesser before).
+- **26766#2**: E10's sides measure 1.29e-5 (F3) and 3.77e-5 (F5). At `V2` (slopes 1.0007 / 1.0067) the bound
+  is 4.05e-5 (5.54e-5 with (1) alone, 6.53e-5 allowance): the ball forms (r 0.495) and the case is clean. At
+  E10's other end `V6` (97.49, 22.26, 46.53) both slopes are about 1.35 over the least ball (G 0.90 on F3):
+  6.97e-5, still past the allowance, and not needed for the verdict. A tighter reading there would need F5's
+  trim under about 2.5e-5 (image_gap bounds within twice the gap; a refit under a smaller cap would be new
+  work on every such edge): left, not needed.
+- Rig verdicts (full `t_rig::rig_corpus_progress`, server lane, same host): main 2d2947e1 872 clean, 40 warned, 2
+  fail; branch 873 clean, 39 warned, 2 fail. The one move is 26766#2 warned -> clean (warned keys listed by a
+  scratch print, not committed, and diffed); the two fails are unchanged.
+- Cost (instructions:u, one pinned core, same host and build, main 2d2947e1 vs branch, a scratch print in the
+  rig harness on both sides): the whole rig (`rig_corpus_progress`, one run each, P-core counter)
+  9,567,530,925,132 -> 9,568,072,434,732 (+0.0057%); 26766 alone (shell and check, best of 3)
+  255,578,013,803 -> 255,522,083,955 (-0.02%). The trims were already measured for `band_of`; the new
+  work is a few more corner balls read where a laid edge now has its measured trims.
+- Test: `t_rig::rig_26766_shell_corner_ball_reads_measured_trims` (new: the shell call on `b22`, then
+  `faces_cross`: nothing found, nothing undecided). `round_then_cross` became `call_then_cross` (reads the
+  call's op from the case), its four callers unchanged otherwise. Removed: none.
+sampled: none. retries: none. slow-downs: none measured (rig +0.0057%, 26766 -0.02%; no new pass). solidcore bugs: none. pin-shape: none.
+## cone-round-cost-1 port slice 1 as built (12-09, area-cone-round-cost-1-1): the paired path steered by a local foot (SD8, PF1231)
+
+**Where the cone-wall op goes now** (main 85daea8f, perf on one case, 0.4 r1.5, dev profile): the
+op is far below the 12-05 figures (9.47 G against 121.5 G), because Boolean work since then
+cut `B \ W` from about 10 s to about 0.16 s. What is left, by phase (wall time 0.47 s): the
+plan past both faces 5%, the round's certified net (`geom::square_ended` -> `Blend::nurbs`,
+span certification `net::certify`/`knot`) 27%, `W ∩ slab` 7%, `B \ W` 36%, and the room
+check 17%. The room check's whole share is the debug-only `BL28` neighbour invariant (the
+end face y = 0 and the side plane against the Blend face, each budgeted at `NEIGHBOUR_WORK`);
+a release build does not ask it. In `B \ W` the costly pairs are the two tangent ones
+(the cone and the plane z = 0 against the Blend face: 39 ms and 30 ms, nearly all
+`faceface::runs_along` -> `Curve::proved_along`) and the end planes against the Blend face
+(13-15 ms each); the one real crossing (the side plane) is 2.5 ms.
+
+**The change.** `Curve::proved_along` (the pin's `curves_stay_within`) placed each new node's
+parameter on `other` by `foot_on`, a certified global drop (`nurbs_invert`, Bernstein
+splitting) over the piece's stretch. That foot only steers which monotone path is bounded:
+any parameter in the stretch keeps the path monotone, and the proof is the nodes' enclosures
+and the piece bounds. The pin seeds a local `drop_point` at the straight path's parameter
+and takes the straight one where the solve fails. scx now does the same (`steer_foot`):
+Newton steps on `(C - p) . C' = 0` from the straight parameter, kept in the stretch,
+stopping where the slope is not positive; the foot where it is no farther than the straight
+point, else the straight point. `proved_along` no longer draws on its budget (the
+parameter stays for its callers) and no longer returns `Exhausted`.
+
+- pin solidcore::curve::curve::p8::curves_stay_within -> scx_curve::proximity::Curve::proved_along (whole, as before; the node's steering now as the pin's local drop)
+
+**Cost** (instructions:u, one pinned core, op alone: the run less the run that only makes the
+body; dev profile; main 85daea8f -> this slice; the pin ba1011fe0d's op, release, best of 3):
+| case | main | slice | pin |
+|---|---|---|---|
+| round 0.1 r1 | 5,555M | 5,285M | 1,425M |
+| round 0.2 r1 | 7,228M | 6,803M | 2,224M |
+| round 0.2 r1.5 | 9,058M | 8,594M | 2,073M |
+| round 0.4 r1 (no cone wall region) | 2,749M | 2,749M | 1,018M |
+| round 0.4 r1.5 | 9,465M | 8,681M | 2,186M |
+| round 0.4 r1.8 | 10,392M | 9,611M | 2,411M |
+| round 0.2 r1.2 | 8,702M | 8,278M | 2,483M |
+| round 0.3 r1.5 | 10,080M | 9,452M | 2,265M |
+| round 0.2 r2 | 9,847M | 9,283M | 1,178M |
+| round 0.3 r2 | 10,638M | 9,941M | 2,657M |
+| round 0.4 r2 | 10,650M | 9,810M | 2,793M |
+| round 0.6 r2 | 10,937M | 9,847M | 3,498M |
+| round 0.4 r2.5 (refused Folds both) | 233M | 233M | 3,379M (pin builds, check fails) |
+| chamfer 0.4 d1.5 | 4,539M | 4,197M | 893M |
+| chamfer 0.6 d1.5 | 2,604M | 2,604M | 490M |
+
+A release build of main (no debug invariants, as the pin's probe) takes 7,366M for 0.4 r1.5
+(3.4x the pin), 7,533M for 0.2 r2 (6.4x), 8,923M for 0.6 r2 (2.6x), 2,953M and 1,424M for
+the chamfers (3.3x, 2.9x). No refused case runs further: 0.4 r2.5 refuses at 233M (the pin
+spends 3.4 G building a body that fails its own check).
+
+**What is left is proof.** The net is certified span by span (the pin skins its sheet
+through sampled sections; scx's `How::samples` path is the pin's fit, not taken here), and
+`B \ W` proves each tangent contact runs along the rail and traces the general pairs. The
+pin trims its sheet at the creases with no Boolean and no certificate. Together these are
+about 2.3 G (net) and 2.9 G (`B \ W`) of the 7.4 G release op. Removing them means dropping
+a proof; this slice stops there (SD8 stays open: main in release 2.1-6.4x the pin on the cone-wall rounds, this slice in dev 2.8-7.9x).
+
+Tests: none added or removed: a steering change, covered by the paired-path tests that
+already exist (scx-curve `meetings::overlaps_found_are_proved_along_their_paired_ends`, the
+circle against the NURBS circle over a whole turn, which a bracket-only first draft failed;
+`circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
+
+- sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.

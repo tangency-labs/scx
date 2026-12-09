@@ -291,7 +291,7 @@ fn rescale(n: &NurbsSurface<3>) -> Option<Surface> {
 }
 
 /// `[lo, hi]` cut at the `breaks` strictly inside it (a net's knots), in order.
-fn cuts(lo: f64, hi: f64, breaks: Option<&[f64]>) -> Vec<[f64; 2]> {
+pub(crate) fn cuts(lo: f64, hi: f64, breaks: Option<&[f64]>) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
     let mut at = lo;
     for &b in breaks.unwrap_or(&[]) {

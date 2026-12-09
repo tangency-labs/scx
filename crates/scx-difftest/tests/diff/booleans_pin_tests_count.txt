@@ -144,7 +144,7 @@ pin_tests/pt-1bef5fd680d34251#0 built pin=built -
 pin_tests/pt-1c163c6a4a8a2e36#0 built pin=built -
 pin_tests/pt-1c4780478698e4e6#0 built pin=built -
 pin_tests/pt-1c54a1346faf921e#0 built pin=built -
-pin_tests/pt-1c67c152ad45c9c4#0 failed pin=built classify_point
+pin_tests/pt-1c67c152ad45c9c4#0 refused pin=built shorter_than_resolution
 pin_tests/pt-1cb66cfb019a8097#0 built pin=built -
 pin_tests/pt-1cbdd2b3e5d3c8fb#0 built pin=built -
 pin_tests/pt-1cbe331885751900#0 built pin=built -
@@ -195,7 +195,7 @@ pin_tests/pt-2532d34ab2df9fd3#0 built pin=built -
 pin_tests/pt-2587a2d0394ff703#0 built pin=built -
 pin_tests/pt-2594400a4dcc1c1d#0 built pin=built -
 pin_tests/pt-25a37b4fff296316#0 built pin=built -
-pin_tests/pt-25c28c2429a6bfe2#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-25c28c2429a6bfe2#0 built pin=built -
 pin_tests/pt-25c723dd4c6243d8#0 built pin=built -
 pin_tests/pt-25e3e75082f0a1df#0 built pin=built -
 pin_tests/pt-25ea1ba01160c2af#0 built pin=built -
@@ -547,7 +547,7 @@ pin_tests/pt-659dec65890f6875#0 built pin=built -
 pin_tests/pt-66127c775c6afb84#0 built pin=built -
 pin_tests/pt-666a62c582d8daf4#0 built pin=built -
 pin_tests/pt-668626bd9d7ea9d0#0 built pin=built -
-pin_tests/pt-668ff33adcd65c6f#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-668ff33adcd65c6f#0 built pin=built -
 pin_tests/pt-66bfb2f943aa6f1d#0 built pin=built -
 pin_tests/pt-66ed4096b232634b#0 built pin=built -
 pin_tests/pt-670b4cd96d030d79#0 built pin=built -
