@@ -68788,3 +68788,38 @@ Mapping: none.
 - **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
+
+## ssi-zeros-band-1 slice 1 as built (12-09, area-ssi-zeros-band-1): the remade field's exact band (PF2450)
+`Cell::about` in scx-ssi zeros (the PF2043 path, widened by PF2415) reads a proved saddle square on its field made
+again about the square. That field's rounding is the square's size. But the exact band, how far the exact surfaces'
+field may be from the computed one, comes from the nets' `delta` and the form's shift, and no remaking shrinks it.
+Before, the band was not checked: where the remade field lies inside it everywhere, its signs were read as
+certified (ruling PF2444 (c)).
+- The band is built in. `Rules::about` returns the remade field with its band, `Bounds::exact_over(delta)`:
+  `L (shift + max(delta_piece, delta_remade))`, with the piece's gradient bound `L` and shift (both hold over the
+  part). It is never below the piece's own `exact`. `Cell::about` tests it with `field::within`, the same
+  whole-square rule as the EdgeOn test.
+- Ruled 12-09 (b): a square read on a remade field inside its band keeps its answer and is Sampled.
+  `Class::About` carries the flag, `CellOut::banded` carries it out of a kept cell, and the traced answer owes
+  `Owed::BandNode` (177; proof owed: the exact surfaces' branch count at the node; pin method
+  `SurfaceIntersector::compute_singularity_point`). Only a cell whose trace answers its piece passes the flag
+  on. A trace that halts and is answered by its floors does not. A later `Owed::ScxRetry` takes the answer's one
+  owed slot.
+- (a) strict refusal was measured and rejected. It refuses Viviani's node again (`Unresolved` at (2, 0, 0)) and
+  26766's PF2415 node (`node_join::a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node`), and drops the away
+  bound of `node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`. Both paths (edge_on and
+  node-size) cause it. At a tangent crossing node the field always lies inside the band.
+- Probe on scx-ssi (369 tests, side-channel, not committed): 183 about() candidates. 33 of them were inside the band
+  and used before, in 4 tests. Owed now: Viviani (`the_field_path_answers_the_sm0_nodes`) and the 26766 pair.
+  The tori, the tight-crossings pair and the saddle/plane test owe nothing (no kept cell read a banded square).
+- Tests: `field::a_remade_nets_exact_band_is_never_below_the_pieces` (new). The three node tests and
+  `tangent::the_march_ends_at_a_proved_crossing_node_without_making_another` now assert the owed record.
+- Counts: difftest (all suites, blessed on the branch and on main): no count line moves. Two
+  fillets_pin_tests lines (pt-0157961e8bbe9232, pt-62d2bfdbe5ba0d1b, setback -> built sampled) move the same way
+  on main and are not from this slice. Rig lines are unchanged (they carry no owed). The probe saw 104 banded
+  squares that were used before across difftest, in unnamed worker threads. No count line carries `band_node`.
+- Cost (the test alone, instructions:u, one pinned core, best of 3, main -> branch): sm0 nodes 73.785G -> 73.786G;
+  26766 node 11.943G -> 11.951G (+0.06%); tight crossings 5.1536G -> 5.1535G; saddle plane 18.036G -> 18.039G
+  (+0.02%). The added work is one `within` per about() candidate.
+- retries: none. slow-downs: none over noise (figures above). sampled: zeros.rs `Cell::about` (`Owed::BandNode`),
+  Viviani and the 26766 pair. solidcore bugs: none. pin-shape: none.

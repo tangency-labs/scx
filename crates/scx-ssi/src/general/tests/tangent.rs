@@ -595,6 +595,8 @@ fn the_march_ends_at_a_proved_crossing_node_without_making_another() {
                 &Stop::new(),
             )
             .unwrap();
+            // The saddle's node is not read on a remade field within its band (PF2450).
+            assert_eq!(t.owed, None);
             let [node] = t.nodes.as_slice() else {
                 panic!("{:?}", t.nodes);
             };

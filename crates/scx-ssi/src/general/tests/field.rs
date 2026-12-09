@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -2017,6 +2018,11 @@ fn the_field_path_answers_the_sm0_nodes() {
             Ok(t) => t,
             Err(e) => panic!("{}: {e:?}", case.name),
         };
+        // Viviani's node is read on fields made again about its squares that lie within their
+        // exact band (row PF2450): Sampled, owing the branch count at the node. The tori's
+        // nodes are proved crossing touches (PF1102), no remade field.
+        let owed = (case.name == "viviani").then_some(Owed::BandNode);
+        assert_eq!(t.owed, owed, "{}", case.name);
         let crossings: Vec<_> = t
             .nodes
             .iter()
@@ -2891,4 +2897,32 @@ fn a_section_along_a_knot_line_to_rounding_over_part_of_an_edge_is_one_branch() 
             }
         }
     }
+}
+
+/// The exact band of a net made again over part of a piece (row PF2450,
+/// `Bounds::exact_over`) is never below the
+/// piece's own, equals it for a net no rounder than the piece's, and grows with the remade
+/// net's `delta` past it: the piece's gradient bound and shift hold over the part.
+#[test]
+fn a_remade_nets_exact_band_is_never_below_the_pieces() {
+    let (forms, nets) = forms_and_nets();
+    let mut seen = 0;
+    for (ns, ne) in &nets {
+        let net = Net::of(ns, ne).unwrap();
+        let Some(bbox) = ns.box_over(*ne) else {
+            continue;
+        };
+        for (fs, _, _, _) in &forms {
+            let form = Implicit::of(fs).unwrap();
+            let Some(b) = crate::general::field::bounds(&form, &bbox, &net, 1e-6) else {
+                continue;
+            };
+            seen += 1;
+            assert_eq!(b.exact_over(0.0), b.exact);
+            assert_eq!(b.exact_over(net.delta), b.exact);
+            let wider = b.exact_over(1e3 * net.delta.max(1e-300));
+            assert!(wider > b.exact, "{wider} {}", b.exact);
+        }
+    }
+    assert!(seen > 0);
 }

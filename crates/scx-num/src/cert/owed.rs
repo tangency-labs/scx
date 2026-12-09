@@ -103,4 +103,5 @@ owed_kinds! {
     SectionSettled = 175, "section_settled", "solidcore::math::nearest_in_plane";
     SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent";
     BandCutSections = 146, "band_cut_sections", "solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached";
+    BandNode = 177, "band_node", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::compute_singularity_point";
 }
