@@ -67449,3 +67449,41 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-snap-ends-2 slice 1 as built (12-09, PF2476): snap items from the vertices' clearance
+
+Found by import-heal-order-1 on the opened #25631 U channel (corner raised to the exact gap,
+0.0199999999999996, just under the check's wide-vertex bar): `hold_gaps` took its snap items
+from `scx_check::gaps`, which asks no clearance, so the vertex whose ball reaches the slot wall
+was never snapped; the slice-1 test passed only because it raised to 0.02 + 1e-12 (WideVertex).
+- `scx_check::vertex_clearance` (new): the vertex half of the check's clearance alone, its
+  coincident vertex pairs (`clearance::run`) and the vertex balls the check asks
+  (`tube::balls`, split out of `tube::run`, the same vertices: reach at or past the ratio limit,
+  under Full up to twice it). `hold_gaps` asks it only of a body with a vertex at or past the
+  ratio limit; any other body pays one pass over its vertices. Snap items from coincidence
+  are limited to vertices whose own reach is at or past the ratio limit (below it the pin's
+  growth refuses nothing; the slab bodies of `tests/hold.rs`, 1e-4 thick with vertices at 3e-4,
+  would otherwise be snapped).
+- An edge the edge pass refuses on the ratio limit (`HoldCause::Limit`) whose miss is that of
+  an end off its vertex (the gap's lower bound within the end's measured gap,
+  `snap::ends_off`) is left for the snap and its end vertices made snap items; it keeps its
+  `Limit` refusal (at its own item) only when no kept snap moves it. This is the pin's order:
+  its edge pass refuses no such edge, the imported edge tolerance already covering the miss
+  (the #25631 box pulled sideways 0.05, which opens with PF2474). An end past `max_gap` is
+  still refused (0.35 at 0.1: `TooFar` from the edge pass).
+- A snapped edge's reach becomes what its new curve needs (lowered where the snap removed the
+  miss it recorded), as the vertex's already was.
+Tests (`scx-repair/tests/snap_ends.rs`): the vertex is raised to the exact gap in the three
+existing pulled tests; added `an_end_pulled_sideways_off_a_face_is_snapped_not_refused_on_the_limit`
+(the edge recorded and not), `an_end_pulled_sideways_past_the_gap_is_refused_too_far`. Removed: none.
+The open-level end-to-end test (Trust::Heal then hold_gaps) follows once this is on main.
+Cost (instructions:u, whole test incl. building and checks, one core, best of 3, main ->
+branch): U channel snap 79.79M -> 85.03M (+6.6%: the clearance asked, which main skipped,
+so main did not snap the exact-gap corner at all); end past the gap, refused 17.66M -> 17.83M
+(+0.95%); end along its line snapped 14.96M -> 15.04M (+0.6%); wide vertex with no end off,
+refused 6.056M -> 6.144M (+1.4%); `tests/hold.rs` bodies (no vertex at the ratio limit):
+22.100M -> 22.102M, 13.730M -> 13.731M, 36.167M -> 36.168M (one vertex pass).
+sampled: none. retries: none (the limit-refused edge is not tried again: the snap item is
+planned once, and the refusal stands unless that snap is kept). slow-downs: vertex_clearance on
+bodies with a vertex at or past the ratio limit, +0.95% and +1.4% on the two refused tests (over
+the 0.5% bar, declared). solidcore bugs: none. pin-shape: none.
