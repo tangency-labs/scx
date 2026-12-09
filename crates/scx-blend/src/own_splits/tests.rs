@@ -307,8 +307,14 @@ fn refitted(b: &Brep, face: FaceId, off: f64, rec: Option<&Recorded>) -> Brep {
         d.edge_mut(e).unwrap().accuracy = rec.map(|r| Arc::new(*r));
     }
     d.face_mut(face).unwrap().surface = Surface::Nurbs(Arc::new(net));
-    d.write_pcurves_fitting(face, &doc, &mut Budget::unlimited(), &Stop::new())
-        .unwrap();
+    d.write_pcurves_fitting(
+        face,
+        &doc,
+        scx_brep::op::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 

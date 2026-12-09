@@ -25,7 +25,10 @@
 //!   closed form on a NURBS face), the distance in 3-D between the surface's point at the
 //!   fit and the edge's point at the same parameter, to the aim. A fit is returned only when
 //!   every span is within it ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds
-//!   the last fit made.
+//!   the last fit made. Under [`Proofs::Defer`] (research 99, fast mode, `PF2481`) a span
+//!   whose sampled distance is at most half the aim states twice that distance and skips the
+//!   proof, as the pin's "Certify geometry" off takes `2 s` for a trim's gap
+//!   (`sampled_trim_raise_distance`); the fit is then [`FittedPcurve::deferred`].
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -70,7 +73,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Method;
+use scx_num::cert::{Method, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -109,6 +112,9 @@ pub struct PcurveAim {
     pub within: f64,
     /// The fit's degree, `1..=MAX_DEGREE` ([`PCURVE_DEGREE`] unless asked otherwise).
     pub degree: usize,
+    /// Whether every span's gap is proved ([`Proofs::Prove`], the default) or a span seen
+    /// well within the aim may state twice what was seen ([`Proofs::Defer`]).
+    pub proofs: Proofs,
 }
 
 impl PcurveAim {
@@ -118,7 +124,15 @@ impl PcurveAim {
         Self {
             within,
             degree: PCURVE_DEGREE,
+            proofs: Proofs::Prove,
         }
+    }
+
+    /// This aim with its spans' gaps proved or deferred as `proofs` asks.
+    #[must_use]
+    pub const fn with_proofs(mut self, proofs: Proofs) -> Self {
+        self.proofs = proofs;
+        self
     }
 }
 
@@ -134,6 +148,14 @@ pub struct FittedPcurve {
     pub bound: f64,
     /// How many fits the search made.
     pub fits: usize,
+    /// Whether some span's gap was not proved but stated from its samples, under
+    /// [`Proofs::Defer`]: twice the largest distance seen at [`SEEN`] points, at most the
+    /// aim. Its `bound` and that span's are then estimates, not bounds (the pin's sampled
+    /// trim gap, `sampled_trim_raise_distance`); [`pcurve_edge_gap`] over the span proves
+    /// them. Never set under [`Proofs::Prove`].
+    ///
+    /// [`pcurve_edge_gap`]: crate::pcurve_edge_gap
+    pub deferred: bool,
 }
 
 impl FittedPcurve {
@@ -466,6 +488,8 @@ pub fn spline_pcurve(
         over,
         asked: false,
         last: f64::INFINITY,
+        defer: matches!(aim.proofs, Proofs::Defer),
+        deferred: false,
     };
     let kinks = curve_kinks(curve, over, aim.degree);
     let net = match surface {
@@ -505,6 +529,7 @@ pub fn spline_pcurve(
         spans: fitted.spans,
         bound: fitted.bound,
         fits: fitted.fits,
+        deferred: gap.deferred,
     };
     if fitted.ended == Ended::Within {
         return Ok(fit);
@@ -1770,6 +1795,13 @@ struct EdgeGap<'a> {
     asked: bool,
     /// The largest distance seen in the round before ([`EdgeGap::seen`]).
     last: f64,
+    /// Whether a span seen within half the aim states twice what was seen instead of being
+    /// proved ([`Proofs::Defer`]).
+    defer: bool,
+    /// Whether any round of the search deferred a span's proof: the fit returned is then
+    /// [`FittedPcurve::deferred`] (said of the whole search, so a fit whose last round proved
+    /// every span may still be marked deferred, never the other way).
+    deferred: bool,
 }
 
 /// The samples inside each span at which a round is first looked at.
@@ -1913,6 +1945,20 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             let (Some(span), Some(slot)) = (spans.get(k), out.get_mut(k)) else {
                 continue;
             };
+            // Fast mode: twice the distance seen, where that is within the aim, is stated
+            // and the proof skipped (the pin's `sampled_trim_raise_distance`, which leaves
+            // `2 s`: MEASURED, not a bound). A span seen nearer the aim is proved as under
+            // Prove, so no span is halved that Prove would not halve on its samples alone.
+            if self.defer && 2.0 * at <= within {
+                self.deferred = true;
+                *slot = Certified {
+                    bound: 2.0 * at,
+                    lower: at,
+                    method: Method::Interval,
+                    floor: false,
+                };
+                continue;
+            }
             // The lower end is the larger of the bracket's and the samples' (each a distance
             // the span is known to reach). A straddling bracket's lower end may be under what
             // was seen; ranked by it, the span not proved within would lose to the spans left

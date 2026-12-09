@@ -131,6 +131,7 @@ impl Builder {
                 loops,
                 &[],
                 &self.doc,
+                scx_brep::op::Proofs::Prove,
                 &mut scx_num::budget::Budget::unlimited(),
                 &scx_num::budget::Stop::new(),
             )

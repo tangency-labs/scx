@@ -1399,7 +1399,13 @@ fn as_flat_nurbs(c: &Corner, off: f64, lines: bool) -> Brep {
         }
         for f in c.body.faces() {
             draft
-                .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+                .write_pcurves_fitting(
+                    f.id(),
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
                 .unwrap();
         }
     }

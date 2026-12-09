@@ -522,7 +522,7 @@ fn rewrite(
             .map(|p| p.gap.upper())
             .collect()),
         Err(PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. }) => {
-            match draft.write_pcurves_fitting(face, doc, budget, cx.stop) {
+            match draft.write_pcurves_fitting(face, doc, cx.settings.proofs, budget, cx.stop) {
                 Ok(fitted) => Ok(fitted
                     .iter()
                     .filter(|u| u.edge == kept)

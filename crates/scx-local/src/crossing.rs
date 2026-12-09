@@ -936,7 +936,7 @@ fn resolve_face(
     }
     for g in &fitted {
         draft
-            .write_pcurves_fitting(*g, cx.doc, &mut budget, stop)
+            .write_pcurves_fitting(*g, cx.doc, cx.settings.proofs, &mut budget, stop)
             .map_err(|e| match stop.check() {
                 Err(_) => LocalError::Stopped,
                 Ok(()) => LocalDefect::Pcurves(e).into(),

@@ -101,7 +101,13 @@ fn cusped(body: &Brep, g: EdgeId, still: Still) -> Brep {
     };
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0
@@ -264,7 +270,13 @@ fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
     };
     for f in body.faces() {
         draft
-            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
             .unwrap();
     }
     draft.finish(&doc).unwrap().0

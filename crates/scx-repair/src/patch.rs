@@ -1536,7 +1536,15 @@ fn place_matched(
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
     let (loops, _) = t
-        .fitted_loops(&surface, &seq, &given, &doc, budget, stop)
+        .fitted_loops(
+            &surface,
+            &seq,
+            &given,
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            budget,
+            stop,
+        )
         .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
     let face = t
         .add_face(FaceRecord::new(surface, face_sides, loops))

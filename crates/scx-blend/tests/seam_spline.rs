@@ -153,6 +153,7 @@ fn respelled(b: &Brep, e: EdgeId, curve: Curve, interval: scx_num::extent1d::Ext
                 &loops,
                 &[],
                 &doc,
+                scx_brep::op::Proofs::Prove,
                 &mut Budget::new(1 << 24),
                 &Stop::new(),
             )

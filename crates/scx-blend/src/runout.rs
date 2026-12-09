@@ -1759,8 +1759,14 @@ mod tests {
         ];
         let net = NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap();
         d.face_mut(front).unwrap().surface = Surface::Nurbs(Arc::new(net));
-        d.write_pcurves_fitting(front, &doc, &mut Budget::unlimited(), &stop)
-            .unwrap();
+        d.write_pcurves_fitting(
+            front,
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, front)
     }
 
