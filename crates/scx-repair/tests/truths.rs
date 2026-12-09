@@ -100,6 +100,8 @@ struct Spec {
     /// A ring's plane (origin, outward normal, x hint) where its points do not give one: a
     /// two-edge face, or a face whose vertex stands off it.
     normals: BTreeMap<usize, (Point3, Vec3, Vec3)>,
+    /// A ring's inner loop (clockwise seen from outside), on the ring's plane.
+    holes: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Spec {
@@ -114,13 +116,14 @@ impl Spec {
             twins: BTreeMap::new(),
             twin_steps: BTreeSet::new(),
             normals: BTreeMap::new(),
+            holes: BTreeMap::new(),
         }
     }
 
     /// Every edge `a`-`b` of the rings.
     fn all_keys(&self) -> BTreeSet<Key> {
         let mut out = BTreeSet::new();
-        for ring in &self.rings {
+        for ring in self.rings.iter().chain(self.holes.values()) {
             for k in 0..ring.len() {
                 out.insert(key(ring[k], ring[(k + 1) % ring.len()]));
             }
@@ -197,6 +200,16 @@ impl Spec {
                 }
             }
         }
+        for hole in self.holes.values() {
+            for k in 0..hole.len() {
+                let kk = key(hole[k], hole[(k + 1) % hole.len()]);
+                if let Entry::Vacant(slot) = edges.entry(kk) {
+                    let (p, q) = (self.pts[kk.0], self.pts[kk.1]);
+                    let c = Curve::Line(Line::new(p, q - p).unwrap());
+                    slot.insert(add(&mut d, kk, c, self.edges.get(&kk).copied()));
+                }
+            }
+        }
         for (r, ring) in self.rings.iter().enumerate() {
             let rp: Vec<Point3> = ring.iter().map(|&i| self.pts[i]).collect();
             let frame = match self.normals.get(&r) {
@@ -204,39 +217,39 @@ impl Spec {
                 None => Frame::new(rp[0], newell(&rp), rp[1] - rp[0]).unwrap(),
             };
             let surface = Surface::Plane(Plane::new(frame));
-            let mut uses = Vec::new();
-            for k in 0..ring.len() {
-                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-                let kk = key(a, b);
-                let (id, curve, acc) = if self.twin_steps.contains(&(r, k)) {
-                    &twins[&kk]
-                } else {
-                    &edges[&kk]
-                };
-                let sense = if a < b {
-                    Sense::Forward
-                } else {
-                    Sense::Reversed
-                };
-                let over = domain(curve);
-                let c2 = pcurve_of(curve, &surface, over, doc.resolution()).unwrap();
-                let mut u = EdgeUse::new(
-                    *id,
-                    sense,
-                    UseGeom::Pcurve {
-                        curve: c2,
-                        interval: over,
-                    },
-                );
-                u.bound = acc.and_then(recorded);
-                uses.push(u);
+            let mut loops = Vec::new();
+            for (h, ring) in std::iter::once(ring).chain(self.holes.get(&r)).enumerate() {
+                let mut uses = Vec::new();
+                for k in 0..ring.len() {
+                    let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                    let kk = key(a, b);
+                    let (id, curve, acc) = if h == 0 && self.twin_steps.contains(&(r, k)) {
+                        &twins[&kk]
+                    } else {
+                        &edges[&kk]
+                    };
+                    let sense = if a < b {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let over = domain(curve);
+                    let c2 = pcurve_of(curve, &surface, over, doc.resolution()).unwrap();
+                    let mut u = EdgeUse::new(
+                        *id,
+                        sense,
+                        UseGeom::Pcurve {
+                            curve: c2,
+                            interval: over,
+                        },
+                    );
+                    u.bound = acc.and_then(recorded);
+                    uses.push(u);
+                }
+                loops.push(LoopRecord::new(uses));
             }
-            d.add_face(FaceRecord::new(
-                surface,
-                [outer, inner],
-                vec![LoopRecord::new(uses)],
-            ))
-            .unwrap();
+            d.add_face(FaceRecord::new(surface, [outer, inner], loops))
+                .unwrap();
         }
         d.finish(&doc).map_err(|u| u.cause).unwrap().0
     }
@@ -777,6 +790,161 @@ fn a_hair_step_heals_to_one_edge_between_its_two_tops() {
     let b = low.build();
     clean(&b);
     given_back(&b);
+}
+
+/// Pin `heal_tolerance_defects_keeps_good_squeezes_when_another_edge_is_refused` (#26135),
+/// first half: the left riser's lower end recorded at `1e-5`. The pin refuses that riser's
+/// squeeze (a proof its re-ending does not find) and keeps the right one. Here the cluster is
+/// the riser's two ends, held to the survivor's reach (`2 step`), which the tight end lies
+/// within: both risers heal, to the same closed form as the plain hair step. That an item
+/// refused leaves the others done is `OnItemFailure::Skip` (tests/heal.rs).
+#[test]
+fn a_riser_with_one_tight_end_heals_with_the_other() {
+    let mut s = hair_step(STEP);
+    s.vertices.insert(7, 1e-5);
+    let b = s.build();
+    let its = items(&b);
+    assert_eq!(its.len(), 2);
+    assert!(its.iter().all(|i| matches!(i, Item::Cluster(_))));
+    let done = healed(&b);
+    healed_to(&b, &done.body, (10, 15, 7), hair_step_volume(STEP));
+    assert_eq!(tally(&done), (2, 5, 1));
+}
+
+/// The hair step of `step` with a blind pocket through its left face, inside the step's
+/// slab (the pin's second half of the #26135 test): the pocket's corners and edges at
+/// `1e-5`, the riser's corners at `2 step`, their edges at `0.9 step`. The pocket's top lies
+/// within the reach of the back top's left edge, so the full check finds the faces crossing
+/// and the edges overlapping before any heal.
+fn pocket_step(step: f64) -> Spec {
+    let mut s = hair_step(step);
+    for q in [
+        p(0.0, 5.5, 10.00045),
+        p(0.0, 5.5, 10.00060),
+        p(0.0, 7.5, 10.00060),
+        p(0.0, 7.5, 10.00045),
+        p(5.0, 5.5, 10.00045),
+        p(5.0, 5.5, 10.00060),
+        p(5.0, 7.5, 10.00060),
+        p(5.0, 7.5, 10.00045),
+    ] {
+        s.pts.push(q);
+    }
+    for r in [
+        vec![16, 17, 18, 19],
+        vec![12, 13, 17, 16],
+        vec![13, 14, 18, 17],
+        vec![14, 15, 19, 18],
+        vec![15, 12, 16, 19],
+    ] {
+        s.rings.push(r);
+    }
+    s.holes.insert(7, vec![15, 14, 13, 12]);
+    for v in 12..20 {
+        s.vertices.insert(v, 1e-5);
+    }
+    for k in s.all_keys() {
+        if k.0 >= 12 {
+            s.edges.insert(k, 1e-5);
+        }
+    }
+    s
+}
+
+/// A full-check finding by its kind and entities, without its measures.
+fn finding_key(f: &Finding) -> String {
+    match f {
+        Finding::FacesCross { a, b, .. } => format!("FacesCross {a} {b}"),
+        Finding::EdgesOverlap { face, a, b, .. } => format!("EdgesOverlap {face} {a} {b}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Pin `heal_tolerance_defects_keeps_good_squeezes_when_another_edge_is_refused` (#26135),
+/// second half: the left riser's squeeze re-ends the back top's left edge through the
+/// pocket's opening. The pin makes the edit, finds a new failure in its local check and
+/// rolls the edit back (`try_certified_edit`). scx certifies each item before any edit and
+/// runs no check of its own (ops don't self-check, 12-08); the truth held here is the
+/// full check's: both risers heal, and every finding after the heal is one the body had
+/// before (the pocket within the edge's reach), by kind and entities. The moved edge's
+/// overlap is 0.15e-3 into the opening against 0.2e-3 clear of it before, both within its
+/// reach (`0.72e-3`).
+#[test]
+fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
+    let step = 8e-4;
+    let b = pocket_step(step).build();
+    assert_eq!(counts(&b), (20, 30, 13));
+    let full = |b: &Brep| {
+        cx_run(b, u64::MAX, &Stop::new(), |cx| {
+            scx_check::check(b, cx, Scope::Full).unwrap()
+        })
+    };
+    let before = full(&b);
+    assert!(before.undecided.is_empty(), "{:?}", before.undecided);
+    let was: BTreeSet<String> = before.list.iter().map(finding_key).collect();
+    assert_eq!(was.len(), 6, "{was:?}");
+    let done = healed(&b);
+    let pocket = 5.0 * 2.0 * (10.0006 - 10.00045);
+    healed_to(
+        &b,
+        &done.body,
+        (18, 27, 12),
+        hair_step_volume(step) - pocket,
+    );
+    assert_eq!(tally(&done), (2, 5, 1));
+    let after = full(&done.body);
+    assert!(after.undecided.is_empty(), "{:?}", after.undecided);
+    let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
+    assert!(now.is_subset(&was), "{now:?} {was:?}");
+    assert_eq!(now.len(), 4, "{now:?}");
+}
+
+/// Pin `standalone_collapse_short_edge_does_not_leave_unchecked_two_edge_face` (#26135): a
+/// box `2e-4` thick, its four short edges each a cluster. The pin squeezes one, then refuses
+/// the squeeze that leaves a side face of two edges (its local check, `CheckRegressed`).
+/// Here each cluster's item collapses a side it leaves as two lines it rebuilt (the sliver
+/// within the item), so three clusters heal; the fourth would collapse a side onto a face a
+/// collapse already used, and is refused (`Sliver`). Under `Skip` the three are kept: the
+/// volume is the box's, no accuracy grew, and the full check finds no failure the box did
+/// not have. It is undecided whether the two wide faces, now meeting at an edge across less
+/// than their reach, are tangent there: the box was thinner than its reach before any heal.
+#[test]
+fn a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth() {
+    let t = 2e-4;
+    let mut s = cube();
+    for q in &mut s.pts {
+        q.x *= t / 10.0;
+    }
+    let all: Vec<usize> = (0..8).collect();
+    s.widen(&all, 2.0 * t, 1e-3);
+    for k in [(0, 1), (2, 3), (4, 5), (6, 7)] {
+        s.edges.insert(k, 0.9 * t);
+    }
+    let b = s.build();
+    assert_eq!(items(&b).len(), 4);
+    assert!(matches!(refused(&b), HealCause::Sliver { .. }));
+    let done = run_heal(&b, OnItemFailure::Skip, u64::MAX).unwrap();
+    assert_eq!(done.report.skipped.len(), 1);
+    assert_eq!(done.report.skipped[0].item, 3);
+    assert_eq!(tally(&done), (3, 6, 2));
+    let h = &done.body;
+    assert_eq!(counts(h), (5, 7, 4));
+    no_accuracy_grew(&b, h);
+    let bound = area(&b) * largest_bound(&b);
+    assert!((volume(h) - volume(&b)).abs() <= bound);
+    let full = |b: &Brep| {
+        cx_run(b, u64::MAX, &Stop::new(), |cx| {
+            scx_check::check(b, cx, Scope::Full).unwrap()
+        })
+    };
+    let before = full(&b);
+    assert!(before.undecided.is_empty(), "{:?}", before.undecided);
+    let was: BTreeSet<String> = before.list.iter().map(finding_key).collect();
+    let after = full(h);
+    let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
+    assert!(now.is_subset(&was), "{now:?} {was:?}");
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(after.undecided.len(), 1, "{:?}", after.undecided);
 }
 
 /// Pin `a_hair_step_heals_where_the_tolerance_covers_a_real_gap`: vertex 1 stands `2e-4`
