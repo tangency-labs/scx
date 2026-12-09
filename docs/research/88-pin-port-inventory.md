@@ -68024,3 +68024,21 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## PF2200 draft-spline-plate as built (12-06, area-repin-group-next-2-2)
+
+Pin ba1011fe0d `solidcore_ops::offset::complete_uv_trims` (#26774, 17 loc): before a draft, every face with an edge
+use lacking a UV trim curve gets all its curves made face-level (`CreateUVTrimCurves`), so the drops of a loop meet at
+a vertex it passes twice (a spline plate's top round two bosses 1e-5 apart); dropped one use at a time they ended 5e-6
+apart in uv and the draft's body failed its check. Verified first on scx main: nothing to port.
+- `pin solidcore_ops::offset::complete_uv_trims -> not needed: SMLib residue`: every scx use carries its geometry
+  (`scx_brep::UseGeom::Pcurve` or `Point`) by construction, written by the exact pcurve writer; no use is ever without
+  one, so there is nothing to complete.
+- The pin's tests: the engine script (`a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch`) is ported as
+  `scx-offset/tests/pin_move_pm1_4c.rs` of the same name: the plate extruded 1, the two R0.24 x 0.48 bosses joined
+  1e-5 apart, the side drafted 3 degrees, Solid and the closed form `A0 h - L t h^2/2 + pi t^2 h^3/3 + 2 pi r^2 hb` to
+  1e-9. The outline is the periodic cubic B-spline on the issue's eight points (the app fits through them; A0 and L
+  are this outline's own, by quadrature), so the issue's 160507.272948 is not asserted. The `.smb` fixture test is not
+  portable (.smb is not a kernel format, 12-04 ruling); the engine test covers the same body.
+Cost: no kernel code changed. Removed: none. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+pin-shape: none.
