@@ -4102,7 +4102,9 @@ pub enum SetbackError {
         /// The edge.
         edge: EdgeId,
     },
-    /// The asked setback is shorter than the least.
+    /// The asked setback does not reach past the least, where the rails of the rounds beside
+    /// one of the corner's edges cross it: one at the crossing (to a millionth of it,
+    /// `past_crossing`) leaves the rails crossing at their ends (the pin's `RailsCross`).
     TooShort {
         /// The edge.
         edge: EdgeId,
@@ -4167,7 +4169,8 @@ impl fmt::Display for SetbackError {
             Self::NoSize { .. } => write!(f, "the edge has no planned size"),
             Self::TooShort { least, .. } => write!(
                 f,
-                "the setback asked along the edge is under the least, {} mm",
+                "the setback asked along the edge must be more than {} mm: the rounds' rails \
+                 cross there",
                 least.mm()
             ),
             Self::TooLong { largest, .. } => write!(
@@ -4287,7 +4290,10 @@ pub fn setbacks(
         let r = mine.radius;
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
-            Some(d) if !(d.mm() >= least * (1.0 - 1e-12)) => {
+            // a setback at the crossing leaves the rails crossing at their ends, with no
+            // corner region between them: it must reach past it (the pin's `past_crossing`,
+            // #28329), to the rounding of the crossing's closed form, as before
+            Some(d) if !(d.mm() >= past_crossing(least) * (1.0 - 1e-12)) => {
                 return Err(SetbackError::TooShort {
                     edge: e,
                     least: Length::from_mm(least),
@@ -4464,6 +4470,15 @@ struct Clearing {
     least: f64,
     /// On each face, the unit direction into it square to `e`.
     into: [Vec3; 2],
+}
+
+/// The least setback that reaches past rails crossing `least` along an edge from its corner:
+/// a millionth of `least` past it (of a unit, below one). A setback at the crossing leaves
+/// the rails crossing at their ends, with no corner region between them, and the crossing is
+/// known only to the rails' accuracy (the pin's `blend_setback::past_crossing` and its
+/// millionth, #28329).
+fn past_crossing(least: f64) -> f64 {
+    least + 1.0e-6 * least.abs().max(1.0)
 }
 
 /// The least setback of round `e` at its end `v`, where `blended` are the rounds there
