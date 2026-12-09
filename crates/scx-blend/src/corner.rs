@@ -387,6 +387,13 @@ pub enum CornerRoute {
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
     /// `crate::mixed::concave_nxn`).
     ConcaveNxN,
+    /// Three blends of one convexity along lines between planes, every edge at the vertex
+    /// blended, a chord or a chamfer among ball rounds, so no ball meets them all (row
+    /// `PF2442`): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
+    /// convexity whichever it is; `fillet_corner::topology::make_convex_nxn_corner_topology`
+    /// and `create_corner_patch_default_with`'s three-sided patch), one face between the
+    /// three rails' crossings ([`crate::mixed::convex_nxn`]).
+    ConvexNxN,
     /// A swept turn asked ([`TurnChoice::Swept`]) where it is not built, by why (row
     /// `PT8b`): refused as [`InsertError::TurnRefused`](crate::InsertError::TurnRefused).
     TurnRefused(SweptRefusal),
@@ -584,6 +591,20 @@ pub fn classify(
         if chords > 0 && chords == blended.len() {
             // chords and chamfers alone: plane faces, a corner of their own
             chord_corner(body, plan, asks, corner, opts)
+        } else if chords > 0
+            && event == CornerEvent::Ball
+            && corner.others().is_empty()
+            && blended.iter().all(|&e| {
+                plane_round(body, e)
+                    && (ball_round(plan, asks, e)
+                        || ask(e).is_some_and(|a| a.section == Section::Chord))
+            })
+            && !blended.iter().any(|&e| opts.asked(e, v).is_some())
+        {
+            // a chord or chamfer among ball rounds of one convexity along lines between
+            // planes, every edge there blended (row `PF2442`): the pin's convex N x N corner,
+            // its three-sided patch between the rails' crossings
+            CornerRoute::ConvexNxN
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially
             via(event, SetbackWhy::Section)

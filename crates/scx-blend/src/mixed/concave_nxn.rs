@@ -1260,7 +1260,12 @@ fn uv_curve(pts: &[[f64; 2]]) -> Option<Curve2> {
 /// `CalcRailIntRail`, the `RailXRail` vertex): a line with a line or a circle in closed form;
 /// a NURBS rail (a net round's, row `PF1717`) with the other by [`Curve::meetings`] over both
 /// runs within `tol`. `None` where they do not cross there.
-fn crossing(a: &(Curve, Extent1d), b: &(Curve, Extent1d), vp: Point3, tol: f64) -> Option<Point3> {
+pub(super) fn crossing(
+    a: &(Curve, Extent1d),
+    b: &(Curve, Extent1d),
+    vp: Point3,
+    tol: f64,
+) -> Option<Point3> {
     let near = |p: &Point3, q: &Point3| p.distance(vp).total_cmp(&q.distance(vp));
     let hits = match (&a.0, &b.0) {
         (Curve::Line(_) | Curve::Circle(_), Curve::Line(l)) => {
