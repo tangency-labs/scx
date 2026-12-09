@@ -215,6 +215,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
 - [`u-rim-roll-on-across-a-seam`](#u-rim-roll-on-across-a-seam): a round along the whole rim of a U slot cut through a block rounded all over, whose ball rolls from the slot's inner corner rounds onto the block's rounds, is refused (fillet corner error) though it is valid; scx builds it.
 - [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
+- [`inside-round-fill-not-counted-breaks-through`](#inside-round-fill-not-counted-breaks-through): an outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.
+- [`crossing-bands-refused-ridge-valid`](#crossing-bands-refused-ridge-valid): rounds or chamfers whose bands cross on a wall thinner than both (R1 both sides of a 1.26 wall, 0.8 chamfers crossing by 0.024 at a ring's corners) are refused, though the blends meeting at a ridge are a valid body.
 
 **Suspected**
 
@@ -1951,6 +1953,26 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ### `near-coincident-conics-meet-not-overlap`
 
 **Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
+
+### `inside-round-fill-not-counted-breaks-through`
+
+**An outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.**
+
+- Input: the pin's `blend_hollow.rs` #1668 box (104 x 64 x 42 hollowed 100 x 60 x 40 from below, 2 mm walls), the outer top edge (0, 32, 42) and the inside corner edge (0, 30, 40) rounded R7 together: (1) with the hollow's inside roof edge at x = 50 rounded R7 too, mitred (`an_inside_round_meeting_another_round_is_no_fill`); (2) with the hollow's +x end cut on x - 0.1 y = 46 (`an_inside_round_ending_on_an_oblique_face_is_no_fill`); (3) with the hollow turned 0.02 rad about z, the wall 1 to 3 (`an_inside_round_skew_to_the_outer_one_is_no_fill`).
+- Truth: the outer round's arc (centre (25, 35) in (y, z)) runs over the hollow's corner, but the inside round's arc stays below it over the whole corner square for every wall from 1 to 3, so all the outer round would open lies in what the inside round adds, and the wall left is the crescent between the arcs, 2 thick where it meets the flat walls. Closed forms, `A = (1 - pi/4) 49`: (1) 39552 + 56 A - 343 (5/3 - pi/2) = 40107.983913061 (the two fills' union, less their common part in the corner cube); (2) 49152 - 5 A - 34.3 (5/6 - pi/4) = 49097.778373704 (the inside round runs to the oblique plane at each point of its section); (3) 39552 - 4 A = 39509.938040026, the pin's own closed form for the square hollow (`an_inside_round_holds_the_wall_an_outer_round_runs_over`).
+- solidcore: refuses all three `TooLarge { BreaksThrough }`, naming the outer round's own fit 4 + 2 sqrt2 (or 5.0028 for the turned hollow): it counts the inside round as fill only where it ends alone and square on both sides and runs beside the outer round's band, as its tests assert.
+- scx: builds all three, each within 1e-15 of its closed form (`crates/scx-difftest/tests/diff/t_fillets/oracles.rs`, `outer_and_inside_rounds_on_a_hollow_meet_their_closed_forms`; row PF1377, research 88 "blend-oracles-1 slice 1 as built").
+- Seen: current pin (ba1011fe0d). A refusal by solidcore is not a bug where it does not claim the input; this one is listed because scx answers differently on purpose.
+
+### `crossing-bands-refused-ridge-valid`
+
+**Rounds or chamfers whose bands cross on a wall thinner than both are refused, though the blends meeting at a ridge are a valid body.**
+
+- Input: the pin's `blend_crossing.rs`: (1) #871's part (a plate under a block between y = 12.744 and 22.693, a window y 14 to 19.2, z 7 to 14.1, along x from 9.5 to 23.5) rounded R1 along every edge of both end faces (`overlapping_rounds_are_refused_and_rounds_that_fit_close`); the wall between the block's side and the window is 1.256, under the two rounds' 2; (2) a disc r 14.5 less an equilateral triangle of side 21, its four top edges chamfered 0.8 (`chamfers_crossing_at_a_ring_corner_are_refused_and_apart_build`); the inner chamfers' mitred bands reach 13.724 from the axis at the triangle's corners, 0.024 past where the outer band starts.
+- Truth: each blend as it is alone, the part two of them would take taken once, so they meet at a ridge (the rounds' arcs cross 0.072 into the part): (1) the part less, on each end face, `L (1 - pi/4)` along its two loops (L = 107.6, the pin's own form for the radii that fit) less the overlap counted twice, 3839.912804287; (2) the ring less the outer chamfer by Pappus and the three mitred inner ones, plus the overlap at each corner (9.3e-7 each), 18732.785533400. The overlaps are quadratures split at every kink.
+- solidcore: refuses (1) `TooLarge { BandsOverlap }` and (2) `NoRoom`, as its tests assert.
+- scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
+- Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
 
 ## Suspected
 
