@@ -445,6 +445,10 @@ pub(crate) fn corner(
     // ribbons, set by the sides' own speeds at the corners, carry it about 0.5 off the
     // sides' span (face area 3.7 against the pin's 1.14 on the same four sides); the pin's
     // fill stays on it (1.14). Decided from the asks before any fill is made.
+    // perf: (row PF2424) the three-edge bodies on a curved T cost 4-6x the pin's op (scx
+    // 86.7e9 instructions against 13.8e9 at cylinder 20, test profile against the pin's
+    // release), mostly NURBS surface enclosures (`enclose::piece_in`, `homogeneous`) of the
+    // refined fill; not yet traced to its caller
     let pin = crate::overflow::leaves_past(body, plan, v)
         || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
     // a chamfered K (row `PF2421`): the corner kinks at fa and fb, where K's flat strip and
