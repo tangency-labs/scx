@@ -71456,3 +71456,58 @@ once first. The moved unit tests move with their code (none removed).
 - sampled: none. retries: none. slow-downs: none (moved code unchanged; the new ops have no
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
+## PF2537 as built (12-06, area-import-orient-2): an imported face's side is proved over its extent
+
+**What.** `scx_import_sc::build::geom` read the side of a record's exact surface (cylinder,
+cone, sphere, torus, a placed revolution's quadric) from its NURBS form's normal at the middle
+of the form's domain, as the pin's `smlib::import::analytic::agree` does (one point, refused
+only where the product is exactly zero). `form_opposes` now proves the side over the face's
+extent (its domain within the form's) with `scx_surface::normals_oppose`, a public face of
+PF2065's `recognize::agree` (`Forward::natural` reads the kind's field from the surface as
+built, its sense included; the result is `NormalSide { opposed, owed }`, the same type the
+recogniser uses). Outcomes: a side proved builds as before; a side not proved refuses by name
+(`BuildCause::FormSide`), unless the form is off its label past the allowance, which keeps
+its `FormOffLabel` cause; a placed revolution whose side is not proved keeps its form, as one
+that sweeps no quadric does. The proof's stated exceptions (`Owed::SingularPiece`,
+`Owed::UnreadSpan`) ride on `Kept::Exact { owed }` and are collected per face on
+`Built::owed` and `Opened::owed`.
+
+**Poles.** The extent is run on to each side of the form's domain that is a pole
+(`to_poles`): the pin's rim round tests (fillets pin tests pt-28d7fea383ad275a,
+pt-6169495220704200, pt-6d18d88aae43f1b6, pt-eeac2f0c0616e886 from
+`a_round_on_a_sphere_s_rim_with_its_poles_beside_the_rim_builds`; pt-385e99545d2d1227,
+pt-6037235f24c1b31d from `a_round_on_a_turned_spheres_rim_builds`) trim a sphere's face 6e-8
+and 1.1e-5 off its form's pole, where `S_u x S_v` is too short to enclose and the proof could
+not finish at depth 8 (the first CI run refused all six, `form_side`). At the pole the
+mean-value form signs the pieces. Proving over more of the form than the face is still a proof
+for the face.
+
+**Differs from the pin on purpose.** A form folded back over its label (the test's wall that
+runs three quarters round and back over the last quarter) and a sliver square to its label
+within the allowance: the pin reads one point and builds; scx refuses (`form_side`). No corpus
+case meets either: the rig count is unchanged.
+
+**Tests.** scx-import-sc build: `a_wall_whose_form_runs_the_other_way_is_its_cylinder_reversed`,
+`a_wall_whose_form_folds_back_over_its_cylinder_is_refused`,
+`a_form_square_to_its_cylinder_within_the_allowance_is_refused`,
+`a_sphere_face_a_hair_off_its_forms_pole_takes_its_side`; open:
+`a_walls_unread_piece_at_its_apex_is_recorded` (the apex cone owes `SingularPiece` on face 0,
+a cylinder nothing). scx-surface recognize: `a_kinds_own_form_takes_its_side_over_the_extent`
+(each kind and its turned twin; the test's closed-form cone distance now reads the height
+along z times the sense, as the cone does), `a_strip_square_to_a_cylinder_takes_no_side`.
+None removed.
+
+**Cost** (instructions:u, one machine, main 3d3b0ef85 vs branch, difftest binary): rig
+`rig_corpus_progress` whole run 9725.7G -> 10132.1G (+4.2%); booleans/23062-notch-through-thin-
+round-on-large-half-torus 268.8G -> 582.5G (2.17x). Cause: SD287's (the torus R 500, r 0.5:
+even 256 pieces along the core are wider than the tube, so the field's box holds zero and every
+piece ends Singular at depth 8). Tried: halving a piece across its long axis alone (per-axis cap
+unchanged): 762.7G on 23062, worse, reverted. The fix that would pay is a box rotated to the
+piece's angle about the axis (its width then the sagitta, not the arc), significant work: left
+to SD290 (slow-down) and PF2562 (the rotated box), `// perf:` at `form_opposes`.
+
+sampled: none new (the two exceptions are PF2065's tags, now recorded on the import result).
+retries: none. slow-downs: as above. solidcore bugs: none (no case where the pin's one point is
+wrong is known). pin-shape: none.
+Mapping: pin smlib::import::analytic::agree (normal sign at the middle) -> scx_import_sc::build::
+geom::form_opposes + scx_surface::normals_oppose (whole; proved over the extent).
