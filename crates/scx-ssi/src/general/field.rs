@@ -123,7 +123,8 @@
 //!   touch on the rim, as a definite square's least point on the rim is (PF2112); both
 //!   slopes strictly signed, rising inward from a corner of the extent, put it at that corner.
 //!   The side's double root is no crossing of the edge by the parity of its ends, so the
-//!   graph's sweep alone finds nothing there.
+//!   graph's sweep alone finds nothing there. The strip's width in space does not narrow as
+//!   the square halves, so one wider than half the coincidence is a wide touch at once.
 //! - **Inherited Hessian.** A square carries its parent's bounds of `g_ss, g_st, g_tt`,
 //!   quartered (halving the sides quarters them exactly), and meets them with its own: the
 //!   own bounds of a deep square are swamped by rounding, so without this a definite or
@@ -1104,16 +1105,12 @@ impl FieldRules<'_> {
                 proved: true,
                 rim: true,
             };
-            if 2.0 * reach <= self.tol {
-                return Some(Critical::Touch(near(false)));
-            }
-            // As a definite square's: the rounding of `g` fixes the strip's width while the
-            // square halves, so once it is a quarter of the box the touch is wide.
-            return Some(if 4.0 * reach >= diagonal(bbox) {
-                Critical::Touch(near(true))
-            } else {
-                Critical::Refine
-            });
+            // The strip does not narrow as the square halves: its parts in space are the
+            // rounding of `g` and the exact band over the slope and curvature, each of the
+            // square's scale already (`sqrt(T / lambda)`, `T / m`, `h' / lambda` in space).
+            // Wider than half the coincidence, the touch is wide at once, as a definite
+            // square's once halving no longer helps.
+            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
         }
         None
     }
@@ -1205,14 +1202,8 @@ impl FieldRules<'_> {
                 proved: true,
                 rim: true,
             };
-            if 2.0 * reach <= self.tol {
-                return Some(Critical::Touch(near(false)));
-            }
-            return Some(if 4.0 * reach >= diagonal(bbox) {
-                Critical::Touch(near(true))
-            } else {
-                Critical::Refine
-            });
+            // `(T - h) / m` in space does not narrow as the square halves: wide at once.
+            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
         }
         None
     }

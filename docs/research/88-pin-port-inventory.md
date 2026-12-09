@@ -70448,3 +70448,35 @@ sampled: none. retries: none. slow-downs: none declared (no built case got slowe
   the plane face is written directly, as the PF855 ledger note rules). Speed guard: SolidCraft's
   fixed oblique budget and its wire caps are the caller's budget here, so a caller that wants the
   old 16e6 guard sets it in `Settings::with_budget`.
+
+## ssi-plane-touch-1 port slice 1 as built (12-06): a rim touch in a field-path graph square (PF2531)
+
+Bug: `intersect` of the saddle `z = y^2 + x (2 - x)` (x in 0..1) against an analytic plane `z = 0`
+answered a certified empty; truth is one touch at the origin, where the saddle's side `x = 0`
+(`z = y^2`) rests on the plane. The field path's square at that side is a graph square (`g_s > 0`)
+with an indefinite Hessian (`g_ss = -2`, `g_tt = 2`), so no critical test ran, and the side's double
+root at `y = 0` is no crossing of the edge by the parity of its ends: the sweep found nothing. PF2112
+answers the same rim least point only where the Hessian is definite.
+Pin route (read, not probed: truth is closed form): `GlobalSurfaceIntersect` finds the point as a
+boundary start point of the NURBS side and answers it `TsectCurveType::Touching`
+(`surface_intersector::p3`, `DeferredTouching`). scx answers it in the field path's own terms.
+Fix (`scx-ssi` field.rs, `FieldRules::rim_graph_test`, `rim_corner_test`, `along_convex`): a graph
+square on the rim whose Hessian is not proved definite, where `sigma g` rises strictly inward from a
+rim side, has `sigma g(s, t) >= h(t) + m |s - e|` (`h` the side's restriction, `m` the slope's lower
+bound). Where `h` is proved convex the exact zeros lie in the critical test's disc along the side; where
+it is not, from a corner of the extent `h` rises from (linear lower bound with the curvature's bound);
+across, within `(T - min h) / m`. Proved within the coincidence at the least point, it is a touch on
+the rim (`Near::rim`, as PF2112's); with both slopes strictly signed, rising inward from a corner of
+the extent, a touch at that corner. A least point on a grid line (not a corner of the extent) is left
+to the neighbour where `h` is proved to fall on into it (a crossing beside it), so no touch is added
+where an arc crosses the rim. A strip across the side wider than half the coincidence (the exact band
+over the slope, which halving does not narrow) is a wide touch at once.
+Sweep: the test is in the field path, so every implicit field side (plane, cylinder, sphere, cone,
+torus) is covered; the cylinder case is tested. The NURBS floor reaches it through the proved-plane
+route (`algebraic`, PF2068) and now matches the analytic answer.
+Tests (scx-ssi rim_curves.rs, all failed on main): `a_touch_alone_on_an_analytic_floor`,
+`a_touch_alone_on_a_cylinder`, `a_corner_resting_on_an_analytic_floor_is_a_touch` (both orders, two
+frames, touch against truth); `a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane` now asserts
+the analytic answer is one touch (doc updated). Removed: none.
+Corpora (blessed locally and compared): booleans, fillets and rig count files unchanged; scx-ssi
+545 + 3 tests pass. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
