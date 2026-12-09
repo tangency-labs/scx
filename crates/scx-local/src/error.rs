@@ -574,6 +574,12 @@ impl fmt::Display for DeleteUnsupported {
             Self::PlanarCap { .. } => {
                 f.write_str("a planar cap's cycle has no control hull to show its plane on")
             }
+            Self::BlendSideOwed { .. } => {
+                f.write_str("a blend side's extension to the cap is not certified")
+            }
+            Self::BlendSideUnextended { cause, .. } => {
+                write!(f, "a blend side does not extend to the cap ({cause})")
+            }
         }
     }
 }

@@ -1,0 +1,452 @@
+// Written for solidcorex. Apache-2.0.
+//! Snapping curve ends onto their vertex (the pin's `heal::bad_gaps::try_snap_edge_ends`,
+//! PR #25631, which the Repair Part runs in `repair_bad_gaps` after its edge raises): a
+//! vertex whose reach is too wide for the body, because curve ends stand off it, gets those
+//! ends moved onto its point and the reach they then need.
+//!
+//! **Items** ([`hold_gaps`](crate::hold_gaps), after its edges): each vertex the check's
+//! clearance finds, or leaves undecided, reaching an entity it does not bound
+//! ([`Finding::TubeNotClear`]), or wide past twice the ratio limit
+//! ([`Finding::WideVertex`]), in id order. These are the pin's vertices whose growth is
+//! refused (`BallReachesOtherTopology`, `ExceedsRatioLimit`): scx records the grown reach
+//! already, where the pin would grow it (an imported record's ends are held by raising the
+//! vertex, `scx-import-sc`'s `Trust::Heal`), so the check finds what the pin's growth
+//! refuses. The pin's other trigger, a curve end past its two tolerances (`SmBrep::Test
+//! #61`), has no body here: finish refuses one.
+//!
+//! **The snap** (the pin's `try_snap_edge_ends`). Each curve end at the vertex further than
+//! the zone from its point is moved onto it, where that is within `max_gap`
+//! ([`HoldCause::EndTooFar`], the pin's `ExceedsMaxGap`): a line is rebuilt between its
+//! ends, a NURBS curve, clamped there, has its end control point moved, weight kept (the
+//! pin's `re_ended_ends`). Each use's pcurve is written again as the curve's exact image on
+//! its plane (the pin's `rebuild_edgeuse_trim` through `plane_map` and `planar_trim`); an
+//! edge on a face that is not a plane, or a curve of another kind, is
+//! [`HoldCause::EndKind`] (the pin fits a trim there; scx has no certified fit to put in
+//! its place yet). An edge the edge pass refused is not snapped, as in the pin.
+//!
+//! **Certified.** For each snapped edge:
+//!
+//! - its curve's gap from each face (a line's lift on a plane is affine, so its two ends
+//!   bound it; a NURBS curve's by [`curve_surface_gap`]) is within `max_gap`. Where it is
+//!   past the edge's reach, the edge's reach grows to it, recorded `Measured` and reported
+//!   raised, under the ratio limit, and its tube proved clear, as an edge [`hold_gaps`]
+//!   holds (the pin's `certify_curve_face_gaps` and `check_edge_tolerance_caps`);
+//! - the projection's lift lies on the plane, so the use's gap from the curve is that same
+//!   face gap: the use's bound is it, `Measured`, or none within the zone;
+//! - it is proved longer than its reach ([`HoldCause::TooShort`], the pin's
+//!   `ExceedsEdgeLength`).
+//!
+//! The vertex is then given what its ends need ([`vertex_need`], the one measure the
+//! tightening reads), when that is below its reach, and the body with it must finish
+//! ([`HoldCause::VertexFinish`]: finish proves every use's end against it), need under twice
+//! the ratio limit ([`HoldCause::VertexLimit`]) and the vertex's ball be proved clear
+//! ([`HoldCause::VertexNotClear`], the pin's `verify_edge_clearance`).
+//!
+//! **Not ported, by scx's design.** The pin's `Invariant 5` growth of each end vertex to the
+//! edge's tolerance (scx adds the two reaches), its `GUARD_ULPS` (the check compares the
+//! same certified bound), its snapshots and restore (each item is finished on a copy of the
+//! draft; one refused is never kept), and its half-tolerance share at a refused vertex (the
+//! check asks each end against the sum of its reaches).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_brep::need::{reach, vertex_need};
+use scx_brep::op::{Cx, Raise};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom, VertexId};
+use scx_check::{Finding, Findings, Undecided};
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::Budget;
+use scx_num::cert::Recorded;
+use scx_num::consts::MAX_ACCURACY_RATIO;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Point3;
+use scx_surface::{Aim, Bracket, Surface, curve_surface_gap, vertex_curve_gap};
+
+use crate::error::{HoldCause, RepairError};
+use crate::heal::{distance, lift, moved, on_plane, trim};
+use crate::hold::{WIDTH, measured, within};
+
+/// The vertices to snap: each the check finds not clear, or undecided, or wide, or within
+/// coincidence of another vertex by its own reach (the pin's ball reaching other topology);
+/// each with the vertices it was found within coincidence of, which the snap must clear.
+pub(crate) fn items(found: &Findings, body: &Brep) -> BTreeMap<VertexId, Vec<VertexId>> {
+    let res = body.resolution();
+    let wide = |v: VertexId, d: f64| {
+        body.vertex(v).is_some_and(|x| {
+            reach(x.accuracy(), res) >= d && reach(x.accuracy(), res) > res.zone().mm()
+        })
+    };
+    let mut out: BTreeMap<VertexId, Vec<VertexId>> = BTreeMap::new();
+    for f in &found.list {
+        match *f {
+            Finding::TubeNotClear {
+                entity: Entity::Vertex(v),
+                ..
+            }
+            | Finding::WideVertex { vertex: v, .. } => {
+                out.entry(v).or_default();
+            }
+            Finding::VerticesWithinCoincidence { a, b, distance, .. } => {
+                for (v, w) in [(a, b), (b, a)] {
+                    if wide(v, distance.lower()) {
+                        let p = out.entry(v).or_default();
+                        if !p.contains(&w) {
+                            p.push(w);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for u in &found.undecided {
+        match *u {
+            Undecided::TubeNotClear {
+                entity: Entity::Vertex(v),
+                ..
+            } => {
+                out.entry(v).or_default();
+            }
+            Undecided::VerticesWithinCoincidence { a, b, .. } => {
+                for (v, w) in [(a, b), (b, a)] {
+                    if wide(v, 0.0) {
+                        let p = out.entry(v).or_default();
+                        if !p.contains(&w) {
+                            p.push(w);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// An edge as the snap leaves it: its curve and interval, each use's pcurve and bound, and
+/// its reach where it grows.
+struct Snapped {
+    edge: EdgeId,
+    curve: Curve,
+    interval: Extent1d,
+    pcurves: Vec<(FaceId, Sense, Curve2, Option<Arc<Recorded>>)>,
+    grown: Option<f64>,
+}
+
+/// What a kept snap leaves: the draft with it, the body it finishes to, the raises and the
+/// number of edges snapped.
+pub(crate) struct Kept {
+    pub(crate) draft: Draft,
+    pub(crate) body: Brep,
+    pub(crate) raised: Vec<Raise>,
+    pub(crate) edges: usize,
+    pub(crate) work: u64,
+}
+
+/// The unit interval a rebuilt line and its pcurves run over (the heal's).
+fn unit() -> Option<Extent1d> {
+    Extent1d::new(0.0, 1.0)
+}
+
+/// Edge `e` of `body` with its ends at `v` moved onto `p` where `to` says, certified.
+#[allow(clippy::too_many_arguments)]
+fn snap_edge(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    to: [Option<Point3>; 2],
+    max_gap: f64,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Snapped, HoldCause> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let limit = zone * MAX_ACCURACY_RATIO;
+    let kind = HoldCause::EndKind { vertex: v, edge: e };
+    let edge = body.edge(e).ok_or(HoldCause::Collapsed { edge: e })?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Err(HoldCause::Collapsed { edge: e });
+    };
+    let aim = Aim::Decide {
+        allowance: max_gap,
+        width: WIDTH * max_gap,
+    };
+    let planes = edge
+        .uses()
+        .map(|u| match (u.face().surface(), u.geom()) {
+            (Surface::Plane(pl), UseGeom::Pcurve { .. }) => Ok((u.face().id(), u.sense(), *pl)),
+            _ => Err(kind.clone()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // The new curve, and each use's pcurve with its gap from the curve (the face's gap).
+    let mut faces: Vec<(FaceId, Sense, Curve2, f64)> = Vec::new();
+    let (new, over) = match curve {
+        Curve::Line(_) => {
+            let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let e0 = to[0].unwrap_or(a);
+            let e1 = to[1].unwrap_or(b);
+            let dir = e1 - e0;
+            let line = Line::new(e0, dir).map_err(|_| kind.clone())?;
+            for (f, s, pl) in &planes {
+                let (pc, gap) = lift(pl, e0, dir).ok_or_else(|| kind.clone())?;
+                let g = within(e, Ok(gap), max_gap)?;
+                faces.push((*f, *s, Curve2::Line(pc), g));
+            }
+            (Curve::Line(line), unit().ok_or_else(|| kind.clone())?)
+        }
+        Curve::Nurbs(n) => {
+            let trimmed = trim(n, *interval).ok_or_else(|| kind.clone())?;
+            let m = Arc::new(moved(&trimmed, to).ok_or_else(|| kind.clone())?);
+            let c = Curve::Nurbs(Arc::clone(&m));
+            let domain = m.domain();
+            for (f, s, pl) in &planes {
+                let pc = on_plane(pl, &m).ok_or_else(|| kind.clone())?;
+                let surface = Surface::Plane(*pl);
+                let gap = curve_surface_gap(&c, &domain, &surface, aim, budget, stop);
+                let g = within(e, gap, max_gap)?;
+                faces.push((*f, *s, Curve2::Nurbs(Arc::new(pc)), g));
+            }
+            (c, domain)
+        }
+        _ => return Err(kind),
+    };
+    let need = faces.iter().map(|x| x.3).fold(0.0, f64::max);
+    let re = reach(edge.accuracy(), res);
+    let grown = (need > re).then_some(need);
+    let held = need.max(re);
+    if grown.is_some() && held >= limit {
+        return Err(HoldCause::Limit {
+            edge: e,
+            need: Length::from_mm(held),
+            limit: Length::from_mm(limit),
+        });
+    }
+    // `SmEdge::Test #7`: the reach strictly under the edge's length, proved.
+    let short = |length: Option<Bracket>| HoldCause::TooShort {
+        edge: e,
+        need: Length::from_mm(held),
+        length,
+    };
+    let length = new
+        .length_bracket(over, WIDTH * held)
+        .map_err(|_| short(None))?;
+    if held >= length.lower {
+        return Err(short(Bracket::new(length.lower, length.upper)));
+    }
+    let pcurves = faces
+        .into_iter()
+        .map(|(f, s, pc, gap)| {
+            let bound = (gap > zone).then(|| measured(gap)).flatten();
+            (f, s, pc, bound)
+        })
+        .collect();
+    Ok(Snapped {
+        edge: e,
+        curve: new,
+        interval: over,
+        pcurves,
+        grown,
+    })
+}
+
+/// `d` with `s` written: the raise it makes, if its reach grows; `Err` when the draft
+/// cannot be written (a bug).
+fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
+    let zone = body.resolution().zone();
+    let g = d.edge_mut(s.edge).ok_or(())?;
+    g.shape = EdgeShape::Curve {
+        curve: s.curve.clone(),
+        interval: s.interval,
+    };
+    let mut raise = None;
+    if let Some(need) = s.grown {
+        let before = match g.accuracy.as_deref() {
+            Some(r) if r.acc.length().mm() > zone.mm() => r.acc,
+            _ => Accuracy::new(zone).ok_or(())?,
+        };
+        if need > before.length().mm() {
+            let rec = measured(need).ok_or(())?;
+            raise = Some(Raise {
+                entity: Entity::Edge(s.edge),
+                before,
+                after: rec.acc,
+            });
+            g.accuracy = Some(rec);
+        }
+    }
+    for (f, sense, pc, bound) in &s.pcurves {
+        let (edge, interval) = (s.edge, s.interval);
+        d.edit_face(*f, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                if u.edge == edge && u.sense == *sense {
+                    u.geom = UseGeom::Pcurve {
+                        curve: pc.clone(),
+                        interval,
+                    };
+                    u.bound.clone_from(bound);
+                }
+            }
+        })
+        .ok_or(())?;
+    }
+    Ok(raise)
+}
+
+fn checked(e: scx_check::CheckError) -> RepairError {
+    match e {
+        scx_check::CheckError::Exhausted { .. } => RepairError::Exhausted { item: 0, work: 0 },
+        _ => RepairError::Cancelled,
+    }
+}
+
+/// Vertex `v` of `body` with its curve ends snapped onto it (see the [module](self)), on a
+/// copy of `d`; edges in `refused` are left as they are.
+///
+/// # Errors
+///
+/// [`RepairError`] when the budget runs out or `cx.stop` is set, or the draft cannot be
+/// written (a bug).
+pub(crate) fn snap(
+    body: &Brep,
+    d: &Draft,
+    v: VertexId,
+    partners: &[VertexId],
+    refused: &BTreeSet<EdgeId>,
+    max_gap: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Result<Kept, HoldCause>, RepairError> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let wide = 2.0 * MAX_ACCURACY_RATIO * zone;
+    let draft_bug = || RepairError::Defect(crate::error::RepairDefect::Draft);
+    let vx = body.vertex(v).ok_or_else(draft_bug)?;
+    let p = vx.point();
+    let mut snapped = Vec::new();
+    let mut seen = BTreeSet::new();
+    for edge in vx.edges() {
+        let e = edge.id();
+        if refused.contains(&e) || !seen.insert(e) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let mut to = [None; 2];
+        for ((slot, end), at) in to
+            .iter_mut()
+            .zip(edge.ends())
+            .zip([interval.min(), interval.max()])
+        {
+            if end != v {
+                continue;
+            }
+            let Ok(gap) = vertex_curve_gap(p, curve, at) else {
+                return Ok(Err(HoldCause::EndKind { vertex: v, edge: e }));
+            };
+            if gap.upper() <= zone {
+                continue;
+            }
+            if gap.upper() > max_gap {
+                return Ok(Err(HoldCause::EndTooFar {
+                    vertex: v,
+                    edge: e,
+                    gap,
+                    max_gap: Length::from_mm(max_gap),
+                }));
+            }
+            *slot = Some(p);
+        }
+        if to.iter().all(Option::is_none) {
+            continue;
+        }
+        match snap_edge(body, v, e, to, max_gap, budget, cx.stop) {
+            Ok(s) => snapped.push(s),
+            Err(cause) => return Ok(Err(cause)),
+        }
+    }
+    if snapped.is_empty() {
+        return Ok(Err(HoldCause::NoEndOff { vertex: v }));
+    }
+    let mut trial = d.clone();
+    let mut raised = Vec::new();
+    for s in &snapped {
+        raised.extend(write(&mut trial, body, s).map_err(|()| draft_bug())?);
+    }
+    let finish = |t: &Draft, cx: &Cx<'_>| t.clone().finish(cx.doc).map_err(|u| u.cause);
+    let mut out = match finish(&trial, cx) {
+        Ok((b, _)) => b,
+        Err(cause) => {
+            return Ok(Err(HoldCause::VertexFinish {
+                vertex: v,
+                cause: Box::new(cause),
+            }));
+        }
+    };
+    // The reach its ends now need, where that is below what it records.
+    let before = reach(vx.accuracy(), res);
+    let need = vertex_need(&out, v).unwrap_or(before);
+    if need >= wide {
+        return Ok(Err(HoldCause::VertexLimit {
+            vertex: v,
+            need: Length::from_mm(need),
+            limit: Length::from_mm(wide),
+        }));
+    }
+    if need < before {
+        trial.vertex_mut(v).ok_or_else(draft_bug)?.accuracy =
+            if need > zone { measured(need) } else { None };
+        out = match finish(&trial, cx) {
+            Ok((b, _)) => b,
+            Err(cause) => {
+                return Ok(Err(HoldCause::VertexFinish {
+                    vertex: v,
+                    cause: Box::new(cause),
+                }));
+            }
+        };
+    }
+    let mut work = 0_u64;
+    let ball = scx_check::tube_clearance(&out, Entity::Vertex(v), cx).map_err(checked)?;
+    work = work.saturating_add(ball.spent.work);
+    if !ball.is_clean() {
+        return Ok(Err(HoldCause::VertexNotClear {
+            vertex: v,
+            finding: ball.list.into_iter().next().map(Box::new),
+        }));
+    }
+    // Each vertex it was within coincidence of: now apart past the larger reach (the
+    // check's rule, 04's merged points).
+    let at = out.vertex(v).ok_or_else(draft_bug)?;
+    for &w in partners {
+        let other = out.vertex(w).ok_or_else(draft_bug)?;
+        let allowed = reach(at.accuracy(), res).max(reach(other.accuracy(), res));
+        let apart = distance(at.point(), other.point()).is_some_and(|d| d.lower() > allowed);
+        if !apart {
+            return Ok(Err(HoldCause::VertexNotClear {
+                vertex: v,
+                finding: None,
+            }));
+        }
+    }
+    for s in snapped.iter().filter(|s| s.grown.is_some()) {
+        let tube = scx_check::tube_clearance(&out, Entity::Edge(s.edge), cx).map_err(checked)?;
+        work = work.saturating_add(tube.spent.work);
+        if !tube.is_clean() {
+            return Ok(Err(HoldCause::NotClear {
+                edge: s.edge,
+                finding: tube.list.into_iter().next().map(Box::new),
+            }));
+        }
+    }
+    Ok(Ok(Kept {
+        draft: trial,
+        body: out,
+        raised,
+        edges: snapped.len(),
+        work,
+    }))
+}
