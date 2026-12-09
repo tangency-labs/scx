@@ -1830,6 +1830,7 @@ impl At<'_> {
                     ends,
                     turned: [None, None],
                     ends_owed: [[None; 2]; 2],
+                    against: false,
                 },
             )),
         }))
@@ -2147,6 +2148,7 @@ impl At<'_> {
                     ],
                     turned: [None, None],
                     ends_owed: [[None; 2]; 2],
+                    against: false,
                 },
             )),
         }))

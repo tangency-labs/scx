@@ -953,15 +953,6 @@ impl March<'_, '_> {
             Some(_) => self.residual(1, a, b, pb, &c, delta),
             None => None,
         };
-        let on = match (first, second) {
-            (Some(x), Some(y)) if x <= bar && y <= bar => [x, y],
-            _ => {
-                return Verdict::Split {
-                    conceded: None,
-                    stuck: false,
-                };
-            }
-        };
         // The bound by the nearest node, and whether the span lies no nearer it than its
         // own length (so no split shrinks that bound by half).
         let (direct, stuck) = nodes
@@ -978,6 +969,40 @@ impl March<'_, '_> {
                     (d, st)
                 }
             });
+        // A gap within the coincidence holds the curve up to the node's error from it, on a
+        // hyperbola: a span from the node no longer than twice that has no point of the curve
+        // on the plane across its middle, so no split can shorten it.
+        let gap = [a, b]
+            .iter()
+            .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
+        let on = match (first, second) {
+            (Some(x), Some(y)) if x <= bar && y <= bar => [x, y],
+            // A gap span off the surfaces past the bar keeps the node's bound should its
+            // split find no middle (row PF2548), a concession, not a retry: a point of the
+            // intersection lies within the node's error `e` of the node, so every point of
+            // the span lies within `direct` (`e` plus its hull's farthest point from the
+            // node) of it, and so of each surface. That holds as far as `e` does, and `e` is
+            // the node's reach from the surfaces' quadratic parting there (`NodeRec::err`),
+            // not an enclosure: the same `e` every node bound below reads, no more proved
+            // here than there. The bound is as wide as `e`, and every caller reads it as a
+            // loose branch; before, the whole pair was refused for a span beside a
+            // near-tangent crossing that no split can shorten.
+            _ if gap && direct.is_finite() => {
+                return Verdict::Split {
+                    conceded: Some(Proved {
+                        on: [direct; 2],
+                        dist: direct,
+                    }),
+                    stuck: false,
+                };
+            }
+            _ => {
+                return Verdict::Split {
+                    conceded: None,
+                    stuck: false,
+                };
+            }
+        };
         let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
         let near = (256.0 * self.tol).max(2.0 * gamma(64).sqrt() * reach);
         let cap = near.max((self.tol * reach).sqrt());
@@ -1012,12 +1037,6 @@ impl March<'_, '_> {
         let late = s.depth >= NODE_DEPTH;
         let retry =
             late && stuck && k.is_none() && !s.stuck && a.node.is_none() && b.node.is_none();
-        // A gap within the coincidence holds the curve up to the node's error from it, on a
-        // hyperbola: a span from the node no longer than twice that has no point of the curve
-        // on the plane across its middle, so no split can shorten it.
-        let gap = [a, b]
-            .iter()
-            .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
         let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist });
         // A span beside a node whose bound by the node is past the caller's aim is split on
         // past `NODE_DEPTH` (row PF2451): its half away from the node may close the test, and
@@ -2345,6 +2364,112 @@ mod tests {
                 assert_eq!(e.at(), Some(w.p));
             }
             Ok(j) => panic!("a solve that stopped short decided {j:?}"),
+        }
+    }
+
+    /// Two planes as NURBS patches meeting along the y axis: A is z = 0, B is x = z.
+    fn planes_along_y() -> (Surface, Extent2d, Surface, Extent2d) {
+        let a = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                2,
+                [-2.0, 2.0]
+                    .into_iter()
+                    .flat_map(|x| [-2.0, 2.0].map(|y| [x, y, 0.0]))
+                    .collect(),
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let b = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                2,
+                [-2.0, 2.0]
+                    .into_iter()
+                    .flat_map(|y| [-2.0, 2.0].map(|x| [x, y, x]))
+                    .collect(),
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let (ea, eb) = (a.domain(), b.domain());
+        (
+            Surface::Nurbs(Arc::new(a)),
+            ea,
+            Surface::Nurbs(Arc::new(b)),
+            eb,
+        )
+    }
+
+    #[test]
+    fn a_span_off_the_surfaces_within_a_node_s_gap_keeps_the_node_s_bound() {
+        // Row PF2548: a span from a vertex to a crossing node `e` away from the curve, no
+        // longer than `2 e`, whose residual fails (here its start's tangent tilts out of
+        // both planes), was conceded nothing, so a split that found no middle refused the
+        // pair. It now keeps the node's bound, `e` plus its hull's farthest point from the
+        // node, which holds every point of the span within that of the curve; a span
+        // longer than `2 e` is conceded nothing, as before.
+        let (a, ea, b, eb) = planes_along_y();
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let mut m = March::new(
+            [&a, &b],
+            [&ea, &eb],
+            &[],
+            1e-6,
+            1e-7,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let on_y = |y: f64| {
+            let w = (y + 2.0) / 4.0;
+            let st = m.state([Point2::new(0.5, w), Point2::new(w, 0.5)]).unwrap();
+            March::vert(&st, &frame(&st).unwrap(), 1.0)
+        };
+        let (mut v0, mut v1) = (on_y(0.0), on_y(0.01));
+        assert!(v0.t.y > 0.0);
+        v0.t = Vec3::new(0.0, 0.8, 0.6);
+        let span = Span {
+            depth: 0,
+            knots: false,
+            turns: false,
+            stuck: false,
+            proved: None,
+        };
+        let len = (v1.p - v0.p).length();
+        for (e, conceded) in [(0.6 * len, true), (0.4 * len, false)] {
+            v1.node = Some(e);
+            let nodes = [(v1.p, e)];
+            match m.span(&v0, &v1, &span, &nodes) {
+                Verdict::Split {
+                    conceded: Some(p), ..
+                } => {
+                    assert!(conceded, "e {e:e}: conceded {p:?}");
+                    let c = Hermite::new(v0.p, v0.t, v1.p, v1.t);
+                    let off = (0..=64)
+                        .map(|i| {
+                            let q = c.point(f64::from(i) / 64.0);
+                            scx_num::fmath::hypot(q.x, q.z)
+                        })
+                        .fold(0.0_f64, f64::max);
+                    assert!(off > 1e-5, "the span leaves the planes: {off:e}");
+                    assert!(
+                        p.dist >= off && p.on.iter().all(|&x| x >= off),
+                        "{p:?} {off:e}"
+                    );
+                    assert!(p.dist <= e + 2.0 * len, "{p:?}");
+                }
+                Verdict::Split { conceded: None, .. } => assert!(!conceded, "e {e:e}"),
+                _ => panic!("e {e:e}: the span's residual fails, so it is split"),
+            }
         }
     }
 }

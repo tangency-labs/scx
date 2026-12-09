@@ -1369,6 +1369,7 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - solidcore: compares the largest absolute coordinate, so it flags the first and misses the second.
 - scx: uses the extent, and clears the row where the surface is proved regular (its normal vanishes nowhere), so an off-surface row pinches nothing (PF2123: the smooth loft through circles of radii 20, 10, 20 has its middle row on the axis; the pin passes it only because that point is 20 from the origin).
 - Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44" and "check-loft-1 slice 1".
+- Also (PF2543, accepted for parity 12-09): the rechart's Duffy pole chart at a corner whose two tangents are parallel and of equal length (every singular corner of SolidCraft's subdivision fits) has a first row of point size that is not the collapsed pole side; scx's Full check flags it (`DegenerateRow`, Sampled SurfaceHealth), the pin builds the same chart and passes it only by this test. `scx-make` `tests/rechart.rs` names the finding; a regular chart for that corner is PF2551.
 - Seen: earlier pin.
 
 ### `planar-region-accepts-crossing-loops`

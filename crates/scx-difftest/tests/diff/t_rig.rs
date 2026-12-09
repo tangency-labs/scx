@@ -730,14 +730,14 @@ fn rig_1525_smooth_joints_are_banded_on_measured_edges() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
-/// The `blend_dropping` call `step` of the case at `case_path` (under the kernel cases), on its
-/// recorded operand `rec`, then `faces_cross` on the one body it makes (budget 2^24): its
-/// findings, and the causes of its `SsiRefused` undecided pairs.
+/// The call `step` of the case at `case_path` (under the kernel cases), on its recorded
+/// operand `rec`, then `faces_cross` on the one body it makes (budget 2^24): its findings, and
+/// the causes of its `SsiRefused` undecided pairs.
 #[expect(
     clippy::panic,
     reason = "a test helper: a case that does not open or build fails the test"
 )]
-fn round_then_cross(
+fn call_then_cross(
     case_path: &str,
     rec: &str,
     step: usize,
@@ -749,14 +749,14 @@ fn round_then_cross(
     let opened = scx_rig::record::open(&tree(&recs[rec]).unwrap(), &mut PlainCx::new().cx(&doc))
         .unwrap_or_else(|l| panic!("{rec} opens: {}", l.why()));
     let call_ = &case["calls"][step];
-    assert_eq!(call_["op"], "blend_dropping");
+    let op = call_["op"].as_str().unwrap();
     let made = call(
-        "blend_dropping",
+        op,
         &call_["params"],
         &[Operand::opened(&opened.body, &opened.index)],
         &doc,
     )
-    .unwrap_or_else(|l| panic!("the round builds: {}", land_text(&l)));
+    .unwrap_or_else(|l| panic!("the {op} builds: {}", land_text(&l)));
     let [body] = made.as_slice() else {
         panic!("one body, got {}", made.len());
     };
@@ -848,7 +848,7 @@ fn rig_307_touch_line_copies_open_as_edges_of_four_fins() {
 /// undecided.
 #[test]
 fn rig_021_blend_faces_are_asked_as_their_nets() {
-    let (found, refused) = round_then_cross(
+    let (found, refused) = call_then_cross(
         "ladder/07-fillets/021-corner-three-sequential-r5-r3-r2-partial-chain.json",
         "b12",
         3,
@@ -894,7 +894,7 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
 /// run, takes the run out of the asks: both are decided, and nothing is left undecided.
 #[test]
 fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
-    let (found, refused) = round_then_cross(
+    let (found, refused) = call_then_cross(
         "fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5.json",
         "b17",
         3,
@@ -918,10 +918,30 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
 /// (both kernels join within the G1 target) and by the pin's check: nothing is refused.
 #[test]
 fn rig_1207_together_corner_rims_are_decided() {
-    let (found, refused) = round_then_cross(
+    let (found, refused) = call_then_cross(
         "fillets/1207-fillet-bar-top-edge-and-boss-arc-together.json",
         "b12",
         3,
+    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(refused.is_empty(), "{:?}", found.undecided);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
+
+/// PF2541: 26766's shell of a disc with a slanted flat wall (call 2 on record `b22`; calls 0
+/// and 1 copy and tag it unchanged). The cavity's R5 round (F5) and its flat (F3) share edge
+/// E10, recorded at the allowance itself and not banded, so the corner ball at the round's end
+/// V2 read the band as the recorded tolerance and failed (f3 x f5 `FacesCross` `AtAllowance`).
+/// Its trims are now measured whether the band is proved or not (1.29e-5 and 3.77e-5), and the
+/// ball reads each face's own trim and slope: V2's band bound is 4.05e-5 against the allowance
+/// 6.53e-5, and the pair is decided. The ball at E10's other end (97.49, 22.26, 46.53) is
+/// still not proved (both slopes about 1.35 there: 6.97e-5) and is not needed.
+#[test]
+fn rig_26766_shell_corner_ball_reads_measured_trims() {
+    let (found, refused) = call_then_cross(
+        "shell/26766-shell-disc-with-slanted-flat-half-mm-wall.json",
+        "b22",
+        2,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
     assert!(refused.is_empty(), "{:?}", found.undecided);
@@ -940,7 +960,7 @@ fn rig_1207_together_corner_rims_are_decided() {
 /// rather than the round's fit, and the pair is decided.
 #[test]
 fn rig_1207_after_boss_round_asks_apart_are_not_made() {
-    let (found, refused) = round_then_cross(
+    let (found, refused) = call_then_cross(
         "fillets/1207-fillet-bar-top-edge-after-boss-arc-round.json",
         "b17",
         3,

@@ -87,6 +87,7 @@ mod prism;
 mod profile_curves;
 mod profile_pinches;
 mod radial;
+mod rechart;
 mod record;
 mod relations;
 mod revolve;

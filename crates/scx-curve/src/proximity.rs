@@ -530,6 +530,40 @@ pub(crate) fn foot_on(
     }
 }
 
+/// Where [`Curve::proved_along`] takes `curve` for its new node: the local foot of `p` on
+/// `curve` over `[lo, hi]`, by Newton steps on the foot condition `(C - p) . C' = 0` from
+/// `start` (the path's straight guess, as the pin's `curves_stay_within` seeds its
+/// `drop_point`), each step kept in `[lo, hi]`, stopping where the condition's slope is not
+/// positive (no nearest point ahead) or the step no longer moves; the foot where it is no
+/// farther from `p` than `start`, else `start` (the pin's "a failed solve takes the straight
+/// path's"). Any parameter in `[lo, hi]` keeps the path monotone, and the proof is the nodes'
+/// enclosures and the piece bounds, so this only steers the path. It replaces a certified
+/// global drop ([`foot_on`]) that cost up to a tenth of a cone-wall round's op (SD8,
+/// PF1231).
+fn steer_foot(curve: &Curve, (lo, hi): (f64, f64), p: Point3, start: f64) -> f64 {
+    let start = start.clamp(lo, hi);
+    let mut t = start;
+    for _ in 0..crate::invert::POLISH_STEPS {
+        let j = curve.jet::<2>(t, Approach::Above);
+        let r = j.point - p;
+        let [d1, d2] = j.d;
+        let (g, slope) = (r.dot(d1), d1.dot(d1) + r.dot(d2));
+        if slope.is_nan() || slope <= 0.0 {
+            break;
+        }
+        let next = (t - g / slope).clamp(lo, hi);
+        if !next.is_finite() || next == t {
+            break;
+        }
+        t = next;
+    }
+    if curve.point(t).distance(p) <= curve.point(start).distance(p) {
+        t
+    } else {
+        start
+    }
+}
+
 /// The curve's own parameter bounds: a bounded domain's, else infinite.
 fn natural(curve: &Curve) -> (f64, f64) {
     match curve.domain() {
@@ -729,18 +763,21 @@ impl Curve {
     /// `curves_stay_within`). Each curve's stretch between the two ends is then within
     /// `radius` of the other's, both ways. `false` proves nothing.
     ///
+    /// Each new node takes `other` at the local foot of this curve's point on the piece's
+    /// stretch, solved from the straight path's parameter (`steer_foot`, the pin's
+    /// `drop_point` from that guess): it only steers which path is bounded, so it is neither
+    /// certified nor charged, and `_budget` is not drawn on.
+    ///
     /// # Errors
     ///
-    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] from a point drop on a NURBS
-    /// curve, and [`CurveError::Stopped`] between pieces. Any other failed drop steers the
-    /// path straight on.
+    /// [`CurveError::Stopped`] between pieces.
     pub fn proved_along(
         &self,
         other: &Self,
         from: [f64; 2],
         to: [f64; 2],
         radius: f64,
-        budget: &mut Budget,
+        _budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
         let [s0, s1] = from;
@@ -820,14 +857,10 @@ impl Curve {
             // that point on its piece's stretch, which only steers the path
             let ta = along(mid, s0, e0);
             let straight = along(mid, s1, e1).clamp(sb.0, sb.1);
-            let tb = match Extent1d::new(sb.0, sb.1) {
-                Some(piece) if sb.0 < sb.1 => {
-                    match foot_on(other, &piece, self.point(ta), budget, stop)? {
-                        Some((t, _)) => t,
-                        None => straight,
-                    }
-                }
-                _ => straight,
+            let tb = if sb.0 < sb.1 {
+                steer_foot(other, sb, self.point(ta), straight)
+            } else {
+                straight
             };
             let nm = node(mid, [ta, tb]);
             stack.push((nm, n1));

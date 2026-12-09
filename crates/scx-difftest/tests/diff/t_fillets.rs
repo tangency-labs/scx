@@ -3115,3 +3115,25 @@ fn bt_wrong_bodies_the_pin_refuses_are_refused() {
         }
     }
 }
+
+/// The 0.4 chamfer on the slot wall's edge running on into the round and the groove (case
+/// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
+/// pieces, are one group on one net, the round's link read against its edge on the joined
+/// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
+/// three faces merge into one (21 faces, not the 23 of a face per link) and the volume is in
+/// the hand-derived bracket.
+#[test]
+fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
+    let cs = calls();
+    let c = cs
+        .iter()
+        .find(|c| c.case == "18823-chamfer-slot-wall-edge-running-on-into-a-round" && c.index == 3)
+        .unwrap();
+    let (faces, volume) = scx_built(c, |b, _, _, _, _| {
+        (b.faces().count(), scx_volume(&b).unwrap())
+    })
+    .map_err(|l| l.why())
+    .unwrap();
+    assert_eq!(faces, 21);
+    assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
+}

@@ -8,12 +8,13 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{cos, sin};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_surface::Surface;
 
 use scx_num::vector3d::Point3;
 
-use super::super::touch_end::{Contact, TouchEnd, covered, touch_end};
+use super::super::touch_end::{Contact, TouchEnd, arms, covered, touch_end};
 use super::super::{Traced, intersect};
 use super::node_join::wall;
 use crate::SsiError;
@@ -68,7 +69,7 @@ const NODE: [f64; 3] = [-20.000_002, -9.047_885, -0.305_741];
 /// to the arc wall's extent, the bottom rim along the line wall (`NearTangent`) and the corner
 /// ruling's line below the bottom (`NearTangent`).
 #[test]
-#[ignore = "PF2546: the march stalls leaving the top corner touch along its near-tangent arms"]
+#[ignore = "PF2550: certify finds no vertex on the corner curve's last span into the bottom node, which turns back inside the coincidence"]
 fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
     let t = pair().unwrap_or_else(|e| panic!("refused: {e:?}"));
     let at_node = t
@@ -156,4 +157,87 @@ fn the_corner_covers_its_ruling_but_not_across_it() {
     // within the resolution: covered.
     assert!(!covered([&a, &b], &end, end.point - across, size, res));
     assert!(covered([&a, &b], &end, end.point + across, size, res));
+}
+
+/// The heights of `s` and the other wall over the plane of normal `n` at `q`: where the line
+/// through `q` along `n` meets `s`, from its corner `c` (Newton on the one-sided jets of the
+/// quadrant the iterate lies in), as the distance along `n`.
+fn height(s: &Surface, c: scx_num::vector2d::Point2, q: Point3, n: scx_num::vector3d::Vec3) -> f64 {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    let side = |x: f64, at: f64| {
+        if x >= at {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let (mut uv, mut t) = (c, 0.0);
+    for _ in 0..40 {
+        let j = s.jet::<1>(uv, [side(uv.x, c.x), side(uv.y, c.y)]);
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            panic!("a jet at {uv:?}")
+        };
+        let r = j.point().to_point() - (q + n * t);
+        // su du + sv dv - n dt = -r, by Cramer's rule.
+        let m = [[su.x, sv.x, -n.x], [su.y, sv.y, -n.y], [su.z, sv.z, -n.z]];
+        let det = |m: [[f64; 3]; 3]| {
+            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        };
+        let d = det(m);
+        let rhs = [-r.x, -r.y, -r.z];
+        let col = |k: usize| {
+            let mut mm = m;
+            for (row, x) in mm.iter_mut().zip(rhs) {
+                row[k] = x;
+            }
+            det(mm) / d
+        };
+        let (du, dv, dt) = (col(0), col(1), col(2));
+        uv = Point2::new(uv.x + du, uv.y + dv);
+        t += dt;
+        if du.abs() + dv.abs() < 1e-15 {
+            break;
+        }
+    }
+    t
+}
+
+/// The top touch's arms (row PF2546) are the four directions the walls cross along out of
+/// it: on the ring of radius `1e-2` about the corner the walls' height difference changes
+/// sign across each arm, read from the walls themselves (`3` degrees either side).
+#[test]
+fn the_top_touch_has_four_arms_the_walls_cross_along() {
+    let [(a, _), (b, _)] = walls();
+    let (end, _) = touch(point(TOP), 1e-5).unwrap_or_else(|| panic!("no touch"));
+    let got = arms([&a, &b], &end);
+    assert_eq!(got.len(), 4, "{got:?}");
+    let n = a
+        .normal(end.uv[0], [scx_nurbs::Approach::Above; 2])
+        .unwrap_or_else(|| panic!("a normal"))
+        .as_vec();
+    let (r, w) = (1e-2, 3.0_f64.to_radians());
+    for arm in &got {
+        let d = arm.d;
+        let across = n.cross(d);
+        let f = |s: f64| {
+            let q = end.point + (d * cos(w) + across * (s * sin(w))) * r;
+            height(&a, end.uv[0], q, n) - height(&b, end.uv[1], q, n)
+        };
+        let (lo, hi) = (f(-1.0), f(1.0));
+        assert!(lo * hi < 0.0, "arm {d:?}: {lo:e} {hi:e}");
+    }
+}
+
+/// The march's stall (row PF2546) was a leftover seed `6e-5` from the top touch, inside the
+/// square about it where the corner proves the walls within the resolution of each other:
+/// that square is the touch's own, and no branch leaves from a seed in it.
+#[test]
+fn the_top_touch_covers_the_stalled_seed() {
+    let [(a, _), (b, _)] = walls();
+    let res = Resolution::DEFAULT.zone().mm();
+    let (end, _) = touch(point(TOP), 1e-5).unwrap_or_else(|| panic!("no touch"));
+    assert!(covered([&a, &b], &end, end.point, 6e-5, res));
 }

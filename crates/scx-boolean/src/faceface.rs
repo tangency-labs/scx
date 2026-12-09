@@ -42,7 +42,7 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
@@ -367,6 +367,8 @@ struct Index {
     /// The boundary edges whose small-angle window was left undecided
     /// ([`FaceFace::undecided`]).
     undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The operands' capture distance ([`Operands::capture`]), read on first need.
+    capture: OnceLock<f64>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -430,6 +432,12 @@ fn rims(ops: Operands<'_>, touched: &Touched, side: Side) -> BTreeMap<FaceId, Ri
 }
 
 impl Index {
+    /// The operands' capture distance ([`Operands::capture`]): the farthest a merged point
+    /// holds a place off its own reach.
+    fn capture(&self, ops: Operands<'_>) -> f64 {
+        *self.capture.get_or_init(|| ops.capture())
+    }
+
     fn of(ops: Operands<'_>, touched: &Touched, points: &[Point]) -> Self {
         let mut ix = Self {
             faces: [BTreeMap::new(), BTreeMap::new()],
@@ -444,6 +452,7 @@ impl Index {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            capture: OnceLock::new(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -859,8 +868,17 @@ fn judge(
             // The samples read the piece along the edge; the certificate proves it (the pin's
             // `classify_edge_interval`). Where it does not close, the pin classifies the
             // piece by its midpoint against the face, which reads it on the boundary too: the
-            // verdict stands, owing the proof.
-            let owing = match runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)? {
+            // verdict stands, owing the proof. A stage-2 span placed by its feet on a revolved
+            // face is proved by its feet, where the kinds give the closed form (PF2549,
+            // [`foot_runs_along`]); the route is chosen from the kinds and the placement before
+            // either proof is tried, so neither stands in for the other.
+            let proof = match read
+                .and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc))
+            {
+                Some(proof) => proof,
+                None => runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)?,
+            };
+            let owing = match proof {
                 RunProof::Proved => None,
                 RunProof::Retried => Some(&ix.retried),
                 RunProof::Unproved => Some(&ix.runs),
@@ -902,6 +920,50 @@ fn on_face(
     }
     // the surface only: the face's boundary is not read here
     Ok(surface_foot(of.face, of.side, p, budget, stop)?.1)
+}
+
+/// Whether the feet of a stage-2 span lying on `side`'s face (the first of `faces` of that side,
+/// which `on_face` placed its samples on) that holds the rim edge `e` run along `e` within the
+/// edge's coincidence ([`crate::foot_along`]): the verdict the feet gave, proved in closed form
+/// for a line or circle piece against a parallel circle of a cylinder, cone, sphere or ring
+/// torus. `None` where the kinds or the placement are not that proof's (the face, the edge or
+/// the piece; an edge that is no parallel of the face's surface), decided before the bound is
+/// read: [`runs_along`] proves those in space.
+///
+/// PF2549: pt-25c28c24 (a bore's rim 1.25e-5 inside a clipped sphere's rim, its foot 7.5e-6
+/// along the sphere from it) and pt-668ff33a (a line tangent to a fillet's rim arc, its end
+/// 2.5e-5 off the cylinder, its foot on the rim) stand farther than the coincidence from the
+/// rim in space, so the paired path did not close, though their feet are on the rim.
+fn foot_runs_along(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    acc: Option<Accuracy>,
+) -> Option<RunProof> {
+    let of = faces.iter().find(|o| o.side == side)?;
+    if !of
+        .face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .any(|u| u.edge().id() == e)
+    {
+        return None;
+    }
+    let ed = ops.of(side).edge(e)?;
+    let EdgeShape::Curve {
+        curve: edge,
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    let [v, w] = ed.ends();
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    crate::foot_along::foot_along(of.face.surface(), curve, t, edge, *interval, v == w, reach)
+        .map(along)
 }
 
 /// A straight piece with both ends at points the merge holds on one straight boundary edge `e`
@@ -3964,13 +4026,25 @@ fn sections(
         };
         budget.charge(1)?;
         let d = reach + p.gap;
+        // An oblique cut is the pin's crossing region (`crossing_region`: a shallow crossing
+        // known along the curve to the tolerance over the sine of its angle), and like it
+        // reaches no farther than the capture distance ([`Operands::capture`]; the pin's proto
+        // vertex holds nothing past it, `proto_vertex_contains_point`). Past it the curve's
+        // crossing there is a place of its own (PF2530: a corner face's section 3.1e-3 off the
+        // slab wall at the corner meets the corner's edge 0.137 from the corner, and the pin
+        // makes a vertex there; held at the corner, the end 0.137 off it was dropped). A point
+        // made at a section's end ([`edge_end`]) holds the next face's section no farther either
+        // (PF2532: the corner's next face meets the edge 0.057 on, its own point, the edge
+        // between the two lying on the wall).
         if let Some(t) = on_curve.at(p.at, d) {
             if c.curve.point(t).distance(p.at) > reach {
                 widened.push((t, i));
             } else {
                 cuts.push((t, i));
             }
-        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)? {
+        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
+            && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
+        {
             oblique.push((t, i));
         }
     }
@@ -4130,7 +4204,16 @@ fn sections(
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
                     _ => match spread_end(
-                        ops, points, near, of, &curve, t, ends, reach, budget, stop,
+                        ops,
+                        points,
+                        near,
+                        of,
+                        &curve,
+                        t,
+                        ends,
+                        (reach, ix.capture(ops)),
+                        budget,
+                        stop,
                     )? {
                         // The dip is proved a touch: the piece ends at its tangent point,
                         // which records the spread to the piece's open end.
@@ -4566,7 +4649,7 @@ fn spread_end(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<usize>; 2],
-    reach: f64,
+    (reach, capture): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Spread>, BooleanError> {
@@ -4581,7 +4664,10 @@ fn spread_end(
             continue;
         };
         let within = reach + q.gap;
-        if (p - q.at).length() <= within {
+        // Past the capture distance the end is a place of its own, never the point's
+        // ([`Operands::capture`]).
+        let off = (p - q.at).length();
+        if off <= within || off > capture.max(within) {
             continue;
         }
         for (side, on) in [Side::A, Side::B].into_iter().zip(&q.on) {
@@ -6568,6 +6654,7 @@ mod place_tests {
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
             undecided: Mutex::new(BTreeSet::new()),
+            capture: std::sync::OnceLock::new(),
         }
     }
 

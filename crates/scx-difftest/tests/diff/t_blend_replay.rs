@@ -6055,6 +6055,22 @@ fn clean_solid_near(done: &Brep, at: &str, want: f64, rel: f64) {
     assert!((v - want).abs() <= rel * want, "{at}: {v} against {want}");
 }
 
+/// Row `PF2536`: `done` has no `TrimShape` finding under `Scope::Full`. The twisted sweep's
+/// rail on `T` (edge 75, face 13) was marched from its edge's middle, one unit in the last
+/// place off a knot of the spine: a first span one unit long (a trim with no speed there) and
+/// about 45 spans doubling from it (radius readings of 6e-13), both found. Its march starts
+/// on the knot now.
+fn no_trim_findings(done: &Brep, at: &str) {
+    let doc = Document::default();
+    let f = scx_check::check(done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    let trims: Vec<_> = f
+        .list
+        .iter()
+        .filter(|x| matches!(x, scx_check::Finding::TrimShape { .. }))
+        .collect();
+    assert!(trims.is_empty(), "{at}: {trims:?}");
+}
+
 /// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on an offset `T`, the
 /// `curved_step` L-step cut into the block `[-5, 15] x [-5, 5]^2` against `offset_wall(0.8,
 /// 0.5)`. scx builds through `OwnChart::procedural` (the offset's certified fit over the
@@ -6087,6 +6103,7 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
     )
     .unwrap_or_else(|e| panic!("sweep 1.0: {e}"));
     clean_solid_near(&done, "sweep 1.0", 899.330_444_751_867, 1e-9);
+    no_trim_findings(&done, "sweep 1.0");
 }
 
 /// Row `PF2526`: the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955 (valid;
@@ -6106,6 +6123,7 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
     )
     .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
     clean_solid_near(&done, "sweep 0.3", 898.332_144_504_794, 1e-9);
+    no_trim_findings(&done, "sweep 0.3");
     let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
     let worst = corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
     assert!(

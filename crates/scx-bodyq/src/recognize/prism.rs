@@ -496,8 +496,8 @@ impl Run<'_> {
                     Some(r) => {
                         let dev = r.deviation.mm();
                         match r.surface {
-                            // The recognised plane faces as the given surface's normal does
-                            // at the middle of the extent (SU7).
+                            // The recognised plane faces as the given surface's normals do
+                            // over the whole extent, proved (SU7, row PF2065).
                             Surface::Plane(p) => Ok((
                                 Straight::Plane(
                                     *p.normal(Point2::new(0.0, 0.0)),
