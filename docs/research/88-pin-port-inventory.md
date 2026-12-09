@@ -71876,3 +71876,22 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
   (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
   pin-shape: none (scx's own search; the pin's fit is sampled).
+
+## SD12 tess-turn-cost slice 1 as built (12-09): a round's span halvings read the turn only of the halves kept
+
+**Measured first.** `every-hole-top-rim-r1-curvature#3` (the 12-03 body, display spec, chord 0.0586, 20 degrees), `instructions:u` on one pinned core. On main (7d5d1ce8) the whole display tessellation is 108.31G with 66,876 triangles, not the 212.09G and 716,090 triangles PF631 left: the sharper rates since (PF1784, PF1808) keep face 7's spans under `MAX_PARTS`, so `Grid::tight_turn` makes no halving there any more (640 calls, 0 point bounds). The body's read is 15.39G of that, so the tessellation itself is 92.92G. A frame-pointer profile and counts of each bound put 73% in face 7's grid: 169,605 box bounds, of which 54,405 cut the 640 spans into 64 boxes each (21 per span fail on the turn), 81,920 are `Grid::tight`'s 32 halvings per span (four boxes each, both ways tried), and 33,280 bound the 640 x 52 cells. Each bound is mostly the first partials' interval enclosure, read for the turn.
+
+**Now.** `bend_over` is split in two: `seconds_over` (the box clamped, `m`, what it reaches, the axes' second-partial bounds) and `bend_of` (the turn from the first partials). `Grid::tight` ranks the two ways to halve by `m` alone, as it did, so it reads the seconds of the four halves and the turn only of the two it keeps; only where one of those has no bound does it read the other pair's turn. The halves taken are the same to the bit (a stable sort keeps the halves across `u` first on equal `m`, as `min_by` did). The mesh is bit-identical (digest of triangles and positions equal on main and branch).
+
+**Cost** (same body, op only = whole minus read):
+
+| | main | branch | pin |
+|---|---|---|---|
+| display tessellation, op only | 92.92G | 77.69G (-16.4%) | 52.6M |
+| triangles | 66,876 | 66,876 | 656 |
+
+The pin's figure is its own result body (`KERNEL_CASES_SMB`) meshed by `solidcore_tess::plan` at the same chord and angle: it samples its display mesh, uncertified, so scx stays far above it (about 1,480x). What is left is the certified bounds themselves: the span boxes that fail on the turn at depths 0 to 2, `tight`'s remaining two turn reads per halving, and one bound per cell. A sharper box rate for a degree-7 rational section (PF1238) is the remaining lever.
+
+**Tests.** Added `grid::tests::tight_keeps_the_halves_whole_bounds_would`: on a span of the round's own section (640 arcs), `Grid::tight` halves (more parts than the boxes gave) and its parts and bound equal, to the bit, those of the rule before (every half's bounds read whole, in the test). All 218 scx-tess tests pass. None removed.
+
+sampled: none. retries: none (the other pair's turn is read only where a kept half has no bound, which is the same choice the whole read made; no refinement after a failure). slow-downs: none (-16.4% on the op). solidcore bugs: none. pin-shape: none (beyond the pin, which samples).
