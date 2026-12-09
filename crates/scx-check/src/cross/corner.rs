@@ -146,8 +146,9 @@
 //! corner patches). Two domains
 //! on opposite sides of two curves meet only between the curves, and each trim lies within
 //! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened; where the
-//! pair's band along `E` was proved with both trims measured closer, the larger of those
-//! certified bounds, `band` module doc, "Measured edges", row `PF2436`): a point
+//! pair's sides along `E` were laid with both trims measured closer, the larger of those
+//! certified bounds, `band` module doc, "Measured edges", row `PF2436`, whether the band
+//! itself is proved or not, row `PF2541`): a point
 //! of both faces off that band would have to lie over both domains, which do not meet there.
 //! A point `p = x + h(x) n` of both faces over the band is within `acc` of `E`'s projection
 //! in the plane: both trims' projections lie within `acc` of it, so past `acc` on either side

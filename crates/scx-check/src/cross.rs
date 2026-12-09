@@ -2778,7 +2778,7 @@ struct Pair<'a> {
     /// search as before the asks (row `PF1983`), so a branch the asks traced in a run is
     /// decided by the ball that sized its hole.
     runs: Vec<f64>,
-    /// How far each banded shared edge's trims lie from it (`band::Banded::trims`), which
+    /// How far each laid shared edge's trims lie from it (`band::Banded::trims`), which
     /// [`corner::local`] reads in place of the edge's recorded accuracy where smaller.
     trims: Vec<(EdgeId, f64)>,
     /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is

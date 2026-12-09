@@ -718,23 +718,27 @@ pub(super) fn banded(
     }
     let mut out = Banded::default();
     for (e, l) in laid {
-        let trim = l.sides[0].acc.max(l.sides[1].acc);
+        // Every laid edge's trims are measured, banded or not: each side's accuracy bounds its
+        // pcurve's image's distance from the edge over its whole span whatever the band's
+        // proof reads (module doc, "Measured edges"), and a corner ball at the edge's end
+        // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
+        out.trims.push((e, l.sides[0].acc.max(l.sides[1].acc)));
         if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, budget) {
             out.bands.push((e, b));
-            out.trims.push((e, trim));
         }
     }
     out
 }
 
-/// The bands [`banded`] proves, and how far each banded edge's trims lie from it.
+/// The bands [`banded`] proves, and how far each laid edge's trims lie from it.
 #[derive(Default)]
 pub(super) struct Banded {
     /// Each banded edge's two strips.
     pub(super) bands: Vec<(EdgeId, [Strip; 2])>,
-    /// Each banded edge's trims' distance from it: the larger of the two sides' accuracies
-    /// the band was proved with (module doc, "Measured edges"), a certified bound on both
-    /// pcurves' images' distance from the edge over its whole span.
+    /// Each laid edge's trims' distance from it, whether its band is proved or not: the
+    /// larger of the two sides' accuracies, recorded or measured (module doc, "Measured
+    /// edges"), a certified bound on both pcurves' images' distance from the edge over its
+    /// whole span (row PF2541).
     pub(super) trims: Vec<(EdgeId, f64)>,
 }
 
