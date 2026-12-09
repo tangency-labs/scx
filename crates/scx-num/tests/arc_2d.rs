@@ -15,8 +15,8 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_num::math::{
     ArcPoint2, ArcRefusal, arc_third_point_2d, bisector_centre_2d, circumcentre_2d,
-    is_square_to_radius_2d, left_normal_between_2d, tangent_arc_centre_2d, three_point_circle_2d,
-    unit_2d, unit_between_2d,
+    is_square_to_radius_2d, left_normal_between_2d, shorter_piece_middle_2d, tangent_arc_centre_2d,
+    three_point_circle_2d, unit_2d, unit_between_2d,
 };
 use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
@@ -551,5 +551,73 @@ fn short_lines_on_a_circle_give_its_centre_and_radius() {
     assert_eq!(
         lines_on_circle_2d(&straight, 1e-6),
         Err(R::NoCircle(ArcRefusal::Collinear))
+    );
+}
+
+/// The pin's `the_shorter_piece_of_a_crossed_circle_faces_the_crossings` (#27724): two circles
+/// of radius 10 with centres 15 apart cross at (7.5, +-6.61); the piece of each inside the
+/// other is the shorter and faces the other's centre. A small circle mostly inside a large one
+/// has its longer piece inside, so its shorter piece faces away. No direction, no piece.
+#[test]
+fn the_shorter_piece_of_a_crossed_circle_faces_the_crossings() {
+    let y = (100.0_f64 - 56.25).sqrt();
+    assert_eq!(
+        shorter_piece_middle_2d([0.0, 0.0], 10.0, [15.0, 0.0], [7.5, y]),
+        Ok([10.0, 0.0])
+    );
+    assert_eq!(
+        shorter_piece_middle_2d([15.0, 0.0], 10.0, [0.0, 0.0], [7.5, -y]),
+        Ok([5.0, 0.0])
+    );
+    // Radius 3 about (8, 0) crosses radius 10 about the origin at x = 155/16, past its centre.
+    let x = (100.0 - 9.0 + 64.0) / 16.0;
+    let h = (100.0_f64 - x * x).sqrt();
+    assert!(x < 10.0);
+    assert_eq!(
+        shorter_piece_middle_2d([8.0, 0.0], 3.0, [0.0, 0.0], [x, h]),
+        Ok([11.0, 0.0])
+    );
+    assert_eq!(
+        shorter_piece_middle_2d([1.0, 2.0], 3.0, [1.0, 2.0], [4.0, 2.0]),
+        Err(ArcRefusal::Coincident)
+    );
+}
+
+/// The side is the exact sign of `(x - c) . (toward - c)`: crossings exactly at a right angle
+/// (two pieces as long) give the piece facing `toward`, and a crossing one ulp past it, on a
+/// slanted direction, gives the other. The
+/// point is `|r|` from the centre along the direction (a negative radius is its magnitude),
+/// and non-finite input is refused.
+#[test]
+fn the_shorter_piece_side_is_decided_exactly_at_a_right_angle() {
+    let c = [0.0, 0.0];
+    let toward = [3.0, 1.0];
+    // (-1, 3) is square to (3, 1) exactly: the tie faces `toward`.
+    let tie = shorter_piece_middle_2d(c, 2.0, toward, [-1.0, 3.0]).unwrap();
+    assert!(tie[0] > 0.0 && tie[1] > 0.0);
+    // One ulp further round, (-(1 + eps), 3): the dot product is -3 eps, so the piece faces away.
+    let past = [-(1.0 + f64::EPSILON), 3.0];
+    let away = shorter_piece_middle_2d(c, 2.0, toward, past).unwrap();
+    assert_eq!(away, [-tie[0], -tie[1]]);
+    // On the direction: |p - c| is the radius within a few ulps, for either sign of r.
+    let p = shorter_piece_middle_2d(c, -2.0, toward, [1.0, 0.0]).unwrap();
+    assert_eq!(p, tie);
+    assert!((p[0] * p[0] + p[1] * p[1] - 4.0).abs() <= 32.0 * f64::EPSILON);
+    assert!((p[0] - 3.0 * p[1]).abs() <= 8.0 * f64::EPSILON);
+    assert_eq!(
+        shorter_piece_middle_2d(c, f64::NAN, toward, [1.0, 0.0]),
+        Err(ArcRefusal::NotFinite)
+    );
+    assert_eq!(
+        shorter_piece_middle_2d(c, 2.0, toward, [f64::INFINITY, 0.0]),
+        Err(ArcRefusal::NotFinite)
+    );
+    assert_eq!(
+        shorter_piece_middle_2d(c, f64::MAX, [1.0, 0.0], [f64::MAX, 0.0]).map(|p| p[0]),
+        Ok(f64::MAX)
+    );
+    assert_eq!(
+        shorter_piece_middle_2d([0.75 * f64::MAX, 0.0], 0.5 * f64::MAX, c, [f64::MAX, 0.0]),
+        Err(ArcRefusal::Unrepresentable)
     );
 }

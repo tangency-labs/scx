@@ -545,8 +545,9 @@ fn a_tilted_chains_sweep_walls_are_asked_as_their_nets() {
 /// its net holds twice its pad), and the ask along it ended unresolved by the chain's corner
 /// (`SsiRefused`, `Unresolved` near `y = 3.96` and `y = -3.98`). The bands there read the walls'
 /// definitions, whose points are the faces' (scx-check `band` module doc, "Procedural
-/// definitions"): no pair is refused. What is left is the crease's radial order at its
-/// start, `Enclosure`: a path sweep's normal has no enclosure yet.
+/// definitions"): no pair is refused. The crease's radial order at its start, left
+/// `Enclosure` while a path sweep's normal had no enclosure, is decided on the walls'
+/// definitions' partials (PF2477, check-walls-5: scx-surface `Surface::normal_over`).
 #[test]
 fn a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions() {
     let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
@@ -565,17 +566,10 @@ fn a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions(
         let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{found:?}");
         assert!(
-            found.undecided.iter().all(|u| matches!(
-                u,
-                scx_check::Undecided::RadialOrder {
-                    why: scx_check::Why::Enclosure,
-                    ..
-                }
-            )),
+            found.undecided.is_empty(),
             "back {back}: {:?}",
             found.undecided
         );
-        assert_eq!(found.undecided.len(), 1, "back {back}");
     }
 }
 

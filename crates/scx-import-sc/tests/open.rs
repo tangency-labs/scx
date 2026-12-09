@@ -1089,3 +1089,39 @@ fn the_pin_s_box_opened_by_a_heal_is_refused_past_the_gap() {
     };
     assert!(gap.lower() <= 0.35 && 0.35 <= gap.upper(), "{gap:?}");
 }
+
+/// The pin's #25631 box whose end its repair snaps (pulled 0.05 mm sideways) end to end
+/// (PF2496): opened by a heal (the corner and the edge raised to 0.05), then held within
+/// 0.1 mm. The end is snapped back onto the corner, which needs only the zone again, the
+/// line is the box's own edge, and the body checks clean and measures the cube (the pin:
+/// kept, one edge snapped, valid).
+#[test]
+fn the_pin_s_box_opened_by_a_heal_has_its_end_snapped_by_the_hold() {
+    use scx_num::units::Length;
+    use scx_repair::{OnItemFailure, hold_gaps};
+
+    let (r, at) = box_end_pulled_sideways(0.05);
+    let o = opened(&r, Trust::Heal).unwrap();
+    let corner = Point3::new(at[0], at[1], at[2]);
+    let v = o
+        .body
+        .vertices()
+        .find(|v| v.point() == corner)
+        .unwrap()
+        .id();
+    assert!(o.body.vertex(v).unwrap().accuracy().is_some());
+
+    let done = run(|cx| hold_gaps(&o.body, Length::from_mm(0.1), OnItemFailure::Stop, cx)).unwrap();
+    assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+    let healed = &done.body;
+    assert!(healed.vertex(v).unwrap().accuracy().is_none());
+    assert!(healed.edges().all(|e| e.accuracy().is_none()));
+    let found = run(|cx| scx_check::check(healed, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:#?}"
+    );
+    let (volume, area) = measures(healed);
+    near(volume, 1000.0, 1e-9, "volume");
+    near(area, 600.0, 1e-9, "area");
+}

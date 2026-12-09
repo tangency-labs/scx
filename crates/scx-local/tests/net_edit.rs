@@ -12,7 +12,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, NetRefusal, NetUnsupported, face_net, move_face_cvs,
-    move_face_net, rebuild_face, tied_points,
+    move_face_net, rebuild_face, surface_net, tied_points,
 };
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -20,7 +20,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::net_edit::{Falloff, FalloffShape, Picks, SeamMismatch};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
@@ -460,8 +460,8 @@ fn a_rebuild_to_a_higher_degree_is_the_same_surface() {
     let r = with_cx(|cx| rebuild_face(&b, face, (3, 3), (1, 1), 1e-9, cx).unwrap());
     assert!(r.bound <= 1e-9, "{}", r.bound);
     let s = nurbs_of(&r.done.body, face);
-    assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::U), 3);
-    assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::V), 3);
+    assert_eq!(s.degree(ParamAxis::U), 3);
+    assert_eq!(s.degree(ParamAxis::V), 3);
     assert_eq!((s.points().nrows(), s.points().ncols()), (4, 4));
     assert!(sampled_gap(&s, &bump(0.0, 2.0)) <= 1e-9);
     assert_eq!(r.done.body.edges().count(), b.edges().count());
@@ -589,4 +589,92 @@ fn a_rebuild_refuses_what_it_cannot_take() {
         ),
         "{err:?}"
     );
+}
+
+/// The pin's `a_ruled_sheets_face_net_reports_its_knots_and_degrees` (#26261), on the
+/// biquadratic bump: a 3 by 3 net of degree 2 each way on 0, 0, 0, 1, 1, 1, clamped, not
+/// periodic, on the box [0, 1] x [0, 1]; untrimmed, polynomial, the net the edits read. A
+/// sheet has no material side, so its sense is the natural one and `same_sense` is `None`.
+#[test]
+fn a_sheets_surface_net_reports_its_knots_and_degrees() {
+    let b = sheet(bump(0.0, 1.0));
+    let face = b.faces().next().unwrap().id();
+    let read = surface_net(&b, face, 1000).unwrap();
+    let s = &read.surface;
+    assert_eq!((s.points().nrows(), s.points().ncols()), (3, 3));
+    let quadratic = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        assert_eq!(s.degree(axis), 2);
+        assert_eq!(s.knots(axis), quadratic.as_slice());
+    }
+    assert_eq!((read.clamped, read.periodic), ([true; 2], [false; 2]));
+    let d = s.domain();
+    assert_eq!(
+        (d.x_min(), d.x_max(), d.y_min(), d.y_max()),
+        (0.0, 1.0, 0.0, 1.0)
+    );
+    assert!(read.ties.is_empty() && !read.is_rational(), "{read:?}");
+    assert_eq!((read.trimmed, read.same_sense), (None, None));
+    assert_eq!(read.edit_refusal(), None);
+    // the same net the edits read
+    assert_eq!(read.surface, face_net(&b, face).unwrap().surface);
+}
+
+/// The pin's `a_face_net_reads_trimmed_faces_and_refuses_by_kind_and_size` (#26261): a
+/// trimmed face's net reads (its whole surface's), flagged trimmed, and the edits refuse it by
+/// the same cause; a face on a plane is refused by its kind, a net past the cap by its size,
+/// a face the body does not hold by its id; a surface on periodic knots says so, and the edits
+/// refuse it by name.
+#[test]
+fn a_surface_net_reads_trimmed_faces_and_refuses_by_kind_and_size() {
+    let whole = sheet(bump(0.0, 1.0));
+    let whole_face = whole.faces().next().unwrap().id();
+    let half = scx_num::extent2d::Extent2d::from_intervals(
+        scx_num::extent1d::Extent1d::new(0.0, 0.5).unwrap(),
+        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+    );
+    let trimmed = scx_make::nurbs_sheet(
+        bump(0.0, 1.0),
+        Some(&scx_make::Bound::Box(half)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let face = trimmed.faces().next().unwrap().id();
+    let read = surface_net(&trimmed, face, 1000).unwrap();
+    let why = read.trimmed.expect("a trimmed face");
+    assert!(matches!(why, NetUnsupported::Trimmed { .. }), "{why:?}");
+    assert_eq!(read.edit_refusal(), Some(why));
+    assert_eq!(
+        read.surface.points(),
+        surface_net(&whole, whole_face, 1000)
+            .unwrap()
+            .surface
+            .points()
+    );
+    assert!(matches!(
+        face_net(&trimmed, face),
+        Err(LocalError::Unsupported(LocalCause::Net(
+            NetUnsupported::Trimmed { .. }
+        )))
+    ));
+    assert!(matches!(
+        surface_net(&whole, whole_face, 8),
+        Err(LocalError::Refused(LocalRefusal::Net(
+            NetRefusal::TooLarge { count: 9, max: 8 }
+        )))
+    ));
+    assert!(surface_net(&whole, whole_face, 9).is_ok());
+    let p = plane_sheet(0.0);
+    let plane = p.faces().next().unwrap().id();
+    assert!(matches!(
+        surface_net(&p, plane, 1000),
+        Err(LocalError::Unsupported(LocalCause::Net(
+            NetUnsupported::NotNurbs(_)
+        )))
+    ));
+    assert!(matches!(
+        surface_net(&whole, FaceId::from_raw(u32::MAX), 1000),
+        Err(LocalError::Refused(LocalRefusal::NoFace(_)))
+    ));
 }

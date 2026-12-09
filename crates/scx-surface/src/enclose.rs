@@ -26,7 +26,7 @@ use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, 
 use crate::patch::{Jet, Jet1, Patch};
 use crate::procedural::dual::D1;
 use crate::surface::Surface;
-use crate::{Definition, Generator, Motion, Procedural, Sweep, cone, sphere, torus};
+use crate::{Definition, Generator, Motion, Procedural, cone, sphere, torus};
 
 /// The parts each arc is cut into. An interval form's excess shrinks with the part's width
 /// (first order); on a full turn of a tilted unit cylinder a quarter arc whole gives sides
@@ -241,10 +241,12 @@ impl Surface {
     /// A procedural surface that is exactly its net
     /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's) reads the net; a
     /// revolution or an extrusion its definition: a line or conic generator's closed form,
-    /// a NURBS generator's interval jet turned about the axis or moved along the direction.
+    /// a NURBS generator's interval jet turned about the axis or moved along the direction;
+    /// a sweep (along a screw or a path) or a drafted wall its definition's two partials.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for any other
-    /// procedural surface, whose partials have no enclosure yet.
+    /// procedural surface (a drafted conic, an in-volume surface, an offset, a blend that is
+    /// not exactly its net), whose partials have no enclosure yet.
     #[must_use]
     pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
         let u = (uv.min().x, uv.max().x);
@@ -435,7 +437,8 @@ fn normal_parts(
 }
 
 /// `S_u x S_v` of a procedural surface over `uv` ([`Surface::normal_over`]): its exact net's,
-/// or a revolution's or an extrusion's from its definition. A revolution's turn cuts `u` as
+/// a sweep's or a drafted wall's from its definition's partials ([`slopes_normal`]), or a
+/// revolution's or an extrusion's from its definition. A revolution's turn cuts `u` as
 /// a torus's does; an extrusion's generator runs along `u` and `v` is straight. A line or
 /// conic generator is its closed form in [`Grad`], cut at its own arcs; a NURBS generator's
 /// point and first derivative over each part are enclosed by the curve's interval jet
@@ -450,8 +453,11 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     if let Some(n) = p.exact_net() {
         return nurbs_normal(n, uv);
     }
-    if let Definition::Sweep(s) = p.definition() {
-        return screw_normal(p, s, uv);
+    if matches!(
+        p.definition(),
+        Definition::Sweep(_) | Definition::DraftWall(_)
+    ) {
+        return slopes_normal(p, uv);
     }
     if !matches!(
         p.definition(),
@@ -499,25 +505,24 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     }
 }
 
-/// `S_u x S_v` of a screw sweep over `uv`: `u` cut where [`Procedural::cuts`] cuts it, `v`
-/// at the generator's arcs; over each part the generator's point and first derivative are
-/// enclosed (a line's and a conic's closed forms in [`Ivl`], a NURBS generator's interval
-/// jet, as the revolution arm) and carried by the screw's partials
-/// ([`Screw::partials_over`](crate::Screw), each station span `u` meets joined). `None` for
-/// a sweep along a path, whose frame has no enclosure here.
-fn screw_normal(p: &Procedural, s: &Sweep, uv: Extent2d) -> Option<Vec3<Ivl>> {
-    let Motion::Screw(m) = s.motion() else {
-        return None;
-    };
-    let g = s.generator();
+/// `S_u x S_v` of a sweep (a screw's or a path's) or a drafted wall over `uv`: the box cut
+/// where [`Procedural::cuts`] cuts it (a sweep's `v` at the generator's arcs, a wall's `u`),
+/// and over each part the two partials [`definition_slopes`] encloses from the definition
+/// (a screw's by [`Screw::partials_over`](crate::Screw), a path's by its motion in [`D1`]
+/// over [`Ivl`], joined over the path's pieces `u` meets, a wall's by its line), crossed;
+/// the hull over the parts. `None` where a part's partials are not enclosed (a drafted
+/// conic) or their cross is not finite (PF2477; a NURBS generator's interval jet over a
+/// part too wide to keep its tangent from zero leaves a drafted wall's turning normal with
+/// no enclosure, as [`definition_along`] says).
+fn slopes_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     let (cu, cv) = p.cuts(1);
     let us = parts((uv.min().x, uv.max().x), cu)?;
     let vs = parts((uv.min().y, uv.max().y), cv)?;
     let mut out: Option<Vec3<Ivl>> = None;
     for &(v0, v1) in &vs {
-        let (pt, dp) = generator_jet(&g, Ivl::new(v0, v1));
         for &(u0, u1) in &us {
-            let (su, sv) = m.partials_over(Ivl::new(u0, u1), pt, dp);
+            let near = Point2::new(u0, v0);
+            let (su, sv) = definition_slopes(p, Ivl::new(u0, u1), Ivl::new(v0, v1), near)?;
             let n = finite_vec(su.cross(sv))?;
             out = Some(out.map_or(n, |o| vec_hull(o, n)));
         }
@@ -1248,7 +1253,7 @@ fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
 /// Enclosures of `S_u` and `S_v` over `ui x vi` (one part: within one arc of each cut) from
 /// the definition, the generator's point and derivatives over the part read from its interval
 /// jet. A screw sweep's partials are [`Screw::partials_over`](crate::Screw)'s (as
-/// `screw_normal` reads them); a drafted wall's are its line's ([`DraftWall::column_over`],
+/// `slopes_normal` reads them); a drafted wall's are its line's ([`DraftWall::column_over`],
 /// a NURBS or line generator); any other kind's are its placing formula
 /// ([`Procedural::placed`]) read in [`D1`] over [`Ivl`], the generator's point carrying its
 /// derivative. (Not the definition's own evaluation in [`D1`]: a NURBS generator over several
@@ -1894,6 +1899,103 @@ mod tests {
                     assert!(m.dot(unit) > 0.0, "{m:?} against {unit:?} at {q:?}");
                 }
             }
+        }
+    }
+
+    /// A path sweep's and a drafted wall's normal boxes (PF2477: the definition's partials,
+    /// a path's motion in a dual number over intervals joined over the pieces a box meets, a
+    /// wall's line) hold the normal and point its way: a line twisted a third of a turn along
+    /// a line then a quarter arc, over each piece, across the joint, whole and at a point;
+    /// a two-span cubic drafted up `z`, over parts of its spans, across the knot and at a
+    /// point (parts narrow enough for the generator's interval jet to keep its tangent from
+    /// zero).
+    #[test]
+    fn path_sweep_and_drafted_wall_normal_boxes_hold_the_normal() {
+        use crate::frames::{Path, Piece};
+        use crate::{DraftWall, PathMotion, Sweep};
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Resolution;
+        use scx_num::vector3d::UnitVec3;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let res = Resolution::new(mm(1e-3)).unwrap_or_else(|| panic!("res"));
+        let side = Curve::Line(
+            Line::through(Point3::new(-1.0, -1.0, 0.0), Point3::new(1.0, -1.0, 0.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let path = Path::new(
+            &[
+                Piece::Line {
+                    from: Point3::ORIGIN,
+                    to: Point3::new(0.0, 0.0, 10.0),
+                },
+                Piece::Arc {
+                    centre: Point3::new(5.0, 0.0, 10.0),
+                    axis: UnitVec3::Y,
+                    start: Point3::new(0.0, 0.0, 10.0),
+                    angle: core::f64::consts::FRAC_PI_2,
+                },
+            ],
+            res,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let m = PathMotion::new(path, core::f64::consts::TAU / 3.0, 1.0, res)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let swept = Sweep::new(&side, ext(0.0, 1.0), m).unwrap_or_else(|e| panic!("{e}"));
+        let s: Surface = Procedural::new(swept)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into();
+        // the line is 10 long, the arc 5 pi / 2
+        let end = 10.0 + 2.5 * core::f64::consts::PI;
+        for b in [
+            uv(1.0, 0.0, 9.0, 0.5),
+            uv(10.5, 0.2, end, 1.0),
+            uv(9.0, 0.0, 11.0, 1.0),
+            uv(0.0, 0.0, end, 1.0),
+            uv(12.0, 0.3, 12.0, 0.3),
+        ] {
+            normal_holds(&s, b);
+        }
+        let flat = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0])
+                    .unwrap_or_else(|e| panic!("{e}")),
+                vec![
+                    [10.0, 0.0, 0.0],
+                    [10.0, 4.0, 0.0],
+                    [7.0, 9.0, 0.0],
+                    [2.0, 10.0, 0.0],
+                    [0.0, 10.0, 0.0],
+                ],
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let wall = Procedural::new(
+            DraftWall::new(
+                &flat,
+                ext(0.0, 1.0),
+                Vec3::Z,
+                0.2,
+                ext(0.0, 3.0),
+                res.approx(),
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // the generators knot at the middle of the walls u
+        let e = wall.net().domain();
+        let (u0, v0, u1, v1) = (e.min().x, e.min().y, e.max().x, e.max().y);
+        let at = |a: f64, b: f64| (u0 + a * (u1 - u0), v0 + b * (v1 - v0));
+        let wall: Surface = wall.into();
+        for ((a, b), (c, d)) in [
+            (at(0.05, 0.0), at(0.06, 0.5)),
+            (at(0.98, 0.3), at(1.0, 1.0)),
+            (at(0.495, 0.0), at(0.505, 1.0)),
+            (at(0.3, 0.6), at(0.3, 0.6)),
+        ] {
+            normal_holds(&wall, uv(a, b, c, d));
         }
     }
 
