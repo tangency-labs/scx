@@ -27,8 +27,10 @@ pub mod mesh;
 pub mod repair;
 pub mod sweep;
 pub mod triangulate;
+pub mod winding;
 
 pub use error::{DecodeRefusal, FaceRefusal, MeshRefusal, RepairRefusal, SweepRefusal};
 pub use extrusion::ProfileExtrusion;
 pub use geometry::Placement;
 pub use mesh::Mesh;
+pub use winding::{Oriented, orient_like_source};
