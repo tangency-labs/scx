@@ -131,8 +131,10 @@ fn contact_at(
     let (ua, ub) = tangency([a, b], feet)?;
     // A tangency on a periodic side's seam is found on either side of it by Newton's
     // rounding (row PF2510: a tube round's cylinder touching a flare's offset on its seam,
-    // found a rounding below `u = 0`); it is the same point a period on, in the extent.
-    let (ua, ub) = (in_extent(a, ae, ua)?, in_extent(b, be, ub)?);
+    // found a rounding below `u = 0`); it is the same point a period on, in the extent. One
+    // a rounding past a plain side is read on the side (row PF2513, [`on_extent`]).
+    let ua = on_extent(a, ae, ua, res)?;
+    let ub = on_extent(b, be, ub, res)?;
     let (pa, pb) = (a.point(ua), b.point(ub));
     let p = pa + (pb - pa) * 0.5;
     let scale = [pa, pb]
@@ -182,6 +184,22 @@ fn in_extent(s: &Surface, e: &Extent2d, uv: Point2) -> Option<Point2> {
         along(uv.x, e.x_min(), e.x_max(), d.u)?,
         along(uv.y, e.y_min(), e.y_max(), d.v)?,
     ))
+}
+
+/// The tangency's parameters `uv` on `s` as a point of the extent `e`: `uv` itself inside
+/// it or moved there by whole periods ([`in_extent`]), else `uv` clamped onto it where it lies past a side by no more than the resolution in
+/// `s`'s uv there (the slack of a part of no width, [`super::field::slack`], as an extent
+/// side is read elsewhere, row PF2008); `None` past that. A crossing node on the rim of an
+/// extent (row PF2513: 26766's outer round and fillet, tangent at their shared corner on the
+/// fillet's `v = 5` side, where the face's box ends `1.1e-10` short of the side) is found
+/// there to the rounding of the Newton steps, either side of the rim. The clamped feet are
+/// what the caller measures: their gap and the reach are read at them.
+fn on_extent(s: &Surface, e: &Extent2d, uv: Point2, res: f64) -> Option<Point2> {
+    if let Some(uv) = in_extent(s, e, uv) {
+        return Some(uv);
+    }
+    let slack = super::field::slack(s, e, res);
+    (slack > 0.0 && e.contains_point(uv, slack)).then(|| e.clamp_point(uv))
 }
 
 /// How the two surfaces meet at a common tangency, by their relative second fundamental
