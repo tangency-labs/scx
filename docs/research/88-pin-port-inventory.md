@@ -68897,3 +68897,36 @@ than an scx-idiom estimate type; see the report.
 - **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
+
+
+## blend-nurbs-roll-1 port slice 1 as built (12-06, area-blend-nurbs-roll-1): PF1986, w 1 h 1.5 r 3
+
+**Cause.** At w 1 h 1.5 r 3 the cubic strip's round reaches far past the edge's ends, so the
+caps stand far out on the spine continued as its end polynomial. `cone_wall::section` asks the
+closed form for the wall's section by each cap over a box about the section's two ends (the
+edge's point and the rail's end), padded by half its size. There the pad reached past the
+continued wall's own domain: the box's u started 5e-6 below it. The extrusion's closed form
+(`scx_ssi::analytic::extruded::parallel`) answers only over the generator's domain, so it
+declined, and the round refused `Unrolled{Off, NotLine}`.
+
+**Fix.** For a NURBS support the box is cut to the support's domain. The surface is not
+defined outside it, and both ends lie inside it (they were found on it), so no answer can
+change: where a box already lay inside, the cut does nothing. The case builds
+3.522884842934501, pin 3.522884792740162 (1.4e-8 relative), a Solid, clean under the Full
+check.
+
+**Reach.** Only boxes that crossed a NURBS support's domain change, and those always declined
+before. The other 20 built strip cases are unchanged. The two that still refuse (w 3 h 1 r 3
+and w 1.2 h 1.2 r 1.2, at `B \ W`, row PF2074 (2)) passed their sections before, so their
+boxes already lay inside the domain and their cost is unchanged. PF2074 (2) is on branch
+area-boolean-coinc-2-2 (b20d4c3ec, not merged yet).
+
+**Cost.** Op only (instructions:u, one pinned core, best of 3, extrude-only run subtracted):
+scx 10.725G against the pin's 23.13G (0.46x).
+
+**Tests.** `rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`
+gains the pin row for w 1 h 1.5 r 3 and a Full check on it. None removed.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
+(partial: the ledger's list of parts still left is unchanged).
