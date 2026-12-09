@@ -17,7 +17,7 @@
 )]
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
@@ -26,6 +26,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_offset::{Join, shell};
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -116,19 +117,93 @@ fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Brep {
 /// `S + t n` (each wall's point at the level found by Newton along its ruling, 6000 per wall,
 /// the loop's area by the shoelace rule); converged to about 1e-7 relative.
 ///
+/// The shoelace loop runs straight from one wall's offset to the next across each corner
+/// ruling, where the walls crease (up to about 0.17 rad at mid-height): the extended walls'
+/// offsets meet past that chord, so the shell keeps a sliver more ([`corner_wedges`]).
+///
 /// The pin's test gives 4182.252655, 2226.593454 and 1148.229002, about 1.1e-3 under these,
 /// because its engine lofts another solid from the same sketches (11808.963 against this
 /// loft's 11843.941, which the pin kernel's own `loft` builds to 1e-12); the pin kernel's
 /// `shell` of this loft is 2229.107755 at 1, within 6.2e-6 of these, and refuses at 2 and 0.5.
 const INTEGRATED: [(f64, f64); 3] = [(2.0, 4187.454), (1.0, 2229.0944), (0.5, 1149.4497)];
 
+/// The volume the shell `t` thick keeps past the chords of [`INTEGRATED`]'s loops, where the
+/// extended walls' offsets meet at the corner rulings (`Join::Extend`), worked from the loft
+/// alone: at each level (Simpson, 200 levels over `0..20 - t`), at each ruling between two
+/// walls, the triangle between the chord's ends (each wall's offset of the ruling at that level)
+/// and the point where the two walls' offset tangent planes meet there: 0.053 at 2, 0.013 at 1,
+/// 0.003 at 0.5, which close the integrated values to within 2e-6 of the shells at all three.
+fn corner_wedges(b: &Brep, t: f64) -> f64 {
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut total = 0.0;
+    for e in b.edges() {
+        let uses: Vec<_> = e.uses().collect();
+        let walls: Vec<&Surface> = uses.iter().map(|u| u.face().surface()).collect();
+        let (EdgeShape::Curve { curve, interval }, [s0, s1]) = (e.shape(), walls.as_slice()) else {
+            continue;
+        };
+        if !matches!((s0, s1), (Surface::Nurbs(_), Surface::Nurbs(_))) {
+            continue;
+        }
+        // Wall `w`'s offset of the ruling at level `z`: the point there and its inward normal.
+        let mut end = |w: &Surface, z: f64| -> (Point3, Vec3) {
+            let (mut lo, mut hi) = (interval.min(), interval.max());
+            let mut at = (curve.point(lo), Vec3::new(0.0, 0.0, 1.0));
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                let p = curve.point(mid);
+                let uv = w
+                    .invert(p, None, None, &mut budget, &stop)
+                    .unwrap()
+                    .foot()
+                    .at;
+                let n = w.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                let n = if n.dot(Vec3::new(p.x, p.y, 0.0)) > 0.0 {
+                    -n
+                } else {
+                    n
+                };
+                let q = p + n * t;
+                at = (q, n);
+                if q.z < z { lo = mid } else { hi = mid }
+            }
+            at
+        };
+        let mut wedge = |z: f64| {
+            let ((e0, n0), (e1, n1)) = (end(s0, z), end(s1, z));
+            // the tangent planes n.x = n.e at level z, met in x, y
+            let (r0, r1) = (
+                n0.dot(e0 - Point3::ORIGIN) - n0.z * z,
+                n1.dot(e1 - Point3::ORIGIN) - n1.z * z,
+            );
+            let det = n0.x * n1.y - n0.y * n1.x;
+            let c = Point3::new(
+                (r0 * n1.y - r1 * n0.y) / det,
+                (n0.x * r1 - n1.x * r0) / det,
+                z,
+            );
+            let (a, b) = (e0 - c, e1 - c);
+            0.5 * (a.x * b.y - a.y * b.x).abs()
+        };
+        let levels = 200;
+        let h = (20.0 - t) / f64::from(levels);
+        // Both ends are tangent, where the triangle closes.
+        for k in 1..levels {
+            let z = h * f64::from(k);
+            total += wedge(z) * h * if k % 2 == 1 { 4.0 } else { 2.0 } / 3.0;
+        }
+    }
+    total
+}
+
 /// Open at its bottom at 1 and 0.5: a solid with no Full-check finding at the integrated
-/// volume, within 1e-5 relative (the offset walls' fit).
+/// volume and its corner wedges, within 1e-5 relative (the offset walls' fit).
 #[test]
 fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     let b = slot_to_circle();
     let bottom = cap(&b, 0.0);
-    for (t, want) in &INTEGRATED[1..] {
+    for (t, integrated) in &INTEGRATED[1..] {
+        let want = integrated + corner_wedges(&b, *t);
         let v = vol(&shelled(&b, &[bottom], *t));
         assert!(
             (v - want).abs() <= 1e-5 * want,
@@ -137,13 +212,15 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
     }
 }
 
-/// Row PF2487: at 2 the shell refuses (`Replace` section of a wall's edge uncertified near
-/// the top, z 18.8); the pin's engine builds it (#26579).
+/// Row PF2487: at 2 the replacement's section of two walls' offsets had a branch it never
+/// takes, uncertified near a tangency of the extended offsets beyond the corner, and refused
+/// the whole section; it now refuses such a branch only where an edge or vertex takes it. Built
+/// at the integrated volume and its corner wedges, as the pin's engine builds it (#26579).
 #[test]
-#[ignore = "PF2487: the 2 thick shell's wall section is uncertified"]
 fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom() {
     let b = slot_to_circle();
-    let (t, want) = INTEGRATED[0];
+    let (t, integrated) = INTEGRATED[0];
+    let want = integrated + corner_wedges(&b, t);
     let v = vol(&shelled(&b, &[cap(&b, 0.0)], t));
     assert!(
         (v - want).abs() <= 1e-5 * want,

@@ -1052,6 +1052,7 @@ fn replace_core(
         fits: std::mem::take(&mut known.fits),
         noded: Vec::new(),
         node_runs: Vec::new(),
+        loose: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
@@ -1699,6 +1700,11 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
+    /// The edge sections' branches that are not certified to the bar (row PF2487), each
+    /// with the point [`SsiError::Uncertified`] names: kept among their pair's pieces so
+    /// that no other piece is taken in their place, and refused by name where an edge or a
+    /// vertex takes one ([`Self::certified`]).
+    pub(crate) loose: Vec<(Arc<NurbsCurve<3>>, Point3)>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
@@ -1795,6 +1801,17 @@ enum Placing {
     /// A pole of its face that the new surfaces leave off the body: on the section of its
     /// two faces nearest the new pole ([`Work::pole_leaves`]).
     Leaves(FaceId),
+}
+
+/// What a traced section does with a branch that is not certified to the bar and that the
+/// sampled span test does not take ([`Work::trace_with`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loose {
+    /// The section is refused, [`SsiError::Uncertified`].
+    Refuse,
+    /// The branch is kept among the pieces and recorded in [`Work::loose`]: the caller picks
+    /// its pieces itself, and refuses one of these by name where it picks it.
+    Keep,
 }
 
 /// A certified traced section ([`Work::trace`]).
@@ -2140,7 +2157,7 @@ impl Work<'_, '_> {
                 // lie on one curve and may be joined.
                 NewCurve::Pieces(c.clone(), false)
             } else {
-                match self.section(e, a, b, &boxed(&corners)?)? {
+                match self.edge_section(e, a, b, &boxed(&corners)?)? {
                     NewCurve::Coincident => self.ruling(e, a, b)?,
                     c => c,
                 }
@@ -2455,6 +2472,7 @@ impl Work<'_, '_> {
         let Some(c) = nearest_piece(ps, apex, &mut self.feet, self.budget, self.stop) else {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
+        self.certified(e, &c)?;
         let at = self
             .feet
             .invert(&c, apex, None, self.budget, self.stop)?
@@ -2646,6 +2664,21 @@ impl Work<'_, '_> {
         self.section_of(e, &sa, &sb, corners)
     }
 
+    /// [`Self::section`] for the replacement's own edges, whose pieces it picks itself: a
+    /// branch not certified to the bar is kept, recorded in [`Work::loose`], and refused only
+    /// where an edge or a vertex takes it (row PF2487). The other branches of the pair cross
+    /// the work box away from the edge (a lens of the extended offsets beyond a tangent end).
+    fn edge_section(
+        &mut self,
+        e: EdgeId,
+        a: FaceId,
+        b: FaceId,
+        corners: &[Point3; 8],
+    ) -> Result<NewCurve, LocalError> {
+        let (sa, sb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
+        self.section_with(e, &sa, &sb, corners, Loose::Keep)
+    }
+
     /// Where `sa` and `sb` meet over the work box: [`Self::section`] of two surfaces.
     pub(crate) fn section_of(
         &mut self,
@@ -2654,11 +2687,23 @@ impl Work<'_, '_> {
         sb: &Surface,
         corners: &[Point3; 8],
     ) -> Result<NewCurve, LocalError> {
+        self.section_with(e, sa, sb, corners, Loose::Refuse)
+    }
+
+    /// [`Self::section_of`], a loose traced branch taken as `loose` says.
+    fn section_with(
+        &mut self,
+        e: EdgeId,
+        sa: &Surface,
+        sb: &Surface,
+        corners: &[Point3; 8],
+        loose: Loose,
+    ) -> Result<NewCurve, LocalError> {
         let (sa, sb) = (sa.clone(), sb.clone());
         let (ea, eb) = (self.extent(&sa, corners)?, self.extent(&sb, corners)?);
         self.calls += 1;
         if !is_analytic(&sa) || !is_analytic(&sb) {
-            return self.traced(e, (&sa, &ea), (&sb, &eb));
+            return self.traced(e, (&sa, &ea), (&sb, &eb), loose);
         }
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
@@ -2676,7 +2721,7 @@ impl Work<'_, '_> {
                 Ok(NewCurve::Pieces(curves, only_points))
             }
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
-            _ => self.traced(e, (&sa, &ea), (&sb, &eb)),
+            _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose),
         }
     }
 
@@ -2688,8 +2733,9 @@ impl Work<'_, '_> {
         e: EdgeId,
         a: (&Surface, &Extent2d),
         b: (&Surface, &Extent2d),
+        loose: Loose,
     ) -> Result<NewCurve, LocalError> {
-        match self.trace(a, b) {
+        match self.trace_with(a, b, loose) {
             Ok(Trace::Coincident) => Ok(NewCurve::Coincident),
             Ok(Trace::Pieces { pieces, touches }) => {
                 let only_points = pieces.is_empty() && !touches.is_empty();
@@ -2707,8 +2753,19 @@ impl Work<'_, '_> {
     /// pin's sampled span test passes ([`general::refit`]), and recorded in [`Work::sampled`].
     pub(crate) fn trace(
         &mut self,
+        a: (&Surface, &Extent2d),
+        b: (&Surface, &Extent2d),
+    ) -> Result<Trace, SsiError> {
+        self.trace_with(a, b, Loose::Refuse)
+    }
+
+    /// [`Self::trace`], a loose branch the sampled span test does not take refused
+    /// ([`Loose::Refuse`]) or kept and recorded in [`Work::loose`] ([`Loose::Keep`]).
+    fn trace_with(
+        &mut self,
         (sa, ea): (&Surface, &Extent2d),
         (sb, eb): (&Surface, &Extent2d),
+        keep: Loose,
     ) -> Result<Trace, SsiError> {
         let within = self.res.approx();
         let t = general::intersect(
@@ -2726,6 +2783,7 @@ impl Work<'_, '_> {
             return Ok(Trace::Coincident);
         }
         let mut pieces = Vec::with_capacity(t.branches.len());
+        let mut kept = Vec::new();
         for b in t.branches {
             let contact = b.contact();
             let c = &b.certificate;
@@ -2780,13 +2838,21 @@ impl Work<'_, '_> {
                     .curve
                     .point(span.min(), Approach::Above)
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
-                return Err(SsiError::Uncertified { at });
+                if keep == Loose::Refuse {
+                    return Err(SsiError::Uncertified { at });
+                }
+                let curve = b.curve;
+                kept.push((Arc::clone(&curve), at));
+                let piece = IntersectionCurve::new(Curve::Nurbs(curve), span, contact);
+                pieces.push((piece, b.ends));
+                continue;
             }
             let piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
             pieces.push((piece, b.ends));
         }
-        let (pieces, joined) = nodes::through(pieces, &t.nodes);
+        let (pieces, joined) = nodes::through(pieces, &t.nodes, &mut kept);
         self.noded.extend(joined);
+        self.loose.extend(kept);
         let touches = t.touches.iter().map(|x| x.point).collect();
         Ok(Trace::Pieces { pieces, touches })
     }
@@ -3029,6 +3095,8 @@ impl Work<'_, '_> {
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first.
         let mut cands: Vec<(u8, Curve, Vec<FaceId>, Option<Extent1d>)> = Vec::new();
+        // The loose branches among the candidates (row PF2487), with their edges.
+        let mut loose: Vec<(EdgeId, Curve)> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
             let fins = self.around(id)?;
@@ -3062,6 +3130,10 @@ impl Work<'_, '_> {
                     if let Some(c) = nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)
                     {
                         let c = self.along(e, v, ps).unwrap_or(c);
+                        // A loose branch is refused where it places the vertex (row PF2487).
+                        if self.loose_at(&c).is_some() {
+                            loose.push((id, c.clone()));
+                        }
                         cands.push((3, c, fins, None));
                     }
                 }
@@ -3099,6 +3171,9 @@ impl Work<'_, '_> {
                 .all(|f| around.contains(f) && other.contains(f))
             && c == d
         {
+            if let Some((e, l)) = loose.iter().find(|(_, l)| l == c) {
+                self.certified(*e, l)?;
+            }
             let inv = self.feet.invert(c, old, None, self.budget, self.stop)?;
             return Ok((c.point(inv.foot().at), Vec::new()));
         }
@@ -3118,8 +3193,8 @@ impl Work<'_, '_> {
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
-        let mut found: Option<Point3> = None;
-        let mut touch: Option<Point3> = None;
+        let mut found: Option<(Point3, &Curve)> = None;
+        let mut touch: Option<(Point3, &Curve)> = None;
         let mut undecided = false;
         'cands: for (_, c, fins, run) in &cands {
             for &t in &targets {
@@ -3129,11 +3204,11 @@ impl Work<'_, '_> {
                 let s = self.surface_of(t)?.clone();
                 match self.hit_contact(c, &s, (old, run.as_ref()), &prefer, corners) {
                     Ok(Some((p, HitContact::Crossing))) => {
-                        found = Some(p);
+                        found = Some((p, c));
                         break 'cands;
                     }
                     Ok(Some((p, HitContact::Tangent))) => {
-                        touch.get_or_insert(p);
+                        touch.get_or_insert((p, c));
                     }
                     Ok(None) => {}
                     Err(LocalError::Defect(LocalDefect::Surface(
@@ -3144,13 +3219,24 @@ impl Work<'_, '_> {
             }
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
+        // the curve that places the vertex, refused where it is a loose branch (row PF2487)
+        let taken = |by: &Curve| -> Result<(), LocalError> {
+            match loose.iter().find(|(_, c)| c == by) {
+                Some((e, c)) => self.certified(*e, c),
+                None => Ok(()),
+            }
+        };
         let p = match found.or(touch) {
-            Some(p) => p,
+            Some((p, by)) => {
+                taken(by)?;
+                p
+            }
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
             // point there.
             None => match (all.as_slice(), cands.first()) {
                 ([_, _], Some((3, c, _, _))) => {
+                    taken(c)?;
                     let t = self
                         .feet
                         .invert(c, old, None, self.budget, self.stop)?
@@ -3222,6 +3308,30 @@ impl Work<'_, '_> {
             }
         }
         Ok((p, apex))
+    }
+
+    /// The point a loose branch `c` (row PF2487, [`Work::loose`]) was refused at; `None` for
+    /// any other curve.
+    fn loose_at(&self, c: &Curve) -> Option<Point3> {
+        let Curve::Nurbs(n) = c else { return None };
+        self.loose
+            .iter()
+            .find(|(l, _)| Arc::ptr_eq(l, n))
+            .map(|&(_, at)| at)
+    }
+
+    /// `c`, a piece of edge `e`'s section that an edge or a vertex takes: refused by name
+    /// where it is a loose branch (row PF2487), [`ReplaceUnsupported::Section`] with
+    /// [`SsiError::Uncertified`] at the point its trace named.
+    pub(crate) fn certified(&self, e: EdgeId, c: &Curve) -> Result<(), LocalError> {
+        match self.loose_at(c) {
+            Some(at) => Err(ReplaceUnsupported::Section {
+                edge: e,
+                cause: SsiError::Uncertified { at },
+            }
+            .into()),
+            None => Ok(()),
+        }
     }
 
     /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
@@ -3718,8 +3828,8 @@ impl Work<'_, '_> {
             }
             Some(NewCurve::Given(c)) => (c.clone(), false),
             Some(NewCurve::Coincident) => return Err(gap(faces).into()),
-            Some(NewCurve::Pieces(ps, only_points)) => {
-                let through: Vec<&IntersectionCurve> = ps
+            Some(NewCurve::Pieces(all, only_points)) => {
+                let through: Vec<&IntersectionCurve> = all
                     .iter()
                     .filter(|pc| {
                         [p0, p1].iter().all(|&p| {
@@ -3729,7 +3839,21 @@ impl Work<'_, '_> {
                         })
                     })
                     .collect();
-                let found = if let Some(pc) = through.first() {
+                // A loose branch (row PF2487) is never passed over for another: through both
+                // ends with no certified piece, it is refused by name; a joint or a saddle's end
+                // is made of certified pieces alone.
+                let (sure, loose): (Vec<&IntersectionCurve>, Vec<&IntersectionCurve>) = through
+                    .iter()
+                    .partition(|pc| self.loose_at(&pc.curve).is_none());
+                if let ([], [pc, ..]) = (sure.as_slice(), loose.as_slice()) {
+                    self.certified(e, &pc.curve)?;
+                }
+                let ps: &Vec<IntersectionCurve> = &all
+                    .iter()
+                    .filter(|pc| self.loose_at(&pc.curve).is_none())
+                    .cloned()
+                    .collect();
+                let found = if let Some(pc) = sure.first() {
                     if let (Some(sampled), Curve::Nurbs(n)) = (self.sampled.as_mut(), &pc.curve)
                         && let Some(&(_, dev)) =
                             sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
@@ -3763,6 +3887,9 @@ impl Work<'_, '_> {
                 let Some(curve) = found else {
                     if closed && *only_points {
                         return Err(ReplaceRefusal::ClosesBand { faces }.into());
+                    }
+                    if let Some(pc) = all.iter().find(|pc| self.loose_at(&pc.curve).is_some()) {
+                        self.certified(e, &pc.curve)?;
                     }
                     return Err(gap(faces).into());
                 };
