@@ -73,7 +73,8 @@
 //! Such a square, when neither orientation is one, is answered by its rim edge from its
 //! Bernstein rows across the rim: the first `k >= 2` within the coincidence together, and
 //! every coefficient of the rest of one strict sign, at least `beta > 0`. Then `sigma g >=
-//! beta d^k - flat` (`flat` the first rows' largest), so no crossing deeper than the
+//! beta d^k - flat` (`flat` the first rows' largest coefficient against `sigma`: a first row
+//! of `sigma`'s sign only lifts the field, row PF2438), so no crossing deeper than the
 //! coincidence lies in the square, and every exact zero lies within
 //! `((exact W^k + flat) / beta)^(1/k)` of the rim across it: the band of a contact of order
 //! `k`. The rim, on the net side exactly, is the square's floor; its chords' sag is the net
@@ -843,7 +844,8 @@ fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>)
 /// rim inwards ([`rim_rise`]): the least `k >= 2` whose first `k` rows are within the
 /// coincidence `cw` with the rounding `e`, and every coefficient of the rest of one strict
 /// sign, at least `beta` with the band of the exact zeros (`|g| <= ex` there) inside the
-/// square, `beta > ex + flat + e`; else `None`.
+/// square, `beta > ex + below + e` (`below` the first rows' largest coefficient against
+/// `sigma`); else `None`.
 fn rim_order(rows: &[Vec<f64>], e: f64, cw: f64, ex: f64) -> Option<usize> {
     let mut flat = 0.0_f64;
     for (k, row) in rows.iter().enumerate() {
@@ -854,8 +856,16 @@ fn rim_order(rows: &[Vec<f64>], e: f64, cw: f64, ex: f64) -> Option<usize> {
                 .skip(k)
                 .flatten()
                 .fold(f64::INFINITY, |a, &x| a.min(sigma * x));
-            // the band `((ex + flat + e) / beta)^(1/k)` inside the square
-            let band = (Ivl::from(ex) + Ivl::from(flat) + Ivl::from(e)).hi;
+            // The first rows pull `sigma g` down by at most their largest coefficient
+            // against `sigma` (row PF2438: a rim whose slope across it falls to nothing
+            // along it has a first row of that sign, which only lifts `sigma g`).
+            let below = rows
+                .iter()
+                .take(k)
+                .flatten()
+                .fold(0.0_f64, |a, &x| a.max(-sigma * x));
+            // the band `((ex + below + e) / beta)^(1/k)` inside the square
+            let band = (Ivl::from(ex) + Ivl::from(below) + Ivl::from(e)).hi;
             if beta > band {
                 return Some(k);
             }

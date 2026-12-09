@@ -2977,7 +2977,9 @@ fn a_round_over_the_pin_s_spline_mitre_seam_runs_on_the_centre_ellipse() {
     // The last column is how many pairs the Full check leaves undecided (below).
     for (name, pin, nets) in [
         ("pt-0de850a5863d4d42", 9_151.829_882_098_487, 2),
-        ("pt-1706c53358de6b42", 4_156.289_980_874_468, 2),
+        // row PF2438: 30 degrees R 1.7's two pairs are decided by the rim contact (the band
+        // counts only a slope row against the rest's sign), Solid with no findings
+        ("pt-1706c53358de6b42", 4_156.289_980_874_468, 0),
         ("pt-79376c5043f77c86", 6_516.748_952_572_674, 2),
         ("pt-fb69463afbda2034", 4_139.848_905_842_665, 0),
         ("pt-03f7d800b1b08368", 9_147.202_852_884_824, 2),
