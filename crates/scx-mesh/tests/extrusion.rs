@@ -444,7 +444,7 @@ fn assert_perforated(n: usize, h: f64, settings: Settings) -> Proof {
     e.proof
 }
 
-/// `MR/tests.rs:366`. Recognition charges 49,445 units here and the budget grants 50,000,
+/// `MR/tests.rs:366`. Recognition charges 49,853 units here and the budget grants 50,000,
 /// so the proof (minutes in a debug build until ME11's proof is made faster) ends on the
 /// budget: still found (78 §3.6), the faces and the volume checked by construction. A
 /// change to what recognition charges must move this budget.
