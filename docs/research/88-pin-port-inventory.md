@@ -68788,3 +68788,42 @@ Mapping: none.
 - **Tests.** New `tangent_chain_closed_edge::a_tangent_chain_runs_on_into_a_rim_split_at_its_vertex` (the closed rim cut at its middle with `scx_local::split_edge`, so both pieces end at the touch point, as the pin's Boolean leaves it: the chain from any of the four edges is both outline halves and both pieces). Removed: none.
 - **Cost.** Test-only; no kernel change.
 - sampled: none. retries: none. slow-downs: none (no code path changed). solidcore bugs: none concrete (the pin's walk would miss a closed tangent edge through a vertex, but no pin-built body is known to have one). pin-shape: none.
+
+## blend-seams-10 slice 1 as built (12-06, area-blend-seams-10-1): PF2489, 18823's chain planned across seams
+
+- **Found.** On the trace across seams (blend-seams-9 slice 1), 18823's slope link (its faces the slope and the wall) is
+  traced on the round beside the slope and the wall: its foot is off the slope at its middle. Its round rail leaves the
+  round at both ends: toward the chain's open end (the front face) back onto the slope, across the round/slope seam,
+  and toward the round's link (vertex p) onto the groove, across the round/groove seam, where the round's link's run
+  lies (that link is traced on the groove and the wall too). The plan across seams refused the first:
+  `RollOn{slope link, round/slope seam, slope}`. The part-way roll-on to the chain's end (row `PF1157`,
+  `read_onto_ends`, the pin's `Recovery::segments`: split the rail at its tangent hit and trace again on the face
+  beyond) ran only in the plain plan, so the crossing went to the chained roll-on (row `BL16u`), which looks for a
+  further seam before a join and found none.
+- **Built.** `read_onto_ends` runs in both plans. In the plan across seams, a smooth crossing onto the face the next
+  link's run lies on at that end (`trace::roll_on_next_on`, the same test `roll_on` uses to find the run a piece rolls
+  on to) ends there, as a crossing onto a face that holds the join does: the face is a smooth neighbour of the link's
+  own face and does not hold the join, and `roll_on`'s piece goes to that run. The plain plan is unchanged (there a
+  next link's run lies on its own faces, which hold its vertex).
+- **Now.** The plan across seams of the chain alone settles every crossing in both walk orders (on neighbours). Its
+  faces (`geom::faces`) are five: the slope link on (round, wall) from its middle, its piece on (groove, wall) to the
+  join at p, its piece on (slope, wall) to the front face's cut; the round's and the groove's links on (groove, wall).
+- **Not built (PF2489 continues).** The insert takes no plan on neighbours, so 18823 still builds by the crease trim
+  (sampled, `Owed::CreaseTrim`), 26 faces with the window, the pin 27. Taken by force (a probe), the insert refuses
+  `Loop` on the groove (walked from the slope) and on the round (walked from the groove): the splice of a band whose
+  side lies on a neighbour face, and of the roll-on pieces, is the remaining insert work.
+- **Face count, read so far.** The across-seams faces give the chain five pieces; the pin's 27 (sharp 22, the window's
+  one) leaves four for the chain, so the pin likely merges the slope link's groove piece with the round's link's run
+  (same supports, smooth join). Not confirmed against a pin face list.
+- **Reach** (side-channel probe over the fillet rig, the pin's fillet tests, blend-track, the fillets corpus and blend
+  replay): `read_onto_ends` across seams is reached 324 times and makes no piece in any of them; the onto-next rule
+  ends 3 crossings (1 pin-tests, 2 blend-track calls), whose plans across seams stay on neighbours and are not taken.
+  Every progress test passes unchanged.
+- **Cost** (instructions:u, the whole case under its progress test, one pinned core, 3 runs, main ea733412e -> this
+  slice, same host): 24318#9 2580.360M -> 2580.379M (+0.0007%); 21937 2209.681M -> 2209.681M (0.00%); 18823 s1p65
+  8547.5M -> 8547.4M (noise). SD275 (24318, +7% from blend-seams-9) is not resolved: the case still refuses as before.
+- Tests: `chain_beside_a_window::across_seams_the_chain_is_planned_whole` no longer ignored, both walk orders,
+  every crossing settled, on neighbours. Removed: none.
+- Mapping: `fillet_solver Recovery::segments -> scx_blend::plan::read_onto_ends` (already ported; now in the plan
+  across seams too). Ledger: no key changes state.
+- sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
