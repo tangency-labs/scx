@@ -66348,3 +66348,32 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   refused in `scx_ssi::general::field::traced`).
 - **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
   of both box ends, is proved with no drops and the stretch at the end images. It failed before.
+## contact-bounds-1 port slice 1 as built (12-06, PF1846)
+
+Branch `area-contact-bounds-1`. The pin's `query::contact::face_nurbs_radial_bounds` reads each Bezier piece's box, and
+`body_inside_cylinder` a curve edge's box. Over a rational quarter arc either box takes in the arc's control apex
+(`r sqrt 2` on the axis), so a peg whose wall and rims are rational circles reads `r sqrt 2.5` (wall pieces) or
+`r sqrt 2` (rims), no tighter than the whole box, and a loft peg clearing its bore was `Interiors::Undecided`
+(scx-make `tests/peg_nurbs_bore.rs`, r 0.8 in R 1); the analytic peg is `Disjoint`. Beyond the pin (truth over pin).
+
+- `scx_nurbs::radial::radial_sq_range` (new): a certified range of a rational Bezier piece's squared distance from an
+  axis, curve (`q = 0`) or patch: `N / D` with `N = a^2 + b^2`, `D = w^2` raised to degree `(2p, 2q)` by the Bernstein
+  product rule, the range between the least and greatest coefficient quotients (`D_k > 0` with positive weights). On a
+  circle about the axis `N = r^2 D` identically, so it is `r^2` to rounding (width 1e-14 on the loft's patches, 3.6e-13
+  on a quintic circle). Its upper end is never above the convex hull's. Interval arithmetic throughout.
+- `NurbsCurve::<3>::radial_sq_range(lo, hi, ..)`: per knot-span piece, from the enclosed blossoms that
+  `piece_bounds` already made (factored into `piece_coefficients`, no change to `piece_bounds`' result).
+- `scx_nurbs_surface::bezier::Patch::radial_sq_range`, `scx_surface::BezierPatch::radius_range` (pad carried) and
+  `Surface::radius_range(uv, ..)` (patches clipped to the face's uv box, joined).
+- `scx_bodyq::contact::cylinder`: `patch_radii` meets a NURBS or procedural face's box range with its patches' range
+  where the boxes alone do not prove it (`radii_hold`); `edge_radii` meets a NURBS edge's box range with its spans'.
+- Test un-ignored: `peg_nurbs_bore::a_peg_with_a_spline_wall_clearing_the_bore_is_disjoint` (now `Disjoint`, gap
+  bracket holds 0.2). Added: `scx-nurbs radial::tests::a_rational_circle_is_its_radius` (quadratic, quartic,
+  quintic; whole and a part inside a span; off-axis samples held), `scx-nurbs-surface radial::tests::{a_rational_arc_is_its_radius,
+  off_axis_range_holds_samples}` (off-axis upper end at most the hull's). Removed: none. The pin has no focused test.
+
+sampled: none. retries: none (the patch and span ranges are a second certified bound met with the boxes', computed only
+where the boxes leave a face unproved: a fixed order, not a retry after a refusal). slow-downs: work added only on a
+NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
+products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
+undecided). pin-shape: none.
