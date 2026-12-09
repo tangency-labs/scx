@@ -67188,3 +67188,8 @@ scx-only; the pin has no band or ball proof, so no ledger row moves.
   bisector reach `beat / (2 tan(a/2))`. None removed.
 - sampled: none. retries: none. slow-downs: tubes at doubly floored edges and finer counts at smooth ones (above);
   one more normal and two point jets per ball. solidcore bugs: none. pin-shape: none.
+- **With PF2436's refit (check-undecided-12 slice 2).** The refit measures both images again where the accuracies leave no
+  band, before the sides are laid, so `slanted` reads the refit accuracies. On 15513's middle crease it brings them to
+  3.3e-6 and 3.4e-6: the least bound falls just under the allowance, and without a link a tube's bound (both accuracies
+  and its own) stays past it. So floored tubes are linked through their images wherever the images' gap is under the two
+  accuracies together, refit or not; other tubes are linked only where no band is left, as before.
