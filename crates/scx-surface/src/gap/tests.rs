@@ -3264,3 +3264,230 @@ fn a_many_knot_curve_over_a_nurbs_patch_is_bracketed_in_few_cuts() {
     // 360,600 units with the centred form; the basis form alone took 1,609,660.
     assert!(budget.used() < 800_000, "{} units", budget.used());
 }
+
+// ---------------------------------------------------------------------------------------
+// Knots at a piece's end (the pin's #27186, #27274, #27340; repin group trim-gap-proofs).
+
+/// A degree-one 3D curve through `points` on `knots`.
+fn poly3(points: &[Point3], knots: Vec<f64>) -> Curve {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let pts = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts, None).unwrap(),
+    ))
+}
+
+/// A degree-one pcurve through `points` on `knots`.
+fn poly2(points: &[[f64; 2]], knots: Vec<f64>) -> Curve2 {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None).unwrap(),
+    ))
+}
+
+/// The pin's `a_corner_of_the_curve_at_a_pieces_end_costs_no_piece_at_equal_parameters`
+/// (#27186, tangency-labs/solidcraft#25065): a corner of the curve at `0.5`, a piece's end.
+/// With the pcurve's own corner there the gap is `lift` everywhere; under a straight pcurve
+/// with the curve's corner alone lifted it rises straight to `lift` at the corner and falls
+/// after. Either way the gap is linear on each side of the corner, so the pieces the search
+/// starts from close as they stand: the search is cut at the corner, and a piece that ends
+/// on it takes the jets of the span it lies in. On a plane and on a bilinear NURBS sheet of
+/// that plane (the closed form per piece), no point past the first cuts.
+#[test]
+fn a_corner_of_the_curve_at_a_pieces_end_costs_no_piece() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let f = tilted();
+    let lift = 2.0e-4;
+    let (a, m, b) = ([0.2, 0.3], [0.5, 0.325], [0.8, 0.35]);
+    let cornered = [a, [0.5, 0.7], b];
+    let knots = vec![0.0, 0.0, 0.5, 1.0, 1.0];
+    let line = vec![0.0, 0.0, 1.0, 1.0];
+    let pt = |q: [f64; 2], h: f64| at(&f, q[0], q[1], h);
+    let corner = |x: f64, y: f64| {
+        let p = at(&f, x, y, 0.0);
+        [p.x, p.y, p.z]
+    };
+    let unit = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        corner(0.0, 0.0),
+        corner(0.0, 1.0),
+        corner(1.0, 0.0),
+        corner(1.0, 1.0),
+    ];
+    let sheet = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(unit(), unit(), Net::new(2, 2, net).unwrap(), None).unwrap(),
+    ));
+    let pairs = [
+        (
+            poly3(&cornered.map(|q| pt(q, lift)), knots.clone()),
+            poly2(&cornered, knots.clone()),
+        ),
+        (
+            poly3(&[pt(a, 0.0), pt(m, lift), pt(b, 0.0)], knots),
+            poly2(&[a, b], line),
+        ),
+    ];
+    // (the first cuts: `FIRST` pieces on each side of the corner)
+    let first = 2 * FIRST as u64 + 1;
+    for (i, (c, p)) in pairs.iter().enumerate() {
+        for (name, s) in [("plane", plane(f)), ("sheet", sheet.clone())] {
+            for aim in [Aim::Width(1e-12), Aim::Against(lift * 0.999)] {
+                let mut budget = Budget::new(1_000_000);
+                let got =
+                    pcurve_edge_gap(&s, p, c, &over(0.0, 1.0), aim, &mut budget, &Stop::new())
+                        .unwrap();
+                let slack = 1e-9 * lift;
+                assert!(
+                    got.lower() <= lift + slack && lift <= got.upper() + slack,
+                    "pair {i} on the {name}, {aim:?}: {got:?} does not hold {lift}"
+                );
+                assert!(got.width() <= 1e-12, "pair {i} on the {name}: {got:?}");
+                assert!(
+                    budget.used() <= first,
+                    "pair {i} on the {name}, {aim:?}: {} points",
+                    budget.used()
+                );
+            }
+        }
+    }
+}
+
+/// The pin's `quarter_circle_on_a_cone`: a rational cone, one quadratic span around (`u` in
+/// `[0, 1]`) and straight along (`v` in `[0, 1]`, radius `10 + 2.5 v` at height `10 v`); its
+/// circle at `v = 0.5`, as one span or (`cut`) with a knot of full multiplicity at `0.5`,
+/// the same curve to rounding (de Casteljau's halves of its homogeneous points); and the
+/// cubic pcurve `u = t` whose `v` control values are `0.5 -+ 1e-11` in turn.
+fn quarter_circle_on_a_cone(cut: bool) -> (Surface, Curve2, Curve) {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let around = [[1.0, 0.0, 1.0], [1.0, 1.0, w], [0.0, 1.0, 1.0]];
+    let at = |[x, y, w]: [f64; 3], v: f64| {
+        let r = 10.0 + 2.5 * v;
+        [w * r * x, w * r * y, w * 10.0 * v, w]
+    };
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for c in around {
+        for v in [0.0, 1.0] {
+            let [x, y, z, ww] = at(c, v);
+            pts.push([x / ww, y / ww, z / ww]);
+            ws.push(ww);
+        }
+    }
+    let cone = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            Some(Net::new(3, 2, ws).unwrap()),
+        )
+        .unwrap(),
+    ));
+    let [p0, p1, p2] = around.map(|c| at(c, 0.5));
+    let mean = |a: [f64; 4], b: [f64; 4]| [0, 1, 2, 3].map(|i| 0.5 * (a[i] + b[i]));
+    let (points, knots) = if cut {
+        let (before, after) = (mean(p0, p1), mean(p1, p2));
+        (
+            vec![p0, before, mean(before, after), after, p2],
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        )
+    } else {
+        (vec![p0, p1, p2], vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    };
+    let weighted = points.iter().map(|q| [q[0], q[1], q[2]]).collect();
+    let weights = points.iter().map(|q| q[3]).collect();
+    let circle = Curve::Nurbs(Arc::new(
+        NurbsCurve::from_homogeneous(KnotVector::new(2, knots).unwrap(), weighted, weights)
+            .unwrap(),
+    ));
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..8).map(|i| 0.125 * f64::from(i)));
+    knots.extend([1.0; 4]);
+    // (`u` at the knots' averages: the cubic is `u = t`)
+    let tp: Vec<[f64; 2]> = (0..11)
+        .map(|i| {
+            let u = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+            let side = if i % 2 == 0 { -1.0e-11 } else { 1.0e-11 };
+            [u, 0.5 + side]
+        })
+        .collect();
+    let trim = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), tp, None).unwrap(),
+    ));
+    (cone, trim, circle)
+}
+
+/// The pin's `a_piece_that_ends_on_a_knot_of_its_curve_is_bounded_as_one_with_no_knot_there`
+/// (#27186): the circle cut at `0.5` (a piece's end, the search being cut at the knot)
+/// is bounded as the uncut one, in as many points, and both brackets hold the sampled gap
+/// (the pcurve's wobble times the cone's slope).
+#[test]
+fn a_knot_of_the_curve_at_a_pieces_end_costs_no_more_than_none() {
+    let o = over(0.25, 0.75);
+    let mut runs = Vec::new();
+    for cut in [false, true] {
+        let (s, p, c) = quarter_circle_on_a_cone(cut);
+        let mut sampled = 0.0_f64;
+        for j in 0..=512 {
+            let t = 0.25 + 0.5 * f64::from(j) / 512.0;
+            sampled = sampled.max(s.point(p.point(t)).distance(c.point(t)));
+        }
+        let mut used = Vec::new();
+        for aim in [Aim::Against(1e-10), Aim::Width(TRIM_WIDTH)] {
+            let mut budget = Budget::new(1_000_000);
+            let got = pcurve_edge_gap(&s, &p, &c, &o, aim, &mut budget, &Stop::new()).unwrap();
+            assert!(
+                sampled <= got.upper() * (1.0 + 1e-9),
+                "cut {cut}, {aim:?}: {got:?} under the sampled {sampled:e}"
+            );
+            used.push(budget.used());
+        }
+        runs.push(used);
+    }
+    let (plain, cut) = (&runs[0], &runs[1]);
+    for (p, c) in plain.iter().zip(cut) {
+        assert!(
+            *c <= p + p / 32,
+            "{c} points with the knot against {p} without"
+        );
+    }
+}
+
+/// The width the cone's pcurve gap is asked to: reached in a few thousand points.
+const TRIM_WIDTH: f64 = 2e-12;
+
+/// The pin's jump tests (#27274 `a_jump_on_a_pieces_end_is_bounded_from_the_pieces_other_end`,
+/// #27340 `a_stretch_between_two_jumps_in_one_piece_is_bounded_from_the_jump_it_starts_on`
+/// and `a_jump_of_the_curve_crossed_twice_in_one_piece_is_bounded_by_its_size`) bound a
+/// curve or trim that jumps at a knot of multiplicity above its degree. scx builds no such
+/// curve, edge or pcurve: each of their knot vectors is refused at construction, so a gap
+/// never meets a jump.
+#[test]
+fn the_pins_jumping_trims_are_refused_at_construction() {
+    use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
+    let y = 0.515;
+    let jumping: [(&[f64], &[f64]); 4] = [
+        (&[0.0, 0.0, 0.46875, 0.5, 0.5, 1.0, 1.0], &[0.5]),
+        (&[0.0, 0.0, 0.5, 0.5, 1.0, 1.0], &[0.5]),
+        (&[0.0, 0.0, 0.51, 0.51, 0.52, 0.52, 1.0, 1.0], &[0.51]),
+        (&[0.0, 0.0, y, y, 1.0, 1.0], &[y]),
+    ];
+    for (knots, at) in jumping {
+        let kv = KnotVector::new(1, knots.to_vec()).unwrap();
+        let want = NurbsError::Multiplicity {
+            knot: at[0],
+            multiplicity: 2,
+            max: 1,
+        };
+        let n = kv.point_count();
+        assert_eq!(
+            NurbsCurve::<2>::new(kv.clone(), vec![[0.0; 2]; n], None).err(),
+            Some(want)
+        );
+        assert_eq!(
+            NurbsCurve::<3>::new(kv, vec![[0.0; 3]; n], None).err(),
+            Some(want)
+        );
+    }
+}

@@ -456,6 +456,21 @@ impl Draft {
         self.t.vertices.get_mut(id)
     }
 
+    /// The first end of `edge` whose curve point stands off its vertex past the edge's
+    /// reach and the vertex's under `doc`, as [`Draft::finish`] refuses it
+    /// ([`GeometryCause::EdgeEndOffVertex`](crate::GeometryCause::EdgeEndOffVertex), the same
+    /// rule): for a caller that decides such an end before it writes the pcurves that meet
+    /// there (an import's heal raises the vertex, `scx-import-sc`). `None` where both ends are
+    /// within, the edge has no curve or its curve is pending, or the draft does not hold it.
+    #[must_use]
+    pub fn edge_end_off(&self, edge: EdgeId, doc: &Document) -> Option<crate::GeometryCause> {
+        if self.pending.contains(&edge) {
+            return None;
+        }
+        let geom = self.t.edges.get(edge)?;
+        check::ends_on_vertices(&self.t, doc.resolution(), edge, geom).err()
+    }
+
     // Removing.
 
     /// Removes the region. The outside region cannot be removed: `None`.

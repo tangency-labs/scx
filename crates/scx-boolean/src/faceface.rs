@@ -4018,6 +4018,7 @@ fn sections(
                             point,
                             by,
                             proved: true,
+                            rim,
                         }) => match ends {
                             [Some(i), None] if i != point => {
                                 spreads.push((point, by));
@@ -4026,6 +4027,17 @@ fn sections(
                             [None, Some(j)] if j != point => {
                                 spreads.push((point, by));
                                 Some([point, j])
+                            }
+                            // The piece runs from the tangent point itself into the proved
+                            // dip and ends on the other face's rim: all of it is the touch, which the point stands for with the
+                            // spread recorded (the depth rule, 04 11-30; the pin's tangency
+                            // witness takes such a range for the one contact at the point).
+                            // PF2453, brep-bench utah-teapot: the handle's rim, tangent to the
+                            // body's z = 0.9 ring edge at (-2, 0, 0.9), is cut by PF1818's
+                            // margin clip 6.6e-5 along the dip.
+                            [Some(i), None] | [None, Some(i)] if i == point && rim => {
+                                spreads.push((point, by));
+                                continue;
                             }
                             _ => {
                                 return Err(BooleanError::Unsupported(
@@ -4396,6 +4408,11 @@ struct Spread {
     /// within the coincidence (and the point's gap) of the other side's surface: the dip is
     /// then a touch (the depth rule), and the point stands for it.
     proved: bool,
+    /// Whether the open end lies within the coincidence of a boundary edge of the other
+    /// side's face too: a piece cut at that face's rim (PF1818's margin clip), not at a
+    /// crossing with a third surface. Read only for a proved dip along an edge that is not a
+    /// line or a circle, where the pin's tangency witness keeps the classifier's range.
+    rim: bool,
 }
 
 /// Whether a kept piece of a section ends open on an edge that dips across the other side's
@@ -4457,13 +4474,19 @@ fn spread_end(
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
-                // A point on a curved NURBS edge is not read here yet: refused at the edge,
-                // as before (80 `BO23k` as built).
+                // A curved NURBS edge's foot is read as any curve's (PF2453): it is certified
+                // ([`edge_foot`]), it only ends the stretch the dip is proved over (below), and
+                // nothing is built on it: the piece ends at the tangent point. Its `owed`
+                // names what a builder on the foot would owe, which this reading does not
+                // build. The pin's witness decides lines and circles only and keeps the
+                // classifier's range on any other edge (the curve on the edge over the
+                // stretch); the proof here holds for any curve and gives the same body
+                // (brep-bench utah-teapot: the handle's rim tangent to the body's z = 0.9 ring
+                // edge, a cubic, at the touch (-2, 0, 0.9); PF1818's margin clip ends the
+                // section 6.6e-5 along it).
                 let Some(EdgeFoot {
                     t: tp, distance: d, ..
                 }) = edge_foot(ed, side, p, reach, budget, stop)?
-                    .map(|f| f.certified(edge, side))
-                    .transpose()?
                 else {
                     continue;
                 };
@@ -4502,10 +4525,17 @@ fn spread_end(
                     },
                     None => false,
                 };
+                // The pin's witness takes the range only on an edge it does not decide (not a
+                // line or a circle); on those it keeps the refusal (brep-bench 3437's ring and
+                // extruded profile: the cap's rim circle).
+                let rim = proved
+                    && !matches!(e, Curve::Line(_) | Curve::Circle(_))
+                    && ends_on_rim(ops, other, p, reach, budget, stop)?;
                 return Ok(Some(Spread {
                     point: i,
                     by: (p - q.at).length(),
                     proved,
+                    rim,
                 }));
             }
         }
@@ -4664,6 +4694,35 @@ fn in_dip(
                     _ => {}
                 }
             }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p` lies within `reach` of a boundary edge of `of`'s face, inside it or at an end
+/// ([`end_within`]), as [`on_rim_within`] reads a boundary. Only a distance is read: no point
+/// is placed on the edge, so a curved NURBS edge's foot (certified, [`edge_foot`]) is not
+/// recorded in [`FaceFace::feet`] (PF2453).
+fn ends_on_rim(
+    ops: Operands<'_>,
+    of: Of<'_>,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for edge in of
+        .face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+    {
+        let Some(ed) = ops.of(of.side).edge(edge) else {
+            continue;
+        };
+        if end_within(ed, p, reach).is_some()
+            || edge_foot(ed, of.side, p, reach, budget, stop)?.is_some_and(|f| f.distance <= reach)
+        {
+            return Ok(true);
         }
     }
     Ok(false)
