@@ -557,6 +557,7 @@ fn a_round_is_over_at_the_first_cell_past_the_aim() {
                 let m = Measured {
                     bound: certified(rank),
                     rank,
+                    lead: rank,
                     eu: 1.0,
                     ev: 1.0,
                     width,

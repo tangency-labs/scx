@@ -73,6 +73,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Face, UseGeom};
+use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -85,8 +86,10 @@ use scx_surface::{Procedural, Surface};
 use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
+use crate::error::{TessError, TessRefusal};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use scx_nurbs::{Approach, Coarse};
+use scx_tess_model::FaceIndex;
 
 /// How many times a span's box is quartered to prove its weights positive.
 const DEPTH: u32 = 4;
@@ -127,8 +130,11 @@ pub(crate) const MERGE: f64 = 1.0 / 128.0;
 /// The most a merged net's normals may lean from the face's under an angle bound, radians.
 const MAX_TILT: f64 = 0.05;
 
-/// The most lattice points one face may be given before it is too fine.
-const MAX_POINTS: f64 = 4.0e6;
+/// The most lattice points one face may be given: what a mesh's `u32` indices leave room for,
+/// with the rest of the body beside it (as an edge's segments, [`crate::edge`]). The face's
+/// own work is the budget's: a lattice past what the budget has left would run it out in the
+/// triangulation, one unit a point, so it is not laid ([`Grid::lattice`]).
+const MAX_POINTS: f64 = (u32::MAX / 4) as f64;
 
 /// The fewest steps of the chord [`scale`] measures along each axis (its count since the
 /// NURBS faces were first meshed).
@@ -2066,7 +2072,18 @@ impl Grid {
 
     /// The face's inner points: a staggered lattice in each knot span of its box, at the
     /// side the span's `M` allows, each point clear of the boundary.
-    pub(crate) fn lattice(&self, surface: &Surface, s: &mut Points) -> Result<(), f64> {
+    ///
+    /// # Errors
+    ///
+    /// The count the lattice needs, at least, when it is more than a mesh indexes or more than
+    /// `budget` has left (the triangulation charges a unit a point): [`too_many`] names which.
+    pub(crate) fn lattice(
+        &self,
+        surface: &Surface,
+        s: &mut Points,
+        budget: &Budget,
+    ) -> Result<(), f64> {
+        let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
         let nu = self.us.len().saturating_sub(1);
         let mut count = 0.0;
@@ -2098,7 +2115,7 @@ impl Grid {
                 let (du, dv) = (side / su, ROW * side / sv);
                 let (nu, nv) = (((u1 - u0) / du).ceil(), ((v1 - v0) / dv).ceil());
                 count += nu * nv;
-                if count.is_nan() || count >= MAX_POINTS {
+                if count.is_nan() || count > most {
                     return Err(count);
                 }
                 let (du, dv) = ((u1 - u0) / nu, (v1 - v0) / nv);
@@ -2131,6 +2148,18 @@ impl Grid {
             }
         }
         Ok(())
+    }
+}
+
+/// The refusal for a lattice that needs `needed` points at least ([`Grid::lattice`]): the
+/// budget's where it has fewer left, else the face's too fine for a mesh's index.
+pub(crate) fn too_many(face: FaceIndex, needed: f64, budget: &Budget) -> TessError {
+    if needed > budget.remaining() as f64 {
+        TessError::Exhausted {
+            limit: budget.limit(),
+        }
+    } else {
+        TessError::Refused(TessRefusal::FaceTooFine { face, needed })
     }
 }
 
@@ -2664,12 +2693,63 @@ mod tests {
         assert!(grid.aspect <= 1.0 / 16.0, "aspect {}", grid.aspect);
         let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         let mut stretched = polygon(&surface, &ring);
-        grid.lattice(&surface, &mut stretched).unwrap();
+        grid.lattice(&surface, &mut stretched, &Budget::unlimited())
+            .unwrap();
         grid.set_aspect(1.0);
         let mut even = polygon(&surface, &ring);
-        grid.lattice(&surface, &mut even).unwrap();
+        grid.lattice(&surface, &mut even, &Budget::unlimited())
+            .unwrap();
         let (a, b) = (stretched.uv.len(), even.uv.len());
         assert!(4 * a < b, "{a} points stretched, {b} even");
+    }
+
+    /// The grid of the cylinder of `a_cylinders_lattice_is_stretched_along_its_straight_direction`,
+    /// `length` long, under `chord`, and its ring of `uv` corners.
+    fn finer_cylinder(chord: f64, length: f64) -> (Surface, Grid) {
+        let surface = quarter_cylinder(&[0.0, length]);
+        let spec = TessSpec::new(Length::from_mm(chord), Resolution::default())
+            .unwrap()
+            .with_angle(20f64.to_radians())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        (surface, grid)
+    }
+
+    const RING: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+    /// PF2432: a face is laid with every point its chord asks, past the 4e6 it was once
+    /// refused at (a cap of the lattice, not of the mesh's index): the budget alone bounds it.
+    #[test]
+    fn a_lattice_of_more_than_four_million_points_is_laid() {
+        let (surface, grid) = finer_cylinder(1e-4, 1e5);
+        let mut s = polygon(&surface, &RING);
+        grid.lattice(&surface, &mut s, &Budget::unlimited())
+            .unwrap();
+        assert!(s.uv.len() > 4_000_000, "{} points", s.uv.len());
+    }
+
+    /// PF2432: a lattice the budget cannot pay for (a unit a point, in the triangulation) is
+    /// refused as the budget running out, with no more laid than the budget holds.
+    #[test]
+    fn a_lattice_past_the_budget_is_refused_without_laying_past_it() {
+        let (surface, grid) = finer_cylinder(1e-4, 100.0);
+        let mut s = polygon(&surface, &RING);
+        let before = s.uv.len();
+        let budget = Budget::new(1000);
+        let needed = grid.lattice(&surface, &mut s, &budget).unwrap_err();
+        assert!(needed > 1000.0, "{needed}");
+        // Nothing past the budget is laid.
+        assert!(s.uv.len() - before <= 1000, "{} laid", s.uv.len() - before);
+        assert!(matches!(
+            too_many(FaceIndex::new(0), needed, &budget),
+            TessError::Exhausted { limit: 1000 }
+        ));
+        // With the budget for it the same lattice is laid.
+        let mut s = polygon(&surface, &RING);
+        grid.lattice(&surface, &mut s, &Budget::new(u64::MAX))
+            .unwrap();
+        assert!(s.uv.len() as f64 >= needed);
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.

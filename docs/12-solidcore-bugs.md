@@ -116,6 +116,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
+- [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 
 **Curves and surfaces**
 
@@ -1236,6 +1237,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - Evidence: a pin probe of `solidcore_tess::plan` at each chord, each triangle on the small sphere tested against the sphere's normal at its centroid; the mesh oracle of `scx-testkit` on scx's mesh; research 88, "tess-pole1 port slice 1 as built".
 - Seen: pin `303f928276`.
 
+### `grid-thinned-chord-not-held`
+
+**A face whose lattice would pass 150 000 points is thinned to that many and meshed, recording `Cap::GridThinned` but not holding the chord.**
+
+- Input: brep-bench `sweep/helical-pipe-forty-turns`, a pipe swept forty turns along a helix, meshed at the runner's chord of 2.5e-4; its wall is a NURBS face of about 300 000 lattice points a turn (11.2M in all).
+- Truth: the closed-form volume of the pipe, and the sag of a triangle against the face: a mesh at chord c is within c of the face everywhere.
+- solidcore (`ba1011fe0d`): `grid::thin` cuts the grid to `MAX_FACE_GRID` (150 000 points) after `uv::divide` has chosen its lines (at most `MAX_LINES`, 8192), and records `Cap::GridThinned`. The mesh is built, with no error, but its triangles are far longer than the chord asked, so the sag is over it and nothing in the answer says which bound holds.
+- scx: the lattice is bounded by the work budget and the `u32` index (`u32::MAX / 4` points), not by a cap; the face is meshed at its chord (57 s and 3.5 GB for the forty-turn pipe), or refused as `TessError::Exhausted` when the budget runs out, or `FaceTooFine` past the index. The slowdown against the pin is SD286.
+- Evidence: scx-tess grid.rs `a_lattice_of_more_than_four_million_points_is_laid`, `a_lattice_past_the_budget_is_refused_without_laying_past_it`; scx-make tests/helix_tess.rs; research 88, "PF2432 as built". Row PF2432.
+- Seen: current pin, by its source.
+
 ## Curves and surfaces
 
 ### `deform-kept-tangent-turns-end-over`
@@ -1357,6 +1369,7 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - solidcore: compares the largest absolute coordinate, so it flags the first and misses the second.
 - scx: uses the extent, and clears the row where the surface is proved regular (its normal vanishes nowhere), so an off-surface row pinches nothing (PF2123: the smooth loft through circles of radii 20, 10, 20 has its middle row on the axis; the pin passes it only because that point is 20 from the origin).
 - Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44" and "check-loft-1 slice 1".
+- Also (PF2543, accepted for parity 12-09): the rechart's Duffy pole chart at a corner whose two tangents are parallel and of equal length (every singular corner of SolidCraft's subdivision fits) has a first row of point size that is not the collapsed pole side; scx's Full check flags it (`DegenerateRow`, Sampled SurfaceHealth), the pin builds the same chart and passes it only by this test. `scx-make` `tests/rechart.rs` names the finding; a regular chart for that corner is PF2551.
 - Seen: earlier pin.
 
 ### `planar-region-accepts-crossing-loops`

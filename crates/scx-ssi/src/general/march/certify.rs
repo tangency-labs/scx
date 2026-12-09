@@ -984,9 +984,9 @@ impl March<'_, '_> {
             // node) of it, and so of each surface. That holds as far as `e` does, and `e` is
             // the node's reach from the surfaces' quadratic parting there (`NodeRec::err`),
             // not an enclosure: the same `e` every node bound below reads, no more proved
-            // here than there. The bound is as wide as `e`, and every caller reads it as a
-            // loose branch; before, the whole pair was refused for a span beside a
-            // near-tangent crossing that no split can shorten.
+            // here than there (certifying it is row PF2555). The bound is as wide as `e`,
+            // and every caller reads it as a loose branch; before, the whole pair was
+            // refused for a span beside a near-tangent crossing that no split can shorten.
             _ if gap && direct.is_finite() => {
                 return Verdict::Split {
                     conceded: Some(Proved {
