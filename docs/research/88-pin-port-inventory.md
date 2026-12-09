@@ -69385,3 +69385,30 @@ for the measurement only).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
 Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
 use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
+## blend-end-sheet-1 port slice 1 as built (12-06, area-blend-end-sheet-1): a smooth end across a step (PF2525)
+Truth: in the pin test `smooth_end_across_sloped_step_builds_without_crossed_faces` (both mirrors, r 5 and 15) the
+round ends at a smooth vertex whose cap plane (x = 4 or 16) is flush with a step face of the cheek. scx's `add_cap`
+took the step face's edge along the slope as a Split spoke, so the cheek's side face kept that segment as an edge
+shared with the cap, and below the step the side face and the cap covered one lens twice (row PF2525, found by
+heal-thin-box slice 1). The pin (`split_smooth_end_at_step_face`, end_smooth.rs) splits the rib where it crosses
+the wall of a step face flush with the cap: the side face ends at the section arc and the cap covers only y >= 0.
+- scx-blend `Insert::step_wall`: for a Split spoke whose host face is flush with the cap plane, finds the host's
+  wall edge at the vertex (two faces, the other the wall face) that the rib crosses, by `Curve::meetings`, away from
+  both rib ends and the vertex. `Insert::cut_step`: puts a vertex at the crossing on both faces, re-ends the wall
+  there and adds the wall's piece on the cap plane as a new edge, splits the rib into its cap piece and its piece on
+  the step face (new edge), and closes both faces' gaps. `add_face` walks a stepped rib's two pieces in the round's
+  loop. Any other Split spoke is built as before.
+- Ledger: end_smooth `split_smooth_end_at_step_face`, `find_step_wall_crossing`, `build_split_rib_edge` ported;
+  `plane_normal_at`, `split_rib_uv_curve` replaced (rule PF2525).
+- Tests: `a_smooth_end_across_a_sloped_step_builds` now asserts the pin's counts (11 faces, 26 edges, 17 vertices),
+  that on the cap plane the side face stays at y <= 0 and the cap at y >= 0, and a Full-clean check (fails on main).
+  checks::KNOWN loses its four PF2525 entries; the fillets corpus, fillets pin tests, bt fillets and rig count files
+  are unchanged.
+- Cost (the four sloped-step rounds, 10 times each, one test binary, instructions:u, 3 runs, one pinned core; spread
+  under 1k): 592.94M -> 626.77M, +0.85M a round (about 14.8M -> 15.7M). The added work is the flush test and the
+  rib-wall `meetings` at the stepped spoke, the cut, and the extra edges and vertices the trimmed body has. Any
+  other Split spoke pays one flush test.
+- The pin sets `end_cap` for smooth ends and for two capped ends in blend_corner/end.rs; scx runs the split for
+  any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
+- retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
+  correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
