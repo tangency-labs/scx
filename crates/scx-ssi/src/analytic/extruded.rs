@@ -247,9 +247,11 @@ fn flat_runs(pieces: &[[f64; 2]], flat: &[bool], base: &dyn Fn(f64) -> Point2, e
 /// The section of the extrusion `e` over `se` by `plane` over `pe` where the sweep crosses
 /// the plane (row `PF543`; research 88, `PF543` as built): the pin's
 /// `SurfOfExtrusion::IntersectWithPlane` gives the generator carried along the extrusion
-/// onto a plane square to it; here any crossing plane ([`carried`]). `None` for a line or
-/// conic generator (the kinds' own closed forms take their surfaces) and where [`carried`]
-/// gives none.
+/// onto a plane square to it; here any crossing plane ([`carried`]), and a plane along the
+/// sweep ([`parallel::parallel`]). A conic generator is taken as its exact rational arcs in
+/// the surface's own `u` (row PF2077: an oblique extrusion of a rim arc, which no quadric
+/// holds); `None` for a line generator (a plane, the planes' own case) and where neither
+/// gives one.
 pub(super) fn across(
     e: &Extrusion,
     se: &Extent2d,
@@ -258,8 +260,13 @@ pub(super) fn across(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
-    let Generator::Nurbs(c) = e.generator() else {
-        return None;
+    // A conic generator as its exact rational arcs in the surface's own `u` (row PF2077: a
+    // rim arc slid aslant, an oblique extrusion no quadric holds). A line's extrusion is a
+    // plane, the planes' own case.
+    let c = match e.generator() {
+        Generator::Nurbs(c) => c,
+        Generator::Conic { .. } => Arc::new(e.generator_nurbs()?),
+        _ => return None,
     };
     let sweep = Sweep {
         generator: &c,

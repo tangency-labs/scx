@@ -240,7 +240,7 @@ impl Wall {
 }
 
 /// n-point Gauss-Legendre nodes and weights on [-1, 1], by Newton on P_n.
-fn gauss_legendre(n: u32) -> Vec<(f64, f64)> {
+pub(super) fn gauss_legendre(n: u32) -> Vec<(f64, f64)> {
     let mut out = Vec::with_capacity(n as usize);
     for k in 1..=n {
         let mut x = cos(PI * (f64::from(k) - 0.25) / (f64::from(n) + 0.5));
