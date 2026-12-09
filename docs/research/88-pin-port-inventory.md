@@ -72398,3 +72398,24 @@ as `supported` grants a plane). retries: none (a fallback to the volume where no
 the existing route, not a retry after a failure). slow-downs: equator +0.007% (about 70e3 for the
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
+
+
+### step-pmi port slices 1-2 as built (12-10, area-step-pmi-1-1 finished on area-step-pmi-2-1): AP242 semantic PMI in scx-step (PF2596)
+
+This slice ports SolidCraft's STEP PMI adapter (`kernel-solidcore` `step_out/pmi.rs` and
+`step_in/pmi.rs` at SolidCraft main a3eca1c3c1; Brett's 12-09 ruling) into `scx_step::pmi`. The
+pieces are:
+
+- the writer, `Part::pmi`, refusing the whole file with `WriteError::Pmi`;
+- `read` for each part's records on the file's entity ids;
+- `on_bodies` to carry them onto the imported bodies.
+
+It is a whole port of the entity writing and reading. Two pieces stay in SolidCraft by design:
+mapping annotations to records, and measuring and finding like holes. solidcore has no PMI, so no
+ledger row moves. Ten schema fixes over the source are listed in research 100 (slice 2 added the
+centre without axis geometry, ruling Q3, the circular runout's attributes, strict tolerance
+limits and a zero magnitude). There are 13 tests; the 9 SolidCraft gdt tests map onto 7 of
+them, 1 is not portable, and 1 adapter test is replaced on purpose (research 100 lists each);
+the NIST census reads or skips with a cause every PMI entity of the 16 AP242 files. retries:
+none. slow-downs: none (write without PMI: see the slice report). solidcore bugs: none (solidcore
+has no PMI). pin-shape: none.

@@ -8,6 +8,8 @@ use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 
+use crate::pmi::{Item, On, Record};
+
 /// A curve or surface kind that has no form in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -52,6 +54,154 @@ pub enum BodyCause {
     },
 }
 
+/// Why a part's semantic PMI does not write ([`crate::pmi`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PmiCause {
+    /// An item the write did not write: a body the part does not have, or an entity of the
+    /// body no shell uses.
+    NotWritten {
+        /// The item.
+        item: On,
+    },
+    /// A centre of a face that is not a cylinder, so it has no axis.
+    NotACylinder {
+        /// The face.
+        item: On,
+    },
+    /// A centre among other items: only a lone centre is a distance's end.
+    CentreNotAlone,
+    /// A feature with no item.
+    NoItems,
+    /// Datum letters that are empty or a datum's already.
+    Letters {
+        /// The letters.
+        letters: String,
+    },
+    /// A datum reference to letters no datum of the part has.
+    UnknownDatum {
+        /// The letters.
+        letters: String,
+    },
+    /// More than three datum references.
+    TooManyDatums,
+    /// A kind with datum references given none.
+    NeedsDatum,
+    /// A form tolerance given datum references.
+    TakesNoDatum,
+    /// A length (a value or a zone) that is not positive and finite, mm.
+    NotALength {
+        /// The value.
+        value: f64,
+    },
+    /// An angle not between 0 and a full turn, radians.
+    NotAnAngle {
+        /// The value.
+        value: f64,
+    },
+    /// Deviations that are not finite or whose upper is below their lower.
+    Deviations {
+        /// The upper deviation.
+        upper: f64,
+        /// The lower deviation.
+        lower: f64,
+    },
+    /// A basic (theoretical) dimension given a tolerance.
+    TheoreticalToleranced,
+    /// An ISO 286 class on an angle.
+    FitOnAngle,
+    /// Letters and grade that are not an ISO 286 class.
+    NotAFit {
+        /// The class as given.
+        class: String,
+    },
+    /// A pattern of fewer than two features.
+    PatternTooSmall,
+    /// A datum on a dimension that is not a size of one feature.
+    DatumNotOnASize,
+}
+
+impl PmiCause {
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotWritten { .. } => "step_pmi_not_written",
+            Self::NotACylinder { .. } => "step_pmi_not_a_cylinder",
+            Self::CentreNotAlone => "step_pmi_centre_not_alone",
+            Self::NoItems => "step_pmi_no_items",
+            Self::Letters { .. } => "step_pmi_letters",
+            Self::UnknownDatum { .. } => "step_pmi_unknown_datum",
+            Self::TooManyDatums => "step_pmi_too_many_datums",
+            Self::NeedsDatum => "step_pmi_needs_datum",
+            Self::TakesNoDatum => "step_pmi_takes_no_datum",
+            Self::NotALength { .. } => "step_pmi_not_a_length",
+            Self::NotAnAngle { .. } => "step_pmi_not_an_angle",
+            Self::Deviations { .. } => "step_pmi_deviations",
+            Self::TheoreticalToleranced => "step_pmi_theoretical_toleranced",
+            Self::FitOnAngle => "step_pmi_fit_on_angle",
+            Self::NotAFit { .. } => "step_pmi_not_a_fit",
+            Self::PatternTooSmall => "step_pmi_pattern_too_small",
+            Self::DatumNotOnASize => "step_pmi_datum_not_on_a_size",
+        }
+    }
+}
+
+/// A PMI item's kind as words, with its article.
+const fn item_word(item: Item) -> &'static str {
+    match item {
+        Item::Face(_) => "a face",
+        Item::Edge(_) => "an edge",
+        Item::Vertex(_) => "a vertex",
+        Item::Centre(_) => "the centre of a face",
+    }
+}
+
+impl fmt::Display for PmiCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotWritten { item } => {
+                write!(
+                    f,
+                    "{} of body {} was not written",
+                    item_word(item.item),
+                    item.body
+                )
+            }
+            Self::NotACylinder { item } => write!(
+                f,
+                "{} of body {} is not a cylinder, so it has no centre",
+                item_word(item.item),
+                item.body
+            ),
+            Self::CentreNotAlone => f.write_str("a centre is only a lone end of a distance"),
+            Self::NoItems => f.write_str("a feature names no face, edge or vertex"),
+            Self::Letters { letters } => write!(f, "datum `{letters}` is empty or repeated"),
+            Self::UnknownDatum { letters } => write!(f, "no datum `{letters}` is written"),
+            Self::TooManyDatums => f.write_str("more than three datums"),
+            Self::NeedsDatum => f.write_str("its kind needs a datum"),
+            Self::TakesNoDatum => f.write_str("its kind takes no datum"),
+            Self::NotALength { value } => write!(f, "{value} is not a positive length"),
+            Self::NotAnAngle { value } => {
+                write!(f, "{value} rad is not an angle between 0 and a full turn")
+            }
+            Self::Deviations { upper, lower } => {
+                write!(
+                    f,
+                    "+{upper} / {lower} are not an upper and a lower deviation"
+                )
+            }
+            Self::TheoreticalToleranced => f.write_str("a basic dimension has no tolerance"),
+            Self::FitOnAngle => f.write_str("an ISO 286 class is for a length"),
+            Self::NotAFit { class } => write!(f, "`{class}` is not an ISO 286 class"),
+            Self::PatternTooSmall => f.write_str("a pattern needs two features or more"),
+            Self::DatumNotOnASize => f.write_str("only a size's feature establishes a datum"),
+        }
+    }
+}
+
+impl std::error::Error for PmiCause {}
+
 /// Why a document is not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -76,6 +226,15 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// A part's semantic PMI does not write; nothing of the file is written.
+    Pmi {
+        /// The part.
+        part: usize,
+        /// The record.
+        record: Record,
+        /// Why.
+        cause: PmiCause,
+    },
 }
 
 impl BodyCause {
@@ -110,7 +269,9 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive => ErrorKind::Refused,
+            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Pmi { .. } => {
+                ErrorKind::Refused
+            }
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
         }
@@ -125,6 +286,7 @@ impl WriteError {
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
+            Self::Pmi { cause, .. } => cause.name(),
         }
     }
 
@@ -188,6 +350,14 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Pmi { part, record, .. } => {
+                let (what, k) = match record {
+                    Record::Datum(k) => ("datum", k),
+                    Record::Dimension(k) => ("dimension", k),
+                    Record::Tolerance(k) => ("tolerance", k),
+                };
+                write!(f, "PMI {what} {k} of part {part} does not write")
+            }
         }
     }
 }
@@ -206,6 +376,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
+            Self::Pmi { cause, .. } => Some(cause),
             _ => None,
         }
     }
