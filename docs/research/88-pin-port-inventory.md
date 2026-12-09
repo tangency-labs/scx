@@ -69599,6 +69599,13 @@ ledger rows move.
   undecided (it expected the one F7/F10 refusal). Removed: none in this slice. The check-pole-read-2
   part removed the two pole_factor tests "not read over boxes" on purpose, replacing them with "read
   within its spread" and "read within the insertion bound".
-sampled: none. retries: none. slow-downs: see the slice report. The band change can take more
-dropped-run bands at smooth joints, which means more corner balls and asks there; the
-coordinator's case-cost run measures it. solidcore bugs: none. pin-shape: none.
+sampled: none. retries: none. slow-downs: SD281 (instructions:u, best of 3, one pinned core,
+against main 58f5f8ff). `rig_1207_together_corner_rims_are_decided` (round + check) went from 58.63G
+to 132.36G (2.26x): main refused F7/F10 at its first whole ask, and the branch decides the pair. In
+the branch profile the SSI asks over the dropped runs and the rest of the band take about 25-30%,
+band `fitted` / `image_tangent` about 10%, and `corner::local` + `pole_read` about 2-4%. The other
+rig 1207/1525 tests moved by +0.01% or less. The scx-check `cross::corner::` unit tests went from
+429.8M to 593.1M (+38%), from the corner-form pole reading. The band change can take more
+dropped-run bands at smooth joints elsewhere, which means more corner balls and asks there; the
+coordinator's case-cost run measures it. The `// perf: SD281` comment at band.rs's failing-band site
+lands with the next slice. solidcore bugs: none. pin-shape: none.
