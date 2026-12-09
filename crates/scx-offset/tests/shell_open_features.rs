@@ -335,3 +335,47 @@ fn a_block_with_two_holes_close_together_shells_closed_to_its_closed_form() {
 fn a_block_with_two_holes_close_together_shells_closed_rounded_to_its_closed_form() {
     shells_round_to(&twin_holed_block(), 14_052.520_810_402_86);
 }
+
+/// The twin-holed block shelled 2 open at its bottom (`z = 0`) with rounded joins (row
+/// `PF1508`, open shells under `Join::Round` through the feature split): the grown holes run
+/// into each other as in the closed shell, the rounded offset refuses the change of topology,
+/// and the split takes the open shell (its holes have no open face). The cavity is the open
+/// shell's own, the block's faces but the bottom moved in by 2 (`x` 2..58, `y` 2..28, `z`
+/// 0..18, open at `z = 0`), less the same dilated holes over `z` 8..18 (their floors are
+/// above the opening, so nothing of them changes). Closed form: the closed shell's
+/// 14052.52081040286 less the cavity's added slab `56 26 2` = 2912: 11140.52081040286.
+#[test]
+fn a_block_with_two_holes_close_together_shells_open_rounded_to_its_closed_form() {
+    let b = twin_holed_block();
+    let open = flat_z(&b, 0.0);
+    let out = with_cx(|cx| shell(&b, &[open], mm(-2.0), Join::Round, cx))
+        .unwrap()
+        .body;
+    let want = 14_052.520_810_402_86 - 56.0 * 26.0 * 2.0;
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}
+
+/// The plate with the hole drilled through to its open end (row `PF1485`, the hole a feature
+/// through two faces) shelled 2 with rounded joins (row `PF1508`, open shells under
+/// `Join::Round`). Every edge of the plate and of the hole is convex (the hole has no floor),
+/// so the inward offsets meet at every edge and nothing is rounded: the rounded cavity is the
+/// set of points at least 2 from every face but the open one, the extended join's cavity, and
+/// the closed form is the extended one's, 12438.739937682087. Refused today: the feature
+/// split's grown hole refuses `TubeNotCertified` on its spline rim (row PF2433).
+#[test]
+#[ignore = "PF2433"]
+fn a_plate_with_a_hole_through_to_its_open_end_shells_rounded_to_its_closed_form() {
+    let b = plate(60.0);
+    let open = flat_x(&b, 42.5);
+    let out = with_cx(|cx| shell(&b, &[open], mm(-2.0), Join::Round, cx))
+        .unwrap()
+        .body;
+    let want = 12_438.739_937_682_087;
+    let v = vol(&out);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}

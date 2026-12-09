@@ -908,11 +908,9 @@ rows! {
     halfcyl3_slant_side_chamfer: HalfCyl3, Chamfer, [HC_SLANT], &[];
 
     // setback corners: unequal rounds at a box corner, and beside a cylinder
-    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
     setback3_none_round: Setback3, Round, [], &[];
-    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); parity: the pin fails too"]
+    #[ignore = "PF2377: the split body's setback fill refuses (Hole Setback TooLong 1.99); parity: the pin fails too (NoRoom)"]
     setback3_strip_near_round: Setback3, Round, [split(TOP, [2.0, 0.0, 0.0], X)], SB_NEAR, SB_SPLIT_SIZES;
-    #[ignore = "PF2377: the setback corner is not Full-clean (SsiRefused Unresolved); gap: the pin builds it"]
     setback3_split_far_round: Setback3, Round, [split(TOP, [80.0 / 3.0, 0.0, 0.0], X)], SB_FAR, SB_SPLIT_SIZES;
     dprism_none_round: DPrism, Round, [], &[];
     #[ignore = "PF2378: the split body's setback fill refuses (TooLong; the unsplit one is Full-clean); parity: the pin fails too"]
@@ -1156,4 +1154,23 @@ fn foot_at_9_rolls_onto_the_plate_round_as_the_pin() {
             "volume {volume}, the pin's {pin}"
         );
     }
+}
+
+/// Row `PF2377`: the setback corner (rounds 4, 4 and 3 at a box corner), Full-clean since its
+/// collapsed patch is read by its pole factor (PF2382), has the pin's volume and area (the
+/// pin, probed with this suite's recipe at ba1011fe0d: 23729.728536208, 5043.442619, valid).
+#[test]
+fn setback3_has_the_pin_s_volume_and_area() {
+    let body = split_body(Base::Setback3, &[]);
+    let edges = picked_sized(&body, SB_E, SB_SIZES, size_of(Base::Setback3));
+    let Outcome::Built { volume, area } =
+        outcome(blended(&body, &edges, Kind::Round, toward(Base::Setback3)))
+    else {
+        panic!("setback3 not built");
+    };
+    assert!(
+        (volume - 23_729.728_536_208).abs() <= 1e-9 * volume,
+        "{volume}"
+    );
+    assert!((area - 5_043.442_619).abs() <= 1e-6, "{area}");
 }

@@ -46,7 +46,7 @@ pub struct PieceBounds {
 /// A polynomial on `[0, 1]` in the Bernstein basis of degree `n = len - 1`, its coefficients
 /// `c_k` held scaled, `C(n, k) c_k`, as interval enclosures: in that form a product is the
 /// coefficients' convolution, with no binomial divided.
-type Poly = Vec<Ivl>;
+pub(crate) type Poly = Vec<Ivl>;
 
 impl NurbsCurve<3> {
     /// [`PieceBounds`] over `[lo, hi]`, a piece of one knot span (no knot strictly inside),
@@ -54,51 +54,7 @@ impl NurbsCurve<3> {
     /// below, or the arithmetic does not stay finite.
     #[must_use]
     pub fn piece_bounds(&self, lo: f64, hi: f64) -> Option<PieceBounds> {
-        if !(lo < hi && lo.is_finite() && hi.is_finite()) {
-            return None;
-        }
-        let kv = self.knot_vector();
-        let span = kv.span_of(0.5 * lo + 0.5 * hi, Approach::Above);
-        let knots = kv.knots();
-        let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
-        let (low, high) = kv.ends();
-        // The end spans continue past the domain, as the curve does.
-        if !((lo >= a || a <= low) && (hi <= b || b >= high)) {
-            return None;
-        }
-        let p = self.degree();
-        let points = self.points().get(span.checked_sub(p)?..=span)?;
-        let &[o0, o1, o2] = points.first()?;
-        let o = [o0, o1, o2];
-        let weights = self.weights().map(|w| w.get(span - p..=span));
-        // De Boor's control points `(w (P - o), w)`, enclosed.
-        let homogeneous: Vec<[Ivl; 4]> = match weights {
-            Some(w) => points
-                .iter()
-                .zip(w?)
-                .map(|(&[x, y, z], &wq)| {
-                    let w = Ivl::from(wq);
-                    let c = |a: f64, b: f64| w * (Ivl::from(a) - Ivl::from(b));
-                    [c(x, o[0]), c(y, o[1]), c(z, o[2]), w]
-                })
-                .collect(),
-            None => points
-                .iter()
-                .map(|&[x, y, z]| {
-                    let c = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
-                    [c(x, o[0]), c(y, o[1]), c(z, o[2]), Ivl::from(1.0)]
-                })
-                .collect(),
-        };
-        // Coefficient `k` on the piece: the blossom at `lo` `p - k` times and `hi` `k` times.
-        let mut coef: [Poly; 4] = Default::default();
-        for k in 0..=p {
-            let args = (0..p).map(|r| if r < p - k { lo } else { hi });
-            let c = blossom(&homogeneous, knots, span, p, args)?;
-            for (poly, x) in coef.iter_mut().zip(c) {
-                poly.push(x);
-            }
-        }
+        let (coef, _) = self.piece_coefficients(lo, hi)?;
         let [ax, ay, az, w] = coef;
         let a = [ax, ay, az];
         let (wmin, wmax) = w
@@ -160,6 +116,59 @@ impl NurbsCurve<3> {
             bend,
             turn_rate,
         })
+    }
+
+    /// The Bernstein coefficients (not scaled) of `(w (C - o), w)` over `[lo, hi]`, a piece
+    /// of one knot span, each enclosed, with `o` (the span's first control point): the
+    /// blossoms `B(lo^(p-k), hi^k)` from the curve's own control points and knots. `None`
+    /// where `[lo, hi]` is not such a piece.
+    pub(crate) fn piece_coefficients(&self, lo: f64, hi: f64) -> Option<([Poly; 4], [f64; 3])> {
+        if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+            return None;
+        }
+        let kv = self.knot_vector();
+        let span = kv.span_of(0.5 * lo + 0.5 * hi, Approach::Above);
+        let knots = kv.knots();
+        let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
+        let (low, high) = kv.ends();
+        // The end spans continue past the domain, as the curve does.
+        if !((lo >= a || a <= low) && (hi <= b || b >= high)) {
+            return None;
+        }
+        let p = self.degree();
+        let points = self.points().get(span.checked_sub(p)?..=span)?;
+        let &[o0, o1, o2] = points.first()?;
+        let o = [o0, o1, o2];
+        let weights = self.weights().map(|w| w.get(span - p..=span));
+        // De Boor's control points `(w (P - o), w)`, enclosed.
+        let homogeneous: Vec<[Ivl; 4]> = match weights {
+            Some(w) => points
+                .iter()
+                .zip(w?)
+                .map(|(&[x, y, z], &wq)| {
+                    let w = Ivl::from(wq);
+                    let c = |a: f64, b: f64| w * (Ivl::from(a) - Ivl::from(b));
+                    [c(x, o[0]), c(y, o[1]), c(z, o[2]), w]
+                })
+                .collect(),
+            None => points
+                .iter()
+                .map(|&[x, y, z]| {
+                    let c = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
+                    [c(x, o[0]), c(y, o[1]), c(z, o[2]), Ivl::from(1.0)]
+                })
+                .collect(),
+        };
+        // Coefficient `k` on the piece: the blossom at `lo` `p - k` times and `hi` `k` times.
+        let mut coef: [Poly; 4] = Default::default();
+        for k in 0..=p {
+            let args = (0..p).map(|r| if r < p - k { lo } else { hi });
+            let c = blossom(&homogeneous, knots, span, p, args)?;
+            for (poly, x) in coef.iter_mut().zip(c) {
+                poly.push(x);
+            }
+        }
+        Some((coef, o))
     }
 }
 
