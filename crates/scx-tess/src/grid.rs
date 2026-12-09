@@ -546,6 +546,9 @@ fn snap_poles(
 /// from below by `H × s_v`'s enclosure. The crude bound's `det` vanishes at the pole like
 /// `(v - v0)²`; this one's divisor does not. The other net's normal is `n'` of its own `h`,
 /// a mean of its `s_uv`, so within `apart.twist` of this one's, and its `s_v` ([`lean`]).
+///
+/// `own` is the box's own third-order partials where the caller has them: a box that already
+/// reaches the pole is its own grown box, and they are read instead of enclosed again.
 fn pole_turn(
     net: &NurbsSurface<3>,
     lo: Point2,
@@ -553,16 +556,24 @@ fn pole_turn(
     pole: Pole,
     scale: (f64, f64),
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
+    own: Option<&Jet3>,
     apart: Apart,
 ) -> Option<(f64, [f64; 2], f64)> {
     let (glo, ghi) = pole.reach(lo, hi);
-    let g = net
-        .partials_over::<3>(
-            [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
-            0,
-            About::Middle,
-        )
-        .ok()?;
+    let grown;
+    let g = match own {
+        Some(g) if (glo, ghi) == (lo, hi) => g,
+        _ => {
+            grown = net
+                .partials_over::<3>(
+                    [Ivl::new(glo.x, ghi.x), Ivl::new(glo.y, ghi.y)],
+                    0,
+                    About::Middle,
+                )
+                .ok()?;
+            &grown
+        }
+    };
     let (a, b) = scale;
     let times = |v: [Ivl; 3], k: f64| v.map(|c| c.times_point(k));
     let h = times(g.get(1, 1)?, 1.0 / (a * b));
@@ -613,6 +624,14 @@ fn lean([a, b]: [f64; 2], by: [f64; 2], det: f64) -> f64 {
     let [ea, eb] = by;
     let c = ea * b + eb * a + ea * eb;
     HALF_PI * c / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+}
+
+/// Interval third-order partials of a net over a box.
+type Jet3 = scx_num::jet::SurfaceJet<[Ivl; 3], 3>;
+
+/// The partials of `g` to the second order.
+fn second_of(g: &Jet3) -> scx_num::jet::SurfaceJet<[Ivl; 3], 2> {
+    scx_num::jet::SurfaceJet::from_fn(|i, j| g.get(i, j).unwrap_or_else(|| [Ivl::whole(); 3]))
 }
 
 /// The interval cross product.
@@ -759,7 +778,22 @@ fn bend_of(
             r: [f64::INFINITY; 2],
         });
     };
-    let j = net.partials_over::<2>(uv, 0, About::Middle).ok()?;
+    // A box on a pole's line is its own grown box ([`pole_turn`]): its third-order partials
+    // are enclosed once and its second-order ones read off them. They are the same bits as
+    // its own second-order enclosure: an enclosure's partials of an order never read a higher
+    // order's (`NurbsSurface::partials_over`, whose sums are chosen by the box, not the order).
+    // Where the third order has no enclosure the pole's bound is left out, as it was, and the
+    // second order is enclosed on its own (the same choice as before, not a retry).
+    // perf: one enclosure a box on a pole's line, not two (SD146).
+    let own = poles
+        .iter()
+        .any(|p| p.reach(lo, hi) == (lo, hi))
+        .then(|| net.partials_over::<3>(uv, 0, About::Middle).ok())
+        .flatten();
+    let j = match &own {
+        Some(g) => second_of(g),
+        None => net.partials_over::<2>(uv, 0, About::Middle).ok()?,
+    };
     let su = j.get(1, 0)?.map(|c| c.times_point(1.0 / a));
     let sv = j.get(0, 1)?.map(|c| c.times_point(1.0 / b));
     let n = cross(su, sv);
@@ -834,7 +868,7 @@ fn bend_of(
         0.0
     };
     for &p in poles {
-        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, apart) {
+        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, own.as_ref(), apart) {
             turn = turn.min(t);
             r = [r[0].min(axes[0]), r[1].min(axes[1])];
             tilt = tilt.min(l);
@@ -1246,9 +1280,10 @@ impl Grid {
         // Under an angle bound, a side of a net that is the face's own points (a NURBS face's,
         // a blend's placed net) that is a pole to within the zone is made one.
         // perf: a blend face closed to a point is meshed under the angle where it was left out
-        // (PF1806): 34M to 289M instructions and 152 to 880 triangles a body at the display
-        // angle with the lattice spaced per direction (PF1805) and rational spans bounded by
-        // their hulls (PF1809), against the pin's 0.7M to 1.4M and 308 to 624 (SD146).
+        // (PF1806): 29M to 250M instructions and 152 to 880 triangles a body at the display
+        // angle with the lattice spaced per direction (PF1805), rational spans bounded by
+        // their hulls (PF1809) and one enclosure a box on the pole's line, against the pin's
+        // 0.7M to 1.4M and 308 to 624 (SD146): about 40x, the enclosures' own cost per box.
         let own = spec.angle().is_some() && is_own_net(surface);
         let snapped = if own {
             snap_poles(net, lo, hi, zone)
@@ -2733,6 +2768,65 @@ mod tests {
                 "{turns}: {su}"
             );
             assert!((sv - 1.0).abs() < 1e-9, "{turns}: {sv}");
+        }
+    }
+
+    /// SD146: a box on a pole's line reads its second-order partials off its third-order
+    /// enclosure ([`bend_over`]), which holds only if they are the bits of its own
+    /// second-order enclosure. Checked on a round's net closed to a point at `u = 0` (the
+    /// `rounds_close_to_a_corner` blend), and on one cut by a knot at `u = 0.5`, over boxes
+    /// on and off the pole's line, across the knot, a point and a line wide.
+    #[test]
+    fn second_partials_read_off_the_third_are_their_own_enclosures() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let row = |x: f64, y: f64, z: f64| [[x, y, 10.0], [x, 0.0, 10.0], [x, 0.0, z]];
+        let rows = [
+            [[0.0, 0.0, 10.0]; 3],
+            row(10.0 / 3.0, 2.0 / 3.0, 28.0 / 3.0),
+            row(20.0 / 3.0, 4.0 / 3.0, 26.0 / 3.0),
+            row(10.0, 2.0, 8.0),
+        ];
+        let one = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 3, rows.concat()).unwrap(),
+            Some(Net::new(4, 3, [1.0, w, 1.0].repeat(4)).unwrap()),
+        )
+        .unwrap();
+        let mut cut = rows.to_vec();
+        cut.insert(2, row(5.0, 1.0, 9.0));
+        let two = NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 3, cut.concat()).unwrap(),
+            Some(Net::new(5, 3, [1.0, w, 1.0].repeat(5)).unwrap()),
+        )
+        .unwrap();
+        let boxes = [
+            ((0.0, 1.0), (0.0, 1.0)),
+            ((0.0, 0.25), (0.0, 0.2)),
+            ((0.0, 0.5), (0.4, 0.6)),
+            ((0.0, 0.7), (0.8, 1.0)),
+            ((0.25, 0.75), (0.1, 0.3)),
+            ((0.3, 0.3), (0.5, 0.5)),
+            ((0.0, 0.0), (0.2, 0.6)),
+            ((0.5, 1.0), (0.6, 0.6)),
+        ];
+        for net in [&one, &two] {
+            for ((u0, u1), (v0, v1)) in boxes {
+                let uv = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
+                let third = net.partials_over::<3>(uv, 0, About::Middle).unwrap();
+                let own = net.partials_over::<2>(uv, 0, About::Middle).unwrap();
+                let read = second_of(&third);
+                for (i, j) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                    let bits = |v: [Ivl; 3]| v.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+                    assert_eq!(
+                        bits(read.get(i, j).unwrap()),
+                        bits(own.get(i, j).unwrap()),
+                        "{uv:?} ({i}, {j})"
+                    );
+                }
+            }
         }
     }
 
