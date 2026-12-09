@@ -2250,14 +2250,14 @@ pub(crate) fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Lengt
 }
 
 /// Whether `e` is blended by a ball's circular round, the only one the closed corners take.
-fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+pub(crate) fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
     planned_of(plan, e)
         .and_then(|c| asks.get(c.ask()))
         .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
 }
 
 /// Whether every round at the corner has one size (to a part in 10^12).
-fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
+pub(crate) fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
     let sizes: Option<Vec<f64>> = blended
         .iter()
         .map(|&e| size_of(plan, asks, e).map(Length::mm))

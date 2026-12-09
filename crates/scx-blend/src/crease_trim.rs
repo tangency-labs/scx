@@ -1104,6 +1104,16 @@ pub(crate) fn end_plane(
     chain_faces: &[FaceId],
     keep: Point3,
 ) -> Option<Cut> {
+    end_face_plane(body, v, chain_faces, keep).map(|(_, c)| c)
+}
+
+/// [`end_plane`] with the end face it is the plane of.
+pub(crate) fn end_face_plane(
+    body: &Brep,
+    v: VertexId,
+    chain_faces: &[FaceId],
+    keep: Point3,
+) -> Option<(FaceId, Cut)> {
     let vx = body.vertex(v)?;
     let mut ends: Vec<FaceId> = Vec::new();
     for e in vx.edges() {
@@ -1126,7 +1136,7 @@ pub(crate) fn end_plane(
     if (keep - at).dot(normal) < 0.0 {
         normal *= -1.0;
     }
-    Some(Cut { at, normal })
+    Some((*end, Cut { at, normal }))
 }
 
 /// The slab kept by both cuts about the points `all`: a hexahedron whose four sides run
