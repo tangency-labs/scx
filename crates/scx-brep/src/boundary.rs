@@ -893,8 +893,8 @@ fn halve(
             )
         }
         Class::Meets => {
-            let m = split(seg, a, b, r, q);
-            if depth == 0 || !(a < m && m < b) {
+            let (m, inside) = split(seg, a, b, r, q);
+            if inside || depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }
             halve(seg, a, m, r, q, depth - 1, budget)
@@ -908,15 +908,28 @@ fn halve(
 /// level with `q` leaves both undecided on this ray however far they are halved; the
 /// middle of an arc lands there whenever `q` sits on a dyadic angle, such as a cell edge
 /// at `u = o.x + R cos(pi/4)`. Any split is exact, so this only picks a decidable one.
-fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> f64 {
+///
+/// Also whether the middle's enclosure lies wholly inside `q`: then the boundary has a
+/// point in the queried box, so the box meets it and is [`UvSide::Near`] at once, where
+/// halving on would only reach the same answer at [`DEPTH`] (PF2449: a cell straddling a
+/// face's rim, each query 48 halvings deep). Only on the axis rays, whose turns are exact,
+/// so the turned box is the queried one; an oblique ray's turned box is an enclosure, larger
+/// than the true image, and a point in it need not be in `q`.
+fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> (f64, bool) {
+    let within = |p: P| {
+        r < 4 && q.0.lo <= p.x.lo && p.x.hi <= q.0.hi && q.1.lo <= p.y.lo && p.y.hi <= q.1.hi
+    };
     for f in [0.5, 0.375, 0.625, 0.4375, 0.5625] {
         let m = a + f * (b - a);
         let p = rot_p(r, seg.enclose(Ivl::from(m)));
         if p.y.lo >= q.1.hi || p.y.hi < q.1.lo {
-            return m;
+            return (m, false);
+        }
+        if within(p) {
+            return (m, true);
         }
     }
-    0.5 * (a + b)
+    (0.5 * (a + b), false)
 }
 
 /// `∫ (u - c) v' dt` over `[a, b]` of `curve`, enclosed: the mean value form
@@ -1986,5 +1999,40 @@ mod tests {
         }
         // The split form narrows most parts by at least half.
         assert!(2 * narrower > 16, "{narrower}");
+    }
+
+    #[test]
+    fn a_cell_holding_a_boundary_point_is_near_at_once() {
+        // PF2449: a box the boundary passes through is Near. Halving used to reach that
+        // only at DEPTH, 48 levels down; a halving point inside the box decides it at the
+        // level where the pieces are about the box's size.
+        let c = Circle2::new(Frame2::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let curve = Curve2::Circle(c);
+        let seg = Seg::Part(&curve, false);
+        let (x, y) = (fmath::cos(0.3), fmath::sin(0.3));
+        let q = (Ivl::new(x - 1e-3, x + 1e-3), Ivl::new(y - 1e-3, y + 1e-3));
+        // Twenty box evaluations, far fewer than DEPTH: the box is about 2^-12 of the turn.
+        let mut budget = 20;
+        assert_eq!(halve(&seg, 0.0, TAU, 0, q, DEPTH, &mut budget), Step::Near);
+        // An oblique ray's turned box is only an enclosure, so it still halves to DEPTH.
+        let mut budget = 20;
+        let turned = rot(4, q);
+        assert_eq!(
+            halve(&seg, 0.0, TAU, 4, turned, DEPTH, &mut budget),
+            Step::Undecided
+        );
+        // Through a face: a cell across the unit circle is Near, one inside it Inside and
+        // one beside it Outside, as before.
+        let f = face(plane(), vec![circle(1.0, Sense::Forward)]);
+        let b = Boundary::build(&f);
+        let cell = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            b.side_cell(&f, Extent2d::from_bounds(x0, y0, x1, y1).unwrap())
+        };
+        assert_eq!(
+            cell(x - 1e-3, y - 1e-3, x + 1e-3, y + 1e-3),
+            Some(UvSide::Near)
+        );
+        assert_eq!(cell(0.199, 0.099, 0.201, 0.101), Some(UvSide::Inside));
+        assert_eq!(cell(1.5, 1.5, 2.0, 2.0), Some(UvSide::Outside));
     }
 }

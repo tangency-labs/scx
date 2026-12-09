@@ -991,6 +991,94 @@ fn traced_off(
     }
 }
 
+/// How [`trace_links`] asked a link: its measures at the middle, the station it started from
+/// (`None` at its middle), its joins and the links across them, how far its rails ran on past
+/// its ends, and [`LinkAsk::on_beside`].
+type LinkAsked = (
+    crate::chain::Measured,
+    Option<f64>,
+    [Option<VertexId>; 2],
+    [Option<EdgeId>; 2],
+    [Option<f64>; 2],
+    [bool; 2],
+);
+
+/// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
+/// the trace after it, as where the trace had stopped at that link: a spent budget or a stop
+/// stands.
+fn first_waiting<A, B>(waiting: &[(usize, A, B, TraceError)], e: TraceError) -> TraceError {
+    match (e, waiting.first()) {
+        (TraceError::Exhausted(_) | TraceError::Stopped, _) | (_, None) => e,
+        (_, Some((.., outside))) => *outside,
+    }
+}
+
+/// Row `PF101`: per join of edge `e` (`joins`, the links across them `beside`), whether the
+/// link across was traced (`traced`) on `e`'s own two faces, joined there, and runs on
+/// smoothly into `e` ([`crate::chain::runs_on`]): the chain's run on those faces goes on past
+/// the join, as at a split of its faces ([`split_on_its_faces`], row `PF1906`).
+///
+/// # Errors
+///
+/// Those of reading the edges' run at the join.
+fn on_beside<'r>(
+    body: &Brep,
+    e: EdgeId,
+    joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
+    traced: impl Fn(EdgeId) -> Option<&'r Run>,
+) -> Result<[bool; 2], TraceError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok([false; 2]);
+    };
+    let mut own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    own.sort_unstable();
+    let mut out = [false; 2];
+    for ((slot, join), x) in out.iter_mut().zip(joins).zip(beside) {
+        let (Some(v), Some(x)) = (join, x) else {
+            continue;
+        };
+        let Some(r) = traced(x) else {
+            continue;
+        };
+        let mut faces = r.faces();
+        faces.sort_unstable();
+        *slot = own == faces && r.joined_at(Some(v)) && crate::chain::runs_on(body, e, x, v)?;
+    }
+    Ok(out)
+}
+
+/// The run `r` of the link of `ask`, started at `first`, with a rail that ran out at an open
+/// end short of its support's edge there run on until it crosses it (row `PT10b`,
+/// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on.
+fn ran_on_out(
+    ask: &LinkAsk<'_, '_>,
+    mut r: Run,
+    first: Option<f64>,
+    tv: [f64; 2],
+    most_on: usize,
+    budget: &mut Budget,
+) -> Result<(Run, [Option<f64>; 2]), TraceError> {
+    let mut on = [None; 2];
+    for _ in 0..most_on {
+        let want = crate::runout::run_on(ask.body, &r, ask.joins, tv, on, budget, ask.stop)
+            .map_err(|m| match m {
+                crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
+                _ => TraceError::Stopped,
+            })?;
+        if want == [None; 2] {
+            break;
+        }
+        for (slot, w) in on.iter_mut().zip(want) {
+            if w.is_some() {
+                *slot = w;
+            }
+        }
+        r = ask.run_from::<Whole>(first, true, on, budget)?;
+    }
+    Ok((r, on))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trace_links(
     body: &Brep,
@@ -1011,8 +1099,6 @@ fn trace_links(
 ) -> Result<Trace, TraceError> {
     let links = chain.links();
     let n = links.len();
-    let mut runs: Vec<Run> = Vec::with_capacity(n);
-    let mut asked = Vec::with_capacity(n);
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
@@ -1047,6 +1133,8 @@ fn trace_links(
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
         spined: [false; 2],
+        waits: [false; 2],
+        on_beside: [false; 2],
         body,
         rims,
         e,
@@ -1081,51 +1169,102 @@ fn trace_links(
         }
         ends
     };
+    // per link, its run and how it was asked, in chain order once every link is traced
+    let mut slots: Vec<Option<(Run, LinkAsked)>> = vec![None; n];
+    // row PF101: links whose start at a join waits for the link across it ([`Begun::Waits`]),
+    // with their refusal at the middle; the first such refusal is the trace's where none starts
+    let mut waiting: Vec<(usize, LinkAsk<'_, '_>, [f64; 2], TraceError)> = Vec::new();
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.edge(), centred, first));
         let (joins, beside) = link_context(body, chain, k, *link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
-            asked.push((m, None, joins, beside, [None; 2]));
-            runs.push(r.clone());
+            if let Some(slot) = slots.get_mut(k) {
+                *slot = Some((r.clone(), (m, None, joins, beside, [None; 2], [false; 2])));
+            }
             continue;
         }
         let (_, tv) = curve_of(body, link.edge())?;
-        let ask = ask_of(link.edge(), m, joins, beside, across_of(k, link, joins));
+        let traced = |x: EdgeId| {
+            slots
+                .iter()
+                .flatten()
+                .find(|(r, _)| r.edge() == x)
+                .map(|s| &s.0)
+        };
+        // across seams, a join waits for a link of the chain not traced yet, unless the edge
+        // is split there on its own faces, which starts it as before (row PF1906)
+        // perf: a link left waiting lets the later links trace before a refusal (row PF101;
+        // 24318's refused call +7%)
+        let mut waits = [false; 2];
+        for (w, (j, x)) in waits.iter_mut().zip(joins.iter().zip(beside)) {
+            if let (true, Some(v), Some(x)) = (neighbours && n > 1, *j, x)
+                && links.iter().any(|l| l.edge() == x)
+                && traced(x).is_none()
+            {
+                *w = !split_on_its_faces(body, link.edge(), v)?;
+            }
+        }
+        let ask = LinkAsk {
+            waits,
+            on_beside: on_beside(body, link.edge(), joins, beside, traced)?,
+            ..ask_of(link.edge(), m, joins, beside, across_of(k, link, joins))
+        };
+        let begun = match started::<Whole, _>(&ask, n, tv, same, budget) {
+            Ok(b) => b,
+            // a link waiting before this one refuses first, as where it was traced alone
+            Err(e) => return Err(first_waiting(&waiting, e)),
+        };
         let Started {
             first,
-            out: mut r,
+            out: r,
             before: ran_on,
-        } = started::<Whole, _>(&ask, n, tv, same, budget)?;
+        } = match begun {
+            Begun::Started(s) => s,
+            Begun::Waits(outside) => {
+                waiting.push((k, ask, tv, outside));
+                continue;
+            }
+        };
         if let Some(t) = first {
             restarted.push((link.edge(), t));
         }
         // the trace before ran a restarted link on already
         let most_on = if ran_on { 0 } else { crate::runout::RUN_ON };
-        // a rail that ran out at an open end short of its support's edge there runs on
-        // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
-        let mut on = [None; 2];
-        for _ in 0..most_on {
-            let want = crate::runout::run_on(body, &r, joins, tv, on, budget, stop).map_err(
-                |m| match m {
-                    crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
-                    _ => TraceError::Stopped,
-                },
-            )?;
-            if want == [None; 2] {
-                break;
-            }
-            for (slot, w) in on.iter_mut().zip(want) {
-                if w.is_some() {
-                    *slot = w;
-                }
-            }
-            r = ask.run_from::<Whole>(first, true, on, budget)?;
-        }
+        let (r, on) = ran_on_out(&ask, r, first, tv, most_on, budget)
+            .map_err(|e| first_waiting(&waiting, e))?;
         *off |= off_own(body, &r);
-        asked.push((m, first, joins, beside, on));
-        runs.push(r);
+        if let Some(slot) = slots.get_mut(k) {
+            *slot = Some((r, (m, first, joins, beside, on, ask.on_beside)));
+        }
     }
+    // row PF101: each waiting link from the joins that waited, now that the links across are
+    // traced: [`run`] marches from a join where that link's run is on this link's own two
+    // faces and runs on past it ([`on_beside`]); else the first waiting link's refusal stands
+    for (k, ask, tv, outside) in std::mem::take(&mut waiting) {
+        let traced = |x: EdgeId| {
+            slots
+                .iter()
+                .flatten()
+                .find(|(r, _)| r.edge() == x)
+                .map(|s| &s.0)
+        };
+        let on_beside = on_beside(body, ask.e, ask.joins, ask.beside, traced)?;
+        let ask = LinkAsk { on_beside, ..ask };
+        let Some((t, r)) = started_at_join(&ask, tv, budget)? else {
+            return Err(outside);
+        };
+        restarted.push((ask.e, t));
+        let (r, on) = ran_on_out(&ask, r, Some(t), tv, crate::runout::RUN_ON, budget)?;
+        *off |= off_own(body, &r);
+        if let Some(slot) = slots.get_mut(k) {
+            *slot = Some((
+                r,
+                (ask.m, Some(t), ask.joins, ask.beside, on, ask.on_beside),
+            ));
+        }
+    }
+    let (mut runs, asked): (Vec<Run>, Vec<LinkAsked>) = slots.into_iter().flatten().unzip();
     // a link beside a still ball ends on the section through its centre (row `PF896`), which
     // need not be at the vertex they join at
     let mut again: Vec<Option<[Option<f64>; 2]>> = vec![None; n];
@@ -1133,7 +1272,7 @@ fn trace_links(
         let Some(c) = still.closed().and_then(|c| c.still) else {
             continue;
         };
-        for (j, (r, (_, _, joins, beside, on))) in runs.iter().zip(&asked).enumerate() {
+        for (j, (r, (_, _, joins, beside, on, _))) in runs.iter().zip(&asked).enumerate() {
             if j == k || r.closed().is_some_and(|c| c.still.is_some()) {
                 continue;
             }
@@ -1198,7 +1337,7 @@ fn trace_links(
             }
         }
         if let Some((j, end, t)) = moved
-            && let Some((_, _, _, _, on)) = asked.get(j)
+            && let Some((_, _, _, _, on, _)) = asked.get(j)
             && let Some(slot) = again.get_mut(j)
             && let Some(to) = slot.get_or_insert(*on).get_mut(end)
         {
@@ -1284,7 +1423,7 @@ fn trace_links(
             break;
         }
         for (j, end, t) in moved {
-            if let Some((_, _, _, _, on)) = asked.get(j)
+            if let Some((_, _, _, _, on, _)) = asked.get(j)
                 && let Some(slot) = again.get_mut(j)
                 && let Some(to) = slot.get_or_insert(*on).get_mut(end)
             {
@@ -1292,7 +1431,7 @@ fn trace_links(
             }
         }
     }
-    for (((r, on), (m, first, joins, beside, _)), sp) in
+    for (((r, on), (m, first, joins, beside, _, on_beside)), sp) in
         runs.iter_mut().zip(again).zip(asked).zip(spined)
     {
         if let Some(on) = on {
@@ -1303,6 +1442,7 @@ fn trace_links(
             };
             let ask = LinkAsk {
                 spined: sp,
+                on_beside,
                 ..ask_of(r.edge(), m, joins, beside, across)
             };
             *r = ask.run_from::<Whole>(first, true, on, budget)?;
@@ -1750,6 +1890,14 @@ struct LinkAsk<'a, 'b> {
     /// the two spines joined into one ([`spine_past`]): where the crossing rule moved this
     /// end there on that joined spine (row `PF2333`).
     spined: [bool; 2],
+    /// Per end, whether a start at the join there waits for the link across it to be traced
+    /// first (row `PF101`, [`on_beside`]): only in a trace across seams, where that link's
+    /// run may be on this link's own faces.
+    waits: [bool; 2],
+    /// Per end, whether the link across the join there was traced on this link's own two
+    /// faces, joined there and running on smoothly ([`on_beside`]): a start at that join is
+    /// marched as at a split of its faces (row `PF1906`).
+    on_beside: [bool; 2],
     stop: &'a Stop,
 }
 
@@ -1793,6 +1941,7 @@ impl LinkAsk<'_, '_> {
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
             self.across,
             self.spined,
+            self.on_beside,
             budget,
             self.stop,
         )
@@ -1807,47 +1956,61 @@ struct Started<O> {
     before: bool,
 }
 
+/// What [`started`] finds: the link started, or (row `PF101`) no station off its joins
+/// started it and a start at a join waits for the link across that join ([`LinkAsk::waits`]),
+/// with the refusal at its middle.
+enum Begun<O> {
+    Started(Started<O>),
+    Waits(TraceError),
+}
+
 /// The link of `ask`, in a chain of `n` links, traced from where it starts. A link of a
 /// longer chain whose feet are off its faces at its middle (a wall standing over the chain's
 /// end, an end running out past the body's outline) starts where they are on (row `PT15e`):
 /// its first station is tried toward each join in turn, the march then reaching the end as
 /// from the middle, and at each join last, in closed form only. `same` gives the trace
 /// before's run where that started the link at the station given; `tv` is the edge's
-/// parameter range.
+/// parameter range. A join whose start waits ([`LinkAsk::waits`]) is not tried here, but by
+/// [`started_at_join`] once the link across it is traced.
 fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     ask: &LinkAsk<'_, '_>,
     n: usize,
     tv: [f64; 2],
     same: S,
     budget: &mut Budget,
-) -> Result<Started<R::Out>, TraceError> {
+) -> Result<Begun<R::Out>, TraceError> {
     match ask.run::<R>(None, [None; 2], budget) {
         Err(outside @ TraceError::StartsOutside { face, .. })
             if n > 1 && !split_at_join(ask.body, face, ask.joins) =>
         {
             // row PF1906: a join is a start only where no station before it marched
             let mut marched = false;
-            for t in starts(tv, ask.joins) {
+            let mut waited = false;
+            for t in starts(tv, ask.joins, ask.neighbours) {
                 let at_join = t == tv[0] || t == tv[1];
                 if at_join && marched {
+                    continue;
+                }
+                if at_join && ask.waits.get(usize::from(t != tv[0])) == Some(&true) {
+                    waited = true;
                     continue;
                 }
                 budget.charge(1)?;
                 // the trace before started the link here, and ran it on already
                 if let Some(r) = same(Some(t)) {
-                    return Ok(Started {
+                    return Ok(Begun::Started(Started {
                         first: Some(t),
                         out: R::ran(r.clone()),
                         before: true,
-                    });
+                    }));
                 }
                 match ask.run_from::<R>(Some(t), at_join, [None; 2], budget) {
                     Ok(out) => {
-                        return Ok(Started {
+                        return Ok(Begun::Started(Started {
                             first: Some(t),
                             out,
                             before: false,
-                        });
+                        }));
                     }
                     Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
                     // a station off its faces is no start
@@ -1857,14 +2020,49 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                     Err(_) => marched = true,
                 }
             }
+            if waited && !marched {
+                return Ok(Begun::Waits(outside));
+            }
             Err(outside)
         }
-        r => r.map(|out| Started {
-            first: None,
-            out,
-            before: false,
+        r => r.map(|out| {
+            Begun::Started(Started {
+                first: None,
+                out,
+                before: false,
+            })
         }),
     }
+}
+
+/// Row `PF101`: the link of `ask` that [`started`] left waiting ([`Begun::Waits`]), started
+/// at each join whose start waited, in the order [`starts`] gives, now that the link across
+/// it is traced: the run and the join's station, or `None` where neither starts it.
+fn started_at_join(
+    ask: &LinkAsk<'_, '_>,
+    tv: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<(f64, Run)>, TraceError> {
+    for t in starts(tv, ask.joins, ask.neighbours) {
+        let end = if t == tv[0] {
+            0
+        } else if t == tv[1] {
+            1
+        } else {
+            continue;
+        };
+        if ask.waits.get(end) != Some(&true) {
+            continue;
+        }
+        budget.charge(1)?;
+        match ask.run_from::<Whole>(Some(t), true, [None; 2], budget) {
+            Ok(r) => return Ok(Some((t, r))),
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            // as in [`started`]: a join that does not trace from there is no start
+            Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 /// Row `PF987`: the edge and face of the first link of `chain` where that link's first
@@ -1911,7 +2109,8 @@ pub(crate) fn first_link_off(
     let (_, tv) = curve_of(body, ask.e)?;
     let none = |_: Option<f64>| -> Option<&Run> { None };
     let off = match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
-        Err(TraceError::StartsOutside { edge, face }) => Some((edge, face)),
+        Err(TraceError::StartsOutside { edge, face })
+        | Ok(Begun::Waits(TraceError::StartsOutside { edge, face })) => Some((edge, face)),
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
         Ok(_) | Err(_) => None,
     };
@@ -1989,6 +2188,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 to: [None; 2],
                 across: [false; 2],
                 spined: [false; 2],
+                waits: [false; 2],
+                on_beside: [false; 2],
                 stop,
             },
             retried: unfolded.retried,
@@ -2285,19 +2486,34 @@ fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, Trace
 
 /// The first stations a link's run is tried from where its middle's feet are off its faces
 /// (row `PT15e`): a quarter of the edge in from each joined end, the start's join first.
+/// Row `PF101` (ruled 12-09): in a trace across seams (`open`), then a quarter in from an
+/// end that joins no link, a chain's end link whose feet are on their faces only toward its
+/// open end (18823's slope link, its slope foot past the slope's seam with the round over
+/// the half next to the join, and past the front face at the open end itself). The pin
+/// traces each edge from its end sections (`c3_trace_start`); the march from there reaches
+/// the open end as from the middle. The plain trace keeps the joined quarters only: the
+/// insert builds no plan across seams yet (row `PF2489`), and a link started there would
+/// only move the chain's refusal off the plan past its face.
 /// Nearer an end a station stalls the march for little gain: an eighth in cost
 /// `round-slot ... r0-9` 333G instructions against main's 0.31G, and built no case.
 ///
 /// Then each joined end itself, where a run is closed form or nothing ([`run`]; row `PF901`
 /// group 14): a wall may stand over all of the link but its first stretch. The pin's exact
 /// classes (`c3_exact_by_class`) are read at the chain's end sections, wherever its middle is.
-fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
+fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2], open: bool) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
     let [start, end] = joins.map(|j| j.is_some());
-    [(start, ta + q), (end, tb - q), (start, ta), (end, tb)]
-        .into_iter()
-        .filter_map(|(joined, t)| joined.then_some(t))
-        .collect()
+    [
+        (start, ta + q),
+        (end, tb - q),
+        (open && !start, ta + q),
+        (open && !end, tb - q),
+        (start, ta),
+        (end, tb),
+    ]
+    .into_iter()
+    .filter_map(|(joined, t)| joined.then_some(t))
+    .collect()
 }
 
 /// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
@@ -2677,6 +2893,7 @@ fn run<R: Reach>(
     on: [Option<f64>; 2],
     across: [bool; 2],
     spined: [bool; 2],
+    on_beside: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -3268,9 +3485,18 @@ fn run<R: Reach>(
     // but where [`started`] found no station off the join with both feet on their faces and
     // marched from none, a link split from the next at a seam of its faces (the two links on
     // the same two faces, running on smoothly) is marched from the join; there the edge
-    // runs on unbroken, and the pin traces the chain as one from its end section
+    // runs on unbroken, and the pin traces the chain as one from its end section. Row
+    // PF101: so is one whose link across the join was traced on this link's own two faces,
+    // joined there and running on smoothly ([`on_beside`]): the chain's run on those faces
+    // goes on unbroken past the join, as at a split
+    let beside_on = |v: VertexId| {
+        joins
+            .iter()
+            .zip(on_beside)
+            .any(|(j, on)| on && *j == Some(v))
+    };
     if let Some(v) = from
-        && !(from_join && split_on_its_faces(body, e, v)?)
+        && !(from_join && (beside_on(v) || split_on_its_faces(body, e, v)?))
     {
         let [face, _] = reading.faces;
         return Err(TraceError::StartsOutside { edge: e, face });
@@ -7618,6 +7844,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Row `PF101`: across seams, a link joined at one end only is tried a quarter in from its
+    /// join, then a quarter in from its open end, then at its join; one joined at both ends at
+    /// the two quarters and the two joins, as before. The plain trace keeps its joined
+    /// stations only.
+    #[test]
+    fn an_end_link_is_started_a_quarter_in_from_its_open_end_too() {
+        let v = Some(VertexId::from_raw(0));
+        assert_eq!(starts([0.0, 4.0], [v, None], true), vec![1.0, 3.0, 0.0]);
+        assert_eq!(starts([0.0, 4.0], [None, v], true), vec![3.0, 1.0, 4.0]);
+        assert_eq!(starts([0.0, 4.0], [v, v], true), vec![1.0, 3.0, 0.0, 4.0]);
+        assert_eq!(starts([0.0, 4.0], [v, None], false), vec![1.0, 0.0]);
+        assert_eq!(starts([0.0, 4.0], [v, v], false), vec![1.0, 3.0, 0.0, 4.0]);
+    }
 
     /// The centre `d` from the curve `c` at `t` toward its frame's origin (inside an ellipse
     /// or circle about it: on its concave side), or away from it for `d` below 0.

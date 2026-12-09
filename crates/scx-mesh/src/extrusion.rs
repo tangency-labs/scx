@@ -1309,31 +1309,50 @@ fn whole_circle(points: &[Point2], deviation: f64, eps: f64) -> Option<Segment> 
     Some(Segment::circle(c, radius, sense))
 }
 
-/// The loop with points within `eps / n` of the line through their current neighbours
-/// removed, one pass and the seam, so the polyline moves at most `eps` in all (the pin's
-/// `straight_corners` without its quadratic rescans).
+/// The loop with the points of each straight run removed: a point goes when it, and every
+/// point already dropped on either side of it, lies within `eps` of the chord its two kept
+/// neighbours would leave, so every input point stays within `eps` of the output polyline
+/// (and so does every input side, the distance to a chord being convex). One pass and the
+/// seam. Each run's dropped points are kept as their convex hull (exact, by `orient2d`):
+/// the farthest of them from a chord is a hull corner, and a straight run's hull is its two
+/// ends, so a removal checks a handful of points, not the run. The pin's `straight_corners`
+/// (followed here until PF2449) bounds each removal by `eps / n` against its current
+/// neighbours only, so the total is `eps` but a long run of rounded points (a rounded mesh's
+/// rings, 1e-7 off a line, a thousand of them) keeps every point.
 fn straight_corners(
     points: &[Point2],
     eps: f64,
     budget: &mut Budget,
 ) -> Result<Vec<Point2>, MeshError> {
-    let tol = eps / points.len().max(1) as f64;
-    let straight =
-        |a: Point2, b: Point2, c: Point2| segment_distance(&Segment::line(a, c), b) <= tol;
+    // `gone[i]`: the hull of the points dropped between `out[i - 1]` and `out[i]` (round
+    // the loop for 0).
     let mut out: Vec<Point2> = Vec::with_capacity(points.len());
+    let mut gone: Vec<Vec<Point2>> = Vec::with_capacity(points.len());
     for &p in points {
         charge(budget, 1)?;
         out.push(p);
+        gone.push(Vec::new());
         while out.len() >= 3 {
             let k = out.len();
             let (Some(&a), Some(&b), Some(&c)) = (out.get(k - 3), out.get(k - 2), out.get(k - 1))
             else {
                 break;
             };
-            if !straight(a, b, c) {
+            let (Some(before), Some(after)) = (gone.get(k - 2), gone.get(k - 1)) else {
+                break;
+            };
+            if !within(a, c, &[before, after], b, eps, budget)? {
                 break;
             }
+            let run = hull_of(&[
+                &gone.remove(k - 2),
+                &[b],
+                gone.last().map_or(&[][..], |g| g),
+            ]);
             out.remove(k - 2);
+            if let Some(last) = gone.last_mut() {
+                *last = run;
+            }
         }
     }
     // The seam: the last point between its neighbour and the first, then the first
@@ -1348,15 +1367,84 @@ fn straight_corners(
         else {
             break;
         };
-        if straight(y, z, a) {
+        let (Some(gz), Some(ga), Some(gb)) = (gone.get(k - 1), gone.first(), gone.get(1)) else {
+            break;
+        };
+        if within(y, a, &[gz, ga], z, eps, budget)? {
             out.pop();
-        } else if straight(z, a, b) {
+            let gz = gone.pop().unwrap_or_default();
+            if let Some(first) = gone.first_mut() {
+                *first = hull_of(&[&gz, &[z], first]);
+            }
+        } else if within(z, b, &[ga, gb], a, eps, budget)? {
             out.remove(0);
+            let ga = gone.remove(0);
+            if let Some(next) = gone.first_mut() {
+                *next = hull_of(&[&ga, &[a], next]);
+            }
         } else {
             break;
         }
     }
     Ok(out)
+}
+
+/// Whether `b` and every point of `run` lie within `eps` of the chord from `a` to `c`
+/// ([`straight_corners`]), stopping at the first that does not; a unit charged for each
+/// point checked past the first four (a straight run's two ends on either side), which the
+/// point's own unit covers.
+fn within(
+    a: Point2,
+    c: Point2,
+    run: &[&[Point2]],
+    b: Point2,
+    eps: f64,
+    budget: &mut Budget,
+) -> Result<bool, MeshError> {
+    let chord = Segment::line(a, c);
+    if segment_distance(&chord, b) > eps {
+        return Ok(false);
+    }
+    let mut checked = 0;
+    for &q in run.iter().flat_map(|r| r.iter()) {
+        checked += 1;
+        if checked > 4 {
+            charge(budget, 1)?;
+        }
+        if segment_distance(&chord, q) > eps {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The corners of the convex hull of `parts`' points (Andrew's monotone chain, exact turns
+/// by `orient2d`, points on a side dropped): a straight run's hull is its two ends.
+fn hull_of(parts: &[&[Point2]]) -> Vec<Point2> {
+    let mut points: Vec<Point2> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+    points.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    points.dedup();
+    if points.len() <= 2 {
+        return points;
+    }
+    let chain = |points: &mut dyn Iterator<Item = Point2>| {
+        let mut h: Vec<Point2> = Vec::new();
+        for p in points {
+            while let [.., o, a] = h[..] {
+                if orient2d(o, a, p) == Ordering::Greater {
+                    break;
+                }
+                h.pop();
+            }
+            h.push(p);
+        }
+        h.pop();
+        h
+    };
+    let mut lower = chain(&mut points.iter().copied());
+    let upper = chain(&mut points.iter().rev().copied());
+    lower.extend(upper);
+    lower
 }
 
 /// The arc through a run's first and last points, its centre on their bisector, when
@@ -1598,7 +1686,7 @@ mod tests {
         assert_eq!(s.len(), 6, "{s:?}");
     }
 
-    /// Collinear subdivisions go; the corners stay; the polyline moves at most `eps`.
+    /// Collinear subdivisions go; the corners stay; every point stays within `eps`.
     #[test]
     fn straight_corners_keep_the_corners() {
         let mut points = Vec::new();
@@ -1616,5 +1704,41 @@ mod tests {
         points.rotate_left(3);
         let kept = straight_corners(&points, 1e-6, &mut Budget::unlimited()).unwrap();
         assert_eq!(kept.len(), 3, "{kept:?}");
+    }
+
+    /// PF2449: a long side of points each a rounding (`1e-7`) off the line, as a rounded
+    /// mesh's rings give, is one side at `eps = 1e-6`, where `eps / n` kept every point;
+    /// a bow of `2e-6` across the same side stays, its middle point more than `eps` off
+    /// the chord though each step bends it far less.
+    #[test]
+    fn a_rounded_side_is_one_side_and_a_bow_is_not() {
+        let n = 1000;
+        let side = |bow: f64| -> Vec<Point2> {
+            let mut points: Vec<Point2> = (0..=n)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(n);
+                    let wobble = if i % 2 == 0 { 1e-7 } else { -1e-7 };
+                    let y = 4.0 * bow * t * (1.0 - t) + if i == 0 || i == n { 0.0 } else { wobble };
+                    Point2::new(10.0 * t, y)
+                })
+                .collect();
+            points.extend([Point2::new(10.0, 5.0), Point2::new(0.0, 5.0)]);
+            points
+        };
+        let kept = straight_corners(&side(0.0), 1e-6, &mut Budget::unlimited()).unwrap();
+        assert_eq!(kept.len(), 4, "{}", kept.len());
+        let bowed = side(2e-6);
+        let kept = straight_corners(&bowed, 1e-6, &mut Budget::unlimited()).unwrap();
+        assert!(kept.len() > 4, "{}", kept.len());
+        let polyline: Vec<Segment> = (0..kept.len())
+            .map(|i| Segment::line(kept[i], kept[(i + 1) % kept.len()]))
+            .collect();
+        for &p in &bowed {
+            let d = polyline
+                .iter()
+                .map(|s| segment_distance(s, p))
+                .fold(f64::INFINITY, f64::min);
+            assert!(d <= 1e-6, "{p:?} {d}");
+        }
     }
 }

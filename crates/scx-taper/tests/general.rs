@@ -1127,6 +1127,37 @@ fn a_kinks_drafted_walls_have_their_radial_orders_decided() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
+/// PF2470: a kink between two cubics just past the band, closed by a corner face, leaves
+/// the two drafted walls meeting only at its bottom vertex, within a wedge about `1e-5`
+/// radians wide. Their strips along the corner edges ending there are now cut wide (the
+/// rim-strip proof), so the full check decides the pair; before, each of these refused the
+/// pair `Unresolved` at the vertex.
+#[test]
+fn drafted_walls_meeting_only_at_a_kinks_vertex_are_decided() {
+    let zone = doc().resolution().zone().mm();
+    let (t, h) = (0.2, 2.0);
+    let d = t * h;
+    let kink_for = |gap: f64| 2.0 * fmath::asin(0.5 * gap / d);
+    let cases = [
+        (1.5, Corner::Tangent),
+        (1.1, Corner::Round),
+        (2.0, Corner::Tangent),
+        (2.5, Corner::Tangent),
+        (5.0, Corner::Round),
+    ];
+    for (gap, corner) in cases {
+        let (segs, ..) = kinked_d(-kink_for(gap * zone), false);
+        let (body, _) = cornered_built(&region(segs, vec![]), h, t, corner);
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{gap} {corner:?}: {found:?}");
+        assert!(
+            found.undecided.is_empty(),
+            "{gap} {corner:?}: {:?}",
+            found.undecided
+        );
+    }
+}
+
 /// PF1722: a kink between an arc and a cubic on the side where the moved segments cross
 /// (the closing side). As the pin's offset method builds it, the arc's wall is ruled from
 /// the arc to its moved arc cut at the crossing (exact rational quadratic rows, the pin's
