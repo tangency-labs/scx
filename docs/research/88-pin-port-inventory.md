@@ -70517,6 +70517,65 @@ slice 1 under it, so the rim test's whole cost): booleans corpus 3.047030e12 -> 
 1.041563e12 (+0.003%). The along/across checks are a few interval operations on a square
 that already reached the rim test. sampled: none. retries: none. slow-downs: none beyond those
 figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
+## bool-pin-gaps-9 port slice 1 as built (12-06, area-bool-pin-gaps-9-1): PF2239, a bore's bottom rim on a clipped sphere's rim
+
+- **Case** (pt-1b63f902, ops_cases `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`):
+  a sphere of radius 10 clipped at z=7 and z=-6, less a bore whose bottom circle has radius
+  8+offset at z=-6. At offsets 1.01e-5 and 1.1e-5 the bore's seam vertex stands 1.01e-5 from the
+  sphere's rim vertex and 1.35e-5 below where the sphere's meridian crosses the bore's seam. The
+  pin builds it with 4 faces, 6 edges and 4 vertices, its bottom vertex at that crossing.
+- **Pin -> scx** (whole for this case; ledger notes only, the rows were already replaced/ported):
+  - `find_proto_vertex_within(_if)` -> `points::split_chains` + `points::apart` (and
+    `as_vertex`/`own_end`): one vertex per side, farther apart than their reach, with no
+    vertex-vertex contact, are two places however the component's contacts chain between them.
+    Their pieces are cut at each (`cut_twice`). Carried from bool-pin-gaps-8's work.
+  - `change_edge_point_class_to_near_vertex` + `curve_piece_runs_along_edge` ("Ends apart") ->
+    `faceface::collapsed`: a piece whose curve ends lie within coincidence, cut at a vertex of
+    the face's side with its middle in that vertex's ball, is that vertex and is dropped.
+  - `classify_edge_interval` (pin-shape) -> `faceface::on_face` + the one-point rule in `lying`.
+    A stage-2 span already proved lying within coincidence of an analytic face is placed by its
+    samples' feet on the surface (ruled 12-09 (a)). A loop closed at one point is placed by its
+    end's foot too, and dropped when it runs along a rim edge that does not hold the point.
+    Reach is unchanged.
+  - `faceface::sections`: a point that cuts a section only through its gap (its own place
+    farther than the reach off the curve) does not cut it when it stands beside a cut on the
+    same edge. Without this, the section circle ran from the crossing to the seam vertex.
+- **Results**:
+  - z=-6 at 1.01e-5 and 1.1e-5 now build, at the closed-form volume, area and shell count the
+    test already checks.
+  - New negative offset -1.01e-5: the rim inside the bottom plane, not proved lying, stays a cut
+    (annulus), checked by area.
+  - z=-8 at 1.25e-5 (pt-1c67c152) moves from `Classify` to `Refused(ShorterThanResolution)`.
+    scx keeps both rims (the sphere's at r=6 and the bore's at r=6+1.25e-5, 9.4e-6 below the
+    sphere), with a 1.25e-5 meridian piece between their seam vertices. The sphere's slope there
+    is 0.75, so the bore rim's foot stands 1.0e-5 along the sphere from the sphere's rim, on the
+    reach itself. The pin builds 4 faces, its bottom vertex at the meridian's crossing of the bore
+    with tolerance 3.75e-5, and keeps the bore's rim only. Left in expect_known for a later slice.
+  - `expect_known` now reads a refusal's name too.
+- **Difftests**: booleans_pin_tests moves three rows from failed to built clean:
+  pt-1b63f902 and pt-e40dbb08 (`imprint_trace`, PF2239) and pt-668ff33a (`undecided_span`,
+  PF2245, issue_3012's filleted boxes a sliver apart, which the same rules build; not analysed
+  separately). pt-1c67c152 (`classify_point`) still fails. The booleans corpus is unchanged.
+  Sampled: pt-668ff33a and pt-25c28c24 (another offset of the bore case, built before) owe
+  RunAlongSampled: the foot-placed samples put a piece along a rim edge where `runs_along`'s
+  certificate does not close. Without the foot reading pt-25c28c24 owes nothing and pt-668ff33a
+  fails `undecided_span`.
+- **Tests**: added `faceface::place_tests::a_lying_span_is_placed_on_the_face_a_section_in_space`
+  (unit: the foot on a block face; a section is left as it is). Changed: the bore case's offsets
+  gain -1.01e-5, and its known list drops the two built z=-6 cases. None removed.
+- **Cost** (instructions:u, op only, (101 runs - 1 run)/100, best of 3, one core; base main ->
+  head, pin): z=-6 off 1.01e-5 21.3M (refused) -> 19.2M built, pin 60.4M; 1.1e-5 21.4M (refused)
+  -> 19.0M built, pin 60.7M; 0 7.85M -> 7.88M, pin 52.9M; 1.25e-5 17.7M -> 17.7M; 2e-5 17.4M ->
+  17.4M; -1.01e-5 14.6M -> 14.7M, pin 35.8M; -1.25e-5 14.5M -> 14.7M; z=-8 off 1.25e-5 15.5M
+  (Classify) -> 33.8M (refused), pin 46.9M. A first cut read the foot through the face's
+  boundary as well (`face_foot`), which cost 2.3x on the offset-0 case; the surface-only foot
+  does not.
+  t_slice's work baseline: `cylinder-minus-itself` 199 -> 255 units (+28%, blessed): in a body
+  less itself every span lies, and each sample now takes one surface foot.
+- sampled: none. retries: none. slow-downs: one closed-form surface foot per lying-span sample
+  (surface only, no boundary read), one per merged component for `apart`, and the beside test per
+  widened cut. solidcore bugs: none. pin-shape: `classify_edge_interval`'s two-zone intersection
+  tolerance is read in scx as one reach plus the foot on the face (ledger note).
 
 ## ssi-slot-tangent-1 slice 1 as built (12-06, area-ssi-slot-tangent-1-1): a touch on both nets' knot corner (PF2542)
 
