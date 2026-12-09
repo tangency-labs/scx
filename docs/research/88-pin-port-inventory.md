@@ -69538,3 +69538,51 @@ untouched. No check is added: the operand check already ran for these results.
 sampled: none. retries: none. slow-downs: none. The added work is the lookup above. It was not
 measured on its own; the case's check took 0.0015 s before and after. solidcore bugs: none.
 pin-shape: none.
+
+## stitch-caps-1 slice 1 as built (12-06)
+
+**Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`
+(`solidcore-ops/tests/stitch.rs`, pt-bf9426e3). A square tube, extruded uncapped, and its two
+cap sheets are united (`union_all`), then stitched at 1e-6. The pin's union is a closed shell
+with no material (6 faces, area 6, volume 0); its stitch fills it into the unit cube. scx
+failed the union with `Defect(Build)`.
+
+**Cause.** Two parts of the pin's route were not ported for sheets.
+- *The union.* scx's selection gave a face of operand `b` the tool's membership on its
+  material side. A sheet's face has no material side (both sides void), so `b`'s cap sheets
+  were read as the boundary of a half-space and kept. `a`'s tube faces were void on both
+  sides and dropped. The caps' rims were left with one face each, and `edges` refused them.
+  The pin keeps a face by the region of the other body it lies in (`region_keep`,
+  `merge/p4.rs`): a union keeps a face lying in the other's void, whatever its own sides.
+- *The stitch.* The union's closed void shell has its two sides in two shells, the inner
+  one a void region. scx's orientation reads only sheets with one outside shell on both
+  sides, so `Want::Closed` left the body unoriented (volume 0). The pin's
+  `fill_closed_shell` sets the void flags of a closed body with no material by nesting.
+
+**What changed.**
+- `scx_boolean::cells::Labels::sheet_cell` and `cells::keeps_sheet`, called first in
+  `build::selected`. A piece of a sheet face (void on both sides in its own operand, class
+  in or out) is kept where adding its operand's cell to the cell it lies in changes what
+  `rule` makes of that cell. So a union keeps it outside the other operand, an intersection
+  inside it, and a subtraction keeps `a`'s outside `b` and `b`'s inside `a`. That is
+  `region_keep`. A kept piece is a lamina (or a wall, inside a solid). `a`'s face when `a`
+  is a merge's fold keeps the old reading, because its sheet's operand is not recorded
+  there. Coincident pieces are unchanged.
+- `scx_stitch::single::piece`: for a body with no solid region, each piece's faces are put
+  in one outside shell on both sides. A closed void shell is then the sheet the stitch
+  orients, and the space it encloses becomes the solid (`fill_closed_shell`).
+
+**Mapping.**
+- `solidcore::boolean::merge::p4::region_keep -> scx_boolean::cells::keeps_sheet` (whole, for sheet faces; solids' faces stay in `cells::pick`)
+- `solidcore_ops::stitch::fill_closed_shell -> scx_stitch::single::piece` (whole: the two-shell closed void shell the cellular build gives; the one-shell case was already ported, OPS2-1)
+
+**Tests.**
+- Pin test ported: `scx-make/tests/tube_caps_union.rs` `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`.
+  It checks the union (6/12/8, no solid region, no open edge), then the stitch: the unit
+  cube, volume 1 within 1e-9, `scx_check` Full clean, class Solid.
+- Added: `the_caps_and_tube_in_any_order_close_the_same_cube` (three other operand orders),
+  and `scx-boolean/tests/sheet_operands.rs`, where a cube cut by a sheet across it keeps the
+  1 x 1 square as an intersection, and a cube united with a sheet that misses it keeps both,
+  area 15, either operand order.
+- difftest: `booleans_pin_tests_count.txt` pt-bf9426e3 failed -> built.
+- None removed.

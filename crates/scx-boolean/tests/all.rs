@@ -70,6 +70,7 @@ mod seam_slits;
 mod seam_start;
 mod section;
 mod section_regions;
+mod sheet_operands;
 mod shifted_corner;
 mod sliver;
 mod small_parts;
