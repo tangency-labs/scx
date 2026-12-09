@@ -71876,6 +71876,28 @@ counters in the search, never merged), on g1414 (the random 14/14 loft shell, re
   not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
   (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
   pin-shape: none (scx's own search; the pin's fit is sampled).
+
+## offset-fit-cert-5 slice 1 as built (12-06, area-offset-fit-cert-5-1): a point's bases stop at its order (SD296)
+OFC4's hand-off put the fit's point read (`Certified::at_point`, `partials_over_piece::<0>`) at 14% of the
+offset fit's op. Counted first (scratch, never merged): reading the fit's point twice on g1414 adds 6.87G to the
+112.87G op, so the read itself is 6.1% (about 31k instructions a read, 220k reads; the rest of the 14% is the
+search around it). Of that read, half was A2.3's derivative rows: `ders_basis` built every derivative to the
+degree, with its interval divisions, though a point-wide direction reads only the orders to `N` (row 0 for a
+point).
+- Change (scx-nurbs-surface): `ders_basis(knots, k, p, n, ..)` builds the rows to `n` only; `homogeneous` asks for
+  the orders its Taylor sum reads (`ou`, `ov`: `min(p, N)` along a point-wide direction, `p` across a box);
+  `turns` asks for 1, `basis_derivatives` for `p`. Rows `0..=n` are the same bits as before for every `n`: step
+  `kk` of the derivative loop reads only what the earlier steps wrote, and the scale runs over the same leading
+  factors. So no enclosure changes, anywhere: the same bits for every caller, faster for every point-wide box
+  (the fit's points here, and every edge solve's one-point-wide direction).
+- Cost (whole op, instructions:u, one pinned core, main 2e1bdaaa9b -> this branch): g1414 112.890G -> 109.492G
+  (-3.01%); r16806 100.687G -> 98.814G (-1.86%); notch 958.494G -> 945.914G (-1.31%). Same face counts (31, 12,
+  83); the enclosures are bit-identical, so every outcome is.
+- Tests: `enclose::tests::bases_stopped_at_an_order_are_the_whole_bases_bits` (every degree to 12, every `n`,
+  at span ends and inside: rows to `n` bit-identical to the whole A2.3, rows past `n` untouched). None removed.
+- retries: none. slow-downs: none (work only removed). sampled: none. solidcore bugs: none. pin-shape: none (the
+  pin's A2.3 with the textbook's own `n` argument; the pin always passes `p`).
+- Left (SD296): the per-cell shared corner read, slice 2.
 ## sweep-fit-cost-1 slice 1 as built (12-09): SD55, a chain off the path's square on its walls by kind
 
 SD55 (tier P). A plain open chain not square to a smooth open path at its start (tilted, or off the start and
