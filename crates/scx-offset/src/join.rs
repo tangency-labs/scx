@@ -487,14 +487,36 @@ fn extend_resolved_gated(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            Ok(gated(&pre.body, &rest, offsetting, cx)?.after(|done| {
+            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| {
                 let work = pre.report.work.saturating_add(done.report.work);
                 let changes = pre.changes.then(done.changes, &done.body, |o| o);
                 Done::new(done.body, changes, Report::empty(work))
             }))
         }
-        None => gated(body, asks, offsetting, cx),
+        None => banded(body, asks, offsetting, cx),
     }
+}
+
+/// [`gated`], where faces are offset and the rest kept, on the body less a band the move
+/// closes on the way, which does not move itself (the pin's eliminated band, #25602,
+/// [`crate::closes::without_band`]).
+fn banded(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    if !matches!(offsetting, Offsetting::Faces) {
+        return gated(body, asks, offsetting, cx);
+    }
+    let Some(cut) = crate::closes::without_band(body, asks, cx)? else {
+        return gated(body, asks, offsetting, cx);
+    };
+    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| {
+        let work = cut.report.work.saturating_add(done.report.work);
+        let changes = cut.changes.then(done.changes, &done.body, |o| o);
+        Done::new(done.body, changes, Report::empty(work))
+    }))
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
