@@ -444,3 +444,53 @@ fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
     let shared = lamina.edges().filter(|e| e.fins().count() == 2).count();
     assert_eq!(shared, faces.len() - 1);
 }
+
+/// Row `PF101`, the crease trim's sheet split by the body (the pin's `trim_sheet_into`, step
+/// 2): the sheet of the chain alone, run on past its ends out of the part, cut where the
+/// part's faces cross it, only the pieces inside the part kept, as a lamina.
+#[test]
+fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let edges = vec![
+        edge(&b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(&b, p, q),
+        edge(&b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(0.4))),
+        section: Section::Chord,
+    };
+    let tol = Document::default().resolution().approx();
+    let (sheet, inside) = with_cx(|cx| {
+        let sheet = scx_blend::crease_sheet(&b, &[ask], tol, &mut Budget::unlimited(), cx)
+            .unwrap()
+            .expect("the sheet");
+        let inside = sheet.inside(&b, cx).unwrap().expect("pieces inside");
+        (sheet, inside)
+    });
+    let class = |p: Point3| {
+        scx_bodyq::classify_point(&b, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let solid = |c: &scx_bodyq::PointClass| matches!(c, scx_bodyq::PointClass::In(r) if *r != scx_brep::RegionId::OUTSIDE);
+    // the run past the chain's ends leaves the part: some piece of the sheet is outside it
+    let lamina = sheet.body();
+    assert!(lamina.faces().any(|f| {
+        let c = class(f.inner_point().unwrap());
+        matches!(c, scx_bodyq::PointClass::In(r) if r == scx_brep::RegionId::OUTSIDE)
+    }));
+    // what is kept is a lamina, every face of it inside the part: the piece run past the
+    // chain's end out of the part is cut where it leaves and that end dropped, so as many
+    // faces are kept as the sheet has
+    assert_eq!(inside.faces().count(), sheet.faces().len());
+    assert!(inside.regions().all(|r| !r.is_solid()));
+    for f in inside.faces() {
+        let c = class(f.inner_point().unwrap());
+        assert!(solid(&c), "{c:?}");
+    }
+}

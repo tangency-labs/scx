@@ -4059,13 +4059,41 @@ fn sections(
                         }
                     },
                 };
+                let kept = match ends {
+                    Some(at) => hook_cut(
+                        ops, points, of, &curve, t, at, reach, faces, spreads, budget, stop,
+                    )?,
+                    None => t,
+                };
+                // A cut tail is gone from the curve and its pcurves too (the check reads each
+                // curve over its own domain): cut exactly, on the same parameter.
+                let (curve, pcurves, t) = if kept == t {
+                    (curve.clone(), pcurves.clone(), t)
+                } else {
+                    let Curve::Nurbs(n) = &curve else {
+                        return Err(BooleanError::Defect(BooleanDefect::LooseSection { faces }));
+                    };
+                    let cut = n
+                        .trimmed(kept)
+                        .map_err(|_| BooleanError::Defect(BooleanDefect::LooseSection { faces }))?;
+                    let mut pcs = pcurves.clone();
+                    for pc in &mut pcs {
+                        if let Some(Curve2::Nurbs(q)) = pc {
+                            let q = q.trimmed(kept).map_err(|_| {
+                                BooleanError::Defect(BooleanDefect::LooseSection { faces })
+                            })?;
+                            *pc = Some(Curve2::Nurbs(Arc::new(q)));
+                        }
+                    }
+                    (Curve::Nurbs(Arc::new(cut)), pcs, kept)
+                };
                 out.push(Section {
                     faces,
-                    curve: curve.clone(),
+                    curve,
                     t,
                     contact: c.contact,
                     ends,
-                    pcurves: pcurves.clone(),
+                    pcurves,
                     sampled: sampled.map(sampled_record),
                     stated,
                     gaps: c.pcurves.each_ref().map(|p| p.as_ref().map(|p| p.gap)),
@@ -4464,6 +4492,162 @@ fn spread_end(
         }
     }
     Ok(None)
+}
+
+/// A kept piece over `t` whose end is held at a tangent merged point off the curve's end (a
+/// proved dip's [`spread_end`], or a cut at a tangent point whose gap is the spread), cut short
+/// of the turn the section makes there (PF2422).
+///
+/// Two surfaces that touch at the point and cross a little beside it meet in a hyperbola whose
+/// centre is the point and whose tip is the piece's end, its radius about a sixth of the
+/// spread: the section turns from its asymptote through the point to its tip sharper than
+/// curve check test 14 allows (#23204's revolve cut: radius 5.2e-6, the asymptote 1.18 rad
+/// off the tip). The pin's edge fits loosely through the tip (5.7e-5) and its vertex holds
+/// 1.13e-4. Here the piece ends where the rest passes test 14 with its own geometry
+/// ([`scx_curve::sharp_end_cut`], the test's own tolerance), and the tail beyond, certified
+/// within its ball's far side from the point ([`Curve::piece_ball`]), is that end's gap: the
+/// point records it as it records the spread. The tail is dropped only inside the touch the
+/// point proves ([`in_dip`]). The trigger is the held tangent end alone; the cut place is the
+/// check's.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::TouchSpread`] where the tail has no certified ball, or reaches past
+/// the touch [`in_dip`] proves; the budget and the stop.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn hook_cut(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [usize; 2],
+    reach: f64,
+    faces: [FaceId; 2],
+    spreads: &mut Vec<(usize, f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent1d, BooleanError> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(t);
+    };
+    let mut kept = t;
+    for (end, i) in ends.into_iter().enumerate() {
+        let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+            continue;
+        };
+        let at = if end == 0 { kept.min() } else { kept.max() };
+        if curve.point(at).distance(q.at) <= reach {
+            continue;
+        }
+        let Ok(piece) = n.trimmed(kept) else {
+            continue;
+        };
+        let res = ops.a.resolution();
+        let cut =
+            scx_curve::sharp_end_cut(&piece, end, res, budget, stop).map_err(|e| match e {
+                scx_curve::PropertyError::Stopped => BooleanError::Cancelled,
+                scx_curve::PropertyError::Exhausted(x) => BooleanError::of_budget(x),
+                _ => BooleanError::Unsupported(BooleanUnsupported::TouchSpread { faces }),
+            })?;
+        let Some(cut) = cut else {
+            continue;
+        };
+        // the tail's certified ball (its hull, rounding included): its far side from `q`
+        let Some(by) = curve
+            .piece_ball(cut.min(at), cut.max(at))
+            .map(|(c, r)| c.distance(q.at) + r)
+            .filter(|by| by.is_finite())
+        else {
+            return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
+                faces,
+            }));
+        };
+        if !in_dip(ops, q, of, by, reach, budget, stop)? {
+            return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
+                faces,
+            }));
+        }
+        spreads.push((i, by));
+        kept = match if end == 0 {
+            Extent1d::new(cut, kept.max())
+        } else {
+            Extent1d::new(kept.min(), cut)
+        } {
+            Some(k) => k,
+            None => return Ok(t),
+        };
+    }
+    Ok(kept)
+}
+
+/// Whether the touch at the tangent merged point `q` is proved to reach `by` from it: an edge
+/// of either side through `q` ([`through`]) runs, on one side of `q` and out to `by` from it,
+/// proved within `reach` plus `q`'s gap of the other side's surface ([`curve_surface_gap`]),
+/// as [`spread_end`] proves its dip (the depth rule's chord, `sqrt(2 r reach)` from the point).
+/// [`hook_cut`] drops a section's tail only inside that region. Where along the edge `by` is
+/// reached is found from the edge's speed at `q`, the step doubled while the edge falls short
+/// (a choice of the stretch, which the gap then certifies).
+fn in_dip(
+    ops: Operands<'_>,
+    q: &Point,
+    of: &[Of<'_>; 2],
+    by: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let within = reach + q.gap;
+    for (side, on) in Side::BOTH.into_iter().zip(&q.on) {
+        let [oa, ob] = *of;
+        let (mine, other) = if side == Side::A { (oa, ob) } else { (ob, oa) };
+        for (edge, tq) in through(mine, on) {
+            let Some(ed) = ops.of(side).edge(edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+                continue;
+            };
+            for dir in [-1.0, 1.0] {
+                // from the step that reaches `by` at `q`'s speed, doubled while the edge
+                // turns back short of it
+                let [d1, _] = e.jet::<2>(tq, Approach::Above).d;
+                let mut step = by / d1.length();
+                let mut far = None;
+                while step.is_finite() && step <= interval.length() {
+                    let u = tq + dir * step;
+                    if u < interval.min() || u > interval.max() {
+                        break;
+                    }
+                    if e.point(u).distance(q.at) >= by {
+                        far = Some(u);
+                        break;
+                    }
+                    step *= 2.0;
+                }
+                let Some(over) = far.and_then(|u| Extent1d::new(tq.min(u), tq.max(u))) else {
+                    continue;
+                };
+                budget.charge(1)?;
+                match curve_surface_gap(
+                    e,
+                    &over,
+                    other.face.surface(),
+                    Aim::Against(within),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) if gap.exceeds(within) == Some(false) => return Ok(true),
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `p` lies within `reach` of an edge of each side that the merged point `q` is on:

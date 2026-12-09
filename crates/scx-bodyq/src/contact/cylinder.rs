@@ -18,8 +18,8 @@
 //! |---|---|
 //! | `candidate_separating_cylinders`, `CylSpec` (origin, axis, cross-section basis, radius, eps) | [`candidates`], [`Cyl`]: a frame on the axis |
 //! | `eps`: `min(1e-11 scale, 1e-7)` plus the origin's rounding | the larger body's coincidence plus rounding: the rule [`super`]'s separating plane keeps (apart to within coincidence) |
-//! | `face_nurbs_radial_bounds` over the faces' Bezier pieces | [`piece_radii`]: [`box_radii`] over each knot-span piece's certified box ([`Surface::piece_boxes`]) of a NURBS face, the face's certified box for any other, tried first for every face |
-//! | `body_inside_cylinder`, `body_outside_cylinder`, by face kind (cylinder, plane; lines and ellipses on a plane's edges; a curve's certified box otherwise) | [`inside`], [`outside`], the same cases; a circle edge as an ellipse of equal radii |
+//! | `face_nurbs_radial_bounds` over the faces' Bezier pieces | [`piece_radii`]: [`box_radii`] over each knot-span piece's certified box ([`Surface::piece_boxes`]) of a NURBS face, the face's certified box for any other, tried first for every face; where those do not prove a NURBS or procedural face, met with [`patch_radii`], each Bézier patch's certified radial range ([`Surface::radius_range`]), exact to rounding on a rational arc about the axis where a piece's box (the pin's too) reaches the arc's control apex (PF1846) |
+//! | `body_inside_cylinder`, `body_outside_cylinder`, by face kind (cylinder, plane; lines and ellipses on a plane's edges; a curve's certified box otherwise) | [`inside`], [`outside`], the same cases; a circle edge as an ellipse of equal radii; a NURBS edge's box met with its spans' certified radial range (PF1846: a rational circle rim is its radius, where the pin's box reaches the arcs' apexes) |
 //! | `face_classify_uv(..) == Unknown` for the axis's point on a square plane | not [`face_contains`] (on the face's boundary counts as on it) |
 //! | `MAX_SEPARATING_CYLINDERS` | none: one candidate per distinct cylinder, every face read once per candidate |
 
@@ -195,14 +195,16 @@ fn cylinder_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
 
 /// The `[min_r, max_r]` of every edge of a face about `cyl`'s axis: a line's from its ends
 /// (its least distance from the axis in the cross section, its most at an end), a circle's or
-/// ellipse's in closed form, any other curve's from its certified box. `None` for a face with
+/// ellipse's in closed form, a NURBS curve's from its certified box met with its spans'
+/// certified radial range (`NurbsCurve::radial_sq_range`, PF1846), any other curve's from its
+/// certified box. `None` for a face with
 /// no edge or an edge none of these reads.
 fn edge_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
     let mut any = false;
     for u in face.uses() {
         let e = u.edge();
-        let EdgeShape::Curve { curve, .. } = e.shape() else {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
             return None;
         };
         let (near, far) = match curve {
@@ -226,6 +228,20 @@ fn edge_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
                     f.x().as_vec() * el.semi_x().mm(),
                     f.y().as_vec() * el.semi_y().mm(),
                 )?
+            }
+            Curve::Nurbs(n) => {
+                let bx = e.bounding_box()?;
+                let boxed = box_radii(&bx, 0.0, cyl)?;
+                // PF1846: the spans' certified radial range, exact to rounding on a
+                // rational arc about the axis, where the box takes in the arc's apex
+                let round = ROUND * (bx.size().length() + (bx.mid() - cyl.origin).length());
+                let spans = n
+                    .radial_sq_range(interval.min(), interval.max(), cyl.origin, cyl.u, cyl.v)
+                    .map(scx_num::interval::Ivl::sqrt)
+                    .filter(|r| r.is_finite());
+                spans.map_or(boxed, |r| {
+                    (boxed.0.max(r.lo - round), boxed.1.min(r.hi + round))
+                })
             }
             _ => box_radii(&e.bounding_box()?, 0.0, cyl)?,
         };
@@ -268,6 +284,38 @@ fn piece_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
     }
 }
 
+/// A NURBS or procedural face's `[min_r, max_r]` about `cyl`'s axis from its Bézier
+/// patches' certified radial ranges ([`Surface::radius_range`]): exact to rounding on a
+/// rational arc about the axis, where a piece's box takes in the arc's control apex
+/// (PF1846). Plus the rounding of `cyl`'s basis, as [`box_radii`] carries it. `None` for
+/// any other face or where no range is certified.
+fn patch_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
+    if !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return None;
+    }
+    let bx = face.bounding_box()?;
+    let r = face
+        .surface()
+        .radius_range(&face.uv_box()?, cyl.origin, cyl.u, cyl.v)?;
+    let round = ROUND * (bx.size().length() + (bx.mid() - cyl.origin).length());
+    let (lo, hi) = ((r.lo - round).max(0.0), r.hi + round);
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// Whether the face's radial range about `cyl`'s axis is proved to satisfy `holds`: first
+/// from boxes ([`piece_radii`]), then, only where they do not prove it, met with its
+/// patches' certified ranges ([`patch_radii`], PF1846).
+fn radii_hold(face: Face<'_>, cyl: &Cyl, holds: impl Fn((f64, f64)) -> bool) -> bool {
+    let boxes = piece_radii(face, cyl);
+    if boxes.is_some_and(&holds) {
+        return true;
+    }
+    let Some((c, d)) = patch_radii(face, cyl) else {
+        return false;
+    };
+    holds(boxes.map_or((c, d), |(a, b)| (a.max(c), b.min(d))))
+}
+
 /// Whether every face of `body` is proved inside the closed cylinder `r <= R + tol`.
 pub(super) fn inside(
     body: &Brep,
@@ -278,7 +326,7 @@ pub(super) fn inside(
     let limit = cyl.radius + tol;
     for face in body.faces() {
         budget.charge(1)?;
-        if piece_radii(face, cyl).is_some_and(|(_, hi)| hi <= limit) {
+        if radii_hold(face, cyl, |(_, hi)| hi <= limit) {
             continue;
         }
         let far = match face.surface() {
@@ -305,7 +353,7 @@ pub(super) fn outside(
     let limit = cyl.radius - tol;
     for face in body.faces() {
         budget.charge(1)?;
-        if piece_radii(face, cyl).is_some_and(|(lo, _)| lo >= limit) {
+        if radii_hold(face, cyl, |(lo, _)| lo >= limit) {
             continue;
         }
         let out = match face.surface() {

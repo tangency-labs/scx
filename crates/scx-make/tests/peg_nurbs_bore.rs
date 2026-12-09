@@ -13,12 +13,11 @@
 //! analytic cylinder is `Interiors::Disjoint` that way). The wall's whole box has corners at
 //! radius `r sqrt 2`, past the bore's 1 for `r` over 0.707.
 //!
-//! Ignored (PF1846): the loft's wall is `Interiors::Undecided`. A piece's box over a rational
-//! quarter arc takes in its control points, whose apex lies at `r sqrt 2` on the axis, so the
-//! per-span radial range reaches `r sqrt 2.5` (1.265 for r 0.8, measured), no tighter than the
-//! whole box. The per-span read of `piece_radii` (the pin's `face_nurbs_radial_bounds`,
-//! solidcore#23563, which has no focused test) therefore never changes an answer on a body
-//! scx-make builds with round walls; it needs a polynomial B-spline face beside analytic rims.
+//! A piece's box over a rational quarter arc takes in its control points, whose apex lies at
+//! `r sqrt 2` on the axis, so the per-span box's radial range reaches `r sqrt 2.5` (1.265 for
+//! r 0.8), no tighter than the whole box (the pin's `face_nurbs_radial_bounds` reads the
+//! same boxes). PF1846: each Bézier patch's certified radial range (`Surface::radius_range`)
+//! is the arc's radius to rounding, so the wall is proved inside the bore.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_bodyq::{Interiors, contact};
@@ -91,7 +90,6 @@ fn meet(a: &Brep, b: &Brep, aim: Aim) -> scx_bodyq::Contact {
 }
 
 #[test]
-#[ignore = "PF1846"]
 fn a_peg_with_a_spline_wall_clearing_the_bore_is_disjoint() {
     let plate = plate();
     let r = 0.8;

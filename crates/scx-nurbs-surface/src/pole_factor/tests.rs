@@ -380,3 +380,89 @@ fn the_plane_reading_reads_a_box_whose_direction_straddles_an_axis() {
         );
     }
 }
+
+/// Setback3's corner patch (row `PF2377`, its face 9 as scx-blend builds it): a rational
+/// biquadratic whose `v = 1` side is the point (4, 4, 20) in the Cartesian net, weights
+/// `[1, 1/sqrt 2, 1]` on that side.
+fn setback3_patch() -> NurbsSurface<3> {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let e = 4.440_892_098_500_626e-16;
+    let a = ([4.0, 4.0, 20.0], 1.0);
+    rational(
+        2,
+        2,
+        &[
+            &[([3.0, 0.0, 16.0], 1.0), ([3.0, 0.0, 20.0], c), a],
+            &[
+                ([e, e, 16.0], c),
+                ([e, e, 20.0], c * c),
+                ([4.0, 4.0, 20.0], c),
+            ],
+            &[([0.0, 3.0, 16.0], 1.0), ([0.0, 3.0, 20.0], c), a],
+        ],
+    )
+}
+
+/// Row `PF2382` (the 12-09 ruling): a side that is one point in the Cartesian net is an exact
+/// pole of the surface `(P, w)` though its stored `fl(A w)` round (setback3's
+/// `20 / sqrt 2` does). The pole is read over boxes, its apex is that point, and the stored
+/// surface lies within [`PoleFactor::stored_gap`], a few ulps, of the one read: every sampled
+/// point's height over the plane lies within the reading, `lean ρ` and that gap.
+#[test]
+fn a_side_one_point_in_the_cartesian_net_is_an_exact_pole() {
+    use scx_num::interval::Ivl;
+    let s = setback3_patch();
+    // the stored homogeneous side row is not `A w` exactly
+    let ws = s.weighted_points().unwrap();
+    assert!(
+        scx_num::eft::fma(
+            -20.0,
+            core::f64::consts::FRAC_1_SQRT_2,
+            ws.get(1, 2).unwrap()[2]
+        ) != 0.0
+    );
+    let poles = s.pole_factors();
+    assert_eq!(poles.len(), 1);
+    let p = &poles[0];
+    assert_eq!(p.apex(), [4.0, 4.0, 20.0]);
+    assert_eq!(p.across(), ParamAxis::V);
+    let gap = p.stored_gap().unwrap();
+    assert!(gap > 0.0 && gap < 1e-13, "{gap}");
+    let [e1, e2, n] = p.frame();
+    let side = [Approach::Above, Approach::Below];
+    let steps = 8;
+    #[allow(clippy::cast_precision_loss)]
+    let at = |k: usize| k as f64 / steps as f64;
+    for i in 0..steps {
+        for j in 0..steps / 2 {
+            let (u, v) = (
+                [at(i), at(i + 1)],
+                [1.0 - at(j + 1) * 0.5, 1.0 - at(j) * 0.5],
+            );
+            let bx = [Ivl::new(u[0], u[1]), Ivl::new(v[0], v[1])];
+            let read = p.plane_reading_over(bx, side).unwrap();
+            assert!(p.reduced_over(bx, side).is_some());
+            assert!(read.lean < 1e-12, "{}", read.lean);
+            for a in 0..=4 {
+                for b in 0..=4 {
+                    let uu = u[0] + (u[1] - u[0]) * f64::from(a) / 4.0;
+                    let vv = v[0] + (v[1] - v[0]) * f64::from(b) / 4.0;
+                    if vv > 1.0 - 1.0 / 64.0 {
+                        continue;
+                    }
+                    let d = sub(s.point([uu, vv], side).unwrap(), [4.0, 4.0, 20.0]);
+                    let (x, y, h) = (dot(d, e1), dot(d, e2), dot(d, n));
+                    let rho2 = x * x + y * y;
+                    let rho = rho2.sqrt();
+                    let q = h / rho2;
+                    let tol = 1e-12 + (read.lean * rho + 4.0 * gap) / rho2;
+                    assert!(
+                        read.ratio.lo - tol <= q && q <= read.ratio.hi + tol,
+                        "{uu} {vv}: {q} {:?}",
+                        read.ratio
+                    );
+                }
+            }
+        }
+    }
+}

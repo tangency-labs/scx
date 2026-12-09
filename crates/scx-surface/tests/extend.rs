@@ -22,7 +22,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
@@ -30,8 +30,9 @@ use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
-    SurfaceError, Torus, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
+    SurfaceError, Torus, continuation_for, extend, extend_by_distance, extend_by_distance_at,
+    extend_by_margin, extend_by_side_margins, extend_offset_by_distance, extend_sides,
+    extend_sides_over,
 };
 
 fn frame() -> Frame {
@@ -2044,4 +2045,69 @@ fn a_cylinder_form_with_its_seam_moved_onto_a_rounding_knot_extends() {
             }
         }
     }
+}
+
+/// Row PF1512, the pin's "analytic kinds as themselves" (`extended_sides_with` ->
+/// `analytic_extended_sides`): a face's surface that is a torus, as its own kind or written
+/// as its exact NURBS form, is continued as itself, [`ContinueAs::Natural`], whatever
+/// continuity is asked.
+#[test]
+fn a_torus_face_continues_as_itself_whatever_is_asked() {
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let fb = boxed(0.0, 0.0, 0.25, 0.25);
+    let s = Surface::Nurbs(Arc::new(torus.to_nurbs(&fb).unwrap()));
+    let own = Surface::Torus(torus);
+    let zone = Accuracy::new(mm(1e-6)).unwrap();
+    let stop = Stop::default();
+    let mut budget = Budget::unlimited();
+    for asked in [ContinueAs::Ruled, ContinueAs::Natural] {
+        for face in [&s, &own] {
+            let how = continuation_for(face, fb, asked, zone, &mut budget, &stop).unwrap();
+            assert_eq!(how, ContinueAs::Natural);
+        }
+    }
+}
+
+/// Row PF1512: a free-form face (the parabola's extrusion, no analytic within the accuracy)
+/// is continued as asked.
+#[test]
+fn a_free_form_face_continues_as_asked() {
+    let s = parabola();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let zone = Accuracy::new(mm(1e-6)).unwrap();
+    let stop = Stop::default();
+    let mut budget = Budget::unlimited();
+    let how = continuation_for(&s, fb, ContinueAs::Ruled, zone, &mut budget, &stop).unwrap();
+    assert_eq!(how, ContinueAs::Ruled);
+}
+
+/// Ported from the pin (`a_label_its_form_does_not_prove_extends_as_the_form`, row PF1512): a
+/// form near a torus but not on it within the accuracy (one middle control point moved 1e-3
+/// off) is no analytic kind here, so it continues as asked, Ruled, as the pin drops a label
+/// its form does not prove and extends the form.
+#[test]
+fn a_form_its_certificate_does_not_prove_continues_as_asked() {
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let fb = boxed(0.0, 0.0, 0.25, 0.25);
+    let n = torus.to_nurbs(&fb).unwrap();
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let mut points = net.points().to_vec();
+    let mid = (rows / 2) * cols + cols / 2;
+    points[mid][2] += 1e-3;
+    let moved = n
+        .with_points(Net::new(rows, cols, points).unwrap())
+        .unwrap();
+    let s = Surface::Nurbs(Arc::new(moved));
+    let zone = Accuracy::new(mm(1e-6)).unwrap();
+    let mut budget = Budget::unlimited();
+    let how = continuation_for(
+        &s,
+        fb,
+        ContinueAs::Ruled,
+        zone,
+        &mut budget,
+        &Stop::default(),
+    );
+    assert_eq!(how.unwrap(), ContinueAs::Ruled);
 }

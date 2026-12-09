@@ -1615,12 +1615,12 @@ fn rounded_revolve_operands() -> (Brep, Brep) {
 /// also splits the tool's cylinder and r 1 torus at their seam (a seam line, a seam circle
 /// and one vertex), which scx's periodic faces do not need.
 ///
-/// Not yet the pin's answer: the full scope still finds two sampled `TrimShape` `Sharp`
-/// trims, one on each side, where each section's trim turns sharply at the crossing the
-/// rounding made. The edge curve check (PF1882, the pin's `assert_valid_on_edge` test 14) finds
-/// the same turn in 3D: each of those two edges' curves has a radius under the tolerance at the
-/// trim's sharp place (edge parameters agree to 1e-5), as a curve on a smooth face whose trim
-/// turns sharply must. The test holds both pairs, so a change fails it.
+/// Full-clean (PF2422): each wall's section is a hyperbola centred on the side edge's top
+/// vertex, its tip at the crossing the rounding made (radius 5.2e-6, under test 14's bar). The
+/// section ends where the rest passes test 14 (`hook_cut`), the tail inside the touch the
+/// vertex proves: no finding in the full scope, and each section's edge ends within 4.3e-5 of
+/// its vertex, under the pin's edges (5.66e-5, 5.68e-5; vertices 1.13e-4), which fit loosely
+/// through the tip.
 #[test]
 fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
     let (part, tool) = rounded_revolve_operands();
@@ -1643,46 +1643,7 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
     let v = scx_volume(&cut).unwrap();
     assert!((v - 15724.04351).abs() < 1e-3, "volume {v}");
     let full = found(scx_check::Scope::Full);
-    let sharp = full
-        .list
-        .iter()
-        .filter(|f| {
-            matches!(
-                f,
-                scx_check::Finding::TrimShape {
-                    fault: scx_check::TrimFault::Sharp,
-                    ..
-                }
-            )
-        })
-        .count();
-    let sharp_edges: Vec<_> = full
-        .list
-        .iter()
-        .filter_map(|f| match f {
-            scx_check::Finding::TrimShape {
-                edge,
-                fault: scx_check::TrimFault::Sharp,
-                ..
-            } => Some(*edge),
-            _ => None,
-        })
-        .collect();
-    let radius = full
-        .list
-        .iter()
-        .filter(|f| {
-            matches!(
-                f,
-                scx_check::Finding::CurveShape {
-                    edge,
-                    test: scx_curve::ShapeTest::Radius,
-                    ..
-                } if sharp_edges.contains(edge)
-            )
-        })
-        .count();
-    assert_eq!((sharp, radius, full.list.len()), (2, 2, 4), "{full:?}");
+    assert!(full.list.is_empty(), "{full:?}");
     let counts = [cut.faces().len(), cut.edges().len(), cut.vertices().len()];
     assert_eq!(counts, [16, 41, 26]);
     // Each side's top vertex is the only vertex within 1e-4 of the touch: no stub beside it.
@@ -1694,5 +1655,16 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
             .filter(|&d| d < 1e-4)
             .collect();
         assert_eq!(near, [0.0], "x {x}");
+        // the section's edge ends short of the tip, its end recorded, under the pin's edge
+        let v = cut
+            .vertices()
+            .find(|v| v.point().distance(top) == 0.0)
+            .unwrap();
+        let ends: Vec<f64> = v
+            .edges()
+            .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .collect();
+        assert_eq!(ends.len(), 1, "x {x}");
+        assert!(ends[0] > 3.5e-5 && ends[0] < 5.66e-5, "x {x}: {ends:?}");
     }
 }
