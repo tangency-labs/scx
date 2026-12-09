@@ -69432,3 +69432,21 @@ the wall of a step face flush with the cap: the side face ends at the section ar
   any cap whose Split spoke meets the flush and crossing test, which is a geometric condition, not a cap kind.
 - retries: none (a `meetings` error is a refusal). sampled: none. solidcore bugs: none (the pin body trims
   correctly). pin-shape: none. slow-downs: +0.85M a sloped-step round, above.
+## PF2487 both ends as built (12-09, area-shell-slot-loft-3): parked as parity (PF2533)
+- Cause in scx: at t 2 the offset gate (`join::pairs_asked`) leaves walls (0,1), (0,3), (2,3)
+  `FacesUndecided` `AtAllowance`. Each pair holds one traced branch from the extended offsets'
+  tangency near the top, `(+-5.70, +-2.85, 18.83)` (the point (1,2) refuses `Stalled` at), down
+  beside the corner to `(+-6.68, +-3.02, 17.54)`. Its certificate is 8.27e-3 (claim 2.48e-2) with
+  no `Away` bound (the end is a tangency, not a node). Its best score is about -4e-9 (it lies on
+  or outside the trims), so `Pair::search` holds it (`held`): the claim, not the band, keeps it
+  at the allowance. With the bottom alone open, the top cap moves to 20 - t and cuts the walls
+  below that tangency, which is why that shell passes.
+- Pin (ba1011fe0d, kernel loft 11843.941, the same solid as scx's): the duct refuses at 2 (its
+  check, 5 failed tests), 1 (an offset's loop gap not bridged) and 0.5 (its check), for all four
+  start segments of the slot. The engine test (#26579) builds it from another loft (11808.963)
+  and asserts only closed and 0 < v < cup. Ruled 12-09: parity; the check-side cause is PF2533
+  (tier L, beyond the pin).
+- Test: `shell_slot_loft::a_slot_to_circle_loft_shells_open_at_both_ends` stays ignored with the
+  reason "pin refuses too (parity); PF2533" and a doc giving the cause. No code changed.
+- retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none (the pin refuses).
+  pin-shape: none.
