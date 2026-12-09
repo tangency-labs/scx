@@ -928,19 +928,19 @@ fn rig_1207_together_corner_rims_are_decided() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
-/// PF2541: 26766's shell of a disc with a slanted flat wall (call 2 on record `b25`). The
-/// cavity's R5 round (F5) and its flat (F3) share edge E10, recorded at the allowance itself
-/// and not banded, so before the corner ball at the round's end V2 read the band as the
-/// recorded tolerance and failed (f3 x f5 `FacesCross` `AtAllowance`). Its trims are now
-/// measured whether the band is proved or not (1.29e-5 and 3.77e-5), and the ball reads each
-/// face's own trim and slope: V2's band bound is 4.05e-5 against the allowance 6.53e-5, and
-/// the pair is decided. The ball at E10's other end (97.49, 22.26, 46.53) is still not proved
-/// (both slopes about 1.35 there: 6.97e-5) and is not needed.
+/// PF2541: 26766's shell of a disc with a slanted flat wall (call 2 on record `b22`; calls 0
+/// and 1 copy and tag it unchanged). The cavity's R5 round (F5) and its flat (F3) share edge
+/// E10, recorded at the allowance itself and not banded, so the corner ball at the round's end
+/// V2 read the band as the recorded tolerance and failed (f3 x f5 `FacesCross` `AtAllowance`).
+/// Its trims are now measured whether the band is proved or not (1.29e-5 and 3.77e-5), and the
+/// ball reads each face's own trim and slope: V2's band bound is 4.05e-5 against the allowance
+/// 6.53e-5, and the pair is decided. The ball at E10's other end (97.49, 22.26, 46.53) is
+/// still not proved (both slopes about 1.35 there: 6.97e-5) and is not needed.
 #[test]
 fn rig_26766_shell_corner_ball_reads_measured_trims() {
     let (found, refused) = call_then_cross(
         "shell/26766-shell-disc-with-slanted-flat-half-mm-wall.json",
-        "b25",
+        "b22",
         2,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
