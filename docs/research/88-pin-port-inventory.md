@@ -71272,6 +71272,57 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
 
+## taper-ruled-1 slice 1 as built (12-09, row PF2469)
+
+- **Why.** The pin's drafted wall over a spline profile edge offsets the edge at `approx_tol`
+  (a thousandth of the tolerance, `p2/taper.rs`) and rules the wall between the base row and the
+  offset row (`ruled_wall_from_offset`, `p3/ruled.rs`). scx fitted every DraftWall in 2D
+  (`draft::fit_over` -> `approximate`), proved at a tenth of the zone, with no ruled route.
+- **What.** `scx_surface::procedural::draft::ruled`: a wall whose generator is a polynomial NURBS of
+  degree at most `FIT_DEGREE`, planar to within its point rounding, is exact in `v` (the section at
+  height `h` is the planar offset by `-t h`), so its net is the two offset rows at the window's
+  heights, laid on one knot vector and ruled linearly in `v`, within the larger row error plus the
+  rounding (38 ops, as `walled.rs`). The rows come from `hermite::fit_dense`, the Hermite pieces
+  without `fit_offset`'s coarse refit, so no RD80 retry is taken or owed; a row embedded in the
+  union knot vector is re-proved (`hermite::proved`, now public; the `d = 0` row by its control gap
+  to the elevated generator). `fit_over` takes the route for any window, placed walls through
+  `base::mapped_net`. A row with no proved fit refuses by name (`ProceduralError::DraftRow`,
+  `procedural_draft_row`), never falling back to the 2D fit. Conic and rational generators keep the
+  2D fit. `scx_taper::extrude::general` fits a ruled wall at the pin's `OFFSET_FIT = 0.001` of the
+  zone (others stay at `WALL_FIT`). `offset::plane_axes` names the planar frame both the Hermite
+  offset and the ruled wall use. `hermite`'s offset jet took a degree-one piece's missing second
+  derivative for a fold (`offset_hermite_folds`); it is zero, so a line's NURBS image (scx-local's
+  `a_side_drafted_among_nurbs_neighbours_is_the_wedge`) offsets to its parallel line.
+- Mapping: `ruled_wall_from_offset` -> `scx_surface::procedural::draft::ruled::fit` (polynomial
+  generators); the ledger row's note records the slice.
+- **Tests.** scx-surface draft `a_polynomial_walls_net_is_ruled_between_its_offset_rows` (step and
+  two-span cubics, a parabola, slope 0, placed, a window; conics and rationals not ruled) and
+  `a_ruled_walls_row_with_no_proved_fit_is_refused_by_name`; scx-curve hermite
+  `a_degree_one_pieces_offset_is_its_parallel_line`; scx-taper general
+  `a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone` now asserts the mixed profile's cubic
+  wall is ruled (two `v` knots each end) within a thousandth of the zone. scx-bodyq
+  `drafted_and_extruded_walls_are_boxed_by_their_boundary` builds its wall at the resolution's
+  approximation, so its ruled rows sit up to that from the definition (3.3e-7 at the cubic's peak,
+  where the 2D fit happened to land nearer): the boxes now take the face's certified net bound as
+  the edges' fit (`assert_fit_box`), as that helper exists for, with the bound asserted within
+  the zone. The pin has no dedicated
+  ruled-taper test to port (its spline taper tests are covered by scx-taper general). Removed: none.
+- **Cost** (instructions:u, scx-taper `general`, 23 tests, one thread, one pinned core, one host;
+  base = main at 3cec15beae, head = this branch; Full = each built body checked at `Scope::Full`
+  by a measurement probe, never committed):
+
+  | run | base | head | change |
+  |---|---|---|---|
+  | build only | 195.26G | 100.35G | -48.6% |
+  | build + Full check | 309.68G | 229.62G | -25.9% |
+  | Full check alone (difference) | 114.43G | 129.27G | +13.0% |
+
+  The build gain is the ruled net replacing the 2D fit. The check reads the degree-5 ruled nets
+  (more spans than the 2D fit's) and costs more; the 65 check verdicts are identical (every body
+  Full-clean in both, no undecided pairs).
+- sampled: none. retries: none (`fit_dense` skips RD80's refit). slow-downs: the Full check on
+  ruled walls, +13% of the check on these cases (table), against a 49% build gain. solidcore bugs:
+  none. pin-shape: none.
 ## refit-reproof-1 slice 1 as built (12-06, area-refit-reproof-1-1): the trace refit's re-proof narrowed to its windows (SD284)
 
 TRK1-1's compaction hook proved its four gaps again (each pcurve's image against the curve, the curve

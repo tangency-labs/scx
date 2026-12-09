@@ -568,3 +568,119 @@ fn the_fits_enclosures_hold_the_partials() {
         }
     }
 }
+
+/// The parabola `y = x^2` over `[-1, 1]` as a quadratic Bezier: its least radius of
+/// curvature is `1/2`, at the vertex, on its left (the side `y` grows into).
+fn parabola() -> Curve {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// Every point of `net` at the samples of `over` within `bound` of the definition.
+fn window_within(s: &Procedural, net: &scx_nurbs_surface::NurbsSurface<3>, bound: f64) {
+    let round = 64.0 * f64::EPSILON * 10.0;
+    let e = net.domain();
+    let (lo, hi) = (e.min(), e.max());
+    for i in 0..=60 {
+        for j in 0..=6 {
+            let uv = Point2::new(
+                lo.x + (hi.x - lo.x) * f64::from(i) / 60.0,
+                lo.y + (hi.y - lo.y) * f64::from(j) / 6.0,
+            );
+            let q = Point3::from_array(net.point(uv.to_array(), ABOVE).unwrap());
+            let gap = (q - s.point(uv)).length();
+            assert!(gap <= bound + round, "{uv:?} {gap} {bound}");
+        }
+    }
+}
+
+/// Row PF2469 (the pin's taper wall, `ruled_wall_from_offset`): a polynomial generator's
+/// wall is ruled between its offset rows, exact in `v`: the net is quintic along `u` (the
+/// Hermite rows' degree) and one linear span in `v`, certified within the aim the maker
+/// states (here the pin's `0.001` of a zone of `1e-5`), and every sample of it lies within
+/// its bound of the definition. Rows at a height of zero are the generator itself; heights
+/// below zero give two offset rows on one knot vector (each proved again there); slope 0 is
+/// the generator twice. A placed wall's net is the unplaced one mapped, and a window of a
+/// wall is ruled between the offsets at its own heights over its own range.
+#[test]
+fn a_polynomial_walls_net_is_ruled_between_its_offset_rows() {
+    let aim = 1e-8;
+    let cases = [
+        (step_cubic(), -fmath::tan(0.05), ext(0.0, 12.0)),
+        (step_cubic(), 0.0, ext(0.0, 12.0)),
+        (two_span_cubic(), 0.2, ext(0.0, 3.0)),
+        (two_span_cubic(), 0.2, ext(-1.0, 3.0)),
+        (parabola(), 0.3, ext(0.0, 1.0)),
+    ];
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        Point3::new(1.0, -3.0, 7.0),
+    );
+    for (g, t, hs) in cases {
+        let w = DraftWall::new(&g, ext(0.0, 1.0), UP, t, hs, Length::from_mm(aim)).unwrap();
+        assert!(DraftWall::ruled_generator(&g));
+        let s = Procedural::new(w.clone()).unwrap();
+        // quintic where a row is a Hermite offset; at slope 0 both rows are the generator
+        let degree = if t == 0.0 { 3 } else { 5 };
+        assert_eq!(s.net().degree(ParamAxis::U), degree, "{t} {hs:?}");
+        assert_eq!(
+            s.net().knots(ParamAxis::V),
+            &[hs.min(), hs.min(), hs.max(), hs.max()][..]
+        );
+        let NetProof::Certified { bound } = s.proof() else {
+            panic!("{t} {hs:?}: {:?}", s.proof());
+        };
+        assert!(bound <= aim, "{t} {hs:?}: {bound}");
+        net_within(&s);
+        // placed: the unplaced net mapped, its bound grown by the map
+        let placed = Procedural::new(w.transformed(&a)).unwrap();
+        assert!(placed.bound() <= 4.0 * aim, "{}", placed.bound());
+        net_within(&placed);
+        // a window: its own rows at its own heights
+        let over =
+            scx_num::extent2d::Extent2d::from_bounds(0.3, hs.min() + 0.25, 0.8, hs.max() - 0.5)
+                .unwrap();
+        let (net, b) = s.fit_over(&over, aim).unwrap();
+        assert_eq!(net.degree(ParamAxis::U), degree);
+        assert_eq!(net.domain(), over);
+        assert!(b <= aim, "{b}");
+        window_within(&s, &net, b);
+    }
+    // conics and rational curves keep the two-direction fit
+    assert!(!DraftWall::ruled_generator(&nurbs_quarter(3.0)));
+    assert!(!DraftWall::ruled_generator(&ellipse(
+        4.0,
+        2.0,
+        Sense::Forward
+    )));
+}
+
+/// Row PF2469: a row the Hermite fit cannot prove is refused by name, with nothing fitted
+/// another way. The parabola's offset to its left by `0.475` stays short of its least radius
+/// `1/2`, so the wall does not fold (the fold check passes), but the offset's speed there is
+/// `1 - 0.475 * 2 = 0.05` of the generator's, under the fit's least
+/// (`offset_hermite::MIN_SPEED_RATIO`, the pin's); at `0.3` it builds.
+#[test]
+fn a_ruled_walls_row_with_no_proved_fit_is_refused_by_name() {
+    let w = DraftWall::new(
+        &parabola(),
+        ext(0.0, 1.0),
+        UP,
+        0.475,
+        ext(0.0, 1.0),
+        Length::from_mm(1e-8),
+    )
+    .unwrap();
+    assert_eq!(w.fold(), Fold::Clear);
+    match Procedural::new(w) {
+        Err(
+            e @ ProceduralError::DraftRow(scx_curve::CurveError::Offset(
+                scx_curve::OffsetError::Hermite(_),
+            )),
+        ) => assert_eq!(e.name(), "procedural_draft_row"),
+        other => panic!("{other:?}"),
+    }
+}
