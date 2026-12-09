@@ -86,6 +86,7 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -454,6 +455,72 @@ struct PathNode {
     below: f64,
 }
 
+/// `b` as `a` reparametrised, `b(beta + t) = a(t)` (`reversed`: `b(beta - t) = a(t)`), where
+/// both are the same data to the bit: the degree, the control points and the weights equal
+/// (in reverse order for a reversal), and every knot of `b` exactly the map of `a`'s.
+#[derive(Clone, Copy, Debug)]
+struct Reparam {
+    beta: f64,
+    reversed: bool,
+}
+
+impl Reparam {
+    /// The map taking `a`'s parameter to `b`'s, where `b` is `a` written again shifted or
+    /// reversed; `None` otherwise.
+    fn between(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<Self> {
+        let (ka, kb) = (a.knots(), b.knots());
+        if a.degree() != b.degree() {
+            return None;
+        }
+        let bits = |x: &f64, y: &f64| x.to_bits() == y.to_bits();
+        let point = |p: &[f64; 3], q: &[f64; 3]| p.iter().zip(q).all(|(x, y)| bits(x, y));
+        let weights = |reversed: bool| match (a.weights(), b.weights()) {
+            (None, None) => true,
+            (Some(x), Some(y)) => paired(x, y, reversed, bits),
+            _ => false,
+        };
+        [false, true].into_iter().find_map(|reversed| {
+            let beta = if reversed {
+                exact_sum(*kb.first()?, *ka.last()?)?
+            } else {
+                exact_sum(*kb.first()?, -*ka.first()?)?
+            };
+            let map = Self { beta, reversed };
+            let knot = |k: &f64, m: &f64| map.at(*k).is_some_and(|t| bits(&t, m));
+            (paired(ka, kb, reversed, knot)
+                && paired(a.points(), b.points(), reversed, point)
+                && weights(reversed))
+            .then_some(map)
+        })
+    }
+
+    /// `b`'s parameter for `a`'s `t`, where it is a float exactly; `None` where it is not.
+    fn at(self, t: f64) -> Option<f64> {
+        exact_sum(self.beta, if self.reversed { -t } else { t })
+    }
+}
+
+/// Whether `x` and `y` have one length and `eq` holds of each pair, `y` read backwards where
+/// `reversed`.
+fn paired<T>(x: &[T], y: &[T], reversed: bool, eq: impl Fn(&T, &T) -> bool) -> bool {
+    x.len() == y.len()
+        && if reversed {
+            x.iter().zip(y.iter().rev()).all(|(p, q)| eq(p, q))
+        } else {
+            x.iter().zip(y).all(|(p, q)| eq(p, q))
+        }
+}
+
+/// `x + y` where it is a finite float exactly (`two_sum`'s error is nought); `None` otherwise.
+fn exact_sum(x: f64, y: f64) -> Option<f64> {
+    let (s, e) = if x.abs() >= y.abs() {
+        two_sum(x, y)
+    } else {
+        two_sum(y, x)
+    };
+    (s.is_finite() && e == 0.0).then_some(s)
+}
+
 /// Bounds above and below on the length of a vector enclosed by `v`.
 fn length_bounds(v: [Ivl; 3]) -> (f64, f64) {
     let sum = |m: [f64; 3]| {
@@ -784,6 +851,18 @@ impl Curve {
         let [e0, e1] = to;
         if !([s0, s1, e0, e1, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
             return Ok(false);
+        }
+        // One NURBS curve written twice, the second reparametrised by a shift or a reversal
+        // and the path's ends paired by that map: the straight path pairs every point with
+        // itself, a gap of nought, so it is proved without bounding pieces. The route is read
+        // from the two curves' data before any bound (SD36: a plate's rim against the same
+        // ellipse traced back by a ring round it took ~2000 pieces each time).
+        if let (Self::Nurbs(a), Self::Nurbs(b)) = (self, other)
+            && let Some(map) = Reparam::between(a, b)
+            && map.at(s0) == Some(s1)
+            && map.at(e0) == Some(e1)
+        {
+            return Ok(true);
         }
         let node = |l: f64, t: [f64; 2]| {
             let [ta, tb] = t;
