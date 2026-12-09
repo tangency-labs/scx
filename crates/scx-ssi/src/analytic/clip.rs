@@ -393,6 +393,12 @@ enum Region {
     Spindle(Spindle),
     /// A circle's extrusion along a direction off its plane ([`Oblique`]).
     Oblique(Oblique),
+    /// The angles `u` about the axes' `z`, every height (a revolution net's turn, row
+    /// PF2241).
+    Turn {
+        axes: Axes,
+        u: [f64; 2],
+    },
 }
 
 /// One part of a spindle torus (`small > big`, [`scx_surface::SpindlePart`]) over an
@@ -527,6 +533,10 @@ impl Region {
             }
             Self::Hyperboloid(h) => h.step_of(p),
             Self::Oblique(k) => k.step_of(p),
+            Self::Turn { axes, .. } => {
+                let [x, y, z] = axes.local(p);
+                Point2::new(fmath::atan2(y, x).rem_euclid(TAU), z)
+            }
             Self::Spindle(k) => {
                 let [x, y, _] = k.axes.local(p);
                 Point2::new(fmath::atan2(y, x).rem_euclid(TAU), k.tube_angle(p))
@@ -551,6 +561,11 @@ impl Region {
             Self::Hyperboloid(h) => h.contains(p, tol),
             Self::Oblique(k) => k.contains(p, tol),
             Self::Spindle(k) => k.contains(p, tol),
+            Self::Turn { axes, u } => {
+                let [x, y, _] = axes.local(p);
+                let rho = fmath::hypot(x, y);
+                rho <= tol || angle_within(fmath::atan2(y, x), *u, tol / rho)
+            }
             Self::Revolved { axes, kind, u, v } => {
                 let [x, y, z] = axes.local(p);
                 let rho = fmath::hypot(x, y);
@@ -577,6 +592,7 @@ impl Region {
             Self::Oblique(k) => k.sides(out),
             // The tube-angle sides are the meridian's own, [`Raw::sides`].
             Self::Spindle(k) => around_sides(&k.axes, k.u, out),
+            Self::Turn { axes, u } => around_sides(axes, *u, out),
             Self::Revolved { axes, kind, u, v } => {
                 around_sides(axes, *u, out);
                 let height = |h: f64| Side::through(axes.z, axes.o + axes.z * h);
@@ -636,6 +652,8 @@ enum Normal<'a> {
     Spindle,
     /// A circle's extrusion's, from the circle its region holds.
     Oblique,
+    /// None: the caller orients the curve ([`Part::turn`]).
+    None,
 }
 
 /// One surface of a pair: its extent as a region and its normal.
@@ -678,6 +696,16 @@ impl<'a> Part<'a> {
         }
     }
 
+    /// The angles `u` about `axes`' `z` (from its `x`, right-handed), at every height: the
+    /// turn of a NURBS revolution's extent (row PF2241). It has no normal here, so a clip
+    /// with it never turns a curve over: the caller orients the curve.
+    pub(super) fn turn(axes: Axes, u: [f64; 2]) -> Self {
+        Self {
+            normal: Normal::None,
+            region: Region::Turn { axes, u },
+        }
+    }
+
     /// `s` over `e`; `None` for a NURBS surface.
     pub(super) fn of(s: &'a Surface, e: &Extent2d) -> Option<Self> {
         Some(match s {
@@ -711,6 +739,7 @@ impl<'a> Part<'a> {
                     _ => None,
                 };
             }
+            Normal::None => return None,
             Normal::Kind(s) => s,
         };
         let step = self.region.step_of(p);

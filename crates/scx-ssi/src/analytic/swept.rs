@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Pairs along one sweep (12-05 ruling "Extrusion SSI route"; research 88, boolean-strips
 //! port slice 1 as built): a NURBS surface that is an extrusion, against a cylinder whose
-//! axis runs along the sweep or a plane that does.
+//! axis runs along the sweep or a plane that does; and a NURBS revolution against a
+//! cylinder on its axis (row PF2241), the same reading turned.
 //!
 //! **The extrusion.** A net whose rows along one direction are translates of its first row
 //! along one line, `P[i][j] = P[0][j] + lambda_i e` with `e` a unit vector and the
@@ -72,16 +73,37 @@
 //!
 //! Not built: two extrusions along one sweep (a 2D curve-curve problem). Such pairs fall
 //! through.
+//!
+//! **The revolution (row PF2241).** A net that [`net_revolution`] proves the revolution of a
+//! meridian `M` about an axis, against a cylinder on that axis, is the same problem turned:
+//! each parallel (the circle of `M(p)` about the axis) stands at one distance from the
+//! cylinder, `|M(p) - axis| - r`, so the pair meets along whole parallels at that
+//! distance's roots. The meridian is read exactly as a profile above (shift 0), with the
+//! reading's gap and the axes' misfit (the centre's offset from the cylinder's axis, plus
+//! the net's reach from its centre times the sine between the axes; past a quarter of the
+//! tolerance the pair falls through) in `w`, and the tangent test's normal the net's own at
+//! the meridian's point. Each root's parallel is the circle of the cylinder's radius about
+//! its axis at the meridian point's height, cut to the cylinder's extent and to the net's
+//! turn, the angles the net's extent reaches about the axis at that parallel (read from the
+//! net's points at its window's ends, knots and middles, a step at a time). A crossing runs
+//! along `n_a x n_b`, a tangent parallel right-handed about the cylinder's axis. The pin
+//! meets such pairs with its general NURBS-cylinder intersector; scx's general route left
+//! row PF2241's pair (a parallel the two touch along beside a crossing) unresolved.
+
+use core::f64::consts::{PI, TAU};
 
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface, net_revolution};
 
-use super::clip::{Clip, Part};
+use super::clip::{Axes, Clip, Part, Raw, Shape};
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
 
@@ -350,6 +372,144 @@ pub(super) fn cylinder(
     meet(n, ne, Other::Cylinder(c), part, tol, res, nurbs_first)
 }
 
+/// The NURBS net `n` (the surface `ns`) over `ne`, proved a revolution
+/// ([`net_revolution`]) about the axis of the cylinder `c` (the surface `s`) over `ce`
+/// (module docs, row PF2241), `nurbs_first` when `n` is the pair's first surface. `None`
+/// falls through: any other net, axes apart by more than a quarter of the tolerance over
+/// the net's reach, or the profile cases [`find`] leaves.
+pub(super) fn revolution(
+    (ns, n): (&Surface, &NurbsSurface<3>),
+    ne: &Extent2d,
+    (s, c): (&Surface, &Cylinder),
+    ce: &Extent2d,
+    tol: f64,
+    res: f64,
+    nurbs_first: bool,
+) -> Option<Intersection> {
+    // perf: one pass over the net (two where `v` is of degree 2 and `u` does not turn) for
+    // a NURBS-cylinder pair the extrusion route left.
+    let nr = net_revolution(n)?;
+    if nr.gap.partial_cmp(&res) == Some(core::cmp::Ordering::Greater) || nr.gap.is_nan() {
+        return None;
+    }
+    let other = Other::Cylinder(c);
+    let cz = Vec3::from(c.frame().z());
+    // A point of the net at distance `l` from its centre stands as far from the cylinder's
+    // axis as from the net's, within the centre's offset from that axis and `l` times the
+    // sine between the axes; the net's points bound `l` over the surface.
+    let reach = n
+        .points()
+        .points()
+        .iter()
+        .fold(0.0_f64, |m, &p| m.max((pt(p) - nr.centre).length()));
+    let lean = radial(c, nr.centre).length() + reach * nr.axis.cross(cz).length();
+    let (u, v) = ([ne.min().x, ne.max().x], [ne.min().y, ne.max().y]);
+    let (turn, [p0, p1]) = match nr.turn {
+        ParamAxis::U => (u, v),
+        ParamAxis::V => (v, u),
+    };
+    if lean.is_nan()
+        || lean > 0.25 * tol
+        || p1.partial_cmp(&p0) != Some(core::cmp::Ordering::Greater)
+    {
+        return None;
+    }
+    let scale = nr
+        .meridian
+        .points()
+        .iter()
+        .flatten()
+        .fold(other.scale().max(reach), |m, x| m.max(x.abs()));
+    let w = nr.gap + lean + REL_SLACK * (1.0 + scale);
+    let uv = |t: f64, p: f64| match nr.turn {
+        ParamAxis::U => Point2::new(t, p),
+        ParamAxis::V => Point2::new(p, t),
+    };
+    // The meridian is the net's iso line at the start of its turn's knots.
+    let start = n.knot_vector(nr.turn).domain().min();
+    let normal = |p: f64| -> Option<Vec3> {
+        Some(Vec3::from(ns.normal(uv(start, p), [Approach::Above; 2])?))
+    };
+    let rulings = find(&nr.meridian, Vec3::ZERO, &normal, other, [p0, p1], w, tol)?;
+    let axes = Axes::new(c.frame(), Sense::Forward);
+    let angle = |q: Point3| {
+        let [x, y, _] = axes.local(q);
+        fmath::atan2(y, x)
+    };
+    // The turn's parameters where its angle is read: its window's ends, the knots inside it
+    // and the middles between, so each step turns by less than a quarter turn (a rational
+    // quadratic piece turns by less than a half).
+    let mut ts = vec![turn[0]];
+    let mut prev = turn[0];
+    let inside = n
+        .knot_vector(nr.turn)
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > turn[0] && k < turn[1]);
+    for k in inside.chain([turn[1]]) {
+        if k > prev {
+            ts.extend([0.5 * (prev + k), k]);
+            prev = k;
+        }
+    }
+    let part = Part::of(s, ce)?;
+    let r = c.radius().mm();
+    let mut curves = Vec::new();
+    let mut points = Vec::new();
+    // A closed meridian finds a root at its seam from both ends: one parallel.
+    let mut seen: Vec<Point3> = Vec::new();
+    for (p, contact) in rulings {
+        let m = pt(nr.meridian.point(p, Approach::Above).ok()?);
+        if seen.iter().any(|&q| (q - m).length() <= tol) {
+            continue;
+        }
+        seen.push(m);
+        let out = radial(c, m);
+        if out.length() <= tol {
+            return None;
+        }
+        // The turn's angles on this parallel, unwrapped step by step from its start.
+        let mut at = ts.iter().map(|&t| ns.point(uv(t, p)));
+        let first = angle(at.next()?);
+        let (mut last, mut turned) = (first, 0.0_f64);
+        for q in at {
+            let a = angle(q);
+            let step = (a - last + PI).rem_euclid(TAU) - PI;
+            turned += step;
+            last = a;
+        }
+        let window = if turned >= 0.0 {
+            [first, first + turned]
+        } else {
+            [first + turned, first]
+        };
+        let h = (m - c.frame().origin()).dot(cz);
+        let centre = c.frame().origin() + cz * h;
+        let (x, y) = (axes.x * r, axes.y * r);
+        // Along `n_a x n_b`: the turn region has no normal, so the clip keeps the circle's
+        // own sense, set here from the normals at the meridian's point.
+        let back = contact == Contact::Transversal && {
+            let (nn, no) = (normal(p)?, other.normal(m)?);
+            let cross = if nurbs_first {
+                nn.cross(no)
+            } else {
+                no.cross(nn)
+            };
+            cross.dot(cz.cross(out)) < 0.0
+        };
+        let shape = Shape::Conic {
+            c: centre,
+            a: x,
+            b: if back { -y } else { y },
+            circle: true,
+        };
+        let clip = Clip::new(part, Part::turn(axes, window), tol);
+        clip.clip(vec![Raw::new(shape, contact)], &mut curves, &mut points)?;
+    }
+    Some(Intersection::pieces(curves, points))
+}
+
 /// The NURBS surface `n` over `ne` against the plane `plane` over `pe`, ordered by `order`
 /// (module docs). `None` falls through.
 pub(super) fn plane(
@@ -412,86 +572,15 @@ fn meet(
         .fold(other.scale(), |m, x| m.max(x.abs()))
         + mid.abs();
     let w = sw.off + lean + REL_SLACK * (1.0 + scale);
-    // The profile at the middle of the sweep, and the distance there.
-    let g =
-        |p: f64| -> Option<Point3> { Some(pt(sw.profile.point(p, Approach::Above).ok()?) + shift) };
-    let f = |p: f64| g(p).map(|x| other.at(x));
-    let classify = |a: f64, b: f64| -> Option<Option<Class>> {
-        let piece = sw.profile.trimmed(Extent1d::new(a, b)?).ok()?;
-        let q: Vec<Point3> = piece.points().iter().map(|&x| pt(x) + shift).collect();
-        let [lo, hi] = other.gap(&q, g(0.5 * (a + b))?);
-        let (lo, hi) = (lo - w, hi + w);
-        let loose = hi - lo > 0.5 * tol;
-        Some(if lo >= -tol && hi <= tol {
-            Some(Class::Band)
-        } else if lo > 0.5 * tol {
-            Some(Class::Clear {
-                positive: true,
-                near: lo <= tol,
-                loose,
-            })
-        } else if hi < -0.5 * tol {
-            Some(Class::Clear {
-                positive: false,
-                near: hi >= -tol,
-                loose,
-            })
-        } else {
-            None
-        })
-    };
-    // A crossing (a run of band pieces between opposite sides) is at the root of `d`. Where
-    // the normals there stand within the tangent angle (the pin's rule, as `extruded`'s) it is
-    // a tangent crossing, of odd order `k >= 3`: `d` and its first `k - 1` derivatives vanish
-    // at it, so its root is ill-conditioned (any point where `|d|` is below its rounding
-    // passes), while `h^(k - 1)` has a simple zero exactly there. The ruling is placed at
-    // the first such zero, `k` 3 then 5, where `h^(k - 1)` changes sign over the run, the zero
-    // is simple (`h^(k)` of one sign there and at the ends, and not small at it) and `d`
-    // there is within `w`; else it is left at the root of `d`.
-    let power = |q: f64, m: usize| -> Option<f64> {
-        let d: [[f64; 3]; 6] = sw.profile.derivs::<6>(q, Approach::Above).ok()?;
-        let mut v = d.map(vc);
-        if let Some(v0) = v.first_mut() {
-            *v0 += shift;
-        }
-        other.power(&v, m)
-    };
-    let crossing = |a: f64, b: f64| -> Option<(f64, Contact)> {
-        let p = root(&f, a, b)?;
-        let (nn, no) = (sw.normal(p)?, other.normal(g(p)?)?);
-        let sine = nn.cross(no).length() / (nn.length() * no.length());
-        // (a NaN is no tangent)
-        let tangent = matches!(
-            sine.partial_cmp(&TANGENT_SINE),
-            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-        );
-        if !tangent {
-            return Some((p, Contact::Transversal));
-        }
-        for m in PLACING {
-            let hm = |q: f64| power(q, m);
-            let (ha, hb) = (hm(a)?, hm(b)?);
-            if ha == 0.0 || hb == 0.0 || (ha > 0.0) == (hb > 0.0) {
-                continue;
-            }
-            let q = root(&hm, a, b)?;
-            // A simple zero: `h^(m + 1)` of one sign at the ends and the zero, and there no
-            // less than half its least end value (a zero of higher order, as `h''`'s of an
-            // order-5 crossing, is as ill-conditioned as `d`'s; the next `m` places it).
-            let [ea, eq, eb] = [a, q, b].map(|x| power(x, m + 1));
-            let (ea, eq, eb) = (ea?, eq?, eb?);
-            let simple = (ea > 0.0) == (eq > 0.0)
-                && (eq > 0.0) == (eb > 0.0)
-                && eq.abs() >= 0.5 * ea.abs().min(eb.abs());
-            if simple && f(q)?.abs() <= w {
-                return Some((q, Contact::Tangent));
-            }
-        }
-        Some((p, Contact::Tangent))
-    };
-    let pieces = cut(&sw.profile, p0, p1, &classify)?;
-    let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
-    let rulings = rulings(&pieces, [p0, p1], &f, w, &crossing)?;
+    let rulings = find(
+        &sw.profile,
+        shift,
+        &|p| sw.normal(p),
+        other,
+        [p0, p1],
+        w,
+        tol,
+    )?;
     let mut curves = Vec::new();
     let mut points = Vec::new();
     let clip = Clip::new(part, part, tol);
@@ -555,6 +644,100 @@ fn meet(
         }
     }
     Some(Intersection::pieces(curves, points))
+}
+
+/// The profile parameters and contacts of the rulings where `curve`, moved by `shift` and
+/// over `[p0, p1]`, meets `other` (module docs), every bound widened by `w`; `normal` is the
+/// NURBS surface's normal direction along the ruling at a profile parameter. `None` where
+/// the pair falls through.
+fn find(
+    curve: &NurbsCurve<3>,
+    shift: Vec3,
+    normal: &dyn Fn(f64) -> Option<Vec3>,
+    other: Other<'_>,
+    [p0, p1]: [f64; 2],
+    w: f64,
+    tol: f64,
+) -> Option<Vec<(f64, Contact)>> {
+    // The profile at the middle of the sweep, and the distance there.
+    let g = |p: f64| -> Option<Point3> { Some(pt(curve.point(p, Approach::Above).ok()?) + shift) };
+    let f = |p: f64| g(p).map(|x| other.at(x));
+    let classify = |a: f64, b: f64| -> Option<Option<Class>> {
+        let piece = curve.trimmed(Extent1d::new(a, b)?).ok()?;
+        let q: Vec<Point3> = piece.points().iter().map(|&x| pt(x) + shift).collect();
+        let [lo, hi] = other.gap(&q, g(0.5 * (a + b))?);
+        let (lo, hi) = (lo - w, hi + w);
+        let loose = hi - lo > 0.5 * tol;
+        Some(if lo >= -tol && hi <= tol {
+            Some(Class::Band)
+        } else if lo > 0.5 * tol {
+            Some(Class::Clear {
+                positive: true,
+                near: lo <= tol,
+                loose,
+            })
+        } else if hi < -0.5 * tol {
+            Some(Class::Clear {
+                positive: false,
+                near: hi >= -tol,
+                loose,
+            })
+        } else {
+            None
+        })
+    };
+    // A crossing (a run of band pieces between opposite sides) is at the root of `d`. Where
+    // the normals there stand within the tangent angle (the pin's rule, as `extruded`'s) it is
+    // a tangent crossing, of odd order `k >= 3`: `d` and its first `k - 1` derivatives vanish
+    // at it, so its root is ill-conditioned (any point where `|d|` is below its rounding
+    // passes), while `h^(k - 1)` has a simple zero exactly there. The ruling is placed at
+    // the first such zero, `k` 3 then 5, where `h^(k - 1)` changes sign over the run, the zero
+    // is simple (`h^(k)` of one sign there and at the ends, and not small at it) and `d`
+    // there is within `w`; else it is left at the root of `d`.
+    let power = |q: f64, m: usize| -> Option<f64> {
+        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, Approach::Above).ok()?;
+        let mut v = d.map(vc);
+        if let Some(v0) = v.first_mut() {
+            *v0 += shift;
+        }
+        other.power(&v, m)
+    };
+    let crossing = |a: f64, b: f64| -> Option<(f64, Contact)> {
+        let p = root(&f, a, b)?;
+        let (nn, no) = (normal(p)?, other.normal(g(p)?)?);
+        let sine = nn.cross(no).length() / (nn.length() * no.length());
+        // (a NaN is no tangent)
+        let tangent = matches!(
+            sine.partial_cmp(&TANGENT_SINE),
+            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        );
+        if !tangent {
+            return Some((p, Contact::Transversal));
+        }
+        for m in PLACING {
+            let hm = |q: f64| power(q, m);
+            let (ha, hb) = (hm(a)?, hm(b)?);
+            if ha == 0.0 || hb == 0.0 || (ha > 0.0) == (hb > 0.0) {
+                continue;
+            }
+            let q = root(&hm, a, b)?;
+            // A simple zero: `h^(m + 1)` of one sign at the ends and the zero, and there no
+            // less than half its least end value (a zero of higher order, as `h''`'s of an
+            // order-5 crossing, is as ill-conditioned as `d`'s; the next `m` places it).
+            let [ea, eq, eb] = [a, q, b].map(|x| power(x, m + 1));
+            let (ea, eq, eb) = (ea?, eq?, eb?);
+            let simple = (ea > 0.0) == (eq > 0.0)
+                && (eq > 0.0) == (eb > 0.0)
+                && eq.abs() >= 0.5 * ea.abs().min(eb.abs());
+            if simple && f(q)?.abs() <= w {
+                return Some((q, Contact::Tangent));
+            }
+        }
+        Some((p, Contact::Tangent))
+    };
+    let pieces = cut(curve, p0, p1, &classify)?;
+    let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
+    rulings(&pieces, [p0, p1], &f, w, &crossing)
 }
 
 /// The window `[p0, p1]` cut at the profile's knots and halved until `classify` decides

@@ -4,21 +4,22 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
-use core::f64::consts::{FRAC_1_SQRT_2, TAU};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, TAU};
 
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::Net;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::super::section::Order;
 use super::super::{Contact, Intersection, IntersectionCurve};
-use super::{cylinder, plane};
+use super::{cylinder, plane, revolution};
 
 const TOL: f64 = 1e-5;
 const RES: f64 = 1e-5;
@@ -235,4 +236,166 @@ fn a_net_whose_rows_are_not_translates_falls_through() {
     .unwrap();
     let (s, c, ce) = unit_cylinder(1.0);
     assert!(cylinder(&n, &rect(0.0, 0.0, 1.0, 1.0), (&s, &c), &ce, TOL, RES, true).is_none());
+}
+
+/// A quarter turn about `z` (one rational quadratic piece in the turn) of the outer half of
+/// the circle of radius `rho` centred `big` from the axis (two quarter arcs): a ring torus's
+/// patch as a NURBS net, the turn along `u`, or along `v` when `swap`.
+fn torus_patch(big: f64, rho: f64, swap: bool) -> NurbsSurface<3> {
+    let h = FRAC_1_SQRT_2;
+    let meridian = [
+        ([big, -rho], 1.0),
+        ([big + rho, -rho], h),
+        ([big + rho, 0.0], 1.0),
+        ([big + rho, rho], h),
+        ([big, rho], 1.0),
+    ];
+    let turn = [([1.0, 0.0], 1.0), ([1.0, 1.0], h), ([0.0, 1.0], 1.0)];
+    let (mut net, mut ws) = (Vec::new(), Vec::new());
+    let cell = |i: usize, j: usize| {
+        let (([x, z], wm), ([c, s], wt)) = (meridian[j], turn[i]);
+        ([x * c, x * s, z], wm * wt)
+    };
+    let (rows, cols) = if swap { (5, 3) } else { (3, 5) };
+    for r in 0..rows {
+        for k in 0..cols {
+            let (p, w) = if swap { cell(k, r) } else { cell(r, k) };
+            net.push(p);
+            ws.push(w);
+        }
+    }
+    let t = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let m = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let (u, v) = if swap { (m, t) } else { (t, m) };
+    NurbsSurface::new(
+        u,
+        v,
+        Net::new(rows, cols, net).unwrap(),
+        Some(Net::new(rows, cols, ws).unwrap()),
+    )
+    .unwrap()
+}
+
+/// Each circle's radius, height, least and greatest angle (in `(-pi, pi]`, the arcs here
+/// within one half turn) and turn.
+fn parallels(cs: &[IntersectionCurve]) -> Vec<(f64, f64, [f64; 2], f64)> {
+    let mut out: Vec<_> = cs
+        .iter()
+        .map(|c| {
+            let Curve::Circle(k) = &c.curve else {
+                panic!("{:?}", c.curve)
+            };
+            let (t0, t1) = (c.span.min(), c.span.max());
+            let p = c.curve.point(t0);
+            let q = c.curve.point(0.5 * (t0 + t1));
+            assert!((q.z - p.z).abs() < 1e-12);
+            let e = c.curve.point(t1);
+            let (a, b) = (fmath::atan2(p.y, p.x), fmath::atan2(e.y, e.x));
+            (k.radius().mm(), p.z, [a.min(b), a.max(b)], t1 - t0)
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out
+}
+
+/// The torus patch (tube 3 about a centre circle of radius 10) against the coaxial
+/// cylinder of radius 11 meets it in two parallels at heights `+- 2 sqrt 2`
+/// (`10 + 3 cos phi = 11`), each the patch's quarter turn, crossing; against the cylinder of
+/// radius 13 it touches along its equator; either way round, the net turning along `u` or
+/// `v`, and each crossing runs along `n_a x n_b` (row PF2241).
+#[test]
+fn a_revolution_net_meets_a_coaxial_cylinder_in_its_parallels() {
+    let z = 2.0 * 2.0_f64.sqrt();
+    for swap in [false, true] {
+        let n = torus_patch(10.0, 3.0, swap);
+        let ns = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+        let ne = rect(0.0, 0.0, 1.0, 1.0);
+        for first in [true, false] {
+            let (s, c, ce) = unit_cylinder(11.0);
+            let x = revolution((&ns, &n), &ne, (&s, &c), &ce, TOL, RES, first).unwrap();
+            let cs = curves(x);
+            let got = parallels(&cs);
+            assert_eq!(got.len(), 2, "{got:?}");
+            for ((r, h, [a, b], turn), want) in got.into_iter().zip([-z, z]) {
+                assert!(
+                    (r - 11.0).abs() < 1e-12 && (h - want).abs() < 1e-9,
+                    "{r} {h}"
+                );
+                assert!(a.abs() < 1e-9 && (b - FRAC_PI_2).abs() < 1e-9, "{a} {b}");
+                assert!((turn - FRAC_PI_2).abs() < 1e-9, "{turn}");
+            }
+            // The net's normal is the torus's outward normal times one sign, read at the
+            // patch's middle.
+            let mid = n.point([0.5, 0.5], [Approach::Above; 2]).unwrap();
+            let mid = Point3::new(mid[0], mid[1], mid[2]);
+            let outward = |p: Point3| {
+                let k = Vec3::new(p.x, p.y, 0.0).normalized().unwrap();
+                p.to_vec() - Vec3::from(k) * 10.0
+            };
+            let at = scx_num::vector2d::Point2::new(0.5, 0.5);
+            let sign = Vec3::from(ns.normal(at, [Approach::Above; 2]).unwrap())
+                .dot(outward(mid))
+                .signum();
+            for k in &cs {
+                assert_eq!(k.contact, Contact::Transversal);
+                let t = 0.5 * (k.span.min() + k.span.max());
+                let p = k.curve.point(t);
+                let d = k.curve.point(t + 1e-6) - k.curve.point(t - 1e-6);
+                let nn = outward(p) * sign;
+                let nc = Vec3::new(p.x, p.y, 0.0);
+                let along = if first { nn.cross(nc) } else { nc.cross(nn) };
+                assert!(along.dot(d) > 0.0, "swap {swap} first {first}");
+            }
+            let (s, c, ce) = unit_cylinder(13.0);
+            let x = revolution((&ns, &n), &ne, (&s, &c), &ce, TOL, RES, first).unwrap();
+            let cs = curves(x);
+            let got = parallels(&cs);
+            assert_eq!(got.len(), 1, "{got:?}");
+            let (r, h, [a, b], turn) = got[0];
+            assert!(a.abs() < 1e-9 && (b - FRAC_PI_2).abs() < 1e-9, "{a} {b}");
+            assert!((r - 13.0).abs() < 1e-12 && h.abs() < 1e-9 && (turn - FRAC_PI_2).abs() < 1e-9);
+            assert_eq!(cs[0].contact, Contact::Tangent);
+        }
+    }
+}
+
+/// The patch's extent over half its turn (`u` in `[0, 1/2]`, an eighth of a turn: the
+/// quarter arc's middle weight is symmetric) and a cylinder extent over the angles
+/// `[pi/8, 3 pi/8]` (STEP's angles) keep the arcs over `[pi/8, pi/4]`; a cylinder whose axis stands off the
+/// net's falls through (row PF2241).
+#[test]
+fn a_revolution_nets_parallels_are_cut_to_both_extents() {
+    let n = torus_patch(10.0, 3.0, false);
+    let ns = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+    let ne = rect(0.0, 0.0, 0.5, 1.0);
+    let (s, c, _) = unit_cylinder(11.0);
+    let lo = c.from_step(scx_num::vector2d::Point2::new(FRAC_PI_8, -10.0));
+    let hi = c.from_step(scx_num::vector2d::Point2::new(3.0 * FRAC_PI_8, 10.0));
+    let ce = rect(lo.x, lo.y, hi.x, hi.y);
+    let x = revolution((&ns, &n), &ne, (&s, &c), &ce, TOL, RES, true).unwrap();
+    let got = parallels(&curves(x));
+    assert_eq!(got.len(), 2, "{got:?}");
+    for (_, _, [a, b], turn) in got {
+        assert!(
+            (a - FRAC_PI_8).abs() < 1e-9 && (b - FRAC_PI_4).abs() < 1e-9,
+            "{a} {b}"
+        );
+        assert!((turn - FRAC_PI_8).abs() < 1e-9, "{turn}");
+    }
+    let f = Frame::new(Point3::new(1e-3, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let c = Cylinder::new(f, Length::from_mm(11.0), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(c);
+    let ce = rect(0.0, -10.0, TAU * 11.0, 10.0);
+    assert!(
+        revolution(
+            (&ns, &n),
+            &rect(0.0, 0.0, 1.0, 1.0),
+            (&s, &c),
+            &ce,
+            TOL,
+            RES,
+            true
+        )
+        .is_none()
+    );
 }
