@@ -1017,14 +1017,9 @@ fn line_ends_off_a_corner_near_the_slot_wall_open_by_one_raise_of_the_corner() {
     );
 }
 
-/// The pin's #25631 refusal record: a 10 mm box with edge 0's start pulled 0.35 mm along x
-/// off its vertex. The pull also takes the line off the plane x = 0 of its face [3, 0, 4, 7],
-/// by up to 0.35 mm, far past the edge's reach. The pin opens the record and its gap repair
-/// (max gap 0.1) refuses the snap; scx refuses at the open, by name, at either trust: no heal
-/// raise answers a curve off its surface (the raise before the loops answers only its end off
-/// its vertex). Both kernels end refused.
-#[test]
-fn a_line_end_pulled_off_its_box_face_is_refused_at_either_trust() {
+/// A 10 mm box with edge 0 (from the origin to (0, 10, 0)) its start pulled `by` along x off
+/// its vertex: the line also leaves the plane x = 0 of its face [3, 0, 4, 7] by up to `by`.
+fn box_end_pulled_sideways(by: f64) -> (record::Brep, [f64; 3]) {
     let mut r = boxes(&[([0.0; 3], [10.0; 3])]);
     let record::Curve::Line {
         start: at,
@@ -1034,14 +1029,63 @@ fn a_line_end_pulled_off_its_box_face_is_refused_at_either_trust() {
         panic!("a line")
     };
     assert_eq!((at, there), ([0.0; 3], [0.0, 10.0, 0.0]));
-    assert_eq!(pull_ends(&mut r, at, &[(there, [0.35, 0.0, 0.0])]), 1);
-    let e = opened(&r, Trust::Exact).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
-    let e = opened(&r, Trust::Heal).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
-    let OpenCause::Build(BuildCause::Pcurve(PcurveWriteError::OffSurface { miss, .. })) = e.cause
+    assert_eq!(pull_ends(&mut r, at, &[(there, [by, 0.0, 0.0])]), 1);
+    (r, at)
+}
+
+/// The pin's #25631 refusal record (`by` 0.35) and one its repair snaps (0.05): the pin opens
+/// both. A heal opens both too: the corner raised to the end gap before the loops (PF2472),
+/// and the edge, whose line stands off the plane x = 0 past its reach, raised to the miss
+/// measured (PF2474), its use there projected within that. Exactly, both are refused.
+#[test]
+fn a_line_end_pulled_off_its_box_face_opens_by_raising_the_corner_and_the_edge() {
+    for by in [0.35, 0.05] {
+        let (r, at) = box_end_pulled_sideways(by);
+        let e = opened(&r, Trust::Exact).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+
+        let o = opened(&r, Trust::Heal).unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        assert_eq!(o.report.raised.len(), 2, "{by}: {:?}", o.report.raised);
+        for raise in &o.report.raised {
+            near(raise.after.length().mm(), by, 1e-12, "raised to the gap");
+            match raise.entity {
+                Entity::Vertex(v) => assert_eq!(
+                    o.body.vertex(v).unwrap().point(),
+                    Point3::new(at[0], at[1], at[2])
+                ),
+                Entity::Edge(e) => {
+                    assert_eq!(o.index.edge_of(e), Some(0));
+                    let rec = o.body.edge(e).unwrap().accuracy().unwrap();
+                    assert_eq!(rec.basis, Basis::Measured);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(o.changes.is_empty() && o.stitched.is_none());
+        // The cube less the sliver under the pulled line, within the raised reaches.
+        let (v, _) = measures(&o.body);
+        assert!((v - 1000.0).abs() <= 10.0 * by, "{by}: volume {v}");
+    }
+}
+
+/// The pin's `repair_bad_gaps_reports_refusal_for_unrepairable_endpoint_and_trim_gaps` end to
+/// end: the box record opened by a heal, then held within 0.1 mm (`scx_repair::hold_gaps`, the
+/// pin's max gap): the line, 0.35 off its face and its corner, is too far and refused by name
+/// (the pin: not kept, refused non-empty).
+#[test]
+fn the_pin_s_box_opened_by_a_heal_is_refused_past_the_gap() {
+    use scx_num::units::Length;
+    use scx_repair::{HoldCause, OnItemFailure, RepairCause, RepairError, hold_gaps};
+    let hold = |b: &Brep| run(|cx| hold_gaps(b, Length::from_mm(0.1), OnItemFailure::Stop, cx));
+
+    let o = opened(&box_end_pulled_sideways(0.35).0, Trust::Heal).unwrap();
+    // The edge raised to 0.35 is the first item held, past the gap: refused by name.
+    let e = hold(&o.body).unwrap_err();
+    let RepairError::Cause(RepairCause::Hold(
+        HoldCause::TooFar { gap, .. } | HoldCause::EndTooFar { gap, .. },
+    )) = e
     else {
         panic!("{e:?}")
     };
-    near(miss, 0.35, 1e-12, "the line's miss of its face");
+    assert!(gap.lower() <= 0.35 && 0.35 <= gap.upper(), "{gap:?}");
 }

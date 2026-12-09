@@ -67456,3 +67456,32 @@ could raise a vertex a curve end stands off, so the joint there was held to the 
 - sampled: none. retries: none new (the build's raise is settle's existing heal raise, decided once per end before the
   loops; no loop over attempts). solidcore bugs: none. pin-shape: none. Ledger: no row moves (the pin's `from_record`
   accepts any record; #25631's repair functions are PF2161's group).
+## import-heal-order-1 slice 2 as built (12-06, area-import-heal-order-2): heal raises an edge off its face (PF2474)
+
+Slice 1 left a curve end pulled sideways off its vertex refused at the open under `Trust::Heal`: the pull also takes the
+line off one of its face planes, past the edge's reach, and the exact writer refuses `OffSurface`. The pin opens such a
+record and its gap repair (#25631) snaps the end (0.05) or refuses past its max gap (the box's 0.35 at 0.1).
+- `build::raise_off_surface` (new): under a heal, before each face's loops are written, each edge of the face whose
+  curve stands off its surface past the edge's reach (the writer's own test, shared as `Draft::off_surface_miss` in
+  scx-brep: `pcurve_standing`'s `NotOnSurface`, its farthest sample, through the writer's `refusal` at the same reach) has its accuracy (the
+  curve's distance from its faces' surfaces, 98 §4 piece 2's `off_surfaces`) raised to the miss measured
+  (`Basis::Measured`). The writer then projects that use within the raised reach (PF46's exact projection), proves its
+  gap and writes the face once; `OffSurface` stays a plain refusal. One `Raise` per edge (first `before`, largest
+  `after`). `Trust::Exact` is unchanged. Ruled 12-09 (coordinator): decided up front, as slice 1's vertex raises, not
+  by a raise after the writer's refusal (an earlier shape of this slice, not merged).
+- The #25631 box (0.35) and the same pull at 0.05 now open: the corner raised to the end gap (slice 1) and edge 0 to its
+  miss of the plane x = 0, both `Measured`; volume within the raised reach of 1000. Held within 0.1
+  (`scx_repair::hold_gaps`), the 0.35 box is refused by name, `TooFar` on the edge (the pin: refused).
+- Not yet end to end: the 0.05 box held within 0.1 is refused `Limit` on the edge (its raised accuracy 0.05 is past the
+  ratio limit 0.01), where the pin snaps the end, which puts the line back on its face. hold_gaps plans its edge items
+  before its end snaps (scx-repair, reported to the coordinator with PF2476's clearance gap).
+- Tests: `open::a_line_end_pulled_off_its_box_face_is_refused_at_either_trust` (slice 1) is replaced on purpose by
+  `open::a_line_end_pulled_off_its_box_face_opens_by_raising_the_corner_and_the_edge` (0.35 and 0.05: Exact refuses,
+  Heal opens with the two raises): what it proved (the 0.35 box refused at the open, by name) is no longer the
+  behaviour. + `open::the_pin_s_box_opened_by_a_heal_is_refused_past_the_gap` (the pin's refusal test end to end).
+- Cost: under a heal, one more `pcurve_standing` per distinct edge of each face (the writer makes it again; a NURBS
+  curve kept with its record pcurve on a NURBS face is not tested); `Trust::Exact`
+  adds nothing. Figures in the slice report.
+- sampled: none (the miss is the writer's sampled test, recorded `Measured` like settle's raises). retries: none (the
+  raise is decided before the writer; no write is repeated). slow-downs: the extra test per edge use under a heal, as
+  measured. solidcore bugs: none. pin-shape: none. Ledger: no row moves.
