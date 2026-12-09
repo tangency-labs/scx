@@ -38,6 +38,20 @@
 //! are dropped, and one on the body's boundary refuses, as the pin's
 //! `PieceOnBoundaryAwayFromCreases` does.
 //!
+//! **The chain's ends.** Before it trims, the pin bounds a chain's open ends by their end
+//! faces' surfaces continued (`bound_open_fillet_ends`): past its end the sheet may run on
+//! inside the material, beside the end face, where no face of the body cuts it. Here each
+//! end face's plane is one more tool of the same split, and the pieces past it (on the side
+//! away from the chain) are dropped. An end with no one end face, or a curved one, refuses
+//! the sheet, as the crease trim refuses it.
+//!
+//! **Where the kept boundary lies** ([`Inside::on`], step 4's input): an edge a wall's cut
+//! made lies on that wall (the split's lineage, `Origin::Operand(1, Face(g))`); an edge an
+//! end plane's cut alone made lies on that plane past its face, in the material
+//! ([`Lies::Past`]: the pin extends the end face to it, step 5); any other is a stretch of
+//! a rail, on whichever of its piece's two supports holds its middle within the piece's
+//! bound and the tolerance (both or neither refuses).
+//!
 //! **Refused** (`None`): more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
 //! proved within the tolerance of the later piece, and a sheet the draft does not finish.
@@ -47,7 +61,7 @@ use std::sync::Arc;
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Tool, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
@@ -57,9 +71,10 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
 use scx_surface::blend::NetFit;
+use scx_surface::{Surface, SurfaceError};
 
+use crate::crease_trim::Cut;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
 use crate::{Bend, BlendAsk, GeomError, InsertError, PlanError};
@@ -119,6 +134,9 @@ pub struct CreaseSheet {
     faces: Vec<SheetFace>,
     /// The chain's bend: a convex round's sheet lies in the material it takes off.
     bend: Bend,
+    /// Each end of the chain's end face, with its plane, normal toward the chain (the pin
+    /// bounds a chain's open ends by their end faces' surfaces continued).
+    ends: Vec<(FaceId, Cut)>,
 }
 
 impl CreaseSheet {
@@ -156,22 +174,36 @@ impl CreaseSheet {
         let Ok(walls) = body.without_faces(&held, cx.doc) else {
             return Ok(None);
         };
-        let (pieces, changes) = match walls.faces().next() {
-            None => (self.body.clone(), Changes::default()),
-            Some(facing) => {
-                let asked: Vec<FaceId> = self.faces.iter().map(SheetFace::face).collect();
-                let tool = Tool::Sheet {
-                    sheet: &walls,
-                    facing: facing.id(),
-                };
-                match split_faces(&self.body, &asked, &[tool], cx) {
-                    Ok(done) => (done.body, done.changes),
-                    Err(BooleanError::Exhausted { limit }) => {
-                        return Err(Exhausted { limit }.into());
-                    }
-                    Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+        // the tools: the walls (operand 1), then each end face's plane continued (operands
+        // 2 and on), as the pin cuts a chain's open ends by their end faces' surfaces before
+        // the trim
+        let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
+        for &(g, _) in &self.ends {
+            let Some(f) = body.face(g) else {
+                return Ok(None);
+            };
+            ends.push(f.surface().clone());
+        }
+        let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + 1);
+        if let Some(facing) = walls.faces().next() {
+            tools.push(Tool::Sheet {
+                sheet: &walls,
+                facing: facing.id(),
+            });
+        }
+        let first_end = tools.len() + 1;
+        tools.extend(ends.iter().map(Tool::Surface));
+        let (pieces, changes) = if tools.is_empty() {
+            (self.body.clone(), Changes::default())
+        } else {
+            let asked: Vec<FaceId> = self.faces.iter().map(SheetFace::face).collect();
+            match split_faces(&self.body, &asked, &tools, cx) {
+                Ok(done) => (done.body, done.changes),
+                Err(BooleanError::Exhausted { limit }) => {
+                    return Err(Exhausted { limit }.into());
                 }
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
             }
         };
         // each piece kept where its inner point is in the body's material; one on its
@@ -183,6 +215,15 @@ impl CreaseSheet {
             let Some(p) = f.inner_point() else {
                 return Ok(None);
             };
+            // past an end of the chain: cut off by its end face's plane
+            if self
+                .ends
+                .iter()
+                .any(|(_, c)| (p - c.at).dot(c.normal) < 0.0)
+            {
+                gone.push(f.id());
+                continue;
+            }
             let class = match scx_bodyq::classify_point(body, p, &mut budget, cx.stop) {
                 Ok(c) => c,
                 Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
@@ -207,7 +248,7 @@ impl CreaseSheet {
                 split.map_or_else(|| core::slice::from_ref(&sf.face), |s| s.pieces.as_slice());
             of.extend(all.iter().filter(|p| !gone.contains(p)).map(|&p| (p, i)));
         }
-        let body = if gone.is_empty() {
+        let kept = if gone.is_empty() {
             pieces
         } else {
             let Ok(kept) = pieces.without_faces(&gone, cx.doc) else {
@@ -215,8 +256,120 @@ impl CreaseSheet {
             };
             kept
         };
-        Ok(Some(Inside { body, of }))
+        let Some(on) = self.lying_on(
+            &body_faces(body),
+            &kept,
+            &of,
+            &changes,
+            first_end,
+            &mut budget,
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Inside { body: kept, of, on }))
     }
+
+    /// Each free edge of the kept lamina `kept` with the faces of the body (`faces`, by id
+    /// and surface) it lies on (step 4's "the target faces it lies on", known here without
+    /// the pin's `edge_on_surface` scans): an edge the split made lies on the wall face that
+    /// cut it (its lineage, `Origin::Operand(1, Face(g))`); any other is a stretch of a rail,
+    /// on the one of its piece's two supports whose surface holds its middle within the
+    /// piece's bound and the tolerance. `None` where a rail's support is not decided (on
+    /// both, or on neither).
+    fn lying_on(
+        &self,
+        faces: &[(FaceId, Surface)],
+        kept: &Brep,
+        of: &[(FaceId, usize)],
+        changes: &Changes,
+        first_end: usize,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Vec<(EdgeId, Lies)>>, InsertError> {
+        let tol = cx.doc.resolution().approx().mm();
+        let walls = Operand::from_raw(1);
+        let mut on = Vec::new();
+        for e in kept.edges() {
+            cx.stop.check()?;
+            let mut fins = e.fins();
+            let (Some(fin), None) = (fins.next(), fins.next()) else {
+                continue;
+            };
+            let mut cut: Vec<FaceId> = Vec::new();
+            let mut end = None;
+            for o in changes
+                .edges
+                .origins(e.id())
+                .map_or(&[][..], |os| os.as_slice())
+            {
+                let Origin::Operand(op, Entity::Face(g)) = *o else {
+                    continue;
+                };
+                if op == walls && first_end > 1 {
+                    cut.push(g);
+                } else if let Some(&(g, _)) = (op.raw() as usize)
+                    .checked_sub(first_end)
+                    .and_then(|k| self.ends.get(k))
+                {
+                    end = Some(g);
+                }
+            }
+            // a wall's cut lies on that face, an end plane's alone past its face (where the
+            // two make one cut, the end face is the wall: on it)
+            match (end, cut.is_empty()) {
+                (Some(g), true) => {
+                    on.push((e.id(), Lies::Past(g)));
+                    continue;
+                }
+                (_, false) => {
+                    on.push((e.id(), Lies::On(cut)));
+                    continue;
+                }
+                (None, true) => {}
+            }
+            // a rail's stretch: on one of its piece's supports
+            let Some(sf) = of
+                .iter()
+                .find(|&&(p, _)| p == fin.face)
+                .and_then(|&(_, i)| self.faces.get(i))
+            else {
+                return Ok(None);
+            };
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return Ok(None);
+            };
+            let mid = curve.point(interval.mid());
+            let mut held = Vec::new();
+            for s in sf.faces {
+                let Some((_, surface)) = faces.iter().find(|(g, _)| *g == s) else {
+                    return Ok(None);
+                };
+                let inv = match surface.invert(mid, None, None, budget, cx.stop) {
+                    Ok(inv) => inv,
+                    Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+                    Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => continue,
+                };
+                if (surface.point(inv.foot().at) - mid).length() <= sf.bound + tol {
+                    held.push(s);
+                }
+            }
+            let [one] = held.as_slice() else {
+                return Ok(None);
+            };
+            on.push((e.id(), Lies::On(vec![*one])));
+        }
+        Ok(Some(on))
+    }
+}
+
+/// Each face of `body` with its surface.
+fn body_faces(body: &Brep) -> Vec<(FaceId, Surface)> {
+    body.faces()
+        .map(|f| (f.id(), f.surface().clone()))
+        .collect()
 }
 
 /// The pieces of a [`CreaseSheet`] in the body's material ([`CreaseSheet::inside`]).
@@ -225,6 +378,21 @@ pub struct Inside {
     body: Brep,
     /// Each kept piece with the index of the sheet face it is of.
     of: Vec<(FaceId, usize)>,
+    /// Each free edge of the lamina with where it lies on the body.
+    on: Vec<(EdgeId, Lies)>,
+}
+
+/// Where a free edge of the kept lamina lies on the body ([`Inside::on`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lies {
+    /// On these faces of the body: a crease, where the walls cut the sheet (the faces
+    /// that cut it), or a stretch of a rail (the support it lies on). Step 4 imprints it
+    /// on them.
+    On(Vec<FaceId>),
+    /// On this end face's plane, past the face, in the material: the sheet's end at a
+    /// chain end, cut off by the end face's plane continued. The pin's extension of that
+    /// face is bounded by it (step 5).
+    Past(FaceId),
 }
 
 impl Inside {
@@ -239,6 +407,12 @@ impl Inside {
     #[must_use]
     pub fn pieces(&self) -> &[(FaceId, usize)] {
         &self.of
+    }
+
+    /// Each free edge of the lamina, with where it lies on the body.
+    #[must_use]
+    pub fn on(&self) -> &[(EdgeId, Lies)] {
+        &self.on
     }
 
     /// The first of `sheet`'s chain edges whose round keeps no piece (the pin's
@@ -336,7 +510,48 @@ pub(crate) fn sheet_of(
         }
         placed.extend(these);
     }
-    written(placed, planned.bend(), tol, budget, cx)
+    let Some(mut sheet) = written(placed, planned.bend(), tol, budget, cx)? else {
+        return Ok(None);
+    };
+    // each end of the chain's end face and its plane, kept toward the sheet's middle
+    let links = planned.chain().links();
+    let (Some(first), Some(last)) = (links.first(), links.last()) else {
+        return Ok(None);
+    };
+    let end_of = |l: &crate::chain::Link, start: bool| {
+        body.edge(l.edge()).map(|x| {
+            let [a, b] = x.ends();
+            if start == l.is_forward() { a } else { b }
+        })
+    };
+    let (Some(v0), Some(v1)) = (end_of(first, true), end_of(last, false)) else {
+        return Ok(None);
+    };
+    let mut chain_faces: Vec<FaceId> = Vec::new();
+    for l in links {
+        if let Some(x) = body.edge(l.edge()) {
+            chain_faces.extend(x.fins().map(|f| f.face));
+        }
+    }
+    for r in trace.runs() {
+        chain_faces.extend(r.faces());
+    }
+    let middle = sheet.faces.len() / 2;
+    let Some(keep) = sheet
+        .faces
+        .get(middle)
+        .and_then(|f| sheet.body.face(f.face))
+        .and_then(scx_brep::Face::inner_point)
+    else {
+        return Ok(None);
+    };
+    for v in [v0, v1] {
+        let Some(end) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) else {
+            return Ok(None);
+        };
+        sheet.ends.push(end);
+    }
+    Ok(Some(sheet))
 }
 
 /// `piece`'s certified net, turned to agree with its first support, as a [`Placed`] taken
@@ -586,7 +801,12 @@ fn written(
             bound,
         })
         .collect();
-    Ok(Some(CreaseSheet { body, faces, bend }))
+    Ok(Some(CreaseSheet {
+        body,
+        faces,
+        bend,
+        ends: Vec::new(),
+    }))
 }
 
 /// `uses` (two sections and two rails, any order and sense) put head to tail as one loop,
@@ -644,10 +864,12 @@ mod tests {
             body: empty.clone(),
             faces: vec![face(0, e0), face(1, e1), face(2, e1)],
             bend: Bend::Convex,
+            ends: Vec::new(),
         };
         let inside = |of: Vec<(FaceId, usize)>| Inside {
             body: empty.clone(),
             of,
+            on: Vec::new(),
         };
         let f = FaceId::from_raw;
         assert_eq!(inside(vec![]).bare_edge(&sheet), Some(e0));
