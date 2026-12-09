@@ -874,7 +874,7 @@ fn pair(
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners`] (0 where none, and where nothing is traced).
-    let (traced, runs, trims): (Vec<Traced>, Vec<f64>, Vec<(EdgeId, f64)>) = if closed.is_some() {
+    let (traced, runs, trims): (Vec<Traced>, Vec<f64>, Vec<(EdgeId, [f64; 2])>) = if closed.is_some() {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
         let within = Length::from_mm(allowed * WITHIN);
@@ -2778,9 +2778,9 @@ struct Pair<'a> {
     /// search as before the asks (row `PF1983`), so a branch the asks traced in a run is
     /// decided by the ball that sized its hole.
     runs: Vec<f64>,
-    /// How far each laid shared edge's trims lie from it (`band::Banded::trims`), which
+    /// How far each laid shared edge's two trims lie from it (`band::Banded::trims`), which
     /// [`corner::local`] reads in place of the edge's recorded accuracy where smaller.
-    trims: Vec<(EdgeId, f64)>,
+    trims: Vec<(EdgeId, [f64; 2])>,
     /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is
     /// sized against.
     claim: f64,

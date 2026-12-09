@@ -164,8 +164,11 @@
 //! within 3.33e-6; the bound `acc (1 + 2 sqrt(1 + G^2))` with the larger face's `G` that this
 //! replaces is at least `3 acc`, past the allowance at both of the joint's ends, and at the
 //! pole end F10's gradient, whose normal turns 41 degrees about its pole, is read only to
-//! within 288). `E` bounds both faces, so it scores at most that, plus the vertex's edge-end
-//! gap. Then the
+//! within 288). Where each face's own trim is measured (row `PF2541`), face `f`'s within
+//! `t_f <= acc` of `E`: then `|x' - c| <= t_f`, `|x - x'| <= acc + t_f`, and `h(x')` is within
+//! `t_f` of `E(s)`'s height, so `|p - E(s)| <= sqrt(acc^2 + (t_f + (acc + t_f) G_f)^2)`, the
+//! lesser over the two faces; with both trims at `acc` it is the bound above. `E` bounds both
+//! faces, so it scores at most that, plus the vertex's edge-end gap. Then the
 //! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
 //! common point past the inner disc, and the ball's bound is the larger of the inner disc's
 //! and the band's; past the allowance, or with the sectors meeting outside `E`'s cone (the
@@ -864,9 +867,9 @@ struct Reach {
     in_bound: f64,
     /// How far, in radians, every direction set is widened (module doc, "Smear").
     smear: f64,
-    /// The lesser slope bound `sqrt(1 + |grad h|^2)` of the two faces over the ball: a point
-    /// of both faces lies on both graphs, so either face's bound holds for it.
-    slope: f64,
+    /// Each face's slope bound `sqrt(1 + |grad h|^2)` over the ball: a point of both faces
+    /// lies on both graphs, so either face's bound holds for it.
+    slopes: [f64; 2],
     /// The vertex's edge-end gap.
     gap: f64,
     /// The pair's allowance.
@@ -878,16 +881,17 @@ struct Reach {
 
 /// The ball a shared edge `E` from the vertex decides (module doc, "A shared edge decides its
 /// own band"): every point of both faces in the ball lies over the band between their trims
-/// of `E`, so within `acc sqrt(1 + (1 + 2 G)^2)` of `E`, `G` the lesser of the two faces'
-/// gradient bounds `|grad h|` over the ball, `acc` its recorded tolerance as the body gives
-/// it (none recorded is an exact edge), where the faces' sectors, widened by the smear, share
+/// of `E`, so within `sqrt(acc^2 + (t_f + (acc + t_f) G_f)^2)` of `E` on either face `f`,
+/// `G_f` its gradient bound `|grad h|` over the ball, `t_f` its trim's measured distance from
+/// `E` (`trims`, row `PF2541`) where smaller than the recorded tolerance as the body gives it
+/// (none recorded is an exact edge), `acc` the larger of the two, where the faces' sectors, widened by the smear, share
 /// no bin of `cone` outside `E`'s own cone. `cone` holds every direction where nothing is
 /// read of the contact at the vertex, or the meeting cone where it is. `None` where no shared
 /// edge passes the vertex so or the bound is past the allowance.
 ///
 /// The ball is the largest whose slope bound fits (row `PF2343`): the whole ball on the slope
-/// enclosed over it (`m.slope`), else the least ball `m.least` on `centred`, the lesser
-/// [`centred_slope`] of the two faces there. About a vertex where a crease closes to a tangency
+/// enclosed over it (`m.slopes`), else the least ball `m.least` on `centred`, the two faces'
+/// [`centred_slope`]s there. About a vertex where a crease closes to a tangency
 /// the height's gradient vanishes at the vertex and grows with the distance from it, so the
 /// box's natural extension over the whole ball holds far more than the band can carry (the
 /// crown rim turn at a 40 degree gap: 1.077 against the 1.00093 its mitre's accuracy
@@ -902,24 +906,33 @@ fn edge_ball(
     [sec_a, sec_b]: [&Dirs; 2],
     cone: &Dirs,
     m: Reach,
-    centred: &dyn Fn() -> Option<f64>,
-    trims: &[(EdgeId, f64)],
+    centred: &dyn Fn() -> Option<[f64; 2]>,
+    trims: &[(EdgeId, [f64; 2])],
 ) -> Option<Local> {
     let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
-    let measured = trims.iter().find(|(e, _)| *e == id).map(|&(_, t)| t);
-    let band = body
+    let recorded = body
         .edge(id)
         .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
-        .map(|b| measured.map_or(b, |t| t.min(b)))
         .filter(|b| b.is_finite())?;
-    // The band's bound from a slope bound `sqrt(1 + G^2)` (module doc, "A shared edge decides
-    // its own band"): within `acc` of `E` in the plane and `acc (1 + 2 G)` along `n`.
-    let bound = |slope: f64| {
-        let g = (slope * slope - 1.0).max(0.0).sqrt();
-        let lift = 1.0 + 2.0 * g;
+    // Each face's trim's distance from `E`: measured where the pair's sides were laid, never
+    // past the recorded tolerance (row PF2541); the band is the wider.
+    let sides = trims
+        .iter()
+        .find(|(e, _)| *e == id)
+        .map_or([recorded; 2], |&(_, t)| t.map(|t| t.min(recorded)));
+    let band = sides[0].max(sides[1]);
+    // The band's bound from the faces' slope bounds `sqrt(1 + G^2)` (module doc, "A shared
+    // edge decides its own band"): within `acc` of `E` in the plane and, read on face `f`
+    // whose trim lies within `t_f` of `E`, `t_f + (acc + t_f) G_f` along `n`; the lesser.
+    let bound = |slopes: [f64; 2]| {
+        let lift = sides
+            .iter()
+            .zip(slopes)
+            .map(|(&t, slope)| t + (band + t) * (slope * slope - 1.0).max(0.0).sqrt())
+            .fold(f64::INFINITY, f64::min);
         let b = m
             .in_bound
-            .max((band * (1.0 + lift * lift).sqrt() + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+            .max(((band * band + lift * lift).sqrt() + m.gap) * (1.0 + 16.0 * f64::EPSILON));
         (b <= m.allowed).then_some(b)
     };
     let (ca, sa, sb) = (
@@ -930,7 +943,7 @@ fn edge_ball(
     if ca.meets_outside(&sa, &sb, &own.widened(m.smear)) {
         return None;
     }
-    let (r, inner) = match bound(m.slope) {
+    let (r, inner) = match bound(m.slopes) {
         Some(b) => (m.r, b),
         None if m.least < m.r => (m.least, centred().and_then(bound)?),
         None => return None,
@@ -977,7 +990,7 @@ pub(super) fn local(
     allowed: f64,
     claim: f64,
     least: f64,
-    trims: &[(EdgeId, f64)],
+    trims: &[(EdgeId, [f64; 2])],
 ) -> Local {
     // The room the inner disc's bound has (module doc, "The inner disc").
     let room = allowed - gap;
@@ -1055,8 +1068,8 @@ pub(super) fn local(
     let mut ccw = [true; 2];
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
-    // The lesser slope bound of the two faces over the ball (`edge_ball`).
-    let mut slope = f64::INFINITY;
+    // Each face's slope bound over the ball (`edge_ball`).
+    let mut slopes = [f64::INFINITY; 2];
     // The pole face's linear part, over the ball: within `lean r` of its quadratic bound, and
     // the face as evaluated within `gap` of the face read.
     let mut lean_lift = 0.0_f64;
@@ -1080,10 +1093,13 @@ pub(super) fn local(
             lean_lift = lean_lift.max(read.lean * reach_k + read.gap);
             let (gx, gy) = read.grad;
             let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
-            slope = slope.min(steep);
-            if let (Some(c), Some(g), Some(l)) =
-                (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k))
-            {
+            if let (Some(c), Some(g), Some(l), Some(x)) = (
+                ccw.get_mut(k),
+                grads.get_mut(k),
+                lifts.get_mut(k),
+                slopes.get_mut(k),
+            ) {
+                *x = steep;
                 *c = read.up;
                 *g = (gx, gy);
                 *l = steep * (s.point(foot) - v).length();
@@ -1117,26 +1133,29 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
-        slope = slope.min(steep);
-        if let (Some(c), Some(g), Some(l)) = (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k)) {
+        if let (Some(c), Some(g), Some(l), Some(x)) = (
+            ccw.get_mut(k),
+            grads.get_mut(k),
+            lifts.get_mut(k),
+            slopes.get_mut(k),
+        ) {
+            *x = steep;
             *c = up;
             *g = (gx, gy);
             *l = steep * (s.point(foot) - v).length();
         }
     }
-    // The least ball a shared edge's band may take, and both faces' centred slope over it
-    // (`edge_ball`), read once and only where the slope over the whole ball does not fit.
+    // The least ball a shared edge's band may take, and each face's centred slope over it
+    // (`edge_ball`), read once and only where the slopes over the whole ball do not fit.
     let least_ball = (beat / rim).max(least);
     let read_centred = std::cell::OnceCell::new();
     let centred = || {
         *read_centred.get_or_init(|| {
-            [(sa, own[0], feet[0]), (sb, own[1], feet[1])]
-                .into_iter()
-                .map(|(s, o, foot)| {
-                    let off = (s.point(foot) - v).length();
-                    centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
-                })
-                .try_fold(f64::INFINITY, |g, x| x.map(|x| g.min(x)))
+            let [ca, cb] = [(sa, own[0], feet[0]), (sb, own[1], feet[1])].map(|(s, o, foot)| {
+                let off = (s.point(foot) - v).length();
+                centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
+            });
+            ca.zip(cb).map(|(a, b)| [a, b])
         })
     };
     let (Some(sec_a), Some(sec_b)) = (
@@ -1180,7 +1199,7 @@ pub(super) fn local(
             r,
             in_bound: in_edges,
             smear: fmath::asin(e / inner) + 1e-9,
-            slope,
+            slopes,
             gap,
             allowed,
             least: least_ball,
@@ -1315,7 +1334,7 @@ pub(super) fn local(
         r,
         in_bound,
         smear,
-        slope,
+        slopes,
         gap,
         allowed,
         least: least_ball,
