@@ -110,7 +110,7 @@ pub(crate) fn section(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Section>, TraceError> {
-    let Curve::Circle(circle) = blend.spine() else {
+    let Some(Curve::Circle(circle)) = blend.spine().single() else {
         return Ok(None);
     };
     let f = circle.frame();
@@ -234,7 +234,7 @@ pub(crate) fn rail_below_resolution(
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return Ok(None);
     };
-    let Curve::Circle(circle) = blend.spine() else {
+    let Some(Curve::Circle(circle)) = blend.spine().single() else {
         return Ok(None);
     };
     let Some(sec) = section(blend, t, tol, budget, stop)? else {

@@ -1593,7 +1593,7 @@ fn a_walled_round_is_its_closed_form_within_its_bound() {
     assert_eq!(n.net().knot_vector(ParamAxis::U).degree(), 5);
     let bound = n.bound().unwrap();
     assert!(bound <= 1e-3, "{bound}");
-    let Curve::Nurbs(spine) = b.spine() else {
+    let Some(Curve::Nurbs(spine)) = b.spine().single() else {
         unreachable!()
     };
     let z = Vec3::new(0.0, 0.0, 1.0);

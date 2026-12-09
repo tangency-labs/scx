@@ -97,8 +97,18 @@ impl Lead {
     }
 }
 
-/// The spine's ends with no speed (module docs).
-pub(super) fn leads(spine: &Curve) -> [Option<Lead>; 2] {
+/// The spine's ends with no speed (module docs): the own curve's, at an end with no piece
+/// joined past it (a joined end is a joint, where the spine runs on at the joint's speed).
+pub(super) fn leads(spine: &super::spine::Spine) -> [Option<Lead>; 2] {
+    let [start, end] = own_leads(spine.own());
+    [
+        start.filter(|_| spine.before().is_empty()),
+        end.filter(|_| spine.after().is_empty()),
+    ]
+}
+
+/// The ends with no speed of curve `spine`.
+fn own_leads(spine: &Curve) -> [Option<Lead>; 2] {
     let Curve::Nurbs(n) = spine else {
         return [None, None];
     };

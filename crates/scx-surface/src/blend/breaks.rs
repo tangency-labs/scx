@@ -18,13 +18,13 @@
 //!   another surface, so a box that leaves the piece is refused ([`leaves_piece`]) and the
 //!   crossing is a joint ([`super::RailJoint`]).
 
-use scx_curve::Curve;
 use scx_curve::arcs::HomeArc;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::ParamAxis;
 
+use super::spine::Spine;
 use super::{Blend, KnotLine};
 use crate::Surface;
 use crate::procedural::base;
@@ -44,12 +44,8 @@ fn knots(kv: &KnotVector, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f
 
 /// The interior knots of `spine` strictly between `lo` and `hi`, increasing, each once; none
 /// for a spine of one formula.
-pub(super) fn spine_knots(spine: &Curve, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f64> {
-    let kv = match spine {
-        Curve::Nurbs(n) => Some(n.knot_vector()),
-        _ => None,
-    };
-    kv.into_iter().flat_map(move |kv| knots(kv, lo, hi))
+pub(super) fn spine_knots(spine: &Spine, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f64> {
+    spine.breaks(lo, hi).into_iter()
 }
 
 /// Whether the box `u x v` runs past the domain of NURBS `s` along either axis; an analytic
@@ -93,21 +89,21 @@ pub(super) fn leaves_piece(s: &Surface, from: Point2, to: Point2) -> bool {
 /// polynomial is the spine past its domain, so no proof needs a domain end; the net still
 /// cuts there (where the round leaves its own edge), and a rail joint met within a box
 /// holding one is placed on it, so no span of the net is a sliver.
-pub(super) fn net_breaks(spine: &Curve, lo: f64, hi: f64) -> Vec<f64> {
-    let Curve::Nurbs(n) = spine else {
+pub(super) fn net_breaks(spine: &Spine, lo: f64, hi: f64) -> Vec<f64> {
+    let [start, end] = spine.ends();
+    let (Some(start), Some(end)) = (start, end) else {
         return Vec::new();
     };
-    let d = n.knot_vector().domain();
     let inside = |t: f64| lo < t && t < hi;
-    let mut out: Vec<f64> = Some(d.min()).filter(|&t| inside(t)).into_iter().collect();
+    let mut out: Vec<f64> = Some(start).filter(|&t| inside(t)).into_iter().collect();
     out.extend(spine_knots(spine, lo, hi));
-    out.extend(Some(d.max()).filter(|&t| inside(t)));
+    out.extend(Some(end).filter(|&t| inside(t)));
     out
 }
 
 /// Whether `t` is an interior knot of `spine`: the two sides' series are then of two
 /// polynomials.
-pub(super) fn at_spine_knot(spine: &Curve, t: f64) -> bool {
+pub(super) fn at_spine_knot(spine: &Spine, t: f64) -> bool {
     spine_knots(spine, t.next_down(), t.next_up())
         .next()
         .is_some()
@@ -116,14 +112,8 @@ pub(super) fn at_spine_knot(spine: &Curve, t: f64) -> bool {
 /// Whether the spine's second derivative is one value at `t`: at an interior knot of degree
 /// `p` and multiplicity `m` the derivatives up to the `p - m`th are. The feet are a function
 /// of the spine's point and tangent, so their derivative along it is then one value too.
-fn turns_smoothly(spine: &Curve, t: f64) -> bool {
-    match spine {
-        Curve::Nurbs(n) if at_spine_knot(spine, t) => {
-            let kv = n.knot_vector();
-            kv.multiplicity(t) + 2 <= kv.degree()
-        }
-        _ => true,
-    }
+fn turns_smoothly(spine: &Spine, t: f64) -> bool {
+    !at_spine_knot(spine, t) || spine.smooth_at(t)
 }
 
 /// Per unknown (`u1, v1, u2, v2`), the arc whose formula a box about `x` is read with; `None`

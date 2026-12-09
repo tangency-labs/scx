@@ -133,6 +133,7 @@ tags! {
         Extrusion = 13, "extrusion";
         BlendRevolved = 14, "blend_revolved";
         BlendCoarse = 15, "blend_coarse";
+        BlendSpined = 16, "blend_spined";
     }
 }
 
@@ -951,30 +952,14 @@ impl Record for Surface {
                 n.put(w)
             }
             Self::Procedural(p) => match p.definition() {
-                Definition::Blend(b) if b.base().revolved_run().is_some() => {
-                    w.tag(SurfaceKind::BlendRevolved);
+                Definition::Blend(b) if !b.base().blend().spine().is_single() => {
+                    w.tag(SurfaceKind::BlendSpined);
                     w.line();
-                    crate::blend::put_revolved(w, b)
-                }
-                Definition::Blend(b) if b.base().reserve().is_some() => {
-                    w.tag(SurfaceKind::BlendCoarse);
+                    crate::blend::put_pieces(w, b.base().blend().spine())?;
                     w.line();
-                    crate::blend::put_coarse(w, b)
+                    put_blend_face(w, b)
                 }
-                Definition::Blend(b) => match b.across() {
-                    None => {
-                        w.tag(SurfaceKind::BlendNet);
-                        w.line();
-                        crate::blend::put_face(w, b)
-                    }
-                    Some(across) => {
-                        w.tag(SurfaceKind::BlendAcross);
-                        w.line();
-                        crate::blend::put_face(w, b)?;
-                        w.f64(across.min())?;
-                        w.f64(across.max())
-                    }
-                },
+                Definition::Blend(b) => put_blend_face(w, b),
                 Definition::Sweep(s)
                     if matches!(s.motion(), Motion::Screw(_) | Motion::Path(_)) =>
                 {
@@ -1058,21 +1043,31 @@ impl Record for Surface {
                 r.line();
                 crate::blend::take_rebuilt(r, at)
             }
-            SurfaceKind::BlendNet => {
+            SurfaceKind::BlendNet
+            | SurfaceKind::BlendAcross
+            | SurfaceKind::BlendRevolved
+            | SurfaceKind::BlendCoarse => take_blend_face(r, kind, at, None),
+            SurfaceKind::BlendSpined => {
                 r.line();
-                crate::blend::take_face(r, at, false)
-            }
-            SurfaceKind::BlendAcross => {
+                let pieces = crate::blend::take_pieces(r)?;
                 r.line();
-                crate::blend::take_face(r, at, true)
-            }
-            SurfaceKind::BlendRevolved => {
-                r.line();
-                crate::blend::take_revolved(r, at)
-            }
-            SurfaceKind::BlendCoarse => {
-                r.line();
-                crate::blend::take_coarse(r, at)
+                let at_kind = r.at();
+                let inner: SurfaceKind = r.tag()?;
+                if !matches!(
+                    inner,
+                    SurfaceKind::BlendNet
+                        | SurfaceKind::BlendAcross
+                        | SurfaceKind::BlendRevolved
+                        | SurfaceKind::BlendCoarse
+                ) {
+                    return Err(ReadError::new(
+                        at_kind,
+                        ReadCause::NonCanonical {
+                            record: "blend_spined",
+                        },
+                    ));
+                }
+                take_blend_face(r, inner, at, Some(pieces))
             }
             SurfaceKind::Sweep => {
                 r.line();
@@ -1095,5 +1090,51 @@ impl Record for Surface {
                 crate::extrusion::take_face(r, at)
             }
         }
+    }
+}
+
+/// A blend's face of kind `blend_net`, `blend_across`, `blend_revolved` or `blend_coarse`:
+/// its tag, then its fields.
+fn put_blend_face<S: Sink>(w: &mut S, b: &scx_surface::BlendSurface) -> Result<(), WriteError> {
+    if b.base().revolved_run().is_some() {
+        w.tag(SurfaceKind::BlendRevolved);
+        w.line();
+        return crate::blend::put_revolved(w, b);
+    }
+    if b.base().reserve().is_some() {
+        w.tag(SurfaceKind::BlendCoarse);
+        w.line();
+        return crate::blend::put_coarse(w, b);
+    }
+    match b.across() {
+        None => {
+            w.tag(SurfaceKind::BlendNet);
+            w.line();
+            crate::blend::put_face(w, b)
+        }
+        Some(across) => {
+            w.tag(SurfaceKind::BlendAcross);
+            w.line();
+            crate::blend::put_face(w, b)?;
+            w.f64(across.min())?;
+            w.f64(across.max())
+        }
+    }
+}
+
+/// The face [`put_blend_face`] wrote under `kind`, its tag read, its spine run on along
+/// `pieces` where a `blend_spined` face holds it.
+fn take_blend_face<R: Source>(
+    r: &mut R,
+    kind: SurfaceKind,
+    at: usize,
+    pieces: Option<crate::blend::Pieces>,
+) -> Result<Surface, ReadError> {
+    r.line();
+    match kind {
+        SurfaceKind::BlendAcross => crate::blend::take_face(r, at, true, pieces),
+        SurfaceKind::BlendRevolved => crate::blend::take_revolved(r, at, pieces),
+        SurfaceKind::BlendCoarse => crate::blend::take_coarse(r, at, pieces),
+        _ => crate::blend::take_face(r, at, false, pieces),
     }
 }
