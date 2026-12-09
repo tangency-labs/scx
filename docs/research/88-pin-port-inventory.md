@@ -66391,6 +66391,36 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   refused in `scx_ssi::general::field::traced`).
 - **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
   of both box ends, is proved with no drops and the stretch at the end images. It failed before.
+
+### face-accuracy-6 slice 1 as built (12-09, PF2329 S3: scx-boolean contact Parts)
+
+- `scx_boolean::contact::Parts::off_vertices` (a face's accuracy away from its vertices, read by
+  stage 2's and stage 4's contact tests and the classifier's sides) joined every edge record
+  of the face, so one edge's miss reached every test against the face. It is now the uses'
+  pcurve bounds only (`Face::accuracy`). The edges recorded past it go in `Parts::wide_edges`
+  (widest first, each with its box grown by its own record and the resolution; an edge is
+  boxed only once it is wide). `Parts::accuracy_by` widens to such an edge only where the
+  reader says the other entity comes near it, as it does for the wide vertices: `pair_accuracy`
+  where the edge's box meets the other face's box (the cross check's pair-reach box rule,
+  rulings 12-08), `face_accuracy_for_edge` where it meets the other edge's box, `vf` where it
+  holds the vertex within the vertex's record. A wide vertex's reach against the other face
+  reads that face's wide edges near the vertex (`Parts::edges_at`). Research 98: a record
+  counts where it is.
+- Not moved: `points::coincident_corners` still reads `Parts::accuracy` (the whole rim) for
+  its plane pairs; it says it makes stage 4's call, and stage 4 now reads `pair_accuracy`.
+  Left for a later slice (it has no budget for `pair_accuracy`'s feet).
+- Tests: `contact::parts_tests::a_face_pair_reads_an_edge_record_only_near_that_edge`,
+  `contact::parts_tests::an_edge_reads_a_face_edge_record_only_near_that_edge` (unit block B,
+  top edge on y = 1 recorded 1e-3; a 0.2 block on B's top at y 0.1..0.3 reads B's pcurve
+  bounds, one at y 0.8..1.0 the edge's 1e-3). Each fails on the old reader (it read 1e-3
+  everywhere). Removed: none.
+- Corpus: booleans corpus and booleans pin-test gates pass, no line better or worse; t_rig
+  `booleans/` the same as blessed.
+- Cost (instructions:u, one run each, RAYON_NUM_THREADS=1): `booleans_corpus_progress`
+  2,959.157G -> 2,959.001G (-0.005%); `pin_tests_booleans_progress` 6,420.173G -> 6,418.850G
+  (-0.02%); t_rig `booleans/` 5,312.183G -> 5,312.268G (+0.002%).
+- sampled: none. retries: none. slow-downs: none measured (+0.002% on t_rig booleans/, noise;
+  one box per wide edge per face's parts). pin-shape: none. solidcore bugs: none.
 ## contact-bounds-1 port slice 1 as built (12-06, PF1846)
 
 Branch `area-contact-bounds-1`. The pin's `query::contact::face_nurbs_radial_bounds` reads each Bezier piece's box, and
