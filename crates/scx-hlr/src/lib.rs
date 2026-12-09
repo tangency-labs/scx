@@ -63,4 +63,4 @@ pub use silhouette::{
 };
 pub use tolerance::{PARALLEL, ROUNDING};
 pub use view::View;
-pub use visibility::{Drawing, DrawnLine, Pending, Source, Span, Visibility};
+pub use visibility::{Cover, Drawing, DrawnLine, Pending, Source, Span, Visibility};

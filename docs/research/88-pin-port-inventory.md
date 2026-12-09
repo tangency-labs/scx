@@ -68457,6 +68457,41 @@ the surface: no scx maker builds a face on unclamped knots, since `iso` refuses 
 imports only); `scx-nurbs` `knots::tests::periodic_knots_repeat_their_spans_one_period_on` (ported). Removed: none.
 Cost: a read only; the edits add two knot-vector scans per net face (O(knots)). sampled: none. retries: none.
 slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## repin-net-hlr port slice 2 as built (12-06): hlr cover and fold cuts (PF2497, PF2193 folded in)
+
+The ledger said `hlr::cover` was ported; it was not: scx-hlr drew every span, so two coincident edges (two boxes
+sharing a face, a circle seen edge-on whose way back lies on its way out) were drawn twice, and a doubled hidden
+line's dashes fill each other in. Now:
+
+- `scx_hlr::Span::cover` (`Cover::Drawn` | `Cover::Under { line }`): the pin's `Piece::covered`. Spans merge only
+  when visibility and cover both match.
+- `Work::cover` (the pin's `cover` and `hides`): a seen span covers a hidden, uncertain or waiting one; a seen span
+  covers a seen one of a later line; a hidden span covers a hidden one earlier in the list (a later line, or a later
+  span of its own line). Only drawn spans cover, so every covered span lies within the coincidence of a drawn one.
+  Candidates from a grid of the spans' image boxes; each candidate pair charged to the budget; on exhaustion the rest
+  stay drawn (drawn twice, never left out).
+- The test is closed form, not sampled: the pin samples every `(1e-4 scale).clamp(0.005, 0.5)` against
+  `1e-7 + 1e-9 scale`; here every point of the span's image (segments exactly, conic arcs as chords with their
+  proved offset, a chorded curve's sag added) is shown within `pad` of the coverers' images (segments, or conic
+  chords with their offset taken off), plus a rounding margin. `pad` is the scene's finest zone: the distance at
+  which two images' crossings are one meet for the cuts (`groups`, `coincide`), so two images that close are one
+  place on the sheet too. No new constant beyond the arc halving depth (as `sub_chords`).
+- Whole spans only, as the pin's whole pieces. A coincident run starting inside a span leaves it drawn twice over
+  the overlap; cutting there (beyond the pin) is PF2499 (tier L).
+- `Work::fold_cuts` (the pin's `split_folded`): the hidden spans of a circle or ellipse seen exactly edge-on are cut
+  at its turns (`base + k pi`) and at the mirror `2 base - t` of each hidden end, so the way back is whole spans on
+  the way out; a cut leaving a part whose image ends are within `pad` is not made.
+- `Map::s`: the inverse of `Map::t` (a curve parameter to its piece's image parameter), closed form for each map.
+
+Tests (`scx-hlr/tests/drawings.rs`, ported from the pin): `the_flat_bottom_of_a_blind_hole_is_hidden_in_the_front_and_side_views`,
+`a_far_turned_blind_holes_flat_bottom_is_drawn_once`, `a_blind_holes_flat_bottom_seen_a_hair_off_edge_on_loses_no_length`
+(#27342), `two_touching_boxes_draw_each_shared_edge_once`, `far_apart_bodies_do_not_merge_nearby_visible_edges`.
+The drawings agreement helper (`agrees_except`) samples each run of one visibility, as it did before spans carried
+covers (a short covered span at a visibility cut is otherwise sampled on its own). Removed: none. Cost: the scx-hlr
+drawings tests run in 1.4-1.8 s for 20 tests after, 2.1-3.1 s for 15 before (one host, noise); the cover step is one
+grid pass and a closed-form test per candidate pair. sampled: none (closed form). retries: none. slow-downs: none
+measured. solidcore bugs: none. pin-shape: none.
 ## repin-group-next-3 slice 2 as built (12-06, area-repin-group-next-3-2): the smooth loop start of a loft (PF2203, pin #27055), verified
 
 - **What.** Ledger group `loft-smooth-start`: the pin's `sweep::loft_sections::nearest_place` (the place of a smooth closed section nearest the start of its neighbour, the first of equal ones, where `started_at` starts it) is already `scx_make::loft::section::nearest` with `SAME_NEAREST`, called from `Loops::started` and followed by `section::started_at` (PF2087, area-repin3-loft-8). The ledger note said "none" from a search made before PF2087 landed.

@@ -40,6 +40,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, Curve2, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as};
 
+mod cover;
+
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
@@ -60,8 +62,9 @@ pub struct Drawing {
     /// The faces whose silhouettes are not found, by body: what they hide is not known, and
     /// the spans they may hide are [`Pending::Outline`].
     pub unsupported: Vec<(usize, Unsupported)>,
-    /// The budget's exhaustion, when it ran out while spans were classified: the spans not
-    /// yet classified are [`Visibility::Uncertain`].
+    /// The budget's exhaustion, when it ran out while spans were classified (the spans not
+    /// yet classified are [`Visibility::Uncertain`]) or covered (the spans not yet covered
+    /// are [`Cover::Drawn`]).
     pub exhausted: Option<Exhausted>,
     /// The proofs the drawing owes: [`Owed::SplineChords`] when a spline was drawn as chords,
     /// [`Owed::TorusChords`] when a torus's contour was.
@@ -75,7 +78,8 @@ pub struct DrawnLine {
     pub body: usize,
     /// What the curve is.
     pub source: Source,
-    /// The spans in increasing parameter order, adjacent spans of one visibility merged.
+    /// The spans in increasing parameter order, adjacent spans of one visibility and one
+    /// [`Cover`] merged.
     pub spans: Vec<Span>,
 }
 
@@ -101,6 +105,33 @@ pub struct Span {
     pub t: Extent1d,
     /// Whether it is seen.
     pub visibility: Visibility,
+    /// Whether it is drawn, or lies on another span that is ([`Cover`]).
+    pub cover: Cover,
+}
+
+/// Whether a span is drawn, or lies on another curve's (or its own curve's) span that draws
+/// the same place: a renderer draws [`Cover::Drawn`] spans only. The pin's `Piece::covered`
+/// (#27342 for a circle seen edge-on, which folds onto itself).
+///
+/// A span is covered only as a whole, and only when every point of its image is proved
+/// within the drawing's coincidence of the images of spans that cover it (the scene's
+/// finest zone: the distance at which two images' crossings are one meet, as the cuts take
+/// it). Which spans cover which is the pin's `cover`: a seen span covers a hidden, uncertain
+/// or waiting one; a seen span covers a seen one of a later curve; a hidden span covers a
+/// hidden one of a later curve, or a later hidden span of its own curve (the way back of a
+/// circle seen edge-on). Uncertain and waiting spans cover nothing. A span partly covered,
+/// or left when the budget ran out, is drawn: it may be drawn twice, never left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Cover {
+    /// Drawn.
+    Drawn,
+    /// Not drawn: it lies on spans that are, the first of them on this line of the
+    /// drawing ([`Drawing::lines`]).
+    Under {
+        /// The line, by its place in [`Drawing::lines`].
+        line: usize,
+    },
 }
 
 /// Whether a span is seen.
@@ -248,7 +279,13 @@ impl Scene<'_> {
         work.shadow_cuts()?;
         work.piercings()?;
         cx.trace.event(Event::Phase("hlr.visibility"));
-        let (spans, exhausted) = work.classify(cx)?;
+        let (spans, mut exhausted) = work.classify(cx)?;
+        cx.trace.event(Event::Phase("hlr.cover"));
+        let spans = work.fold_cuts(spans);
+        let (covers, ran_out) = work.cover(&spans)?;
+        if exhausted.is_none() {
+            exhausted = ran_out;
+        }
         // what the chords drawn owe: a spline's (or an edge-on conic's) and a torus contour's
         let chorded = |torus: bool| {
             work.items.iter().any(|i| {
@@ -264,7 +301,7 @@ impl Scene<'_> {
         for &o in &owed {
             cx.scratch.owe(o, None);
         }
-        let mut drawing = work.drawing(spans, exhausted);
+        let mut drawing = work.drawing(spans, &covers, exhausted);
         drawing.owed.extend(owed);
         Ok(drawing)
     }
@@ -933,6 +970,7 @@ enum Ray {
 }
 
 /// A span while it is classified.
+#[derive(Clone, Copy)]
 struct Open {
     item: usize,
     t: [f64; 2],
@@ -2106,8 +2144,9 @@ impl<'a> Work<'a, '_> {
         }
     }
 
-    /// The drawing: each curve's spans, adjacent spans of one visibility merged.
-    fn drawing(self, spans: Vec<Open>, exhausted: Option<Exhausted>) -> Drawing {
+    /// The drawing: each curve's spans with their covers, adjacent spans of one visibility
+    /// and one cover merged.
+    fn drawing(self, spans: Vec<Open>, covers: &[Cover], exhausted: Option<Exhausted>) -> Drawing {
         let mut lines: Vec<DrawnLine> = self
             .items
             .iter()
@@ -2117,21 +2156,30 @@ impl<'a> Work<'a, '_> {
                 spans: Vec::new(),
             })
             .collect();
-        for sp in spans {
+        for (k, sp) in spans.into_iter().enumerate() {
             let Some(t) = Extent1d::new(sp.t[0], sp.t[1]) else {
                 continue;
             };
             let visibility = sp.done.unwrap_or(Visibility::Uncertain);
+            let cover = covers.get(k).copied().unwrap_or(Cover::Drawn);
             let Some(line) = lines.get_mut(sp.item) else {
                 continue;
             };
             match line.spans.last_mut() {
-                Some(last) if last.visibility == visibility && last.t.max() == t.min() => {
+                Some(last)
+                    if last.visibility == visibility
+                        && last.cover == cover
+                        && last.t.max() == t.min() =>
+                {
                     if let Some(m) = Extent1d::new(last.t.min(), t.max()) {
                         last.t = m;
                     }
                 }
-                _ => line.spans.push(Span { t, visibility }),
+                _ => line.spans.push(Span {
+                    t,
+                    visibility,
+                    cover,
+                }),
             }
         }
         Drawing {
