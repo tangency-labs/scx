@@ -815,6 +815,19 @@ impl Generator {
 }
 
 impl Profile {
+    /// The generator over its range as a NURBS curve, exactly, in the definition's own
+    /// parameter (the quarter-arc parameter for a conic): `None` where the controls make no
+    /// NURBS curve (a value that is not finite).
+    fn nurbs(&self) -> Option<NurbsCurve<3>> {
+        let c = self.controls(FRAC_1_SQRT_2, None);
+        NurbsCurve::new(
+            KnotVector::new(c.degree, c.knots).ok()?,
+            c.pts.iter().map(|p| p.to_array()).collect(),
+            Some(c.w),
+        )
+        .ok()
+    }
+
     /// The generator a definition states ([`Generator`]) over `range` in the definition's own
     /// parameter (the quarter-arc parameter for a conic, within one turn): the profile a record states,
     /// rebuilt to the bit.
@@ -1029,13 +1042,7 @@ impl Revolution {
     /// the controls make no NURBS curve (a value that is not finite).
     #[must_use]
     pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
-        let c = self.profile.controls(FRAC_1_SQRT_2, None);
-        NurbsCurve::new(
-            KnotVector::new(c.degree, c.knots).ok()?,
-            c.pts.iter().map(|p| p.to_array()).collect(),
-            Some(c.w),
-        )
-        .ok()
+        self.profile.nurbs()
     }
 
     /// The poles: each end of the generator's range whose point lies on the axis, within
@@ -1188,6 +1195,14 @@ impl Extrusion {
     #[must_use]
     pub fn generator(&self) -> Generator {
         self.profile.generator()
+    }
+
+    /// The generator over its range as a NURBS curve, exactly, in the surface's own `u` (as
+    /// [`Revolution::generator_nurbs`]): its own net, a line's two ends, a conic's rational
+    /// quadratic arcs over its range. `None` where the controls make no NURBS curve.
+    #[must_use]
+    pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
+        self.profile.nurbs()
     }
 
     /// The range of `v`.

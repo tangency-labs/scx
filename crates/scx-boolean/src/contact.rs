@@ -243,8 +243,9 @@ enum Candidate {
 }
 
 /// What the tests read of a face, read once: its vertices and edges, each once in id
-/// order, its accuracy, its accuracy away from its vertices, the vertices recorded wider
-/// than that, and its box (each derived in time linear in the face's uses).
+/// order, its accuracy, its accuracy away from its vertices and recorded edges, the vertices
+/// and edges recorded wider than that, and its box (each derived in time linear in the
+/// face's uses).
 ///
 /// PF1745: a vertex's accuracy is a ball about its point (09 §3; the pin's vertex
 /// tolerance, read by `object_zone_tol_3d` at that vertex only), so it holds the face only
@@ -254,27 +255,48 @@ enum Candidate {
 /// the face's whole accuracy ([`Parts::accuracy`]), a corner of 0.01 on a face whose edges
 /// are 0.005 made an edge 0.0075 off the face's middle, 0.011 from the corner, coincident
 /// with the whole face, and the span it made met nothing at its ends.
+///
+/// PF2329 S3 (research 98: a record counts where it is): an edge's record is a tube about
+/// its curve, as a vertex's is a ball, so it holds the face only near that edge. Away from
+/// its rim the face is held by its uses' pcurve bounds ([`Parts::off_vertices`]); a wider
+/// edge counts only where the other entity comes within that edge's box (its curve grown by
+/// its own record and the resolution).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Parts {
     pub(crate) vertices: Vec<VertexId>,
     pub(crate) edges: Vec<EdgeId>,
-    /// The face's accuracy ([`Face::accuracy`]: its uses' pcurve bounds, research 98),
-    /// read where two faces meet.
+    /// The face's rim accuracy ([`Face::rim_accuracy`]: its uses' pcurve bounds, its edges'
+    /// and their end vertices' records), read only where the other side's entity is missing.
     pub(crate) accuracy: Option<Accuracy>,
-    /// The largest recorded bound of the face's uses and edges: its accuracy away from its
-    /// vertices.
+    /// The largest pcurve bound of the face's uses ([`Face::accuracy`]): its accuracy away
+    /// from its vertices and recorded edges.
     pub(crate) off_vertices: Option<Accuracy>,
     /// The face's vertices whose accuracy is past [`Parts::off_vertices`], each once, in
     /// id order, with that accuracy.
     pub(crate) wide: Vec<(VertexId, Accuracy)>,
+    /// The face's edges whose record is past [`Parts::off_vertices`], each once, widest
+    /// first, with that record and the edge's box (`None` for an edge that cannot be boxed,
+    /// read as near everything).
+    pub(crate) wide_edges: Vec<(EdgeId, Accuracy, Option<Extent3d>)>,
     pub(crate) at: Option<Extent3d>,
 }
 
-/// The larger of two optional accuracies.
-fn worse(a: Option<Accuracy>, b: Option<Accuracy>) -> Option<Accuracy> {
+/// A wider rim entity of a face that [`Parts::accuracy_by`] asks about.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Held<'a> {
+    /// A vertex.
+    Vertex(VertexId),
+    /// An edge, by its box grown by its own record and the resolution (`None`: it could
+    /// not be boxed).
+    Edge(Option<&'a Extent3d>),
+}
+
+/// Whether two boxes, either missing (read as everywhere), may hold points within `slack`
+/// of each other.
+fn boxes_meet(a: Option<&Extent3d>, b: Option<&Extent3d>, slack: f64) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => Some(if b > a { b } else { a }),
-        (a, b) => a.or(b),
+        (Some(a), Some(b)) => !a.are_disjoint(b, slack),
+        _ => true,
     }
 }
 
@@ -282,13 +304,14 @@ impl Parts {
     pub(crate) fn of(face: Face<'_>) -> Self {
         let mut vertices: Vec<VertexId> = Vec::new();
         let mut edges: Vec<EdgeId> = Vec::new();
-        let mut off = None;
+        let off = face.accuracy();
+        let mut records = Vec::new();
         let mut ends = Vec::new();
         for u in face.uses() {
             let ed = u.edge();
             vertices.push(u.start().id());
             edges.push(ed.id());
-            off = worse(off, worse(recorded(u.bound()), recorded(ed.accuracy())));
+            records.extend(recorded(ed.accuracy()).map(|a| (ed.id(), a, ed)));
             for v in [ed.start(), ed.end()] {
                 ends.extend(recorded(v.accuracy()).map(|a| (v.id(), a)));
             }
@@ -300,45 +323,85 @@ impl Parts {
         ends.retain(|&(_, a)| off.is_none_or(|b| a > b));
         ends.sort_unstable_by_key(|&(v, _)| v);
         ends.dedup_by_key(|&mut (v, _)| v);
+        records.retain(|&(_, a, _)| off.is_none_or(|b| a > b));
+        records.sort_unstable_by_key(|&(e, _, _)| e);
+        records.dedup_by_key(|&mut (e, _, _)| e);
+        // Widest first (ties by id), so the first one near decides and the narrower are
+        // skipped. An edge is boxed only once it is wide.
+        records.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(core::cmp::Ordering::Equal));
+        let wide_edges = records
+            .into_iter()
+            .map(|(e, a, ed)| (e, a, ed.bounding_box()))
+            .collect();
         Self {
             vertices,
             edges,
             accuracy: face.rim_accuracy(),
             off_vertices: off,
             wide: ends,
+            wide_edges,
             at: face.bounding_box(),
         }
     }
 
     /// The face's accuracy for an entity of the other operand: [`Parts::off_vertices`],
-    /// widened to each wider vertex's accuracy where `near` says the entity comes within
-    /// that vertex's coincidence. Equal to [`Parts::accuracy`] for an entity near every
-    /// wide vertex, never past it.
+    /// widened to each wider edge's and vertex's record where `near` says the entity comes
+    /// within that edge's or vertex's coincidence (the edges first, the cheaper test, widest
+    /// first). Equal to [`Parts::accuracy`] for an entity near every wide entity, never
+    /// past it.
     ///
     /// # Errors
     ///
     /// `near`'s.
     pub(crate) fn accuracy_by(
         &self,
-        mut near: impl FnMut(VertexId, Accuracy) -> Result<bool, BooleanError>,
+        mut near: impl FnMut(Held<'_>, Accuracy) -> Result<bool, BooleanError>,
     ) -> Result<Option<Accuracy>, BooleanError> {
         let mut acc = self.off_vertices;
-        for &(v, a) in &self.wide {
+        let edges = self
+            .wide_edges
+            .iter()
+            .map(|(_, a, b)| (Held::Edge(b.as_ref()), *a));
+        let vertices = self.wide.iter().map(|&(v, a)| (Held::Vertex(v), a));
+        for (held, a) in edges.chain(vertices) {
             if acc.is_some_and(|b| b >= a) {
                 continue;
             }
-            if near(v, a)? {
+            if near(held, a)? {
                 acc = Some(a);
             }
         }
         Ok(acc)
     }
+
+    /// Whether the face has a rim entity recorded past its pcurve bounds.
+    pub(crate) fn has_wide(&self) -> bool {
+        !self.wide.is_empty() || !self.wide_edges.is_empty()
+    }
+
+    /// The face's accuracy at the point `p` for a test at most `slack` from it: its
+    /// pcurve bounds, widened to each wider edge whose box holds `p` within `slack` (an
+    /// unboxed edge, everywhere). Its wider vertices are not read: the caller's own test
+    /// at `p` reads them (as [`pair_accuracy`] reads the other face's).
+    pub(crate) fn edges_at(&self, p: Point3, slack: f64) -> Option<Accuracy> {
+        let mut acc = self.off_vertices;
+        for &(_, a, ref b) in &self.wide_edges {
+            if acc.is_some_and(|w| w >= a) {
+                continue;
+            }
+            if b.as_ref().is_none_or(|b| b.contains_point(p, slack)) {
+                acc = Some(a);
+            }
+        }
+        acc
+    }
 }
 
 /// The accuracies of A's face `fa` (its `pa`) and B's face `fb` (its `pb`) read where the
 /// two meet ([`Parts::accuracy_by`]): a wider vertex of one counts where it lies within
-/// coincidence of the other face (its foot not outside it). Read alike by stage 4's face
-/// pairs and the classifier's sides along a section (PF1745).
+/// coincidence of the other face (its foot not outside it), a wider edge where its box meets
+/// the other face's (PF2329 S3; the cross check's pair reach, rulings 12-08). Read alike by
+/// stage 4's face pairs and the classifier's sides along a section (PF1745).
 ///
 /// # Errors
 ///
@@ -350,15 +413,25 @@ pub(crate) fn pair_accuracy(
     stop: &Stop,
 ) -> Result<[Option<Accuracy>; 2], BooleanError> {
     let mut out = [None; 2];
+    let copies = rounding_of_copies(ops.size()).mm();
     for (i, side) in Side::BOTH.into_iter().enumerate() {
         let (Some(&(_, mine)), Some(&(other, theirs))) = (faces.get(i), faces.get(1 - i)) else {
             continue;
         };
-        let acc = mine.accuracy_by(|v, a| {
+        let acc = mine.accuracy_by(|held, a| {
+            // An edge's box is grown by its own record and the resolution, the other
+            // face's by its rim's: boxes apart (past the rounding of copies) are near
+            // nothing. A face with no box is read in full.
+            let v = match held {
+                Held::Edge(eb) => return Ok(boxes_meet(eb, theirs.at.as_ref(), copies)),
+                Held::Vertex(v) => v,
+            };
             let Some(w) = ops.of(side).vertex(v) else {
                 return Ok(false);
             };
-            let (p, reach) = (w.point(), ops.coincidence(Some(a), theirs.off_vertices));
+            let p = w.point();
+            let slack0 = a.length().mm() + rounding_of_copies(size_of(&[p])).mm();
+            let reach = ops.coincidence(Some(a), theirs.edges_at(p, slack0));
             // The face's box holds the face and its rim, grown by its accuracy: a vertex
             // further than `reach` (and the rounding of copies, as `vf`) from it is near
             // neither, so the surface foot is not sought (SD136). A face with no box is
@@ -378,7 +451,8 @@ pub(crate) fn pair_accuracy(
 
 /// The accuracy of `fside`'s face (its `parts`) for the other side's edge `e`
 /// ([`Parts::accuracy_by`]): a wider vertex of the face counts where it lies within
-/// coincidence of the edge, inside it ([`vertex_on_edge`]) or at an end vertex.
+/// coincidence of the edge, inside it ([`vertex_on_edge`]) or at an end vertex; a wider
+/// edge of the face where its box meets `e`'s (PF2329 S3).
 /// Read alike by stage 2's edge-face test and stage 4's lying pieces.
 ///
 /// # Errors
@@ -392,7 +466,7 @@ pub(crate) fn face_accuracy_for_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Accuracy>, BooleanError> {
-    if parts.wide.is_empty() {
+    if !parts.has_wide() {
         return Ok(parts.off_vertices);
     }
     let Some(ed) = ops.of(fside.other()).edge(e) else {
@@ -403,7 +477,17 @@ pub(crate) fn face_accuracy_for_edge(
             .vertex(v)
             .map(|x| (x.point(), recorded(x.accuracy())))
     });
-    parts.accuracy_by(|v, a| {
+    let copies = rounding_of_copies(ops.size()).mm();
+    let mut eb: Option<Option<Extent3d>> = None;
+    parts.accuracy_by(|held, a| {
+        // Both boxes are grown by their own records and the resolution.
+        let v = match held {
+            Held::Edge(fb) => {
+                let eb = eb.get_or_insert_with(|| ed.bounding_box());
+                return Ok(boxes_meet(fb, eb.as_ref(), copies));
+            }
+            Held::Vertex(v) => v,
+        };
         let Some(w) = ops.of(fside).vertex(v) else {
             return Ok(false);
         };
@@ -1158,11 +1242,19 @@ fn vf(
     let p = vx.point();
     let acc = recorded(vx.accuracy());
     // PF1745: a wider vertex of the face holds it only within its coincidence of `p`.
-    let face_acc = parts.accuracy_by(|w, a| {
-        Ok(ops
-            .of(side.other())
-            .vertex(w)
-            .is_some_and(|w| w.point().distance(p) <= ops.coincidence(acc, Some(a))))
+    // PF2329 S3: a wider edge only where its box holds `p` within the vertex's record.
+    let copies = rounding_of_copies(size_of(&[p])).mm();
+    let face_acc = parts.accuracy_by(|held, a| {
+        Ok(match held {
+            Held::Edge(b) => {
+                let slack = acc.map_or(0.0, |x| x.length().mm()) + copies;
+                b.is_none_or(|b| b.contains_point(p, slack))
+            }
+            Held::Vertex(w) => ops
+                .of(side.other())
+                .vertex(w)
+                .is_some_and(|w| w.point().distance(p) <= ops.coincidence(acc, Some(a))),
+        })
     })?;
     let reach = ops.coincidence(acc, face_acc);
     let slack = reach + rounding_of_copies(size_of(&[p])).mm();
@@ -1982,4 +2074,108 @@ const fn near_without(side: Side, face: FaceId) -> BooleanError {
         operand: side.operand(),
         face,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod parts_tests {
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document, EdgeId, FaceId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::{Made, block};
+
+    use super::{Parts, face_accuracy_for_edge, pair_accuracy};
+    use crate::geom::{Operands, Side};
+
+    /// The top edge of a block's `top` face whose ends both have `y`.
+    fn top_edge(body: &Brep, top: FaceId, y: f64) -> EdgeId {
+        body.face(top)
+            .unwrap()
+            .uses()
+            .find(|u| {
+                let e = u.edge();
+                (e.start().point().y - y).abs() + (e.end().point().y - y).abs() < 1e-9
+            })
+            .unwrap()
+            .edge()
+            .id()
+    }
+
+    /// A block of side `s` at `(x, y, z)`.
+    fn at(
+        x: f64,
+        y: f64,
+        z: f64,
+        s: f64,
+        doc: Document,
+    ) -> Made<scx_testkit::bodies::made::BlockFaces> {
+        let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        block(&frame, [Length::from_mm(s); 3], &doc).unwrap()
+    }
+
+    /// The unit block B with its top edge on y = 1 recorded 1e-3, and its top face.
+    fn recorded_b(doc: Document) -> (Brep, FaceId) {
+        let made = at(0.0, 0.0, 0.0, 1.0, doc);
+        let far = top_edge(&made.body, made.faces.top, 1.0);
+        let mut d = made.body.edit();
+        d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        (
+            d.finish(&doc).map_err(|u| u.cause).unwrap().0,
+            made.faces.top,
+        )
+    }
+
+    /// Research 98 (PF2329 S3, `Parts`): a face's edge record counts only near that edge.
+    /// B's top edge on y = 1 records 1e-3 (B's pcurves are exact). A 0.2 block standing on
+    /// B's top at y 0.1..0.3 meets it within the resolution's reach (every edge record of
+    /// the face made it 1e-3); one at y 0.8..1.0, on the recorded edge, within its record.
+    #[test]
+    fn a_face_pair_reads_an_edge_record_only_near_that_edge() {
+        let doc = Document::default();
+        let (b, top) = recorded_b(doc);
+        let gb = b.face(top).unwrap();
+        let pb = Parts::of(gb);
+        assert_eq!(pb.off_vertices, None);
+        assert_eq!(pb.wide_edges.len(), 1);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let reach = |y: f64, budget: &mut Budget| {
+            let a = at(0.4, y, 0.8, 0.2, doc);
+            let fa = a.body.face(a.faces.top).unwrap();
+            let pa = Parts::of(fa);
+            let ops = Operands { a: &a.body, b: &b };
+            let [_, acc] = pair_accuracy(ops, [(fa, &pa), (gb, &pb)], budget, &stop).unwrap();
+            acc
+        };
+        assert_eq!(reach(0.1, &mut budget), None);
+        let at_edge = reach(0.8, &mut budget).unwrap();
+        assert!(at_edge.length().mm() >= 1e-3, "{at_edge:?}");
+    }
+
+    /// Research 98 (PF2329 S3, `face_accuracy_for_edge`): the other side's edge reads a
+    /// face's edge record only where it comes near that edge. A's top edge on y = 0.1 reads
+    /// B's top at its pcurve bounds; A's top edge on y = 1.0 reads B's edge's 1e-3.
+    #[test]
+    fn an_edge_reads_a_face_edge_record_only_near_that_edge() {
+        let doc = Document::default();
+        let (b, top) = recorded_b(doc);
+        let pb = Parts::of(b.face(top).unwrap());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let read = |y0: f64, y: f64, budget: &mut Budget| {
+            let a = at(0.4, y0, 0.8, 0.2, doc);
+            let e = top_edge(&a.body, a.faces.top, y);
+            let ops = Operands { a: &a.body, b: &b };
+            face_accuracy_for_edge(ops, &pb, Side::B, e, budget, &stop).unwrap()
+        };
+        assert_eq!(read(0.1, 0.1, &mut budget), None);
+        let at_edge = read(0.8, 1.0, &mut budget).unwrap();
+        assert!(at_edge.length().mm() >= 1e-3, "{at_edge:?}");
+    }
 }

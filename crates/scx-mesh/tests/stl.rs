@@ -75,7 +75,7 @@ fn binary_round_trip_is_bit_equal_for_singles() {
     ]);
     let bytes = stl::write(&t, Format::Binary).unwrap();
     assert_eq!(bytes.len(), 84 + 50 * t.len());
-    let back = stl::read(&bytes).unwrap();
+    let back = stl::read(&bytes).unwrap().facets;
     assert_eq!(bits(&back), bits(&t));
     // -0 kept.
     assert!(back[12][0].x.is_sign_negative());
@@ -90,7 +90,7 @@ fn ascii_round_trip_is_bit_equal_for_doubles() {
         p(std::f64::consts::PI, 5e-324, 2.5),
     ]);
     let bytes = stl::write(&t, Format::Ascii).unwrap();
-    assert_eq!(bits(&stl::read(&bytes).unwrap()), bits(&t));
+    assert_eq!(bits(&stl::read(&bytes).unwrap().facets), bits(&t));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn round_trip_volume_is_the_boxes() {
     let t = cuboid(10.0, 20.0, 30.0);
     assert_eq!(volume(&t), 6000.0);
     for f in [Format::Binary, Format::Ascii] {
-        let back = stl::read(&stl::write(&t, f).unwrap()).unwrap();
+        let back = stl::read(&stl::write(&t, f).unwrap()).unwrap().facets;
         assert_eq!(back.len(), 12);
         assert_eq!(volume(&back), 6000.0, "{f:?}");
     }
@@ -107,17 +107,77 @@ fn round_trip_volume_is_the_boxes() {
     // moves each coordinate by at most 2^-24 relative, so the volume by at most 3 * 2^-24.
     let (a, b, c) = (0.1, 0.7, 1.3);
     let t = cuboid(a, b, c);
-    let ascii = stl::read(&stl::write(&t, Format::Ascii).unwrap()).unwrap();
+    let ascii = stl::read(&stl::write(&t, Format::Ascii).unwrap())
+        .unwrap()
+        .facets;
     assert_eq!(volume(&ascii).to_bits(), volume(&t).to_bits());
     assert!((volume(&t) - a * b * c).abs() < 1e-15);
-    let bin = stl::read(&stl::write(&t, Format::Binary).unwrap()).unwrap();
+    let bin = stl::read(&stl::write(&t, Format::Binary).unwrap())
+        .unwrap()
+        .facets;
     let rel = (volume(&bin) - a * b * c).abs() / (a * b * c);
     assert!(rel < 3.0 * (1.0 / 16_777_216.0) * 1.01, "{rel}");
 }
 
+/// `2^k`, exactly.
+fn two(k: i64) -> f64 {
+    f64::from_bits(u64::try_from(k + 1023).unwrap() << 52)
+}
+
+/// The accuracy a read carries: half an `f32` ulp of the largest coordinate for binary,
+/// so every coordinate lies within it of the `f64` the writer had; 0 for ASCII.
+#[test]
+fn read_carries_the_rounding_it_read() {
+    // Largest 30, in [16, 32): the f32 ulp is 2^(4 - 23), half of it 2^-20.
+    let t = cuboid(10.0, 20.0, 30.0);
+    let bin = stl::read(&stl::write(&t, Format::Binary).unwrap()).unwrap();
+    assert_eq!(bin.accuracy.mm(), two(-20));
+    let ascii = stl::read(&stl::write(&t, Format::Ascii).unwrap()).unwrap();
+    assert_eq!(ascii.accuracy.mm(), 0.0);
+    // A largest coordinate that is a power of two takes its own binade: 32 gives 2^-19.
+    let t = cuboid(10.0, 20.0, 32.0);
+    let bin = stl::read(&stl::write(&t, Format::Binary).unwrap()).unwrap();
+    assert_eq!(bin.accuracy.mm(), two(-19));
+    // Negative coordinates count by their size; the bound holds for every coordinate of a
+    // soup that is not f32-exact, including one just below a power of two (rounding up).
+    let below = 64.0 - 1e-9;
+    let t = vec![
+        [
+            p(0.1, -0.7, 1.3),
+            p(-63.3, 2.0 / 3.0, below),
+            p(5.5, 1e-3, -below),
+        ],
+        [
+            p(below, below, below),
+            p(0.0, 0.0, 0.0),
+            p(1.0 / 7.0, 9.9, 33.3),
+        ],
+    ];
+    let bin = stl::read(&stl::write(&t, Format::Binary).unwrap()).unwrap();
+    assert_eq!(bin.accuracy.mm(), two(-18));
+    for (a, b) in t.iter().flatten().zip(bin.facets.iter().flatten()) {
+        for (x, y) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
+            assert!((x - y).abs() <= bin.accuracy.mm(), "{x} {y}");
+        }
+    }
+    // No facets: nothing was rounded.
+    assert_eq!(stl::read(&[0; 84]).unwrap().accuracy.mm(), 0.0);
+    // Only zeros: 0; a subnormal largest takes the subnormal ulp, 2^-149.
+    let z = vec![[p(0.0, 0.0, 0.0); 3]];
+    let bin = stl::read(&stl::write(&z, Format::Binary).unwrap()).unwrap();
+    assert_eq!(bin.accuracy.mm(), 0.0);
+    assert_eq!(
+        stl::f32_accuracy([f32::from_bits(3), -f32::from_bits(1)]).mm(),
+        two(-150)
+    );
+    assert_eq!(stl::f32_accuracy([1.0, -1.5]).mm(), two(-24));
+}
+
 #[test]
 fn read_facets_weld_to_the_closed_box() {
-    let t = stl::read(&stl::write(&cuboid(10.0, 20.0, 30.0), Format::Binary).unwrap()).unwrap();
+    let t = stl::read(&stl::write(&cuboid(10.0, 20.0, 30.0), Format::Binary).unwrap())
+        .unwrap()
+        .facets;
     let m = weld(
         &t,
         Weld::Exact,
@@ -137,7 +197,7 @@ fn widening_is_exact() {
     )
     .unwrap();
     b[84 + 12 + 12..84 + 12 + 16].copy_from_slice(&0.1f32.to_le_bytes());
-    let t = stl::read(&b).unwrap();
+    let t = stl::read(&b).unwrap().facets;
     assert_eq!(t[0][1].x.to_bits(), f64::from(0.1f32).to_bits());
     assert_ne!(t[0][1].x, 0.1);
 }
@@ -229,14 +289,14 @@ fn hostile_count_reserves_nothing() {
         })
     );
     // An empty binary file is no facets.
-    assert_eq!(stl::read(&[0; 84]).unwrap().len(), 0);
+    assert_eq!(stl::read(&[0; 84]).unwrap().facets.len(), 0);
 }
 
 #[test]
 fn binary_header_that_begins_solid_is_binary() {
     let mut b = one_facet_binary();
     b[..24].copy_from_slice(b"solid exported by others");
-    assert_eq!(stl::read(&b).unwrap().len(), 12);
+    assert_eq!(stl::read(&b).unwrap().facets.len(), 12);
     // With a wrong count it is a binary count error, not ASCII.
     b[80..84].copy_from_slice(&3u32.to_le_bytes());
     assert!(matches!(
@@ -255,7 +315,7 @@ const GOOD: &str =
 #[test]
 fn ascii_faults_are_typed_and_indexed() {
     let ok = format!("{GOOD}{GOOD}");
-    assert_eq!(stl::read(&ascii(&ok)).unwrap().len(), 2);
+    assert_eq!(stl::read(&ascii(&ok)).unwrap().facets.len(), 2);
     let bad = |second: &str| stl::read(&ascii(&format!("{GOOD}{second}")));
     assert_eq!(
         bad(&GOOD.replace("vertex 1 0 0", "vertex nan 0 0")),
@@ -316,10 +376,10 @@ fn ascii_quirks_are_read() {
     s.extend(b"endsolid caf\xe9\r\nsolid two\n");
     s.extend(GOOD.as_bytes());
     s.extend(b"endsolid two\nsolid empty\nendsolid empty");
-    let t = stl::read(&s).unwrap();
+    let t = stl::read(&s).unwrap().facets;
     assert_eq!(t.len(), 2);
     assert_eq!(t[1][1].x, 1.0);
-    assert_eq!(stl::read(b"solid x\nendsolid x\n").unwrap().len(), 0);
+    assert_eq!(stl::read(b"solid x\nendsolid x\n").unwrap().facets.len(), 0);
     // Garbage after the last solid.
     let mut s = ascii(GOOD);
     s.extend(b"junk\n");
@@ -348,7 +408,13 @@ fn write_refusals() {
     assert!(stl::write(&big, Format::Ascii).is_ok());
     // No facets: a valid, empty file in both formats.
     for f in [Format::Binary, Format::Ascii] {
-        assert_eq!(stl::read(&stl::write(&[], f).unwrap()).unwrap().len(), 0);
+        assert_eq!(
+            stl::read(&stl::write(&[], f).unwrap())
+                .unwrap()
+                .facets
+                .len(),
+            0
+        );
     }
 }
 
