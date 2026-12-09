@@ -4650,6 +4650,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
+            trims: Vec::new(),
             claim: 0.01,
             locals: OnceCell::new(),
         };
