@@ -21,7 +21,11 @@ use crate::SsiError;
 
 /// The two walls and their extents.
 fn walls() -> [(Surface, Extent2d); 2] {
-    let text = include_str!("pf2542_slot.txt");
+    walls_of(include_str!("pf2542_slot.txt"))
+}
+
+/// The two walls and their extents read from `text`.
+fn walls_of(text: &str) -> [(Surface, Extent2d); 2] {
     let mut parts = text.split("extent ").filter(|p| !p.trim().is_empty());
     let mut one = || {
         let p = parts.next().unwrap_or_else(|| panic!("a wall"));
@@ -43,7 +47,11 @@ fn walls() -> [(Surface, Extent2d); 2] {
 
 /// The pair as the shell's replace asks it.
 fn pair() -> Result<Traced, SsiError> {
-    let [(a, ae), (b, be)] = walls();
+    pair_of(walls())
+}
+
+/// The pair `walls` as the shell's replace asks it.
+fn pair_of([(a, ae), (b, be)]: [(Surface, Extent2d); 2]) -> Result<Traced, SsiError> {
     let res = Resolution::DEFAULT;
     let within = Length::from_mm(res.approx().mm() * 0.25);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -265,6 +273,89 @@ fn the_offset_walls_meet_through_their_touch_below_the_bottom() {
     assert_eq!(ends_at(u, point(TOP), 1e-5), 1);
     let nearest = distance(u, node);
     assert!(nearest > 0.02, "{nearest:e}");
+}
+
+/// The same slot's other corner, at `x = +20` (`pf2567_slot_mirror.txt`: the line wall and
+/// the other arc wall, as the shell's replace asks them at edge 5). There the survey meets the
+/// refusal `0.036` down the ruling (the mirror of [`RULING`]) before the corner node, where
+/// at `x = -20` it meets the node first; the corner, found from the knots and proved where the
+/// refusal is met, covers it all the same (row PF2567). Both operand orders give the answer at
+/// `x = -20`, mirrored: two arcs at the node, one branch through the hairpin to the top touch.
+#[test]
+fn the_other_corner_meets_the_same_way_whichever_square_the_survey_meets_first() {
+    let mirror = |[x, y, z]: [f64; 3]| point([-x, y, z]);
+    let (_, _, turn) = Heights::new().turn();
+    let turn = Point3::new(-turn.x, turn.y, turn.z);
+    let [a, b] = walls_of(include_str!("pf2567_slot_mirror.txt"));
+    let mut counts = Vec::new();
+    for walls in [[a.clone(), b.clone()], [b, a]] {
+        let t = pair_of(walls).unwrap_or_else(|e| panic!("refused: {e:?}"));
+        let at_node: usize = t
+            .branches
+            .iter()
+            .map(|b| ends_at(b, mirror(NODE), 1e-5))
+            .sum();
+        assert_eq!(at_node, 2, "{} branches", t.branches.len());
+        let through: Vec<_> = t
+            .branches
+            .iter()
+            .filter(|b| distance(b, turn) <= 1e-5)
+            .collect();
+        assert_eq!(through.len(), 1, "{} branches", t.branches.len());
+        assert_eq!(ends_at(through[0], mirror(TOP), 1e-5), 1);
+        counts.push(t.branches.len());
+    }
+    assert_eq!(counts[0], counts[1], "branches in each order");
+}
+
+/// The slot's `+y` wall pair at `x = -20` (`pf2568_slot_plus_y.txt`, as the shell's replace
+/// asks it at edge 11): the slot test's pair mirrored in `y`. The survey's square there has its
+/// middle `8.6e-5` from the top corner, past the knots' test of the square (its size and the
+/// resolution), and finds the touch from the feet with a reach (`3.6e-3`) that holds the corner:
+/// that touch is the corner pair, `(3, 1)` on both nets, as the corner's own square gives (row
+/// PF2568). With it the pair meets as the slot test's does, mirrored: two arcs at
+/// the bottom node, one branch through the hairpin to the top touch.
+#[test]
+fn a_touch_found_from_the_feet_beside_a_corner_is_that_corner() {
+    use scx_num::vector2d::Point2;
+    let [(a, ae), (b, be)] = walls_of(include_str!("pf2568_slot_plus_y.txt"));
+    let res = Resolution::DEFAULT.zone().mm();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let beside = Point3::new(
+        -6.428_865_014_968_822,
+        3.214_520_955_599_863,
+        19.416_719_561_342_322,
+    );
+    let (end, contact) = touch_end(
+        [&a, &b],
+        [&ae, &be],
+        beside,
+        3.5e-3,
+        res,
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .unwrap_or_else(|| panic!("no touch"));
+    assert_eq!(end.uv, [Point2::new(3.0, 1.0), Point2::new(3.0, 1.0)]);
+    assert_eq!(contact, Contact::Crossing);
+    let mirror = |[x, y, z]: [f64; 3]| point([x, -y, z]);
+    let t = pair_of([(a, ae), (b, be)]).unwrap_or_else(|e| panic!("refused: {e:?}"));
+    let at_node: usize = t
+        .branches
+        .iter()
+        .map(|b| ends_at(b, mirror(NODE), 1e-5))
+        .sum();
+    assert_eq!(at_node, 2, "{} branches", t.branches.len());
+    let (_, _, turn) = Heights::new().turn();
+    let turn = Point3::new(turn.x, -turn.y, turn.z);
+    let through: Vec<_> = t
+        .branches
+        .iter()
+        .filter(|b| distance(b, turn) <= 1e-5)
+        .collect();
+    assert_eq!(through.len(), 1, "{} branches", t.branches.len());
+    assert_eq!(ends_at(through[0], mirror(TOP), 1e-5), 1);
 }
 
 /// The top of the corner ruling, where the offsets touch again (the circle's end).

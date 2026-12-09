@@ -26,8 +26,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, Plane, Recognized, Sphere, Surface, SurfaceError, Torus, Written, recognize,
-    recognize_written,
+    Cone, Cylinder, Plane, Recognized, Sphere, Surface, SurfaceError, Torus, Written,
+    normals_oppose, recognize, recognize_written,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -89,7 +89,9 @@ fn dist(s: &Surface, p: Point3) -> f64 {
         Surface::Sphere(k) => ((p - k.frame().origin()).length() - k.radius().mm()).abs(),
         Surface::Cylinder(k) => (local(k.frame()).0 - k.radius().mm()).abs(),
         Surface::Cone(k) => {
+            // the cone's height runs along its frame's z times its sense
             let (rho, z, _) = local(k.frame());
+            let z = z * k.sense().sign();
             let t = fmath::tan(k.half_angle());
             (rho - k.radius().mm() - t * z).abs() * fmath::cos(k.half_angle())
         }
@@ -1342,5 +1344,108 @@ fn the_side_proofs_unread_pieces_are_recorded() {
         let (n, over) = nurbs(apex.to_nurbs(&ext(angles, (0.0, 5.0))).unwrap());
         let r = rec(&n, &over, 1e-6).unwrap_or_else(|| panic!("{angles:?}: not recognised"));
         assert_eq!(r.owed, [Owed::SingularPiece], "{angles:?}");
+    }
+}
+
+/// `s`'s kind on its frame turned over (z reversed, x kept) in the other sense: the same
+/// points, the normal the other way (the importer's `natural`, row `PF2537`).
+fn other_side(s: &Surface) -> Surface {
+    let turn = |f: &Frame| Frame::new(f.origin(), -f.z().as_vec(), f.x().as_vec()).unwrap();
+    let other = Sense::reversed;
+    match s {
+        Surface::Plane(k) => Surface::Plane(Plane::new(turn(k.frame()))),
+        Surface::Sphere(k) => {
+            Surface::Sphere(Sphere::new(turn(k.frame()), k.radius(), other(k.sense())).unwrap())
+        }
+        Surface::Cylinder(k) => {
+            Surface::Cylinder(Cylinder::new(turn(k.frame()), k.radius(), other(k.sense())).unwrap())
+        }
+        Surface::Cone(k) => Surface::Cone(
+            Cone::new(
+                turn(k.frame()),
+                k.radius(),
+                k.half_angle(),
+                other(k.sense()),
+            )
+            .unwrap(),
+        ),
+        Surface::Torus(k) => Surface::Torus(
+            Torus::new(turn(k.frame()), k.major(), k.minor(), other(k.sense())).unwrap(),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Row `PF2537`: each kind's exact rational form takes the kind's own side over its whole
+/// extent, and the other side of the same points turned over; the side of the turned kind
+/// is read through its sense, a cone's about its axis as the sense turns it.
+#[test]
+fn a_kinds_own_form_takes_its_side_over_the_extent() {
+    for (name, s, over) in exact_cases() {
+        let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+        let t = other_side(&s);
+        for (_, pt) in grid(&n, &over_n, 5) {
+            assert!(
+                dist(&t, pt) < 1e-9,
+                "{name}: the turned kind is off the points"
+            );
+        }
+        let side = |e: &Surface| {
+            normals_oppose(e, &n, &over_n, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .map(|side| side.opposed)
+        };
+        assert_eq!(side(&s), Some(false), "{name}");
+        assert_eq!(side(&t), Some(true), "{name} turned");
+    }
+}
+
+/// Row `PF2537`: a strip square to a cylinder, narrower than any allowance across it, has
+/// normals square to the cylinder's: no side is proved, where one point's sign is rounding.
+#[test]
+fn a_strip_square_to_a_cylinder_takes_no_side() {
+    let cyl = Surface::Cylinder(
+        Cylinder::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let d = 2.5e-7;
+    let rows = vec![
+        vec![[2.0 - d, 0.0, 0.0, 1.0], [2.0 - d, 0.0, 3.0, 1.0]],
+        vec![[2.0 + d, 0.0, 0.0, 1.0], [2.0 + d, 0.0, 3.0, 1.0]],
+    ];
+    let (strip, over) = homogeneous(
+        &rows,
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+        (1, vec![0.0, 0.0, 1.0, 1.0]),
+    );
+    let side = normals_oppose(&cyl, &strip, &over, &mut Budget::unlimited(), &Stop::new());
+    assert_eq!(side.unwrap(), None);
+}
+
+/// Row `PF2562`: a thin tube on a large core (major 500, minor 0.5, the shape of rig
+/// booleans/23062's half torus), as its exact rational form over a half turn of the core and
+/// the whole tube, takes the torus's side with nothing left unread, in few pieces: each
+/// piece's field is read about the axis turned to the piece, so its box is as wide as the
+/// sagitta, not the arc (about the world axes even 256 pieces along the core are wider than
+/// the tube, and every piece ended singular at the last split).
+#[test]
+fn a_thin_tube_on_a_large_core_takes_its_side_in_few_pieces() {
+    let s = Surface::Torus(Torus::new(tilted(), mm(500.0), mm(0.5), Sense::Forward).unwrap());
+    let over = ext((0.0, 0.5), (0.0, 1.0));
+    let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+    let t = other_side(&s);
+    for (e, opposed) in [(&s, false), (&t, true)] {
+        let mut budget = Budget::unlimited();
+        let side = normals_oppose(e, &n, &over_n, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(side.opposed, opposed);
+        // 22,960 pieces as built; main took 541,460, each ending singular
+        assert!(budget.used() < 50_000, "{} pieces", budget.used());
+        assert!(side.owed.is_empty(), "{:?}", side.owed);
     }
 }

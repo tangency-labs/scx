@@ -544,11 +544,12 @@ fn a_round_is_over_at_the_first_cell_past_the_aim() {
         None,
     )
     .expect("a net");
-    let finished = |ends: [f64; 4], past: Option<usize>, width: f64| {
+    let finished = |ends: [f64; 4], leads: [f64; 4], past: Option<usize>, width: f64| {
         let mut cells: Vec<(Cell, Measured)> = [2.0, 5.0, 5.0, 3.0]
             .iter()
+            .zip(leads)
             .enumerate()
-            .map(|(k, &rank)| {
+            .map(|(k, (&rank, lead))| {
                 let cell = Cell {
                     u: (0.0, 1.0),
                     v: (0.0, 1.0),
@@ -557,7 +558,7 @@ fn a_round_is_over_at_the_first_cell_past_the_aim() {
                 let m = Measured {
                     bound: certified(rank),
                     rank,
-                    lead: rank,
+                    lead,
                     eu: 1.0,
                     ev: 1.0,
                     width,
@@ -575,14 +576,32 @@ fn a_round_is_over_at_the_first_cell_past_the_aim() {
         decide(&mut source, &plane, &mut cells, 1.0, &mut budget, &stop).expect("decides");
         source.finished
     };
-    // All within the aim: every cell, the largest rank first, the first in order of a tie.
-    assert_eq!(finished([0.5; 4], None, 0.0), [1, 2, 3, 0]);
+    let ranks = [2.0, 5.0, 5.0, 3.0];
+    // All within the aim: every cell, the largest lead first, then the largest rank, then the
+    // first in order (here each lead is its rank).
+    assert_eq!(finished([0.5; 4], ranks, None, 0.0), [1, 2, 3, 0]);
     // The second of them past it: the others stay open.
-    assert_eq!(finished([0.5, 0.5, 1.5, 0.5], None, 0.0), [1, 2]);
+    assert_eq!(finished([0.5, 0.5, 1.5, 0.5], ranks, None, 0.0), [1, 2]);
     // One surely past it from its first boxes: none is finished.
-    assert_eq!(finished([0.5; 4], Some(3), 0.0), [0_usize; 0]);
+    assert_eq!(finished([0.5; 4], ranks, Some(3), 0.0), [0_usize; 0]);
     // Near the rounding every cell is, whatever the others give.
-    assert_eq!(finished([1.5; 4], Some(3), 0.1), [0, 1, 2, 3]);
+    assert_eq!(finished([1.5; 4], ranks, Some(3), 0.1), [0, 1, 2, 3]);
+    // The lead, not the rank, orders them: the cell past the aim, with the smallest rank but
+    // the largest lead, is finished first and the round is over there (by ranks, three cells
+    // within the aim would have been finished first).
+    assert_eq!(
+        finished([1.2, 0.5, 0.5, 0.5], [1.5, 0.4, 0.4, 0.6], None, 0.0),
+        [0]
+    );
+    // A lead that is not positive gives its rank; equal leads go by rank.
+    assert_eq!(
+        finished([0.5; 4], [1.5, 0.4, 0.4, 0.0], None, 0.0),
+        [3, 0, 1, 2]
+    );
+    assert_eq!(
+        finished([0.5; 4], [0.4, 0.4, 0.4, 0.4], None, 0.0),
+        [1, 2, 3, 0]
+    );
 }
 
 #[test]
@@ -928,5 +947,165 @@ fn a_fit_s_partials_over_a_box_and_at_its_centre_from_one_expansion_are_bit_for_
     assert!(
         same > 250 && left > 40 && refused > 0,
         "{same} {left} {refused}"
+    );
+}
+
+/// A source whose deep enclosures are costly ([`SurfaceFn::deep_is_costly`]), as an offset's
+/// are: the closed form's to order 4 over the box.
+struct Costly<F>(Analytic<F>);
+
+impl<F: Form> SurfaceFn<3> for Costly<F> {
+    fn domain(&self) -> Extent2d {
+        self.0.domain()
+    }
+    fn breaks(&self, axis: ParamAxis) -> &[f64] {
+        self.0.breaks(axis)
+    }
+    fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        self.0.eval(u, v)
+    }
+    fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        Some(BoxJet::partials(&self.0.eval(
+            BoxJet::<5>::variable(u, 0),
+            BoxJet::<5>::variable(v, 1),
+        )))
+    }
+    fn deep_is_costly(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_likely_cell_s_first_box_takes_the_deep_enclosures_before_it_is_halved() {
+    let f = Costly(Analytic::new([0.0, 1.2, -1.0, 2.0], Donut));
+    let a = approximate(&f, &aim(1e-6), &mut Budget::unlimited(), &Stop::new()).expect("fits");
+    let first = a.cells.first().expect("a cell");
+    let (u, v) = (
+        (first.uv.x_min(), first.uv.x_max()),
+        (first.uv.y_min(), first.uv.y_max()),
+    );
+    let span = |axis, t| {
+        a.surface
+            .knot_vector(axis)
+            .span(t, Approach::Above)
+            .expect("a span")
+    };
+    let cell = Cell {
+        u,
+        v,
+        spans: [span(ParamAxis::U, u.0), span(ParamAxis::V, v.0)],
+    };
+    // The cell's first box and the work of finishing it, on a fresh source each time.
+    let finish = |within: f64| {
+        let mut source = Certified::new(&f);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = source
+            .cell(&a.surface, cell, within, &mut budget, &stop)
+            .expect("measures");
+        let before = budget.used();
+        source
+            .tighten(
+                &a.surface,
+                cell,
+                &mut m,
+                within,
+                Effort::Decide,
+                &mut budget,
+                &stop,
+            )
+            .expect("measures");
+        (m, budget.used() - before)
+    };
+    // Its lead (3.0e-7) within the aim and its rank (1.46e-6, the cheaper enclosures') past
+    // it: the one box, re-bounded with the deep enclosures (one box, 2, and the source's deep
+    // enclosures, 2), closes within the aim, no point is read and no box halved.
+    let (m, work) = finish(1e-6);
+    assert!(m.lead <= 1e-6 && m.rank > 1e-6, "{} {}", m.lead, m.rank);
+    assert!(m.bound.value() <= 1e-6, "{}", m.bound.value());
+    assert_eq!(work, 4);
+    // Its lead past the aim: the first box is halved (two points read, two halves bounded).
+    let below = 0.5 * m.lead;
+    let (n, work) = finish(below);
+    assert_eq!(n.rank.to_bits(), m.rank.to_bits());
+    assert!(work >= 6, "{work}");
+}
+
+/// SD296: the fit's point at a corner two cells share is read once per fit, on the piece the
+/// knot vectors give it, so a cell's measure is the same bits whichever cell asked first; and
+/// that read overlaps the one on the other cell's piece (each holds the fit's point there, the
+/// fit being continuous across the knot line).
+#[test]
+fn a_shared_corner_reads_the_same_fit_point_whichever_cell_asks() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    let within = 1e-6;
+    let a = approximate(&f, &aim(within), &mut Budget::unlimited(), &Stop::new()).expect("fits");
+    let span = |axis, t| {
+        a.surface
+            .knot_vector(axis)
+            .span(t, Approach::Above)
+            .expect("a span")
+    };
+    let cell_of = |c: &CellBound| Cell {
+        u: (c.uv.x_min(), c.uv.x_max()),
+        v: (c.uv.y_min(), c.uv.y_max()),
+        spans: [
+            span(ParamAxis::U, c.uv.x_min()),
+            span(ParamAxis::V, c.uv.y_min()),
+        ],
+    };
+    // The first two cells: one column, the second above the first.
+    let (low, high) = match a.cells.as_slice() {
+        [x, y, ..] => (cell_of(x), cell_of(y)),
+        _ => panic!("two cells"),
+    };
+    assert_eq!(low.v.1.to_bits(), high.v.0.to_bits());
+    assert_ne!(low.spans, high.spans);
+    let measure = |order: [Cell; 2]| {
+        let mut source = Certified::new(&f);
+        source.refitted();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        order.map(|c| {
+            let mut m = source
+                .cell(&a.surface, c, within, &mut budget, &stop)
+                .expect("measures");
+            source
+                .tighten(
+                    &a.surface,
+                    c,
+                    &mut m,
+                    within,
+                    Effort::Tighten,
+                    &mut budget,
+                    &stop,
+                )
+                .expect("measures");
+            [m.rank, m.lead, m.bound.value()].map(f64::to_bits)
+        })
+    };
+    let [l1, h1] = measure([low, high]);
+    let [h2, l2] = measure([high, low]);
+    assert_eq!(l1, l2);
+    assert_eq!(h1, h2);
+    // The shared corner, read on the knot vectors' piece (the upper cell's) and on the lower
+    // cell's: both hold |F - S| there, so they meet.
+    let (u, v) = (low.u.0, low.v.1);
+    let mut source = Certified::new(&f);
+    let read = source
+        .at_point(&a.surface, (u, v), &mut Budget::unlimited())
+        .expect("reads");
+    let (iu, iv) = (Ivl::from(u), Ivl::from(v));
+    let s = a
+        .surface
+        .partials_over_piece::<0>(low.spans, [iu, iv], About::Origin)
+        .expect("encloses")
+        .point();
+    let mut g = f.eval(iu, iv);
+    for (x, y) in g.iter_mut().zip(s) {
+        *x = *x - y;
+    }
+    let other = norm(g);
+    assert!(
+        read.lo <= other.hi && other.lo <= read.hi,
+        "{read:?} {other:?}"
     );
 }

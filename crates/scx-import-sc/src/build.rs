@@ -65,7 +65,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -176,6 +176,10 @@ pub struct Built {
     pub index: Index,
     /// The faces whose geometry is their form.
     pub forms: Vec<FormFace>,
+    /// The faces (positions in the record) built on their exact kind whose side against
+    /// their form's normals was proved with a stated exception, each with what it left
+    /// unread ([`Kept::Exact`], row `PF2537`).
+    pub owed: Vec<(u32, Owed)>,
     /// The definitions kept as data.
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
@@ -425,6 +429,7 @@ pub fn build_as(
     let mut stored = Vec::new();
     let mut fitted = Vec::new();
     let mut turned = Vec::new();
+    let mut owed = Vec::new();
     for (fi, f) in body.faces.iter().enumerate() {
         let site = Site::Face(fi as u32);
         let sides = match uses.get(fi).map(Vec::as_slice) {
@@ -444,6 +449,9 @@ pub fn build_as(
         };
         let (surf, kept) =
             geom::surface(f, body.tolerance, budget, stop).map_err(|c| BuildError::at(site, c))?;
+        if let Kept::Exact { owed: o } = &kept {
+            owed.extend(o.iter().map(|&k| (fi as u32, k)));
+        }
         if let Kept::Form(why) = kept {
             forms.push(FormFace {
                 face: fi as u32,
@@ -583,6 +591,7 @@ pub fn build_as(
         draft,
         index,
         forms,
+        owed,
         stored,
         fitted,
         raised,

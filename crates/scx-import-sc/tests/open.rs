@@ -267,6 +267,18 @@ fn cone() -> record::Brep {
     b
 }
 
+/// Row `PF2537`: the cone's wall runs to its apex, where the cone has no normal; the side
+/// of its form against the cone is proved over the rest, and the piece at the apex it could
+/// not sign is recorded on the result, by face.
+#[test]
+fn a_walls_unread_piece_at_its_apex_is_recorded() {
+    let o = opened(&cone(), Trust::Exact).unwrap();
+    assert_eq!(o.owed, [(0, scx_num::cert::Owed::SingularPiece)]);
+    // A wall clear of the cone's apex owes nothing.
+    let o = opened(&cylinder(1.0, 1.0), Trust::Exact).unwrap();
+    assert!(o.owed.is_empty(), "{:?}", o.owed);
+}
+
 #[test]
 fn an_apex_the_record_passes_with_no_edge_is_a_collapsed_edge() {
     let o = opened(&cone(), Trust::Exact).unwrap();

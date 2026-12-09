@@ -48,11 +48,6 @@ struct Known {
 
 /// The bodies known to fail the check.
 const KNOWN: &[Known] = &[
-    Known {
-        case: "blend:blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1",
-        kinds: "TrimShape:Sharp",
-        row: "PF2137",
-    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).
@@ -73,15 +68,6 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
-    },
-    // #17595's corner joined with the slab 0.05 out: the corner's face 6 and the slab wall
-    // lie within the face's accuracy (9.13e-3) of each other beside the section's top vertex,
-    // and the wall's top edge is read as running inside face 6 (depth [9.137e-3, 2.76e-2]).
-    // Same volume as the pin; the pin's own result fails the check too (WideVertex 0.114).
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-d759922ea1cfd510#0",
-        kinds: "FacesCross",
-        row: "PF2547",
     },
     Known {
         case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",

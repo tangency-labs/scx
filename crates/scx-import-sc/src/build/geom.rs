@@ -34,14 +34,15 @@
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
-use scx_surface::{Cone, Cylinder, Offset, Plane, Procedural, Sphere, Surface, Torus};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_surface::{Cone, Cylinder, NormalSide, Offset, Plane, Procedural, Sphere, Surface, Torus};
 
 use super::BuildCause as B;
 use crate::record;
@@ -352,11 +353,16 @@ pub(crate) fn nurbs_surface(s: &record::Surface) -> Option<Result<NurbsSurface<3
 }
 
 /// How a face's surface came to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
     /// The record's own kind, built exactly (a form, where it had one, was proved on it by
     /// sampling and dropped).
-    Exact,
+    Exact {
+        /// What the proof of the kind's side against the form's normals left unread
+        /// ([`Owed::SingularPiece`], [`Owed::UnreadSpan`]; [`scx_surface::NormalSide`]):
+        /// empty unless one of its stated exceptions applied (row `PF2537`).
+        owed: Vec<Owed>,
+    },
     /// The face's form is its geometry, for this reason.
     Form(Why),
     /// The record's definition is the face's geometry, its form the definition's net, proved
@@ -422,30 +428,33 @@ pub(crate) fn surface(
         Ok(net(n))
     };
     let mm = Length::from_mm;
-    let exact = |s: Surface| -> Result<(Surface, Kept), B> {
+    let exact = |(s, owed): (Surface, Vec<Owed>)| -> Result<(Surface, Kept), B> {
         sampled_on(f, &s, allowance)?;
-        Ok((s, Kept::Exact))
+        Ok((s, Kept::Exact { owed }))
     };
     match &f.surface {
         S::Plane {
             origin,
             u_axis,
             v_axis,
-        } => exact(plane(*origin, v3(*u_axis), v3(*v_axis))?),
+        } => exact((plane(*origin, v3(*u_axis), v3(*v_axis))?, Vec::new())),
         S::PlaneThrough {
             origin,
             u_point,
             v_point,
-        } => exact(plane(
-            *origin,
-            p3(*u_point) - p3(*origin),
-            p3(*v_point) - p3(*origin),
-        )?),
+        } => exact((
+            plane(
+                *origin,
+                p3(*u_point) - p3(*origin),
+                p3(*v_point) - p3(*origin),
+            )?,
+            Vec::new(),
+        )),
         S::Cylinder { frame: fr, radius } => {
             let fr = frame(fr)?;
             let make =
                 |sense| Cylinder::new(on(fr, sense), mm(*radius), sense).map(Surface::Cylinder);
-            exact(natural(f, make).map_err(B::Surface)?)
+            exact(natural(f, make, allowance, budget, stop)?.map_err(B::Surface)?)
         }
         S::Cone {
             frame: fr,
@@ -460,7 +469,7 @@ pub(crate) fn surface(
                     Cylinder::new(on(fr, sense), mm(*radius_at_origin), sense)
                         .map(Surface::Cylinder)
                 };
-                return match natural(f, make) {
+                return match natural(f, make, allowance, budget, stop)? {
                     Ok(c) => exact(c),
                     Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
                 };
@@ -469,7 +478,7 @@ pub(crate) fn surface(
                 Cone::new(on(fr, sense), mm(*radius_at_origin), *half_angle, sense)
                     .map(Surface::Cone)
             };
-            match natural(f, make) {
+            match natural(f, make, allowance, budget, stop)? {
                 Ok(c) => exact(c),
                 Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
             }
@@ -477,7 +486,7 @@ pub(crate) fn surface(
         S::Sphere { frame: fr, radius } => {
             let fr = frame(fr)?;
             let make = |sense| Sphere::new(on(fr, sense), mm(*radius), sense).map(Surface::Sphere);
-            exact(natural(f, make).map_err(B::Surface)?)
+            exact(natural(f, make, allowance, budget, stop)?.map_err(B::Surface)?)
         }
         S::Torus {
             frame: fr,
@@ -490,7 +499,7 @@ pub(crate) fn surface(
                 Torus::new(on(fr, sense), mm(*major_radius), mm(*minor_radius), sense)
                     .map(Surface::Torus)
             };
-            match natural(f, make) {
+            match natural(f, make, allowance, budget, stop)? {
                 Ok(t) => exact(t),
                 Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
             }
@@ -511,7 +520,7 @@ pub(crate) fn surface(
                 forward: *forward,
             };
             match placed_quadric(f, &placed, allowance, budget, stop) {
-                Some(s) => exact(s),
+                Some(s) => exact(s?),
                 None => Ok((form()?, Kept::Form(Why::PlacedRevolution))),
             }
         }
@@ -660,15 +669,17 @@ const RIGID: f64 = 1e-9;
 /// import `analytic`), in the sense whose normal is the face's form's. `None` keeps the face
 /// on its form as before: a matrix that is no rigid motion (a mirror is one, the turning then
 /// runs about the placed axis reversed), a profile that is not a line, circle or spline, or a
-/// revolution that sweeps no quadric. The record's form is then checked on it ([`sampled_on`])
-/// as on any analytic label.
+/// revolution that sweeps no quadric, or a form whose normals are not proved to take one side
+/// against it ([`form_opposes`]). The record's form is then checked on it ([`sampled_on`])
+/// as on any analytic label; the surface comes with what the side proof left unread.
+/// `Some(Err)` is the side proof's budget or stop.
 fn placed_quadric(
     f: &record::Face,
     r: &Placed<'_>,
     allowance: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Surface> {
+) -> Option<Result<(Surface, Vec<Owed>), B>> {
     // Column-major: m[column][row].
     let [k0, k1, k2, k3] = *r.matrix;
     let col = |k: [f64; 4]| Vec3::new(k[0], k[1], k[2]);
@@ -747,18 +758,22 @@ fn placed_quadric(
         ends: None,
     };
     let allow = Length::from_mm(allowance);
-    let mut made = |g: &scx_surface::SweptCurve| -> Option<Surface> {
+    let made = |g: &scx_surface::SweptCurve, budget: &mut Budget| -> Option<Surface> {
         let (s, dev) = scx_surface::revolved(g, o, z, allow, None, &[], budget, stop).ok()?;
         dev.is_none_or(|d| d.mm() <= allowance).then_some(s)
     };
     // The record's normal is `S_u x S_v` of its own (u, v): the standard's (`S_angle x
     // S_profile`) where `v` is the profile's, the other way round where `forward`, which the
     // generator run backwards gives. A form, where the face has one, has the last word.
-    let s = made(&generator(r.forward))?;
-    if form_normal_opposes(f, &s) {
-        made(&generator(!r.forward))
-    } else {
-        Some(s)
+    let s = made(&generator(r.forward), budget)?;
+    // A side not proved keeps the form, as a revolution that is no quadric does.
+    match form_opposes(f, &s, budget, stop) {
+        Ok(Some(side)) if side.opposed => {
+            made(&generator(!r.forward), budget).map(|t| Ok((t, side.owed)))
+        }
+        Ok(Some(side)) => Some(Ok((s, side.owed))),
+        Ok(None) => None,
+        Err(e) => Some(Err(e)),
     }
 }
 
@@ -774,36 +789,94 @@ fn on(fr: Frame, sense: Sense) -> Frame {
 /// A record's form may run its parameters the other way round from the kernel's analytic uv
 /// (a cylinder's form with `u` along the axis and `v` around it has the inward normal), and
 /// there the kernel's surface takes [`Sense::Reversed`], so the loops as written bound the
-/// face and its sides stay on the record's. Read at the middle of the form's domain; a face
-/// with no form, or a form whose normal cannot be read there, keeps [`Sense::Forward`].
-fn natural<E>(f: &record::Face, make: impl Fn(Sense) -> Result<Surface, E>) -> Result<Surface, E> {
-    let forward = make(Sense::Forward)?;
-    if form_normal_opposes(f, &forward) {
-        make(Sense::Reversed)
-    } else {
-        Ok(forward)
+/// face and its sides stay on the record's. The side is proved over the face's extent
+/// ([`form_opposes`]); a face with no form keeps [`Sense::Forward`].
+///
+/// The surface comes with what the side proof left unread; `Ok(Err(e))` where `make`
+/// refuses the label's numbers (the caller's to map).
+///
+/// # Errors
+///
+/// [`B::FormSide`] for a form whose normals are not proved to take one side against the
+/// label's, unless it is off the label past `allowance` ([`B::FormOffLabel`], the cause the
+/// caller's check would name); the proof's [`B::Surface`] for budget and stop.
+fn natural<E>(
+    f: &record::Face,
+    make: impl Fn(Sense) -> Result<Surface, E>,
+    allowance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(Surface, Vec<Owed>), E>, B> {
+    let forward = match make(Sense::Forward) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
+    };
+    match form_opposes(f, &forward, budget, stop)? {
+        Some(side) if side.opposed => Ok(make(Sense::Reversed).map(|s| (s, side.owed))),
+        Some(side) => Ok(Ok((forward, side.owed))),
+        None => {
+            sampled_on(f, &forward, allowance)?;
+            Err(B::FormSide)
+        }
     }
 }
 
-/// Whether the face's form's normal at the middle of its domain points against `exact`'s at
-/// the foot of that point.
-fn form_normal_opposes(f: &record::Face, exact: &Surface) -> bool {
+/// Whether the face's form's normals point against `exact`'s natural normal or with it
+/// ([`NormalSide::opposed`]) over the face's extent (its domain within the form's), proved
+/// over the whole extent, not read at one point ([`scx_surface::normals_oppose`], row
+/// `PF2537`), with what the proof left unread; `None` where they are not proved to take one
+/// side: a form folded over its label, or one shorter than the allowance across and turned
+/// from it (the band `PF2065` met). A face with no form, or a form that is no NURBS surface,
+/// takes `exact` as it is: the record's parameters are then the label's own.
+fn form_opposes(
+    f: &record::Face,
+    exact: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NormalSide>, B> {
     let Some(Ok(n)) = f.nurbs.as_ref().and_then(nurbs_surface) else {
-        return false;
+        return Ok(Some(NormalSide {
+            opposed: false,
+            owed: Vec::new(),
+        }));
     };
     let d = n.domain();
-    let uv = Point2::new(0.5 * (d.x_min() + d.x_max()), 0.5 * (d.y_min() + d.y_max()));
+    let poles = Boundary::ALL.map(|b| n.boundary_collapsed(b, 0.0).unwrap_or(false));
+    let [[u0, u1], [v0, v1]] = f.domain;
+    let over = Extent2d::from_bounds(
+        u0.max(d.x_min()),
+        v0.max(d.y_min()),
+        u1.min(d.x_max()),
+        v1.min(d.y_max()),
+    )
+    .unwrap_or(d);
     let form = Surface::Nurbs(std::sync::Arc::new(n));
-    let p = form.point(uv);
-    let Some(nf) = form.normal(uv, [Approach::Above; 2]) else {
-        return false;
-    };
-    let Ok(foot) = exact.invert(p, None, None, &mut Budget::unlimited(), &Stop::new()) else {
-        return false;
-    };
-    exact
-        .normal(foot.foot().at, [Approach::Above; 2])
-        .is_some_and(|ne| ne.as_vec().dot(nf.as_vec()) < 0.0)
+    let over = to_poles(over, d, poles);
+    scx_surface::normals_oppose(exact, &form, &over, budget, stop).map_err(B::Surface)
+}
+
+/// `over` (the face's extent within the form's domain `d`) run on to each side of `d` that
+/// is a pole of the form (`poles`, in [`Boundary::ALL`]'s order). The side proof then reads
+/// the pole's mean-value form along that side, where the face's own side, a hair off the
+/// pole, has a normal too short to enclose (the pin's rim round tests trim a sphere's face
+/// `6e-8` and `1.1e-5` off its form's pole, row `PF2537`). Proving the side over more of the
+/// form than the face proves it over the face.
+fn to_poles(over: Extent2d, d: Extent2d, poles: [bool; 4]) -> Extent2d {
+    let (mut lo, mut hi) = (over.min(), over.max());
+    let (dlo, dhi) = (d.min(), d.max());
+    if poles[0] {
+        lo.x = dlo.x;
+    }
+    if poles[1] {
+        hi.x = dhi.x;
+    }
+    if poles[2] {
+        lo.y = dlo.y;
+    }
+    if poles[3] {
+        hi.y = dhi.y;
+    }
+    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap_or(over)
 }
 
 fn plane(origin: [f64; 3], u: Vec3, v: Vec3) -> Result<Surface, B> {
