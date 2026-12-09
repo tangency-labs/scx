@@ -72429,3 +72429,34 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
   newly built shifted cases: op cost vs the pin not measured.
 - retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
   `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
+## region-loops slice 1 as built (12-06, area-region-loops-1-1): PF2595, profiles drawn as the pin takes them
+
+- What: `scx_planar::Region::new` refused two profile shapes the pin's `prism::profile::check_regions` takes, both
+  from SolidCraft's tests on the pin: (a) a whole circle as one segment of a loop with other segments (a hook whose
+  opening touches the post: SolidCraft's profile finder joins the touching hole into the outer loop, as the pin's
+  `p2::join_touching_loops`); (b) a cubic or Bezier not proved to turn less than a half turn (an SVG outline's cubic
+  whose tangent sweeps past a half turn; `check_regions` asks only finite, ends apart).
+- New `Region::drawn(outer, holes, res) -> Drawn` (scx-planar `drawn.rs`): `Region::new`'s region, with (a) each
+  whole circle in a loop with others taken out as a loop of its own pinched at its seam (`Region::with_pinches`
+  proves the touch is that one point and the wedges do not interleave; the rest of the loop keeps its joint at the
+  seam exactly), and (b) each cubic or Bezier that is not a line or arc within the zone and not proved under a half
+  turn halved (`profiles::halves`, the existing `HALVINGS` bound, parts meeting exactly) until every part is proved.
+  `Drawn::given` maps each region segment back to the segment given (the circle, the cubic a part came from);
+  `Drawn::joins` marks the later parts of one cubic, so `extrude_joined` makes the cubic's one wall again (the
+  pin's one face per cubic). `Region::new` is unchanged: its contract (no pinches, segments as given) holds for
+  every existing caller; a caller drawing pin-style loops (SolidCraft's adapter) calls `drawn` and maps walls by
+  `given`.
+- Still refused, typed: a loop of circles only, a circle next to a circle, and a taken-out circle that bounds no
+  hole touching its loop (a lobe outward from the outer loop, an island in a hole): `CircleWithOthers` naming the
+  given circle; a pinch not at a circle's seam: `Touching`; a cubic with a cusp (no part holding it is proved):
+  `Degenerate::Turns` naming the given cubic. Every other error names the given loops and segments.
+- Pin mapping: `prism::profile::check_regions -> scx_planar::Region::drawn (partial: the outward lobe, which the
+  pin's loop holds as one face passing the vertex twice, is refused)`. Ledger row updated.
+- Tests: scx-planar `drawn_loops` (5: the hook region, area against the two-circle lens in closed form, pinch,
+  given/joins maps; a profile with nothing to redraw equals `Region::new`'s; circle refusals; the SVG cubics halved,
+  area 1353/20 by Green's theorem, every part cubic, two runs; the cusp refusal) and scx-make `drawn_profiles` (2:
+  the hook extruded 10, volume within 1e-9 of the closed form, full check one solid, 6 faces; the SVG outline
+  extruded 2, volume 1353/10 within 1e-9, 4 faces). None removed.
+- retries: none. slow-downs: none on existing paths (`Region::new` unchanged; `drawn` only adds the scan for
+  circles and turning cubics before it). sampled: none. solidcore bugs: none. pin-shape: none (the pin's joined
+  loop is held as scx's pinch, the scx idiom already used by `region_of_curves`).
