@@ -2349,6 +2349,8 @@ impl March<'_, '_> {
             let fr = frame(&st).ok_or_else(|| stalled(st.p, last_h.unwrap_or(0.0)))?;
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
+            // perf: one bisection of plane solves (about 30) per hairpin, where the turn bound
+            // is below the resolution (once in the scx-ssi, scx-boolean and scx-offset suites).
             // A turn tighter than a step at the resolution can follow (row PF2550): crossed in
             // two solved spans ([`Self::hairpin`]), decided from the curvature before any step.
             if bound < self.res
@@ -2375,6 +2377,10 @@ impl March<'_, '_> {
             // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
             // seed lies beside that last span: then halfway again, as to a node (PF1894).
             if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
+                // A crossing-corner end is joined only from within its node bound's reach (row
+                // PF2550): the pair of its arms the slope term pinches off turns back short of it.
+                // perf: up to log2(dist / cap) more halvings per corner arrival (49 on the slot
+                // pair).
                 if dist > h || (!self.arms_of(&t).is_empty() && dist > self.touch_cap(&t)) {
                     h = 0.5 * dist;
                 } else {
