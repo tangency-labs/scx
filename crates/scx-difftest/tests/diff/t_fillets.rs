@@ -2653,6 +2653,37 @@ fn the_grazing_near_straight_corner_joins_across_its_sharp_side_edges() {
     assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
 }
 
+/// Row PF2563 (`pt-127d6db721637f81`): the round's foot on a plane meets it at a smooth joint
+/// (F20/F21 along E39, F23/F24 along E42) whose pcurve on the plane runs through the plane's
+/// box, so the plane's band is a tube. Near the edge's end another edge of the plane meets the
+/// pcurve 40 degrees off in uv: the tube's box at the full width runs into that edge over more
+/// than an end run at every count, and the pairs were asked whole and refused (`Procedural`),
+/// warning the result. The narrow tubes, searched once no count proves the full width, clear
+/// it and tighten with the cut: the result checks clean, as the pin's does.
+#[test]
+fn a_round_foot_beside_a_shallow_edge_checks_clean_on_narrow_tubes() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-127d6db721637f81"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).unwrap_or_else(|l| panic!("{}", l.why()));
+    let doc = Document::default();
+    let settings = crate::proofs::settings(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap_or_else(|e| panic!("{}", landed(&e).why()));
+    let check_doc = Document::with_resolution(b.done.body.resolution());
+    let (v, _, rises) =
+        super::checks::checked_from(&b.done.body, &o.body, &b.done.changes, &check_doc);
+    assert!(rises.is_empty(), "{rises:?}");
+    assert!(matches!(v, scx_rig::check::Verdict::Clean), "{v:?}");
+}
+
 /// Row PF2075 (ruled 12-08), the pin's `a_round_split_by_rollover_ends_its_last_piece_at_a_
 /// closed_edge_s_seam` (#17016's hull, `pt-59fe43873425ae85`): the R1 round at the foot of a
 /// radius 6 boss on a loft whose top face's spline joints pass within the ball's reach. The
