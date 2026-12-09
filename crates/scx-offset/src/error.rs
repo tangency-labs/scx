@@ -10,6 +10,7 @@ use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
     VertexId,
 };
+use scx_check::Why;
 use scx_local::LocalError;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -543,6 +544,18 @@ pub enum OffsetError {
     Unsupported(OffsetUnsupported),
     /// The budget ran out before the offset's reach was decided.
     Exhausted,
+    /// The offset's result could not be shown free of two faces passing through each other:
+    /// the crossing search left the pair `a`, `b` (faces of the result, lower id first)
+    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, a
+    /// tangent meeting). Not a change of topology and not a spent budget as such (PF2490).
+    FacesUndecided {
+        /// The lower face of the result.
+        a: FaceId,
+        /// The higher face of the result.
+        b: FaceId,
+        /// Why the search could not decide the pair.
+        why: Why,
+    },
     /// A stage the executive builds on failed for a reason the offset does not name (the
     /// replacement's refusal or defect). A context frame: the cause through
     /// [`std::error::Error::source`].
@@ -709,7 +722,7 @@ impl OffsetError {
             Self::Unsupported(_) | Self::TubeFolds { .. } | Self::TubeNotCertified { .. } => {
                 ErrorKind::Unsupported
             }
-            Self::Exhausted => ErrorKind::Exhausted,
+            Self::Exhausted | Self::FacesUndecided { .. } => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -745,6 +758,7 @@ impl OffsetError {
             Self::AllOpen => "offset_all_open",
             Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
+            Self::FacesUndecided { .. } => "offset_faces_undecided",
             Self::Local(_) => "offset_local",
             Self::Round(_) => "offset_round",
             Self::Reblend(_) => "offset_reblend",
@@ -774,6 +788,20 @@ impl fmt::Display for OffsetError {
             Self::NoSolid => f.write_str("the offset leaves no solid"),
             Self::Unsupported(u) => write!(f, "offset not supported: {u}"),
             Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
+            Self::FacesUndecided { a, b, why } => write!(
+                f,
+                "faces {a} and {b} of the offset could not be shown not to cross: {}",
+                match why {
+                    Why::Exhausted => "the search's share of the budget ran out",
+                    Why::Precision => "the search cannot cut finer in floating point",
+                    Why::AtAllowance => "their depth is the allowance, to the search's width",
+                    Why::Enclosure => "a boundary could not be enclosed",
+                    Why::Tangent => "they leave an edge in one direction",
+                    Why::Contact => "they lie along each other",
+                    Why::TangentCorner { .. } => "they are tangent at a corner they share",
+                    _ => "the search could not settle it",
+                }
+            ),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
             Self::Stopped => f.write_str("stopped"),
             Self::WallTooThin { room, asked, .. } => write!(

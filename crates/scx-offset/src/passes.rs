@@ -147,7 +147,7 @@ pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &S
 
 /// `faces` deleted from `body`, the neighbours extended to close the gap; a gap that does not
 /// close is [`OffsetUnsupported::TopologyChanges`] naming `faces` and the `moved` faces.
-fn deleted(
+pub(crate) fn deleted(
     body: &Brep,
     faces: &[FaceId],
     moved: &[FaceId],
