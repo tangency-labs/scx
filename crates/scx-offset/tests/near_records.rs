@@ -122,9 +122,11 @@ fn a_sheet_recording_a_distance_inside_the_resolution_thickens_and_closes_the_vo
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
         sound(&made, &what);
+        // a face's rim records (its own, its edges' and vertices'): under research 98 (a1e) a
+        // face no longer reads a use bound its edge's record already holds
         let largest = made
             .faces()
-            .filter_map(scx_brep::Face::accuracy)
+            .filter_map(scx_brep::Face::rim_accuracy)
             .map(|a| a.length().mm())
             .fold(0.0, f64::max);
         // the records go along with the sheet's into the solid

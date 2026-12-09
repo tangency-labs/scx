@@ -57,9 +57,11 @@ fn sheet(s: NurbsSurface<3>) -> Reference {
 }
 
 /// The largest bound recorded on any use, edge or vertex of `b`, even inside its resolution.
+/// The largest rim record of `b`'s faces (a face's own, its edges' and vertices'): under
+/// research 98 (a1e) a face no longer reads a use bound its edge's record already holds.
 fn largest_record(b: &Brep) -> f64 {
     b.faces()
-        .filter_map(scx_brep::Face::accuracy)
+        .filter_map(scx_brep::Face::rim_accuracy)
         .map(|a| a.length().mm())
         .fold(0.0, f64::max)
 }
