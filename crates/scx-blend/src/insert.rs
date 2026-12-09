@@ -6685,6 +6685,7 @@ fn once_routed(
         stood: Vec::new(),
         held: Vec::new(),
         joined: Vec::new(),
+        planar: Vec::new(),
         stepped: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
@@ -6709,11 +6710,12 @@ fn once_routed(
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let joined = ins.joined.clone();
+    let planar = core::mem::take(&mut ins.planar);
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
-    crate::made_merge::across_shared_nets(&mut draft, &joined, &mut made, cx);
+    crate::made_merge::across_shared_nets(&mut draft, &joined, &planar, &mut made, cx);
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
@@ -7524,6 +7526,9 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
+    /// `plane_group`), each with its face's group: once per face that ends on it.
+    planar: Vec<(EdgeId, (usize, usize))>,
     /// Each smooth End's rib split where it crosses the wall of a step face in its cap's
     /// plane (the pin's `split_smooth_end_at_step_face`, [`Insert::step_wall`]): the rib's
     /// edge, now its piece outside the step face, and its piece on the step face. The round
@@ -7921,6 +7926,9 @@ impl Insert<'_> {
                             };
                             let id = self.shared(*vertex, None, rib)?;
                             self.joined.push(id);
+                            if let Some(g) = f.plane_group {
+                                self.planar.push((id, g));
+                            }
                             id
                         }
                         FaceEnd::Rounded { vertex, slot, rib } => {

@@ -151,6 +151,12 @@ pub struct BlendFace {
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
     /// place (or a far edge's read along its edge) the other way.
     pub(crate) against: bool,
+    /// The planar group the face is a member of (row `PF2540`): `(chain, group)`, where
+    /// [`Blend::exact`](scx_surface::blend::Blend::exact) proves every member of a group
+    /// of a chain's faces on one pair of plane supports ([`groups`]) lies on one plane. Each
+    /// member is built on that one plane, and insert merges the faces across their Join ribs
+    /// by this key (keyed by construction, as a shared net is by its `Arc`).
+    pub(crate) plane_group: Option<(usize, usize)>,
 }
 
 impl BlendFace {
@@ -1391,7 +1397,7 @@ pub(crate) fn chain_faces(
             owes: false,
         });
     }
-    let mut built = groups::shared(body, &mut items, tol, fit, res, budget, stop)?;
+    let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
     for (item, slot) in items.into_iter().zip(&mut built) {
         let groups::Item {
             run,
@@ -3738,6 +3744,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 
@@ -3856,6 +3863,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 
@@ -6299,6 +6307,7 @@ impl Ctx<'_> {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
             against: false,
+            plane_group: None,
         })
     }
 }
