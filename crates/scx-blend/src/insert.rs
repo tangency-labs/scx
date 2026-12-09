@@ -10282,9 +10282,14 @@ impl Insert<'_> {
             };
             let over = r.over();
             let stop = self.stop;
+            // the rail's end meets the edge within reach of the edge itself: a foot past the
+            // edge's end is the nearer end's (an end on the seam's vertex read an ulp past it
+            // is on the seam, row PF2471)
             let mut meets = |t: f64| -> Result<bool, InsertError> {
-                let d = foot_on(&curve, &interval, r.curve().point(t), budget, stop)?;
-                Ok(d.is_some_and(|d| d <= self.reach))
+                let p = r.curve().point(t);
+                let inv = invert_on(&curve, &interval, p, budget, stop)?;
+                Ok(inv
+                    .is_some_and(|inv| curve.foot_within(&interval, p, inv).distance <= self.reach))
             };
             if meets(over.min())? || (both && meets(over.max())?) {
                 continue;
