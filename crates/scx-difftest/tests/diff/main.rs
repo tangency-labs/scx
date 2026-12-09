@@ -32,6 +32,7 @@ pub mod pin_extent;
 pub mod pin_got;
 pub mod pin_record;
 pub mod pin_truths;
+pub mod proofs;
 pub mod sampled;
 pub mod solvers;
 pub mod t_algo;

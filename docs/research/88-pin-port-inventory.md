@@ -69973,3 +69973,150 @@ work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
 - Tests: scx-check `cross::corner::tests::a_curved_edge_s_halves_bound_its_distance_where_its_box_holds_the_vertex` (new: a quarter circle of radius 10 whose box holds `(5, 5)`; halves read the distance to within a factor of two, never past `10 - 5 sqrt 2`) and `halving_an_edge_within_want_stops_within_a_factor_of_two` (new: a vertex 1 from the arc, `want` infinite, depth 64: ends, and reads within `[0.5, 1]`).
 - Cost (ssi-contact-8, side-channel counters in `cap` and `split_lower`, not committed; full rig `t_rig::rig_corpus_progress`, one run at a time on one build host): main c736859840: 4,325 cap calls, 34,136 edge box reads, no halving. Slice 2 as first built (cdf09ddcaf): 1,816 caps split 4,240 edges, `split_lower` read 4,187,392 boxes, at most 325,972 in one cap, 79 caps over 10,000. With the factor-of-two stop (this tip): the same 1,816 caps and 4,240 edges, 26,832 boxes (6.3 an edge), at most 116 in one cap, none over 1,000. Box reads in caps 34,136 -> 60,968 against main (+26,832, +79%), each one `enclose_over` of a curve piece and one box distance. Rig verdicts identical on all three (914 results: 871 clean, 41 warned, 2 fail).
 - sampled: none. retries: none. slow-downs: +26,832 certified box reads over the rig's 4,325 caps (+79% of the caps' box reads; at most 116 in one cap), counted, not timed; `// perf:` at `split_lower`. solidcore bugs: none. pin-shape: none.
+## certify-rim-corner-1 slice 1 as built (12-06, area-certify-rim-corner-1-1): PF2521, one vertex on both knot lines
+
+Beyond the pin: the pin's march (surface_intersector p1/p2) sets no vertices at knot lines (only
+the #18488 C0 corner) and fits its curves to sampled points, so it has no construction for this
+corner. Ruled 12-09 (b), for review.
+
+**Cause of the no-bar breakage (CKC1-1's option (a)).** A probe build without slice 1's bar showed
+the failing spans are not 1e-11. 3779-chamfer-all-spline-spans#3: six `beside` pairs at the
+chamfer's box corners, spans 1.26e-8 to 2.77e-8, the two points straddling z = 9.9 by 4.3e-9 (the
+surfaces' own join gap), so the chord tilts about 43 degrees off the tangent; pcurve radius
+1.2e-5 to 1.7e-5 against the check's 1e-4 (TrimShape:Sharp). pt-e751d810366c7e39: two pairs at the
+cross hole's fold, (11, +-1.07e-10, +-2.5), span 2.1e-10; the points' rounding over that length
+tilts the chord about 1e-5 rad, curvature about 5e4 (CurveShape:Radius). The checks are right: a
+Hermite span whose length is near its ends' point accuracy has no meaningful direction, so two
+vertices closer than the resolution make a kink. Slice 1's bar kept them out of the corpora only by
+where the moves fell.
+
+**Fix.** In `certify`'s Knot arm, an inner vertex (no node, no turn) already on exactly one knot
+line that a solved cut lands within the resolution of is re-solved on both lines
+(`March::on_both_lines`): its parameters put on each line, the two free ones (one along each line)
+solved by Gauss-Newton to the nearest points of the two surfaces, its point their middle, from its
+own parameters with the cut's coordinate set. Only a step that brings the points nearer is taken,
+so the gap ends no wider than the plain move; the steps stop as `correct_to`'s do. The vertex is
+used where its gap meets the corrector's own bar for a solved vertex (`0.25 * min(aim, tol) * sin`,
+floor 16 eps of the size, as `correct_to`'s `gtol`); otherwise slice 1's handling stands (the move
+under the bar, or `beside` above it). The residual gap is read by the spans' residual and distance
+tests through the vertex's end terms, as the moved-parameter case. No new constant, no retry: the
+route is the ruling's condition on the solved vertex.
+
+**Results (WIP, not ready).** pt-062092aada2c187e on the power-form branch (ckc1-power, with
+slice 1 and this slice): built certified (`built -`), was `built w=100673 owed=RibTrace` with
+slice 1; Full check no fail (1 warning). On main: fillets corpus (121 s) and booleans pin tests
+(45 s, pt-e751d810366c7e39 included) land as their count files; but fillets pin tests land worse
+on pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0 (`built -` -> `w=119938 owed=RailMeetings`).
+There the re-solve fires 12 times, every time accepted with a gap of 0 to 2.5e-12 (moves 2.6e-11,
+2.8e-9, 5.7e-8), so the vertices are good; the cause of the RailMeetings concession downstream is
+not found yet. The rig was not run to the end.
+## certify-rim-corner-2 slice 1 as built (12-06, area-certify-rim-corner-2-1): PF2521, the RailMeetings concession found
+
+Continues certify-rim-corner-1 slice 1 (same branch, rebased). **Cause.** On main with the
+re-solve, pt-062092aada2c187e#0 and pt-bac8e6ead49a6121#0 went `built -` -> `w=119938
+owed=RailMeetings`. A probe (side-channel prints in `touch::meetings` and `Curve::proved_places`,
+hook on vs off in one build) showed one pair, the rails of chains 2 and 3 face 0 on the support
+z = 30, meeting at the corner (-6.4913, -6.4913, 30): with the hook `proved_places` proved nothing
+and `judge` found no meeting, so the pair was left open (`Met::open`) and owes RailMeetings. Without
+it the pair has one place, at the shared end. The re-solved knot-line vertex puts the rail of chain 3
+on [-2.4e-19, 1] (was [-2.1e-10, 1]) and chain 2's on [3, 4] (was [3 - 2.1e-10, 4 - 1e-11]); the
+rails are cubic splines with triple knots (C0 joints), one at 0. `hull_breaks` cuts at that knot, so
+the leaf [-2.4e-19, 6.1e-5] has a first hull piece of no length, whose differences are within the
+rounding, and `Curve::tangent_cone` returned `None` for it (as for any NURBS piece with such a
+difference). The re-solve is right (its vertex is on the knot to 2.4e-19); the fault was in the cone.
+
+**Fix** (scx-curve `Curve::tangent_cone`). A circle or ellipse piece a rounding past a quarter turn
+already takes its end tangents. A NURBS curve's end piece all of whose differences are within twice
+the rounding is now one point with the knot: it is left out, and its spread plus twice the rounding
+is added to the rounding (so the cone's ends stay within the rounding of the exact ones, and chords
+from its points are widened as a rounded point's). Its own tangent (across a knot the curve may
+turn at) is not held; that only matters for two points closer than the rounding, which are one
+point. Only a cone that was `None` before can change (such a piece always made it `None`).
+
+**Results.** Both cases `built -` again (the count file as on main). fillets pin tests, fillets
+corpus, booleans pin tests and the rig land as their count files (local runs on the branch).
+Cost (instructions:u, one pinned core, best of 3, the filtered fillets pin-test run including the
+harness; no op-only split): pt-062092aada2c187e 41,455,324,336 (main) -> 41,407,352,542 (-0.12%),
+pt-bac8e6ead49a6121 41,459,973,175 -> 41,418,315,808 (-0.10%).
+
+Test: scx-curve `places::a_spline_that_starts_a_rounding_before_a_knot_still_meets_at_its_end`
+(degree 1 and 3 splines turning a quarter at knot 0, started at -2.4e-19 and -1e-19, turned and
+unturned frames: the cone is the second leg's, a line ending at the knot meets it at the shared end
+only, and the cone across the knot still holds the quarter turn; fails without the change).
+
+**The re-solve's failed-solve path.** Where `on_both_lines` returns `None` (gap past the
+corrector's bar, a second line, the cut's own family), `joined` is `None` and the match falls through
+to slice 1's arms unchanged (`beside` with its `moved` bar, then the end moves): the same code and
+order as main. It is a decision on the solved vertex (ruling 12-09 PF2521, "past aim keeps slice 1's
+bar"), declared below as a fallback shape. On the two cases all 12 re-solves are accepted.
+
+sampled: none. retries: certify.rs Knot arm, `on_both_lines` `None` -> slice 1's handling (a
+fallback shape after a solve, per ruling 12-09 PF2521; not tagged, see the report). slow-downs: none
+measured (the two cases -0.10% and -0.12%); added work: one Gauss-Newton solve per knot cut within
+the resolution of a lined vertex, and a spread scan of the two end pieces per NURBS `tangent_cone`
+(a handful of points). solidcore bugs: none. pin-shape: none.
+
+## certify-rim-corner-3 slice 1 as built (12-06, area-certify-rim-corner-2-1): PF2521, a re-solve falls through only on a decided answer
+
+Continues certify-rim-corner-2 slice 1 (same branch, rebased on main). Ruling 12-09 (PF2521 knot-arm
+fallthrough, as amended): in certify.rs's Knot arm the re-solve of a lined vertex on a second knot line
+may fall through to slice 1's handling only on a decided answer; a solve that did not converge refuses
+by name. `on_both_lines` now returns `Result<Join, SsiError>`:
+- `Join::Both(vertex)`: the gap left meets the corrector's bar for a solved vertex (as before).
+- `Join::Apart` (falls through to slice 1's arms, PF2507's `beside` bar first): decided only (a) by
+  structure: the cut is on the vertex's own line family (two lines of one family never meet), or the
+  vertex is already on two lines (a third leaves one free coordinate for three equations); or (b) by a
+  converged solve with the gap past the bar. Converged means the last step taken was at the rounding of
+  the parameters (`4 eps (max |param| + 1)`, the corrector's stop), or the gap's gradient along both free
+  coordinates is within its rounding (`|c_i . d| <= |c_i| 16 eps reach`, the corrector's floor): the
+  nearest points of the two lines.
+- `Err(SsiError::Uncertified { at: v.p })`: any other end (a singular or diverging Gauss-Newton step, a
+  step off the surfaces, a failed evaluation, no normal or frame at the vertex). Before, all of these
+  returned `None` and fell through.
+
+Tests: `certify::tests::a_second_knot_line_joins_only_on_a_decided_answer` (ball and plane, the lines'
+crossing 0.47 d off the ball: d 1e-9 joins, 1e-7 (past the bar, inside the resolution: PF2507's band)
+and 1e-5 fall through as converged; the cut's own family falls through), and
+`certify::tests::a_second_knot_line_solve_that_stops_short_refuses` (two planes whose knot lines both
+run along y: the system is singular at a start whose points differ along y, so the solve stops short
+and refuses `ssi_uncertified` at the vertex). PF2507's test is unchanged and passes. Removed: none.
+
+Results (local, branch tip on main 21623a3f): t_rig (full), fillets pin tests, fillets corpus and
+booleans pin tests land as their count files. A side-channel count (prints, not committed) over those four
+runs: 763 re-solves joined (`Both`), 1 converged fall-through (booleans pin tests, gap 5.0e-6 at res 1e-5,
+past the bar, gradient within its rounding), 0 structural fall-throughs, 0 refusals: no case reaches the new
+refusal. Cost (instructions:u, one pinned core, best of 3, the filtered fillets pin-test run including the
+harness; no op-only split): pt-062092aada2c187e 41,425,647,266 (main) -> 41,379,999,340 (-0.11%),
+pt-bac8e6ead49a6121 41,434,462,742 -> 41,390,950,086 (-0.10%).
+
+sampled: none. retries: none (the fall-through after a converged solve is a decided answer, ruling 12-09 as
+amended; an unconverged solve now refuses instead of falling through). slow-downs: none measured (-0.10%,
+-0.11%); added work: one gradient check after a solve that ends past the bar (two dot products).
+solidcore bugs: none. pin-shape: none.
+
+## fast-mode-5 port slice 2 as built (12-06, area-fast-mode-5-2): fast mode's dual-mode gate (PF2484)
+
+The corpus drivers whose operations reach a Defer site (booleans and the boolean pin tests, rig,
+fillets and its pin tests, bt and side, blend replay) take their settings from
+`tests/diff/proofs.rs`: `SCX_DIFFTEST_PROOFS=defer` runs their operations under `Proofs::Defer`,
+unset or `prove` under Prove (any other value panics, so a misspelt step cannot pass as Prove). The
+check is the caller's and is not touched. CI's new `fast` job runs every progress test
+(`test(/_progress$/)`) so, against the count files blessed under Prove: a pass is the same outcome,
+topology, verdict and refusal for every case, each value within its closed form's tolerance. It runs
+on main (to show drift) and on branches with `fast-mode` in the name (which it gates), apart from the
+main gate, on `difftest`'s build disk read-only. Unlike fast-mode-4's measurement this follows the
+callers' own proofs: only a caller passing `cx.settings.proofs` defers (the Boolean, the blend nets,
+spline_body, sweep_drum, snap), as an app's Fast call would. Test:
+`proofs::a_drivers_settings_are_the_default_but_budget_and_proofs`,
+`proofs::the_defer_known_list_names_each_case_once_with_its_row`. Removed: none. First run (CI, the fast
+job): 6 cases land worse under Defer, all in the fillet sides, listed in `proofs::DEFER_KNOWN` under
+PF2539 (Defer changing decisions on blend nets; the gate fails on one that stops landing worse):
+built to refused, fillets_bt 20980-...-crease-r2#8 (blend_mitre) and fillets_pin_tests
+pt-0157961e8bbe9232#0, pt-62d2bfdbe5ba0d1b#0 (blend_corner_solve); built but worse, pt-062092aada2c187e#0
+and pt-bac8e6ead49a6121#0 (owing RibTrace) and fillets_bt 20516-fillet-slot-floor-under-a-rim-round-r2-5#10.
+booleans_corpus, pin_tests_booleans, rig_corpus, fillets_corpus and blend_replay pass under Defer as
+under Prove. CI time: see the
+slice report (one more 32 vCPU job on fast-mode branches and main only; other branches and the gates
+run no more).
+sampled: none. retries: none. slow-downs: none in the kernel (test harness and CI only). solidcore
+bugs: none. pin-shape: none.
