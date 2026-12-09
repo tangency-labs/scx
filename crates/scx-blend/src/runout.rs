@@ -572,6 +572,16 @@ fn crossing_owing(
     };
     match past_far {
         _ if on <= reach => Ok((t, false)),
+        // on the curve itself past the far end, where that end is a seam's vertex and the
+        // point lies on the edge continuing `e_k` across it: the rail ends on that next piece
+        // of the same two faces (the pin's `calc_rail_int_edgeuse` continued by
+        // `side_edgeuse_across_seam_vertex`, the fork's 63c7962; row PF2423), which insert
+        // re-ends there, as for a trace that left its face there
+        Some(own)
+            if own <= reach && on_side_chain(body, ek.id(), v, &[p], reach, budget, stop)? =>
+        {
+            Ok((t, false))
+        }
         // on the curve itself, past the far end
         Some(own) if own <= reach => Err(Missed::PastFar(t)),
         // row NG4 (#23675): a rail nearest the edge inside it, short of it: the edge dips
@@ -579,6 +589,48 @@ fn crossing_owing(
         None if touches => Err(Missed::Crest(t)),
         _ => Err(Missed::NoCrossing),
     }
+}
+
+/// Whether one of `ps` lies within `reach` of an edge that continues side edge `x` at `v`
+/// across seams' vertices, inside that edge's interval ([`crate::chain::side_chain`]; the
+/// pin's `calc_rail_int_edgeuse` continued by `side_edgeuse_across_seam_vertex`, the fork's
+/// 63c7962): a seam is the surface's parameterisation, so a rail end past `x`'s far end
+/// there is on the next edge of the same two faces.
+pub(crate) fn on_side_chain(
+    body: &Brep,
+    x: EdgeId,
+    v: VertexId,
+    ps: &[Point3],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let Ok(steps) = crate::chain::side_chain(body, x, v) else {
+        return Ok(false);
+    };
+    for s in steps {
+        let Some(EdgeShape::Curve { curve, interval }) =
+            body.edge(s.next).map(scx_brep::Edge::shape)
+        else {
+            return Ok(false);
+        };
+        for &q in ps {
+            let foot = match curve.invert_within(q, None, budget, stop) {
+                Ok(inv) => *inv.foot(),
+                Err(CurveError::Exhausted(e)) => return Err(Missed::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(Missed::Stopped),
+                Err(_) => continue,
+            };
+            let mut at = foot.at;
+            if let Some(per) = curve.domain().period() {
+                at += per * ((interval.mid() - at) / per).round();
+            }
+            if foot.distance <= reach && interval.contains_value(at, 0.0) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A tangent seam's curve as it continues past its edge (row PF1602, pin #17723): a line, a

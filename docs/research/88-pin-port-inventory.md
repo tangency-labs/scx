@@ -66491,6 +66491,36 @@ where the boxes leave a face unproved: a fixed order, not a retry after a refusa
 NURBS or procedural face or NURBS edge the boxes do not prove (one Bezier extraction and `((p+1)(q+1))^2 / 2` interval
 products per patch); counts in the slice report. solidcore bugs: none (the pin is loose, not wrong: it answers
 undecided). pin-shape: none.
+## repin-fillet-gaps-19 slice 1 as built (12-06: grazing rule, PF2423, ball offset dropped)
+
+Branch `area-repin-fillet-gaps19-1`. Carries repin-fillet-gaps-14's grazing commit and -16's 12-09 amendment (rulings
+12-08 and 12-09 on grazing touches), rebased on main, and fixes their blocker PF2423.
+
+- Grazing rule (`scx_blend::trace`): a rail foot read outside its face but within the tolerance (and the edge's accuracy)
+  of a boundary edge is held on the face, undecided (`Tracer::held_on_face`, `Track`, `Held`). A rail that returns
+  onto the face without being certified past the tolerance touched the edge and runs on; one later certified past it is
+  bracketed back from the last foot read on the face and solved at the true crossing, the leg cut there. A foot still
+  held at the leg's limit is bracketed as an exit.
+- PF2423 (`mixed_end_overflow::tilt_20_seam_over_the_rim_builds_at_the_named_radius`, r 0.262514174 and 0.2625): under
+  the rule the wall rail is held through its near-tangent pass over the rim and runs out. `runout::crossing` found the
+  first crossing (y -0.01487) on side edge 17's curve past its far end, a seam's vertex, and read it `PastFar`, so the
+  End was refused `OverflowsSideEdge` (fits 0.262504174). The pin continues `calc_rail_int_edgeuse` across the seam's
+  vertex (`side_edgeuse_across_seam_vertex`, `side_edge_chain_to`, the fork's 63c7962); scx did so only where the trace
+  left its face (geom's `PastFace` check). One helper, `runout::on_side_chain` (moved from geom's
+  `ends_across_seams`), now serves both: a past-far crossing on the next piece of the same two faces is the rail's end.
+  The round builds at the pin's volume as before the rule. No exemption, no allowance.
+- Tests: `tests/grazing.rs` (closed forms on a notched slab): a notch dipping `TOL/2` past the cap rail is a touch (the
+  rail runs on to the slab's end); one dipping 0.05 is left at its first crossing `x = 7 - sqrt(4d - d^2)`. The
+  mixed_end_overflow tests cover PF2423.
+- Gap (row PF2434, tier P): the hold applies only below the exit search's cell resolution. On the notched slab (trace
+  TOL 1e-4) dips of 3e-6 or less stay a touch; dips of 1e-5 to 5e-5, within the tolerance, are still exits, because
+  `first_exit`'s `UvSide::Outside` cell brackets before any foot in it is read against the tolerance. Not changed here.
+- Ball offset (repin-fillet-gaps-11/-16, SD238/SD239) dropped, not carried: op-only instructions:u (blend alone, best
+  of 3, one pinned core) main vs the ball offset on the mitre-seam cases: pt-2b540f49 34.63G -> 47.15G, pt-c8f98506
+  34.58G -> 46.75G, pt-0de850a5 22.26G -> 19.16G, pt-79376c50 40.28G -> 42.93G (+18% in all) since main's closed-form
+  `closed::mitre` run. SD238/SD239 stay open (main about 35x the pin there).
+- sampled: none. retries: none. slow-downs: none measured on the touched cases (the rule's held-foot reads are the old
+  `along_boundary` reads, without its second inversion). solidcore bugs: none.
 
 ## repair-cusps-5 slice 1 as built (12-06, area-repair-cusps5-1): PF2083 the trim sync takes the next fit past a sharp one
 
