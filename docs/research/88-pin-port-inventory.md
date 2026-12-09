@@ -72688,6 +72688,142 @@ round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_ri
   result and a restrict per folding face, not measured vs the pin. sampled: the fold verdict is nurbs_health's
   (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
   (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
+## bool-pin-gaps-7 port slice 2 as built (12-06, area-bool-pin-gaps-7-2): stage 2 reads a NURBS face's PF907 plane or cylinder (PF2242; remainder PF2538)
+Truth: pin test calls pt-2140cdd3a4a96456 (and pt-6c290c44, pt-baf1329a, pt-cc442c30, same family) subtract a tool
+whose face 3 is a twisted skin all the way round, within 3.4e-8 of the r = 6 cylinder that is the block's bore
+(read sense reversed); the pin builds them (pt-2140 [6,23,19], 1087.3944835271066). scx refused at stage 2:
+`Nurbs{operand 1, Face(3), EdgeSurface}`, the general curve-net intersector on the skin.
+- scx-boolean `contact::ef`: a NURBS face that `reading::read` proves a plane or a cylinder (PF907, within
+  `Resolution::approx`) is read as that surface, as stage 4 reads it: the hits are taken on the surface read over its
+  box (`Reading::over`), the reach widened by the proved gap (as a procedural face's net, BO32), and each point hit's
+  uv is the net's foot (`surface_foot`) so the uv tests, the boundary tests and `On::Face` stay in the face's own uv.
+  Spans carry `reach + gap`. `Readings::of` reads each face once per operation; the map goes on in `Interference`
+  (`readings`) and stage 4 starts from it, so no face is recognised twice. `wire_cuts` keeps its own. Ledger: no
+  pin function maps (the pin builds the skin as its revolution when made); no rows moved.
+- Count files: booleans pin tests, four rows `unsupported pin=built nurbs` -> `unsupported pin=built ssi_pair`
+  (pt-2140cdd3, pt-6c290c44, pt-baf1329a, pt-cc442c30); booleans corpus and rig count files unchanged (blessed).
+- Remainder, PF2538 (tier P): stage 4 then has the skin and the bore coincident over the whole band (read pair:
+  `Coincident`, three rectangles in the cylinder's uv, two of them seam slivers), and `own_uv` -> `round_pieces` ->
+  `round_uv` returns `None`: the twisted net's iso lines are not the cylinder's (`turned_net`), so a rectangle in the
+  cylinder's uv has no straight-sided polygon in the net's uv; the general intersector then refuses `Unresolved` on
+  the coincident band. Design notes for it: (a) curved sides: walk each rectangle side into the net's uv as a fitted
+  or exact pcurve (the side is a helix-like curve there), which needs the shared-region polygon to carry curved
+  sides through stage 4's region split; exact where the twist is an affine reparametrisation of the angle, sampled
+  otherwise; (b) `SharedRegion::InBothFaces`: the whole band is coincident and both faces are bounded by their own
+  rims, so the region need not be drawn in the net's uv at all, only proved to cover both faces; smaller and exact, but only where the coincidence covers both
+  faces whole, which holds here (z 0..10 on both). (b) first, (a) where a part band is met.
+- Tests: scx-boolean `edges_piercing_a_wall_read_as_a_cylinder_meet_it_on_its_net` (a can written as NURBS against a
+  block whose long edges pierce the wall off the net's knots; common either order and cut, closed form
+  `r^2 (sqrt 3 / 4 + pi / 6)(h - 2)`). Removed: none.
+- Cost: booleans corpus + booleans pin tests progress (instructions:u, one pinned core, one test thread, same host):
+  9029.6G -> 9618.6G (+6.5%, one run each, run side by side on two pinned cores), outcomes unchanged but the four
+  rows above. The added work is stage 2 recognising every NURBS face an edge-face test reaches (stage 4 recognised
+  only faces whose pairs got past the closed forms and `apart`), most of which read as neither, plus one net foot
+  per point hit on a read face; not profiled further. A slow-down, declared (SD row asked).
+- retries: none. slow-downs: booleans corpus +6.5% instructions: one `recognized` per NURBS face an edge-face test
+  reaches (was per face a stage-4 pair reached; now shared), one net foot per point hit on a read face. sampled: none. solidcore bugs: none. pin-shape:
+  none.
+
+## bool-twisted-coinc-1 design (12-06, PF2538): coincidence on a net read round a cylinder that cannot be walked
+
+**Case.** pt-2140 (and pt-6c290c44, pt-baf1329a, pt-cc442c30; pin test controlled_sweep.rs
+`opposite_axial_twists_cut_a_profile_touching_the_cylinder`): the bore b0 f0 (cylinder r 6, z 0..10) against the
+tool's arc wall b1 f3, a skin twisted past a whole turn, read as that cylinder (PF907, gap 3.4e-8). The closed form
+answers `Coincident`, its rectangles in the cylinder's uv over the boxes (the read box is the whole turn, since the net
+is not `open`); `round_uv` returns `None` because the net has no periodic direction and its iso lines are not the
+cylinder's, and the pair went on to the general intersector, which refused.
+
+**What the pin does.** Its sweep keeps a wall that turns `MOST_TURN` (a turn less 0.2 rad) or more as a B-spline
+(skin_round_walls.rs), so this wall is never a cylinder there. The pin finds the surface pair coincident, splits the
+faces along the edges imprinted on each other, and matches a split face to the other side's by its edge set and one
+interior point dropped within the approximation tolerance (`face_face_coincidence`). The region is outlined by edges
+and placed by a point.
+
+**Options.** (a) Curved sides: map the rectangle's sides into the net's uv by inversion. Rejected: the rectangle is
+the boxes' overlap, not the faces' (the net covers 40 degrees at each height of a whole-turn box), so it would need a
+curved-polygon clipper against the net's helical image, crossing the cylinder's seam and folding, with no chord
+certificate; its non-convex results break the readers that assume a convex polygon (the guard's `across`, the
+centroid in `same_sense`, `has_width`), and no reader takes the outline from the polygon anyway. (b) A
+`SharedRegion::InBothFaces` region: chosen.
+
+**Design (b).** Every reader of a coincidence (`same_sense`, the guard, `has_width`, classify, sections, given) reads
+only the faces, the sense and points; the outline is stage 2's lying pieces (the module doc of faceface). So:
+- `reading::walkable` (the three checks `round_uv` made: one periodic direction round the axis, `turned_net`,
+  `walk_told`) is asked up front in `round_pieces`, from the net's shape, before any walk.
+- A net that is not walkable takes `faceface::in_both`: the middles of an 8 x 8 lattice over each face's own uv box
+  (the shared loop of `same_sphere`, now one helper with a foot closure), each proved inside its face
+  (`contains_uv`), its foot on the other face within the pair's widened reach (`surface_foot`), proved inside that
+  face; at most four points. The closed form proved the two surfaces one within the coincidence, so each such point
+  is in the shared region. `Answer::in_both` carries it (`met` is then `Empty`); `Found::read` adds it, so the pair
+  takes the read branch with its widened reach and film.
+- No lattice point inside both: refused `Nurbs{RoundOverlap}` on the read face, never handed to the general
+  intersector (that would be a route after a failure).
+- `Intersection::Mixed` stays as it was (its overlap is partly bounded by curves the closed form placed, so points
+  inside both faces are not all in its coincident part); two read nets stay the general intersector's.
+- Adversarial sub-review (separate Opus agent, given the code): agreed (b), asked for the up-front route, the widened
+  reach and film, the shared helper, Mixed left alone, and no silent drop when no point is found. Its suggestion to
+  decide the no-point case from stage 2's spans (no spans: the faces are apart) is left for a case that needs it.
+
+## bool-twisted-coinc-2 port slice 1 as built (12-06, area-bool-twisted-coinc-2): PF2538 and PF2242 slice 2 land together
+PF2538 (bool-twisted-coinc-1 design above) and PF2242 slice 2 (bool-pin-gaps-7 slice 2 above) on one branch, with the
+PF2242 ruling's refinement:
+- scx-surface `net_crossing` (new, `net_crossing.rs`): the crossing of a curve with a NURBS net near a given `(t, uv)`,
+  certified: Newton on `F = S(u, v) - C(t)`, then Krawczyk's test (`scx_algo::krawczyk_region`) over a box about the
+  root, `F` and its columns enclosed by `partials_over_continued` and `Curve::enclose_derivs_over`. Answer: the box's
+  middle (`t` taken to the interval's end where the box holds it), the curve's point there and the box's reach in space
+  as the bound. `None` where Newton does not settle, the system is singular (tangent), the box lies past the interval or
+  is not proved; nothing else is tried.
+- scx-boolean `contact::ef`: a crossing hit on a NURBS face read as a plane or cylinder (PF907) is only located by the
+  reading; it is refined onto the net by `net_crossing` from the reading's `t` and the net's foot. An unproved crossing
+  is refused `Nurbs{EdgeSurface}` by name; one proved within roundings of the edge's end is at that end. A hit at the
+  edge's end (its vertex places it) and a tangent hit keep their point, their uv the net's foot. Route from the hit's
+  kind, before any solve. Fixes `nurbs::a_tube_is_read_as_a_cylinder_up_to_half_the_zone` (Defect Loops: the hits lay
+  on the read cylinder about 1.3e-6 off the net, and the loops built on them crossed).
+- Count files: booleans pin tests pt-2140cdd3, pt-6c290c44, pt-baf1329a, pt-cc442c30 `unsupported pin=built nurbs` ->
+  `built pin=built owed=NurbsEdgeFoot` (blessed in bool-twisted-coinc-3 below; volumes as bool-twisted-coinc-1's: the pin's to the last digits, truth 320 pi + 240 sin(pi / 9)).
+- Tests added: scx-surface `net_crossing::tests::a_line_through_a_nurbs_cylinder_is_refined_onto_it` (closed-form roots),
+  `a_tangent_line_or_a_crossing_past_the_interval_is_not_answered`; scx-boolean
+  `reading::tests::a_clamped_turn_is_not_walked_and_a_twisted_net_is_no_iso_net`,
+  `walls_on_one_cylinder_share_points_inside_both_or_are_refused` (the InBothFaces witnesses inside both faces, one place
+  in space; disjoint walls refused `RoundOverlap`), `nurbs::a_whole_turn_net_coincident_with_a_bore_or_a_wall_meets_it_in_closed_form`
+  (a whole-turn net can filling a bore, either order, and same-sense walls: closed-form volumes). Removed: none.
+- Ledger: no pin function maps (the pin keeps a twisted wall a B-spline and meets it with its general intersector); no
+  rows moved.
+- retries: none (route from the hit's kind and the net's shape, up front; `net_crossing` tries one start, one box rule).
+- slow-downs: one net foot and one Newton + Krawczyk solve per crossing hit on a read face (`// perf:` at the site); slice
+  2's stage-2 reading, booleans corpus +6.5% instructions as measured by bool-pin-gaps-7: see the cost line of the slice
+  report (SD row).
+- sampled: none. solidcore bugs: none. pin-shape: none.
+
+## bool-twisted-coinc-3 port slice 1 as built (12-06, area-bool-twisted-coinc-3): PF2242 slice 2 + PF2538 land, far-side hits dropped
+Carries bool-twisted-coinc-2 slice 1 (above) onto main and fixes its one regression.
+- Cause: pin test call pt-9feda7b82fd1a8e5 (tangent_chain.rs, a plate united with a stadium boss whose half-cylinder
+  ends are NURBS nets over half a turn) went `built` -> `unsupported nurbs` (`Nurbs{EdgeSurface}`). `reading::placed`
+  reads a net over exactly half a turn over the whole turn (its end control points lie on the plane through the axis,
+  so it is not `open`), and stage 2 then found a plate edge (y = 0, z = 10) crossing the read cylinder at
+  (-15, 0, 10), on the far side where the net is not (its certified foot is the net's corner, 5.4 away). Newton from
+  that foot ran off the net (u -1e16) and the crossing was refused.
+- Fix (scx-boolean `contact::ef`): every point hit on a read face first takes the net's certified foot (global over
+  the net, `Surface::invert`); a hit farther from it than the edge's reach plus the reading's proved bound is no point
+  of the face and is dropped, before any solve. The module claim it rests on is the reading's own: each point of the
+  surface read that the net covers has the net within the bound, so a point past it is off the net. Crossings left
+  are refined by `net_crossing` as before; end and tangent hits keep their point with the foot as uv. Route decided
+  from the foot distance and the hit kind up front; nothing is retried.
+- Count files: booleans pin tests pt-2140cdd3, pt-6c290c44, pt-baf1329a, pt-cc442c30 -> `built pin=built
+  owed=NurbsEdgeFoot` (blessed); pt-9feda7b8 stays `built owed=NurbsEdgeFoot`, Full-clean; booleans corpus and rig
+  count files unchanged (blessed, no row moved).
+- Tests added: scx-boolean `nurbs::an_edge_meeting_a_half_turn_net_read_as_a_cylinder_on_its_far_side_meets_only_the_wall`
+  (half a can, its wall a half-turn net, united with a block whose edges cross the read cylinder on both sides;
+  closed-form volume either order; fails with the drop disabled). Removed: none. scx-boolean + scx-surface 2178/2178.
+- Cost (instructions:u, cpu_core, one pinned core, one test thread, one run each, same host, main 88f6b5995 vs tip on
+  it): booleans corpus 3081.40G -> 3078.16G (-0.1%); booleans pin tests 6064.69G -> 5732.96G (-5.5%, the four calls
+  build instead of refusing late); rig 9627.13G -> 9622.10G (-0.05%). The +6.5% measured by bool-pin-gaps-7 for
+  slice 2 alone does not show against this main.
+- Open: an `Overlap` hit on a read face is not yet tested against the net's image (a span on the read cylinder's far
+  side would be kept); no case reaches it.
+- Ledger: no pin function maps; no rows moved.
+- retries: none. slow-downs: one certified net foot per point hit on a read face, one Newton + Krawczyk solve per
+  crossing kept (`// perf:` at the site); corpora flat or down as above. sampled: none new. solidcore bugs: none.
   pin-shape: none.
 
 ## union-edge-cost-3 slice 1 as built (12-06, area-union-edge-cost-3-1): SD36, a curve proved clear of an extruded wall in its cross-section
