@@ -67271,3 +67271,34 @@ node and rim ends within 1e-5, 41 samples a branch on both surfaces within 1e-5)
 sampled: none. retries: none (the knot mode of `valley::piece` runs once, only where the plain pass refused after an
 `EdgeOn` stall on a knot side; it is a different question on the same piece, declared here). solidcore bugs: none.
 pin-shape: none. Ledger: no row moves (an scx route gap; the pin's answer comes from its marcher).
+
+## local-rebuild-1 slice 1 as built (12-06, area-local-rebuild-1-1): PF2455 a near-tangent net-net edge carried as the pin's tangent sector
+
+PF1943's named case (the all-round spline-walled prism, `offset_drop::a_spline_prism_*`) was
+already built on main; the import route stays. A round recorded as its NURBS form alone (a
+STEP input, or a pin record's `nurbs` field) is tangent to its spline wall only to its fit:
+on `spline_prism_r4` (the pin's spline prism, cubic top edge rounded 4) the two faces' moves
+along their shared edge part by up to 1.5e-5 between the ends, past the 1e-5 zone, so
+`stations::smooth_image` gave `Parts` and the section trace stalled (`Replace(Section {
+Stalled })`). The pin's `edgeuse_offset` takes such an edge as a tangent sector (within the
+half degree) and carries it via `extend_trim_edges`. `smooth_image` now does the same for
+two nets: a station whose moves are `smooth::near_tangent` (the half-degree sector, as PF2212
+uses between a net and a quadric) is the mean move, checked on both exact offsets to the
+approximation tolerance plus half the moves' difference, and the record adds the largest
+half-difference. Moves past the sector still part.
+
+Pin map: `edgeuse_offset` (tangent-sector arm), `extend_trim_edges` ->
+`stations::smooth_image` (partial: net-net near-tangent edges; net-quadric was PF2212).
+
+Evidence (pin ba1011fe0d, same NURBS-only record): `spline_prism_r4` shell by 2 inward, pin
+1653.0034458989760, scx 1653.0034057459 (2.4e-8 relative; both stand on 5e-6 nets), 14
+faces, Solid, same bytes twice; main refused. `spline_prism_r4_top` (also the three straight
+top edges rounded 1): the pin refuses the NURBS-only record (`Collapses`, radius 1 under 2);
+scx refuses it too, by another cause (PF2456, the SsiPair Nurbs/Plane corner at (0, 10, 6)),
+so PF2456 is native-route only and not this slice's cause. Tests:
+`t_offset_inputs::a_spline_prism_s_nurbs_round_shells_tangent_to_its_wall`,
+`a_spline_prism_s_nurbs_round_with_rounded_rims_refuses_as_the_pin`; data
+`spline_prism_r4{,_top}.json.gz` (pin-recorded, NOTICE). No test removed. Cost (op only,
+instructions:u, one core, best of 3): main 641.0G refused, now 226.6G built, the pin 33.1G;
+the time is the nets' certified enclosures (`scx_nurbs_surface::enclose`, `box_jet`), not the
+carry. sampled: the carried cubic under the existing `Owed::CreaseStations`. retries: none.
