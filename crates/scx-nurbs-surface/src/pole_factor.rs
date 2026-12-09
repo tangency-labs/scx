@@ -30,18 +30,35 @@
 //! the surface's normal. A pole that is not smooth has no factor
 //! ([`NurbsSurface::pole_factors`] leaves it out).
 //!
+//! A reader that takes the residual may take a pole whose fan leans off that plane
+//! ([`NurbsSurface::leaning_pole_factors`], row `PF2515`): `n` is the widest pair's normal as
+//! before, and each row's coefficient of `Q` along `n` on the side, zeroed before `Z` is
+//! divided by `λ`, is carried in [`PoleFactor::residual`] as a side coefficient zeroed to its
+//! tolerance is. The readings over boxes then hold the height within `ratio ρ² + lean ρ`,
+//! the off-plane part in `lean`: a cone of half-angle `θ` about `n` reads `lean >= sin θ`.
+//!
 //! `R` is held in the frame `(e1, e2, n)`: `R = e1 P_x + e2 P_y + n λ Z`, its component along
 //! `n` zero on the side and so divided by `λ` once more (the pin's rotation into the tangent
 //! frame). The coefficients on the side that are set to zero before each division are within
 //! the pin's tolerances of zero; [`PoleFactor::residual`] bounds what that, carried through
 //! the divisions, moves the factor's numerators, as the pin carries it in its forms' errors.
 //!
+//! The readings over boxes ([`PoleFactor::plane_reading_over`], [`PoleFactor::reduced_over`])
+//! read the surface `M = A + λ R`, `R` within [`PoleFactor::slack`] of the factor, and the face
+//! lies within [`PoleFactor::face_gap`] of `M` (row `PF2515`). Exactly, along each row
+//! across, `X - A W = λ Q + C B_side` with `C` the side's shifted coefficient set to zero and
+//! `B_side <= 1` its basis function, so `S = M + C B_side / W` on the band: the side's spread
+//! is a gap that does not vanish at the pole, at most `|C| / W`. With more than one span
+//! across, the band's rows are recomputed by knot insertion ([`NurbsSurface::restrict`]), and
+//! the band's surface lies within the insertion bound ([`insertion_gap`]) of the face's own;
+//! the face past the band is not read (its reader proves it past the reach).
+//!
 //! A rational net whose side is one point in its Cartesian control points, bit for bit, but
 //! whose stored homogeneous points `fl(A w)` round (a general `A` times a weight such as
 //! `1/sqrt 2` needs up to 106 bits) is an exact pole of the surface `(P, w)` the net
 //! represents: its factor is of that surface, the side's shifted coefficients zero exactly,
 //! every other stored `fl(P w)` within its own rounding of `P w` (exact by `fma`) carried in
-//! the residual, and [`PoleFactor::stored_gap`] bounds how far the surface evaluated from the
+//! the residual, and [`PoleFactor::face_gap`] bounds how far the surface evaluated from the
 //! stored points lies from it (row `PF2382`, setback3's corner patch).
 //!
 //! | solidcore at the pin (`sheets.rs`) | here |
@@ -80,17 +97,22 @@ pub struct PoleFactor {
     factor: NurbsSurface<3>,
     /// A bound on what the zeroed side coefficients move the factor's numerators.
     residual: f64,
-    /// The side's control points are one point exactly (no shifted coefficient set to zero:
-    /// the homogeneous ones are `A w` exactly, or the Cartesian ones are `A` bit for bit and
-    /// the factor is of the surface `(P, w)`, row `PF2382`'s 12-09 ruling): `S - A = λ R`
-    /// holds with `R` within [`PoleFactor::residual`] of the factor, so the readings over
-    /// boxes ([`PoleFactor::plane_reading_over`], [`PoleFactor::reduced_over`]) are given for
-    /// these poles only.
-    exact: bool,
+    /// The part of [`PoleFactor::residual`] in the plane's `P_x`, `P_y` (none of the `n`
+    /// coefficients zeroed, which move `Z` alone): what the readings' parts in the plane take
+    /// (row `PF2515`).
+    plane_residual: f64,
     /// `max |P w - fl(P w)|` over the net where the side is one point in the Cartesian net
     /// (the factor is then of `(P, w)`), 0 otherwise: what the stored homogeneous points move
-    /// each numerator of the surface evaluated from them ([`PoleFactor::stored_gap`]).
+    /// each numerator of the surface evaluated from them ([`PoleFactor::face_gap`]).
     stored: f64,
+    /// The largest shifted side coefficient set to zero (0 where the side is one point
+    /// exactly): the band's numerators lie within it, per coordinate, of `A W + λ Q`
+    /// ([`PoleFactor::face_gap`]).
+    spread: f64,
+    /// With more than one span across, how far the band's surface, its rows recomputed by
+    /// knot insertion, lies from the face's own ([`insertion_gap`] over the net's least
+    /// weight); 0 with one span ([`NurbsSurface::restrict`] then copies the net).
+    inserted: f64,
     /// The pole `A`.
     apex: [f64; 3],
 }
@@ -109,6 +131,41 @@ pub struct PlaneReading {
     pub lean: f64,
 }
 
+/// `m~` over a box read about its corner on the side ([`PoleFactor::reduced_about_corner`]):
+/// at every point of the box `m~ = m_0 + α m_1 + β m_2`, each `m_i` in its term and `α`, `β`
+/// in the weights, all in the pole's frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerTerms {
+    /// `m_0` (the corner's own), `m_1` (along), `m_2` (across), enclosed.
+    pub terms: [[Ivl; 3]; 3],
+    /// `α`'s and `β`'s ranges over the box: from zero to its width along and across.
+    pub weights: [Ivl; 2],
+}
+
+impl CornerTerms {
+    /// `m~` enclosed over the box: `m_0 + α m_1 + β m_2`.
+    #[must_use]
+    pub fn sum(&self) -> [Ivl; 3] {
+        let [m0, m1, m2] = self.terms;
+        let [a, b] = self.weights;
+        combine(&[(Ivl::from(1.0), m0), (a, m1), (b, m2)])
+    }
+}
+
+/// The slack of the true `R` and its partials against the factor's
+/// ([`PoleFactor::slacks`]).
+#[derive(Clone, Copy)]
+struct Slack {
+    /// `R`'s, in the plane.
+    e0p: f64,
+    /// `R`'s, along `n`.
+    e0: f64,
+    /// `R_u`'s and `R_v`'s, in the plane.
+    plane: [f64; 2],
+    /// `R_u`'s and `R_v`'s, along `n`.
+    whole: [f64; 2],
+}
+
 /// How far, in numerator units, the surface of a band that [`NurbsSurface::restrict`] cuts
 /// from `net` across (one split, degree `q` across) lies from `net`'s own surface, at most
 /// (row `PF2462`). The split inserts the cut at most `q` times; each new homogeneous
@@ -120,8 +177,9 @@ pub struct PlaneReading {
 /// `gamma(8 q) w_max`. By the basis' partition of unity the numerator `N` moves at most
 /// `sqrt 3 e` (taken as `2 e`) and the weight `W` at most `gamma(8 q) w_max`; the point,
 /// `|N' - S W'| / W' <= (|ΔN| + |S| |ΔW|) / W'`, `|S|` at most the largest Cartesian point
-/// (the convex hull). What is returned is that numerator; [`PoleFactor::stored_gap`]
-/// divides by the factor's least weight. `None` where a coefficient is not finite.
+/// (the convex hull). What is returned is that numerator; its readers
+/// ([`NurbsSurface::slice_gap`], [`PoleFactor::face_gap`]) divide by the least weight.
+/// `None` where a coefficient is not finite.
 pub(crate) fn insertion_gap(net: &NurbsSurface<3>, q: usize) -> Option<f64> {
     let e = gamma(8 * q);
     let homogeneous = net.weighted_points().unwrap_or_else(|| net.points());
@@ -187,10 +245,24 @@ impl NurbsSurface<3> {
     /// [`crate::pole_factor`]). A collapsed side that is not smooth (a cone's apex) has none.
     #[must_use]
     pub fn pole_factors(&self) -> Vec<PoleFactor> {
+        self.poles_by(Fan::Plane)
+    }
+
+    /// Every collapsed side's factor, the leaving directions' part off the widest pair's
+    /// plane carried in the residual rather than refused (module docs, row `PF2515`): for a
+    /// reader that widens by the residual (the readings over boxes, whose `lean` then holds
+    /// it). A cone's apex is factored too, its half-angle in `lean`. The offset and the
+    /// regularity forms keep the pin's smooth rule ([`NurbsSurface::pole_factors`]).
+    #[must_use]
+    pub fn leaning_pole_factors(&self) -> Vec<PoleFactor> {
+        self.poles_by(Fan::Leaning)
+    }
+
+    fn poles_by(&self, fan: Fan) -> Vec<PoleFactor> {
         let mut out = Vec::new();
         for across in [ParamAxis::U, ParamAxis::V] {
             for high in [false, true] {
-                if let Some(p) = PoleFactor::at(self, across, high) {
+                if let Some(p) = PoleFactor::at(self, across, high, fan) {
                     out.push(p);
                 }
             }
@@ -199,11 +271,20 @@ impl NurbsSurface<3> {
     }
 }
 
+/// Which collapsed sides [`PoleFactor::at`] factors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fan {
+    /// The pin's `smooth_pole_boundary`: the leaving directions in one plane to `gamma(64)`.
+    Plane,
+    /// Any fan, its part off the plane carried in the residual (row `PF2515`).
+    Leaning,
+}
+
 impl PoleFactor {
     /// The pole on the side of `net` at the `high` or low end of `across`, if that side is one
-    /// point and smooth.
+    /// point and (by `fan`) smooth.
     #[allow(clippy::too_many_lines)]
-    fn at(net: &NurbsSurface<3>, across: ParamAxis, high: bool) -> Option<Self> {
+    fn at(net: &NurbsSurface<3>, across: ParamAxis, high: bool, fan: Fan) -> Option<Self> {
         let kv = net.knot_vector(across);
         let (lo, hi) = kv.ends();
         let breaks: Vec<f64> = kv.breakpoints().map(|(t, _)| t).collect();
@@ -368,7 +449,8 @@ impl PoleFactor {
             .iter()
             .map(|&v| dot(v, n).abs())
             .fold(0.0_f64, f64::max);
-        if off > gamma(64) * largest + f64::MIN_POSITIVE {
+        // a leaning fan's `n` part is zeroed below and carried in the residual (`z_res`)
+        if fan == Fan::Plane && off > gamma(64) * largest + f64::MIN_POSITIVE {
             return None;
         }
         // A frame on the plane: `e1` square to `n` and to the axis `n` leans least along.
@@ -427,9 +509,24 @@ impl PoleFactor {
         let qf = q as f64;
         let first = qf * (shift_res + stored_res);
         let residual = (qf * (first + z_res) + gamma(16) * size) * (1.0 + gamma(16));
+        // `P_x` and `P_y` carry no zeroed `n` coefficient (`z_res` moves `Z` alone)
+        let plane_residual = (qf * first + gamma(16) * size) * (1.0 + gamma(16));
         if !residual.is_finite() {
             return None;
         }
+        // With more than one span across, the band's rows are knot insertion's (at most `q`
+        // insertions at the band's inner end), not the face's own.
+        let inserted = if breaks.len() == 2 {
+            0.0
+        } else {
+            let w_least = net
+                .weights()
+                .map_or(Some(1.0), |w| w.points().iter().copied().reduce(f64::min))?;
+            if w_least.is_nan() || w_least <= 0.0 {
+                return None;
+            }
+            insertion_gap(net, q)? / w_least * (1.0 + gamma(2))
+        };
         let homogeneous = Net::new(rows, cols, cells).ok()?;
         let (ku, kv) = (
             piece.knot_vector(ParamAxis::U).clone(),
@@ -447,10 +544,10 @@ impl PoleFactor {
             frame: [e1, e2, n],
             factor,
             residual,
-            // one span across: `restrict` then copies the net, so the factor is of the face's
-            // own control points, not of rows recomputed by knot insertion
-            exact: shift_res == 0.0 && breaks.len() == 2,
+            plane_residual,
             stored: stored_all,
+            spread: shift_res,
+            inserted,
             apex,
         };
         // `n` on the surface's normal's side: `m~` on the side, at the middle of each span
@@ -576,18 +673,22 @@ impl PoleFactor {
         self.residual
     }
 
-    /// How far, at most, the surface evaluated from the net's stored homogeneous points lies
-    /// from the surface `(P, w)` the factor is of, at any point: 0 unless the side is one
-    /// point in the Cartesian net and the stored `fl(A w)` round (row `PF2382`; a numerator
-    /// moved by at most `max |P w - fl(P w)|` moves the point by that over the least weight).
-    /// `None` where a weight is not positive.
+    /// How far, at most, the face (the surface evaluated from the net's stored homogeneous
+    /// points) lies from the surface `M = A + λ R` the readings over boxes read, at any point of
+    /// the band (module docs, row `PF2515`): the stored points' rounding where the side is one
+    /// point in the Cartesian net (row `PF2382`; a numerator moved by at most
+    /// `max |P w - fl(P w)|` moves the point by that over the least weight), the side's
+    /// spread `|C| / W` (`|C| <= sqrt 3` times the largest coefficient zeroed, taken as 2),
+    /// and with more than one span across the insertion bound. 0 for a side one point exactly
+    /// and one span across. `None` where a weight is not positive.
     #[must_use]
-    pub fn stored_gap(&self) -> Option<f64> {
-        if self.stored == 0.0 {
+    pub fn face_gap(&self) -> Option<f64> {
+        let numerators = self.stored + 2.0 * self.spread;
+        if numerators == 0.0 && self.inserted == 0.0 {
             return Some(0.0);
         }
         let (w_least, _) = self.weight_range()?;
-        let g = self.stored / w_least * (1.0 + gamma(4));
+        let g = (numerators / w_least * (1.0 + gamma(4)) + self.inserted) * (1.0 + gamma(2));
         g.is_finite().then_some(g)
     }
 
@@ -639,28 +740,30 @@ impl PoleFactor {
     /// (frame coordinates): the factor's homogeneous coefficients move by at most
     /// [`PoleFactor::residual`] (a zeroed `n` coefficient on the side enters `R_n` as such,
     /// `Z`'s own rounding times `λ <= 1`), so the rational point by at most that over the least
-    /// weight. `None` where the pole is not exact or the weights are not all positive.
-    fn slack(&self) -> Option<f64> {
-        if !self.exact {
-            return None;
-        }
+    /// weight. `R` is that of the surface read, `M = A + λ R` (module docs): the side's spread
+    /// and the band's insertion are the face's gap from it ([`PoleFactor::face_gap`]), not
+    /// part of `R`. `None` where the weights are not all positive.
+    /// Returned as `(in the plane, along n)`: the plane's coordinates of `R` move by the
+    /// plane's part of the residual alone (row `PF2515`).
+    fn slack(&self) -> Option<(f64, f64)> {
         let (w_least, _) = self.weight_range()?;
         let e = self.residual / w_least * (1.0 + gamma(4));
-        e.is_finite().then_some(e)
+        let ep = self.plane_residual / w_least * (1.0 + gamma(4));
+        (e.is_finite() && ep.is_finite()).then_some((ep, e))
     }
 
     /// The surface over the pole's tangent plane, read over a box `uv` of the band (row
-    /// `PF2382`, Reader A). With `S - A = λ R` exactly (an exact pole) and `R` within `ε0`
+    /// `PF2382`, Reader A). With `M - A = λ R` (module docs; the face within
+    /// [`PoleFactor::face_gap`] of `M`) and `R` within `ε0`
     /// ([`PoleFactor::slack`]) of `(P_x, P_y, λ Z)` in the frame, a point's offset in the
     /// plane is `λ (P + δP)` and its height over the plane `λ (λ Z + δn)`, `|δ| <= ε0`. With
     /// `ρ = λ |P + δP|` its distance from `A` in the plane, the height is
     /// `ρ² Z / |P + δP|² + ρ δn / |P + δP|`: `ratio ρ²` within `lean ρ`, `lean = ε0 / |P + δP|`.
     /// The linear part is not divided away: it is what a pole's plane tilted by rounding, or a
-    /// side coefficient zeroed to its tolerance, leaves, and it does not vanish at the pole.
-    /// Exact poles are those whose side row is one point exactly and whose surface has one
-    /// span across (the factor is then of the face's own control points).
+    /// leaning fan's part off the plane (row `PF2515`), leaves, and it does not vanish at the
+    /// pole.
     /// `along` is `P` widened by `ε0`, so every point's direction in the plane is one of its.
-    /// `None` where the pole is not exact, the box is not the band's
+    /// `None` where the box is not the band's
     /// ([`PoleFactor::holds`]), the factor is not enclosed there, or `|P + δP|` is not kept
     /// from zero.
     #[must_use]
@@ -668,9 +771,30 @@ impl PoleFactor {
         if !self.holds(uv, side) {
             return None;
         }
-        let slack = self.slack()?;
-        let widen = |x: Ivl| Ivl::checked(x.lo - slack, x.hi + slack);
-        let [px, py, z] = self.factor.point_over(uv, side);
+        let (in_plane, along_n) = self.slack()?;
+        let widen = |x: Ivl| Ivl::checked(x.lo - in_plane, x.hi + in_plane);
+        // Two enclosures of the factor's point, each holding it, and so their common part
+        // (row `PF2515`): the natural extension over a wide box of a net of high degree
+        // (rig 1207's corner patch, degree 10 along) is far wider than the mean-value form
+        // about the box's middle, which `m~` reads too ([`PoleFactor::reduced_over`]).
+        let natural = self.factor.point_over(uv, side);
+        let [px, py, z] = match self.factor.partials_over::<0>(uv, 0, crate::About::Middle) {
+            Ok(j) => match j.get(0, 0) {
+                Some(m) => {
+                    let mut both = natural;
+                    for (a, b) in both.iter_mut().zip(m.iter()) {
+                        let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+                        // both hold the point: disjoint only if one is not finite
+                        if lo <= hi {
+                            *a = Ivl::new(lo, hi);
+                        }
+                    }
+                    both
+                }
+                None => natural,
+            },
+            Err(_) => natural,
+        };
         let (px, py) = (widen(px), widen(py));
         if ![px, py, z].iter().all(|x| x.is_finite()) {
             return None;
@@ -679,7 +803,7 @@ impl PoleFactor {
         if p2.lo.is_nan() || p2.lo <= 0.0 {
             return None;
         }
-        let lean = slack / p2.lo.sqrt() * (1.0 + gamma(4));
+        let lean = along_n / p2.lo.sqrt() * (1.0 + gamma(4));
         Some(PlaneReading {
             along: [px, py],
             ratio: z / p2,
@@ -687,40 +811,32 @@ impl PoleFactor {
         })
     }
 
-    /// `m~` enclosed over a box `uv` of the band (module docs; row `PF2382`): `S_u x S_v = λ m~`,
+    /// `m~` enclosed over a box `uv` of the band, in the frame: `[m~ . e1, m~ . e2, m~ . n]`
+    /// (module docs; row `PF2382`): `S_u x S_v = λ m~`,
     /// so on the band, where `λ > 0`, `m~` points along the surface's own normal, and on the
     /// side it is the normals' limit. Read from the true `R`, within `ε0` of
     /// `(P_x, P_y, λ Z)` ([`PoleFactor::slack`]), its partials within `ε1` of those of
     /// `(P_x, P_y, λ Z)` along each direction: the moved coefficients' differences over a
     /// knot span give the numerator's derivative within `2 p residual / L` (`p` the degree,
     /// `L` the least span), and the rational's `(N_u - R W_u) / W` adds `ε0 |W_u|`,
-    /// `|W_u| <= 2 p (w_max - w_least) / L`. `None` where the pole is not exact, the box is
-    /// not the band's, or the factor's partials are not enclosed there.
+    /// `|W_u| <= 2 p (w_max - w_least) / L`, each part in the plane and along `n` with its own
+    /// part of the residual ([`PoleFactor::slack`]). The products are formed in the frame,
+    /// so `m~ . n`, a cross product's third coordinate, reads the plane's coordinates of `R`
+    /// and its partials alone: a leaning fan's part along `n` moves the gradient, not the
+    /// sign along `n` (row `PF2515`). It is `M`'s (module docs): the face's own normal
+    /// is not read where the face lies off `M` ([`PoleFactor::face_gap`]). `None` where the
+    /// box is not the band's, or the factor's partials are not enclosed there.
     #[must_use]
     pub fn reduced_over(&self, uv: [Ivl; 2], side: [Approach; 2]) -> Option<[Ivl; 3]> {
         if !self.holds(uv, side) {
             return None;
         }
-        let e0 = self.slack()?;
-        let (w_least, w_most) = self.weight_range()?;
-        let grow = |axis: ParamAxis| -> Option<f64> {
-            let kv = self.factor.knot_vector(axis);
-            let breaks: Vec<f64> = kv.breakpoints().map(|(t, _)| t).collect();
-            let least = breaks
-                .windows(2)
-                .map(|w| match w {
-                    [a, b] => b - a,
-                    _ => f64::INFINITY,
-                })
-                .fold(f64::INFINITY, f64::min);
-            #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
-            let p = self.factor.degree(axis) as f64;
-            let e1 = (2.0 * p * self.residual / least + e0 * 2.0 * p * (w_most - w_least) / least)
-                / w_least
-                * (1.0 + gamma(8));
-            (e1.is_finite() && least > 0.0).then_some(e1)
-        };
-        let (eu, ev) = (grow(ParamAxis::U)?, grow(ParamAxis::V)?);
+        let Slack {
+            e0p,
+            e0,
+            plane: [eup, evp],
+            whole: [eu, ev],
+        } = self.slacks()?;
         let j = self
             .factor
             .partials_over::<1>(uv, 0, crate::About::Middle)
@@ -739,11 +855,190 @@ impl PoleFactor {
         // `(P_x, P_y, λ Z)` and its partials, each widened by what the true `R` may differ
         // (the error is not a multiple of `λ` in the `n` part, so `R` is formed here and the
         // shared `m~` of [`PoleFactor::reduced`] applied to it)
-        let big = [pm(r[0], e0), pm(r[1], e0), pm(l * r[2], e0)];
-        let bu = [pm(ru[0], eu), pm(ru[1], eu), pm(l * ru[2] + lu * r[2], eu)];
-        let bv = [pm(rv[0], ev), pm(rv[1], ev), pm(l * rv[2] + lv * r[2], ev)];
-        let m = self.reduced_of(big, bu, bv, [l, lu, lv]);
+        let big = [pm(r[0], e0p), pm(r[1], e0p), pm(l * r[2], e0)];
+        let bu = [
+            pm(ru[0], eup),
+            pm(ru[1], eup),
+            pm(l * ru[2] + lu * r[2], eu),
+        ];
+        let bv = [
+            pm(rv[0], evp),
+            pm(rv[1], evp),
+            pm(l * rv[2] + lv * r[2], ev),
+        ];
+        // in the frame (orthonormal, right-handed: a cross product's frame coordinates are
+        // those of the frame coordinates' cross product)
+        let m = combine(&[
+            (l, cross(bu, bv)),
+            (lv, cross(bu, big)),
+            (lu, cross(big, bv)),
+        ]);
         m.iter().all(|x| x.is_finite()).then_some(m)
+    }
+
+    /// [`PoleFactor::slack`] and the partials' slack along `u` and `v`
+    /// ([`PoleFactor::reduced_over`]): the moved coefficients' differences over a knot span
+    /// give the numerator's derivative within `2 p residual / L` (`p` the degree, `L` the
+    /// least span), and the rational's `(N_u - R W_u) / W` adds `ε0 |W_u|`,
+    /// `|W_u| <= 2 p (w_max - w_least) / L`, each in the plane and along `n` with its own part
+    /// of the residual.
+    fn slacks(&self) -> Option<Slack> {
+        let (e0p, e0) = self.slack()?;
+        let (w_least, w_most) = self.weight_range()?;
+        let grow = |axis: ParamAxis, residual: f64, e0: f64| -> Option<f64> {
+            let kv = self.factor.knot_vector(axis);
+            let breaks: Vec<f64> = kv.breakpoints().map(|(t, _)| t).collect();
+            let least = breaks
+                .windows(2)
+                .map(|w| match w {
+                    [a, b] => b - a,
+                    _ => f64::INFINITY,
+                })
+                .fold(f64::INFINITY, f64::min);
+            #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
+            let p = self.factor.degree(axis) as f64;
+            let e1 = (2.0 * p * residual / least + e0 * 2.0 * p * (w_most - w_least) / least)
+                / w_least
+                * (1.0 + gamma(8));
+            (e1.is_finite() && least > 0.0).then_some(e1)
+        };
+        Some(Slack {
+            e0p,
+            e0,
+            plane: [
+                grow(ParamAxis::U, self.plane_residual, e0p)?,
+                grow(ParamAxis::V, self.plane_residual, e0p)?,
+            ],
+            whole: [
+                grow(ParamAxis::U, self.residual, e0)?,
+                grow(ParamAxis::V, self.residual, e0)?,
+            ],
+        })
+    }
+
+    /// `m~` over a box `uv` of the band one of whose corners lies on the side, at `along` (the
+    /// box's least or greatest parameter along the side), read about that corner (row
+    /// `PF2515`).
+    ///
+    /// Where the leaving directions stop turning at an end of the side (a corner patch whose
+    /// side ends tangent to the edges leaving the pole there: rig 1207's F10), `R_t`, the
+    /// partial along the side, vanishes at that corner but for the fit's error, and with it
+    /// `m~`: a mean-value form about the box's middle cannot keep `m~ . n` from zero there,
+    /// however narrow the box. Here `R_t` is expanded about the corner instead. With `t` the
+    /// parameter along and `c` the one across, `λ_t = 0`, so `m~ = ± R_t x W`,
+    /// `W = λ R_c + λ_c R` (`+` across `v`, `-` across `u`: the products of
+    /// [`PoleFactor::reduced`] grouped). About the corner `(t_e, c_e)`, by the integral form
+    /// along `t` and then along `c` on the box's edge `t = t_e`,
+    /// `R_t = g_0 + α g_1 + β g_2`: `g_0 = R_t(t_e, c_e)` widened by `R_t`'s slack (the true
+    /// `R`'s partial against the factor's, [`PoleFactor::reduced_over`]), `g_1 = σ_t R_tt`,
+    /// `g_2 = σ_c R_tc` each in its enclosure over the box, `α = |t - t_e|`,
+    /// `β = |c - c_e|` and `σ` the signs of `t - t_e` and `c - c_e` over the box. So
+    /// `m~ = m_0 + α m_1 + β m_2`, `m_i = ± g_i x W` ([`CornerTerms`]), which is exact at the
+    /// corner itself, where `R_t` is smallest: no width is traded.
+    ///
+    /// `R`'s `n` part is `λ Z`: `R_t . n = λ Z_t`, `R_tt . n = λ Z_tt`,
+    /// `R_tc . n = λ Z_tc + λ_c Z_t`. The partials are read with the surface `C^1` across any
+    /// knot line inside the box (the integral form needs `R_t` continuous). `None` where the
+    /// box is not the band's, does not reach the side, `along` is not one of its ends along,
+    /// or a partial is not enclosed.
+    #[must_use]
+    pub fn reduced_about_corner(
+        &self,
+        uv: [Ivl; 2],
+        side: [Approach; 2],
+        along: f64,
+    ) -> Option<CornerTerms> {
+        if !self.holds(uv, side) {
+            return None;
+        }
+        let Slack {
+            e0p,
+            e0,
+            plane: [eup, evp],
+            whole: [eu, ev],
+        } = self.slacks()?;
+        // `t` along, `c` across; the jet's indices of `R_t`, `R_tt`, `R_tc` and `R_c`
+        let (t_box, c_box, it, itt, itc, ic, (etp, et), (ecp, ec), turn) = match self.across {
+            ParamAxis::V => (
+                uv[0],
+                uv[1],
+                (1, 0),
+                (2, 0),
+                (1, 1),
+                (0, 1),
+                (eup, eu),
+                (evp, ev),
+                1.0,
+            ),
+            ParamAxis::U => (
+                uv[1],
+                uv[0],
+                (0, 1),
+                (0, 2),
+                (1, 1),
+                (1, 0),
+                (evp, ev),
+                (eup, eu),
+                -1.0,
+            ),
+        };
+        let sigma_t = if along == t_box.lo {
+            1.0
+        } else if along == t_box.hi {
+            -1.0
+        } else {
+            return None;
+        };
+        let high = self.end == self.band.1;
+        let c_end = if high { c_box.hi } else { c_box.lo };
+        if c_end != self.end {
+            return None;
+        }
+        let sigma_c = if high { -1.0 } else { 1.0 };
+        let corner = match self.across {
+            ParamAxis::V => [Ivl::from(along), Ivl::from(self.end)],
+            ParamAxis::U => [Ivl::from(self.end), Ivl::from(along)],
+        };
+        let jc = self
+            .factor
+            .partials_over::<1>(corner, 0, crate::About::Middle)
+            .ok()?;
+        let j = self
+            .factor
+            .partials_over::<2>(uv, 1, crate::About::Middle)
+            .ok()?;
+        let rt0 = jc.get(it.0, it.1)?;
+        let [r, rc, rtt, rtc, rt] = [
+            j.get(0, 0)?,
+            j.get(ic.0, ic.1)?,
+            j.get(itt.0, itt.1)?,
+            j.get(itc.0, itc.1)?,
+            j.get(it.0, it.1)?,
+        ];
+        let l = self.lambda(c_box);
+        let l0 = self.lambda(Ivl::from(self.end));
+        let lc = Ivl::from(self.slope);
+        let pm = |x: Ivl, e: f64| Ivl::checked(x.lo - e, x.hi + e);
+        let st = Ivl::from(sigma_t);
+        let sc = Ivl::from(sigma_c);
+        let g0 = [pm(rt0[0], etp), pm(rt0[1], etp), pm(l0 * rt0[2], et)];
+        let g1 = [st * rtt[0], st * rtt[1], st * (l * rtt[2])];
+        let g2 = [sc * rtc[0], sc * rtc[1], sc * (l * rtc[2] + lc * rt[2])];
+        let big = [pm(r[0], e0p), pm(r[1], e0p), pm(l * r[2], e0)];
+        let bc = [
+            pm(rc[0], ecp),
+            pm(rc[1], ecp),
+            pm(l * rc[2] + lc * r[2], ec),
+        ];
+        let w = combine(&[(l, bc), (lc, big)]);
+        let t = Ivl::from(turn);
+        let terms = [g0, g1, g2].map(|g| cross(g, w).map(|x| t * x));
+        let weights = [
+            Ivl::new(0.0, (t_box.hi - t_box.lo).abs()),
+            Ivl::new(0.0, (c_box.hi - c_box.lo).abs()),
+        ];
+        (terms.iter().flatten().all(|x| x.is_finite()) && weights.iter().all(|x| x.is_finite()))
+            .then_some(CornerTerms { terms, weights })
     }
 
     /// `x e1 + y e2 + z n`.
@@ -769,8 +1064,9 @@ impl PoleFactor {
         )
     }
 
-    /// `m~` from `R` and its partials in the frame (`[R . e1, R . e2, R . n]`), the one form
-    /// [`PoleFactor::reduced`] and [`PoleFactor::reduced_over`] share.
+    /// `m~` from `R` and its partials in the frame (`[R . e1, R . e2, R . n]`), in the world
+    /// ([`PoleFactor::reduced`]; [`PoleFactor::reduced_over`] forms the same products in the
+    /// frame).
     fn reduced_of<T: Ring>(
         &self,
         r: [T; 3],

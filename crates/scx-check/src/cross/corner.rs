@@ -72,10 +72,14 @@
 //! **A face collapsed to the vertex** (row `PF2382`, Reader A; its adversarial review of
 //! 12-09). A NURBS patch with a side collapsed to `V` (a
 //! setback corner's patch, PF2377) has `S_u x S_v = 0` there, so neither its Hessian nor its
-//! normal is read at its foot. Where the side is a smooth exact pole of one span across
-//! ([`scx_nurbs_surface::PoleFactor`], [`pole_at_foot`]), the face is read from its factor
-//! `S - A = λ R` instead ([`pole_read`]): the plane is the pole's own (its `n`, the limit of
-//! the normals), over which the face's height is within `c ρ² + lean ρ` of zero about the
+//! normal is read at its foot. Where the side is a pole ([`scx_nurbs_surface::PoleFactor`],
+//! [`pole_at_foot`]), the face is read from its factor `M - A = λ R` instead ([`pole_read`]),
+//! the face within [`PoleFactor::face_gap`] of `M` (the side's spread to its tolerance, and
+//! with more than one span across the band's knot insertion, row `PF2515`), the face past the
+//! band proved past the reach: the plane is the pole's own (its `n`, the limit of
+//! `M`'s normals; a fan leaning off it, as a rational sweep's collapsed end can by a few
+//! micro-radians, carried in `lean`, row `PF2515`), over which the face's height is within
+//! `c ρ² + lean ρ` of zero about the
 //! pole, `c` enclosed over cells of the band ([`PoleFactor::plane_reading_over`]); its
 //! orientation and gradient come from `m~` ([`PoleFactor::reduced_over`]), which is along
 //! `S_u x S_v` wherever `λ > 0` and proved of one sign along `n` over every cell. That gives
@@ -89,7 +93,7 @@
 //! `|T - A|`, `lean` added to the slope. Both faces collapsed: open. [`widest`] does not read it (its sizing
 //! stays on the faces' own charts, and a vanishing face's as it is). A pole that is one point
 //! in the Cartesian net but whose stored homogeneous points round (setback3's) is read as the
-//! surface `(P, w)`; the face as evaluated lies within [`PoleFactor::stored_gap`] of it, added
+//! surface `(P, w)`; the face as evaluated lies within [`PoleFactor::face_gap`] of it, added
 //! to the apexes' offset and to every reach proved past.
 //!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
@@ -1465,14 +1469,16 @@ fn at_vertex(
     })
 }
 
-/// The one smooth exact pole of `s` whose side holds `foot` (Reader A, row `PF2382`): `s` a
-/// NURBS surface, `foot`'s parameter across that pole's side its end. `None` where none does,
-/// or two do (a foot at a corner of two collapsed sides).
+/// The one pole of `s` whose side holds `foot` (Reader A, row `PF2382`): `s` a NURBS
+/// surface, `foot`'s parameter across that pole's side its end. The fan may lean off its
+/// plane (row `PF2515`, [`scx_nurbs_surface::NurbsSurface::leaning_pole_factors`]): the
+/// reading's `lean` holds it, and [`pole_read`] widens every bound by it. `None` where none
+/// does, or two do (a foot at a corner of two collapsed sides).
 fn pole_at_foot(s: &Surface, foot: Point2) -> Option<PoleFactor> {
     let Surface::Nurbs(net) = s else {
         return None;
     };
-    let mut on = net.pole_factors().into_iter().filter(|p| {
+    let mut on = net.leaning_pole_factors().into_iter().filter(|p| {
         let c = match p.across() {
             ParamAxis::U => foot.x,
             ParamAxis::V => foot.y,
@@ -1486,6 +1492,14 @@ fn pole_at_foot(s: &Surface, foot: Point2) -> Option<PoleFactor> {
 /// How many cells along its side a pole's band is read over ([`pole_read`]). A choice of
 /// method: each cell's reading is an enclosure, and a cell not read leaves the corner open.
 const POLE_CELLS: u32 = 32;
+
+/// How many times [`pole_read`] halves a cell along its side that it cannot read whole: its
+/// cells are at least `2^-7` of the [`POLE_CELLS`]. A choice of method, not a tolerance:
+/// every cell is read by its own enclosures, so it widens no bound; it only lets a net of
+/// high degree along (rig 1207's corner patch, degree 10 over 16 spans, whose enclosures
+/// over a 32nd of the side are too wide to keep `|P|` from zero) be read over narrower
+/// cells (row `PF2515`).
+const POLE_HALVINGS: u32 = 7;
 
 /// The runs `[0, λ1]` from a pole's side [`pole_read`] tries, shortest first.
 const POLE_RUNS: [f64; 5] = [1.0 / 256.0, 1.0 / 64.0, 1.0 / 16.0, 1.0 / 4.0, 1.0];
@@ -1544,7 +1558,7 @@ struct PoleRead {
     /// misses a direction the fan turns less than a turn (`P`'s direction is continuous along
     /// the side and never passes the missed one).
     dirs: Dirs,
-    /// [`PoleFactor::stored_gap`]: the face as evaluated lies within it of the face read.
+    /// [`PoleFactor::face_gap`]: the face as evaluated lies within it of the face read.
     gap: f64,
     /// Per direction bin, the hull of the quotient `c = Z / |P|²` over every cell whose
     /// directions touch the bin; `None` where no point of the face within the reach lies in
@@ -1563,26 +1577,39 @@ fn ratio_into(bins: &mut [Option<Ivl>], touched: &Dirs, ratio: Ivl) {
 
 /// The pole face's reading over the parts of its band within `reach` of the pole (module doc,
 /// "A face collapsed to the vertex"): the band along the side (cut to the face's own uv box
-/// `own`) cut into [`POLE_CELLS`]; each cell is read first across the whole band for the
+/// `own`) cut into [`POLE_CELLS`], a cell not read halved along up to [`POLE_HALVINGS`]
+/// times; each cell is read first across the whole band for the
 /// least `|P|`, so that its points within `reach` of `A` have `λ <= reach / min |P|`
 /// (`ρ = λ |P|`, and a point within `reach` of `A` is within it in the plane), then over that
 /// run of `λ`: the plane reading (`ratio`, `lean`, the direction hull) and `m~`, its sign along
-/// `n` and the gradient `-(m~ . e1, m~ . e2) / (m~ . n)`. With one span across (an exact
-/// pole) every point of the face is on the band. `None`, and the corner open, where a cell
-/// is not read (no reading, `|P|` not kept from zero), the `λ` bound passes 1, or `m~ . n`
-/// is not of one sign over every cell (review conditions 4, 5).
+/// `n` and the gradient `-(m~ . e1, m~ . e2) / (m~ . n)`. The rest of the cell, to the face's
+/// far end across (past the band where it has more than one span across, row `PF2515`), is
+/// proved past `reach` (and the face's gap from the surface read) of `A`. `None`, and the
+/// corner open, where a cell is not read (no reading, `|P|` not kept from zero), its rest is
+/// not proved past, or `m~ . n` is not of one sign over every cell (review conditions 4, 5).
 fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
     // perf: on setback3 (two pole corners, each read twice: sizing, then the ball) this adds
     // about 562M instructions to the Full check, against a pin build and check of 0.13 s in
     // all (SD255; 88, "split-gaps-6 slice 1"); the cells and runs are read afresh each time.
-    // The pole `A`, and how far the surface evaluated from the net's stored homogeneous
-    // points lies from the one the factor is of ([`PoleFactor::stored_gap`]): a rest of a cell
-    // is proved past `reach` of `A` with that added.
+    // The pole `A`, and how far the face lies from the surface the factor reads
+    // ([`PoleFactor::face_gap`]): a rest of a cell is proved past `reach` of `A` with that
+    // added.
     let [ax, ay, az] = p.apex();
     let apex = Point3::new(ax, ay, az);
-    let gap = p.stored_gap()?;
+    let gap = p.face_gap()?;
     let (b0, b1) = p.band();
     let high = p.end() == b1;
+    // the face's far end across: past the band where it has more than one span across
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let whole = net.domain();
+    let far = match (p.across(), high) {
+        (ParamAxis::U, false) => whole.x_max(),
+        (ParamAxis::U, true) => whole.x_min(),
+        (ParamAxis::V, false) => whole.y_max(),
+        (ParamAxis::V, true) => whole.y_min(),
+    };
     let into = if high {
         Approach::Below
     } else {
@@ -1602,25 +1629,23 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
         ParamAxis::U => ([across, along], [into, Approach::Above]),
         ParamAxis::V => ([along, across], [Approach::Above, into]),
     };
-    let [e1, e2, n] = p.frame();
-    let (ie1, ie2, ien) = (
-        Vec3::new(e1[0], e1[1], e1[2]),
-        Vec3::new(e2[0], e2[1], e2[2]),
-        Vec3::new(n[0], n[1], n[2]),
-    );
-    let (ie1, ie2, ien) = (iv(ie1), iv(ie2), iv(ien));
-    let dot3 = |m: [Ivl; 3], e: Vec3<Ivl>| m[0] * e.x + m[1] * e.y + m[2] * e.z;
     let h = b1 - b0;
     let mut out: Option<PoleRead> = None;
     let step = (along_hi - along_lo) / f64::from(POLE_CELLS);
-    for i in 0..POLE_CELLS {
-        let lo = along_lo + step * f64::from(i);
-        let hi = if i + 1 == POLE_CELLS {
-            along_hi
-        } else {
-            along_lo + step * f64::from(i + 1)
-        };
-        let along = Ivl::new(lo, hi);
+    // the cells, last first (popped in order), each with its halvings
+    let mut cells: Vec<(Ivl, u32)> = (0..POLE_CELLS)
+        .rev()
+        .map(|i| {
+            let lo = along_lo + step * f64::from(i);
+            let hi = if i + 1 == POLE_CELLS {
+                along_hi
+            } else {
+                along_lo + step * f64::from(i + 1)
+            };
+            (Ivl::new(lo, hi), 0)
+        })
+        .collect();
+    while let Some((along, depth)) = cells.pop() {
         // the run of `λ` from the side, in the across parameter
         let run_of = |lam: f64| {
             let run = (lam * h).min(h);
@@ -1631,35 +1656,83 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
             }
         };
         // The least run `[0, λ1]` (of `POLE_RUNS`) read whole whose rest of the cell (`λ` past
-        // `λ1`) is proved past `reach` of `A` by its image ([`past_reach`]): every point of the
-        // cell within `reach` is then read. A run past the band is not read (`holds`).
+        // `λ1`, to the face's far end) is proved past `reach` of `A` by its image
+        // ([`past_reach`]): every point of the cell within `reach` is then read. A run past
+        // the band is not read (`holds`).
         let mut found = None;
         for lam1 in POLE_RUNS {
             let (uv, side) = box_of(along, run_of(lam1));
             let Some(read) = p.plane_reading_over(uv, side) else {
                 continue;
             };
-            let rest = if high {
-                Ivl::new(b0, b1 - lam1 * h)
+            // the rest on the band, then past it (none with one span across)
+            let (rest, past) = if high {
+                (
+                    Ivl::new(b0, b1 - lam1 * h),
+                    (far < b0).then(|| Ivl::new(far, b0)),
+                )
             } else {
-                Ivl::new(b0 + lam1 * h, b1)
+                (
+                    Ivl::new(b0 + lam1 * h, b1),
+                    (far > b1).then(|| Ivl::new(b1, far)),
+                )
             };
-            if lam1 >= 1.0 || past_reach(s, box_of(along, rest).0, apex, reach + gap) {
+            let away = |run: Ivl| past_reach(s, box_of(along, run).0, apex, reach + gap);
+            if (lam1 >= 1.0 || away(rest)) && past.is_none_or(away) {
                 found = Some((uv, side, read));
                 break;
             }
         }
-        // no run holds the cell's part of the ball: the corner is open
-        let (uv, side, read) = found?;
-        let m = p.reduced_over(uv, side)?;
-        let mn = dot3(m, ien);
-        if !(mn.lo > 0.0 || mn.hi < 0.0) {
-            return None;
-        }
-        let up = mn.lo > 0.0;
+        // The cell's `m~` along `n`, of one sign. A cell not read (no run holds its part of the
+        // ball, or `m~` is not kept from the plane) is halved along, up to [`POLE_HALVINGS`]
+        // times (a high-degree net's enclosures over a wide cell, row `PF2515`); past that
+        // the corner is open.
+        // a cell at an end of the side is read about its corner there too
+        // ([`PoleFactor::reduced_about_corner`]): where the leaving directions stop turning at
+        // the end (row `PF2515`), `m~` vanishes at that corner and only that form keeps
+        // `m~ . n` from zero beside it
+        let corner = if along.lo == along_lo {
+            Some(along_lo)
+        } else if along.hi == along_hi {
+            Some(along_hi)
+        } else {
+            None
+        };
+        let read_cell = found.and_then(|(uv, side, read)| {
+            // `m~` in the pole's frame `e1, e2, n`, about the cell's middle, and about its
+            // corner on the side: both enclose it, so their common part does
+            let middle = p.reduced_over(uv, side);
+            let about = corner.and_then(|t| p.reduced_about_corner(uv, side, t));
+            let m = match (middle, about.map(|c| c.sum())) {
+                (Some(mut a), Some(b)) => {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        *x = meet(*x, y);
+                    }
+                    a
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => return None,
+            };
+            let (up, gx, gy) = slope_of(m)?;
+            // the gradient about the corner, where its terms are each kept from the plane
+            let (gx, gy) = match about.and_then(|c| slope_about(&c)) {
+                Some((u, x, y)) if u == up => (meet(gx, x), meet(gy, y)),
+                _ => (gx, gy),
+            };
+            Some((read, up, gx, gy))
+        });
+        let Some((read, up, gx, gy)) = read_cell else {
+            if depth >= POLE_HALVINGS {
+                return None;
+            }
+            let mid = along.lo + 0.5 * (along.hi - along.lo);
+            cells.push((Ivl::new(mid, along.hi), depth + 1));
+            cells.push((Ivl::new(along.lo, mid), depth + 1));
+            continue;
+        };
         let lean = Ivl::new(-read.lean, read.lean);
-        let gx = Ivl::from(0.0) - dot3(m, ie1) / mn + lean;
-        let gy = Ivl::from(0.0) - dot3(m, ie2) / mn + lean;
+        let gx = gx + lean;
+        let gy = gy + lean;
         let (from, len) = cone(read.along[0], read.along[1])?;
         // the cell's quotient goes to every bin its directions touch
         let mut touched = Dirs::none();
@@ -1696,6 +1769,44 @@ fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> 
         out = Some(cell);
     }
     out.filter(|o| o.kmax.is_finite() && o.grad.0.is_finite() && o.grad.1.is_finite())
+}
+
+/// `m~ . n`'s sign and the gradient `-(m~ . e1, m~ . e2) / (m~ . n)` from `m~` enclosed in the
+/// pole's frame, where `m~ . n` is kept from zero ([`pole_read`]).
+fn slope_of(m: [Ivl; 3]) -> Option<(bool, Ivl, Ivl)> {
+    let [mx, my, mn] = m;
+    (mn.lo > 0.0 || mn.hi < 0.0).then(|| {
+        (
+            mn.lo > 0.0,
+            Ivl::from(0.0) - mx / mn,
+            Ivl::from(0.0) - my / mn,
+        )
+    })
+}
+
+/// The gradient read about a cell's corner ([`PoleFactor::reduced_about_corner`]), where each
+/// term's `n` coordinate is kept from zero with one sign: `m~ = m_0 + α m_1 + β m_2` with
+/// `α, β >= 0`, so the gradient `-(m~ . e1, m~ . e2) / (m~ . n)` is a weighted mean of the
+/// terms' gradients (weights `m_0 . n`, `α m_1 . n`, `β m_2 . n`, of one sign) and lies in the
+/// hull of theirs: bounded where `m~` itself vanishes at the corner.
+fn slope_about(c: &scx_nurbs_surface::CornerTerms) -> Option<(bool, Ivl, Ivl)> {
+    let mut out: Option<(bool, Ivl, Ivl)> = None;
+    for m in c.terms {
+        let (up, gx, gy) = slope_of(m)?;
+        out = match out {
+            None => Some((up, gx, gy)),
+            Some((u, x, y)) if u == up => Some((up, x.hull(gx), y.hull(gy))),
+            Some(_) => return None,
+        };
+    }
+    out
+}
+
+/// The common part of two enclosures of one quantity (`a` where they do not meet, which only
+/// a non-finite end can make).
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 /// The tangent case's expansion of a pole face and the regular face beside it, both about
