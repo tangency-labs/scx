@@ -71633,3 +71633,14 @@ non-finite band and segment included). Removed: none.
 sampled: none. retries: none. slow-downs: none (every measured case is cheaper; the per-span band
 grid is O(bands) extra work, under the 2.4% saving on the small drawings). solidcore bugs: none.
 pin-shape: none (the pin samples against its own grid; this is scx's closed-form test, indexed).
+## check-side-band-1 slice 1 as built (12-06, PF2564)
+
+scx-check's own band proof (no pin route; the pin has no Full check of this shape). Survey of the five PF2564 pairs with env-gated prints (not committed), on main c06bacc720:
+- pt-d9128fea F15/F32 and F31/F33 (both blend nets, smooth joint, refused unbanded as procedural): the bands are ~2 mm deep against a ~1.5 mm bent edge, so a piece's box near one end meets the other side's piece most of the edge away. Cramer has det 0 and `sided` bounds `|t - t'|` only by the spread, so `k |alpha|` stayed 0.3-0.5 mm at every count. Fixed here: pieces whose own stretches do not meet are tried apart by halving the larger certified box's uv box (`band::apart`, at most `APART_READS` = 64 readings a pair, a choice of method). Both pairs decided; pt-d9128fea goes 8 -> 6 undecided (the other 6 are other rows').
+- fillets_bt 11429#6 F8/F10 (E24): not this class. F8's pcurve lies 0.149 mm off its box side (`slanted`), F10's side is clean, so not `floored`, and neither face is narrow nor procedural, so no tube: the pair is asked whole and refuses at (29.70, 2.0, 20.0). Next step needs a ruling: tube a slanted side beside a provable one (the module doc keeps this whole because of rig 16806's shelled loft walls).
+- fillets 22186-free-caps#0 F5/F15 (E21) and F15/F16 (E42): not this class either. `proved` is Failing at every count (middle proved, end pieces fail: F15's accuracy 3.7e-5 against an allowance of 4.03e-5 leaves no room near the ends); the failing band is taken only for procedural faces or a net pole end (`at_pole`), so the pair is asked whole and refuses at the corner (-11, 41, 48.000003). Next step needs a ruling: take the failing band at more smooth joints (the module doc names `touching_flat`, where that made dropped runs' asks refuse).
+
+Survey (fillets, fillets pin tests, fillets_bt, blend replay check suites, base vs head in one binary): 87 warned bodies both sides, the only change pt-d9128fea 8 -> 6. No body clean -> warned.
+- Cost (instructions:u, one pinned core, best of 3, build plus check): pt-d9128fea 179.43e9 -> 161.94e9 (-9.7%); 22186-free-caps 68.892e9 -> 68.890e9 (0%); 11429 #3 and #6 2.050e9 -> 2.073e9 (+1.1%, apart tried on failing far pairs; `// perf:` at the site).
+- tests: `band::tests::pieces_whose_boxes_meet_but_whose_images_do_not_are_apart` (new), difftest `t_fillets::smooth_net_joints_whose_band_pieces_meet_far_along_are_banded` (new, fails on main). None removed.
+- sampled: none. retries: none (a bounded certified subdivision, decided from the geometry). solidcore bugs: none. pin-shape: none.
