@@ -1899,6 +1899,7 @@ pub(crate) fn first_link_off(
         neighbours,
         rims,
         stop,
+        link: 0,
     };
     let Some(Retried {
         value: ask,
@@ -1930,11 +1931,14 @@ struct FirstAsk<'a, 'b> {
     neighbours: bool,
     rims: &'a closed::Rims<'b>,
     stop: &'a Stop,
+    /// The index in the chain of the link asked.
+    link: usize,
 }
 
 impl<'a, 'b> FirstAsk<'a, 'b> {
-    /// The link's ask, measured as its chain is; `None` for a chain of no link.
-    /// The link's ask, owing what its chain's wedge owes (`crate::wedge`, RD16).
+    /// The ask of the chain's link at `link`, measured as its chain is (its wedge, offsets
+    /// and size the whole chain's); `None` where the chain has no such link. It owes what
+    /// its chain's wedge owes (`crate::wedge`, RD16).
     fn ask(&self, budget: &mut Budget) -> Result<Option<Retried<LinkAsk<'a, 'b>>>, TraceError> {
         let Self {
             body,
@@ -1942,9 +1946,10 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             size,
             section,
             stop,
+            link: at,
             ..
         } = *self;
-        let Some(link) = chain.links().first() else {
+        let Some(link) = chain.links().get(at) else {
             return Ok(None);
         };
         let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
@@ -1961,11 +1966,11 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             &mut measured,
             self.tolerance.mm(),
         )?;
-        let Some(m) = measured.first().copied() else {
+        let Some(m) = measured.get(at).copied() else {
             return Ok(None);
         };
-        let (joins, beside) = link_context(body, chain, 0, *link)?;
-        let size = sizes.into_iter().next().unwrap_or_else(|| size.clone());
+        let (joins, beside) = link_context(body, chain, at, *link)?;
+        let size = sizes.into_iter().nth(at).unwrap_or_else(|| size.clone());
         Ok(Some(Retried {
             value: LinkAsk {
                 body,
@@ -2071,9 +2076,45 @@ pub(crate) fn contacts_at(
     at: &[Option<f64>],
     budget: &mut Budget,
     stop: &Stop,
+    each: impl FnMut(At) -> bool,
+) -> Result<Option<Owed>, TraceError> {
+    contacts_along(
+        body,
+        &[e],
+        e,
+        size,
+        section,
+        tolerance,
+        at,
+        budget,
+        stop,
+        each,
+    )
+}
+
+/// [`contacts_at`] on edge `e` as a link of the chain of `edges` (in order, `e` among
+/// them): the ball's wedge, offsets and size are the chain's, as the trace measures them,
+/// so a chamfer's offsets on a link between curved faces are its planar anchor's (the pin's
+/// one solver radius along a tangent chain, #21937). `e` alone where `edges` make no chain
+/// holding it.
+#[allow(clippy::too_many_arguments)] // `contacts_at`'s, and the chain
+pub(crate) fn contacts_along(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    at: &[Option<f64>],
+    budget: &mut Budget,
+    stop: &Stop,
     mut each: impl FnMut(At) -> bool,
 ) -> Result<Option<Owed>, TraceError> {
-    let Ok(chain) = Chain::new(body, &[e]) else {
+    let along = Chain::new(body, edges).ok().and_then(|c| {
+        let k = c.links().iter().position(|l| l.edge() == e)?;
+        Some((c, k))
+    });
+    let Some((chain, link)) = along.or_else(|| Chain::new(body, &[e]).ok().map(|c| (c, 0))) else {
         for _ in at {
             if !each(At::None) {
                 break;
@@ -2091,6 +2132,7 @@ pub(crate) fn contacts_at(
         neighbours: false,
         rims: &rims,
         stop,
+        link,
     };
     // `None` where the ask is decided empty, `Err` where it refused (every station unsolved)
     let mut owed = None;

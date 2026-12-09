@@ -8,7 +8,9 @@
 //! - a network whose crossings are not at common parameters is refitted, its curves proved
 //!   within the zone and sampled on it;
 //! - one curve across two sections builds through all three, exact or refitted, and is
-//!   refused across opposite ends or an end and partway;
+//!   refused across opposite ends or an end and partway; two sections that meet at one end
+//!   (exactly or to rounding) and the curve across their other ends give the side where they
+//!   meet as that one point (#27655), the quarter disc of two radii and an arc its disc;
 //! - a family's size, a pair not crossing or crossing twice and crossings out of order are
 //!   refused, as are curves running together; a curve past the outer curves is cut at its
 //!   outer crossings; the stop and the budget are honoured.
@@ -598,4 +600,121 @@ fn curves_one_way_that_end_in_one_point_loft_to_a_side_that_is_that_point() {
     for c in &m.faces.curves {
         assert!(bounded(*c) <= zone(), "{c:?}");
     }
+}
+
+/// The four sides of `s`'s control net, each as its points.
+fn net_sides(s: &NurbsSurface<3>) -> [Vec<[f64; 3]>; 4] {
+    let net = s.points();
+    let (n, k) = (net.nrows(), net.ncols());
+    let pt = |i: usize, j: usize| *net.get(i, j).unwrap();
+    [
+        (0..k).map(|j| pt(0, j)).collect(),
+        (0..k).map(|j| pt(n - 1, j)).collect(),
+        (0..n).map(|i| pt(i, 0)).collect(),
+        (0..n).map(|i| pt(i, k - 1)).collect(),
+    ]
+}
+
+/// The pin's `one_cross_curve_ending_on_a_curve_to_rounding_crosses_it_at_its_end` (#27655,
+/// solidcraft#17053): two sections that meet at one end (a quarter arc and a line rising from
+/// its end) and one curve across their other ends. Where that curve ends on the arc only to
+/// rounding (a hair inside or outside its start), it crosses the arc at its end all the same:
+/// the patch builds and passes through that corner. The side where the arc and the line meet
+/// is that point, stored once in every control point of the side, not a side a rounding long
+/// whose points zigzag. Sections that end apart keep the side between their ends, and a curve
+/// ending well along the arc is refused (an end and partway).
+#[test]
+fn one_cross_curve_ending_on_a_curve_to_rounding_crosses_it_at_its_end() {
+    let r = 1500.0;
+    let quarter = || arc(0.0, r, FRAC_PI_2, core::f64::consts::PI);
+    let (corner, top) = (p(-r, 0.0, 0.0), p(-3000.0, 1500.0, 5000.0));
+    for dx in [0.0, 1e-9, -1e-12, -1e-9, -1e-6] {
+        let end = p(dx, r, 0.0);
+        let m = gordon(
+            &[quarter(), line(corner, top)],
+            &[line(top, end)],
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("dx {dx}: {e:?}"));
+        all_within(&m.faces);
+        let s = nurbs_of(&m.body, m.faces.face);
+        let sides = net_sides(&s);
+        let one_point = |side: &Vec<[f64; 3]>| {
+            side.iter().all(|q| *q == side[0])
+                && Point3::from_array(side[0]).distance(corner) < 1e-9
+        };
+        assert_eq!(
+            sides.iter().filter(|side| one_point(side)).count(),
+            1,
+            "dx {dx}: {sides:?}"
+        );
+        let corners = [
+            at(&s, 0.0, 0.0),
+            at(&s, 1.0, 0.0),
+            at(&s, 0.0, 1.0),
+            at(&s, 1.0, 1.0),
+        ];
+        for q in [p(0.0, r, 0.0), top] {
+            assert!(
+                corners.iter().any(|c| c.distance(q) <= zone()),
+                "dx {dx}: {q:?} is no corner: {corners:?}"
+            );
+        }
+    }
+    // Sections that end apart (by more than the zone) keep the side between their ends.
+    let lifted = p(-r, 0.0, 0.5);
+    let (s, f) = made(
+        &[quarter(), line(lifted, top)],
+        &[line(top, p(0.0, r, 0.0))],
+    );
+    all_within(&f);
+    for side in net_sides(&s) {
+        assert!(side.iter().any(|q| *q != side[0]), "{side:?}");
+    }
+    // A curve across ending well along the arc crosses one section at its end and the other
+    // partway: refused.
+    let along = p(
+        r * scx_num::fmath::cos(FRAC_PI_2 * 1.3),
+        r * scx_num::fmath::sin(FRAC_PI_2 * 1.3),
+        0.0,
+    );
+    assert_eq!(
+        refusal(&[quarter(), line(corner, top)], &[line(top, along)]),
+        PatchRefusal::CrossEndAndPartway
+    );
+}
+
+/// The pin's `one_curved_cross_curve_over_two_curves_that_meet_fills_the_patch` (#27655,
+/// solidcraft#17053): two radii of a quarter disc that meet at its centre, and the arc across
+/// their other ends as the one curve across, fill the quarter disc: flat, inside it, with its
+/// area. The side at the centre is that point; built from both radii's ends without that, the
+/// arc's sag is carried along the patch to it and the patch is not the disc.
+#[test]
+fn one_curved_cross_curve_over_two_curves_that_meet_fills_the_patch() {
+    let r = 10.0;
+    let o = p(0.0, 0.0, 0.0);
+    let (s, f) = made(
+        &[line(o, p(r, 0.0, 0.0)), line(o, p(0.0, r, 0.0))],
+        &[arc(0.0, r, 0.0, FRAC_PI_2)],
+    );
+    all_within(&f);
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        assert!(
+            q.z.abs() < 1e-9 && q.to_vec().length() <= r + 1e-4,
+            "{q:?} off the quarter disc"
+        );
+    }
+    let quarter = area(&s, 200);
+    let want = core::f64::consts::PI * r * r / 4.0;
+    assert!(
+        (quarter - want).abs() < 1e-3 * want,
+        "quarter disc area {quarter} vs {want}"
+    );
+    // Given the other way round (the arc the only u-curve), the same patch.
+    let (t, _) = made(
+        &[arc(0.0, r, 0.0, FRAC_PI_2)],
+        &[line(o, p(r, 0.0, 0.0)), line(o, p(0.0, r, 0.0))],
+    );
+    assert!((area(&t, 200) - quarter).abs() < 1e-6);
 }

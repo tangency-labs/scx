@@ -203,7 +203,12 @@ fn loft_curves_across_within(
         }
     }
     let (skin, tols) = held_skin(&strands, &v_at, &across, budget, stop)?;
-    let surface = met_ends(skin_surface(&skin)?, &strands, doc.resolution().zone().mm())?;
+    let surface = met_ends(
+        skin_surface(&skin)?,
+        &strands,
+        [true; 2],
+        doc.resolution().zone().mm(),
+    )?;
     let mut checks = Vec::new();
     for (e, (a, tol)) in across.iter().zip(tols).enumerate() {
         let (Some(a), Some(tol)) = (a, tol) else {
