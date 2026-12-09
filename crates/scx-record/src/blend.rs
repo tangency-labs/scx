@@ -383,6 +383,7 @@ tags! {
         Budget = 4, "budget";
         Sampled = 5, "sampled";
         Closing = 6, "closing";
+        Deferred = 7, "deferred";
     }
 }
 
@@ -415,6 +416,7 @@ fn put_claim<S: Sink>(w: &mut S, claim: SpanClaim) -> Result<(), WriteError> {
                 Undecided::Floor => ProofTag::Floor,
                 Undecided::Budget => ProofTag::Budget,
                 Undecided::Sampled => ProofTag::Sampled,
+                Undecided::Deferred => ProofTag::Deferred,
                 _ => return Err(no_record(w, ProofTag::RECORD)),
             });
             put_sampled(w, sampled)
@@ -441,6 +443,7 @@ fn take_claim<R: Source>(r: &mut R) -> Result<SpanClaim, ReadError> {
         ProofTag::Floor => Undecided::Floor,
         ProofTag::Budget => Undecided::Budget,
         ProofTag::Sampled => Undecided::Sampled,
+        ProofTag::Deferred => Undecided::Deferred,
     };
     let sampled = take_sampled(r)?;
     Ok(SpanClaim::Unproven { sampled, why })

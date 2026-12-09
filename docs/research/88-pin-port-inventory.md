@@ -68781,6 +68781,54 @@ findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. N
 
 sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
 Mapping: none.
+
+## fast-mode-2 port slice 1 as built (12-06): blend nets deferred under Proofs::Defer (PF2482, F2c)
+
+Design: research 99 §9.1a option (b) and §9.2, ruled 12-09 from PF2492's measurement. The pin's
+Certify Geometry off mode estimates each blend span by samples (`sampled_span_error`) where it
+would certify it (`gn_certify_span_reusing`); scx does the same only when the caller asks for
+`Proofs::Defer`.
+- `scx_surface::blend::net`: `How::Deferred` and `Undecided::Deferred`; `Blend::to_nurbs_deferred`
+  is the sampled fit (the `to_nurbs_sampled` refinement: halve a span while its sampled distance is
+  over the tolerance) with its spans `Unproven { why: Deferred }`; `BlendNet::deferred()` gives the
+  largest sampled distance (an estimate, never a bound) and `Basis::Deferred { owed: Owed::BlendNet }`
+  (code 176). A round of the revolution or walled class keeps its exact net under Defer (nothing
+  deferred). scx-record writes the span tag `deferred` (proof tag 7).
+- `Procedural::proof()` gains `NetProof::Deferred { estimate, basis }`, so no Prove caller reads a
+  deferred net as certified or as sampled: scx-tess treats it as unproven, scx-cadir refuses the face
+  as unbounded (the caller proves first), the face's row record carries the Deferred basis.
+- scx-blend: `chain_faces` takes the caller's `Proofs` (insert.rs passes `cx.settings.proofs`);
+  under Defer `closing_net` takes `to_nurbs_deferred`, `on_net` states the estimate with the Deferred
+  basis on the face's bounds, and the scratch notes each deferral. `pass_on` carries a Deferred
+  vertex record on as it carries a Sampled one. The lens net, `faces()`, `face()` and
+  `square_ended` stay on Prove (their callers decide on bounds). Under Prove nothing changes.
+- Not switched: crease_net, crease_sheet and sheet_blend call `Blend::to_nurbs` directly, not the
+  closing-net route, and stay proved under Defer.
+- xtask sampled-ledger: only a `Basis::Deferred { .. }` path (or bare `Deferred`) is a deferred
+  site, so `NetProof::Deferred { .. }` is neither a site nor a fault.
+Ledger: `section::sampled_span_error` ported -> partial (target `Blend::to_nurbs_deferred`): the pin
+states twice the sampled error and stops a stalled span; scx states the raw distance as an estimate
+and halves as its sampled fit does.
+Cost (instructions:u, one pinned core, same host, base = main at 65c115298b; Prove = this branch
+with no switch, Defer = this branch with the nets deferred): fillets_corpus_progress 5.1909e12 /
+5.1908e12 / 4.0322e12 (Defer -22.3%); blend_replay_progress 1.12199e12 / 1.12197e12 / 1.02804e12
+(-8.4%); one case each: crease top edge after arc round 187.3G / 187.3G / 29.7G (-84%), 4143 notch
+rim 119.1G / 119.1G / 20.6G (-83%), drafted peg r2 37.0G / 37.0G / 22.4G (-39%), concave arc r7
+80.9G / 80.9G / 54.2G (-33%). Prove: every body's record hash in both corpora is the same as
+main's, and the fillets outcome table is byte-identical. Defer: every body has main's face, edge
+and vertex counts and outcome (built/opened, truth/sampled, owed kind); volumes move by at most
+about 2e-8 relative (another fit of the same round, within the approximation tolerance); both
+progress tests pass; the rig's 934 fillets lines are unchanged (same one check failure as main).
+Tests: scx-surface net `a_deferred_net_is_the_sampled_fit_marked_deferred`,
+`a_deferred_round_of_the_revolution_class_keeps_its_exact_net`,
+`a_face_on_a_deferred_net_is_deferred_not_certified`; scx-blend insert
+`a_deferred_vertex_record_is_passed_on`; scx-blend slant_rim
+`a_slanted_rims_round_under_defer_has_its_bounds_deferred`; scx-record blend
+`a_net_no_rebuild_gives_back_round_trips` gains a deferred net; xtask ledger test gains a
+`NetProof::Deferred` case. Removed: none.
+sampled: none (BlendNet is a Deferred kind, listed apart). retries: none. solidcore bugs: none.
+pin-shape: the deferred net is the sampled fit with a second refinement tag (`How::Deferred`) rather
+than an scx-idiom estimate type; see the report.
 ### chain-closed-1 slice 1 as built (12-06, area-chain-closed-1): PF2209 closed rim vs split rim
 
 - **What.** The behaviour came in with repin-blend-3 slice 1 (RBL3-1): `scx_bodyq::tangent_edge_chain` reads a closed edge through a chain vertex both ways. This slice checks the decision against the pin and adds the split-rim test. Pin: ops `tangent::edge_walk` asks kernel `query::edge_turn::turn_at`, whose `leaving` is `None` for a closed edge, so the pin's walk never enters a closed edge; on SolidCraft #26813 it reaches the rim only because the pin's Boolean splits it at the touch point. Decision (most concretely correct wins): the closed edge through V is valid topology and the same point set, so the chain takes it whole; the answer is the pin's chain with the rim whole in place of its two pieces, and the pin's own 4-edge answer when the rim is split. Swap-time note added (the edge list differs from the pin's: 3 edges against 4).
