@@ -47,7 +47,12 @@
 //! there does). Past the stretch the radius is still climbing through the tolerance: as far
 //! again from the end is passed with it, and from there out it is proved at least the
 //! tolerance on pieces growing geometrically from the end, until a piece is not
-//! ([`ShapeCheck::cleared`]); the property search reads the rest. The pin passes over only
+//! ([`ShapeCheck::cleared`]); the property search reads the rest. A regular curve
+//! reparametrised to stop at the end (`C = G o h`, `h'(end) = 0`, as a kinked concave
+//! N x N fill's rib edges, row `PF2421`) has `C'' x C''' = 0` there, so no such growth: its
+//! radius tends to `G`'s, `3 |C''|^3 / |C'' x C''''|` (ruling 12-09), which, read enclosed
+//! above the tolerance, is cleared the same way from twice the stretch the end's own
+//! rounding stands for ([`ShapeCheck::limit_start`]); below it, test 14 fails at the end. The pin passes over only
 //! the solutions within the stretch: a least of its sampled search in the second stretch
 //! fails there and passes here. The pin's test 4 reads the start
 //! pair's values (an upstream slip; a curve whose last two points coincide fails test 14 at
@@ -347,10 +352,16 @@ impl ShapeCheck {
                     }
                     // the radius vanishes at a stopped end (`C''` does not); where it does not
                     // grow as the stretch reads, it is below the tolerance there
-                    match self.stretch(end, tol) {
-                        Some((s, local)) => {
+                    // (a reparametrised regular end, `C'' x C''' = 0`: its certified limit,
+                    // [`ShapeCheck::limit_start`])
+                    let from = self
+                        .stretch(end, tol)
+                        .map(|(s, local)| (2.0 * s, local))
+                        .or_else(|| self.limit_start(end, tol));
+                    match from {
+                        Some((from, local)) => {
                             let cleared =
-                                Self::cleared(&local, end, s, (at, b - a), tol, budget, stop)?;
+                                Self::cleared(&local, end, from, (at, b - a), tol, budget, stop)?;
                             if let Some(slot) = skip.get_mut(end) {
                                 *slot = Some(cleared);
                             }
@@ -427,6 +438,12 @@ impl ShapeCheck {
     /// is the origin, #17744), with that moved curve; `None` where the radius does not grow
     /// so.
     fn stretch(&self, end: usize, tol: f64) -> Option<(f64, Curve)> {
+        let local = self.moved(end)?;
+        zero_speed_stretch(&local, end, tol).map(|s| (s, Curve::Nurbs(Arc::new(local))))
+    }
+
+    /// The curve moved so that its control point at end `end` is the origin (#17744).
+    fn moved(&self, end: usize) -> Option<NurbsCurve<3>> {
         let c = &*self.curve;
         let pts = c.points();
         let o = if end == 0 { pts.first()? } else { pts.last()? };
@@ -434,94 +451,147 @@ impl ShapeCheck {
             .iter()
             .map(|p| [p[0] - o[0], p[1] - o[1], p[2] - o[2]])
             .collect();
-        let local = NurbsCurve::new(
+        NurbsCurve::new(
             c.knot_vector().clone(),
             moved,
             c.weights().map(<[f64]>::to_vec),
         )
-        .ok()?;
-        zero_speed_stretch(&local, end, tol).map(|s| (s, Curve::Nurbs(Arc::new(local))))
+        .ok()
     }
 
-    /// How far from the stopped end `end` the radius is passed: the stretch `s` and as far
-    /// again (its growth, the pin's passed solutions and the climb through the tolerance:
-    /// module docs), then the radius proved at least `tol` piece by piece, each piece `1/16`
-    /// longer than its distance from the end, out to the first inner knot (or `reach`). Stops
-    /// at the first piece not proved.
+    /// Where the radius's certified reading starts at the zero-speed end `end` of a curve
+    /// whose radius has a finite limit there (ruling 12-09, row `PF2421`), with the curve
+    /// moved to the end: a regular curve reparametrised to stop there (`C = G o h`,
+    /// `h' = 0`), as a kinked concave N x N fill's rib edges leave `fa` and `fb`. Its `C''`
+    /// and `C'''` are both along `G'`, so [`zero_speed_stretch`]'s growth does not apply
+    /// (`C'' x C'''` within the pin's zero of it); its radius tends to `G`'s. Read on
+    /// [`EndJet`]'s `A` (`C' = A / w^2`, the radius `|A|^3 / (w^2 |A x A'|)`), with `A = 0`
+    /// at the end that limit is `3 |A'|^3 / (w^2 |A' x A'''|)` (for a polynomial curve
+    /// `3 |C''|^3 / |C'' x C''''|`, `G`'s `|G'|^3 / |G' x G''|`), enclosed and kept only
+    /// where it is above `tol`: otherwise the radius is below the tolerance at the end and
+    /// test 14 fails there, as before.
+    ///
+    /// The reading starts twice the stretch the end's own rounding stands for, as
+    /// [`zero_speed_stretch`]'s does: the pin's growth `tol w^2 |A' x A''| / (2 |A'|^3)` of
+    /// the residual turn, or `(tol w^2 |A| |A'|)^(1/3) / |A'|` where the end's speed (within
+    /// the scaled zero that made it a zero-speed end) would hold the radius below `tol`,
+    /// whichever is longer; [`cleared`](Self::cleared) proves the radius from there. Only
+    /// for an end already accepted as a tangent zero-speed end (the caller's) and a curve
+    /// [`EndJet`] reads; `None` otherwise. The short piece before it is the same
+    /// floating-point reading as the stretch's, owed the same proof (module docs).
+    fn limit_start(&self, end: usize, tol: f64) -> Option<(f64, Curve)> {
+        let local = self.moved(end)?;
+        let d = local.domain();
+        let (t, side) = if end == 0 {
+            (d.min(), Approach::Above)
+        } else {
+            (d.max(), Approach::Below)
+        };
+        // the pin's reading of the turn: zero ([`zero_speed_stretch`]'s gate)
+        let [_, _, d2, d3] = local.derivs::<4>(t, side).ok()?;
+        let d2_len = norm(d2);
+        if norm(cross(d2, d3)) > EFF_ZERO * d2_len * d2_len {
+            return None;
+        }
+        let jet = EndJet::of(&local, end)?;
+        let [a0, a1, a2, a3] = [0, 1, 2, 3].map(|k| jet.a.get(k).copied().unwrap_or(ZERO3));
+        let w0 = jet.w.first().copied().unwrap_or_else(|| Ivl::from(1.0));
+        let len = |v: Vec3<Ivl>| dot(v, v).sqrt();
+        let (speed, bend) = (len(a0), len(a1));
+        let cube = bend * bend * bend;
+        let w2 = w0 * w0;
+        // the limit 3 |A'|^3 / (w^2 |A' x A'''|) above tol
+        let limit_clears =
+            (Ivl::from(3.0) * cube - Ivl::from(tol) * w2 * len(cross_ivl(a1, a3))).lo > 0.0;
+        if !limit_clears || bend.lo <= 0.0 {
+            return None;
+        }
+        let turn = len(cross_ivl(a1, a2));
+        let by_turn = (Ivl::from(tol) * w2 * turn / (Ivl::from(2.0) * cube)).hi;
+        let by_speed = scx_num::fmath::cbrt((Ivl::from(tol) * w2 * speed * bend).hi) / bend.lo;
+        let from = 2.0 * by_turn.max(by_speed);
+        (from.is_finite() && from > 0.0 && from < d.length())
+            .then_some((from, Curve::Nurbs(Arc::new(local))))
+    }
+
+    /// How far from the stopped end `end` the radius is passed: from `from` (twice the
+    /// stretch: its growth, the pin's passed solutions and the climb through the tolerance,
+    /// module docs; or [`limit_start`](Self::limit_start)'s), the radius proved at least `tol`
+    /// piece by piece, each piece `1/16` longer than its distance from the end, out to the
+    /// first inner knot (or `reach`). Stops at the first piece not proved.
     ///
     /// The property search cannot read the radius there: its enclosure of `tol κ - 1`
     /// divides by `|C'|³`, which falls as the cube of the distance to the stop, and the
     /// enclosure of `C' × C''` over a piece is as wide as the piece times `|C''|²` while the
     /// cross product itself is of the order of the distance squared (a cubic stopped at its
-    /// start, stretch 1.6e-6: 2.7M pieces from 3.3e-6 on). Here the first span is read as its
-    /// Taylor polynomial at the end, on `local` (the curve moved to the end): with `u` the
-    /// distance from the end, `C'(u) = C'(end) + u e(u)` and
-    /// `C'(u) × C''(u) = C'(end) × C''(u) + u w(u)`, `w = e × C''` multiplied out as
-    /// polynomials (its constant term `C'' × C''` vanishes), so the radius is at least `tol`
-    /// on a piece where `(u |e| - |C'(end)|)³ >= tol (u |w| + |C'(end)| |C''|)`, each read by
-    /// interval Horner over the piece (the jet's enclosures at the end carry every
-    /// rounding). At most `16 ln(reach / 2s) + 1` pieces,
-    /// one unit of the budget each (and a poll of the stop). A rational curve, or one of
-    /// degree past [`TAYLOR_ORDER`], is not read so: its radius is searched from `2 s`.
+    /// start, stretch 1.6e-6: 2.7M pieces from 3.3e-6 on). Here the first span is read as
+    /// Taylor polynomials at the end ([`EndJet`]: `C' = A / w^2`, `A = C'` and `w = 1` for a
+    /// polynomial curve), on `local` (the curve moved to the end): with `u` the distance
+    /// from the end, `A(u) = A(end) + u e(u)` and `A(u) × A'(u) = A(end) × A'(u) + u v(u)`,
+    /// `v = e × A'` multiplied out as polynomials (its constant term `A' × A'` vanishes
+    /// exactly, each pair of terms taken together), so the radius
+    /// `|A|^3 / (w^2 |A × A'|)` is at least `tol` on a piece where
+    /// `(u |e| - |A(end)|)³ >= tol w^2 (u |v| + |A(end)| |A'|)`, each read by interval Horner
+    /// over the piece (the jet's enclosures at the end carry every rounding). At most
+    /// `16 ln(reach / from) + 1` pieces, one unit of the budget each (and a poll of the
+    /// stop). A curve [`EndJet`] does not read is not read so: its radius is searched from
+    /// `from`.
     fn cleared(
         local: &Curve,
         end: usize,
-        stretch: f64,
+        from: f64,
         (t_end, reach): (f64, f64),
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, PropertyError> {
-        let mut x = 2.0 * stretch;
+        let mut x = from;
         let Curve::Nurbs(n) = local else {
             return Ok(x.min(reach));
         };
-        if n.is_rational() || n.degree() > TAYLOR_ORDER {
+        let Some(EndJet { a: d, w: wj, terms }) = EndJet::of(n, end) else {
             return Ok(x.min(reach));
-        }
+        };
         // the first span from the end
         let span = distinct_inner(n.knots())
             .map(|&k| (k - t_end).abs())
             .fold(reach, f64::min);
-        let side = if end == 0 {
-            Approach::Above
-        } else {
-            Approach::Below
-        };
-        let j = local.jet_over::<Ivl, TAYLOR_ORDER>(Ivl::from(t_end), side);
-        // `D[k]`, the (k+1)-th derivative along the distance from the end
-        let mut d = j.d;
-        if end == 1 {
-            for (k, v) in d.iter_mut().enumerate() {
-                if k % 2 == 0 {
-                    *v = scale(*v, Ivl::from(-1.0));
-                }
-            }
-        }
-        // e_i = D[i+1] / (i+1)!, f_i = D[i+1] / i!
-        let zero = Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0));
-        let mut e = [zero; TAYLOR_ORDER];
-        let mut f = [zero; TAYLOR_ORDER];
-        let mut fact = 1.0;
-        for i in 0..TAYLOR_ORDER - 1 {
-            let di = d.get(i + 1).copied().unwrap_or(zero);
+        let factorial = |n: usize| (1..=n).fold(Ivl::from(1.0), |acc, k| acc * Ivl::from(k as f64));
+        // e_i = D[i+1] / (i+1)!, f_i = D[i+1] / i!, the weight's ω_m = w^(m) / m!
+        let mut e = [ZERO3; TAYLOR_ORDER];
+        let mut f = [ZERO3; TAYLOR_ORDER];
+        // perf: only the terms `A` has (`terms`), not all TAYLOR_ORDER
+        for i in 0..terms - 1 {
+            let di = d.get(i + 1).copied().unwrap_or(ZERO3);
             if let Some(fi) = f.get_mut(i) {
-                *fi = scale(di, Ivl::from(1.0) / Ivl::from(fact));
+                *fi = scale(di, Ivl::from(1.0) / factorial(i));
             }
-            fact *= (i + 1) as f64;
             if let Some(ei) = e.get_mut(i) {
-                *ei = scale(di, Ivl::from(1.0) / Ivl::from(fact));
+                *ei = scale(di, Ivl::from(1.0) / factorial(i + 1));
             }
         }
-        // |C'(end)|: within the scaled zero, not always 0 (the end's two control points
+        let omega: Vec<Ivl> = wj
+            .iter()
+            .enumerate()
+            .map(|(m, &w)| w / factorial(m))
+            .collect();
+        // |A(end)|: within the scaled zero, not always 0 (the end's two control points
         // coincide within it)
-        let d0 = d.first().copied().unwrap_or(zero);
+        let d0 = d.first().copied().unwrap_or(ZERO3);
         let start = Ivl::from(dot(d0, d0).sqrt().hi);
-        let mut w = [zero; 2 * TAYLOR_ORDER];
-        for (i, ei) in e.iter().enumerate() {
-            for (k, fk) in f.iter().enumerate() {
-                if let Some(wk) = w.get_mut(i + k) {
-                    *wk = add(*wk, cross_ivl(*ei, *fk));
+        // v_k = sum over i + j = k of e_i x f_j, each pair i < j taken together:
+        // e_i x f_j + e_j x f_i = D[i+1] x D[j+1] (j - i) / ((i+1)! (j+1)!), and i = j is 0
+        // (a vector crossed with itself, exactly: so `v`'s constant term and the residual
+        // turn's are read without the width of an enclosure crossed with itself)
+        let mut v = [ZERO3; 2 * TAYLOR_ORDER];
+        for i in 0..terms - 1 {
+            for j in i + 1..terms - 1 {
+                let (Some(&di), Some(&dj)) = (d.get(i + 1), d.get(j + 1)) else {
+                    continue;
+                };
+                let c = Ivl::from((j - i) as f64) / (factorial(i + 1) * factorial(j + 1));
+                if let Some(vk) = v.get_mut(i + j) {
+                    *vk = add(*vk, scale(cross_ivl(di, dj), c));
                 }
             }
         }
@@ -530,15 +600,21 @@ impl ShapeCheck {
             stop.check().map_err(|_| PropertyError::Stopped)?;
             let y = (x * (1.0 + 1.0 / 16.0)).min(span);
             let u = Ivl::new(x, y);
-            let ev = horner(&e, u);
-            let wv = horner(&w, u);
-            let fv = horner(&f, u);
+            let ev = horner(e.get(..terms).unwrap_or(&e), u);
+            let vv = horner(v.get(..2 * terms).unwrap_or(&v), u);
+            let fv = horner(f.get(..terms).unwrap_or(&f), u);
+            let wv = omega
+                .iter()
+                .rev()
+                .fold(Ivl::from(0.0), |acc, &c| acc * u + c);
+            let w_hi = Ivl::from(wv.lo.abs().max(wv.hi.abs()));
             let norm_hi = |v: Vec3<Ivl>| Ivl::from(dot(v, v).sqrt().hi);
-            // |C'| >= u |e| - |C'(end)|, |C' × C''| <= u |w| + |C'(end)| |C''|
+            // |A| >= u |e| - |A(end)|, |A × A'| <= u |v| + |A(end)| |A'|
             let speed = u * Ivl::from(dot(ev, ev).sqrt().lo) - start;
             let least = Ivl::from(speed.lo);
-            let most = u * norm_hi(wv) + start * norm_hi(fv);
+            let most = (u * norm_hi(vv) + start * norm_hi(fv)) * w_hi * w_hi;
             let clears = speed.lo > 0.0
+                && wv.lo > 0.0
                 && most.hi.is_finite()
                 && (least * least * least - Ivl::from(tol) * Ivl::from(most.hi)).lo >= 0.0;
             if !clears {
@@ -550,9 +626,112 @@ impl ShapeCheck {
     }
 }
 
-/// The derivatives the Taylor reading of a stopped end takes ([`ShapeCheck::cleared`]): a
-/// curve of degree up to this.
-const TAYLOR_ORDER: usize = 7;
+/// The zero vector in intervals.
+const ZERO3: Vec3<Ivl> = Vec3 {
+    x: Ivl::new(0.0, 0.0),
+    y: Ivl::new(0.0, 0.0),
+    z: Ivl::new(0.0, 0.0),
+};
+
+/// The Taylor data at a stopped end of a curve ([`ShapeCheck::cleared`]), along the
+/// distance from the end (signs turned at the end `1`): `a[k]`, the `k`-th derivative of
+/// `A = w P' - w' P` (`P` the weighted points' curve, `w` the weights', so
+/// `C' = A / w^2`; `A = C'` for a polynomial curve), and `w[m]`, the weight's `m`-th
+/// derivative (`[1]` for a polynomial curve). Both polynomials on the first span, so the
+/// terms are their whole Taylor expansions there.
+struct EndJet {
+    a: [Vec3<Ivl>; TAYLOR_ORDER],
+    w: Vec<Ivl>,
+    /// The terms of `a` that can be other than 0 on the first span: `A`'s degree plus 1
+    /// (a polynomial curve's degree; twice a rational one's less 1), at most
+    /// [`TAYLOR_ORDER`] and at least 1.
+    terms: usize,
+}
+
+impl EndJet {
+    /// The jet of `n` at its end `end` (0: start, 1: end), enclosed; `None` for a curve whose
+    /// `A` is of degree past the terms kept ([`TAYLOR_ORDER`]: a polynomial curve's degree,
+    /// twice a rational one's).
+    fn of(n: &NurbsCurve<3>, end: usize) -> Option<Self> {
+        let p = n.degree();
+        let d = n.domain();
+        let (t, side) = if end == 0 {
+            (d.min(), Approach::Above)
+        } else {
+            (d.max(), Approach::Below)
+        };
+        // along the distance from the end at `1`: the k-th derivative times (-1)^k
+        let turn = |k: usize| Ivl::from(if end == 1 && k % 2 == 1 { -1.0 } else { 1.0 });
+        let mut a = [ZERO3; TAYLOR_ORDER];
+        let Some(weighted) = n.weighted_points() else {
+            if p > TAYLOR_ORDER {
+                return None;
+            }
+            let (_, c) = n.jet_over::<Ivl, TAYLOR_ORDER>(Ivl::from(t), side);
+            for (k, (ak, ck)) in a.iter_mut().zip(c).enumerate() {
+                let [x, y, z] = ck;
+                *ak = scale(Vec3::new(x, y, z), turn(k + 1));
+            }
+            return Some(Self {
+                a,
+                w: vec![Ivl::from(1.0)],
+                terms: p.max(1),
+            });
+        };
+        if 2 * p > TAYLOR_ORDER {
+            return None;
+        }
+        let weights = n.weights()?;
+        let hom: Vec<[f64; 4]> = weighted
+            .iter()
+            .zip(weights)
+            .map(|(q, &w)| [q[0], q[1], q[2], w])
+            .collect();
+        let h = NurbsCurve::<4>::new(n.knot_vector().clone(), hom, None).ok()?;
+        let (h0, hd) = h.jet_over::<Ivl, TAYLOR_ORDER>(Ivl::from(t), side);
+        // H^(m), m = 0..=TAYLOR_ORDER, along the distance
+        let hm = |m: usize| -> [Ivl; 4] {
+            let raw = if m == 0 {
+                h0
+            } else {
+                hd.get(m - 1).copied().unwrap_or([Ivl::new(0.0, 0.0); 4])
+            };
+            raw.map(|c| c * turn(m))
+        };
+        let pv = |m: usize| {
+            let [x, y, z, _] = hm(m);
+            Vec3::new(x, y, z)
+        };
+        let wv = |m: usize| {
+            let [_, _, _, w] = hm(m);
+            w
+        };
+        // A^(k) = sum_j C(k, j) (w^(j) P^(k-j+1) - w^(j+1) P^(k-j))
+        for (k, ak) in a.iter_mut().enumerate() {
+            let mut sum = ZERO3;
+            let mut binom = Ivl::from(1.0);
+            for j in 0..=k {
+                let term = add(
+                    scale(pv(k - j + 1), wv(j)),
+                    scale(pv(k - j), Ivl::from(-1.0) * wv(j + 1)),
+                );
+                sum = add(sum, scale(term, binom));
+                binom = binom * Ivl::from((k - j) as f64) / Ivl::from((j + 1) as f64);
+            }
+            *ak = sum;
+        }
+        Some(Self {
+            a,
+            w: (0..=p).map(wv).collect(),
+            terms: (2 * p).saturating_sub(1).max(1),
+        })
+    }
+}
+
+/// The terms the Taylor reading of a stopped end takes ([`ShapeCheck::cleared`]): a
+/// polynomial curve of degree up to this, a rational one up to half of it (its `A` is of
+/// degree below twice the curve's). Within the evaluator's [`scx_nurbs::MAX_ORDER`].
+const TAYLOR_ORDER: usize = 24;
 
 /// The zero-speed stretch at end `end` (0: the start, 1: the end) of `local`, a curve in
 /// the plane or in space moved so that its end control point there is the origin (the pin's
@@ -1106,6 +1285,170 @@ mod tests {
         for (test, at) in all {
             assert!(matches!(test, ShapeTest::Speed | ShapeTest::Radius));
             assert!((at - 0.5).abs() < 1e-5, "{test:?} {at}");
+        }
+    }
+
+    /// The parabola `G(s) = (s, a s^2, 0)` reparametrised to stop at its vertex,
+    /// `C(t) = G(t^2) = (t^2, a t^4, 0)` on `[0, 1]` (its quartic Bezier points), with a
+    /// tangent start: `C'(0) = 0` and `C'' x C''' = 0` there, as a kinked fill's rib edge.
+    fn stopped_parabola(a: f64) -> ShapeCheck {
+        let knots = KnotVector::new(4, vec![0., 0., 0., 0., 0., 1., 1., 1., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [1. / 6., 0., 0.],
+            [0.5, 0., 0.],
+            [1., a, 0.],
+        ];
+        ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
+            tangent_ends: [true, false],
+            res: Resolution::DEFAULT,
+        }
+    }
+
+    /// Row `PF2421` (ruling 12-09): at a zero-speed tangent end with `C'' x C''' = 0` the
+    /// radius is read by its certified limit `3 |C''|^3 / |C'' x C''''|`, `G`'s radius at the
+    /// vertex, `1 / (2a)`. With `a = 0.5` (limit 1, tolerance about 1e-4) the curve passes;
+    /// before the ruling test 14 failed at the start (no growth for the stretch to read).
+    /// With `a = 1000` (limit 5e-4 below its tolerance, about 0.1) test 14 still fails at
+    /// the start.
+    #[test]
+    fn a_reparametrised_stop_reads_its_radius_by_its_limit() {
+        let mut budget = Budget::new(100_000);
+        let v = stopped_parabola(0.5)
+            .run(&mut budget, &Stop::new())
+            .unwrap();
+        assert_eq!(v, ShapeVerdict::Passes);
+        let mut budget = Budget::new(100_000);
+        let v = stopped_parabola(1000.0)
+            .run(&mut budget, &Stop::new())
+            .unwrap();
+        assert_eq!(
+            v,
+            ShapeVerdict::Fails {
+                test: ShapeTest::Radius,
+                at: 0.0
+            }
+        );
+    }
+
+    /// Row `PF2421` (ruling 12-09): the three rib edges of a kinked concave N x N fill
+    /// (`curved_step`'s block on a cylinder of radius 20, the three corner edges only, `K`
+    /// chamfered 0.3 and `A`, `B` rounded 0.5), as built: each leaves `fa` or `fb` at zero
+    /// speed, a regular curve reparametrised there (`C'' x C''' = 0`). `A`'s and `B`'s are
+    /// rational (degrees 9 and 11, their round's arcs), `K`'s the line between `fa` and `fb`
+    /// (degree 6, weights within an ulp of 1, stopped at both ends). Before the ruling test
+    /// 14 failed at each stopped end; read by the limit along the curve, each passes.
+    #[test]
+    fn a_kinked_fills_rib_edges_pass_by_their_limit_radius() {
+        // (degree, points, weights)
+        let ribs: [(usize, Vec<[f64; 3]>, Vec<f64>); 3] = [
+            (
+                9,
+                vec![
+                    [4.493588689617926, 1.0, 0.2999999999999998],
+                    [4.493588689617925, 1.0, 0.2999999999999998],
+                    [4.512676056324827, 1.0, 0.2999999999999998],
+                    [4.549852412736032, 1.0, 0.2999999999999998],
+                    [4.609987417384471, 0.9962820085404492, 0.2999999999999998],
+                    [4.699702154511103, 0.9811315250588035, 0.2999999999999998],
+                    [4.816238526662224, 0.9351193853384323, 0.29999999999999993],
+                    [4.930018360993571, 0.8305412704273166, 0.2999999999999998],
+                    [4.989447189121223, 0.6678767248632366, 0.2999999999999999],
+                    [4.993424297044027, 0.5128205128205099, 0.2999999999999998],
+                ],
+                vec![
+                    1.0,
+                    1.0,
+                    1.0157713958866983,
+                    1.0337958483286394,
+                    1.0399442571530015,
+                    1.0245936352974496,
+                    0.995419293689759,
+                    0.9799532782237436,
+                    1.0,
+                    1.0,
+                ],
+            ),
+            (
+                11,
+                vec![
+                    [4.456618411224503, 1.2999999999999996, 0.0],
+                    [4.456618411224503, 1.2999999999999996, 0.0],
+                    [
+                        4.4693111107105885,
+                        1.3008480666569677,
+                        -1.8218859545819483e-16,
+                    ],
+                    [
+                        4.494168879475174,
+                        1.3025089461947665,
+                        -5.389922826808115e-16,
+                    ],
+                    [
+                        4.532783490752804,
+                        1.3050889934362728,
+                        -0.0014636350060772995,
+                    ],
+                    [4.587847110401429, 1.3087680862791438, -0.007316286331249352],
+                    [4.661134111410145, 1.3136647800055505, -0.023442412088333697],
+                    [4.750073868612196, 1.319607317496853, -0.059891026116229436],
+                    [4.843169322243192, 1.3258275191353082, -0.12898488806728053],
+                    [4.91869675288796, 1.3308739078634522, -0.23690069829142268],
+                    [4.955506062794355, 1.3333333333333328, -0.37143513069335593],
+                    [4.955506062794355, 1.3333333333333333, -0.5],
+                ],
+                vec![
+                    1.0,
+                    1.0,
+                    1.010650662502307,
+                    1.0248515458387166,
+                    1.0351976475428772,
+                    1.0354648837897187,
+                    1.0235810482743035,
+                    1.004002579314913,
+                    0.9874174639651594,
+                    0.9856946079199355,
+                    1.0,
+                    1.0,
+                ],
+            ),
+            (
+                6,
+                vec![
+                    [4.456618411224504, 1.2999999999999998, 0.0],
+                    [4.456618411224505, 1.3, 0.0],
+                    [4.464012466903188, 1.2399999999999998, 0.05999999999999998],
+                    [4.475103550421216, 1.1500000000000001, 0.14999999999999997],
+                    [4.486194633939242, 1.06, 0.23999999999999988],
+                    [4.493588689617927, 1.0, 0.2999999999999999],
+                    [4.493588689617926, 1.0, 0.2999999999999999],
+                ],
+                vec![
+                    1.0,
+                    0.9999999999999999,
+                    1.0,
+                    1.0,
+                    1.0,
+                    0.9999999999999999,
+                    1.0,
+                ],
+            ),
+        ];
+        for (p, pts, w) in ribs {
+            let mut knots = vec![0.0; p + 1];
+            knots.extend(vec![1.0; p + 1]);
+            let check = ShapeCheck {
+                curve: Arc::new(
+                    NurbsCurve::new(KnotVector::new(p, knots).unwrap(), pts, Some(w)).unwrap(),
+                ),
+                tangent_ends: [true, true],
+                res: Resolution::DEFAULT,
+            };
+            let mut budget = Budget::new(1_000_000);
+            let v = check.run(&mut budget, &Stop::new()).unwrap();
+            assert_eq!(v, ShapeVerdict::Passes, "degree {p}");
         }
     }
 }

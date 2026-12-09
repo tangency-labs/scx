@@ -817,3 +817,34 @@ fn a_nurbs_patch_is_split_by_a_closed_loop() {
     // The loop is one edge on one new vertex, a loop of the outer face.
     assert_eq!(counts(&r.done.body), (5, 5, 2));
 }
+
+/// A cubic spline lying on the cube's top, from its x = 0 edge to its x = 1 edge, its control
+/// points evenly spaced in x (row PF101: a round's rail on a planar wall): read in the face's
+/// uv, it cuts the face in two. With `x` linear in the parameter, the area under it is the
+/// mean of its control points' `y` (each Bernstein basis integrates to 1/4): 0.45 and 0.55,
+/// each within the cut's length (under 2) times the zone.
+#[test]
+fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
+    let (body, top) = cube();
+    let ys = [0.3, 0.7, 0.2, 0.6];
+    let points: Vec<[f64; 3]> = ys
+        .iter()
+        .enumerate()
+        .map(|(i, &y)| [i as f64 / 3.0, y, 1.0])
+        .collect();
+    let kv = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let cut = Cut::whole(Curve::Nurbs(std::sync::Arc::new(
+        scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+    )));
+    let r = run(&body, top, &[cut]).unwrap();
+    assert_eq!(r.regions.len(), 2);
+    let got = areas(&r);
+    let sum: f64 = got.iter().sum();
+    assert!((sum - 1.0).abs() <= 1e-9, "{got:?}");
+    for (g, w) in got.iter().zip([0.45, 0.55]) {
+        assert!((g - w).abs() <= 2.0 * 1e-5, "{got:?}");
+    }
+    // the two side edges it meets are cut: 10 vertices, 15 edges, 7 faces
+    assert_eq!(counts(&r.done.body), (10, 15, 7));
+    assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
+}
