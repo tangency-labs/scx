@@ -784,6 +784,21 @@ fn closure(
     Ok(())
 }
 
+/// One use's checks ([`use_check`]) asked of the use `u` of face `id` alone, its samples
+/// dropped: what the finish refuses in that use, without the loop and face checks
+/// (closure, orientation, wrap) that read its neighbours.
+pub(crate) fn one_use(
+    t: &Tables,
+    res: Resolution,
+    id: FaceId,
+    face: &FaceRecord,
+    u: &EdgeUse,
+    edge: &EdgeGeom,
+) -> Result<(), GeometryCause> {
+    let mut ring = Vec::with_capacity(SEGMENTS);
+    use_check(t, res, id, face, u, edge, &mut ring).map(|_| ())
+}
+
 /// One use's checks; pushes its samples onto `ring` and gives its joint.
 fn use_check(
     t: &Tables,

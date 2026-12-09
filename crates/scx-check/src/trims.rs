@@ -49,6 +49,7 @@ use scx_num::fmath::hypot;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
 use crate::error::CheckError;
@@ -235,6 +236,10 @@ fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize)
 /// use's pcurve point there (taken from below, as the pin) parallel to the first one's
 /// within [`PARALLEL_ANGLE_RAD`] (the pin's `SM_CONTINUITY_ANGLE`), and at least two such
 /// faces. A use with no pcurve is passed over; a normal that cannot be read is `false`.
+///
+/// Where a NURBS face has no normal at the point (a singular corner, as a kinked concave
+/// N x N fill's at `fa`/`fb`, row `PF2421`), its normal is its limit along the pcurve into the
+/// edge ([`limit_normal`]); a face with none is `false`.
 pub(crate) fn faces_tangent(edge: Edge<'_>, t: f64) -> bool {
     let mut first = None;
     let mut faces = 0usize;
@@ -242,8 +247,13 @@ pub(crate) fn faces_tangent(edge: Edge<'_>, t: f64) -> bool {
         let UseGeom::Pcurve { curve, interval } = other.geom() else {
             continue;
         };
-        let p = curve.point(t.clamp(interval.min(), interval.max()));
-        let Some(n) = other.face().surface().normal(p, [Approach::Below; 2]) else {
+        let at = t.clamp(interval.min(), interval.max());
+        let p = curve.point(at);
+        let surface = other.face().surface();
+        let Some(n) = surface
+            .normal(p, [Approach::Below; 2])
+            .or_else(|| limit_normal(surface, curve, *interval, at))
+        else {
             return false;
         };
         match first {
@@ -256,6 +266,38 @@ pub(crate) fn faces_tangent(edge: Edge<'_>, t: f64) -> bool {
         faces += 1;
     }
     faces >= 2
+}
+
+/// The normal of the NURBS `surface` approached from `curve`'s point at `at` along the curve
+/// into `interval` (one-sided: forward from its start, backward from its end, never an average
+/// of sides): [`NurbsSurface::pole_normal`]'s first term of `S_u x S_v`'s expansion certified
+/// not to vanish, searched no further than the patch's own degree. `None` off a NURBS surface,
+/// where the curve has no direction there, or where no term within that order is certified
+/// nonzero (no limit: the caller's check stays a finding).
+fn limit_normal(
+    surface: &Surface,
+    curve: &Curve2,
+    interval: Extent1d,
+    at: f64,
+) -> Option<scx_num::vector3d::UnitVec3> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let mid = 0.5 * (interval.min() + interval.max());
+    let (side, sign) = if at <= mid {
+        (Approach::Above, 1.0)
+    } else {
+        (Approach::Below, -1.0)
+    };
+    let d = curve.tangent_dir(at, side)?;
+    let p = curve.point(at);
+    let degree = n.degree(ParamAxis::U).max(n.degree(ParamAxis::V));
+    let pole = n
+        .pole_normal([p.x, p.y], [sign * d.x, sign * d.y], 0.0)
+        .ok()
+        .filter(|pole| pole.order <= degree)?;
+    let [x, y, z] = pole.normal;
+    scx_num::vector3d::Vec3::new(x, y, z).normalized()
 }
 
 /// Tests 11 and 13 on the UV trim `trim` on `surface`; `tangent(end)` says whether its end

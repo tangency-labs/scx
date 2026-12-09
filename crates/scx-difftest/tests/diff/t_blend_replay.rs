@@ -4351,15 +4351,246 @@ fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
     }
 }
 
-/// Row `PF1288`: a chamfered `K` at a concave N x N corner is refused by name, as the pin
-/// refuses it (docs/12 `concave-nxn-chamfer-k-refuses`; the pin's probe of this body:
-/// `corner_edges_not_computed`).
+/// Row `PF2421` (ruling 12-09, option (b)): `A` and `B` rounded 0.5 and `K` chamfered 0.3 at
+/// the concave N x N corner on a curved `T` (`uneven_step_k`, the three edges only). The pin
+/// builds it (its `Linear` side, the line in `T`'s parameters lifted, not tangent to the
+/// rails: a crease at the mates its fill only meets at stations; docs/12
+/// `concave-nxn-chamfer-k-crease`). scx takes the tangent interpolant on `T`, `K`'s flat
+/// strip and the exact G1 fill: a Full-clean solid, its side on `T` tangent to the rails
+/// (`on_curved_t_near`). Its volume is its own (`CornerVolume::Own`): it sits below the pin's
+/// by the sliver between the two sides on `T` (docs/88 blend-rails-3 slice 2). The body's
+/// gap to the pin (+4.83e-2) is the sum of two corners' (to 1e-5): this corner's, 1.09e-2
+/// under (`a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1`), and the far end
+/// of `K` (`x = 0`, where `K` meets the two step edges, all three concave), 5.925e-2 over at
+/// both radii (the pin's probe of `K` and those two edges only: 884.869157400370 and
+/// 858.829779521959; scx 884.928404913230 and 858.889027034819, 18 faces to the pin's 14).
+/// That corner is another corner class, not checked against truth here (docs/88
+/// blend-rails-9 slice 1).
 #[test]
-fn a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it() {
-    let got = leaning_step(15.0, -1.0, 0.3, 0.5, chamfer)
-        .err()
-        .unwrap_or_default();
-    assert!(got.contains("ChamferK"), "{got}");
+fn a_concave_nxn_corner_with_a_chamfered_k_on_a_curved_t_builds_g1() {
+    // (radius of the side, scx's volume, the pin's)
+    for (rr, own, pin) in [
+        (20.0, 878.421_857_662_612, 878.373_593_549_770),
+        (8.0, 852.878_966_716_999, 852.830_596_508_967),
+    ] {
+        let shape = "cylinder";
+        let at = format!("chamfer {rr}");
+        let done = curved_side_k(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &cyl([5.0 - rr, 0.0, -6.0], rr, 12.0),
+            0.3,
+            0.5,
+            chamfer,
+        )
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
+        let c = Point3::new(5.0 - rr, 0.0, 0.0);
+        let off = |p: Point3| match shape {
+            "sphere" => ((p - c).length() - rr).abs(),
+            _ => ((p.x - c.x).hypot(p.y) - rr).abs(),
+        };
+        let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+        let v = scx_volume(&done).unwrap();
+        eprintln!("{at}: scx {v:.12} pin {pin:.12} diff {:.3e}", v - pin);
+        on_curved_t_near(&done, &at, CornerVolume::Own { scx: own, pin }, &off, &near);
+        let doc = Document::default();
+        let full =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(full.list.is_empty(), "{at}: {full:?}");
+        let worst =
+            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+        assert!(
+            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
+            "{at}: seam angle {worst:.3e}"
+        );
+    }
+}
+
+/// Row `PF2421`: the largest angle (radians) between the normals of the corner face of a
+/// concave N x N corner (the NURBS face of four edges whose ends all lie `near`) and of each
+/// neighbour, along each of its four edges from 1% to 99% of the edge: 0 where the face is G1
+/// to its neighbours along the whole of each side. The ends are left out: at a kinked corner
+/// (`fa`, `fb`) the face has no normal.
+fn corner_seam_angle(done: &Brep, near: &dyn Fn(Point3) -> bool) -> Option<f64> {
+    let corner = done.faces().find(|f| {
+        matches!(f.surface(), scx_surface::Surface::Nurbs(_))
+            && f.uses().count() == 4
+            && f.uses().all(|u| near(u.start().point()))
+    })?;
+    let mut worst: f64 = 0.0;
+    for u in corner.uses() {
+        let e = u.edge();
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            return None;
+        };
+        let other = e.uses().find(|o| o.face().id() != corner.id())?;
+        let (
+            scx_brep::UseGeom::Pcurve { curve: pc, .. },
+            scx_brep::UseGeom::Pcurve { curve: qc, .. },
+        ) = (u.geom(), other.geom())
+        else {
+            return None;
+        };
+        for i in 1..=99 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 100.0;
+            let side = [scx_nurbs::Approach::Below; 2];
+            let n = corner.surface().normal(pc.point(t), side)?;
+            let m = other.face().surface().normal(qc.point(t), side)?;
+            worst = worst.max(n.as_vec().cross(m.as_vec()).length().asin());
+        }
+    }
+    Some(worst)
+}
+
+/// Row `PF2421`: the three edges only, `A` and `B` rounded 0.5 and `K` chamfered 0.3, on a
+/// cylinder or sphere `T` of radius `rr` (the pin's probe with `REST=0`).
+fn three_edge_chamfer_k(shape: &str, rr: f64) -> Result<Brep, String> {
+    three_edges(shape, rr, [0.5, 0.5, 0.3], chamfer)
+}
+
+/// The three corner edges only of `curved_step` (a cylinder or sphere `T` of radius `rr`)
+/// or, for `notch`, of the block `[-5, 5]^3` less `[0, 6]^3` (a plane `T`): `A` and `B`
+/// rounded `ra` and `rb`, `K` blended `rk` by `ask_k` (the pin's probe with `REST=0`).
+fn three_edges(
+    shape: &str,
+    rr: f64,
+    [ra, rb, rk]: [f64; 3],
+    ask_k: fn(&[EdgeId], f64) -> BlendAsk,
+) -> Result<Brep, String> {
+    let at = |b: &Brep, p: [f64; 3]| edge_at(b, p).map_err(|e| format!("{e:?}"));
+    if shape == "notch" {
+        let b = minus(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &bx([0.0, 0.0, 0.0], [6.0, 6.0, 6.0]),
+        );
+        let (a, bb, kk) = (
+            at(&b, [2.5, 0.0, 5.0])?,
+            at(&b, [0.0, 2.5, 5.0])?,
+            at(&b, [0.0, 0.0, 2.5])?,
+        );
+        return blend_body(
+            &b,
+            &[round(&[a], ra), round(&[bb], rb), ask_k(&[kk], rk)],
+            &BlendOptions::default(),
+        )
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))));
+    }
+    let side = if shape == "sphere" {
+        scx_make::sphere(
+            &frame(5.0 - rr, 0.0, 0.0),
+            mm(rr),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    } else {
+        cyl([5.0 - rr, 0.0, -6.0], rr, 12.0)
+    };
+    let b = op(
+        &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+        &side,
+        BooleanOp::Intersect,
+    );
+    let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+    let sphere = shape == "sphere";
+    let x = |y: f64, z: f64| 5.0 - rr + (rr * rr - y * y - if sphere { z * z } else { 0.0 }).sqrt();
+    let a = at(&b, [x(1.0, 2.5), 1.0, 2.5])?;
+    let bb = at(&b, [x(3.0, 0.0), 3.0, 0.0])?;
+    let kk = at(&b, [2.5, 1.0, 0.0])?;
+    blend_body(
+        &b,
+        &[round(&[a], ra), round(&[bb], rb), ask_k(&[kk], rk)],
+        &BlendOptions::default(),
+    )
+    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+}
+
+/// Row `PF2421` (ruling 12-09): the three corner edges only, `A` and `B` rounded 0.5 and `K`
+/// chamfered 0.3, on a cylinder or sphere `T` (the pin's probe with `REST=0`). scx builds
+/// the tangent interpolant on `T`, `K`'s flat strip and the kinked corner fill: a solid with
+/// no findings at `Scope::Full` (the rib edges' radius read by its limit at their stopped
+/// ends, `ShapeCheck`), the fill G1 to every neighbour along each side (within the parallel
+/// angle `faces_tangent` uses) and the side on `T` tangent to the rails. Its volume is its
+/// own: 1.09e-2 to 1.21e-2 under the pin's, the sliver between the pin's side on `T` (a line
+/// in `T`'s parameters, not tangent to the rails) and scx's (docs/12
+/// `concave-nxn-chamfer-k-crease`).
+#[test]
+fn a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1() {
+    // (T, radius of T, scx's volume, the pin's)
+    for (shape, rr, own, pin) in [
+        ("cylinder", 20.0, 883.929_490_275_120, 883.940_473_675_201),
+        ("cylinder", 8.0, 857.902_026_658_385, 857.912_903_963_250),
+        ("cylinder", 12.0, 872.918_156_724_210, 872.929_400_306_229),
+        ("sphere", 20.0, 866.918_449_325_445, 866.929_949_898_401),
+        ("sphere", 12.0, 843.446_941_122_462, 843.459_059_512_797),
+        ("sphere", 8.0, 809.274_151_835_007, 809.286_117_877_571),
+    ] {
+        let at = format!("{shape} {rr}");
+        let done = three_edge_chamfer_k(shape, rr).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let c = Point3::new(5.0 - rr, 0.0, 0.0);
+        let off = |p: Point3| match shape {
+            "sphere" => ((p - c).length() - rr).abs(),
+            _ => ((p.x - c.x).hypot(p.y) - rr).abs(),
+        };
+        let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+        on_curved_t_near(&done, &at, CornerVolume::Own { scx: own, pin }, &off, &near);
+        let doc = Document::default();
+        let full =
+            scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+        assert!(full.list.is_empty(), "{at}: {full:?}");
+        let worst =
+            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+        assert!(
+            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
+            "{at}: seam angle {worst:.3e}"
+        );
+    }
+}
+
+/// Row `PF2421` (ruling 12-09, its plane clause): a chamfered `K` at a concave N x N corner
+/// on a plane `T` builds by the same path as on a curved `T`, with no code of its own. The
+/// pin refuses it (its `Linear` side's corner test unitizes a zero curvature:
+/// `corner_edges_not_computed`, docs/12 `concave-nxn-chamfer-k-refuses`), so the volumes are
+/// scx's own: a solid with no findings at `Scope::Full`, its corner fill G1 to every
+/// neighbour along each side. Was `a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it`
+/// (row `PF1288`), which asserted the refusal.
+#[test]
+fn a_concave_nxn_corner_with_a_chamfered_k_on_a_plane_t_builds_g1() {
+    let corner = Point3::new(0.0, 0.0, 5.0);
+    let near = |p: Point3| (p - corner).length() < 2.0;
+    // (what, the body, scx's volume)
+    let cases: [(&str, Result<Brep, String>, f64); 3] = [
+        (
+            "lean 15",
+            leaning_step(15.0, -1.0, 0.3, 0.5, chamfer),
+            908.328_439_392_583,
+        ),
+        (
+            "lean 0",
+            leaning_step(0.0, 0.0, 0.3, 0.5, chamfer),
+            868.765_309_463_729,
+        ),
+        (
+            "notch",
+            three_edges("notch", 0.0, [0.5, 0.5, 0.3], chamfer),
+            874.683_195_853_698,
+        ),
+    ];
+    for (at, done, own) in cases {
+        let done = done.unwrap_or_else(|e| panic!("{at}: {e}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Full).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{at}");
+        assert!(f.list.is_empty(), "{at}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!((v - own).abs() <= 1e-6, "{at}: {v} against scx's own {own}");
+        let worst =
+            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
+        assert!(
+            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
+            "{at}: seam angle {worst:.3e}"
+        );
+    }
 }
 
 /// Row `PF1663`: a leaning L-step whose walls meet the top at 60 degrees or less, so the top's
@@ -4409,6 +4640,17 @@ fn curved_step(rr: f64, k: f64, r: f64) -> Result<Brep, String> {
 /// z >= 0`, `K` (along `x` at `y = 1, z = 0`) rounded `k`, every other edge `r` but the
 /// side's seams (an edge with both sides on one face).
 fn curved_side(blk: &Brep, side: &Brep, k: f64, r: f64) -> Result<Brep, String> {
+    curved_side_k(blk, side, k, r, round)
+}
+
+/// [`curved_side`] with `K` blended by `ask_k`.
+fn curved_side_k(
+    blk: &Brep,
+    side: &Brep,
+    k: f64,
+    r: f64,
+    ask_k: fn(&[EdgeId], f64) -> BlendAsk,
+) -> Result<Brep, String> {
     let b = op(blk, side, BooleanOp::Intersect);
     let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
     let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
@@ -4422,7 +4664,7 @@ fn curved_side(blk: &Brep, side: &Brep, k: f64, r: f64) -> Result<Brep, String> 
         .collect();
     blend_body(
         &b,
-        &[round(&rest, r), round(&[kk], k)],
+        &[round(&rest, r), ask_k(&[kk], k)],
         &BlendOptions::default(),
     )
     .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
@@ -4471,6 +4713,18 @@ enum CornerVolume {
 /// and leaves each end tangent to the rail it meets there (the other edge on `T` at that
 /// end, within `1e-6` of it: a net round's rail is traced).
 fn on_curved_t(done: &Brep, at: &str, want: CornerVolume, off: &dyn Fn(Point3) -> f64) {
+    let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+    on_curved_t_near(done, at, want, off, &near);
+}
+
+/// [`on_curved_t`] with the side's ends looked for where `near` holds.
+fn on_curved_t_near(
+    done: &Brep,
+    at: &str,
+    want: CornerVolume,
+    off: &dyn Fn(Point3) -> f64,
+    near: &dyn Fn(Point3) -> bool,
+) {
     let doc = Document::default();
     let mut cx = PlainCx::new();
     let f = scx_check::check(done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
@@ -4487,7 +4741,6 @@ fn on_curved_t(done: &Brep, at: &str, want: CornerVolume, off: &dyn Fn(Point3) -
             "{at}: {v} against scx's own {scx} (the pin's {pin})"
         ),
     }
-    let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
     // a net round's traced rail
     let on_t = |within: f64| -> Vec<(scx_curve::Curve, f64, f64)> {

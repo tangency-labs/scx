@@ -880,3 +880,45 @@ fn a_slit_inner_loop_has_no_way_to_turn_and_finishes() {
     }
     assert_eq!(outcome(block_with_inner(Inner::Tee)), Ok(()));
 }
+
+/// `Use::offered`: the finish's checks of one use, asked of a pcurve offered in its place,
+/// give the cause the finish gives once that pcurve is installed. The sphere's seam use at
+/// `u = 0` (its bound `0.2`), offered a pcurve that reaches the north pole `0.1` before its
+/// end and then runs `0.45` along the pole's line (a dog-leg, the pin's Edgeuse 20); and
+/// offered its own pcurve, which passes.
+#[test]
+fn a_pcurve_offered_for_one_use_is_refused_as_the_finish_refuses_it() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let bound = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(0.2)).unwrap(),
+        basis: Basis::Measured,
+    });
+    let (mut ball, face) = sphere();
+    ball.d.face_mut(face).unwrap().loops[0].uses[3].bound = Some(bound);
+    let (_, over, own) = meridian();
+    let UseGeom::Pcurve { curve: own, .. } = own else {
+        panic!("not a pcurve")
+    };
+    let a = FRAC_PI_2 - 0.1;
+    let knots = KnotVector::new(1, vec![-FRAC_PI_2, -FRAC_PI_2, a, FRAC_PI_2, FRAC_PI_2]).unwrap();
+    let leg = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots, vec![[0.0, 0.0], [0.0, 1.0], [0.45, 1.0]], None).unwrap(),
+    ));
+    let res = Document::default().resolution();
+    let offered = |d: &Draft, c: &Curve2| {
+        let f = d.face(face).unwrap();
+        let u = f.loops().next().unwrap().uses().nth(3).unwrap();
+        assert_eq!((u.record().edge, u.sense()), (ball.seam, Sense::Reversed));
+        u.offered(c, over, res).unwrap()
+    };
+    assert_eq!(offered(&ball.d, &own), Ok(()));
+    let got = offered(&ball.d, &leg);
+    assert!(matches!(got, Err(GeometryCause::DogLeg { .. })), "{got:?}");
+
+    ball.d.face_mut(face).unwrap().loops[0].uses[3].geom = UseGeom::Pcurve {
+        curve: leg,
+        interval: over,
+    };
+    assert_eq!(outcome(ball.d), got.map_err(FinishCause::Geometry));
+}
