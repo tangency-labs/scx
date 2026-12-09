@@ -1,0 +1,167 @@
+// Written for solidcorex. Apache-2.0.
+// After solidcore at commit ba1011fe0d: `crates/engine/src/tests.rs`
+// (`shell_loft_slot_to_circle_builds_across_thicknesses`, #26579).
+// Changes: the pin's test drives its engine (sketches, loft, shell, measure); here the loft and
+// the shell are called directly, and each shell is also checked Full.
+//! The pin's #26579 (#25895): a slot loft to a circle, shelled. The pin's surface-drop fix-ups
+//! bent the offset walls' bottom trims into 2D cusps there (flattening a monotone crossing at a
+//! knot, a pole sliver at the extended wall's knot line); scx fits each pcurve over its edge's
+//! interval with no boundary fix-up moves (`scx_surface::fit_pcurve`), so this holds the answer
+//! at 1 and 0.5; at 2 scx refuses for another cause (PF2487).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_make::loft::{Loft, Section, loft};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, shell};
+use scx_planar::Segment;
+use scx_surface::Surface;
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn level(z: f64) -> Frame {
+    Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap()
+}
+
+/// The pin's sketches: the slot from (-20, 0) to (20, 0), 20 wide, on XY, and the circle of
+/// radius 8 on the plane 20 above.
+fn slot_to_circle() -> Brep {
+    let pt = Point2::new;
+    let slot = vec![
+        Segment::line(pt(-20.0, -10.0), pt(20.0, -10.0)),
+        Segment::arc(
+            pt(20.0, 0.0),
+            pt(20.0, -10.0),
+            pt(20.0, 10.0),
+            Sense::Forward,
+        ),
+        Segment::line(pt(20.0, 10.0), pt(-20.0, 10.0)),
+        Segment::arc(
+            pt(-20.0, 0.0),
+            pt(-20.0, 10.0),
+            pt(-20.0, -10.0),
+            Sense::Forward,
+        ),
+    ];
+    let circle = vec![Segment::circle(pt(0.0, 0.0), 8.0, Sense::Forward)];
+    with_cx(|cx| {
+        loft(
+            &[
+                Section::new(level(0.0), slot),
+                Section::new(level(20.0), circle),
+            ],
+            &Loft::new(),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// The flat face at height `z`.
+fn cap(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => (s.frame().origin().z - z).abs() < 1e-9,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+/// The loft shelled `t` thick inward with `open` removed: a solid with no Full-check finding.
+fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Brep {
+    let made = with_cx(|cx| shell(b, open, Length::from_mm(-t), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("t {t}: {e:?}"))
+        .body;
+    let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+    assert_eq!(found.class, Class::Solid, "t {t}");
+    assert!(found.list.is_empty(), "t {t}: {:?}", found.list);
+    made
+}
+
+/// The volume of the shell `t` thick open at its bottom, integrated independently of the
+/// shell: the loft's volume less the cavity's, the cavity integrated over its height (Simpson,
+/// 400 levels, `0..20 - t`) of the area each level cuts from the walls' inward offsets
+/// `S + t n` (each wall's point at the level found by Newton along its ruling, 6000 per wall,
+/// the loop's area by the shoelace rule); converged to about 1e-7 relative.
+///
+/// The pin's test gives 4182.252655, 2226.593454 and 1148.229002, about 1.1e-3 under these,
+/// because its engine lofts another solid from the same sketches (11808.963 against this
+/// loft's 11843.941, which the pin kernel's own `loft` builds to 1e-12); the pin kernel's
+/// `shell` of this loft is 2229.107755 at 1, within 6.2e-6 of these, and refuses at 2 and 0.5.
+const INTEGRATED: [(f64, f64); 3] = [(2.0, 4187.454), (1.0, 2229.0944), (0.5, 1149.4497)];
+
+/// Open at its bottom at 1 and 0.5: a solid with no Full-check finding at the integrated
+/// volume, within 1e-5 relative (the offset walls' fit).
+#[test]
+fn a_slot_to_circle_loft_shells_open_at_its_bottom_to_the_integrated_volumes() {
+    let b = slot_to_circle();
+    let bottom = cap(&b, 0.0);
+    for (t, want) in &INTEGRATED[1..] {
+        let v = vol(&shelled(&b, &[bottom], *t));
+        assert!(
+            (v - want).abs() <= 1e-5 * want,
+            "t {t}: {v} against the integrated {want}"
+        );
+    }
+}
+
+/// Row PF2487: at 2 the shell refuses (`Replace` section of a wall's edge uncertified near
+/// the top, z 18.8); the pin's engine builds it (#26579).
+#[test]
+#[ignore = "PF2487: the 2 thick shell's wall section is uncertified"]
+fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom() {
+    let b = slot_to_circle();
+    let (t, want) = INTEGRATED[0];
+    let v = vol(&shelled(&b, &[cap(&b, 0.0)], t));
+    assert!(
+        (v - want).abs() <= 1e-5 * want,
+        "t {t}: {v} against the integrated {want}"
+    );
+}
+
+/// Row PF2487: both caps removed at 2 and 1, an open duct, a solid smaller than the shell open
+/// at its bottom alone. scx refuses both: at 2 the shell is `Exhausted`, at 1 it refuses
+/// `TopologyChanges` on the top cap's face; the pin's engine builds both (#26579).
+#[test]
+#[ignore = "PF2487: the duct open at both ends refuses at 2 and 1"]
+fn a_slot_to_circle_loft_shells_open_at_both_ends() {
+    let b = slot_to_circle();
+    let (bottom, top) = (cap(&b, 0.0), cap(&b, 20.0));
+    for t in [2.0, 1.0] {
+        let duct = vol(&shelled(&b, &[bottom, top], t));
+        let cup = vol(&shelled(&b, &[bottom], t));
+        assert!(duct > 0.0 && duct < cup, "t {t}: {duct} against {cup}");
+    }
+}

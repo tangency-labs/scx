@@ -862,18 +862,31 @@ impl Draft {
                                 .flatten()
                                 .find_map(|n| n.bound_for(curve, &interval, surface))
                                 .and_then(|off| chart_gap(surface, off));
+                            // The same pcurve given with a certified record keeps it where
+                            // the gap would be searched: a procedural offset's rail is fitted
+                            // to the image of exactly this pcurve by the surface's definition
+                            // (the pin's `offset_surface_rail`, row PF1107), which a search
+                            // through the surface's net, at least twice its bound wide, cannot
+                            // always decide against the reach (row PF2495).
+                            let held = given
+                                .as_ref()
+                                .filter(|g| {
+                                    g.pcurve == pc
+                                        && g.bound
+                                            .as_deref()
+                                            .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+                                })
+                                .and_then(|g| g.bound.clone());
                             // A form the curve stands off says by how much, inside the
                             // resolution too (01 §2.1): the volume is closed across it.
                             let bound = match standing {
-                                Standing::Near if bound.is_none() => {
-                                    let gap = match proof {
-                                        Some(gap) => gap,
-                                        None => standing_off(
-                                            edge, surface, &pc, curve, interval, zone, re,
-                                        )?,
-                                    };
-                                    certified(gap)
-                                }
+                                Standing::Near if bound.is_none() => match (proof, held) {
+                                    (Some(gap), _) => certified(gap),
+                                    (None, Some(r)) => Some(r),
+                                    (None, None) => certified(standing_off(
+                                        edge, surface, &pc, curve, interval, zone, re,
+                                    )?),
+                                },
                                 // On it at the samples: a spline may leave it between them.
                                 Standing::Exact if bound.is_none() && proof.is_none() => {
                                     between_bound(edge, surface, &pc, curve, interval, zone, re)?
