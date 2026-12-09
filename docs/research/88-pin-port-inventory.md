@@ -67152,3 +67152,18 @@ Ledger: `has_degenerate_control_point_row` note. sampled: none (the clearing is 
 - **Cost.** No kernel code changed: no op cost moves. Test time: the three tests run in 0.05 s together.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's refusal of the tight-ended riser is a missing proof, not a wrong answer). pin-shape: none.
+## check-walls-3 slice 1 as built (12-06, area-check-walls-3-1): drafted walls fitted within a tenth of the zone (PF2460, part 1)
+
+- **Why.** scx-taper fitted each `DraftWall` net at `res.approx()` (half the zone); its certified bound came out at about 4.99e-6, so with check-walls-2's nets (`acc + 2·pad`) a wall's accuracy on its net reached the 1e-5 allowance and the full check refused every pair it is in before asking anything.
+- **The pin.** `primitive_creation/p2/taper.rs` `taper` fits the offsets its walls are ruled to with `approx_tol = 0.001 * tolerance` (1e-8 at the default zone) and rules each wall between the generator and that offset (`ruled_wall_from_offset`). Its drafted-face walls (`offset/draft/definition.rs` `wall_target`) are built to `0.1 * zone_tol_3d`.
+- **Built.** `DraftWall::new` takes the aim its maker states (`Length`) instead of a `Resolution`; scx-local, scx-mass and the tests pass `res.approx()` as before. scx-taper aims at `0.1 * zone` (`WALL_FIT`, the pin's `wall_target`, no new constant). Ruled 12-06 (coordinator): the pin's own taper route (a certified 1D offset row, `scx_curve::offset::hermite::fit_offset`, the wall ruled to it, exact in `v`) is part 2, for polynomial generators; conics and ellipses stay on this aim. Aiming the 2D fit at the pin's `0.001 * zone` directly was measured and not shipped (7x).
+- **Cost** (scx-taper `general`, 21 tests, every taper body; wall-clock seconds summed over each test's `extrude` and its Full check, one test thread, one host, side-channel probe, not committed; main c9ed31b3b):
+  | | build | Full check |
+  |---|---|---|
+  | main (aim 5e-6) | 6.36 | 0.58 |
+  | this slice (aim 1e-6) | 8.88 (1.40x) | 0.79 (1.36x) |
+  | aim 1e-8 (not shipped) | 44.90 (7.1x) | 4.11 (7.0x) |
+  The refused case `a_cubic_corner_under_the_curvature_rule_is_refused` 0.095 -> 0.153 s (it fits the cubic's wall before the corner refuses, as on main).
+- **Verdicts.** None move on main: the full check still refuses procedural faces other than revolutions and extrusions until check-walls-2 slice 1 lands; with it, `acc + 2·pad` is about 3e-6 against 1e-5, so the walls' pairs are asked. The verdict counts are to be read once CW2-1 is on main.
+- tests: + scx-taper `general::a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone` (the ellipse at two drafts and the mixed profile's cubic, plain and tilted frames: every DraftWall face certified within `0.1 * zone`). None removed.
+- sampled: none. retries: none. slow-downs: drafted walls' fit, scx-taper general build 6.36 -> 8.88 s (1.40x), Full check 0.58 -> 0.79 s (1.36x), wall-clock as above (instruction counts not measured: no probe binary for the op this session). solidcore bugs: none. pin-shape: none.

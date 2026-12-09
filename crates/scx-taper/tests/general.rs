@@ -143,8 +143,9 @@ fn offset_volume(area: f64, len: f64, c: f64, t: f64, h: f64) -> f64 {
     area * h - len * t * h * h / 2.0 + c * t * t * h * h * h / 3.0
 }
 
-/// The net is within half the resolution (1e-5 mm) of the wall, so a volume is good to
-/// about that times the wall's area over the volume.
+/// The net is within half the resolution (1e-5 mm) of the wall (a drafted wall's within a
+/// tenth of it since PF2460), so a volume is good to about that times the wall's area
+/// over the volume.
 const REL: f64 = 1e-7;
 
 #[test]
@@ -170,6 +171,42 @@ fn a_tapered_ellipse_prism_has_steiners_volume() {
     for span in [[0.0, 1.8], [1.8, 0.0]] {
         let (body, _) = built(&r, &tilted(), span, 0.5);
         close(volume(&body, tilted().origin()), want, REL);
+    }
+}
+
+/// PF2460: each drafted wall's net is certified within a tenth of the zone, solidcore's
+/// bound for a drafted extrusion's wall (`wall_target`, `offset/draft/definition.rs`).
+/// Fitted at half the zone, as before, a wall's net stood half the full check's allowance
+/// from its definition and nothing read on it could settle a pair. The ellipse's walls and the mixed profile's cubic, on the plain
+/// and the tilted frame.
+#[test]
+fn a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone() {
+    let zone = doc().resolution().zone().mm();
+    let ellipse_region = region(ellipse(p(0.0, 0.0), 4.0, 2.0), vec![]);
+    let mixed_region = region(mixed(), vec![]);
+    for (r, t) in [
+        (&ellipse_region, 0.5),
+        (&ellipse_region, -0.3),
+        (&mixed_region, 0.1),
+    ] {
+        for frame in [plain(), tilted()] {
+            let (body, _) = built(r, &frame, [0.0, 1.0], t);
+            let mut walls = 0;
+            for face in body.faces() {
+                let scx_surface::Surface::Procedural(s) = face.surface() else {
+                    continue;
+                };
+                if !matches!(s.definition(), scx_surface::Definition::DraftWall(_)) {
+                    continue;
+                }
+                walls += 1;
+                let scx_surface::NetProof::Certified { bound } = s.proof() else {
+                    panic!("t {t}: {:?}", s.proof());
+                };
+                assert!(bound <= 0.1 * zone, "t {t}: {bound}");
+            }
+            assert!(walls > 0, "t {t}");
+        }
     }
 }
 

@@ -235,7 +235,7 @@ pub(super) fn wall_draft(
         ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
         e => defect(e),
     };
-    let wall = DraftWall::new(&generator, range, p, slope, heights, res).map_err(folds)?;
+    let wall = DraftWall::new(&generator, range, p, slope, heights, res.approx()).map_err(folds)?;
     if let Fold::Undecided { .. } = wall.fold() {
         return Err(DraftUnsupported::WallUndecided { face }.into());
     }

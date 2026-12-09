@@ -48,8 +48,8 @@
 //!
 //! `FT7`'s certified fit ([`approximate`]) of the definition over the generator's range and
 //! the heights, cubic in `u` and linear in `v` (the definition is linear in `v`, so the fit's
-//! `v` direction is exact and only `u` is split), aimed at the resolution's approximation
-//! tolerance, the generator's breaks its breaks. As for a path sweep, its work is bounded by
+//! `v` direction is exact and only `u` is split), aimed at the aim its maker states
+//! ([`DraftWall::new`]), the generator's breaks its breaks. As for a path sweep, its work is bounded by
 //! `FT7`'s constant cap, and where the certificate stops past the aim the net is kept with the
 //! bound reached ([`NetProof::Unproven`](super::NetProof::Unproven)). `to_nurbs` refuses it.
 
@@ -62,7 +62,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
-use scx_num::units::Resolution;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -101,13 +101,16 @@ impl DraftWall {
     /// quarter turns) raised along `up` over `heights`, each point moving to its left by
     /// `slope` times the height (`slope` the tangent of the draft angle; positive leans to
     /// the left of the generator looking down `up`, negative to its right); its net fitted
-    /// within `res.approx()` when the surface is made.
+    /// within `aim` when the surface is made. The caller states the aim from its own
+    /// resolution (the taper's walls within a tenth of the zone, solidcore's bound for a
+    /// drafted extrusion's wall).
     ///
     /// # Errors
     ///
     /// [`ProceduralError::Generator`] (`Unsupported`) for a parabola or hyperbola;
     /// `Refused`: [`ProceduralError::Range`] (either range), [`ProceduralError::NotFinite`]
-    /// for a direction or slope not finite, [`ProceduralError::ZeroDirection`],
+    /// for a direction, slope or aim not finite (or an aim not above 0),
+    /// [`ProceduralError::ZeroDirection`],
     /// [`ProceduralError::NoNormal`] where the generator's tangent runs along `up`, and
     /// [`ProceduralError::SelfIntersecting`] where the wall folds over the heights.
     pub fn new(
@@ -116,19 +119,14 @@ impl DraftWall {
         up: Vec3,
         slope: f64,
         heights: Extent1d,
-        res: Resolution,
+        aim: Length,
     ) -> Result<Self, ProceduralError> {
-        if !up.is_finite() {
+        let aim = aim.mm();
+        if !(up.is_finite() && aim.is_finite() && aim > 0.0) {
             return Err(ProceduralError::NotFinite);
         }
         let up = up.normalized().ok_or(ProceduralError::ZeroDirection)?;
-        Self::stated(
-            Profile::new(generator, range)?,
-            up,
-            slope,
-            heights,
-            res.approx().mm(),
-        )
+        Self::stated(Profile::new(generator, range)?, up, slope, heights, aim)
     }
 
     /// The wall of a generator stated as its definition holds it ([`DraftWall::generator`]),
@@ -233,7 +231,7 @@ impl DraftWall {
         self.profile.range
     }
 
-    /// The aim the net is fitted within (the resolution's approximation tolerance, mm).
+    /// The aim the net is fitted within (mm), as the maker stated it ([`DraftWall::new`]).
     #[must_use]
     pub const fn aim(&self) -> f64 {
         self.aim

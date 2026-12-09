@@ -294,8 +294,10 @@ mod tests {
         let range = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
         let heights = Extent1d::new(0.0, 2.0).unwrap();
         let wall = |slope: f64| {
-            Procedural::new(DraftWall::new(&circle, range, up, slope, heights, res).unwrap())
-                .unwrap()
+            Procedural::new(
+                DraftWall::new(&circle, range, up, slope, heights, res.approx()).unwrap(),
+            )
+            .unwrap()
         };
         let key = |p: &Procedural| {
             bits(
