@@ -748,10 +748,11 @@ fn a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_
 /// a crossing of the edge and the arc (row PF2074, `scx_boolean` `points::touch_of_vertex`).
 /// At w 1 h 1.5 r 3 the caps stand far past the edge's ends, where a section's box about its
 /// two ends reaches past the continued wall's domain; the box is cut to that domain, so the
-/// section is the wall's closed form. Two refuse `Unrolled` where the pin builds, the row's
-/// rest: w 3 h 1 r 3 and w 1.2 h 1.2 r 1.2 (pin 19.095445634031385, 16.519682613228223) at
-/// `B \ W`, where the round's top rail crosses the inner wall's top edge at about 1e-4
-/// radians and stage 2 places no point on that edge (`LooseSpan`, row PF2074).
+/// section is the wall's closed form. At w 3 h 1 r 3 and w 1.2 h 1.2 r 1.2 the round's top
+/// rail crosses the inner wall's top edge at about 3e-4 radians inside their coincidence band
+/// at `B \ W`; the Boolean's band rule places the crossing (row PF2074 (2), `scx_boolean`
+/// `contact::band_crossings`), and at w 1.2 h 1.2 r 1.2 the lens under the coincidence is one
+/// edge (PF2204). All 24 build, as the pin does.
 #[test]
 fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
     let p = Point2::new;
@@ -838,8 +839,13 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                     assert!(solid(&b.done.body), "w {w} h {h} r {r}");
                     // built by PF2074 (and w 1 h 1.5 r 3 by the section's box cut to the
                     // wall's domain): clean under the full check (12-08 ruling)
-                    if [(1.0, 3.0, 3.0), (1.0, 1.5, 3.0), (3.0, 1.0, 3.0), (1.2, 1.2, 1.2)]
-                        .contains(&(w, h, r))
+                    if [
+                        (1.0, 3.0, 3.0),
+                        (1.0, 1.5, 3.0),
+                        (3.0, 1.0, 3.0),
+                        (1.2, 1.2, 1.2),
+                    ]
+                    .contains(&(w, h, r))
                     {
                         let report =
                             with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();

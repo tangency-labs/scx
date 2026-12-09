@@ -914,7 +914,11 @@ fn unnamed_crossings(
 ///   there, as before this search ran. A loose span that needed the crossing is still
 ///   reported by the later checks.
 ///
-/// Two lines are not searched: where they meet is closed form, and stage 2 places it.
+/// Two lines are not searched: where they meet is closed form, and stage 2 places it. A
+/// straight NURBS curve (degree 1, two points of one weight: `Curve::as_line`) is a line
+/// here too: two such collinear edges meet all along their overlap, and the search over them
+/// did not end (`t_booleans` wedges less the grooved target, two straight NURBS edges of one
+/// line).
 ///
 /// Every boundary edge that the premise of [`unnamed_crossings`] holds for is tried, so there
 /// is no nearest edge to choose and no tie. No distance is compared but the coincidence.
@@ -948,7 +952,7 @@ fn band_crossings(
     else {
         return Ok(Vec::new());
     };
-    if matches!((ec, gc), (Curve::Line(_), Curve::Line(_))) {
+    if ec.as_line().is_some() && gc.as_line().is_some() {
         return Ok(Vec::new());
     }
     // the plane both edges lie on: a plane face of one edge the other lies on by a span
