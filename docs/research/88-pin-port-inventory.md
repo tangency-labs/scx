@@ -72879,3 +72879,33 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
   adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
+## bool-twisted-coinc-4 port slice 1 as built (12-06, area-bool-twisted-coinc-4): PF2242 slice 2 + PF2538, CI fixes
+Finishes bool-twisted-coinc-3 slice 1 (above): the four tests outside scx-boolean its first CI run failed.
+- scx-weld (3 tests, `Nurbs{EdgeSurface}`): stage 2 asked `net_crossing` at a point where the net is singular (a pie
+  net's collapsed row at its apex; a taper net with `S_v` about 2e-12), the reading's point already on the net.
+  `net_crossing` now answers a start whose curve point lies on the net at `uv` within `nurbs_invert`'s `GAP_REL` of
+  the control net's diagonal (the gap the foot that gave `uv` is certified to) as the crossing, its bound that
+  enclosed distance, decided before any solve.
+- scx-offset `open_lens::a_nurbs_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form` (R 3.3 / r 4.3
+  and R 3 / r 4.5, rim false: `TopologyChanges{faces: [1, 10]}`). The part with the reading on and off has the same
+  topology and volume; one vertex, where the top's rim line meets the NURBS column, moves by roundings
+  ((18.415071800220563, 3.8499999999999988) through the read cylinder, (18.415071800220552, 3.85) through the net;
+  truth x = 16.5 + sqrt(4.3^2 - 3.85^2) = 18.41507180022055). Both are the part to its accuracy, so the shell was at
+  fault: `smooth::moved_edges` reads each piece's moved circle at the piece's own first sample, and the column's two
+  rim pieces came out at radii 3.200000000000001 and 3.2000000000000015. `scx_local::replace`'s vertex between them
+  then failed its one-section test (`c == d`), searched for a crossing of two curves that have none, and refused
+  `GapDoesNotClose`. Fix (scx-offset `moved_edges`): a piece whose image lies within the zone of an earlier piece's of
+  the same source curve between the same two faces, at every sample, takes that image (one closed rim is one curve,
+  as the pin moves an edge's whole closed curve, #24625). All four variants build at the closed form.
+- Tests: scx-surface `net_crossing::tests::a_start_already_on_the_net_is_the_crossing_even_at_a_collapsed_row` (new:
+  a pie net's apex, where the solve is singular; past the interval none; a start 0.1 off the net not taken as it
+  is). `a_tangent_line_or_a_crossing_past_the_interval_is_not_answered` changed on purpose: the tangent line now
+  starts 0.1 short of the touch (started on the touch it is answered as it stands; `ef` routes only crossing hits
+  to `net_crossing`). The open_lens test is the shell fix's test (fails without it). Removed: none. scx-offset
+  739/739, the three weld tests, scx-boolean `nurbs::` 28/28, net_crossing 3/3.
+- Count files: rig `booleans/3437-revolved-ring-and-extruded-profile` call 2 (boolean) `unsupported touch_spread` ->
+  `refused thinner_than_resolution` (ranks better; blessed, from the start-on-net answer). Booleans corpus, booleans
+  pin tests and offset replay unchanged.
+- retries: none. slow-downs: per moved line or circle, one point of each earlier image of the same source curve
+  between the same faces per sample (`// perf:` at the site); `net_crossing` does less (no solve where the start is on
+  the net). sampled: none new. solidcore bugs: none. pin-shape: none.
