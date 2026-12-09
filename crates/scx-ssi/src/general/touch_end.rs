@@ -63,7 +63,7 @@ use super::sampled::turn;
 
 mod corner;
 
-pub(crate) use corner::{Arm, Clear};
+pub(crate) use corner::{Arm, Clear, Corner};
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
@@ -136,7 +136,7 @@ pub(crate) fn touch_end(
     // perf: a scan of both nets' crease knots per touch found from the feet.
     if let Some((t, _)) = &found
         && let Some(c) = corner::corner_pair([a, b], [ae, be], t.point, t.err, res)
-        && let Some(k) = corner::Corner::new([a, b], c)
+        && let Some(k) = Corner::new([a, b], c)
         && let Some(end) = corner_at([a, b], k.point, res, res, c)
     {
         return Ok(Some(end));
@@ -200,7 +200,7 @@ fn corner_at(
     res: f64,
     c: [Point2; 2],
 ) -> Option<(TouchEnd, Contact)> {
-    let k = corner::Corner::new([a, b], c)?;
+    let k = Corner::new([a, b], c)?;
     let p = k.point;
     let reach = res.max((p - at).length() + size);
     if !(k.covers(at, size, res) || k.planes_within(reach, res)) {
@@ -215,7 +215,7 @@ fn corner_at(
 }
 
 /// The square of middle `at` and size `size` lies where a proved corner end `end` covers
-/// it ([`corner::Corner::covers`]): the judge's test for a refusal beside such an end,
+/// it ([`Corner::covers`]): the judge's test for a refusal beside such an end,
 /// which no touch of its own resolves (the surfaces within the resolution of each other
 /// along a near-tangent arm past the end's reach).
 pub(crate) fn covered(
@@ -228,7 +228,7 @@ pub(crate) fn covered(
     if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
         return false;
     }
-    corner::Corner::new([a, b], end.uv).is_some_and(|k| k.covers(at, size, res))
+    Corner::new([a, b], end.uv).is_some_and(|k| k.covers(at, size, res))
 }
 
 /// The crossing corner end that covers the square of middle `at` and size `size`
@@ -246,7 +246,7 @@ pub(crate) fn covering_corner(
     res: f64,
 ) -> Option<TouchEnd> {
     let c = corner::corner_pair([a, b], [ae, be], at, f64::INFINITY, res)?;
-    let p = corner::Corner::new([a, b], c)?.point;
+    let p = Corner::new([a, b], c)?.point;
     let (end, contact) = corner_at([a, b], p, res, res, c)?;
     (contact == Contact::Crossing && covered([a, b], &end, at, size, res)).then_some(end)
 }
@@ -257,16 +257,23 @@ pub(crate) fn arms([a, b]: [&Surface; 2], end: &TouchEnd) -> Vec<Arm> {
     if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
         return Vec::new();
     }
-    corner::Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.arms())
+    Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.arms())
 }
 
 /// The wedges about a crossing corner end `end` proved clear of the curve within `reach`
 /// ([`corner`]'s, row PF2533); empty for any other end.
+#[cfg(test)]
 pub(crate) fn clear([a, b]: [&Surface; 2], end: &TouchEnd, reach: f64) -> Vec<Clear> {
+    corner_of([a, b], end).map_or_else(Vec::new, |k| k.clear(reach))
+}
+
+/// The corner pair a crossing-corner end `end` is ([`corner`]'s, row PF2533), for the
+/// brackets of the spans beside it; `None` for any other end.
+pub(crate) fn corner_of<'s>([a, b]: [&'s Surface; 2], end: &TouchEnd) -> Option<Corner<'s>> {
     if !(corner::is_corner(a, end.uv[0]) && corner::is_corner(b, end.uv[1])) {
-        return Vec::new();
+        return None;
     }
-    corner::Corner::new([a, b], end.uv).map_or_else(Vec::new, |k| k.clear(reach))
+    Corner::new([a, b], end.uv)
 }
 
 /// `uv` on `s` inside the extent `e`: as it is, or moved by whole periods along a periodic

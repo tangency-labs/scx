@@ -167,7 +167,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
-use super::touch_end::{self, Arm, Clear, TouchEnd};
+use super::touch_end::{self, Arm, Clear, Corner, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -755,6 +755,10 @@ struct March<'a, 'b> {
     /// The wedges about each such end proved clear of the curve within its node bound's
     /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
     clear: Vec<Vec<Clear>>,
+    /// Each such end's corner pair with its node bound's reach, in `touch`'s order (`None`
+    /// for any other end): the spans beside it are bracketed there (row PF2533,
+    /// [`Corner::bracket`]).
+    corners: Vec<Option<(Corner<'a>, f64)>>,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -792,6 +796,7 @@ impl<'a, 'b> March<'a, 'b> {
             touch: &[],
             arms: Vec::new(),
             clear: Vec::new(),
+            corners: Vec::new(),
             budget,
             stop,
             tries: 0,
@@ -1010,9 +1015,14 @@ pub(crate) fn march(
     m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
     // perf: per crossing-corner touch end, its lobes' first- and second-order terms over
     // pieces of at most 0.01 rad (a Hessian enclosure per held quadrant per piece).
-    m.clear = touch
+    m.corners = touch
         .iter()
-        .map(|t| touch_end::clear([sa, sb], t, m.touch_cap(t)))
+        .map(|t| touch_end::corner_of([sa, sb], t).map(|k| (k, m.touch_cap(t))))
+        .collect();
+    m.clear = m
+        .corners
+        .iter()
+        .map(|k| k.as_ref().map_or_else(Vec::new, |(k, cap)| k.clear(*cap)))
         .collect();
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent

@@ -64,6 +64,11 @@
 //! curved knot line may cross the segment to a point, each quadrant the point may lie in is
 //! read by its own polynomial continued past the line (the point is on it, the segment on
 //! its continuation), not by a turn across the joint.
+//!
+//! Brackets (row PF2533): beside a near-tangent crossing corner the Krawczyk test of a
+//! span fails (its inverse Jacobian grows as one over the sine of the surfaces' angle), and
+//! the span is proved by sign changes of the height difference across it instead
+//! ([`bracket`]).
 
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -77,6 +82,8 @@ use scx_surface::Surface;
 use scx_surface::patch::Patch;
 
 use super::{Contact, height_hessian_of, height_hessian_over};
+
+mod bracket;
 
 /// The quadrants' sides about a corner, `u` then `v`.
 const SIDES: [[Approach; 2]; 4] = [
@@ -199,6 +206,10 @@ struct Crossed {
     crossings: usize,
 }
 
+/// The quadrants (by index, each with its Hessian) and the curved knot lines a cone's
+/// segments may meet ([`Corner::held`]).
+type Held = (Vec<(usize, [Ivl; 3])>, Vec<Crossed>);
+
 /// One net about its corner.
 #[derive(Clone, Debug)]
 struct Net<'s> {
@@ -209,7 +220,7 @@ struct Net<'s> {
 
 /// Two nets touching at a corner pair, with the frame of the common tangent plane.
 #[derive(Clone, Debug)]
-pub(super) struct Corner<'s> {
+pub(crate) struct Corner<'s> {
     nets: [Net<'s>; 2],
     /// `e1, e2, n`.
     frame: [Vec3; 3],
@@ -338,12 +349,7 @@ impl<'s> Corner<'s> {
     /// line: the half's distance from the segment's line is a polynomial of that degree in
     /// the line's parameter (the net's homogeneous coordinates for a rational one), with a
     /// root at the corner.
-    fn held(
-        &self,
-        net: &Net<'_>,
-        cone: &Cone,
-        r: f64,
-    ) -> Option<(Vec<(usize, [Ivl; 3])>, Vec<Crossed>)> {
+    fn held(&self, net: &Net<'_>, cone: &Cone, r: f64) -> Option<Held> {
         let Surface::Nurbs(n) = net.s else {
             return None;
         };
@@ -508,7 +514,7 @@ impl Corner<'_> {
     /// The wedges of the lobes between neighbouring arms proved clear of the curve within
     /// `reach` (module docs, "Clear wedges"): from each arm into its lobe, the pieces over
     /// which `f` is proved nonzero, out to the first that is not.
-    pub(super) fn clear(&self, reach: f64) -> Vec<Clear> {
+    pub(crate) fn clear(&self, reach: f64) -> Vec<Clear> {
         let [e1, e2, n] = self.frame;
         let mut arms: Vec<f64> = self
             .arms()
@@ -576,7 +582,9 @@ impl Corner<'_> {
         cuts.sort_by(f64::total_cmp);
         let mut out = Vec::new();
         for w in cuts.windows(2) {
-            let [a, b] = [w[0], w[1]];
+            let &[a, b] = w else {
+                continue;
+            };
             let k = ((b - a) / LOBE_PIECE).ceil().max(1.0);
             for j in 0..k as usize {
                 let t0 = from + a + (b - a) * (j as f64 / k);
@@ -594,10 +602,7 @@ impl Corner<'_> {
         let mut sign = 0.0_f64;
         for &(t0, t1) in pieces {
             let x = arc_box(t0, t1);
-            let cone = Cone::Between(
-                Vec2::new(cos(t0), sin(t0)),
-                Vec2::new(cos(t1), sin(t1)),
-            );
+            let cone = Cone::Between(Vec2::new(cos(t0), sin(t0)), Vec2::new(cos(t1), sin(t1)));
             let (Some((qa, _)), Some((qb, _))) =
                 (self.held(na, &cone, reach), self.held(nb, &cone, reach))
             else {
@@ -777,12 +782,24 @@ fn arc_box(t0: f64, t1: f64) -> [Ivl; 2] {
     let passes = |a: f64| (a - t0).rem_euclid(tau) <= t1 - t0;
     let pad = 4.0 * f64::EPSILON;
     let x = Ivl::new(
-        if passes(core::f64::consts::PI) { -1.0 } else { c0.min(c1) - pad },
+        if passes(core::f64::consts::PI) {
+            -1.0
+        } else {
+            c0.min(c1) - pad
+        },
         if passes(0.0) { 1.0 } else { c0.max(c1) + pad },
     );
     let y = Ivl::new(
-        if passes(1.5 * core::f64::consts::PI) { -1.0 } else { s0.min(s1) - pad },
-        if passes(0.5 * core::f64::consts::PI) { 1.0 } else { s0.max(s1) + pad },
+        if passes(1.5 * core::f64::consts::PI) {
+            -1.0
+        } else {
+            s0.min(s1) - pad
+        },
+        if passes(0.5 * core::f64::consts::PI) {
+            1.0
+        } else {
+            s0.max(s1) + pad
+        },
     );
     [x, y]
 }

@@ -1101,6 +1101,16 @@ impl March<'_, '_> {
         } else {
             self.krawczyk(&c, &pc, on, a.t + b.t, [a, b])
         };
+        // Beside a crossing corner, the span's bracket (row PF2533): a second proof of the
+        // same bound, read from each surface's enclosed height over the corner's plane, where the Krawczyk test's
+        // inverse Jacobian grows as one over the surfaces' angle. Both are proofs; the span
+        // keeps the tighter.
+        // perf: per span within a crossing corner's reach, a Hessian enclosure per quadrant
+        // of both nets and up to `BRACKET_PIECES` sign tests a side.
+        let k = [k, self.bracket(&c, [a.uv[0], a.uv[1]], on)]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
         let dist = k.unwrap_or(f64::INFINITY).min(direct);
         if dist <= DISTANCE * self.tol {
             let proved = Proved { on, dist };
@@ -1155,6 +1165,19 @@ impl March<'_, '_> {
             conceded,
             stuck: retry,
         }
+    }
+
+    /// The bound the span `c` (first vertex at `uv`, residuals `on`) is proved within by
+    /// a crossing corner's bracket (row PF2533, [`super::Corner::bracket`]), within the
+    /// march's bar (a bound looser than the caller's aim is then split on as the Krawczyk
+    /// test's is), the tightest over the corners whose reach holds it.
+    fn bracket(&self, c: &Hermite, uv: [Point2; 2], on: [f64; 2]) -> Option<f64> {
+        let room = DISTANCE * self.tol;
+        self.corners
+            .iter()
+            .flatten()
+            .filter_map(|(k, cap)| k.bracket(&c.b, uv, on, room, *cap))
+            .reduce(f64::min)
     }
 
     /// A knot line of either surface strictly between the span's ends where the surface is

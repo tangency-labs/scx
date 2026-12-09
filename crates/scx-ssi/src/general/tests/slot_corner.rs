@@ -385,9 +385,17 @@ fn the_top_corner_s_clear_wedges_hold_no_curve_point() {
     let [(a, ae), (b, be)] = walls_of(include_str!("pf2533_slot_t2.txt"));
     let res = Resolution::DEFAULT.zone().mm();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let (end, contact) = touch_end([&a, &b], [&ae, &be], point(T2), 1e-5, res, &mut budget, &stop)
-        .unwrap_or_else(|e| panic!("{e:?}"))
-        .unwrap_or_else(|| panic!("no touch"));
+    let (end, contact) = touch_end(
+        [&a, &b],
+        [&ae, &be],
+        point(T2),
+        1e-5,
+        res,
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .unwrap_or_else(|| panic!("no touch"));
     assert_eq!(end.uv, [Point2::new(0.0, 1.0), Point2::new(4.0, 1.0)]);
     assert_eq!(contact, Contact::Crossing);
     assert_eq!(arms([&a, &b], &end).len(), 4);
@@ -399,7 +407,8 @@ fn the_top_corner_s_clear_wedges_hold_no_curve_point() {
     for w in &wedges {
         assert!(w.within < 1e-5 && w.far > w.within, "{w:?}");
         for k in 0..=8 {
-            let r = w.within.max(1e-6) * (w.far / w.within.max(1e-6)).powf(f64::from(k) / 8.0);
+            let r = w.within.max(1e-6)
+                * scx_num::fmath::powf(w.far / w.within.max(1e-6), f64::from(k) / 8.0);
             let mut signs = (false, false);
             for i in 0..ring {
                 let th = core::f64::consts::TAU * f64::from(i) / f64::from(ring);
@@ -569,4 +578,21 @@ fn the_top_touch_covers_the_stalled_seed() {
     let res = Resolution::DEFAULT.zone().mm();
     let (end, _) = touch(point(TOP), 1e-5).unwrap_or_else(|| panic!("no touch"));
     assert!(covered([&a, &b], &end, end.point, 6e-5, res));
+}
+
+/// The bottom corner at `t = 2` (row PF2533), where the walls' knot corners meet.
+const T2_BOTTOM: [f64; 3] = [-20.0, -8.095_768_754_985_35, -0.611_476_381_808_779_8];
+
+/// Row PF2533: at `t = 2` the walk goes on past both corners across their clear wedges, and
+/// the spans beside the bottom corner (a hyperbola's tip about `8e-5` across, `2.5e-3` from
+/// the corner, where the Krawczyk test fails) are proved by their brackets. Two arcs end at
+/// each corner.
+#[test]
+fn the_t2_walls_meet_through_both_corners() {
+    let t = pair_of(walls_of(include_str!("pf2533_slot_t2.txt")))
+        .unwrap_or_else(|e| panic!("refused: {e:?}"));
+    for at in [T2, T2_BOTTOM] {
+        let ends: usize = t.branches.iter().map(|b| ends_at(b, point(at), 1e-5)).sum();
+        assert_eq!(ends, 2, "{at:?}: {} branches", t.branches.len());
+    }
 }
