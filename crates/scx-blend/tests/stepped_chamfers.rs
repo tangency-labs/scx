@@ -976,8 +976,10 @@ fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
     }
 }
 
-/// The edge along the fold between the lower block's side and the step's slope (the pin's
-/// fifth edge in `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split`).
+/// The point TG10 names for the fold between the lower block's side and the step's slope (the
+/// pin's fifth edge in `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split`), in the
+/// case's own frame. On this part the edge whose middle is nearest it is the wide block's top
+/// edge from `(12.9, 9, 14)` to `(20.9, 29, 14)`, not the fold.
 const FOLD: [f64; 3] = [14.0, 7.953_202_011_958_373, 29.0];
 
 /// Row `TG10`: the pin's `23831-chamfer-chain-folds-onto-a-step-over-a-cove` against the case's
@@ -994,26 +996,19 @@ fn the_chamfer_chain_over_the_fold_meets_the_cases_analytic_volume() {
     assert!(v >= truth && v - truth <= 0.16, "{v} against {truth}");
 }
 
-/// Row `TG10`: the pin's `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` against
-/// the case's analytic volume, 33225.6523923, the middle of the rolling ball's sphere corner and
-/// the three rounds meeting without a corner blend, within half their span (0.0370536; the case
-/// grades to 0.038). Five edges: the four up the side and the fold, rounded 1, `turn: auto`. The
-/// fillets replay builds the same call on the pin's recorded body and meets this truth
-/// (`fillets_count.txt`, `#8 built truth`); this part, made here by extrusions, an
-/// intersection and a union, has the same faces but not the pin's chamfer-made slope, and the
-/// call refuses on it.
+/// Row `TG10`, `PF2459`: the five-edge call of the pin's
+/// `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` (the four up the side and
+/// [`FOLD`]'s edge, rounded 1, `turn: auto`) on this part. It was refused (`ViaSetback`,
+/// `Turn(Mitre)`, `NotPlanar` at the step), for the same cause as the four alone
+/// ([`the_four_edges_up_the_front_rounded_are_the_pins_blend`]). The case's analytic volume
+/// (33225.6523923) is for its recorded body, which the fillets replay builds and meets
+/// (`fillets_count.txt`, `#8 built truth`). On this part [`FOLD`] names another edge, so the
+/// answer here is the pin's on the same part and the same five edges (pin ba1011fe0d, probed
+/// 12-09, the edge picked at its middle): 19 faces, 47 edges and 30 vertices, 33221.575913394.
 #[test]
-#[ignore = "TG10: the five-edge R1 round with the fold refuses on this hand-made part (EndFaces ViaSetback Turn(Mitre) NotPlanar at the fold); the recorded case body builds in the replay and meets the same truth"]
-fn the_round_fold_meeting_the_split_cove_chain_is_within_the_cases_corner_span() {
+fn the_five_edge_round_on_this_part_is_the_pins() {
     let part = part();
-    let asks = [BlendAsk {
-        edges: [DOWN, COVE, SLOPE, UP, FOLD]
-            .iter()
-            .map(|p| edge_at(&part, *p))
-            .collect(),
-        size: round(1.0),
-        section: Section::Circle,
-    }];
+    let asks = set_ask(&part, &[DOWN, COVE, SLOPE, UP, FOLD], round(1.0));
     // the case's `turn: auto`
     let options = BlendOptions {
         turn: TurnChoice::Auto,
@@ -1024,8 +1019,9 @@ fn the_round_fold_meeting_the_split_cove_chain_is_within_the_cases_corner_span()
         .done
         .body;
     sound(&out);
-    let (v, truth) = (vol(&out), 33_225.652_392_3);
-    assert!((v - truth).abs() <= 0.038, "{v} against {truth}");
+    assert_eq!(counts(&out), [19, 47, 30]);
+    let (v, pin) = (vol(&out), 33_221.575_913_394);
+    assert!((v - pin).abs() <= 1e-8, "{v} against {pin}");
 }
 
 /// The ask for `at`'s edges together, `size` a chamfer or a round.
@@ -1085,23 +1081,37 @@ fn the_up_edge_alone_is_the_pins_blend() {
     }
 }
 
-/// Row `TG89`: the slope's edge with the cove's. The pin refuses the chamfer of 0.5
+/// Row `TG89`, `PF2459`: the slope's edge with the cove's. The pin refuses the chamfer of 0.5
 /// (`TrimLeaks`), the chamfer of 1 (`TooLarge`) and both rounds (pin ba1011fe0d, 12-08).
-/// scx refuses the chamfer of 1 and both rounds, and builds the chamfer of 0.5: a sound
-/// solid of 16 faces, 39 edges and 25 vertices, its volume below the part's by about what
-/// two chamfers of 0.5 take (0.78 mm3). The pin's refusal there is its trim, not a limit of
-/// the geometry; the pin's answer is not graded against truth beyond that bound.
+/// scx refuses the chamfer and the round of 1, and builds the chamfer and the round of 0.5
+/// (the round since the stepped turn takes rounds, row `PF2459`): each a sound solid of 16
+/// faces, 39 edges and 25 vertices. The chamfer takes below the part about what two
+/// chamfers of 0.5 take (0.78 mm3). The round takes less than the chamfer of its size (its
+/// arc lies outside the chamfer's chord on these convex edges) and more than the cove's
+/// round alone. The pin's refusal there is its trim, not a limit of the geometry; the pin's
+/// answer is not graded against truth beyond those bounds.
 #[test]
-fn the_slope_and_cove_edges_build_a_chamfer_of_half_where_the_pin_refuses() {
+fn the_slope_and_cove_edges_build_at_half_where_the_pin_refuses() {
     let part = part();
     let before = vol(&part);
     let asks = set_ask(&part, &[SLOPE, COVE], chamfer(0.5));
     let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
     sound(&out);
     assert_eq!(counts(&out), [16, 39, 25]);
-    let taken = before - vol(&out);
-    assert!((0.5..1.0).contains(&taken), "{taken}");
-    for size in [chamfer(1.0), round(0.5), round(1.0)] {
+    let chamfered = before - vol(&out);
+    assert!((0.5..1.0).contains(&chamfered), "{chamfered}");
+    let asks = set_ask(&part, &[SLOPE, COVE], round(0.5));
+    let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+    sound(&out);
+    assert_eq!(counts(&out), [16, 39, 25]);
+    let rounded = before - vol(&out);
+    let asks = set_ask(&part, &[COVE], round(0.5));
+    let cove = before - vol(&with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body);
+    assert!(
+        cove < rounded && rounded < chamfered,
+        "{cove} {rounded} {chamfered}"
+    );
+    for size in [chamfer(1.0), round(1.0)] {
         let asks = set_ask(&part, &[SLOPE, COVE], size.clone());
         let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
         assert!(
@@ -1333,5 +1343,27 @@ fn a_rail_crossing_the_split_toward_a_join_is_split_there_on_one_blend_face() {
         blend_faces.dedup();
         assert_eq!(coves.len(), 2, "{shown}: one rail edge on each cove face");
         assert_eq!(blend_faces.len(), 1, "{shown}: both on the one blend face");
+    }
+}
+
+/// Row `PF2459`: the four edges up the front rounded, which the pin builds with 18 faces, 43
+/// edges and 27 vertices (pin ba1011fe0d, probed 12-09 on this part made there) as it builds
+/// their chamfers. At the step the cove's round (a torus) and the slope's (a net) share no
+/// support: the pin's `calc_rail_limited_fillet_pair` takes them as it takes the chamfers
+/// ([`two_chamfers_that_share_no_support_meet_on_a_seam_and_a_cut_each`]), the slope's rail
+/// run on over the cove's split to the torus, the seam the two share, and the torus cut by the
+/// slope. They were refused (`ViaSetback`, `Turn(Mitre)`, `NotPlanar`). scx gives the pin's
+/// counts and its volume within 1e-8.
+#[test]
+fn the_four_edges_up_the_front_rounded_are_the_pins_blend() {
+    let part = part();
+    // the radius, the pin's volume
+    for (r, pin) in [(0.5, 33_230.470_663_329), (1.0, 33_226.229_875_689)] {
+        let asks = set_ask(&part, &[DOWN, COVE, SLOPE, UP], round(r));
+        let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
+        sound(&out);
+        assert_eq!(counts(&out), [18, 43, 27], "{r}");
+        let v = vol(&out);
+        assert!((v - pin).abs() <= 1e-8, "{r}: {v} against {pin}");
     }
 }
