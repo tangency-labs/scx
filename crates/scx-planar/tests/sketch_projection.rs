@@ -483,3 +483,90 @@ fn a_merged_spline_cuts_back_into_its_saved_pieces() {
     assert!(split_spline_at(&merged, &[joint], f64::NAN).is_err());
     assert!(split_spline_at(&merged, &[joint], 0.0).is_err());
 }
+
+/// The pin's `hermite_ellipse` (`curve/spline_projection.rs` tests): the ellipse of
+/// semi-axes 30 and 18 as `pieces` cubic Hermite pieces, C1 at each station, on knots at the
+/// stations' angles.
+fn hermite_ellipse(pieces: usize) -> scx_nurbs::NurbsCurve<2> {
+    let at = |t: f64| [30.0 * t.cos(), 18.0 * t.sin()];
+    let speed = |t: f64| [-30.0 * t.sin(), 18.0 * t.cos()];
+    let step = TAU / pieces as f64;
+    let mut points = vec![at(0.0)];
+    let mut knots = vec![0.0; 4];
+    for i in 0..pieces {
+        let (a, b) = (i as f64 * step, (i + 1) as f64 * step);
+        let (pa, pb) = (at(a), if i + 1 == pieces { at(0.0) } else { at(b) });
+        let (da, db) = (speed(a), speed(b));
+        points.push([pa[0] + da[0] * step / 3.0, pa[1] + da[1] * step / 3.0]);
+        points.push([pb[0] - db[0] * step / 3.0, pb[1] - db[1] * step / 3.0]);
+        points.push(pb);
+        knots.extend([(i + 1) as f64 * step; 3]);
+    }
+    knots.truncate(knots.len() - 3);
+    knots.extend([TAU; 4]);
+    scx_nurbs::NurbsCurve::new(scx_nurbs::KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+}
+
+fn at2(c: &scx_nurbs::NurbsCurve<2>, t: f64) -> Point2 {
+    let p = c.point(t, scx_nurbs::Approach::Above).unwrap();
+    Point2::new(p[0], p[1])
+}
+
+/// The pin's `a_merged_spline_cuts_back_into_its_saved_pieces`, its re-read part (#27512):
+/// the same curve re-read on other knots (its stations moved) has no knot near a saved
+/// joint, so the joint cuts it at its nearest point, exactly there, within the distance.
+#[test]
+fn a_saved_joint_no_knot_passes_cuts_at_its_nearest_point() {
+    let source = hermite_ellipse(40);
+    // The point at station 25, where a saved split met.
+    let u = source.knots()[4 + 3 * 24];
+    let joint = at2(&source, u);
+    let other = hermite_ellipse(37);
+    let off_knot = split_spline_at(&other, &[joint], 1e-3).unwrap().unwrap();
+    let [h2, t2] = off_knot.as_slice() else {
+        panic!("{off_knot:?}");
+    };
+    assert_eq!(h2.points().last(), t2.points().first());
+    let cut = *h2.points().last().unwrap();
+    // the ellipse's pieces lie within about 1e-5 of it at 37 stations: the cut is on the
+    // curve, nearest the saved joint, so within that of it
+    assert!(
+        Point2::new(cut[0], cut[1]).distance(joint) < 1e-4,
+        "{cut:?} against {joint:?}"
+    );
+    let u2 = h2.domain().max();
+    assert!(!other.knots().contains(&u2), "cut between knots");
+    assert!(at2(h2, u2).distance(at2(&other, u2)) < 1e-12);
+    // The pieces are the curve: points along each match it at the same parameter.
+    for (piece, (a, b)) in [(h2, (0.0, u2)), (t2, (u2, TAU))] {
+        for i in 0..=100 {
+            let t = a + (b - a) * f64::from(i) / 100.0;
+            assert!(at2(piece, t).distance(at2(&other, t)) < 1e-9);
+        }
+    }
+
+    // Truth: a point of the curve between its knots cuts it at that parameter; one moved
+    // off it along the normal by less than the distance cuts at the same foot; one moved
+    // by more cuts nothing.
+    let k = other.knots();
+    let (a, b) = (k[4 + 3 * 10], k[4 + 3 * 11]);
+    let t = a + 0.37 * (b - a);
+    let on = at2(&other, t);
+    let d = other.derivs::<2>(t, scx_nurbs::Approach::Above).unwrap()[1];
+    let len = d[0].hypot(d[1]);
+    let normal = [-d[1] / len, d[0] / len];
+    // tol = rel (1 + extent): extent 60 here
+    let tol = 1e-3 * 61.0;
+    let cut_at = |q: Point2| {
+        split_spline_at(&other, &[q], 1e-3)
+            .unwrap()
+            .map(|p| p[0].domain().max())
+    };
+    let exact = cut_at(on).unwrap();
+    assert!((exact - t).abs() < 1e-9, "{exact} against {t}");
+    let near = Point2::new(on.x + 0.5 * tol * normal[0], on.y + 0.5 * tol * normal[1]);
+    let moved = cut_at(near).unwrap();
+    assert!((moved - t).abs() < 1e-7, "{moved} against {t}");
+    let far = Point2::new(on.x + 2.0 * tol * normal[0], on.y + 2.0 * tol * normal[1]);
+    assert_eq!(cut_at(far), None);
+}

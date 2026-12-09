@@ -2565,117 +2565,75 @@ pub fn pcurve_edge_gap(
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
-    let (net, pad) = match surface {
-        Surface::Nurbs(n) => (Some(&**n), None),
-        Surface::Procedural(p) => match p.exact_net() {
-            Some(n) => (Some(n), None),
-            // Through the net, widened by its bound inside its box.
-            None => (
-                Some(p.net()),
-                Some(nurbs::NetPad {
-                    bound: p.bound(),
-                    box_: p.net().domain(),
-                }),
-            ),
-        },
-        _ => (None, None),
+    let (n, pad) = match way(surface, pcurve, curve, (lo, hi), aim.precision()) {
+        Way::Field(field) => {
+            let mut breaks = knots3(curve);
+            breaks.extend(knots2(pcurve));
+            return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
+        }
+        Way::Net(n, pad) => (n, pad),
+        Way::Analytic => {
+            return analytic_gap(surface, pcurve, curve, (lo, hi), aim, budget, stop);
+        }
     };
-    let mut breaks = knots3(curve);
+    // Through a net within its bound, a bracket is never narrower than twice the bound:
+    // the width asked is the net's own gap's ([`Aim::widened`], `PF1648`).
+    let aim = match pad {
+        Some(p) => aim.widened(round_up(2.0 * p.bound)),
+        None => aim,
+    };
+    // A polynomial edge is cut only where it is not C1: across its other knots a piece
+    // takes the second hodograph's hull ([`nurbs::second_over_run`]).
+    let mut breaks = nurbs::breaks_c1(curve).unwrap_or_else(|| knots3(curve));
     breaks.extend(knots2(pcurve));
-    // A revolution's rim (an angle line at a fixed `v`) is the definition's own parallel, a
-    // series in `t` like an analytic kind's (module doc, "A lift with a series"), not read
-    // through the net (row `PF1620`).
-    if let Surface::Procedural(_) = surface
-        && let Some(lift) = Lift::new(surface, pcurve, curve, (lo, hi))
-    {
-        let field = PcurveField {
-            surface,
-            pcurve,
-            curve,
-            arcs: arcs_of(surface),
-            lift: Some(lift),
-        };
-        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
-    }
-    // A rim along a revolution's generator, cut at the generator's arcs: the definition's
-    // own formula on each arc, as an analytic kind's (row `PF1620`).
-    // So is a closed-form extrusion's, everywhere (`C(u) + v E`, row `PF2021`).
-    if let Surface::Procedural(p) = surface
-        && let Some(arcs) = revolution_arcs(p, pcurve, (lo, hi)).or_else(|| extrusion_arcs(p))
-    {
-        let field = PcurveField {
-            surface,
-            pcurve,
-            curve,
-            arcs,
-            lift: None,
-        };
-        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
-    }
-    // A path sweep of one smooth piece (a twisted sweep's wall): the definition's own
-    // formula, as a revolution's rim above, not its fitted net (row PF1739); a screw smooth
-    // across its stations the same where its net is too coarse for the ask (row PF1756),
-    // decided up front from the net's bound and the aim.
-    if let Surface::Procedural(p) = surface
-        && let Some(arcs) = p.formula_arcs_for(aim.precision())
-    {
-        let field = PcurveField {
-            surface,
-            pcurve,
-            curve,
-            arcs,
-            lift: None,
-        };
-        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
-    }
-    if let Some(n) = net {
-        // Through a net within its bound, a bracket is never narrower than twice the bound:
-        // the width asked is the net's own gap's ([`Aim::widened`], `PF1648`).
-        let aim = match pad {
-            Some(p) => aim.widened(round_up(2.0 * p.bound)),
-            None => aim,
-        };
-        // A polynomial edge is cut only where it is not C1: across its other knots a piece
-        // takes the second hodograph's hull ([`nurbs::second_over_run`]).
-        let mut breaks = nurbs::breaks_c1(curve).unwrap_or_else(|| knots3(curve));
-        breaks.extend(knots2(pcurve));
-        // A first pass from the control points alone: a blend's rail is the row of its net
-        // the pcurve runs along, and that bound needs no search; so is a screw wall's row
-        // through a profile point, inside its net or through a procedural surface's (`PF34`).
-        let row = match pad {
-            None => nurbs::row_gap(n, pcurve, curve, (lo, hi))
-                .or_else(|| nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), None)),
-            Some(_) => nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), pad),
-        };
-        if let Some(upper) = row {
-            let b = Bracket { lower: 0.0, upper };
-            if aim.met(b) {
-                return Ok(b);
-            }
+    // A first pass from the control points alone: a blend's rail is the row of its net
+    // the pcurve runs along, and that bound needs no search; so is a screw wall's row
+    // through a profile point, inside its net or through a procedural surface's (`PF34`).
+    let row = match pad {
+        None => nurbs::row_gap(n, pcurve, curve, (lo, hi))
+            .or_else(|| nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), None)),
+        Some(_) => nurbs::iso_row_gap(n, pcurve, curve, (lo, hi), pad),
+    };
+    if let Some(upper) = row {
+        let b = Bracket { lower: 0.0, upper };
+        if aim.met(b) {
+            return Ok(b);
         }
-        let field = nurbs::PcurveOnNurbs {
-            n,
-            pcurve,
-            curve,
-            net: pad,
-            kept: nurbs::kept_in(n, pcurve, pad.is_some()),
-        };
-        let cells = compose::PcurveOnCells(&field);
-        if cells.composes() {
-            let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
-            let found = cells
-                .gap(&cuts, aim, budget, stop)
-                .map_err(|(reached, why)| GapError::Undecided { reached, why })?;
-            if found.left.is_empty() {
-                return Ok(found.bracket);
-            }
-            // The rest by the search, the closed form's bracket counted.
-            let given = Some((lo, found.bracket));
-            return distance(search_from(&field, &found.left, given, aim, budget, stop));
-        }
-        let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
-        return distance(search(&field, &cuts, aim, budget, stop));
     }
+    let field = nurbs::PcurveOnNurbs {
+        n,
+        pcurve,
+        curve,
+        net: pad,
+        kept: nurbs::kept_in(n, pcurve, pad.is_some()),
+    };
+    let cells = compose::PcurveOnCells(&field);
+    if cells.composes() {
+        let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
+        let found = cells
+            .gap(&cuts, aim, budget, stop)
+            .map_err(|(reached, why)| GapError::Undecided { reached, why })?;
+        if found.left.is_empty() {
+            return Ok(found.bracket);
+        }
+        // The rest by the search, the closed form's bracket counted.
+        let given = Some((lo, found.bracket));
+        return distance(search_from(&field, &found.left, given, aim, budget, stop));
+    }
+    let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+    distance(search(&field, &cuts, aim, budget, stop))
+}
+
+/// [`pcurve_edge_gap`] on a plane, cylinder, cone, sphere or torus ([`GapRoute::Analytic`]).
+fn analytic_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
     // B-spline that shares the curve's knots (PF1512).
@@ -2706,7 +2664,128 @@ pub fn pcurve_edge_gap(
         arcs: arcs_of(surface),
         lift: Lift::new(surface, pcurve, curve, (lo, hi)),
     };
+    let mut breaks = knots3(curve);
+    breaks.extend(knots2(pcurve));
     distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop))
+}
+
+/// Which route [`pcurve_edge_gap`] takes for a pcurve, and so what it reads of its aim
+/// besides when to stop (row PF2299). A caller that asks two aims of one gap and reads only
+/// one decision of each (`scx_brep::within_reach`) can tell from it whether a search to
+/// the wider aim alone decides whatever the narrower one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GapRoute {
+    /// A search over the field `S(p(t)) - C(t)` by the definition's own formula (a
+    /// procedural surface's lift, a revolution's or a closed-form extrusion's arcs, a one-piece
+    /// sweep): the points and pieces it reads, the order it cuts them in and the budget it
+    /// charges do not depend on the aim, which only says when it stops.
+    Search,
+    /// On a plane, cylinder, cone, sphere or torus: a closed form, then [`GapRoute::Search`].
+    /// Only the chart pcurve's closed form reads the aim besides when to stop: it halves a
+    /// span while its bound is above the aim's reach, a few times at most, so a larger reach
+    /// halves a subset of the same pieces. The projected spline's closed form on a plane, which
+    /// applies only to a spline pcurve, not to a chart one, does not read it.
+    Analytic,
+    /// Through a NURBS net (a NURBS surface, or a procedural one read through its net): the
+    /// aim's reach chooses the first cuts of a traced edge and a composed bound under the
+    /// allowance is narrowed further, so the steps themselves depend on the allowance.
+    Net,
+}
+
+/// The route [`pcurve_edge_gap`] takes for these inputs and `aim` ([`GapRoute`]).
+///
+/// # Errors
+///
+/// As [`pcurve_edge_gap`] for a bad aim or range.
+pub fn pcurve_gap_route(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+    aim: Aim,
+) -> Result<GapRoute, GapError> {
+    let aim = aim.check()?;
+    let range = range(over)?;
+    Ok(match way(surface, pcurve, curve, range, aim.precision()) {
+        Way::Field(_) => GapRoute::Search,
+        Way::Analytic => GapRoute::Analytic,
+        Way::Net(..) => GapRoute::Net,
+    })
+}
+
+/// A route of [`pcurve_edge_gap`] ([`GapRoute`]), with what it reads by. One lives for one
+/// call, on the stack, so its field is not boxed.
+#[allow(clippy::large_enum_variant)]
+enum Way<'a> {
+    /// [`GapRoute::Search`] over this field.
+    Field(PcurveField<'a>),
+    /// [`GapRoute::Analytic`].
+    Analytic,
+    /// [`GapRoute::Net`] through this net, with its pad where it is within a bound of the
+    /// surface.
+    Net(&'a NurbsSurface<3>, Option<nurbs::NetPad>),
+}
+
+/// [`pcurve_edge_gap`]'s route for a pcurve over `(lo, hi)`, its aim's precision `precision`.
+fn way<'a>(
+    surface: &'a Surface,
+    pcurve: &'a Curve2,
+    curve: &'a Curve,
+    (lo, hi): (f64, f64),
+    precision: f64,
+) -> Way<'a> {
+    let p = match surface {
+        Surface::Nurbs(n) => return Way::Net(n, None),
+        Surface::Procedural(p) => p,
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => return Way::Analytic,
+    };
+    // A revolution's rim (an angle line at a fixed `v`) is the definition's own parallel, a
+    // series in `t` like an analytic kind's (module doc, "A lift with a series"), not read
+    // through the net (row `PF1620`).
+    if let Some(lift) = Lift::new(surface, pcurve, curve, (lo, hi)) {
+        return Way::Field(PcurveField {
+            surface,
+            pcurve,
+            curve,
+            arcs: arcs_of(surface),
+            lift: Some(lift),
+        });
+    }
+    // A rim along a revolution's generator, cut at the generator's arcs: the definition's
+    // own formula on each arc, as an analytic kind's (row `PF1620`).
+    // So is a closed-form extrusion's, everywhere (`C(u) + v E`, row `PF2021`).
+    // A path sweep of one smooth piece (a twisted sweep's wall): the definition's own
+    // formula, as a revolution's rim above, not its fitted net (row PF1739); a screw smooth
+    // across its stations the same where its net is too coarse for the ask (row PF1756),
+    // decided up front from the net's bound and the aim.
+    if let Some(arcs) = revolution_arcs(p, pcurve, (lo, hi))
+        .or_else(|| extrusion_arcs(p))
+        .or_else(|| p.formula_arcs_for(precision))
+    {
+        return Way::Field(PcurveField {
+            surface,
+            pcurve,
+            curve,
+            arcs,
+            lift: None,
+        });
+    }
+    match p.exact_net() {
+        Some(n) => Way::Net(n, None),
+        // Through the net, widened by its bound inside its box.
+        None => Way::Net(
+            p.net(),
+            Some(nurbs::NetPad {
+                bound: p.bound(),
+                box_: p.net().domain(),
+            }),
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------------------

@@ -145,10 +145,37 @@ pub enum Basis {
         /// The missing proof.
         owed: Owed,
     },
+    /// Built under [`Proofs::Defer`] (research 99, fast mode): the construction is the one
+    /// [`Proofs::Prove`] runs, but the refinement-only proof of its bound was skipped at the
+    /// caller's choice, and the accuracy is the bound the construction states (its own
+    /// estimate), not a proved one. `owed` names the skipped proof, which scx has and can run
+    /// later on the same inputs. Unlike [`Basis::Sampled`] it is no parity debt: under
+    /// [`Proofs::Prove`] the same site certifies. Never presented, stored or used downstream
+    /// as a bound; an entity computed from a Deferred one is Deferred ([`Basis::join`]).
+    Deferred {
+        /// The skipped proof.
+        owed: Owed,
+    },
+}
+
+/// Whether an operation proves the refinement-only bounds it records, or defers them
+/// (research 99, fast mode). Carried per call in the operation's settings, never in a global.
+/// A deferred proof is only ever one whose answer is a recorded number; a proof whose answer
+/// picks a branch (split, cross, inside, refuse) runs under both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Proofs {
+    /// Every bound recorded is proved ([`Basis::Certified`] where a site certifies).
+    #[default]
+    Prove,
+    /// Refinement-only proofs may be skipped: the bound the construction states is recorded
+    /// [`Basis::Deferred`], naming the skipped proof.
+    Defer,
 }
 
 impl Basis {
-    /// The proof owed, where the basis is [`Basis::Sampled`].
+    /// The proof owed, where the basis is [`Basis::Sampled`] (parity debt). A
+    /// [`Basis::Deferred`] record gives `None` here: see [`Basis::deferred`] and
+    /// [`Basis::owes`].
     #[must_use]
     pub const fn owed(&self) -> Option<Owed> {
         match *self {
@@ -157,15 +184,40 @@ impl Basis {
         }
     }
 
+    /// The proof skipped, where the basis is [`Basis::Deferred`].
+    #[must_use]
+    pub const fn deferred(&self) -> Option<Owed> {
+        match *self {
+            Self::Deferred { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    /// The proof missing for the accuracy to be a bound: a [`Basis::Sampled`] record's debt or
+    /// a [`Basis::Deferred`] record's skipped proof.
+    #[must_use]
+    pub const fn owes(&self) -> Option<Owed> {
+        match *self {
+            Self::Sampled { owed } | Self::Deferred { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
     /// The basis of a value computed from two recorded ones, where `self` is the one the
-    /// caller keeps: Sampled dominates, so a value read from a Sampled entity is Sampled
-    /// (the lesser [`Owed`] of two, for determinism); otherwise `self`.
+    /// caller keeps: Sampled dominates, then Deferred, so a value read from a Sampled entity is
+    /// Sampled and one read from a Deferred entity (and none Sampled) is Deferred, each the
+    /// lesser [`Owed`] of two of its kind, for determinism; otherwise `self`.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
         match (self.owed(), other.owed()) {
             (Some(a), Some(b)) => Self::Sampled { owed: a.min(b) },
             (None, Some(owed)) => Self::Sampled { owed },
-            _ => self,
+            (Some(_), None) => self,
+            (None, None) => match (self.deferred(), other.deferred()) {
+                (Some(a), Some(b)) => Self::Deferred { owed: a.min(b) },
+                (None, Some(owed)) => Self::Deferred { owed },
+                _ => self,
+            },
         }
     }
 }
@@ -361,6 +413,47 @@ mod tests {
             assert_eq!(o.to_string(), o.name());
         }
         assert_eq!(Owed::from_name("ribtrace"), None);
+    }
+
+    /// Research 99 §5: Sampled over Deferred over the rest, each the lesser kind of two.
+    #[test]
+    fn deferred_joins_below_sampled_and_above_the_rest() {
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(1.0e-7),
+            method: Method::Krawczyk,
+            reads: Reads::NONE,
+        };
+        let rib = Basis::Sampled {
+            owed: Owed::RibTrace,
+        };
+        let [a, b] = [Owed::RibTrace, Owed::TraceAtSeam].map(|owed| Basis::Deferred { owed });
+        let (lo, hi) = if a.deferred() < b.deferred() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        for kept in [
+            Basis::Measured,
+            Basis::Stated,
+            Basis::Certified(cert),
+            Basis::Unproven(cert),
+        ] {
+            assert_eq!(kept.join(a), a);
+            assert_eq!(a.join(kept), a);
+            assert_eq!(kept.deferred(), None);
+            assert_eq!(kept.owes(), None);
+        }
+        assert_eq!(a.join(rib), rib);
+        assert_eq!(rib.join(a), rib);
+        assert_eq!(hi.join(lo), lo);
+        assert_eq!(lo.join(hi), lo);
+        assert_eq!(a.owed(), None);
+        assert_eq!(a.deferred(), Some(Owed::RibTrace));
+        assert_eq!(a.owes(), Some(Owed::RibTrace));
+        assert_eq!(rib.deferred(), None);
+        assert_eq!(rib.owes(), Some(Owed::RibTrace));
+        assert_eq!(Proofs::default(), Proofs::Prove);
     }
 
     #[test]

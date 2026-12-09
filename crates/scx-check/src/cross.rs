@@ -162,6 +162,16 @@
 //! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
 //! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
+//! **Node runs** (row PF2491). Beside a crossing node, where the faces are tangent, a traced
+//! crossing's spans touching the node are bounded only by their reach from it, while the rest
+//! are proved tightly; the certificate then carries that tighter bound outside balls about
+//! its nodes (`general::Away`). A piece whose box is clear of the balls claims three times
+//! the tighter bound, for the same reason as the whole bound's three (above); others claim
+//! the whole bound. A crossing piece whose box, grown by its curve's own bound, lies within a
+//! shared vertex's recorded accuracy of its point is the vertex's, as a touch within a
+//! vertex's reach is: the op that made the vertex records the node run in its accuracy. Only
+//! a recorded accuracy counts, never the zone's floor, which would take the whole allowance.
+//!
 //! **Corners decided first** (G-25 P3, ruled 12-06). Where two faces share vertices and no
 //! edge (a corner patch touching a wall at one point), the general intersector asked about
 //! the whole boxes meets their contact at the vertex, where the surfaces are tangent or
@@ -373,7 +383,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Branch, CurveBound, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -1342,6 +1352,7 @@ fn pair(
             items.push(Item {
                 claim,
                 branch: Some((&br.pcurves, residual)),
+                away: br.certificate.away,
                 ..Item::on(curve, s0, s1)
             });
         }
@@ -1686,6 +1697,7 @@ fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
                 at: p,
                 reach,
                 gap,
+                recorded: v.accuracy().map(|r| r.acc.length().mm()),
             }
         })
         .collect()
@@ -1701,6 +1713,9 @@ struct Corner {
     /// The least distance of an end of a boundary edge of either face from it, at most the
     /// reach.
     gap: f64,
+    /// Its recorded accuracy, where it has one (no zone floor): a crossing piece wholly
+    /// within it of its point is the vertex's (row PF2491).
+    recorded: Option<f64>,
 }
 
 /// What the points of a branch within `c` of the intersection may be off by in their scores:
@@ -2337,10 +2352,25 @@ impl Follow<'_> {
                 // [`FOLLOW_SPLITS`], the check out of budget at any limit).
                 let guess = (ta + (k - sa) / sigma).clamp(ta, tb);
                 let near = toward(self.c, self.on.point(k), guess);
-                let tk = if ta < near && near < tb { near } else { guess };
-                if ta < tk && tk < tb {
-                    stack.push(((tk, k), (tb, sb), depth));
-                    stack.push(((ta, sa), (tk, k), depth));
+                // A foot at or past an end of the piece: `on` steps back along `c` there,
+                // and the knot is that end's `s` instead of the end's own (any `s(t)`
+                // bounds the distance, and it need not be continuous at a node). The piece
+                // keeps its `t` and loses the part of its `s` beyond the knot. At the guess
+                // inside, the cut's end lay off `c`, and each later knot of `on`, cut from
+                // that end, lay further off, every piece halved to [`FOLLOW_SPLITS`]
+                // (PF2494: a traced branch crawling into a vertex, its feet back and forth
+                // by its own miss, the check out of budget at 179M units).
+                if near >= tb {
+                    stack.push(((ta, sa), (tb, k), depth));
+                    continue;
+                }
+                if near <= ta {
+                    stack.push(((ta, k), (tb, sb), depth));
+                    continue;
+                }
+                if ta < near && near < tb {
+                    stack.push(((near, k), (tb, sb), depth));
+                    stack.push(((ta, sa), (near, k), depth));
                     continue;
                 }
             }
@@ -2526,6 +2556,10 @@ struct Item<'a> {
     claim: f64,
     /// A traced branch's pcurves on the two faces and each one's residual against it.
     branch: Option<(&'a [Curve2; 2], [f64; 2])>,
+    /// A traced crossing's tighter bound away from the nodes it ends at (row PF2491,
+    /// [`Away`]): a piece whose box is clear of its balls claims three times that bound in
+    /// place of `claim` ([`Item::claim_over`]).
+    away: Option<Away>,
     /// A shared vertex this item's touch score is held below, with its radius, wider than
     /// [`kept`]'s where the item is tangent there to a face's rim ([`Pair::tangent_hold`]);
     /// none for the crossing. A second one where the item passes two vertices a fan holds
@@ -2544,8 +2578,22 @@ impl<'a> Item<'a> {
             uv: None,
             claim: 0.0,
             branch: None,
+            away: None,
             hold: [None; 2],
         }
+    }
+
+    /// What a piece of this item with box `bx` claims (row PF2491): where the item's branch
+    /// holds a tighter bound away from its nodes and the box is clear of every ball about
+    /// them, three times that bound, for the same reason as the whole bound's three
+    /// ([`claim_of`]: the true point within the bound of the piece's point, that point
+    /// within it of each surface, so the feet differ by twice it and the scores by three
+    /// times it); else the item's own claim.
+    fn claim_over(&self, bx: &[Ivl; 3]) -> f64 {
+        let [x, y, z] = bx;
+        self.away
+            .and_then(|a| a.outside(Point3::new(x.lo, y.lo, z.lo), Point3::new(x.hi, y.hi, z.hi)))
+            .map_or(self.claim, |w| claim_of(w).min(self.claim))
     }
 }
 
@@ -2592,6 +2640,8 @@ impl Chart<'_> {
 /// A scored piece, in the search's heap by its upper bound.
 struct Piece {
     upper: f64,
+    /// What this piece claims ([`Item::claim_over`]).
+    claim: f64,
     /// The lower end read at the piece's middle, its item's claim taken off.
     lower: f64,
     item: usize,
@@ -3223,7 +3273,7 @@ impl Pair<'_> {
         let q = it.curve.enclose_over(pc.s0, pc.s1);
         let bx = [q.x, q.y, q.z];
         self.locals.get()?.iter().find_map(|l| match *l {
-            Local::Tangent { vertex, at, r } if box_far(at, &bx) + it.claim / 3.0 <= r => {
+            Local::Tangent { vertex, at, r } if box_far(at, &bx) + pc.claim / 3.0 <= r => {
                 Some(vertex)
             }
             _ => None,
@@ -3239,7 +3289,7 @@ impl Pair<'_> {
         };
         let q = it.curve.enclose_over(pc.s0, pc.s1);
         let bx = [q.x, q.y, q.z];
-        let c = it.claim / 3.0;
+        let c = pc.claim / 3.0;
         self.locals.get().is_some_and(|ls| {
             ls.iter()
                 .any(|l| matches!(*l, Local::Ball { at, r, .. } if box_lower(at, &bx) + c < r))
@@ -3310,8 +3360,11 @@ impl Pair<'_> {
         if !bx.iter().all(|c| c.is_finite()) {
             return Err(Halt::Enclosure);
         }
-        // A traced branch's claim widens both bounds (module doc); zero on exact curves.
-        let lower = v.lo - it.claim;
+        // A traced branch's claim widens both bounds (module doc); zero on exact curves. A
+        // piece clear of the balls about a crossing's nodes claims the branch's bound away
+        // from them (row PF2491).
+        let claim = it.claim_over(&bx);
+        let mut lower = v.lo - claim;
         let far = box_far(p, &bx);
         let mut upper = v.hi + far + slack;
         // The foot's depth is 1-Lipschitz on its own (`foot_depth`), and the score is at
@@ -3319,20 +3372,35 @@ impl Pair<'_> {
         if let Some(f) = foot {
             upper = upper.min(f + far);
         }
-        upper += it.claim;
+        upper += claim;
         // A piece near a vertex both faces use: no true crossing point scores more than its
         // distance from the vertex plus the vertex's reach, and the true point lies within
         // the curve's own bound `c` (a third of its claim) of the piece's box (module doc,
         // "Shared corners", row PF1213).
         if self.offset == 0.0 {
-            let c = it.claim / 3.0;
+            let c = claim / 3.0;
             for k in &self.corners {
                 let at = (box_far(k.at, &bx) + k.gap + c) * (1.0 + 4.0 * f64::EPSILON);
                 upper = upper.min(at);
             }
+            // A piece whose true points all lie within a shared vertex's recorded accuracy
+            // of its point (its box, grown by the curve's own bound `c`) meets the faces
+            // where the vertex is: that is the vertex's, not a crossing, as a touch within a
+            // vertex's reach is ([`kept`]; row PF2491: the op that made the vertex records
+            // the node run of a crossing pair tangent there in its accuracy). The recorded
+            // accuracy only, never the zone's floor, which would take the whole allowance.
+            if self
+                .corners
+                .iter()
+                .filter_map(|k| Some((k.at, k.recorded?)))
+                .any(|(at, r)| (box_far(at, &bx) + c) * (1.0 + 4.0 * f64::EPSILON) <= r)
+            {
+                upper = f64::NEG_INFINITY;
+                lower = f64::NEG_INFINITY;
+            }
             // Inside a ball where the faces are proved to meet only near the corner, every
             // true crossing point scores at most the inner disc's bound (`corner`).
-            if upper > self.allowed && matches!(it.target, Target::Both) && it.claim > 0.0 {
+            if upper > self.allowed && matches!(it.target, Target::Both) && claim > 0.0 {
                 for l in self.locals() {
                     if let Local::Ball { at, r, inner } = *l
                         && box_far(at, &bx) + c <= r
@@ -3365,8 +3433,8 @@ impl Pair<'_> {
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
-            let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
-            upper = upper.min(beside + it.claim);
+            let beside = self.beside(it.curve, (s0, s1), near, claim, budget, stop)?;
+            upper = upper.min(beside + claim);
         }
         // A piece wholly outside a plane face, apart from its boundary (row PF1931).
         if self.offset == 0.0
@@ -3374,13 +3442,14 @@ impl Pair<'_> {
             && lower <= self.allowed
             && let Some(off) = self.outside_plane(it, (s0, s1), p, &bx, budget, stop)?
         {
-            upper = upper.min(off + it.claim);
+            upper = upper.min(off + claim);
         }
         Ok((
             lower,
             p,
             Piece {
                 upper,
+                claim,
                 lower,
                 item: i,
                 s0,
@@ -3647,7 +3716,7 @@ impl Pair<'_> {
         let floor = |b: Option<(f64, Point3)>| b.map_or(f64::NEG_INFINITY, |x| x.0);
         // The claim of the piece the best lower bound was read on.
         let mut best_claim = 0.0_f64;
-        let claim = |pc: &Piece| items.get(pc.item).map_or(f64::INFINITY, |i| i.claim);
+        let claim = |pc: &Piece| pc.claim;
         let bracket = |lo: f64, hi: f64| {
             let lo = lo.max(0.0);
             Bracket::new(lo, hi.max(lo)).unwrap_or_else(whole)
@@ -3668,7 +3737,7 @@ impl Pair<'_> {
                 Ok((lo, p, pc)) => {
                     if lo > floor(best) {
                         best = Some((lo, p));
-                        best_claim = it.claim;
+                        best_claim = pc.claim;
                     }
                     heap.push(pc);
                 }
@@ -3729,7 +3798,7 @@ impl Pair<'_> {
                     Ok((v, p, next)) => {
                         if v > floor(best) {
                             best = Some((v, p));
-                            best_claim = claim(&pc);
+                            best_claim = next.claim;
                         }
                         heap.push(next);
                     }
@@ -4364,6 +4433,98 @@ mod tests {
         assert!(without >= 3.0 * c, "{without:e}");
     }
 
+    /// Row PF2491: a traced crossing whose spans beside its node are loose (`c`, ten
+    /// allowances) and tight elsewhere (`Away`, a tenth of the allowance) claims the tight
+    /// bound on a piece clear of the ball about the node, and its whole one inside it. A
+    /// piece inside a shared vertex's recorded accuracy, grown by its own bound, is the
+    /// vertex's and scores nothing; without a record (the zone's floor only) it is scored.
+    #[test]
+    fn a_crossing_claims_its_bound_away_from_its_node_and_a_vertex_holds_its_node_run() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let corners = corners(&body, side, cap);
+        let Some(&corner) = corners.first() else {
+            panic!("the side and the cap share the seam's vertex")
+        };
+        let v = corner.at;
+        let allowed = 1e-5;
+        let c = 10.0 * allowed;
+        let tight = allowed / 10.0;
+        let from = v + (Point3::new(0.0, 0.0, 0.0) - v) * 0.25;
+        let made = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).and_then(|k| {
+            let points = [from, v].iter().map(|p| [p.x, p.y, p.z]).collect();
+            NurbsCurve::new(k, points, None)
+        });
+        let Ok(made) = made else { panic!("a line") };
+        let curve = Curve::Nurbs(made.into());
+        let len = (v - from).length();
+        let ball = 1e-3 * len;
+        let item = Item {
+            claim: claim_of(Length::from_mm(c)),
+            away: Some(Away {
+                within: Length::from_mm(tight),
+                balls: [Some((v, Length::from_mm(ball))), None],
+            }),
+            ..Item::on(&curve, 0.0, 1.0)
+        };
+        let pair = |recorded: Option<f64>| {
+            let (Some(ba), Some(bb)) = (bounds(side), bounds(cap)) else {
+                panic!("both faces have edges")
+            };
+            Pair {
+                body: &body,
+                faces: [side, cap],
+                bounds: [ba, bb],
+                caps: [side, cap].map(span_of),
+                width: NEAR * allowed * 0.25,
+                allowed,
+                settles: settles(allowed, item.claim),
+                offset: 0.0,
+                kept: Vec::new(),
+                corners: vec![Corner { recorded, ..corner }],
+                runs: Vec::new(),
+                trims: Vec::new(),
+                claim: item.claim,
+                locals: OnceCell::new(),
+            }
+        };
+        let piece = |p: &Pair<'_>, s0: f64, s1: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = p.piece(std::slice::from_ref(&item), 0, s0, s1, &mut budget, &stop);
+            let Ok((_, _, pc)) = got else {
+                panic!("the piece is scored")
+            };
+            pc
+        };
+        let bare = pair(None);
+        // Clear of the ball: the tight claim, three times `Away::within`.
+        let far = piece(&bare, 0.0, 0.5);
+        assert_eq!(far.claim, claim_of(Length::from_mm(tight)));
+        // Reaching into the ball: the whole claim.
+        let near = piece(&bare, 1.0 - 1e-4, 1.0);
+        assert_eq!(near.claim, item.claim);
+        assert!(near.upper > allowed, "{:e}", near.upper);
+        // A record holding the piece (its box's reach from the vertex plus `c`) holds it.
+        let need = 1e-4 * len + c;
+        let held = piece(&pair(Some(need * (1.0 + 1e-9))), 1.0 - 1e-4, 1.0);
+        assert_eq!(held.upper, f64::NEG_INFINITY);
+        // One short of it does not.
+        let short = piece(&pair(Some(need * (1.0 - 1e-6))), 1.0 - 1e-4, 1.0);
+        assert!(short.upper > allowed, "{:e}", short.upper);
+    }
+
     /// The first rim of a cylinder and its circle's points by the share of a turn from the
     /// rim's start.
     fn with_rim(check: impl Fn(&mut Bound<'_>, &dyn Fn(f64) -> Point3)) {
@@ -4543,6 +4704,40 @@ mod tests {
             .collect();
         let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
         let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut budget, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+    }
+
+    /// A line followed by a knot-dense copy of it that steps back along it at every other
+    /// knot, by half the allowance: the feet of its knots on the line run back and forth, so
+    /// a knot's foot can lie past the piece it cuts. That knot is joined to the piece's end
+    /// nearest its foot, within the allowance of the line there, and every piece is bounded
+    /// within two units a knot span with nothing left. With the cut at the linear guess
+    /// between the samples its end lay a knot span off the line, every later knot piece was
+    /// cut from that end and halved [`FOLLOW_SPLITS`] times, and the limit ran out (PF2494: a
+    /// traced branch crawling into a vertex, 179M units and 18 minutes, undecided).
+    #[test]
+    fn a_knot_dense_curve_stepping_back_is_bounded_at_its_knots() {
+        const SPANS: usize = 512;
+        const TOL: f64 = 1e-7;
+        let c = dense_line(1);
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=SPANS)
+            .map(|i| {
+                let s = (i - i % 2) as f64 / SPANS as f64;
+                let back = if i % 2 == 1 { 0.5 * TOL } else { 0.0 };
+                [8.0 * s - back, 0.0, 0.0]
+            })
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let on = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s, s))
+            .collect();
+        let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
+        let runs = unbounded(&c, &on, &pairs, false, TOL, &mut budget, &stop);
         assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
     }
 

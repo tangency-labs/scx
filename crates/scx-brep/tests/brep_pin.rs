@@ -331,3 +331,61 @@ fn a_curved_face_s_box_holds_it_closely() {
         }
     }
 }
+
+/// How far `p` lies inside `b` on its nearest side (negative when outside).
+fn reach(b: Extent3d, p: Point3) -> f64 {
+    let (lo, hi) = (b.min(), b.max());
+    [
+        p.x - lo.x,
+        p.y - lo.y,
+        p.z - lo.z,
+        hi.x - p.x,
+        hi.y - p.y,
+        hi.z - p.z,
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min)
+}
+
+/// The pin's #26899 (`proved_face_box`, the split-face box a fillet and a boolean's apart test
+/// read): a face's box holds every point of the face within the records of the face, its edges
+/// and their end vertices. On a block (plane faces) and a cylinder (curved), one edge records
+/// 1e-3 and its start vertex 2e-3: every face using the edge holds each point of the edge's
+/// curve at least 1e-3 inside its box, and the vertex at least 2e-3 inside, so a point within
+/// those records of the face is never outside its box. scx reads the trims in the body's
+/// records, so the pin's second growth (trims a classification makes later) has no case here.
+#[test]
+fn a_face_s_box_holds_its_rim_within_their_records() {
+    let (edge_wide, vertex_wide) = (1e-3, 2e-3);
+    for kind in [Kind::Block, Kind::Cylinder] {
+        let b0 = body(kind, 1, 1);
+        let e = b0
+            .edges()
+            .find(|e| matches!(e.shape(), scx_brep::EdgeShape::Curve { .. }))
+            .unwrap()
+            .id();
+        let v = b0.edge(e).unwrap().ends()[0];
+        let mut d = b0.edit();
+        d.edge_mut(e).unwrap().accuracy = Some(measured(edge_wide));
+        d.vertex_mut(v).unwrap().accuracy = Some(measured(vertex_wide));
+        let (b, _) = d.finish(&doc()).unwrap();
+        let vp = b.vertex(v).unwrap().point();
+        let mut using = 0;
+        for f in b.faces().filter(|f| f.uses().any(|u| u.edge().id() == e)) {
+            using += 1;
+            let fb = f.bounding_box().unwrap();
+            let edge = b.edge(e).unwrap();
+            let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("chosen with a curve");
+            };
+            for i in 0..=16 {
+                let t = interval.min() + interval.length() * f64::from(i) / 16.0;
+                let r = reach(fb, curve.point(t));
+                assert!(r >= edge_wide, "{kind:?} {}: edge point {i} {r}", f.id());
+            }
+            let r = reach(fb, vp);
+            assert!(r >= vertex_wide, "{kind:?} {}: vertex {r}", f.id());
+        }
+        assert!(using >= 1, "{kind:?}: the edge bounds a face");
+    }
+}

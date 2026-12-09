@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+pub use scx_num::cert::Proofs;
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
@@ -92,6 +93,23 @@ impl<'a> Cx<'a> {
     pub const fn budget(&self) -> Budget {
         self.settings.budget()
     }
+
+    /// Whether this operation proves the refinement-only bounds it records
+    /// ([`Proofs::Prove`], the default) rather than deferring them (research 99).
+    #[must_use]
+    pub const fn proves(&self) -> bool {
+        matches!(self.settings.proofs, Proofs::Prove)
+    }
+
+    /// The basis of a bound whose refinement-only proof `owed` this operation skipped under
+    /// [`Proofs::Defer`]: [`Basis::Deferred`], noted in the scratch so that a memo entry
+    /// filled meanwhile is kept as deferred ([`Scratch::note_deferred`]). Call it only on the
+    /// path [`Cx::proves`] sends to the skip; the `Owed::X` at the call is the ledger's
+    /// deferred site (`cargo xtask sampled-ledger`).
+    pub fn defer(&mut self, owed: Owed) -> Basis {
+        self.scratch.note_deferred();
+        Basis::Deferred { owed }
+    }
 }
 
 /// The owned pieces of a [`Cx`] for a caller with no settings, memo or cancellation of its own:
@@ -158,7 +176,9 @@ impl PlainCx {
     }
 }
 
-/// The choices that may change an answer. Each is part of every memo key its answer feeds.
+/// The choices that may change an answer. Each is part of every memo key its answer feeds,
+/// but [`Settings::proofs`], which marks the memo entries its fills defer instead (a Prove
+/// caller never reads one, [`Scratch::memo_under`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Settings {
@@ -166,6 +186,8 @@ pub struct Settings {
     pub seed: u64,
     /// The work budget of one operation, in deterministic units.
     pub budget: u64,
+    /// Whether refinement-only proofs run or are deferred (research 99, fast mode).
+    pub proofs: Proofs,
 }
 
 impl Settings {
@@ -175,6 +197,7 @@ impl Settings {
         Self {
             seed: Rng::DEFAULT_SEED,
             budget: u64::MAX,
+            proofs: Proofs::Prove,
         }
     }
 
@@ -189,6 +212,13 @@ impl Settings {
     #[must_use]
     pub const fn with_budget(mut self, limit: u64) -> Self {
         self.budget = limit;
+        self
+    }
+
+    /// These settings with `proofs`.
+    #[must_use]
+    pub const fn with_proofs(mut self, proofs: Proofs) -> Self {
+        self.proofs = proofs;
         self
     }
 
@@ -242,6 +272,9 @@ pub struct Scratch {
     charged: u64,
     /// The proofs owed for retries taken and not yet settled on a result ([`Scratch::owe`]).
     owed: Vec<Owing>,
+    /// Refinement-only proofs deferred so far ([`Scratch::note_deferred`]): a fill during
+    /// which this moved is kept as deferred.
+    deferrals: u64,
 }
 
 impl Default for Scratch {
@@ -259,6 +292,7 @@ impl core::fmt::Debug for Scratch {
             .field("limits", &self.limits)
             .field("charged", &self.charged)
             .field("owed", &self.owed.len())
+            .field("deferrals", &self.deferrals)
             .finish()
     }
 }
@@ -351,6 +385,9 @@ struct Slot {
     /// The entry's type name: the tie-break after the key word, stable across builds (a
     /// `TypeId`'s order is not).
     name: &'static str,
+    /// Whether a refinement-only proof was deferred during its fill: only a
+    /// [`Proofs::Defer`] lookup reads it ([`Scratch::memo_under`]).
+    deferred: bool,
 }
 
 /// One kept answer: the full input it was computed from, the answer and the work it charged.
@@ -404,6 +441,8 @@ impl<V> Hit<V> {
 pub struct Miss<K, V> {
     key: u64,
     input: K,
+    /// The scratch's deferral count at the lookup ([`Scratch::note_deferred`]).
+    deferrals: u64,
     value: core::marker::PhantomData<fn() -> V>,
 }
 
@@ -419,7 +458,9 @@ where
     }
 
     /// Keeps `value`, computed from the input with `work` units charged, replacing any entry
-    /// of the same type under the same key (a collision).
+    /// of the same type under the same key (a collision). The entry is deferred where a proof
+    /// was deferred in `scratch` since the lookup ([`Scratch::note_deferred`]), so only a
+    /// [`Proofs::Defer`] lookup reads it.
     pub fn keep(self, scratch: &mut Scratch, value: V, work: u64) {
         let bytes = size_of::<Entry<K, V>>() + self.input.heap_bytes() + value.heap_bytes();
         let slot = Slot {
@@ -431,6 +472,7 @@ where
             last: scratch.pass,
             bytes,
             name: core::any::type_name::<Entry<K, V>>(),
+            deferred: scratch.deferrals != self.deferrals,
         };
         scratch.bytes += bytes;
         if let Some(old) = scratch
@@ -471,6 +513,7 @@ impl Scratch {
             bytes: 0,
             charged: 0,
             owed: Vec::new(),
+            deferrals: 0,
         }
     }
 
@@ -497,31 +540,58 @@ impl Scratch {
         self.owed.split_off(mark.0.min(self.owed.len()))
     }
 
-    /// The answer kept for `input` under `key`, or a [`Miss`] to keep one. `key` need only
-    /// spread inputs (a hash of some of their bits); `input` must hold everything the answer
-    /// is computed from, since equality with it is the whole hit test. An input that is not
-    /// equal to itself (a NaN) never hits.
+    /// Notes that the operation running deferred a refinement-only proof ([`Cx::defer`]): a
+    /// memo entry whose fill spans the note is kept as deferred ([`Miss::keep`]).
+    pub const fn note_deferred(&mut self) {
+        self.deferrals += 1;
+    }
+
+    /// The answer kept for `input` under `key`, or a [`Miss`] to keep one, for a caller that
+    /// proves ([`Proofs::Prove`]): an entry whose fill deferred a proof is not read
+    /// ([`Scratch::memo_under`]). `key` need only spread inputs (a hash of some of their bits);
+    /// `input` must hold everything the answer is computed from, since equality with it is the
+    /// whole hit test. An input that is not equal to itself (a NaN) never hits.
     pub fn memo<K, V>(&mut self, key: u64, input: K) -> Memo<K, V>
     where
         K: PartialEq + Weigh + Any + Send + Sync,
         V: Clone + Weigh + Any + Send + Sync,
     {
+        self.memo_under(key, input, Proofs::Prove)
+    }
+
+    /// [`Scratch::memo`] for a caller under `proofs`: a [`Proofs::Defer`] caller also reads
+    /// an entry whose fill deferred a proof; a [`Proofs::Prove`] caller never does, and misses
+    /// there (its fill then replaces the entry with a proved one).
+    pub fn memo_under<K, V>(&mut self, key: u64, input: K, proofs: Proofs) -> Memo<K, V>
+    where
+        K: PartialEq + Weigh + Any + Send + Sync,
+        V: Clone + Weigh + Any + Send + Sync,
+    {
         let pass = self.pass;
+        let takes_deferred = matches!(proofs, Proofs::Defer);
         let found = self
             .memo
             .get_mut(&(TypeId::of::<Entry<K, V>>(), key))
+            .filter(|slot| takes_deferred || !slot.deferred)
             .and_then(|slot| {
                 let e = slot.entry.downcast_ref::<Entry<K, V>>()?;
                 (e.input == input).then(|| {
                     slot.last = pass;
-                    (e.value.clone(), e.work)
+                    (e.value.clone(), e.work, slot.deferred)
                 })
             });
         match found {
-            Some((value, work)) => Memo::Hit(Hit { value, work }),
+            Some((value, work, deferred)) => {
+                // a deferred answer read inside an outer fill makes that fill deferred too
+                if deferred {
+                    self.note_deferred();
+                }
+                Memo::Hit(Hit { value, work })
+            }
             None => Memo::Miss(Miss {
                 key,
                 input,
+                deferrals: self.deferrals,
                 value: core::marker::PhantomData,
             }),
         }
@@ -683,6 +753,37 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
                 entity: Entity::Vertex(v.id()),
                 kind: WarningKind::Sampled { owed },
             });
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Each edge or vertex of `body` whose record is [`Basis::Deferred`] (an edge's own, or a
+/// bound of one of its uses), with the least skipped proof among them, in entity order: what
+/// a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5). Empty for a body
+/// built under [`Proofs::Prove`]. A record that is also Sampled is Sampled ([`Basis::join`])
+/// and listed by [`sampled_warnings`] instead.
+#[must_use]
+pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
+    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let mut out = Vec::new();
+    for e in body.edges() {
+        let own = e.accuracy().and_then(|r| r.basis.deferred());
+        let owed = e
+            .uses()
+            .filter_map(|u| u.bound().and_then(|r| r.basis.deferred()))
+            .fold(own, |a, o| least(a, Some(o)));
+        if let Some(owed) = owed {
+            out.push((Entity::Edge(e.id()), owed));
+        }
+    }
+    for v in body.vertices() {
+        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
+            out.push((Entity::Vertex(v.id()), owed));
         }
     }
     out.sort();
@@ -949,6 +1050,55 @@ mod tests {
         assert_eq!(c.report.work, 1);
         assert!(c.report.is_clean());
         assert!(c.changes.is_empty());
+    }
+
+    /// Research 99 §6: `Proofs::Prove` is the default; an entry whose fill deferred a proof
+    /// (`Cx::defer` between the lookup and the keep) is read by a `Proofs::Defer` lookup only,
+    /// and a Prove caller's fill replaces it with a proved one.
+    #[test]
+    fn a_deferred_memo_entry_is_never_read_by_a_prover() {
+        assert_eq!(Settings::new().proofs, Proofs::Prove);
+        let doc = Document::default();
+        let fast = Settings::new().with_proofs(Proofs::Defer);
+        let stop = Stop::default();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &fast, &mut scratch, &stop, &NoTrace);
+        assert!(!cx.proves());
+        let Memo::Miss(m) = cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Defer) else {
+            panic!("an empty scratch misses");
+        };
+        assert_eq!(
+            cx.defer(Owed::RibTrace),
+            Basis::Deferred {
+                owed: Owed::RibTrace
+            }
+        );
+        m.keep(cx.scratch, 5, 2);
+        assert!(matches!(cx.scratch.memo::<u8, u64>(1, 1), Memo::Miss(_)));
+        assert!(matches!(
+            cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Prove),
+            Memo::Miss(_)
+        ));
+        // An outer fill that reads the deferred entry is deferred too.
+        let Memo::Miss(outer) = cx.scratch.memo_under::<u16, u64>(2, 2, Proofs::Defer) else {
+            panic!("an empty key misses");
+        };
+        assert!(matches!(
+            cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Defer),
+            Memo::Hit(_)
+        ));
+        outer.keep(cx.scratch, 6, 1);
+        assert!(matches!(cx.scratch.memo::<u16, u64>(2, 2), Memo::Miss(_)));
+        // A prover's fill (no deferral since its lookup) replaces it with a proved entry.
+        let Memo::Miss(m) = cx.scratch.memo::<u8, u64>(1, 1) else {
+            panic!("a prover misses a deferred entry");
+        };
+        m.keep(cx.scratch, 5, 2);
+        assert_eq!(cx.scratch.len(), 2);
+        assert!(matches!(cx.scratch.memo::<u8, u64>(1, 1), Memo::Hit(_)));
+        let plain = Settings::new();
+        let cx = Cx::new(&doc, &plain, &mut scratch, &stop, &NoTrace);
+        assert!(cx.proves());
     }
 
     /// A hit needs an equal input (the key only finds a candidate), charges the recorded work

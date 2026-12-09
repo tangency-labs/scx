@@ -328,7 +328,8 @@ pub fn hold_gaps(
     let mut failed: Vec<Skipped<HoldCause>> = Vec::new();
     let mut refused = std::collections::BTreeSet::new();
     // Edges refused on the ratio limit whose miss is an end off its vertex: the snap below
-    // answers them first (PF2476), each with its item, its cause and those vertices.
+    // answers them first (PF2476), each with its item, its cause and those vertices. Not a
+    // retry: one planned snap, and the refusal stands otherwise.
     let mut deferred: Vec<(usize, EdgeId, HoldCause, Vec<scx_brep::VertexId>)> = Vec::new();
     for (item, (&e, off)) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
@@ -391,6 +392,8 @@ pub fn hold_gaps(
     let wide = body
         .vertices()
         .any(|v| scx_brep::need::reach(v.accuracy(), res) >= limit);
+    // perf: SD270, the vertex clearance on a body with a vertex at the ratio limit (+1.4%
+    // whole test on a refused snap).
     let near = if wide {
         let near = scx_check::vertex_clearance(body, cx).map_err(checked)?;
         work = work.saturating_add(near.spent.work);
@@ -405,7 +408,8 @@ pub fn hold_gaps(
         }
     }
     let mut answered = std::collections::BTreeSet::new();
-    let mut snapped = 0_usize;
+    // Vertices kept: snapped, or with their stale trims written again.
+    let mut kept_vertices = 0_usize;
     // The body as the raises leave it: the input until something is kept (no copy where
     // nothing is snapped).
     let mut now: Option<Brep> = None;
@@ -426,7 +430,7 @@ pub fn hold_gaps(
                 d = kept.draft;
                 now = Some(kept.body);
                 raised.extend(kept.raised);
-                snapped += kept.edges.len();
+                kept_vertices += 1;
                 answered.extend(kept.edges);
                 work = work.saturating_add(kept.work);
                 continue;
@@ -476,7 +480,7 @@ pub fn hold_gaps(
     }
     work = work.saturating_add(budget.used());
     let report = Report::new(Vec::new(), failed, raised, work);
-    if report.raised.is_empty() && snapped == 0 {
+    if report.raised.is_empty() && kept_vertices == 0 {
         return Ok(Done::new(
             body.clone(),
             scx_brep::Changes::default(),

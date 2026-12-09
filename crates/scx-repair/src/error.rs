@@ -605,16 +605,27 @@ pub enum HoldCause {
         max_gap: Length,
     },
     /// An edge at the vertex cannot be snapped exactly: its curve is not a line or a NURBS
-    /// curve clamped at its ends, or a face it bounds is not a plane (the pin's
-    /// `UncertifiedCurve`, and its fitted trim where no plane maps it).
+    /// curve clamped at its ends (the pin's `UncertifiedCurve`).
     EndKind {
         /// The vertex.
         vertex: VertexId,
         /// The edge.
         edge: EdgeId,
     },
-    /// No curve end at the vertex stands off it past the zone: its reach is not from its
-    /// ends, and a snap does not narrow it.
+    /// A face of a snapped edge that is not a plane does not take its pcurves written again
+    /// (the pin's `UncertifiedSurface` from its trim rebuild): the writer's refusal, or
+    /// `None` where a fit's gap is unproven or past the edge's reach and the zone.
+    EndPcurve {
+        /// The vertex.
+        vertex: VertexId,
+        /// The face.
+        face: FaceId,
+        /// The writer's cause.
+        cause: Option<PcurveWriteError>,
+    },
+    /// No curve end at the vertex stands off it past the zone and no use at it carries a
+    /// bound past the zone (a stale trim): its reach is not from its ends, and a snap does
+    /// not narrow it.
     NoEndOff {
         /// The vertex.
         vertex: VertexId,
@@ -674,6 +685,7 @@ impl HoldCause {
             Self::Finish { .. } => "hold_finish",
             Self::EndTooFar { .. } => "hold_end_too_far",
             Self::EndKind { .. } => "hold_end_kind",
+            Self::EndPcurve { .. } => "hold_end_pcurve",
             Self::NoEndOff { .. } => "hold_no_end_off",
             Self::VertexLimit { .. } => "hold_vertex_limit",
             Self::VertexNotClear { .. } => "hold_vertex_not_clear",
@@ -695,6 +707,7 @@ impl HoldCause {
             | Self::Finish { edge, .. } => Entity::Edge(*edge),
             Self::EndTooFar { vertex, .. }
             | Self::EndKind { vertex, .. }
+            | Self::EndPcurve { vertex, .. }
             | Self::NoEndOff { vertex }
             | Self::VertexLimit { vertex, .. }
             | Self::VertexNotClear { vertex, .. }
@@ -759,7 +772,23 @@ impl fmt::Display for HoldCause {
             }
             Self::EndKind { vertex, edge } => write!(
                 f,
-                "{vertex}: {edge} is not a line or clamped NURBS curve on planes, no exact snap"
+                "{vertex}: {edge} is not a line or clamped NURBS curve, no exact snap"
+            ),
+            Self::EndPcurve {
+                vertex,
+                face,
+                cause: Some(cause),
+            } => write!(
+                f,
+                "{vertex}: {face}'s pcurves cannot be written again after the snap: {cause}"
+            ),
+            Self::EndPcurve {
+                vertex,
+                face,
+                cause: None,
+            } => write!(
+                f,
+                "{vertex}: {face}'s refitted pcurve is not certified within its edge's reach"
             ),
             Self::NoEndOff { vertex } => write!(
                 f,

@@ -935,6 +935,135 @@ fn a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball() {
     }
 }
 
+/// A ball octant of radius 5 (the pin's test): one spherical triangle (a quarter of the
+/// equator and two meridians meeting at a vertex on the north pole) and three planar quarter
+/// disks, the sphere's frame turned 15° from the first meridian. The pole vertex is written
+/// `hair` off the pole, away from the triangle (at 2 rad from the first meridian).
+fn octant_off_its_pole(hair: f64) -> Exchange {
+    octant_skewed(hair, 15.0, false)
+}
+
+/// [`octant_off_its_pole`] in a sphere frame turned `skew_deg` from the first meridian; with
+/// `from_pole` the first meridian's edge and circle start at the pole (its interval then
+/// starts a hair before the pole), the second's still end there.
+fn octant_skewed(hair: f64, skew_deg: f64, from_pole: bool) -> Exchange {
+    let r = 5.0_f64;
+    let (c, z, u0) = ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let u1 = cross3(z, u0);
+    let at = |d: V| [c[0] + r * d[0], c[1] + r * d[1], c[2] + r * d[2]];
+    let (e0, e1, pole) = (at(u0), at(u1), at(z));
+    let skew = skew_deg.to_radians();
+    let xs: V = std::array::from_fn(|i| u0[i] * fmath::cos(skew) - u1[i] * fmath::sin(skew));
+    let away: V = std::array::from_fn(|i| fmath::cos(2.0) * u0[i] + fmath::sin(2.0) * u1[i]);
+    let off: V = std::array::from_fn(|i| pole[i] + hair * away[i]);
+    let mut w = W::default();
+    let (vc, v0, v1, vp) = (w.vertex(c), w.vertex(e0), w.vertex(e1), w.vertex(off));
+    let l0 = w.line_edge((vc, c), (v0, e0), true);
+    let l1 = w.line_edge((vc, c), (v1, e1), true);
+    let lz = w.line_edge((vc, c), (vp, pole), true);
+    let eq = w.circle(c, z, u0, r);
+    let a = w.add(format!("EDGE_CURVE('',#{v0},#{v1},#{eq},.T.)"));
+    let m0 = if from_pole {
+        // from the pole down to e0: `cos t z + sin t u0`
+        let m0c = w.circle(c, u1, z, r);
+        w.add(format!("EDGE_CURVE('',#{vp},#{v0},#{m0c},.T.)"))
+    } else {
+        let m0c = w.circle(c, cross3(u0, z), u0, r);
+        w.add(format!("EDGE_CURVE('',#{v0},#{vp},#{m0c},.T.)"))
+    };
+    let m1c = w.circle(c, cross3(u1, z), u1, r);
+    let m1 = w.add(format!("EDGE_CURVE('',#{v1},#{vp},#{m1c},.T.)"));
+    let sa = w.axis(c, z, xs);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{sa},{})", real(r)));
+    let uses = [w.oe(a, true), w.oe(m1, true), w.oe(m0, from_pole)];
+    let bx = w.bound(&uses, true, true);
+    let triangle = w.face(&[bx], sphere, true);
+    let pl = w.plane(c, neg(z), u0);
+    let uses = [w.oe(l1, true), w.oe(a, false), w.oe(l0, false)];
+    let bx = w.bound(&uses, true, true);
+    let base = w.face(&[bx], pl, true);
+    let pl = w.plane(c, neg(u1), u0);
+    let uses = [w.oe(l0, true), w.oe(m0, !from_pole), w.oe(lz, false)];
+    let bx = w.bound(&uses, true, true);
+    let side0 = w.face(&[bx], pl, true);
+    let pl = w.plane(c, neg(u0), u1);
+    let uses = [w.oe(lz, true), w.oe(m1, false), w.oe(l1, false)];
+    let bx = w.bound(&uses, true, true);
+    let side1 = w.face(&[bx], pl, true);
+    let shell = closed_shell(&mut w, &[triangle, base, side0, side1]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('octant',#{shell})"));
+    w.file(&[solid])
+}
+
+/// Pin `a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face` (#27264): at a pole
+/// every u is the same point, so a vertex a hair off the pole has its foot at the u of the
+/// direction it is off, outside the triangle's u range; the pin's full check refused the
+/// body there (Face test 12) until it classified such a vertex at its edge use's trim end
+/// (`uv_on_singular_side`). scx's check never classifies a vertex back to its face by a foot:
+/// a vertex is a ball, held by the gaps to its edges' ends and the edges to their faces
+/// (scx-check `gaps`). Within the file's uncertainty (1e-7 mm) the octant builds clean under
+/// the import and the full check, at its closed-form volume `pi r^3 / 6`, with the counts of
+/// the octant on the pole. scx read it as an edge past the pole and refused it from a hair
+/// of 1e-12 (`pcurve_crosses_pole`), or split off an edge shorter than its accuracy; the read
+/// now ends such an edge at the pole (`split_at_poles`). Past the allowance it is refused.
+#[test]
+fn a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face() {
+    let want = PI * 125.0 / 6.0;
+    let on_pole = counts(&built(&octant_off_its_pole(0.0)));
+    for hair in [1e-12, 1e-11, 1e-9, 1e-8, 5e-8, 1e-6] {
+        let s = built(&octant_off_its_pole(hair));
+        assert_eq!(s.kind, SolidOrSheet::Solid);
+        assert_eq!(counts(&s), on_pole, "{hair:e}");
+        let full = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap()
+        };
+        assert!(
+            full.is_clean(),
+            "{hair:e}: {:?} {:?}",
+            full.list,
+            full.undecided
+        );
+        assert!(
+            (vol(&s) - want).abs() <= 1e-7 * want,
+            "{hair:e}: {} against {want}",
+            vol(&s)
+        );
+    }
+    // Past the allowance the meridians' ends are off the vertex: refused by name, as the
+    // pin refuses it.
+    let far = try_built(&octant_off_its_pole(1e-4));
+    assert!(far.is_err(), "{:?}", far.map(|s| s.findings.list));
+}
+
+/// [`a_vertex_a_hair_off_its_spheres_pole_classifies_on_its_face`] with the first meridian
+/// written from the pole down, so its interval starts a hair before the pole: the read ends it
+/// at the pole from that side too, in any frame of the sphere.
+#[test]
+fn an_edge_from_a_vertex_a_hair_off_a_pole_starts_at_the_pole() {
+    let want = PI * 125.0 / 6.0;
+    let on_pole = counts(&built(&octant_skewed(0.0, 15.0, true)));
+    for (hair, skew) in [
+        (1e-11, 15.0),
+        (1e-8, 15.0),
+        (1e-6, 15.0),
+        (1e-9, 0.0),
+        (1e-9, 100.0),
+    ] {
+        let s = built(&octant_skewed(hair, skew, true));
+        assert_eq!(counts(&s), on_pole, "{hair:e} {skew}");
+        assert!(
+            (vol(&s) - want).abs() <= 1e-7 * want,
+            "{hair:e} {skew}: {} against {want}",
+            vol(&s)
+        );
+    }
+    assert!(try_built(&octant_skewed(1e-4, 15.0, true)).is_err());
+}
+
 /// A sphere bounded by two `VERTEX_LOOP`s at its poles: the read gives it a meridian from
 /// pole to pole through the loops' vertices, and the ball is `4/3 pi r^3` in volume and
 /// `4 pi r^2` in area, in either sense of the face.
