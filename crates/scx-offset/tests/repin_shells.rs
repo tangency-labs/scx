@@ -15,6 +15,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -312,6 +313,13 @@ fn opposing_opening_tubes_refuse_when_their_original_rails_meet() {
 /// from `base` up `height`, its axis 960 from the ball's (at (953.12, 114.73)), so the notch
 /// crosses the sphere's seam (y = 0) and has its own seam on its outer side.
 fn split_sphere(base: f64, height: f64) -> Brep {
+    split_sphere_cut(base, height, false)
+}
+
+/// [`split_sphere`], with `kept_above` cutting the ball at z = -240 the way the app's Split
+/// Body does (#27161): keeping its intersection with a box above that plane, rather than
+/// subtracting a box below it.
+fn split_sphere_cut(base: f64, height: f64, kept_above: bool) -> Brep {
     let ball = scx_make::sphere(
         &up([0.0; 3]),
         mm(1200.0),
@@ -320,8 +328,16 @@ fn split_sphere(base: f64, height: f64) -> Brep {
     .unwrap()
     .body;
     let top = block([-1300.0, -1300.0, 720.0], [2600.0, 2600.0, 600.0]);
-    let below = block([-1300.0, -1300.0, -1300.0], [2600.0, 2600.0, 1060.0]);
-    let b = cut(&cut(&ball, &top), &below);
+    let b = cut(&ball, &top);
+    let b = if kept_above {
+        let above = block([-1300.0, -1300.0, -240.0], [2600.0, 2600.0, 1600.0]);
+        with_cx(|cx| boolean(&b, &above, BooleanOp::Intersect, cx))
+            .unwrap()
+            .body
+    } else {
+        let below = block([-1300.0, -1300.0, -1300.0], [2600.0, 2600.0, 1060.0]);
+        cut(&b, &below)
+    };
     let notch = scx_make::cylinder(
         &up([953.120_200_226_940_8, 114.725_254_060_978_67, base]),
         mm(115.0),
@@ -344,6 +360,159 @@ fn a_split_sphere_notched_across_its_seam_shells_closed() {
     let s = shelled(&b, &[], -120.0).unwrap();
     assert!(rel(vol(&s), 1_571_977_505.580_737_1) < 1e-9, "{}", vol(&s));
     solid(&s);
+}
+
+/// The edges of [`split_sphere_cut`]'s body that run along its floor rim, the circle of
+/// radius 1175.76 at z = -240 (an edge with both ends on it; the notch's floor circle has
+/// none there), with each one's curve and interval.
+fn floor_rim(b: &Brep) -> Vec<(EdgeId, scx_curve::Curve, Extent1d)> {
+    // the rim's radius squared, 1200^2 - 240^2; within 1e-2 mm^2 is within about 4e-6 mm
+    let radius_squared = 1_382_400.0;
+    let on = |v| {
+        let p = b.vertex(v).unwrap().point();
+        (p.z + 240.0).abs() < 1e-6 && (p.x * p.x + p.y * p.y - radius_squared).abs() < 1e-2
+    };
+    b.edges()
+        .filter_map(|e| {
+            let [v0, v1] = e.ends();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            (on(v0) && on(v1)).then(|| (e.id(), curve.clone(), *interval))
+        })
+        .collect()
+}
+
+/// `b` with `edge` split at its curve's parameter `t`.
+fn split_at(b: &Brep, edge: EdgeId, t: f64) -> Brep {
+    let s = with_cx(|cx| scx_local::split_edge(b, edge, t, cx)).unwrap();
+    assert!(matches!(s.at, scx_local::SplitAt::Made { .. }), "{t}");
+    s.done.body
+}
+
+/// `b` with its floor rim split where the direction `toward` (in the xy plane, from the axis;
+/// the seam's foot is at +x) meets it, wherever along the rim that lies: the point of the rim
+/// edges, sampled 4000 times each, farthest along that direction (the pin's
+/// `split_floor_rim_at`).
+fn split_floor_rim_at(b: &Brep, toward: [f64; 2]) -> Brep {
+    let [c, s] = toward;
+    let mut best: Option<(f64, EdgeId, f64)> = None;
+    for (e, curve, interval) in floor_rim(b) {
+        for i in 0..=4000_u32 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 4000.0;
+            let p = curve.point(t);
+            let along = p.x * c + p.y * s;
+            if best.is_none_or(|(most, _, _)| along > most) {
+                best = Some((along, e, t));
+            }
+        }
+    }
+    let (_, e, t) = best.unwrap();
+    split_at(b, e, t)
+}
+
+/// [`split_sphere_cut`] kept above, its floor rim made the pin's two arcs: scx's Split Body
+/// cut leaves the rim one closed edge from the seam's foot, where the pin's leaves two arcs
+/// with a joint a quarter turn from the seam, at (0, 1175.76, -240). The joint is put there.
+fn split_sphere_in_two_arcs() -> Brep {
+    let b = split_sphere_cut(-240.0, 960.0, true);
+    let b = if floor_rim(&b).len() == 1 {
+        split_floor_rim_at(&b, [0.0, 1.0])
+    } else {
+        b
+    };
+    assert_eq!(floor_rim(&b).len(), 2);
+    b
+}
+
+/// The pin's #27161: #22792's split sphere cut the way the app's Split Body cuts it, the part
+/// above z = -240 kept as its intersection with a box, its floor rim two arcs from the seam's
+/// foot (1175.76, 0, -240) to a joint and back: a closed chain of two edges, where the
+/// subtraction leaves one closed edge. The pin refused the shell before #27161 ("loses its
+/// surface's seam, which meets the face's boundary at 1 end on 2 rims"). Hand values as
+/// [`a_split_sphere_notched_across_its_seam_shells_closed`]. The counts are scx's own (scx
+/// keeps no seam vertex the pin keeps): the kept-above body before the joint is
+/// [`split_sphere`]'s, and the joint adds one edge and one vertex.
+#[test]
+fn a_split_sphere_notched_across_its_seam_shells_closed_with_its_rim_in_two_arcs() {
+    let one = split_sphere_cut(-240.0, 960.0, true);
+    assert_eq!(counts(&one), counts(&split_sphere(-240.0, 960.0)));
+    assert!(
+        rel(vol(&one), 3_899_274_073.706_684) < 1e-9,
+        "{}",
+        vol(&one)
+    );
+    let s = shelled(&one, &[], -120.0).unwrap();
+    assert!(rel(vol(&s), 1_571_977_505.580_737_1) < 1e-9, "{}", vol(&s));
+    let b = split_sphere_in_two_arcs();
+    let [f, e, v] = counts(&one);
+    assert_eq!(counts(&b), [f, e + 1, v + 1]);
+    assert!(rel(vol(&b), 3_899_274_073.706_684) < 1e-9, "{}", vol(&b));
+    let s = shelled(&b, &[], -120.0).unwrap();
+    assert!(rel(vol(&s), 1_571_977_505.580_737_1) < 1e-9, "{}", vol(&s));
+    solid(&s);
+}
+
+/// The pin's #27161 rim of three or four edges: the body of
+/// [`a_split_sphere_notched_across_its_seam_shells_closed_with_its_rim_in_two_arcs`] with one
+/// or both floor-rim arcs split at the middle of their parameter intervals. The extra
+/// vertices change no geometry, so the volumes are the same hand values, and each split adds
+/// one edge and one vertex to the body.
+#[test]
+fn a_split_sphere_notched_across_its_seam_shells_closed_with_its_rim_in_three_or_four_arcs() {
+    for arcs in 1..=2 {
+        let mut b = split_sphere_in_two_arcs();
+        let [f, e, v] = counts(&b);
+        for (edge, _, interval) in floor_rim(&b).into_iter().take(arcs) {
+            b = split_at(&b, edge, 0.5 * (interval.min() + interval.max()));
+        }
+        assert_eq!(counts(&b), [f, e + arcs, v + arcs], "{arcs}");
+        assert!(rel(vol(&b), 3_899_274_073.706_684) < 1e-9, "{arcs}");
+        let s = shelled(&b, &[], -120.0).unwrap_or_else(|e| panic!("{arcs}: {e:?}"));
+        assert!(
+            rel(vol(&s), 1_571_977_505.580_737_1) < 1e-9,
+            "{arcs}: {}",
+            vol(&s)
+        );
+        solid(&s);
+    }
+}
+
+/// The pin's #27161 rim edge wholly cut away: the body of
+/// [`a_split_sphere_notched_across_its_seam_shells_closed_with_its_rim_in_two_arcs`] with a
+/// vertex on its floor rim about 2 degrees to either side of the seam's foot (at +x; the
+/// directions (1, 0.035) and (1, -0.035) are 2.004 degrees from it). The roots lie at about
+/// -4.8 and 18.5 degrees, so the vertex is inside the piece of the rim the cut leaves out, and
+/// the chain's edge between it and the foot lies wholly on that side. The volumes are the hand
+/// values again, and no vertex of the cavity's floor (z = -120, radius squared
+/// 1080^2 - 120^2) lies within a degree of the split.
+#[test]
+fn a_split_sphere_notched_across_its_seam_shells_closed_with_a_rim_edge_wholly_cut_away() {
+    for toward in [[1.0, 0.035], [1.0, -0.035]] {
+        let [c, s] = toward;
+        let b = split_floor_rim_at(&split_sphere_in_two_arcs(), toward);
+        assert_eq!(floor_rim(&b).len(), 3, "{s}");
+        assert!(rel(vol(&b), 3_899_274_073.706_684) < 1e-9, "{s}");
+        let sh = shelled(&b, &[], -120.0).unwrap_or_else(|e| panic!("{s}: {e:?}"));
+        assert!(
+            rel(vol(&sh), 1_571_977_505.580_737_1) < 1e-9,
+            "{s}: {}",
+            vol(&sh)
+        );
+        solid(&sh);
+        let kept = sh
+            .vertices()
+            .filter(|v| {
+                let p = v.point();
+                let along = p.x * c + p.y * s;
+                // cos(1 degree)^2 is 0.999695
+                (p.z + 120.0).abs() < 1e-6
+                    && along > 0.0
+                    && along * along > 0.999_695 * 1_152_000.0 * (c * c + s * s)
+            })
+            .count();
+        assert_eq!(kept, 0, "{s}");
+    }
 }
 
 /// The same with the notch blind, from z = 0: the shell is this body 3909245488.78918 less
