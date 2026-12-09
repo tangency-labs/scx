@@ -4572,10 +4572,24 @@ fn joins_rolled_link(
         if j == k || !ends(body, other.edge())?.contains(&v) {
             continue;
         }
-        if rolled
-            .iter()
-            .any(|r| r.edge == other.edge() && r.off == from && r.onto == l.onto())
-        {
+        // row PF2363: or, this rail rolled over too, off the other piece of the surface this
+        // rail rolled off, the two meeting along a split at `v` (one kept along that
+        // surface's seam, as the pin keeps it): both rails rolled on meet across the split
+        let off_split = |off: FaceId| {
+            rolled
+                .iter()
+                .filter(|r| r.edge == run.edge() && r.onto == from)
+                .any(|own| {
+                    crate::split_support::splits_at(body, v).any(|e| {
+                        let mut fins = e.fins().map(|f| f.face);
+                        matches!((fins.next(), fins.next()), (Some(a), Some(b))
+                            if (a == own.off && b == off) || (a == off && b == own.off))
+                    })
+                })
+        };
+        if rolled.iter().any(|r| {
+            r.edge == other.edge() && (r.off == from || off_split(r.off)) && r.onto == l.onto()
+        }) {
             return Ok(true);
         }
     }
