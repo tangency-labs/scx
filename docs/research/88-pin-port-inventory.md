@@ -67449,3 +67449,23 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-check-mesh-1 slice 1 (PF2188, mesh-level-smooth-normals) as built (12-06)
+
+Pin ba1011fe0d #27399, `solidcore-tess` `simplify.rs`: a simplified display level lit smoothly. Verified first: scx had no
+corner normals on a level (`scx_mesh::Level` is a `TriMesh`), so all four pin tests had no scx entry point.
+- `simplify::Level::smoothed -> scx_mesh::Level::smoothed` (whole). Returns `scx_mesh::LitMesh` (three vertices per
+  triangle, each with a unit normal). Smoothing fans by union-find over the corners of triangles that share an edge and
+  turn by less than 35° (the pin's `CREASE_COS`); one area-weighted summed normal per fan; a component under 1e-9 made
+  exactly zero (the pin's constant, now `AXIS_NOISE`); a triangle with no area left out. Not needed: the pin's skips of an
+  index out of range and of an edge shared by more than 16 triangles, since a `TriMesh` is manifold with every index in
+  range. A triangle's direction comes from `Vec3::length_and_unit` (any finite length, as the pin's local `unit`).
+- `simplify::root -> scx_mesh::levels::root` (whole, private).
+Tests (`scx-mesh/tests/levels.rs`): ported `a_fan_of_gently_turning_triangles_has_one_normal_at_its_centre` (plus the
+fan normal against its closed form, the telescoped sum of the four facet normals),
+`a_small_triangle_with_an_area_is_kept_when_smoothed`, `a_crease_stays_sharp_when_smoothed` (its no-area triangle is
+three collinear points: a `TriMesh` refuses a repeated vertex), `a_flat_top_with_rounding_noise_is_lit_exactly_along_its_axis`;
+new `a_cubes_corners_keep_their_faces_axis_normals` (closed form). Not portable here:
+`flat_facets_are_flat_whatever_the_sign_of_a_zero_normal` tests the pin's `Mesh::is_flat_lit`, not in this group. Removed:
+none. Cost: new op, nothing existing calls it; no scx caller until the viewport swap. sampled: none. retries: none.
+slow-downs: none. solidcore bugs: none. pin-shape: none.
