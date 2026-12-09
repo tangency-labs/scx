@@ -954,6 +954,34 @@ fn a_sheet_on_a_procedural_offset_thickens_to_its_closed_form() {
     close("offset trough", vol(&made), want, 1e-6 * 110.0);
 }
 
+/// PF1620 (check-walls-2): the trough thickened from its procedural offset has that offset
+/// as a wall, a fit within its certified bound. The full check asks the offset's pairs as its
+/// net, every strip and band carrying the bound, and decides them: no pair is refused
+/// (before, each of the offset's pairs was refused `SsiRefused`, `Procedural`).
+#[test]
+fn a_thickened_procedural_offset_has_its_pairs_decided() {
+    let toward = Thicken::Toward {
+        point: Point3::new(0.0, 5.0, 1.5),
+        thickness: mm(1.0),
+    };
+    let made = thick(&offset_trough(0.5), toward).unwrap();
+    let found = scx_check::check(
+        &made,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Full,
+    )
+    .unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(
+        !found
+            .undecided
+            .iter()
+            .any(|u| matches!(u, scx_check::Undecided::SsiRefused { .. })),
+        "{:?}",
+        found.undecided
+    );
+}
+
 /// PF716 slice 2: the offset trough turned in space is a placed offset (`Offset::place` not
 /// the identity), which has no exact route to its base's net: its sweep is proved on its own
 /// fitted net, owing the proof on the surface (`Owed::FittedSweep`), and it thickens to the

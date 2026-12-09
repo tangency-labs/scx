@@ -170,6 +170,15 @@
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
+//!
+//! **Procedural nets** (row `PF1620`). A procedural face other than a blend's is read as its
+//! net, within the net's bound (its pad) of the face's points at the same parameters (the
+//! `cross` module doc, "Procedural faces as their nets"). Every image the proof reads is the
+//! net's: the pcurve's image lies within the face's recorded accuracy plus one pad of the
+//! edge (a measured gap, [`image_gap`], is the net's own), and a common point of the faces
+//! within one pad of each net's point. So each side's accuracy is taken with a pad more on
+//! each count, and two images measured against each other ([`images_apart`]) are a pad of
+//! each further apart. Nothing else in the proof changes; with no pad it is as before.
 
 use core::cell::OnceCell;
 
@@ -545,8 +554,12 @@ impl Side<'_> {
 
 /// One face's side of the proof.
 struct Side<'a> {
-    /// The face's accuracy on the edge, in mm (module doc).
+    /// The face's accuracy on the edge, in mm (module doc), as its net reads it: with twice
+    /// `pad` (module doc, "Procedural nets").
     acc: f64,
+    /// How far the face's points lie from its net's at the same parameters, in mm (0 where
+    /// the net is its surface or exactly its points).
+    pad: f64,
     /// The face's narrow ends (`narrow` module doc), with its box: a piece whose part in the
     /// box lies wholly in an end needs no proof.
     ends: (&'a [Extent2d], Extent2d),
@@ -636,6 +649,7 @@ pub(super) fn banded(
     bounds: [&[Bound<'_>]; 2],
     shared: &[EdgeId],
     speeds: [Option<AxisSpeeds>; 2],
+    pads: [f64; 2],
     allowed: f64,
     refused: Option<Extent2d>,
     budget: &mut Budget,
@@ -644,7 +658,7 @@ pub(super) fn banded(
         .iter()
         .filter_map(|&e| {
             laid_along(
-                body, faces, surfaces, boxes, ends, e, speeds, allowed, budget,
+                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, budget,
             )
             .map(|l| (e, l))
         })
@@ -710,6 +724,7 @@ fn laid_along<'a>(
     ends: [&'a [Extent2d]; 2],
     e: EdgeId,
     speeds: [Option<AxisSpeeds>; 2],
+    pads: [f64; 2],
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<Laid<'a>> {
@@ -743,9 +758,10 @@ fn laid_along<'a>(
     let refused_unbanded = faces
         .iter()
         .any(|f| matches!(f.surface(), Surface::Procedural(_)));
-    // Each face's use of the edge, its pcurve and its accuracy on the edge.
+    // Each face's use of the edge, its pcurve and its accuracy on the edge (on its net, for a
+    // procedural face: module doc, "Procedural nets").
     let mut used = Vec::with_capacity(2);
-    for (face, surface) in faces.into_iter().zip(surfaces) {
+    for ((face, surface), pad) in faces.into_iter().zip(surfaces).zip(pads) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -770,6 +786,10 @@ fn laid_along<'a>(
         // against the edge too (module doc, "Measured edges").
         // perf: added work on every such banded edge, proved before or not (not counted an
         // edge; rig 1525 b17 whole check 54 s -> 1.1 s, docs/research/88 "ssi20 slice 2").
+        // On a procedural face's net (module doc, "Procedural nets") the image is the
+        // net's: the recorded accuracy holds of it with one pad, a measured gap with none,
+        // and the face's points lie a pad further.
+        let acc = padded(acc, pad);
         let acc = if acc > zone {
             image_gap(surface, pcurve, curve, (t0, t1), zone, acc, budget)
                 .map_or(acc, |g| g.min(acc))
@@ -779,6 +799,10 @@ fn laid_along<'a>(
         used.push((found, pcurve, acc));
     }
     let [mut ua, mut ub] = <[_; 2]>::try_from(used).ok()?;
+    // The face's points lie a pad past its net's image (module doc, "Procedural nets").
+    let [pad_a, pad_b] = pads;
+    ua.2 = padded(ua.2, pad_a);
+    ub.2 = padded(ub.2, pad_b);
     // Where the two accuracies leave no band (`least` in [`band_of`]), each image is measured
     // again, under a cap taken from the room the band leaves (module doc, "Measured edges").
     // perf: added work only on a banded edge whose accuracies leave no band, which was asked
@@ -792,6 +816,7 @@ fn laid_along<'a>(
             curve,
             (t0, t1),
             [ua.2, ub.2],
+            pads,
             allowed,
             budget,
         )
@@ -799,13 +824,14 @@ fn laid_along<'a>(
         ua.2 = ga;
         ub.2 = gb;
     }
-    for ((((((found, pcurve, acc), face), surface), bx), ends), face_speeds) in [ua, ub]
+    for (((((((found, pcurve, acc), face), surface), bx), ends), face_speeds), pad) in [ua, ub]
         .into_iter()
         .zip(faces)
         .zip(surfaces)
         .zip(boxes)
         .zip(ends)
         .zip(speeds)
+        .zip(pads)
     {
         // The edge runs along a side of the box: across it the pcurve's enclosure lies within
         // `off` of the side (its rounding), which the pieces' slack carries.
@@ -860,6 +886,7 @@ fn laid_along<'a>(
         if off > width || ((narrowed || refused_unbanded) && slanted) {
             sides.push(Side {
                 acc,
+                pad,
                 ends: (ends, bx),
                 kind: Kind::Tube(tube::Tube {
                     face,
@@ -898,6 +925,7 @@ fn laid_along<'a>(
         };
         sides.push(Side {
             acc,
+            pad,
             ends: (ends, bx),
             kind: Kind::Side {
                 surface,
@@ -1155,6 +1183,16 @@ fn image_gap_under(
     })
 }
 
+/// `x` grown by a procedural net's bound `pad` (module doc, "Procedural nets"), rounded up;
+/// `x` itself with no pad.
+fn padded(x: f64, pad: f64) -> f64 {
+    if pad == 0.0 {
+        x
+    } else {
+        (Ivl::from(x) + Ivl::from(pad)).hi
+    }
+}
+
 /// The least bound a band through an edge holds, `2 acc + acc'` for the sides' accuracies
 /// `acc <= acc'` (module doc, "Images measured against each other"), rounded down.
 fn least_of(a: f64, b: f64) -> f64 {
@@ -1177,6 +1215,7 @@ fn fitted(
     curve: &Curve,
     (t0, t1): (f64, f64),
     acc: [f64; 2],
+    pads: [f64; 2],
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<[f64; 2]> {
@@ -1188,18 +1227,33 @@ fn fitted(
     };
     let [sa, sb] = surfaces;
     let [pa, pb] = pcurves;
-    let (ga, gb) = (sampled(sa, pa), sampled(sb, pb));
+    let [pad_a, pad_b] = pads;
+    let (ga, gb) = (
+        padded(sampled(sa, pa), pad_a),
+        padded(sampled(sb, pb), pad_b),
+    );
     let room = (Ivl::from(allowed) - (Ivl::from(ga) + Ivl::from(gb) + Ivl::from(ga.min(gb))))
         / Ivl::from(3.0);
     if room.lo <= 0.0 || room.lo.is_nan() {
         return None;
     }
-    let mut under = |surface, pcurve, g: f64, acc: f64| {
+    // On a procedural face's net (module doc, "Procedural nets") the caps, the samples and
+    // the bounds are the face's, its points a pad past the net's image: the net's image is
+    // measured under its cap less the pad, and its bound is the pad more.
+    let mut under = |surface, pcurve, g: f64, acc: f64, pad: f64| {
         let cap = (Ivl::from(g) + room).lo.min(acc);
-        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget)
+        let cap = if pad == 0.0 {
+            cap
+        } else {
+            (Ivl::from(cap) - Ivl::from(pad)).lo
+        };
+        if cap <= 0.0 {
+            return None;
+        }
+        image_gap_under(surface, pcurve, curve, (t0, t1), cap, budget).map(|g| padded(g, pad))
     };
     let [aa, ab] = acc;
-    let out = [under(sa, pa, ga, aa)?, under(sb, pb, gb, ab)?];
+    let out = [under(sa, pa, ga, aa, pad_a)?, under(sb, pb, gb, ab, pad_b)?];
     (least_of(out[0], out[1]) < allowed).then_some(out)
 }
 
@@ -1386,8 +1440,16 @@ impl<'a> Images<'a> {
         else {
             return None;
         };
-        let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc))).lo;
+        // The images are the nets' (module doc, "Procedural nets"): the faces' lie within
+        // both pads further apart.
+        let pads = Ivl::from(a.pad) + Ivl::from(b.pad);
+        let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc)) - pads).lo;
         let gap = images_apart([sa, sb], [pa, pb], (t0, t1), cap, budget)?;
+        let gap = if pads.hi == 0.0 {
+            gap
+        } else {
+            (Ivl::from(gap) + pads).hi
+        };
         let seam = if closed {
             let (x, y) = (sb.point(pb.point(t1)), sb.point(pb.point(t0)));
             let far = [x.x, x.y, x.z, y.x, y.y, y.z]
@@ -1953,6 +2015,7 @@ mod tests {
             };
             Side {
                 acc,
+                pad: 0.0,
                 ends: (&[], bx),
                 kind: Kind::Side {
                     surface: &surfaces[k],
@@ -2059,17 +2122,19 @@ mod tests {
         );
         let (lower, upper) = (plane(0.0), plane(off));
         let mut budget = Budget::unlimited();
-        let fit = |edge: &Curve, budget: &mut Budget| {
+        let fit_padded = |edge: &Curve, pads: [f64; 2], budget: &mut Budget| {
             fitted(
                 [&lower, &upper],
                 [&pcurve, &pcurve],
                 edge,
                 span,
                 [allowed, allowed],
+                pads,
                 allowed,
                 budget,
             )
         };
+        let fit = |edge: &Curve, budget: &mut Budget| fit_padded(edge, [0.0, 0.0], budget);
         let edge = line(off);
         let [ga, gb] = fit(&edge, &mut budget).unwrap_or_else(|| unreachable!());
         let room = (allowed - off) / 3.0;
@@ -2082,6 +2147,14 @@ mod tests {
             None
         );
         assert_eq!(fit(&line(2.0 * off), &mut budget), None);
+        // PF1620 (module doc, "Procedural nets"): on nets a pad off their faces each bound is
+        // the face's, a pad past its image's measured gap, and the caps leave the least bound
+        // under the allowance; pads past the room leave nothing to prove.
+        let pad = room / 4.0;
+        let [pa, pb] = fit_padded(&edge, [pad, pad], &mut budget).unwrap_or_else(|| unreachable!());
+        assert!(pa >= off + pad && pb >= pad, "{pa:e} {pb:e}");
+        assert!(least_of(pa, pb) < allowed);
+        assert_eq!(fit_padded(&edge, [room, room], &mut budget), None);
     }
 
     /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
@@ -2307,6 +2380,7 @@ mod tests {
             [&bounds[0], &bounds[1]],
             &[e],
             [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
+            [0.0, 0.0],
             1e-5,
             None,
             &mut budget,
@@ -2367,6 +2441,7 @@ mod tests {
                 [&bounds[0], &bounds[1]],
                 &shared,
                 [0, 1].map(|k| axis_speeds(surfaces[k], boxes[k])),
+                [0.0, 0.0],
                 1e-5,
                 refused,
                 &mut budget,
@@ -2559,6 +2634,7 @@ mod tests {
             };
             Side {
                 acc: 0.0,
+                pad: 0.0,
                 ends: (&[], bx),
                 kind: Kind::Side {
                     surface: &surfaces[k],

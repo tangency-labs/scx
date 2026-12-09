@@ -67095,6 +67095,32 @@ corner edge at the 1e-5 and 4e-5 bands). No test removed. sampled: none. retries
 - Results: the net changes (fewer knots), the surface it stands for does not. Local: scx-surface `draft::` 12/12, scx-taper all, scx-record/scx-local draft, scx-bodyq revolved (96 tests), difftest `t_taper::`, the drafted-spline step tests of `t_blend_replay` (volumes to the pin at 1e-9), `t_ellipse_rim` drafted, `t_fillets` drafted peg, `t_rig` with `SCX_RIG_ONLY=draft`: all pass.
 - tests: + scx-surface `draft::tests::the_net_is_one_span_in_height` (five walls: the L-step's cubic at draft -0.05 and 0, a two-span cubic, an ellipse, a rational quarter circle; one span in `v`, certified, within the aim, net within its bound at samples). It fails on main (19 knots in `v` on the L-step's cubic). Removed: none.
 - sampled: none. retries: none. slow-downs: none (the source's enclosures are the same evaluation, `v`'s second partials replaced by exact zeros; no added work). solidcore bugs: none. pin-shape: none.
+## check-walls-2 slice 1 as built (12-06, area-check-walls-2-1): fitted procedural faces asked as their nets (PF1620)
+
+Revolutions and extrusions were asked as their nets (CK14-1, CK16-2); every other procedural
+kind but blends (screws, path sweeps, draft walls, offsets, in-volume surfaces) was refused at
+once, `SsiRefused`, `Procedural`. Now any face whose `Procedural::bound` is finite is asked as
+its net with that bound as its pad. What reads the net carries the pad at each end:
+
+- `cross.rs`: each face's accuracy on its net is its own plus twice the pad
+  (`net_accuracy`, rounded up), the narrow strip `RIM * allowed` less twice the pad, over 3
+  (`net_room`, rounded down); the wide strips and narrow ends take the room left under the
+  allowance by the accuracy on the net.
+- `band.rs`: each side's accuracy takes its pad before and after the image gap; two images
+  measured against each other are `pad_a + pad_b` further apart, and the cap under the
+  allowance loses as much.
+- A face whose accuracy on its net reaches the allowance is refused as before, decided from
+  the bounds before anything is asked: nothing read on that net can settle anything under the
+  allowance. This is the taper's draft walls (fit ≈ 4.99e-6 against 1e-5); asked anyway they
+  ended at `AtAllowance` for ~2.4x the time (probe 312 s vs 129 s) with no verdict gained.
+
+Counts (138 Full checks in the scx-make sweep_open/screw, scx-taper general and scx-offset
+thicken_spline tests): `SsiRefused` 375 -> 370, `Procedural` 355 -> 348, no new findings.
+Decided now: the offset troughs (thicken_spline 956/982, every offset pair), the tilted chain's
+straight-path walls (sweep_open 505). Still open: path sweeps fitted at 2.4e-6 to 5e-6 move
+from `Procedural` to `Unresolved` (sweep_open 514) or stay `Procedural` where a slow edge has
+no proved band (1628, `Asked::of_pair`); draft walls stay refused (pad at half the allowance:
+needs a finer fit, not a check change). Screws were already clean.
 ## check-loft-1 slice 1 as built (12-06, area-check-loft-1): the rig's two failing loft checks (PF2123, PF2124)
 
 **PF2123, `ladder/04-spline-profiles/007-loft-three-circles`: the check was wrong.** The smooth loft (degree 2) through circles of radii 20, 10, 20 at z = 0, 20, 40 is the solid of revolution of `r(z) = 10 + (z - 20)^2 / 40`, its volume the closed form `22400 pi / 3` (built truth). Its middle control row is `2 * 10 - (20 + 20) / 2 = 0`: the point (0, 0, 20), off the surface, which stays at radius 10 or more. Test 3 (the pin's `HasDegenerateControlPointRow`, `scx_surface::health::degenerate_row`) flagged it, `SurfaceFlaw:DegenerateRow`. The pin passes it only because it compares the row box's largest absolute coordinate (20 here) with the tolerance (`degenerate-row-test-depends-on-position`); centred at the origin the pin would flag it too.
