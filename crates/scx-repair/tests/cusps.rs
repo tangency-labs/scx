@@ -17,6 +17,9 @@
 //!   heals, far outside it is refused.
 //! - **The pin's foldback hook.** A hook at an edge's end: its curve heals, then its
 //!   pcurve's sharp turn (the 2D trim path).
+//! - **A refit at an import's accuracy** (PF2258): a narrow bump within the zone; the refit's
+//!   trim sync gives the use the candidate's exact pcurve. The foldback hook at that accuracy
+//!   is refused.
 //! - **A drifted pcurve.** The foldback hook with its pcurve's stem `0.02` off the curve (past
 //!   the edge's tolerance, within the use's bound): the refit's trim sync rebuilds it.
 //! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
@@ -1364,4 +1367,109 @@ fn a_trim_fit_past_a_bounded_side_is_clamped_into_the_box() {
     assert!(pts[1..pts.len() - 1].iter().any(|p| p[1] == 0.0), "{pts:?}");
     assert_eq!(done.body.edges().len(), b.edges().len());
     no_accuracy_grew(&b, &done.body);
+}
+
+/// A bump of `a` in `y` at the middle of the edge from `(0, 0, 0)` to `(10, 0, 0)`, a cubic
+/// on `[0, 1]` over a cluster of knots `w` apart about `1/2`, in the sheet's plane, its
+/// pcurve the plane's image of it (so the trim has the bump too), every accuracy `acc`.
+fn narrow_bump_sheet(a: f64, w: f64, acc: f64) -> Brep {
+    let lerp = |t: f64| [10.0 * t, 0.0, 0.0];
+    let bump = |t: f64, dy: f64| [10.0 * t, dy, 0.0];
+    let knots = vec![
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.25,
+        0.5 - 2.0 * w,
+        0.5 - w,
+        0.5,
+        0.5 + w,
+        0.5 + 2.0 * w,
+        0.75,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+    ];
+    let points = vec![
+        lerp(0.0),
+        lerp(0.08),
+        lerp(0.20),
+        lerp(0.35),
+        bump(0.5 - w, 0.3 * a),
+        bump(0.5, a),
+        bump(0.5 + w, 0.3 * a),
+        lerp(0.65),
+        lerp(0.80),
+        lerp(0.92),
+        lerp(1.0),
+    ];
+    sheet(
+        spline(knots, points),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ],
+        acc,
+    )
+}
+
+/// PF2258, a refit at an import's accuracy: every accuracy below the zone (`1e-5`), so the
+/// edge's tolerance is the zone. A bump of `2e-6` over knots `1e-6` apart fails test 14 (its
+/// radius about `2.5e-5`, the tolerance about `1e-3`) and its trim test 13. The refit within
+/// a quarter of the zone takes the bump out, and its parameter crowds into the old knot
+/// cluster: no fit of the pin's traces follows it within the zone, so the trim sync gives
+/// the use the candidate's own pcurve (the plane's image of it). Healed with the edge kept,
+/// every shape test passes, no gap opened, the lift is exact and no accuracy grew. Refused
+/// on main (`TrimFails`).
+#[test]
+fn a_refit_at_import_accuracy_takes_its_exact_trim() {
+    let b = narrow_bump_sheet(2e-6, 1e-6, 1e-9);
+    assert_eq!(b.resolution().zone().mm(), 1e-5);
+    let before = shapes(&b);
+    assert!(radius_fails(&before) >= 1, "{before:?}");
+    assert_eq!(sharp_trims(&before), 1, "{before:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    let lift = first_lift(&done.body, 1e-9);
+    assert_eq!(lift.exceeds(1e-9), Some(false), "{lift:?}");
+    no_accuracy_grew(&b, &done.body);
+}
+
+/// The pin's foldback hook at an import's accuracy (the zone, `1e-5`): the hook stands
+/// `3.5e-3` past the edge's end, far past the tolerance, so no edit within it mends it (each
+/// refit keeps the hook, each bridge leaves the curve by more), nor its trim's sharp turn:
+/// both skipped, the body as it was.
+#[test]
+fn a_foldback_hook_past_import_accuracy_is_refused() {
+    let (knots, points) = hook();
+    let b = sheet(
+        spline(knots, points),
+        Extent1d::new(-0.1, 0.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        1e-9,
+    );
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    // the curve's item, then its sharp trim's (the 2D path)
+    assert_eq!(done.report.skipped.len(), 2, "{:?}", done.report.skipped);
+    assert!(done.changes.is_empty());
 }
