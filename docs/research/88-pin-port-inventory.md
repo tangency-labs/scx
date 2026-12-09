@@ -68676,6 +68676,17 @@ at or under main). The pin's op: not measured for this slice (no change of route
 - Tests: 10 split-suite rows un-ignored (named above). Changed on purpose: scx-blend `past_split::a_second_split_stays_or_refuses` is now `a_second_split_stays_or_both_go`: its second half (two splits of the plate's cylinder wall at 0.3 and 0.8, both short of the contact) asserted the refusal, and now asserts the build, sound, at the unsplit volume (1e-11) with the unsplit blend's face, edge and vertex counts. None removed.
 - Cost: a case `ahead` declined before for the face beyond not holding the contact now walks one `beside` per further strip and one `side_on` per face; a case that merges does one face merge and two joins per split. No contact is read more often. Not measured as an op (the rows were refused before).
 - sampled: none. retries: none (one contact read, one blend; nothing is tried again). slow-downs: none measured; the added work is the walk above. solidcore bugs: none (the pin refuses, it does not build wrong). pin-shape: none.
+
+## split-band-1 slice 2 as built (12-06, area-split-band-1-2): split bands about an axis (PF2351; also PF2352, PF2372)
+
+- **Cause.** `split_support` read only a straight edge between planes and cylinders (the pin's section). A cylinder's rim, or a boss's foot, with its wall split into bands inside the round's reach was left to the blend: off the first band, its face running on into the next (`Unrolled { Off, Rollover }` on the rim, `Concave` at the foot), and a two-distance chamfer whose along face was the split band lost it (`NotAlong`).
+- **Change (scx-blend `split_support`).** `sides` also takes a circular edge whose two faces are turned about its axis (`meridian::coaxial`). Every meridian section is the same, so the contact is read at one station as before, and each split must be a circle about the same axis (its two ends, middle and centre at one height and radius), farther from the contact's point in the section than the zone, the contact's bound and the tolerances. A band of a closed surface ends at its seam's one vertex on the split: that vertex is joined once. Then the same walk, merge and one blend as slice 1; the two-distance chamfer's along face is mapped through the merges as before.
+- **Lines moved (split suite).** Built, Full-clean, equal to the closed form and the unsplit body: cylrim_2strips_side and _3strips_side round and chamfer (PF2351), bossfoot_2strips_cyl and _3strips_cyl round and chamfer (PF2352), cylrim_1strip_chamfer2 (PF2372). All parity rows (the pin fails them). cylrim_1strip round/chamfer, which built before through the roll-on, now go through the merge, to the same closed form.
+- Left under PF2351: box_slant_g2 (G2 across a slanted split), corner3_slant_top_chamfer2 (Unrolled Section). Neither is a strip walk.
+- Mapping: `solidcore::blend::fillet_tangent_rollover::cylinder_rollover_supports -> scx_blend::split_support::ahead (replaced, as before; note extended: circular edges about an axis)`.
+- Tests: 9 split-suite rows un-ignored (named above). None removed.
+- Cost: on a circular edge between turned faces with a band beside it, `ahead` now reads the contact once (one trace station) where it read nothing before; with no band beside the edge nothing is read. Not measured as an op.
+- sampled: none. retries: none. slow-downs: the one contact read above, not measured. solidcore bugs: none. pin-shape: none.
 ## split-overlap-1 port slice 1 as built (12-06, area-split-overlap-1-1): tools' cuts sharing part of a stretch (PF2456)
 
 - Pin route: the pin's split merges one tool's curves at a time (`merge_curves_on_surface`); a later curve's stretch
@@ -68896,3 +68907,35 @@ PF1896's route (the pin's `mate_lamina_edge_to_surface` on NURBS and procedural 
   - onto `x = 1.3` (the pin's probe `ls5mate`) it is refused `NoSection`, the pin's `NoMatingCurve`. The extension is `1.5 · 0.3` along the tangent `(1, 2) / √5`, which ends at `x ≈ 1.201`. For any `c > 1` the reach is `1 + 1.5 (c − 1) / √5 < c`.
 - Parity kept on purpose: sizing the extension from each neighbour's run to the mating surface would build these. That goes beyond the pin, so it is filed as a tier-L row.
 - sampled: none. retries: none. slow-downs: none (test-only). solidcore bugs: none. pin-shape: none.
+
+## blend-nurbs-roll-1 port slice 1 as built (12-06, area-blend-nurbs-roll-1): PF1986, w 1 h 1.5 r 3
+
+**Cause.** At w 1 h 1.5 r 3 the cubic strip's round reaches far past the edge's ends, so the
+caps stand far out on the spine continued as its end polynomial. `cone_wall::section` asks the
+closed form for the wall's section by each cap over a box about the section's two ends (the
+edge's point and the rail's end), padded by half its size. There the pad reached past the
+continued wall's own domain: the box's u started 5e-6 below it. The extrusion's closed form
+(`scx_ssi::analytic::extruded::parallel`) answers only over the generator's domain, so it
+declined, and the round refused `Unrolled{Off, NotLine}`.
+
+**Fix.** For a NURBS support the box is cut to the support's domain. The surface is not
+defined outside it, and both ends lie inside it (they were found on it), so no answer can
+change: where a box already lay inside, the cut does nothing. The case builds
+3.522884842934501, pin 3.522884792740162 (1.4e-8 relative), a Solid, clean under the Full
+check.
+
+**Reach.** Only boxes that crossed a NURBS support's domain change, and those always declined
+before. The other 20 built strip cases are unchanged. The two that still refuse (w 3 h 1 r 3
+and w 1.2 h 1.2 r 1.2, at `B \ W`, row PF2074 (2)) passed their sections before, so their
+boxes already lay inside the domain and their cost is unchanged. PF2074 (2) is on branch
+area-boolean-coinc-2-2 (b20d4c3ec, not merged yet).
+
+**Cost.** Op only (instructions:u, one pinned core, best of 3, extrude-only run subtracted):
+scx 10.725G against the pin's 23.13G (0.46x).
+
+**Tests.** `rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`
+gains the pin row for w 1 h 1.5 r 3 and a Full check on it. None removed.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+Mapping: pin trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::cone_wall::section
+(partial: the ledger's list of parts still left is unchanged).

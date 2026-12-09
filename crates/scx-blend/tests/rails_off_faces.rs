@@ -688,17 +688,18 @@ fn a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_
 /// body's end edge tangent at the bottom corner, so the edge lies within coincidence of the
 /// round's face for a stretch from that corner; the span's end there is the corner's touch, not
 /// a crossing of the edge and the arc (row PF2074, `scx_boolean` `points::touch_of_vertex`).
-/// Three refuse `Unrolled` where the pin builds, the row's rest: w 1 h 1.5 r 3 (pin
-/// 3.522884792740162) at the round's sections, and w 3 h 1 r 3 and w 1.2 h 1.2 r 1.2 (pin
-/// 19.095445634031385, 16.519682613228223) at `B \ W`, where the round's top rail crosses the
-/// inner wall's top edge at about 1e-4 radians and stage 2 places no point on that edge
-/// (`LooseSpan`, row PF2074).
+/// At w 1 h 1.5 r 3 the caps stand far past the edge's ends, where a section's box about its
+/// two ends reaches past the continued wall's domain; the box is cut to that domain, so the
+/// section is the wall's closed form. Two refuse `Unrolled` where the pin builds, the row's
+/// rest: w 3 h 1 r 3 and w 1.2 h 1.2 r 1.2 (pin 19.095445634031385, 16.519682613228223) at
+/// `B \ W`, where the round's top rail crosses the inner wall's top edge at about 1e-4
+/// radians and stage 2 places no point on that edge (`LooseSpan`, row PF2074).
 #[test]
 fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
     let p = Point2::new;
     let c = 0.55;
     let pin = |w: f64, h: f64, r: f64| -> Option<f64> {
-        let rows: [(f64, f64, f64, f64); 21] = [
+        let rows: [(f64, f64, f64, f64); 22] = [
             (1.0, 1.0, 1.2, 10.2194946509526),
             (1.0, 1.0, 1.6, 7.271141668161416),
             (1.0, 1.0, 2.0, 4.579015693886204),
@@ -720,6 +721,7 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
             (1.0, 1.0, 3.0, 0.410314169888397),
             (1.5, 1.0, 3.0, 3.3488882344729807),
             (1.2, 1.2, 3.0, 2.782539523787408),
+            (1.0, 1.5, 3.0, 3.522884792740162),
         ];
         rows.iter()
             .find(|q| q.0 == w && q.1 == h && q.2 == r)
@@ -772,8 +774,9 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
                         "w {w} h {h} r {r}: {v} vs {want}"
                     );
                     assert!(solid(&b.done.body), "w {w} h {h} r {r}");
-                    // built by PF2074: clean under the full check (12-08 ruling)
-                    if (w, h, r) == (1.0, 3.0, 3.0) {
+                    // built by PF2074, and by the section's box cut to the wall's
+                    // domain: clean under the full check (12-08 ruling)
+                    if (w, h, r) == (1.0, 3.0, 3.0) || (w, h, r) == (1.0, 1.5, 3.0) {
                         let report =
                             with_cx(|cx| scx_check::check(&b.done.body, cx, Scope::Full)).unwrap();
                         assert!(report.list.is_empty(), "w {w} h {h} r {r}: {report:?}");
