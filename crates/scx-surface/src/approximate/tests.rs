@@ -1029,3 +1029,83 @@ fn a_likely_cell_s_first_box_takes_the_deep_enclosures_before_it_is_halved() {
     assert_eq!(n.rank.to_bits(), m.rank.to_bits());
     assert!(work >= 6, "{work}");
 }
+
+/// SD296: the fit's point at a corner two cells share is read once per fit, on the piece the
+/// knot vectors give it, so a cell's measure is the same bits whichever cell asked first; and
+/// that read overlaps the one on the other cell's piece (each holds the fit's point there, the
+/// fit being continuous across the knot line).
+#[test]
+fn a_shared_corner_reads_the_same_fit_point_whichever_cell_asks() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    let within = 1e-6;
+    let a = approximate(&f, &aim(within), &mut Budget::unlimited(), &Stop::new()).expect("fits");
+    let span = |axis, t| {
+        a.surface
+            .knot_vector(axis)
+            .span(t, Approach::Above)
+            .expect("a span")
+    };
+    let cell_of = |c: &CellBound| Cell {
+        u: (c.uv.x_min(), c.uv.x_max()),
+        v: (c.uv.y_min(), c.uv.y_max()),
+        spans: [
+            span(ParamAxis::U, c.uv.x_min()),
+            span(ParamAxis::V, c.uv.y_min()),
+        ],
+    };
+    // The first two cells: one column, the second above the first.
+    let (low, high) = match a.cells.as_slice() {
+        [x, y, ..] => (cell_of(x), cell_of(y)),
+        _ => panic!("two cells"),
+    };
+    assert_eq!(low.v.1.to_bits(), high.v.0.to_bits());
+    assert_ne!(low.spans, high.spans);
+    let measure = |order: [Cell; 2]| {
+        let mut source = Certified::new(&f);
+        source.refitted();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        order.map(|c| {
+            let mut m = source
+                .cell(&a.surface, c, within, &mut budget, &stop)
+                .expect("measures");
+            source
+                .tighten(
+                    &a.surface,
+                    c,
+                    &mut m,
+                    within,
+                    Effort::Tighten,
+                    &mut budget,
+                    &stop,
+                )
+                .expect("measures");
+            [m.rank, m.lead, m.bound.value()].map(f64::to_bits)
+        })
+    };
+    let [l1, h1] = measure([low, high]);
+    let [h2, l2] = measure([high, low]);
+    assert_eq!(l1, l2);
+    assert_eq!(h1, h2);
+    // The shared corner, read on the knot vectors' piece (the upper cell's) and on the lower
+    // cell's: both hold |F - S| there, so they meet.
+    let (u, v) = (low.u.0, low.v.1);
+    let mut source = Certified::new(&f);
+    let read = source
+        .at_point(&a.surface, (u, v), &mut Budget::unlimited())
+        .expect("reads");
+    let (iu, iv) = (Ivl::from(u), Ivl::from(v));
+    let s = a
+        .surface
+        .partials_over_piece::<0>(low.spans, [iu, iv], About::Origin)
+        .expect("encloses")
+        .point();
+    let mut g = f.eval(iu, iv);
+    for (x, y) in g.iter_mut().zip(s) {
+        *x = *x - y;
+    }
+    let other = norm(g);
+    assert!(
+        read.lo <= other.hi && other.lo <= read.hi,
+        "{read:?} {other:?}"
+    );
+}
