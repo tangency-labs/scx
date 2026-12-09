@@ -68104,3 +68104,10 @@ cavity floor vertex within a degree of the split). Each asserts the body and she
 and scx's own counts (the pin's counts differ: scx keeps no vertex where the pin keeps one). The pin's
 `split_sphere(notch, kept_above)` is `split_sphere_cut`; `split_sphere` is unchanged for its two older tests. Removed:
 none. Cost: no code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## repin-group-next-3 slice 2 as built (12-06, area-repin-group-next-3-2): the smooth loop start of a loft (PF2203, pin #27055), verified
+
+- **What.** Ledger group `loft-smooth-start`: the pin's `sweep::loft_sections::nearest_place` (the place of a smooth closed section nearest the start of its neighbour, the first of equal ones, where `started_at` starts it) is already `scx_make::loft::section::nearest` with `SAME_NEAREST`, called from `Loops::started` and followed by `section::started_at` (PF2087, area-repin3-loft-8). The ledger note said "none" from a search made before PF2087 landed.
+- **Verified.** The pin #27055 tests in scx form, `scx-make tests/loft_walls_fold.rs` (3: `a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself`, `a_loft_whose_walls_fold_for_every_start_is_refused`, `smooth_sections_that_do_not_fold_build_from_their_nearest_start`), pass on main e95ad287e. The pin has no unit test of `nearest_place` itself.
+- **Mapping.** `solidcore::sweep::loft_sections::nearest_place -> scx_make::loft::section::nearest (replaced, as before)`. The only difference is the tie scale: the pin takes 1e-9 of the unit-area loop's extent (at least 1), scx 1e-9 of the placed loop's length (at least 1); it decides only between places equally near within that, and no case is known where it differs.
+- Ledger/doc only: no code, no CI. Tests added: none; removed: none. sampled: none. retries: none (the start grid after a folded start is RD79, unchanged). slow-downs: none. solidcore bugs: none. pin-shape: none.
