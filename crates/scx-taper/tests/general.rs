@@ -178,34 +178,44 @@ fn a_tapered_ellipse_prism_has_steiners_volume() {
 /// bound for a drafted extrusion's wall (`wall_target`, `offset/draft/definition.rs`).
 /// Fitted at half the zone, as before, a wall's net stood half the full check's allowance
 /// from its definition and nothing read on it could settle a pair. The ellipse's walls and the mixed profile's cubic, on the plain
-/// and the tilted frame.
+/// and the tilted frame; the cubic's wall (row PF2469) within a thousandth of the zone.
 #[test]
 fn a_drafted_walls_net_is_fitted_within_a_tenth_of_the_zone() {
     let zone = doc().resolution().zone().mm();
     let ellipse_region = region(ellipse(p(0.0, 0.0), 4.0, 2.0), vec![]);
     let mixed_region = region(mixed(), vec![]);
-    for (r, t) in [
-        (&ellipse_region, 0.5),
-        (&ellipse_region, -0.3),
-        (&mixed_region, 0.1),
+    // each profile, its slope and whether it has a polynomial edge to rule
+    for (r, t, cubic) in [
+        (&ellipse_region, 0.5, false),
+        (&ellipse_region, -0.3, false),
+        (&mixed_region, 0.1, true),
     ] {
         for frame in [plain(), tilted()] {
             let (body, _) = built(r, &frame, [0.0, 1.0], t);
             let mut walls = 0;
+            let mut ruled = 0;
             for face in body.faces() {
                 let scx_surface::Surface::Procedural(s) = face.surface() else {
                     continue;
                 };
-                if !matches!(s.definition(), scx_surface::Definition::DraftWall(_)) {
+                let scx_surface::Definition::DraftWall(w) = s.definition() else {
                     continue;
-                }
+                };
                 walls += 1;
                 let scx_surface::NetProof::Certified { bound } = s.proof() else {
                     panic!("t {t}: {:?}", s.proof());
                 };
                 assert!(bound <= 0.1 * zone, "t {t}: {bound}");
+                // PF2469: the cubic's wall is ruled between offset rows fitted within the
+                // pin's thousandth of the zone, exact in `v`
+                if matches!(w.generator(), scx_surface::Generator::Nurbs(_)) {
+                    ruled += 1;
+                    assert!(bound <= 0.001 * zone, "t {t}: {bound}");
+                    assert_eq!(s.net().knots(scx_nurbs_surface::ParamAxis::V).len(), 4);
+                }
             }
             assert!(walls > 0, "t {t}");
+            assert_eq!(ruled > 0, cubic, "t {t}");
         }
     }
 }

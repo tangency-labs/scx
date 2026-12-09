@@ -254,6 +254,11 @@ pub enum ProceduralError {
     },
     /// A blend's net could not be built or edited ([`BlendNet::edited`]). Its kind.
     BlendNet(NetError),
+    /// A drafted wall ruled between offset rows (row `PF2469`) has a row with no proved fit:
+    /// the offset folds, needs too many spans or is not proved within the aim
+    /// ([`scx_curve::OffsetError::Hermite`]), or the aim is under the rows' rounding. Its
+    /// kind. Nothing falls back to another fit.
+    DraftRow(scx_curve::CurveError),
 }
 
 impl ProceduralError {
@@ -281,6 +286,7 @@ impl ProceduralError {
             Self::Net(e) => e.kind(),
             Self::Fit(e) => e.kind(),
             Self::BlendNet(e) => e.kind(),
+            Self::DraftRow(e) => e.kind(),
         }
     }
 
@@ -309,6 +315,7 @@ impl ProceduralError {
             Self::Corner { .. } => "procedural_path_corner",
             Self::EndScale { .. } => "procedural_end_scale",
             Self::BlendNet(_) => "procedural_blend_net",
+            Self::DraftRow(_) => "procedural_draft_row",
         }
     }
 }
@@ -379,6 +386,7 @@ impl fmt::Display for ProceduralError {
                 write!(f, "the end scale {scale} is not finite and positive")
             }
             Self::BlendNet(_) => f.write_str("the blend's net could not be built"),
+            Self::DraftRow(_) => f.write_str("a drafted wall's offset row has no proved fit"),
         }
     }
 }
@@ -389,6 +397,7 @@ impl std::error::Error for ProceduralError {
             Self::Net(e) => Some(e),
             Self::Fit(e) => Some(e),
             Self::BlendNet(e) => Some(e),
+            Self::DraftRow(e) => Some(e),
             _ => None,
         }
     }
