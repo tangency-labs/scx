@@ -69887,6 +69887,42 @@ sampled: none. retries: none (the merge's rail join takes `join_edges_at` where 
 `join_curves_at` otherwise: a route chosen by a refusal that changes nothing, declared). slow-downs: groove block
 +3.2% over main (4315.0M vs 4181.7M; SD279 9.51x the pin vs main's 9.22x), declared, down from +10.5%.
 solidcore bugs: none. pin-shape: none.
+## blend-seams-16 slice 1 as built (12-06, area-blend-seams-16-1): PF2540, a seam group proved on one plane is one exact plane face; PF2544 measured, not landed
+
+Builds on blend-seams-14/15 (PF2489 job 2, above; this branch carries their commits).
+- **PF2540 (beyond the pin).** `geom::groups::planar`: before the net groups, a group is formed over the items
+  whose blend `Blend::exact` proves a plane between two plane supports (`plane_of`: on a net or a closed form, no
+  pole, mitred net, tangent close or cap, ends Join/Seam/Cut/Cuts). Every member must have the first member's
+  supports in the same order and its own exact plane facing the same way. The rails are the lines the first
+  member's plane meets the two support planes in (`meet`), each checked against every member's traced rail at
+  `CHECKS` stations within the run's bound plus the tolerance (the check `analytic_rail` makes for a closed form's
+  rails). Each member's face is built as an exact round's (`build` with `Ready::exact` set to the plane and the
+  lines), each line on its own parameter, run along the member's spine (`over` = the traced end feet projected on
+  the line). The faces carry `BlendFace::plane_group` (chain, group). Insert records the Join ribs of such faces
+  (`Insert::planar`), and `made_merge::across_shared_nets` merges two faces across a Join rib when both name the
+  same group and lie on the same plane: keyed by construction, as a shared net is by its `Arc`. A group that fails
+  the checks is built as before; that is decided before anything is built, not tried and undone. The items left over
+  form net groups as before. A planar group needs no joined march and no net.
+- **Groove block** (chamfer 0.5, alpha 20, phi 60): [16, 38, 24] -> [15, 35, 22], the pin's counts. The first top's
+  (top1, wall) group (E46's exact plane, E47/E48's nets on conic spines) is one exact plane face; the pin's face is
+  one B-spline. Volume and Full check unchanged (545.563648 within 1e-5, Full-clean); every rail point on the closed
+  form within 1e-6; 10 rails (two per blend face).
+- **PF2544 (rounds in groups), not landed.** With rounds admitted to net groups, `tangent_chain_wide_faces` builds
+  the pin's 26 faces (31 ungrouped). Removed volume is 114.0452454863 grouped, equal to the pin's to 1e-10. The
+  same definition at a tenth of the resolution (bodies made at zone 1e-7) gives 114.0452454863 grouped and
+  114.0452454862 ungrouped. So the grouped round is as close to truth as the pin. blend-seams-14's 1.2e-5 drift is
+  gone: it came from the shared net being certified across its members' ends, which blend-seams-15's joints-as-breaks
+  removed. But three `touching_pipes` rounds (`the_arc_whole_and_cut_deep`, `cut_near_the_end_builds_a_lens_past_the_end`,
+  `pieces_of_the_quartic_on_curves_of_their_own`) then refuse with `RibNeedsGeneral` (edge 18, face 31 on the first)
+  at a member's cut end on the shared net. Rounds stay out until that cut is built (PF2544 stays open).
+- **Cost** (instructions:u, op alone, best of 3, one pinned core, same host and binary build for both): groove
+  block 4416.0M (blend-seams-15 tip) -> 4316.6M (-99.4M, -2.3%). The top1 group no longer marches a joined span or
+  certifies a net. vs the pin's 453.9M: 9.51x (SD279 stays).
+- Tests: seam_neighbour's groove block test asserts [15, 35, 22], two more plane faces than the input (the first
+  top's group and the second top's last run), and 10 rails. No tests removed.
+- Ledger: `create_smooth_edge_sequence` note extended; stays partial (rounds PF2544; `spine_past` only for a NURBS link).
+sampled: none (the line rails are checked at stations as `analytic_rail` checks every closed form's rails; no new
+Owed site). retries: none. slow-downs: none (-2.3% on the groove block). solidcore bugs: none. pin-shape: none.
 ## stitch-caps-1 slice 1 as built (12-06)
 
 **Row.** PF2252 (repin-tests-1 B16): the pin test `a_tube_closed_by_a_union_of_caps_stitches_to_a_solid`
@@ -71467,6 +71503,39 @@ once first. The moved unit tests move with their code (none removed).
   pin counterpart). solidcore bugs: none. pin-shape: none (the moved code keeps its
   existing port; no new pin-shaped code).
 
+## cfails3 slice 2 as built (12-06, area-cfails4-1): a velocity limit cut for a span is decided again when the span is cut (PF2137)
+
+**Case.** blend.rs `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail`
+bulge48.1: the round's trim on face 0 (a NURBS wall), edge 110 against face 38 (a torus),
+read TrimShape Sharp: an image radius of 9.43e-5 against the bar 9.50e-5 at the trim's C1
+knot t = 1.906427. The exact crossing has radius 1.6964 there (meet_curvature, sine 0.763),
+and so do the 3D edge curve (both sides) and the torus pcurve's image. Only the wall's pcurve
+kinked, within the edge's certified 1.2e-6: an op defect, not a check verdict.
+
+**Cause.** In scx-ssi's general march, `certify`'s `limit` (Fritsch-Carlson) cut one
+vertex's wall v-velocity by g = 0.7309 while that vertex ended a long span of the coarse
+branch. The span was later split around it and the cut stayed: the vertex's v-velocity was
+-0.2124 between two short spans whose finite differences, and both neighbours' velocities,
+read -0.2906. The Hermite pcurve turned sharply there.
+
+**Fix (scx-ssi general/march.rs, march/certify.rs).** When `limit` first cuts a vertex,
+`certify` keeps the velocities it had before in a list of its own, and `Vert::limited`
+holds the entry's index (`CutAt`, a `NonZeroU32`, so `Vert` keeps its 200 bytes). When a
+span is cut (a knot line, an extreme, or a split), each end so marked gets them back
+(`reopen`, `unlimit`) and is left to be `sided` again; the span on its other side is proved
+again, and the next pass's `limit` decides the cut against the shorter spans. A closed
+branch's first and last vertex get theirs back together. No retry, no tolerance changed:
+the cut is the same rule, applied to the spans the curve now has. Two other forms were
+tried: the velocities stored in `Vert` itself (272 bytes, over clippy's size limits), and
+velocities re-taken from the vertex's frame, which is wrong at a fold (scx-ssi
+`curve_kind::a_curve_turning_at_a_fold_is_marched_through_it` lost its traced answer).
+
+**Ledger.** None: Fritsch-Carlson's limit is scx's own (73 §24); no pin function maps here.
+
+**Tests.** Added: certify.rs `a_velocity_limit_cut_is_given_back_when_its_span_is_cut`
+(a cut vertex gets exactly its uncut velocities back, once; an uncut one is untouched).
+Removed on purpose: the `checks::KNOWN` entry for bulge48.1 (TrimShape:Sharp,
+PF2137). The check now reads that body clean, which is this slice's test against truth.
 ## Test gaps TG157-TG159 (test-gaps-strips-1) as built (12-09)
 
 TG159 (scx-boolean imprint `next`, G2 contact at a vertex): was covered only by the g2_round
@@ -71592,6 +71661,16 @@ Row PF2559: `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded r 1.1, 1.2 an
 - Mapping: none. `in_face_box` is scx's own (BL7s), and no pin function moves. Ledger unchanged.
 - Cost: SD293 (docs/13). The general intersector's loose trace, which main already paid before refusing, is 1.4 s of 1.9 s at r 1.1. Branch op over the pin: 11.2x (1.1), 16.2x (1.2), 3.4x (1.3). Main refused all three at 20.5e9, 31.5e9 and 4.3e9 instructions. `in_face_box`'s added work is two surface points per vertex off the box, on the refused path only.
 - tests: `cone_wall::the_round_of_a_cone_wall_ruling_alone_ends_on_the_tangent_torus_at_the_pin_s_volume` (new: r 1.1, 1.2, 1.3, Full-check Solid, the pin's volumes within 1e-9). Removed: none. sampled: no new site; the marched rib was already Sampled, `Owed::RibTrace`. retries: none new (the march after a loose certified cut is the existing RD63 route). slow-downs: SD293. pin-shape: none.
+
+## ssi-slot-certify-1 slice 3 as built (12-06, area-ssi-slot-certify-1-3): a touch found from the feet beside a corner is that corner (PF2568)
+
+- **Cause.** With PF2567 in, the PF2409 stack's shell at `t = 1` refused at edge 11, the slot's `+y` line wall with the `x = -20` arc wall (the slot test's pair mirrored in `y`): Stalled at `(-6.676, 3.079, 19.200)`. The survey's square beside that pair's top corner had its middle `8.6e-5` from the corner, past the knots' test of the square (its size plus the resolution). So `touch_end` found the touch from the feet: a crossing at uv `(2.999995, 0.999998)` and `(2.999988, 0.999998)`, reach `3.6e-3`, not the corner pair `(3, 1)` on both nets. None of PF2546's corner logic (arms, the corner's square) applied, and the march stalled on the neighbouring near-coincident strand's seed. On the `-y` pair the survey's square held the corner, which gave end `(4, 1)`/`(0, 1)` with reach `1e-5`.
+- **Fix.** A touch found from the feet whose reach holds a crease corner pair of both nets (`corner_pair` at the touch's point with the touch's own reach, as derived, no factor) is that corner pair. It is proved at the corner itself by `corner_at`, exactly as the corner's own square proves it. No bar changes, no retry, nothing sampled.
+- **Tests.** Added `a_touch_found_from_the_feet_beside_a_corner_is_that_corner`, on the `+y` pair as the shell's replace asks it (`pf2568_slot_plus_y.txt`). A square of size `3.5e-3` about the old touch's point gives the corner pair `(3, 1)`, crossing. The pair then meets as the slot test's does, mirrored in `y`: two arcs at the bottom node, and one branch within `1e-5` of the mirrored turn point that ends at the mirrored top touch. Nothing removed. The scx-ssi, scx-boolean and scx-offset suites (2,201 tests) pass.
+- **Counts** (side-channel, the three suites): touches found from the feet, 373; of those, taken as a corner pair, 1 (the new test). The other 372 add one crease-knot scan each.
+- **The stack after this:** every section of shell_slot_loft at `t = 1` is made. The shell refuses later in scx-offset, `TopologyChanges { faces: [0, 3] }`. At `t = 2` it refuses at `(-5.703, -2.851, 18.833)`, Uncertified (PF2533, tier P by the 12-09 ruling).
+- Mapping: none (scx's own touch judge); no ledger row moves.
+- sampled: none. retries: none. slow-downs: one crease-knot scan per touch found from the feet (373 in the suites), and a corner's form where a pair is held (1); `// perf:` at the site. solidcore bugs: none. pin-shape: none.
 ## hlr-cover-cost-1 slice 1 as built (12-06): the cover test scales (PF2569)
 
 RNH1-2's cover step (`scx_hlr::visibility::Work::cover`, the pin's `cover`) made a SolidCraft drawing
@@ -71656,3 +71735,37 @@ Ruled 12-09: a slanted side beside a provable side band gets a tube as wide as i
 - tests: difftest `t_fillets::a_slanted_side_beside_a_provable_one_is_tubed` (new). None removed.
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 - Class B (22186 F5/F15, F15/F16) is left alone per the ruling (PF2572 looks upstream).
+## offset-fit-cert-4 slice 1 as built (12-06, area-offset-fit-cert-4-1): the final proof, not the order, is the cost (PF2467)
+OFC3's hand-off asked for `decide` to order cells by lead, or for a tighter first box. Counted first (scratch
+counters in the search, never merged), on g1414 (the random 14/14 loft shell, refused as before, PF2468):
+- The search is 70% of the op and `decide` 52%. Of `decide`'s 46,890 boxes, 40,952 are in one round: the round that
+  ends within the aim on the big side's offset, whose 9,309 cells all have a rank past the aim and must all be
+  proved, whatever the order. Rounds past the aim stop within a handful of cells either way.
+- Ordering by lead instead of rank: g1414 116.74G -> 116.72G, r16806 102.56G -> 102.30G, notch 973.2G -> 974.0G
+  (cells tightened 10,682 -> 10,672): no effect, as the count says. It is kept: it is what the lead is for, costs
+  nothing, and a round past the aim with a cell far down the rank order now ends at it.
+- In that final round the first boxes' ranks are 2 to 8000 times the aim (median about 50), the final bounds 1/256
+  to 1/2 of it (median about 1/16), and the leads a median 1.4 times the aim. Each cell is halved once or more and
+  its halves take the deep enclosures (27,825 of the 40,952 boxes).
+- Change: where the deep enclosures are costly (an offset's) and a cell's lead is within the aim, so the cell is
+  likely to close, its first box takes the deep enclosures before it is halved (`over_box(.., any_reach)`), and 89%
+  of those close there without halving. A box whose source has no deep enclosures is marked `Tight::Absent` so it
+  is not asked twice; its halves may still ask. The rank is still the first boxes' cheaper bound, asked with need 0,
+  so it does not depend on the aim and the knots do not move; every bound is the same certificate, each cell's
+  reported bound being whichever boxes closed it.
+- Also tried: every untried box taking the deep enclosures before halving (g1414 -0.3%, r16806 +0.6%: half of them
+  fail and cost a box); the lead threshold at 0.25, 0.5, 2 and 4 times the aim (2: g1414 -3.0%, r16806 -1.6%; 4:
+  worse). Within the aim is kept: it is the cell's own likely answer, no new constant.
+- Not taken: the fit's point at a corner (`at_point`, `partials_over_piece::<0>`) is 14% of the op; one expansion per
+  cell would read it cheaper but with other bits, so other bounds; left for a later perf row.
+- Cost (whole op, instructions:u, one pinned core, main ec06ae7405 -> this branch): g1414 116.77G -> 113.39G (-2.9%);
+  r16806 102.54G -> 101.27G (-1.2%); notch 973.24G -> 964.15G (-0.9%). Same face counts and outcomes.
+- Tests: `approximate::tests::a_likely_cell_s_first_box_takes_the_deep_enclosures_before_it_is_halved` (a costly
+  torus source: a cell with lead 3.0e-7 and rank 1.46e-6 closes at aim 1e-6 for 4 units of work, no point read; at
+  half its lead it is halved, 6 or more); `a_round_is_over_at_the_first_cell_past_the_aim` now gives leads apart
+  from ranks (the cell past the aim with the largest lead and smallest rank is finished first and alone). None
+  removed.
+- retries: none (the deep step bounds the same box once more with a tighter enclosure, as a half within reach does;
+  not a retry after a failure). slow-downs: a likely cell whose deep first box does not close pays one box more
+  (11% of those tried on g1414); net work falls on all three cases. sampled: none. solidcore bugs: none.
+  pin-shape: none (scx's own search; the pin's fit is sampled).

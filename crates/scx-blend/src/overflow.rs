@@ -1831,6 +1831,7 @@ impl At<'_> {
                     turned: [None, None],
                     ends_owed: [[None; 2]; 2],
                     against: false,
+                    plane_group: None,
                 },
             )),
         }))
@@ -2149,6 +2150,7 @@ impl At<'_> {
                     turned: [None, None],
                     ends_owed: [[None; 2]; 2],
                     against: false,
+                    plane_group: None,
                 },
             )),
         }))

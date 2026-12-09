@@ -176,7 +176,8 @@ pub(crate) fn merged(
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
 /// net (geom's group, [`crate::geom`]: the same surface by construction, the one `Arc`, never
-/// a comparison of records) removed, the two faces merged across it
+/// a comparison of records), or between two faces of one planar group on its one plane (row
+/// `PF2540`: both faces name the group, `planar`), removed, the two faces merged across it
 /// ([`scx_brep::Draft::merge_faces_across`]) and each end of the rib left between two edges
 /// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
 /// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
@@ -187,6 +188,7 @@ pub(crate) fn merged(
 pub(crate) fn across_shared_nets(
     draft: &mut scx_brep::Draft,
     joined: &[EdgeId],
+    planar: &[(EdgeId, (usize, usize))],
     made: &mut [MadeFace],
     cx: &Cx<'_>,
 ) {
@@ -205,6 +207,12 @@ pub(crate) fn across_shared_nets(
         }) else {
             continue;
         };
+        // a planar group's two faces (row PF2540): both ended on this rib, as members of
+        // one group, each on the group's one plane
+        let one_group = || {
+            let mut of = planar.iter().filter(|(r, _)| *r == e).map(|(_, g)| *g);
+            matches!((of.next(), of.next(), of.next()), (Some(x), Some(y), None) if x == y)
+        };
         let one_net = match (
             draft.face(a).map(|f| f.surface().clone()),
             draft.face(b).map(|f| f.surface().clone()),
@@ -212,6 +220,7 @@ pub(crate) fn across_shared_nets(
             (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
                 std::sync::Arc::ptr_eq(&p, &q)
             }
+            (Some(Surface::Plane(p)), Some(Surface::Plane(q))) => p == q && one_group(),
             _ => false,
         };
         if !one_net {
