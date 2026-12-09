@@ -64,7 +64,8 @@ pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
 pub use crossing::{Resolved, resolve_crossing_loops};
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,
-    TiedEdge, face_net, move_face_cvs, move_face_net, rebuild_face, tied_points,
+    SurfaceNet, TiedEdge, face_net, move_face_cvs, move_face_net, rebuild_face, surface_net,
+    tied_points,
 };
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
