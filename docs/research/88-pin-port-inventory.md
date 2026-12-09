@@ -66208,3 +66208,12 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - `refit_trace`, `fit_family`, `uv_budget` and `surface_bound` move from partial to ported: the part scx needs is in `scx_surface::trace_refit` (RTR1-2), and the rest is the not-needed part above.
 - Left alone: `MoveBound::lipschitz_or_why` (the body of the drop's `lipschitz`, which the drop reaches), `flattening_would_cusp` and `flattens_monotone_crossing` (the drop's boundary fix-up, not the refit).
 - No code, tests or cost changed. retries: none. slow-downs: none (docs only). sampled: none. solidcore bugs: none. pin-shape: none.
+## offset-extend-1 port slice 2 as built (12-09): PF2410, the holed block rounded all round
+
+- **Bug:** the holed block (30 x 20 x 10 less a hole with a cubic wall) rounded r1 on every edge in one ask: scx refused `Plan(Trace ContinuesTangentially)`, the pin builds it (5425.8630851739). The concave hole edges go first (BL11); the convex pass's first plan, read before BL32's `wraps` adds the concave rounds' arcs, refused in two places:
+  - the rim of the x = 10 wall: its rail reaches the seam with the concave round exactly in the End's plane (`at_cap`), but `section_end` cut only where the edge beyond is straight, and here it is the round's arc. A crossing on the cap plane is now cut where the edge beyond links two asked chains (the arc BL32 wraps; anywhere else it still runs on, BL16v); past the plane the straight-and-longer test stays (PF117).
+  - the rim of the cubic wall: its rail crosses the concave round's seam, a straight spline (a blend's seam, not a `Line`). `fence::ruling_normal` and the NURBS fence took only a `Line`; they now take a spline straight to the edge's accuracy (`line_within`, as the plane support already does, PF898/PF2002).
+- **Tests:** `scx-blend` `holed_block_round::every_edge_of_the_holed_block_rounds_in_one_ask`: volume within 1e-8 of the pin's answer (not a closed form), Solid, contract clean.
+- **Left:** the shell inward by 2 of that body refuses `Unsupported(Blend { why: Chain })` (PF2414). The obround-slot variant is unchanged (the pin gave no answer).
+- **Ledger:** note on `fillet_cliff_overflow::on_section_plane`.
+- **sampled:** none. **retries:** none. **slow-downs:** see the slice report. **solidcore bugs:** none. **pin-shape:** none.
