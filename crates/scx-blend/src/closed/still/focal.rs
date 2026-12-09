@@ -206,12 +206,122 @@ pub(super) fn along(
     })
 }
 
+/// One step of [`still`]'s walk along the focal curve: the line the face was read about (a
+/// point of it and its unit tangent) and the still ball's centre found on it, where the line
+/// crosses the other face's offset. The crossing is the one Newton's walk from the asking
+/// station's rails reaches ([`Blend::still`]); every other read of the walk is a global foot
+/// ([`Surface::invert`](scx_surface::Surface::invert): the nearest point over the whole
+/// face, whatever the warm start), so the crossings are all a station adds (row `PF2412`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Step {
+    at: Point3,
+    along: Vec3,
+    centre: Point3,
+}
+
+/// What [`still`] reads: the still ball, the largest distance of its great circle from the
+/// face between the edge's ends and the face's radius's gap from the ball's, summed, and the
+/// walk that found it, step by step ([`Step`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Read {
+    pub(super) still: Still,
+    pub(super) off: f64,
+    pub(super) walk: Vec<Step>,
+}
+
+/// The still ball on the cylinder of the ball's radius `r` about the line through `centre`
+/// along `along`, read as support `k`'s face: the ball touching the other face whose centre
+/// is on that line, reached from `ask`'s rails ([`Blend::still`]). `None` where the line
+/// gives no cylinder or no such ball.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn on_line(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    (centre, along): (Point3, Vec3),
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Still>, TraceError> {
+    let [s0, s1] = ask.blend.supports();
+    let own = if k == 0 { s0 } else { s1 };
+    // the cylinder's normal at the face's point is the face's `S_u x S_v`: outward from the
+    // axis there is away from the ball
+    let sense = if own.side().sign() < 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let Some(&seed) = ask.seeds.get(k) else {
+        return Ok(None);
+    };
+    let Some(frame) = Frame::new(centre, along, any_square(along)) else {
+        return Ok(None);
+    };
+    let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
+        return Ok(None);
+    };
+    let cylinder = Surface::Cylinder(cylinder);
+    let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(rail) = constant2(uv) else {
+        return Ok(None);
+    };
+    let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
+    let pair = if k == 0 {
+        [as_read, s1.clone()]
+    } else {
+        [s0.clone(), as_read]
+    };
+    let Ok(blend) = Blend::new(
+        pair,
+        ask.blend.spine().clone(),
+        ask.blend.size(),
+        ask.blend.section(),
+    ) else {
+        return Ok(None);
+    };
+    Ok(blend
+        .still(Length::from_mm(SHARE * ask.tol))
+        .filter(|s| s.collapsed() == k))
+}
+
+/// Whether `ask`'s rails reach, on every line of `walk` (made from another station's), the
+/// same crossing that station did, to the share of the tolerance: then `ask`'s own read of
+/// support `k`'s face walks the same lines to the same still ball, as every other read of
+/// the walk is a global foot ([`Step`]; row `PF2412`).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn walks_alike(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    walk: &[Step],
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    for step in walk {
+        let Some(still) = on_line(ask, k, (step.at, step.along), r, budget, stop)? else {
+            return Ok(false);
+        };
+        if !((still.centre() - step.centre).length() <= SHARE * ask.tol) {
+            return Ok(false);
+        }
+    }
+    Ok(!walk.is_empty())
+}
+
 /// The still ball on support `k`'s face read as the cylinder of the ball's radius `r` about
 /// its focal curve's tangent line through `centre` along `along` (module docs), with the
 /// largest distance of the ball's great circle from the face between the edge's ends and
-/// the face's radius's gap from the ball's, summed. `None` where no still ball is found or
-/// the circle does not lie on the face, touching it, at every step (the pin's
-/// `ball_on_face_along_arc`; [`Owed::FocalSampled`]).
+/// the face's radius's gap from the ball's, summed, and the walk that found it. `None` where
+/// no still ball is found or the circle does not lie on the face, touching it, at every step
+/// (the pin's `ball_on_face_along_arc`; [`Owed::FocalSampled`]).
 ///
 /// # Errors
 ///
@@ -223,60 +333,23 @@ pub(super) fn still(
     r: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Still, f64)>, TraceError> {
+) -> Result<Option<Read>, TraceError> {
     let [s0, s1] = ask.blend.supports();
     let own = if k == 0 { s0 } else { s1 };
     let toward = own.side().sign();
-    // the cylinder's normal at the face's point is the face's `S_u x S_v`: outward from the
-    // axis there is away from the ball
-    let sense = if toward < 0.0 {
-        Sense::Forward
-    } else {
-        Sense::Reversed
-    };
     let Some(&seed) = ask.seeds.get(k) else {
         return Ok(None);
     };
     // the still ball on the cylinder of radius `r` about the line through `centre` along
     // `along`: the ball touching the other face whose centre is on that line
-    let on_line = |centre: Point3, along: Vec3, budget: &mut Budget| {
-        let Some(frame) = Frame::new(centre, along, any_square(along)) else {
-            return Ok(None);
-        };
-        let Ok(cylinder) = Cylinder::new(frame, Length::from_mm(r), sense) else {
-            return Ok(None);
-        };
-        let cylinder = Surface::Cylinder(cylinder);
-        let Some((uv, _)) = foot_on(&cylinder, own.surface().point(seed), None, budget, stop)?
-        else {
-            return Ok(None);
-        };
-        let Some(rail) = constant2(uv) else {
-            return Ok(None);
-        };
-        let as_read = Support::new(Arc::new(cylinder), own.side(), rail);
-        let pair = if k == 0 {
-            [as_read, s1.clone()]
-        } else {
-            [s0.clone(), as_read]
-        };
-        let Ok(blend) = Blend::new(
-            pair,
-            ask.blend.spine().clone(),
-            ask.blend.size(),
-            ask.blend.section(),
-        ) else {
-            return Ok(None);
-        };
-        Ok::<_, TraceError>(
-            blend
-                .still(Length::from_mm(SHARE * ask.tol))
-                .filter(|s| s.collapsed() == k),
-        )
-    };
-    let Some(mut still) = on_line(centre, along, budget)? else {
+    let Some(mut still) = on_line(ask, k, (centre, along), r, budget, stop)? else {
         return Ok(None);
     };
+    let mut walk = vec![Step {
+        at: centre,
+        along,
+        centre: still.centre(),
+    }];
     // row PF2398: the focal curve need not be a line (an earlier round along a curved edge,
     // as the first R2 round on 3374's bore-bore curve: its core is that edge's centre curve).
     // The ball on the line through the edge's middle centre is then off the face; the still
@@ -307,9 +380,14 @@ pub(super) fn still(
             break;
         }
         last = moved;
-        let Some(next) = on_line(at, dir, budget)? else {
+        let Some(next) = on_line(ask, k, (at, dir), r, budget, stop)? else {
             return Ok(None);
         };
+        walk.push(Step {
+            at,
+            along: dir,
+            centre: next.centre(),
+        });
         still = next;
     }
     if !settled {
@@ -353,7 +431,11 @@ pub(super) fn still(
         }
         gap = gap.max(d);
     }
-    Ok(Some((still, gap + (radius - r).abs() + still.gap())))
+    Ok(Some(Read {
+        still,
+        off: gap + (radius - r).abs() + still.gap(),
+        walk,
+    }))
 }
 
 /// The ball's centre and the focal curve's unit tangent where the edge's end `v` drops onto

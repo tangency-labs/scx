@@ -153,6 +153,10 @@ pub(crate) struct Rims<'a> {
     /// The analytic surfaces the plan's NURBS and offset faces stand for
     /// ([`crate::stand_in`]).
     analytic: BTreeMap<FaceId, Arc<Surface>>,
+    /// Each edge's first still ball read by a face's curvature, with its question and walk,
+    /// for the stations after to take where theirs walk alike ([`still::Shared`], row
+    /// `PF2412`).
+    still: BTreeMap<EdgeId, OnceLock<still::Shared>>,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -202,6 +206,21 @@ impl<'a> Rims<'a> {
             to_ends: Vec::new(),
             settles: false,
             analytic: BTreeMap::new(),
+            still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
+        }
+    }
+
+    /// Edge `e`'s still ball read by a face's curvature, where one was kept
+    /// ([`still::Shared`]).
+    pub(crate) fn still_read(&self, e: EdgeId) -> Option<&still::Shared> {
+        self.still.get(&e)?.get()
+    }
+
+    /// Keeps edge `e`'s still ball read by a face's curvature for the stations after, where
+    /// none is kept for the edge yet.
+    pub(crate) fn keep_still(&self, e: EdgeId, read: still::Shared) {
+        if let Some(slot) = self.still.get(&e) {
+            let _ = slot.set(read);
         }
     }
 

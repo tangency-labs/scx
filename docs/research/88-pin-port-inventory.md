@@ -71054,3 +71054,42 @@ Row PF1290 (`trim_sheet_into`: concave chains whose section changes, vertices of
 - `trim_sheet_into` stays partial. Left: PF2558 and PF101's general sheet route (`crease_sheet`, steps 4-6).
 - Mapping: `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease + crease_ring + cone_wall + crease_sheet` (partial; ledger note appended).
 - tests: `cone_wall::blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes` (new: ten rows, two and three links, rounds and chamfers 0.5 to 1.4, Solid, the pin's volumes within 1e-9). Removed: none. sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
+## still-ball-once-2 slice 1 as built (12-06, area-still-ball-once-2-1): one still-ball reading for an edge's stations (PF2412)
+
+**What.** Ruling 12-09 PF2412 option (a). A still ball read by its face's curvature
+(`closed::still::by_curvature`, pin #2652: `focal::along` then `focal::still`) is kept in the
+caller's rims (`Rims::still`, one `OnceLock` per edge) with its question
+(`closed::still::Key`: edge, face, which support, both supports' surfaces and sides, size,
+section, tolerance; no seeds, no rails) and the walk that found it (`focal::Step`: each line
+the face was read about and the crossing found on it). Another station's ask of the same
+question takes it only where the reading is proved the same for that station: every read of
+the walk but the crossings is a global foot (`Surface::invert`, the nearest point over the
+whole face whatever the warm start), so the station adds only each crossing's Newton start
+(`Blend::still` from its rails). `focal::walks_alike` reruns those crossings, closed form, on
+the kept lines from the station's own rails, and the reading is taken only where each lands on
+the kept crossing to `SHARE * tol` (the still ball unique on that edge for the station, the
+station inside the crossing's reach). Otherwise it is read again, as before. Partial and
+no-match readings are never kept (cheap: `along` only). Store is caller-owned:
+`band_cut::Judge` holds one `Rims` for all its stations (`trace::contacts_along` now takes the
+caller's rims; `contacts_at` makes its own), and the plan's rims serve the whole run the same way.
+No float-keyed or global cache. The earlier still-ball-once-1 plumbing (decide -> Whole,
+`Rims::reading`, `At::Still`) is not landed: that store was never hit and the same store does
+not serve it.
+
+**Cost** (instructions:u, cpu_core counter, one pinned core, base main
+616466d61 vs head, same tree): 3374-fillet-second-bore-intersection-edge-after-the-first-r2
+(bt_fillets_progress, all three calls) 163.83G -> 51.07G (-68.8%, best of 3, spread < 0.01%);
+blend-track fillets corpus 3324.9G -> 3212.6G (-3.4%, all of it 3374); fillets corpus
+5120.89G -> 5121.03G (+0.003%, noise). Outcome tables of both corpora byte-identical base vs head.
+
+**Tests.** scx-blend `closed::still::shared::one_reading_of_the_still_ball_serves_every_station_of_the_edge`
+on 3374's body before call 15 (scx text of the pin's record, `still/shared_3374_15.txt`): one
+kept reading for edge 72 over the 32 band-cut stations, each station's own reading (alone, own
+rims) has the same centre to `SHARE * tol`, and the stations read together cost under a quarter
+of their reads apart. None removed.
+
+sampled: none new (the kept reading carries its `Owed::FocalSampled` as before). retries: none.
+slow-downs: none measured; a kept reading costs each later station its walk's closed-form
+crossings (a few lines) and one key compare (a NURBS net compare). solidcore bugs: none.
+pin-shape: none. Mapping: none (pin `fillet_exact.rs` `edge_match` / `focal_offset` already
+ported; this shares their reading).
