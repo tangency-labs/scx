@@ -11,8 +11,9 @@
 //!   refused by name;
 //! - the singular patches SolidCraft fits from its cages (recorded from the pin's
 //!   `fit_patches`, `tests/data/rechart`) take exact pole charts on their own rims, and one
-//!   patch's half and diamond trims keep its curves; no finding, though the Full check leaves
-//!   the pole charts' meetings with their neighbours undecided.
+//!   patch's half and diamond trims keep its curves; no finding (a dissolved-cube patch's one
+//!   known `DegenerateRow`, accepted for parity, aside), though the Full check leaves the pole
+//!   charts' meetings with their neighbours undecided.
 //!
 //! [`Owed::GuidedFit`]: scx_num::cert::Owed::GuidedFit
 
@@ -25,7 +26,7 @@
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Finding, Scope, Undecided};
 use scx_forms::fill::rechart::chart::singular_corner;
 use scx_make::{Chart, RechartError, nurbs_sheet, rechart};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -33,7 +34,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::Flaw;
 
 fn doc() -> Document {
     Document::default()
@@ -274,36 +276,108 @@ fn domain_box(s: &NurbsSurface<3>) -> [[f64; 2]; 4] {
     [[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]]
 }
 
-/// The singular patches of the pin's subdivision fits (`fit_patches` of an open face with one
-/// point raised, a cube with an edge dissolved, a face thickened sharp; the patches of the
-/// pin's `sculpted_open_subdivision_charts_retain_their_rim_and_pass_native_checks`,
+/// The singular patches of the pin's subdivision fit `name` whose index is in `range` (each
+/// one's `fit_patches` patches of an open face with one point raised, a cube with an edge
+/// dissolved, a face thickened sharp; the patches of the pin's
+/// `sculpted_open_subdivision_charts_retain_their_rim_and_pass_native_checks`,
 /// `dissolved_subdivision_cusps_use_exact_pole_charts_and_close_as_cad` and
 /// `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`): each takes
-/// exact pole charts (no added error), flawless, its rim the source's own.
-#[test]
-fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim() {
-    for (name, tol) in [
-        ("sculpted2", 0.05),
-        ("sculpted4", 0.05),
-        ("dissolved", 0.05),
-        ("thickened", 0.02),
-    ] {
-        let (deviation, patches) = recorded(name);
-        let mut singular = 0;
-        for p in &patches {
-            if singular_corner(p).unwrap().is_none() {
-                continue;
-            }
-            singular += 1;
-            let wire = domain_box(p);
-            let made = run(p, &wire, tol - deviation).unwrap();
-            assert_eq!(made.faces, Chart::Exact, "{name}");
-            assert!(made.body.faces().len() >= 2, "{name}");
-            flawless(&made.body, Class::Sheet);
-            assert!(rim_kept(p, &made.body, &wire) >= 4, "{name}");
+/// exact pole charts (no added error), its rim the source's own, with no finding, or with only
+/// the known one where `known` (see [`known_degenerate_row`]); `count` of them are singular.
+#[track_caller]
+fn singular_patches_take_pole_charts(
+    name: &str,
+    tol: f64,
+    range: core::ops::Range<usize>,
+    known: bool,
+    count: usize,
+) {
+    let (deviation, patches) = recorded(name);
+    let mut singular = 0;
+    for (i, p) in patches.iter().enumerate().filter(|(i, _)| range.contains(i)) {
+        if singular_corner(p).unwrap().is_none() {
+            continue;
         }
-        assert!(singular > 0, "{name}");
+        singular += 1;
+        let wire = domain_box(p);
+        let made = run(p, &wire, tol - deviation).unwrap();
+        assert_eq!(made.faces, Chart::Exact, "{name} {i}");
+        assert!(made.body.faces().len() >= 2, "{name} {i}");
+        if known {
+            known_degenerate_row(&made.body);
+        } else {
+            flawless(&made.body, Class::Sheet);
+        }
+        assert!(rim_kept(p, &made.body, &wire) >= 4, "{name} {i}");
     }
+    assert_eq!(singular, count, "{name}");
+}
+
+/// The one known finding on a dissolved-cube patch's pole atlas, accepted for parity (ruling
+/// PF2543, 12-09): the corner's two tangents are parallel and of equal length, so the first
+/// Duffy chart (the body's face 0) has a point-sized first control row that is not its
+/// collapsed pole side; the Full check flags it (`DegenerateRow`, U row 1, Sampled
+/// SurfaceHealth), where the pin builds the same chart and its SMLib row test passes it only by
+/// position (`bug:degenerate-row-test-depends-on-position`). A regular chart for that corner
+/// is PF2551. The sculpted and thickened patches have the same equal-length corners but a
+/// tangent about fifteen times longer, and no finding. Otherwise as [`flawless`].
+#[track_caller]
+fn known_degenerate_row(body: &Brep) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert!(
+        matches!(
+            found.list.as_slice(),
+            [Finding::SurfaceFlaw {
+                face,
+                flaw: Flaw::DegenerateRow {
+                    axis: ParamAxis::U,
+                    index: 1
+                },
+                basis: Basis::Sampled {
+                    owed: Owed::SurfaceHealth
+                },
+            }] if face.index() == 0
+        ),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .undecided
+            .iter()
+            .all(|u| matches!(u, Undecided::SsiRefused { .. })),
+        "{found:?}"
+    );
+    assert_eq!(found.class, Class::Sheet);
+}
+
+#[test]
+fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_2() {
+    singular_patches_take_pole_charts("sculpted2", 0.05, 0..usize::MAX, false, 4);
+}
+
+#[test]
+fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_raised_4() {
+    singular_patches_take_pole_charts("sculpted4", 0.05, 0..usize::MAX, false, 4);
+}
+
+/// The dissolved cube's four singular patches (7, 13, 16, 19), two per test (each patch's
+/// Full check takes some 25 s).
+#[test]
+fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_a() {
+    singular_patches_take_pole_charts("dissolved", 0.05, 0..14, true, 2);
+}
+
+#[test]
+fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_dissolved_b() {
+    singular_patches_take_pole_charts("dissolved", 0.05, 14..usize::MAX, true, 2);
+}
+
+#[test]
+fn singular_subdivision_patches_take_exact_pole_charts_on_their_rim_thickened() {
+    singular_patches_take_pole_charts("thickened", 0.02, 0..usize::MAX, false, 8);
 }
 
 /// The pin's `recharted_leaf_trims_keep_original_curves_and_exact_native_pcurves`: the first
