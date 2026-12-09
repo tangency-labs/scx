@@ -68088,6 +68088,29 @@ Mapping: none.
 - **Tests.** Added `scx-surface` `enclose::tests::path_sweep_and_drafted_wall_normal_boxes_hold_the_normal` (a twisted line along a line then a quarter arc, over each piece, across the joint, whole and at a point; a drafted two-span cubic over narrow parts, across its knot and at a point: every sampled normal in the box and the point box along the unit normal, same way) and `scx-taper` `general::a_kinks_drafted_walls_have_their_radial_orders_decided` (two cubics kinked 0.3 past the band, round corner: Full check, nothing undecided). Changed `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions`: it asserted one `RadialOrder` `Enclosure` left; now nothing undecided. Removed: none. Local: scx-surface, scx-check, scx-taper, scx-make pass but the two main-break `faces_cross_shared` tests (gate 697).
 - sampled: none. retries: none (the definition's partials are the route for these kinds, chosen from the definition's kind; no fallback). slow-downs: the +0.41% and +0.40% above; corpora not measured here (case-cost per gate batch). solidcore bugs: none. pin-shape: none. Ledger: no row moves (an scx enclosure; the pin has no certified normal box).
 
+## repin-wall-mesh port slice 1 as built (12-06, PF2195): mesh import winds each sheet like most of its source facets
+
+Ledger group mesh-import-orient-like-source (pin #27300, 69 pin loc). Verified first: scx had the walk only inside
+`difference::orient`, each sheet wound by its first facet, and no entry for the pin's import winding (the pin's app
+mesh body calls `orient_like_source`, so SolidCraft's mesh import reaches it at the swap).
+- `scx_interchange::winding` (new): `paired_sides` (an edge with exactly two uses pairs them; a third use unpairs all),
+  `orient_sheets` (the pin's walk, then a per-sheet choice), `orient_like_source` (turn a sheet over where more than half
+  of its facets were turned: a cavity whose first facet is inverted stays a cavity). The pin's `on_reverse` hook is
+  `Oriented::reversed`, per facet whether its second and third corners changed places in the end, so the caller swaps
+  corner attributes (shading normals) by it; no callback, the facets returned, not changed in place.
+- `difference::orient` now runs through `orient_sheets` with the volume rule as its sheet choice, as the pin's does;
+  its private `edges`/`reverse` went with the old walk. Results unchanged: an edge with other than two uses joined
+  nothing before either.
+Tests: `winding::tests` (3): the pin's `mesh_import_preserves_a_cavity_with_one_reversed_triangle` at the walk's level
+(both facet positions, the facets, 6 x 26000 exactly, the reversed flags), the pin's
+`mesh_winding_cannot_close_a_nonorientable_surface` (the six-vertex projective plane), and an even split / a third use
+(not upstream). The pin's corner-normal and measured-volume checks are its app's (the app swaps the normals); covered
+here by `reversed`. Removed: none.
+Cost (instructions:u, one pinned core, best of 3, a 180,000-facet closed torus with every other facet given
+inverted, the mesh's making, 20.0M, taken off): `difference::orient` 838.9M on main's walk (a map of use lists),
+234.5M on the shared walk (0.28x); the same facets out (checked). `orient_like_source` is the same walk with no volume
+pass. The pin's op: not measured (the pin's walk is the one ported).
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## repin-datum-shell-1 port slice 1 as built (12-06, PF2189): a plane along a path
 
 Pin PR #26950 (Plane Along Path datum), group datum-plane-along-path (2 rows, 107 loc). Verified first: scx had neither
