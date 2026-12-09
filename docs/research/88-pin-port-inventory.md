@@ -68622,6 +68622,36 @@ of the op's 221k box bounds); the sampled search closes the same face at 67 by 6
   with the same face counts.
 - Test: `procedural::offset::tests::a_twisted_patch_s_offset_is_halved_along_its_bends` (a bilinear loft side turned
   about 70 degrees, offset over a box past its own: 34 by 51 spans before, 17 by 50 after; certified within the aim).
+
+## split-overlap-1 port slice 1 as built (12-06, area-split-overlap-1-1): tools' cuts sharing part of a stretch (PF2456)
+
+- Pin route: the pin's split merges one tool's curves at a time (`merge_curves_on_surface`); a later curve's stretch
+  along an edge an earlier curve made classifies onto that edge, and the rest of the curve splits the face as usual.
+  scx's one-pass `split_faces::crossed` refused any pair of cuts that share part of a stretch
+  (`SplitRefusal::ToolsOverlap`).
+- Built (scx-boolean `split_faces::crossed`, one path): a pair found to share part of a stretch is parted at the
+  stretch's ends: each end of one cut lying inside the other, and, where the cuts were met in space by
+  `Curve::meetings`, the overlap stretches' ends and the points met besides (`Meet::AlongTo`). After the marks part the
+  cuts, `shared_pieces` makes each piece of the later cut that is the same stretch as a piece of the earlier one
+  (`same_stretch`, as for whole twins) one cut naming both tools. `ToolsOverlap` stays for a whole closed cut, or a
+  pair with no such point or no shared piece.
+- Ledger: `solidcore_ops::split::split_faces` note (state unchanged, ported).
+- PF2456 case: the x = 20 end wall's ring is cut by the r4 round's extended ring (a NURBS section that loops in the
+  wall's plane) and the top plane's ring (the line z = 10). They are not on one stretch: `Curve::meetings` gives three
+  crossings and one near-tangent touch (an overlap 3.6e-3 long, within the coincidence 1e-5, proved along). The pair is
+  now parted there. The shell then refuses later, in the same split's stage 5: a `Trace` defect on that face, reported
+  as `Unsupported(Nurbs { site: Imprint })` by `on_rim`. The pin itself refuses this shell (`Collapses`). Left on
+  PF2456.
+- Cost: no added work for pairs that do not overlap; an overlapping pair adds the marks and one `same_stretch` per
+  piece pair (was a refusal).
+- Tests: scx-boolean `split_faces::tools_sharing_part_of_a_stretch_share_one_edge` (replaces
+  `tools_sharing_part_of_a_stretch_are_refused`, removed on purpose: it proved the refusal this slice replaces). It
+  covers a strip ending inside the plane's cut and a strip with both ends inside, in both tool orders, with areas
+  50/50 and the shared piece naming both tools. Also `split_faces::a_nurbs_cut_running_along_a_plane_s_for_a_stretch`
+  (a degree-1 patch along x = 5 from y = 3 to 7, leaving at both ends; areas 1.6875 x 2 and 48.3125 x 2 in closed
+  form; both orders).
+- sampled: none. retries: none. slow-downs: none measured (only pairs that refused before do more). solidcore bugs:
+  none. pin-shape: none.
 ## ssi-contact-6 slice 1 as built (12-06, area-ssi-contact-6-1): the field path's crossings bounded away from a proved node (PF2498, PF2491 op side)
 
 - **What.** scx-ssi `general::field`: a crossing run the field path writes as its dense cubic (an end at a crossing node, `Proof::Cubic`) now carries `Certificate::away`, as the march's `certify` does. The node is first proved a common tangency of crossing kind (`touch_end` at the node's point, size 0, the trace's floor; once per node), reach `e`. From each node end, the spans whose own bound (vertex bounds + cubic deviation + chain sag + rounding, as `branch` bounds every span) passes the caller's aim are the node's run: a ball about the proved node holds them (radius: farthest vertex + deviation, rounded up) and they are bounded by `e + radius` (the march's bound by a node). The rest keep their own bound (`Away::within`); the branch's whole bound is the larger of the two where that is tighter than before. No vertex is added: the trace's vertices already run to within `1e-7` of the node, so no split is needed (the field path has no corrector floor there); the cost is one `touch_end` per crossing node and a pass over each node-ended run.
