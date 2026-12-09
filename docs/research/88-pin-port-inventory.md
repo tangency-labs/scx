@@ -66062,3 +66062,15 @@ Fix, at the cause: `cut_pairs` does not ask `crossings` of two arcs that lie on 
 - Tests: scx-algo `box_tree::tests::groups_match_a_union_over_the_pairs` (the box sets of the tree's tests, tolerances 0, 0.05, 0.5, and with a NaN box), `groups_of_a_dense_cluster_without_listing_its_pairs` (20,000 mutually meeting boxes, about 2e8 pairs, one group; 20,000 apart, 20,000 groups), `groups_of_many_chains`. The existing `zeros::tests::box_groups_are_the_every_pair_groups` still holds. Removed: none.
 - Mapping: none (scx's own). No ledger row moves.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## sc-hangs-1 slice 2 as built (12-08, area-hangs-1-2): a stitch takes a refined or split fit of an edge from its control points (PF2391)
+
+- Cause: `edges::tightened` runs `curve_curve_gap` to 1e-9 for every joined pair of curved edges. Two fits of one edge answer from their control points only when they share one net shape (`shared_net_bound`, PF1773). Sheets refined beside unrefined ones carry the same edge as a Bezier on one side and, on the other, the Bezier with knots inserted, or split in two (the middle knot `p` times, each half its own edge). Those pairs fell through to the search, and each one cost about a second. Two stitches of 260 and 164 sheets took 80 s and 197 s on main (release), and about 92% of that was this search.
+- Fix: `gap::refined_net_bound`, tried after `shared_net_bound` when that does not meet the aim.
+  - Each curve over its range becomes a curve of its own on `[0, 1]`. The range's ends must be domain ends or knots of multiplicity at least the degree. The piece is that run of control points on the knots between the ends, and each knot is carried to `[0, 1]` only where floating point maps it exactly (two-sum and fused residual checks).
+  - Where one piece's knots are the other's, or the other's with knots inserted, either way round, the coarser net is refined to the finer's by Boehm's insertion carried in intervals. The farthest corresponding pair then bounds the gap, as in PF1773.
+  - It applies to polynomial curves, and to rational ones with one weight throughout (the net is the stored `w P` over that weight, enclosed). Any other pair still searches.
+- Numbers (release, the two stitches): 80.4 s -> 0.04 s (488 joined) and 196.7 s -> 0.04 s (360 joined). The results are the same.
+- Tests: `gap::tests::a_refined_fit_of_one_edge_is_bounded_by_its_points` (own curves): insertions at 0.25 and 0.5, a split at 0.5, forwards and backwards, polynomial and one-weight rational; each half of a split against that half's own Bezier; and non-refinement knots still search. The bound is the lift plus about 2e-14. None removed.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: none measured. A pair that is neither shared nor refined pays two short knot scans before its search.
