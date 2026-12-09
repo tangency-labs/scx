@@ -435,7 +435,7 @@ fn drafted_and_extruded_walls_are_boxed_by_their_boundary() {
                     up,
                     0.15,
                     heights,
-                    Document::default().resolution(),
+                    Document::default().resolution().approx(),
                 )
                 .unwrap(),
             ),
