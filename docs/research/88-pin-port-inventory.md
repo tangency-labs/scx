@@ -70633,6 +70633,66 @@ figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
   Booleans are not reached (the change is inside the blend's net plan); not measured.
 - sampled: none. retries: none. slow-downs: none under Prove; under Defer the fillet ops lose part of
   the Defer gain (table). solidcore bugs: none. pin-shape: none.
+
+## PF2065 as built (12-09, area-recognize-normal-1): a recognised surface takes the given normals' proved side
+
+- Cause: `scx_surface::recognize` oriented its result by the given normal at one point, the middle of the extent, and only by its sign. SolidCraft's #26882 (0.078 x 0.058 x 0.0104, file uncertainty 0.01) has side bands that are vertical extruded rational cubics 0.010368 tall. The horizontal plane through their middle is within 0.0052 of every point, so it was proved within the stated 0.01 and replaced faces whose normals are horizontal everywhere, a quarter turn from the plane's.
+- Fix: `recognize/agree.rs`. After the certificate proves a candidate, the sign of `N . F` is proved over the whole extent (on the levelled, restricted net the certificate read), where `N` is the given `S_u x S_v` enclosed per piece (`normal_direction_over`) and `F` is a positive multiple of the recognised kind's forward normal at the foot of every point of the piece's certified box. The extent is cut at the net's knots, and pieces are quartered up to `ANGLE_SPLITS` (8, the pin's constant from `normal_angle`). All pieces positive keep the surface, all negative reverse it, and anything else refuses the candidate, as an unproved certificate does, so the next kind is tried. No angle bound is used, only the sign. Along an exactly collapsed side (a pole, `Surface::collapse` at reach 0), the direction comes from the mean-value form (`S_uv x S_v` or `S_u x S_uv`, `swept_jet_over`). The same check replaces the midpoint orientation in `recognize_revolution`. The cone closed form (cone to plane or cylinder) is unchanged: its sign is analytic, `|k| cos > 0` on the cone's own domain.
+- Stated exceptions, each now an unproved site with an Owed tag (ruled 12-09; `Recognized::owed` records the ones that applied, `Side::owed` inside `agree::opposed`): `Owed::UnreadSpan` (181): a knot span no wider than the rounding of its parameter range (a face box rounded outward past a net's end, `iso_line::a_flat_revolution...`: a span of width 7.8e-303) is not read while a wider span exists on its axis, its enclosures being infinite. `Owed::SingularPiece` (180): a last-split piece whose forward box lies no farther from zero than it is wide is not counted. That piece's points come as close to the kind's own singular set (a cone's apex at the given's pole, the axis a nearly horn torus touches) as the piece is wide, so no box separates the directions there. This never arises for a plane, so the #26882 class is fully proved. (Existing tests `a_cylinder_or_cone_starting_past_its_frames_x_axis...` with the apex cone, and `hard_tori...` with the nearly horn torus, need it.) Test `the_side_proofs_unread_pieces_are_recorded`: a band's plane owes nothing; an apex cone over three ranges owes exactly `SingularPiece`.
+- Effect: the #26882 band (and a half-circle band on its diameter, either way round) is no longer the plane. The plane is refused, and the band is the sphere through its arc, deviation 0.0012, with normals that agree with the band's within its turn of latitude.
+- Sweep of the other callers: every caller goes through `recognize` / `recognize_revolution`, so all are covered (scx-step geom, scx-blend flat/still/runout/stand_in, scx-bodyq measure/face_surface/prism, scx-hlr, scx-local, scx-offset holes, scx-surface extend/shape, scx-weld). The prism comment that cited the midpoint rule is updated. A separate one-point orientation remains outside recognize: `scx-import-sc build/geom.rs form_normal_opposes` orients the record's exact surface by its NURBS form's normal at the form's middle. It is not a recognised replacement, so it is left alone and reported.
+- Tests: `recognize::a_band_shorter_than_the_accuracy_is_not_the_plane_across_it` (the file's band #27982 and two half-circle bands; none may be the plane; normals checked at a 9 x 9 grid). It fails on main, where each band is the horizontal plane. `cone_thresholds` also checks a reversed steep cone band's plane. Removed: none.
+- Cost (12-09, instructions:u, release difftest, main f7a0bc05a3 vs branch, whole-test runs pinned to P cores; two repeats agree to 0.01%, so one count per side is the count; no op-only switch exists in these tests, so each figure includes volume and checks): booleans_corpus_progress 2813.5G -> 2817.2G (+0.13%); step_replay_count 6.689G -> 6.693G (+0.06%); rig_corpus_progress (slow list skipped) 8988.2G -> 9084.9G (+1.08%). Per case (rig, one process each, fixed process cost subtracted), cases over 2%: `booleans/23062-notch-through-thin-round-on-large-half-torus` 168.77G -> 251.45G (+49.0%, 71% of the whole rig rise); `shell/25733-shell-pocket-rim-round-crossed-by-a-patterned-pocket` 1.20G -> 1.69G (+40.7%); `fillets/1080-chamfer-sloped-basin-1-mm-rim-half-its-width` 0.32G -> 0.39G (+20.1%); `ladder/09-shells-and-offsets/011-part-shell` 71.34G -> 75.31G (+5.6%); `fillets/1080-fillet-sloped-basin-1-mm-rim-r0-5` +4.4%; `shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge` +4.1%. Cause (23062, counted with a temporary probe): one `agree::opposed` call on a torus (thin tube on a large major radius) made 697,512 pieces, 6,328 decided and 691,184 singular at the last split (`Piece::Singular` at depth 8, `Owed::SingularPiece`): a piece's forward box `|r| w - R r` is wider than the field is long until the piece is under about minor/major of the extent, so every piece splits to the limit and is then not counted. Not a quick fix: splitting less would widen the unproved set past the ruled exception. Filed as an SD row (P late): prove the torus sign from the foot-on-core parametrisation, or stop splitting where the given normal's box already agrees with the field's box direction.
+- sampled: two sites, both in `crates/scx-surface/src/recognize/agree.rs` `opposed` (pin method: none, scx's own recognizer, SU7). `Owed::SingularPiece` (180) at the last-split `Piece::Singular` arm; cases: the apex cone and nearly horn torus pieces of `recognize` tests (no corpus case lands on it: no count-file line owes it, as `Recognized::owed` is not yet read by a caller). Proof owed: the sign over such a piece from the kind's own structure (given normal against the direction toward the singular point, mean-value form at it). `Owed::UnreadSpan` (181) at the `keep` filter; case: a face box rounded past a net's end (`iso_line::a_flat_revolution...`). Proof owed: an enclosure of the given normal over a sub-eps span, or that its normal is the limit from the adjacent wide span. Not attempted here: both proofs are new enclosures at the singular set, outside the 12-09 ruling (tag the sites); the tags and the `Owed:` sentences in their docs carry them.
+- retries: none. solidcore bugs: none (scx's recognizer is SU7's own; the pin's `recognise_analytic` has no such replacement). pin-shape: none.
+### band-search-cost-1 slice 1 as built (12-06, area-band-search-cost-1-1): SD283, two arcs of one circle are not band-searched
+
+- **What the search did.** Each case of SD283 was run with a side-channel print in `band_crossings` (not committed) and counted with the search switched off (instructions:u, one pinned core, best of 3, release difftest, same host). `025-flush-chord-layers-joined` (1.634G with the search, 0.437G without: 1.196G in it): eight searches, four of them 12 to 17 ms each, all between the rim of the lower disc (a full circle of radius 37) and an arc of the upper disc's rim, which is an arc of the same circle (`arc_gap` 9.9e-14 both ways, rounding of copies 1.5e-13). Each answered one stretch over the whole of `g`'s arc, whose ends are `g`'s vertices, so nothing was made. The stretch was decided before the search started: two arcs of one circle meet all along their overlap. `4286-split-body-and-join-pieces-back` (0.358G -> 0.334G off: 24.6M in it): every searched pair is two arcs of one circle of radius 6 (gap 1.6e-14), answered by a point at the shared vertex, one search of 25 ms. `1263-concave-arc-knife-edge-plate` (3.8M in it): a line against a circle on a span ending at the line's end; answered at that vertex. `pt-c883c8017492030a`: the search is not reached on current main (no call; 1.167G with and without it), so its x1.71 in BC4-1's figures is not this search's on today's main.
+- **Rule.** `band_crossings` skips a pair that is one circle within the rounding of copies over the ranges searched: both `Curve::Circle`, the edge's piece over the span within that rounding of `g`'s circle and `g`'s piece over its interval within it of the edge's circle (`scx_curve::circle_gap::arc_gap`, closed form with its own rounding bounded; `contact::one_circle`). The argument is the one that already skips two lines: the two meet all along their overlap, a line of answers up to rounding, so no crossing there is isolated; every answer is part of that band, ending at an end of `g`'s arc (a vertex, nothing made) or, where `g` covers the whole span, a stretch on `g` whose refining search answers a stretch again (nothing made). Both ways, so a short arc that only touches another circle keeps the search. Decided up front from the geometry; no constant, no budget, nothing widened.
+- **Cost** (instructions:u per case, one pinned core, best of 3, release difftest, whole test process, main 7ab80fe860 vs this tip, same host): `025-flush-chord-layers-joined` 1.654G -> 0.462G (x0.28); `4286-split-body-and-join-pieces-back` 0.376G -> 0.351G (x0.94); `pt-46f70275f0f1460c` 2.192G -> 2.180G (-11.4M, its one circle pair); `1263-concave-arc-knife-edge-plate` 0.290G both; `1140-hollow-lofted-tube-cut-in-half-and-joined` 43.915G -> 43.920G (+0.01%, noise); `pt-c883c8017492030a` 1.158G both.
+- **Not covered.** `1140-hollow-lofted-tube-cut-in-half-and-joined` (about 0.93G of its 41G in the search, x1.022) and `pt-46f70275f0f1460c` (90M, x1.04) search cubic and quadratic NURBS pairs on spans that end at the edge's own vertex; every answer was that vertex or none. No up-front proof found that skips them without changing what a stretch through the vertex ball decides (pruning boxes within reach of a vertex would cut such a stretch and change its side test). `1263`'s line-circle pair (3.8M) likewise. They stay under SD283 with these figures.
+- Tests: `scx-boolean contact::band_tests::arcs_of_one_circle_are_one_circle_and_others_are_not` (one circle turned and reversed is one circle; centre, radius, tilt, plane offset by 1e-9 and an internally tangent circle of radius 40 are not; a line is not). The corpus case 025 and 4286 count lines are the regression. Removed: none.
+- Mapping: none (stage 2's crossing rule is scx's own). sampled: none. retries: none (a skip decided before the search from the two circles; nothing runs after a failure). slow-downs: none added (the skip only removes work; two `arc_gap` calls per circle pair searched). solidcore bugs: none. pin-shape: none.
+## check-trim-sweep-1 slice 1 as built (12-06, area-check-trim-sweep-1-1): PF2536, the twisted sweep's rail trim
+
+**Finding.** scx-check `Full` on the twisted-sweep concave N x N corner bodies (K 0.3 and 1.0)
+found two Sampled `TrimShape` findings on the same use: face 13 (the procedural sweep `T`),
+edge 75 (the rail of the round of `T`'s upright edge at `y = -5`). `Slow`: speed 0 at
+t 6.005783779986975 against 8.7e-7; `Sharp`: radius 6.4e-13 at t 6.005783779986849 against
+1.0e-4. Both readings are true of the trim, not of the sampling: the trim was wrong.
+
+**Cause.** The rail pcurve is the trace's rail spans joined (`rail_curve_closed`). The march
+started at its edge's middle, `0.5 (ta + tb)` = 6.0057837799869755. The spine has a knot one
+unit in the last place below it, at 6.005783779986975 (a fit's first knot is its domain's middle,
+written `0.5 a + 0.5 b` in `scx_nurbs::fit`). The backward leg's first span ran to that knot
+(`up_to_a_break`): one unit long, its four control points equal (speed 0). Its bound, 5.3e-13,
+is the proof's rounding, not the span's length to the fourth, so the next steps grew from it by
+doubling (`grow`'s cap), 4.2e-14, 8.3e-14, ... to 0.73: about 45 spans of creep, each a certified
+station. The radius readings in those spans are the cubics' rounding.
+
+**Fix.** `trace::middle_on_knot`: a first station at the edge's middle that is a knot of the
+spine to the rounding of a midpoint (two units in the last place) starts on that knot. The march
+already reads the spine from each side at a knot it starts on (`rail_knot_across` on the first
+step back). The edge's reading at the middle is the same point to rounding. No bar, no retry, no
+new tolerance (the two units are the midpoint's rounding).
+
+**Results.** Both bodies: no `TrimShape` finding under `Full`. Volumes unchanged to 1e-9
+(898.332144504794, 899.330444751867). The 13 `SsiRefused` (face 13 against 13 faces, `Procedural`)
+undecided under `Full` are there before and after; not this row (reported to the coordinator).
+
+**Cost** (instructions:u, server, one pinned core, best of 3, op alone = whole run less the run
+that skips the blend):
+- twisted sweep K 0.3: main 167.687e9, branch 166.733e9 (-0.57%).
+- twisted sweep K 1.0: main 203.518e9, branch 202.570e9 (-0.47%).
+The saving is the 45 creeping spans no longer marched. `middle_on_knot` reads the spine's breaks
+over a four-unit window once per traced link.
+
+**Tests.** Added: the twisted sweep's K 0.3 and K 1.0 tests (`t_blend_replay`) assert no
+`TrimShape` finding under `Full` (`no_trim_findings`); both failed on main. None removed.
+
+Mapping: no pin function moved (scx's own march start; the pin's sampled trace has no such
+span). sampled: none. retries: none. slow-downs: none (both ops cheaper). solidcore bugs: none.
+pin-shape: none.
 ## bool-open-pcurve-4 slice 1 as built (12-06, area-bool-open-pcurve-4-1): PF2530 + PF2532, the pin's capture distance holds a crossing
 
 **Pin probe (pt-d759922e, union; pt-e734f14c, intersect; the #17595 corner and the slab 0.05
@@ -70732,3 +70792,68 @@ ssi-contact-7 slice 2). No ledger rows move.
   `faces_cross`: nothing found, nothing undecided). `round_then_cross` became `call_then_cross` (reads the
   call's op from the case), its four callers unchanged otherwise. Removed: none.
 sampled: none. retries: none. slow-downs: none measured (rig +0.0057%, 26766 -0.02%; no new pass). solidcore bugs: none. pin-shape: none.
+## cone-round-cost-1 port slice 1 as built (12-09, area-cone-round-cost-1-1): the paired path steered by a local foot (SD8, PF1231)
+
+**Where the cone-wall op goes now** (main 85daea8f, perf on one case, 0.4 r1.5, dev profile): the
+op is far below the 12-05 figures (9.47 G against 121.5 G), because Boolean work since then
+cut `B \ W` from about 10 s to about 0.16 s. What is left, by phase (wall time 0.47 s): the
+plan past both faces 5%, the round's certified net (`geom::square_ended` -> `Blend::nurbs`,
+span certification `net::certify`/`knot`) 27%, `W ∩ slab` 7%, `B \ W` 36%, and the room
+check 17%. The room check's whole share is the debug-only `BL28` neighbour invariant (the
+end face y = 0 and the side plane against the Blend face, each budgeted at `NEIGHBOUR_WORK`);
+a release build does not ask it. In `B \ W` the costly pairs are the two tangent ones
+(the cone and the plane z = 0 against the Blend face: 39 ms and 30 ms, nearly all
+`faceface::runs_along` -> `Curve::proved_along`) and the end planes against the Blend face
+(13-15 ms each); the one real crossing (the side plane) is 2.5 ms.
+
+**The change.** `Curve::proved_along` (the pin's `curves_stay_within`) placed each new node's
+parameter on `other` by `foot_on`, a certified global drop (`nurbs_invert`, Bernstein
+splitting) over the piece's stretch. That foot only steers which monotone path is bounded:
+any parameter in the stretch keeps the path monotone, and the proof is the nodes' enclosures
+and the piece bounds. The pin seeds a local `drop_point` at the straight path's parameter
+and takes the straight one where the solve fails. scx now does the same (`steer_foot`):
+Newton steps on `(C - p) . C' = 0` from the straight parameter, kept in the stretch,
+stopping where the slope is not positive; the foot where it is no farther than the straight
+point, else the straight point. `proved_along` no longer draws on its budget (the
+parameter stays for its callers) and no longer returns `Exhausted`.
+
+- pin solidcore::curve::curve::p8::curves_stay_within -> scx_curve::proximity::Curve::proved_along (whole, as before; the node's steering now as the pin's local drop)
+
+**Cost** (instructions:u, one pinned core, op alone: the run less the run that only makes the
+body; dev profile; main 85daea8f -> this slice; the pin ba1011fe0d's op, release, best of 3):
+| case | main | slice | pin |
+|---|---|---|---|
+| round 0.1 r1 | 5,555M | 5,285M | 1,425M |
+| round 0.2 r1 | 7,228M | 6,803M | 2,224M |
+| round 0.2 r1.5 | 9,058M | 8,594M | 2,073M |
+| round 0.4 r1 (no cone wall region) | 2,749M | 2,749M | 1,018M |
+| round 0.4 r1.5 | 9,465M | 8,681M | 2,186M |
+| round 0.4 r1.8 | 10,392M | 9,611M | 2,411M |
+| round 0.2 r1.2 | 8,702M | 8,278M | 2,483M |
+| round 0.3 r1.5 | 10,080M | 9,452M | 2,265M |
+| round 0.2 r2 | 9,847M | 9,283M | 1,178M |
+| round 0.3 r2 | 10,638M | 9,941M | 2,657M |
+| round 0.4 r2 | 10,650M | 9,810M | 2,793M |
+| round 0.6 r2 | 10,937M | 9,847M | 3,498M |
+| round 0.4 r2.5 (refused Folds both) | 233M | 233M | 3,379M (pin builds, check fails) |
+| chamfer 0.4 d1.5 | 4,539M | 4,197M | 893M |
+| chamfer 0.6 d1.5 | 2,604M | 2,604M | 490M |
+
+A release build of main (no debug invariants, as the pin's probe) takes 7,366M for 0.4 r1.5
+(3.4x the pin), 7,533M for 0.2 r2 (6.4x), 8,923M for 0.6 r2 (2.6x), 2,953M and 1,424M for
+the chamfers (3.3x, 2.9x). No refused case runs further: 0.4 r2.5 refuses at 233M (the pin
+spends 3.4 G building a body that fails its own check).
+
+**What is left is proof.** The net is certified span by span (the pin skins its sheet
+through sampled sections; scx's `How::samples` path is the pin's fit, not taken here), and
+`B \ W` proves each tangent contact runs along the rail and traces the general pairs. The
+pin trims its sheet at the creases with no Boolean and no certificate. Together these are
+about 2.3 G (net) and 2.9 G (`B \ W`) of the 7.4 G release op. Removing them means dropping
+a proof; this slice stops there (SD8 stays open: main in release 2.1-6.4x the pin on the cone-wall rounds, this slice in dev 2.8-7.9x).
+
+Tests: none added or removed: a steering change, covered by the paired-path tests that
+already exist (scx-curve `meetings::overlaps_found_are_proved_along_their_paired_ends`, the
+circle against the NURBS circle over a whole turn, which a bracket-only first draft failed;
+`circle_band`, `pt43_truth`), scx-boolean `run_along`, and the cone-wall volume tests.
+
+- sampled: none. retries: none (the straight point where the local solve is not nearer is the pin's own "a failed solve takes the straight path's", the shape `foot_on`'s `None => straight` had; steering only, never a result). slow-downs: none; every measured case equal or cheaper (above); case-cost not run (per gate batch, by the coordinator). solidcore bugs: none new. pin-shape: none.
