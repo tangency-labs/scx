@@ -470,7 +470,8 @@ fn synced(
             if !trim2d::lift_within(&surface, &pc, cand, ivl, tol, gauge, stop)? {
                 return Ok(false);
             }
-            // perf: tests 11 and 13 read on every fit within the tolerance (SD223)
+            // perf: tests 11 and 13 read on every fit within the tolerance (SD258: 2.9x to
+            // 3.5x on the refit-sync tests)
             if !scx_check::trim_shape(u, &c, ivl, gauge, stop)
                 .map_err(checked)?
                 .is_empty()

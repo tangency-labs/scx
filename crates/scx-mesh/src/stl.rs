@@ -32,9 +32,14 @@
 
 use core::fmt;
 
+use scx_brep::Document;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+
+use crate::error::MeshError;
+use crate::mesh::TriMesh;
+use crate::weld::{Weld, weld_at};
 
 /// Bytes before the first binary facet: the 80-byte header and the `u32` count.
 const HEAD: usize = 84;
@@ -200,6 +205,18 @@ pub struct Facets {
     /// rounding, at least 0 and finite. Binary: [`f32_accuracy`] of the coordinates read
     /// (0 for a file with no facets); ASCII: 0.
     pub accuracy: Length,
+}
+
+impl Facets {
+    /// The mesh of the facets, welded as [`weld`](crate::weld) welds a soup, carrying
+    /// their accuracy ([`TriMesh::accuracy`]): each vertex is one of its corners' points.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`weld`](crate::weld).
+    pub fn weld(&self, how: Weld, doc: &Document) -> Result<TriMesh, MeshError> {
+        weld_at(&self.facets, self.accuracy, how, *doc)
+    }
 }
 
 /// The rounding bound of coordinates stored as `f32`s: half the `f32` ulp of the largest

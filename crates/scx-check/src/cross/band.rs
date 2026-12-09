@@ -172,6 +172,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
@@ -452,6 +453,28 @@ impl Strip {
     pub(super) const fn dropped(&self) -> [f64; 2] {
         match self {
             Self::Side(_, d) | Self::Tube(_, d, _) => *d,
+        }
+    }
+
+    /// Whether a side band is cut along its side short of the box `bx` at its end nearer the
+    /// uv point `at` (module doc, "Short edges"): the box's strip past that end of the
+    /// stretch is asked with the rest of the box, up to the edge's end there.
+    pub(super) fn cut_short_at(&self, at: Point2, bx: Extent2d) -> bool {
+        let Self::Side(band, _) = self else {
+            return false;
+        };
+        let Some((lo, hi)) = band.along else {
+            return false;
+        };
+        let (at, a0, a1) = if band.across == 0 {
+            (at.y, bx.y_min(), bx.y_max())
+        } else {
+            (at.x, bx.x_min(), bx.x_max())
+        };
+        if (at - lo).abs() <= (at - hi).abs() {
+            a0 < lo
+        } else {
+            hi < a1
         }
     }
 

@@ -172,6 +172,13 @@
 //! slivers beside it that lie in the ball too (dprism's torus beside its fill patch,
 //! between a tube's dropped run and the hole, where the faces touch along the joint and
 //! the intersector refuses).
+//! So too at a vertex where a shared edge's side band is cut short of either face's box at
+//! that end (row `PF2392`; `band` module doc, "Short edges"): the strip past the cut is asked
+//! with the rest of the box up to the vertex, and where the faces leave the edge smoothly
+//! their surfaces go on touching along the joint's line past it, beyond the face whose box
+//! runs on (a loft split at its knots, the next section's face trimmed higher). The search
+//! ran along that line until its budget ran out. The ball there bounds the points along the
+//! edge inside it as at a tube's run (below), and its hole takes the touch out of the asks.
 //! The same is done where the faces also share an edge, at a vertex where the edge's tube
 //! drops an end run (row `PF1653`; `band` module doc, "Tubes": a straight edge coming in
 //! beside the joint, rig 1207 r0-5). The run is left to the asks, where the faces touch
@@ -929,7 +936,28 @@ fn pair(
             // dropped runs' vertices only (row PF1653, SD row asked): rig 021 +3.9% (67.7e9),
             // every-block cylinder crease r1 +1.7%, 1207 r0-5 round and check 60.2e9 ->
             // 67.6e9 (its two refused pairs now asked and decided).
-            if !shared.is_empty() && least == 0.0 {
+            // So too where a shared edge's side band is cut short of either face's box at
+            // the vertex (row PF2392; module doc, "Corners decided first"): the strip past the
+            // cut is asked with the rest of the box up to the vertex, where the faces touch
+            // along the joint's line run on past the edge.
+            // perf: a ball proved at such vertices only, found by one `corner::foot` a face
+            // and its bands read at a shared-edge vertex with no dropped run; a private loft
+            // body's full check 4,391,286 units with one pair left Exhausted -> 1,434,504, all
+            // decided (row PF2392, docs/research/88 "sc-hangs-4 slice 2").
+            let short = || {
+                [(a, ia_box), (b, ib_box)]
+                    .iter()
+                    .enumerate()
+                    .any(|(j, &(f, bx))| {
+                        corner::foot(f, k.vertex).is_some_and(|at| {
+                            bands.iter().any(|(e, strips)| {
+                                body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex))
+                                    && strips.get(j).is_some_and(|s| s.cut_short_at(at, bx))
+                            })
+                        })
+                    })
+            };
+            if !shared.is_empty() && least == 0.0 && !short() {
                 continue;
             }
             let towards = [0, 1].map(|j| toward_run(body, &bands, k.vertex, j));

@@ -739,7 +739,7 @@ fn halve(
     }
     let mut out = Vec::new();
     for (half, above) in [(&lower, false), (&upper, true)] {
-        match pieces(&c.positions, half) {
+        match pieces(&c.positions, half, mesh.accuracy()) {
             Ok(p) => out.extend(p.into_iter().map(|m| (m, above))),
             Err(MeshError::Refused(r)) => return Ok(Err(NotParts::Half(r))),
             Err(e) => return Err(e),
@@ -753,9 +753,13 @@ type Building = (Vec<Point3>, Vec<[VertexId; 3]>, BTreeMap<u32, u32>);
 
 /// `triangles` (into `positions`) split into their edge-connected pieces, each with its
 /// own vertices in order of first use, checked closed and manifold.
+///
+/// The pieces carry `accuracy`, their source's: a section's new vertices are computed from
+/// the source's, on its own edges.
 pub(crate) fn pieces(
     positions: &[Point3],
     triangles: &[[u32; 3]],
+    accuracy: Length,
 ) -> Result<Vec<TriMesh>, MeshError> {
     // Union-find over the triangles, joined across each edge.
     let mut parent: Vec<u32> = (0..u32::try_from(triangles.len()).unwrap_or(u32::MAX)).collect();
@@ -794,7 +798,7 @@ pub(crate) fn pieces(
     }
     let mut out = Vec::with_capacity(built.len());
     for (pos, tri, _) in built {
-        let m = TriMesh::checked(pos, tri)?;
+        let m = TriMesh::checked(pos, tri, accuracy)?;
         m.check_closed()?;
         out.push(m);
     }
