@@ -68642,3 +68642,21 @@ budget stays 50,000, the doc naming the new charge).
 Tests: `extrusion::tests::a_rounded_side_is_one_side_and_a_bow_is_not` (added). Removed: none.
 sampled: none. retries: none. slow-downs: none (408 budget units on the plate, inside its budget). solidcore bugs:
 `straight-corners-keep-rounded-runs`. pin-shape: PS60, the pin's per-step `eps / n` redone as the per-point `eps` bound.
+
+## boolean-pin-results-1 slice 1 as built (12-06, area-boolean-pin-results-1)
+
+**Rows.** PF2248 (the eight 17118 wedge joins). These pin_tests cases are on the check's slow
+list (`checks_slow.txt`), so their `KNOWN` entries were never read in a default run and had
+gone stale: with `SCX_CHECKS_SLOW=1` each now reads warned (undecided items only, no finding)
+and `pin_tests_booleans_progress` asks for its entry to be taken off. The fixes came with the
+scx-check work merged since the re-capture (12-08); no scx-boolean change here.
+
+**Cases.** pt-0a779220, 3a0081ac, 6ca2424b, 8f99631b, b3ba3cc3, dc102e43, e3b8ba4b, fb7205c3
+(each `built pin=built`). Their checks still take 86-127 s each, so they stay slow-listed (PF2126).
+Left on PF2248: pt-f2061158 (pin refuses; both operands already fail the check, see the slice report).
+
+**Tests.** The eight `checks::KNOWN` entries are removed on purpose: each case reads clean of
+findings now, and a kept entry would fail the suite under `SCX_CHECKS_SLOW=1`. None added.
+
+sampled: none. retries: none. slow-downs: none (no code change). solidcore bugs: none. pin-shape: none.
+Mapping: none.

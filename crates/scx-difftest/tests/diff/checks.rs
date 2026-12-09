@@ -54,24 +54,9 @@ const KNOWN: &[Known] = &[
         row: "PF2137",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-0a77922038bcab23#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-3a0081acf089aa75#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
         kinds: "LoopsCross",
         row: "PF2250",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-6ca2424b22cd8ad5#0",
-        kinds: "FacesCross",
-        row: "PF2248",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
@@ -79,38 +64,13 @@ const KNOWN: &[Known] = &[
         row: "PF2249",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-8f99631baf9fdf77#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-b3ba3cc356aa4326#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-c883c8017492030a#0",
         kinds: "EdgesWithinCoincidence",
         row: "PF2119",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
-        kinds: "FacesCross",
-        row: "PF2248",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
-        row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-fb7205c3721bc004#0",
-        kinds: "FacesCross",
         row: "PF2248",
     },
     Known {
