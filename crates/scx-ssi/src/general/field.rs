@@ -114,6 +114,20 @@
 //!   the field side is nearest, within half the coincidence; one with neither, whose zeros
 //!   span more than the coincidence (unless a member is wide), that a traced arc enters, or
 //!   whose point lies outside the field side's extent is refused.
+//! - **Rim touch.** A graph square on the rim whose Hessian is not proved definite, where
+//!   `sigma g` rises strictly inward from a rim side (row PF2531): the field over the square is
+//!   at least its restriction `h` to that side plus the slope's bound times the distance from
+//!   it, so the exact zeros lie in a strip of the side about `h`'s least point (a disc as
+//!   above where `h` is convex; from a corner of the extent where `h` rises from it) and the
+//!   zero set touches the rim at most there. Proved within the coincidence there, it is a
+//!   touch on the rim, as a definite square's least point on the rim is (PF2112); both
+//!   slopes strictly signed, rising inward from a corner of the extent, put it at that corner.
+//!   The side's double root is no crossing of the edge by the parity of its ends, so the
+//!   graph's sweep alone finds nothing there. The strip's width in space does not narrow as
+//!   the square halves, so one wider than half the coincidence is a wide touch at once.
+//!   Where the surfaces may stay within the coincidence along the whole side (the side lies
+//!   on the other surface) or across the whole square (they run a hair apart over it), the
+//!   least point is no touch of its own and the square is traced as a graph, as before.
 //! - **Inherited Hessian.** A square carries its parent's bounds of `g_ss, g_st, g_tt`,
 //!   quartered (halving the sides quarters them exactly), and meets them with its own: the
 //!   own bounds of a deep square are swamped by rounding, so without this a definite or
@@ -321,6 +335,39 @@ pub(crate) fn apart(
         Some(signed_past(&g, &wk, b.drop))
     };
     proved().unwrap_or(false)
+}
+
+/// The strip along a side of [`FieldRules::rim_graph_test`] where the side's restriction `h`
+/// is convex, `h'' >= lambda > 0`, from its least point `x` found (`h` and `h'` there, with
+/// their rounding): `h <= t` only on `|x' - c| <= r`, `c = x - h' / lambda`, as the disc of
+/// the critical test (`x` on an end with the centre past it costs only `sqrt q`). The strip's
+/// half-width about `x`, a lower bound of `h` over the side, and whether no point of the side
+/// is at or below `t`.
+fn along_convex(x: f64, h: Ivl, h1: Ivl, lambda: f64, t: Ivl) -> (f64, Ivl, bool) {
+    // `h'` at its middle, the rest `eps` over the side's unit length.
+    let m1 = h1.mid();
+    let eps = (Ivl::from(h1.hi) - Ivl::from(m1))
+        .hi
+        .max((Ivl::from(m1) - Ivl::from(h1.lo)).hi);
+    let lam = Ivl::from(lambda);
+    let a0 = Ivl::from(h.lo) - Ivl::from(eps);
+    let m1i = Ivl::from(m1);
+    let q2 = (Ivl::from(2.0) * (t - a0) / lam).hi.max(0.0);
+    let d = Ivl::from(0.0) - m1i / lam;
+    let dr = if (x >= 1.0 && d.lo >= 0.0) || (x <= 0.0 && d.hi <= 0.0) {
+        0.0
+    } else {
+        d.mag()
+    };
+    let r2 = m1i * m1i / (lam * lam) + Ivl::from(2.0) * (t - a0) / lam;
+    let rho = if r2.hi < 0.0 {
+        0.0
+    } else {
+        (Ivl::from(dr) + (Ivl::from(dr) * Ivl::from(dr) + Ivl::from(q2)).sqrt()).hi
+    };
+    // `min h >= a0 - h'^2 / (2 lambda)`.
+    let floor = a0 - m1i * m1i / (Ivl::from(2.0) * lam);
+    (rho, floor, r2.hi < 0.0)
 }
 
 /// Whether `g - c W^k > 0` or `g + c W^k < 0` over the square.
@@ -681,7 +728,7 @@ impl FieldRules<'_> {
         } else if a.hi < 0.0 && c.hi < 0.0 {
             -1.0
         } else {
-            return None;
+            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt]);
         };
         let flip = |x: Ivl| {
             if sigma > 0.0 {
@@ -693,7 +740,7 @@ impl FieldRules<'_> {
         let (a, b, c) = (flip(a), flip(b), flip(c));
         let det = a * c - b * b;
         if det.lo <= 0.0 {
-            return None;
+            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt]);
         }
         let lambda = (det / (a + c)).lo;
         if !(lambda > 0.0 && lambda.is_finite()) {
@@ -864,6 +911,325 @@ impl FieldRules<'_> {
             None if proved => Critical::Touch(near(None, false, true, false)),
             None => Critical::Clear,
         })
+    }
+
+    /// The critical test of a graph square on the rim whose Hessian is not proved definite
+    /// (row PF2531): where `g` is strictly monotone across the square (`g_s`, say, strictly
+    /// signed) and rises inward from a side on the rim of the traced extent (`sigma g`, `sigma
+    /// = +/-1`, grows away from that side), the field over the square is at least its value
+    /// on that side, `sigma g(s, t) >= h(t) + m |s - e|` with `h` the side's restriction, `e`
+    /// the side and `m` a lower bound of the slope. Where `h` is proved convex (`sigma g_tt`
+    /// positive), the exact zeros lie in a strip of the side about the least point `y` of `h`,
+    /// `h >= a0 + h' d + lambda d^2 / 2` as in [`Self::critical_test`], and within
+    /// `(T - min h) / m` of the side. The zero set then touches the rim there and runs into
+    /// no neighbour: a touch at `y` when the coincidence there is proved, as a definite
+    /// square's least point on the rim is (row PF2112). The side's double root is no
+    /// crossing of the edge (the parity of its ends), so without this the graph's sweep finds
+    /// nothing and the touch is lost (a certified empty: a saddle's rim parabola resting on a
+    /// plane).
+    ///
+    /// `None` (the square goes on as a graph, as before) where no derivative is strictly
+    /// signed, both are, the side is no rim, `h` is not proved convex, the coincidence at `y`
+    /// is not proved, or `h` is proved below the exact threshold at `y` (the zero set crosses
+    /// the side: arcs, traced as before).
+    fn rim_graph_test(
+        &self,
+        cell: &Cell<'_, Self>,
+        q: &Square,
+        uv: &Extent2d,
+        bbox: &Extent3d,
+        [gs, gt, gss, gtt]: [&Bounded; 4],
+    ) -> Option<Critical> {
+        let sides = cell.rim_sides(q);
+        if !sides.contains(&true) {
+            return None;
+        }
+        let g = &q.g;
+        let wk = q.wk.as_ref()?;
+        // `across`: the axis `g` is monotone along (0: `s`), with its slope's sign.
+        let (across, k) = match (strict_sign(gs), strict_sign(gt)) {
+            (Some(k), None) => (0_usize, k),
+            (None, Some(k)) => (1, k),
+            (Some(ks), Some(kt)) => {
+                return self.rim_corner_test(cell, q, uv, bbox, [ks, kt], [gs, gt]);
+            }
+            (None, None) => return None,
+        };
+        let (slope, d1, d2) = if across == 0 {
+            (gs, gt, gtt)
+        } else {
+            (gt, gs, gss)
+        };
+        // The curvature along the side: the Hessian's entry, narrowed by the parent's.
+        let [ha, _, hc] = q.hessian();
+        let curv = if across == 0 { hc } else { ha };
+        let kf = f64::from(k);
+        // The slope inward, at least `m` over the square: `k g_across` from either side.
+        let m = (Ivl::from(kf) * range(slope)).lo;
+        if !(m > 0.0 && m.is_finite()) {
+            return None;
+        }
+        let eval = |b: &Bounded, y: [f64; 2]| b.f.eval(y[0], y[1]);
+        let wk_hi = range(wk).hi;
+        let t = Ivl::from(self.b.exact) * Ivl::from(wk_hi);
+        for (lo_side, e) in [(true, 0.0_f64), (false, 1.0)] {
+            if sides.get(2 * across + usize::from(!lo_side)) != Some(&true) {
+                continue;
+            }
+            // `sigma g` grows inward from the side `e`.
+            let sigma = if lo_side { kf } else { -kf };
+            let flip = |x: Ivl| {
+                if sigma > 0.0 {
+                    x
+                } else {
+                    Ivl::new(-x.hi, -x.lo)
+                }
+            };
+            let lambda = flip(curv).lo;
+            if !lambda.is_finite() {
+                continue;
+            }
+            let point = |x: f64| if across == 0 { [e, x] } else { [x, e] };
+            // The least point of `h`: by Newton along the side, kept in it, where `h` is
+            // convex; else the lower of the side's ends.
+            let mut x = 0.5_f64;
+            if lambda > 0.0 {
+                for _ in 0..NEWTON_STEPS {
+                    let (f1, f2) = (eval(d1, point(x)), eval(d2, point(x)));
+                    let next = (x - f1 / f2).clamp(0.0, 1.0);
+                    if !(f2.abs() > 0.0 && next.is_finite()) || next == x {
+                        break;
+                    }
+                    x = next;
+                }
+            } else {
+                x = if sigma * eval(g, point(0.0)) <= sigma * eval(g, point(1.0)) {
+                    0.0
+                } else {
+                    1.0
+                };
+            }
+            let y = point(x);
+            let ivl_at = |b: &Bounded| -> Ivl {
+                let (bu, bv) = b.f.degrees();
+                let err = casteljau_err(b, bu + bv);
+                flip(Ivl::from(eval(b, y)) + Ivl::new(-err, err))
+            };
+            let (h, h1) = (ivl_at(g), ivl_at(d1));
+            // A least point on an end of the side that is no corner of the traced extent has
+            // a neighbour along the side: where `h` is proved to fall on into it (a crossing
+            // of the rim beside the end, or a lower point there), it is left to the
+            // neighbour. A slope there within its rounding of zero is a least point on the
+            // grid line, which both squares find, as one touch.
+            if (x <= 0.0 || x >= 1.0)
+                && sides.get(2 * (1 - across) + usize::from(x > 0.5)) != Some(&true)
+            {
+                let outward = if x > 0.5 {
+                    h1
+                } else {
+                    Ivl::new(-h1.hi, -h1.lo)
+                };
+                if outward.hi < 0.0 {
+                    continue;
+                }
+            }
+            // The zero set crosses the side: arcs, traced as before.
+            if h.hi < -t.hi {
+                return None;
+            }
+            let w = {
+                let (wu, wv) = wk.f.degrees();
+                let err = casteljau_err(wk, wu + wv);
+                Ivl::from(eval(wk, y)) - Ivl::from(err)
+            };
+            let proved = w.lo > 0.0
+                && self.b.coincident > 0.0
+                && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+            if !proved {
+                return None;
+            }
+            // The strip of the side where `h <= thr`: its half-width about `y`, a lower bound
+            // of `h` over the side, and whether it is empty; `None` where `h` is not proved
+            // to rise from `y` along the side.
+            let strip = |thr: Ivl| -> Option<(f64, Ivl, bool)> {
+                if lambda > 0.0 {
+                    return Some(along_convex(x, h, h1, lambda, thr));
+                }
+                // Concave or flat along the side, from its corner `y`: `h(y + d) >= a0 + (h'
+                // inward + lambda / 2) d` over the side's unit length, rising where that
+                // slope is positive, so `h <= thr` only within `(thr - a0) / slope` of `y`.
+                let inward = if x > 0.5 {
+                    Ivl::new(-h1.hi, -h1.lo)
+                } else {
+                    h1
+                };
+                let slope = (inward + Ivl::from(0.5) * Ivl::from(lambda)).lo;
+                if !(slope > 0.0 && slope.is_finite()) {
+                    return None;
+                }
+                let a0 = Ivl::from(h.lo);
+                let room = thr - a0;
+                Some(((room / Ivl::from(slope)).hi.max(0.0), a0, room.hi < 0.0))
+            };
+            let (rho_along, floor, empty) = strip(t)?;
+            // Across: `m |s - e| <= T - min h`.
+            let rho_across = ((t - floor) / Ivl::from(m)).hi.max(0.0);
+            // Where the surfaces may stay within the coincidence along the whole side, or
+            // across the whole square, the contact is no touch at `y`: the side lies on the
+            // other surface (an edge of a sweep along a wall, the cusp cut in scx-rig), or
+            // the surfaces run a hair apart over the square, and `y` is only their nearest
+            // point. Traced as a graph, as before; a lying edge is the caller's.
+            let c = Ivl::from(self.b.coincident) * Ivl::from(wk_hi);
+            let (rho_c, floor_c, _) = strip(c)?;
+            if (x - rho_c <= 0.0 && x + rho_c >= 1.0) || ((c - floor_c) / Ivl::from(m)).hi >= 1.0 {
+                return None;
+            }
+            let (hu, hv) = (
+                Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
+                Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
+            );
+            let (ju, jv) = (Ivl::from(cell.j[0]) * hu, Ivl::from(cell.j[1]) * hv);
+            let (rs, rt) = if across == 0 {
+                (rho_across, rho_along)
+            } else {
+                (rho_along, rho_across)
+            };
+            let (es, et) = (Ivl::from(rs) * ju, Ivl::from(rt) * jv);
+            let reach = (es * es + et * et).sqrt().hi;
+            if !reach.is_finite() {
+                return None;
+            }
+            let at = Point2::new(
+                lerp(uv.x_min(), uv.x_max(), y[0]),
+                lerp(uv.y_min(), uv.y_max(), y[1]),
+            );
+            let p = self.ns.point(at);
+            let zeros = (!empty)
+                .then(|| {
+                    grow(
+                        &Extent3d::from_corners(p, p)?,
+                        up(reach + self.tol * ROUNDING),
+                    )
+                    .and_then(|z| z.intersect(*bbox))
+                })
+                .flatten();
+            let near = |wide| Near {
+                rect: *uv,
+                bbox: *bbox,
+                uv: at,
+                depth: (Ivl::from(h.mag()) / w).hi,
+                zeros,
+                wide,
+                proved: true,
+                rim: true,
+            };
+            // The strip does not narrow as the square halves: its parts in space are the
+            // rounding of `g` and the exact band over the slope and curvature, each of the
+            // square's scale already (`sqrt(T / lambda)`, `T / m`, `h' / lambda` in space).
+            // Wider than half the coincidence, the touch is wide at once, as a definite
+            // square's once halving no longer helps.
+            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
+        }
+        None
+    }
+
+    /// [`Self::rim_graph_test`] where both slopes are strictly signed (`ks`, `kt`): where
+    /// `sigma g` grows inward from two sides on the rim that meet at a corner of the traced
+    /// extent, `sigma g >= sigma g(corner) + m_s |s - e_s| + m_t |t - e_t|` over the square, so
+    /// the exact zeros lie within `(T - sigma g(corner)) / m` of the corner along each side,
+    /// and the zero set touches the extent at most there (a patch's corner resting on the
+    /// other surface). A touch at the corner when the coincidence there is proved; `None`
+    /// otherwise, or where `sigma g` is proved below the exact threshold at the corner.
+    fn rim_corner_test(
+        &self,
+        cell: &Cell<'_, Self>,
+        q: &Square,
+        uv: &Extent2d,
+        bbox: &Extent3d,
+        [ks, kt]: [i8; 2],
+        [gs, gt]: [&Bounded; 2],
+    ) -> Option<Critical> {
+        let g = &q.g;
+        let wk = q.wk.as_ref()?;
+        let sides = cell.rim_sides(q);
+        // The corner `sigma g` grows inward from along `s` and along `t`: `s = 0` where
+        // `sigma g_s > 0`, else `s = 1`. With `sigma = +1` the two sides are fixed by the
+        // slopes' signs, with `-1` they are the opposite two.
+        for sigma in [1_i8, -1] {
+            let lo_s = ks * sigma > 0;
+            let lo_t = kt * sigma > 0;
+            let on_rim = |lo: bool, k: usize| sides.get(k + usize::from(!lo)) == Some(&true);
+            if !(on_rim(lo_s, 0) && on_rim(lo_t, 2)) {
+                continue;
+            }
+            let sf = f64::from(sigma);
+            let y = [if lo_s { 0.0 } else { 1.0 }, if lo_t { 0.0 } else { 1.0 }];
+            let (gu, gw) = g.f.degrees();
+            let err = casteljau_err(g, gu + gw);
+            let h = Ivl::from(sf) * (Ivl::from(g.f.eval(y[0], y[1])) + Ivl::new(-err, err));
+            let wk_hi = range(wk).hi;
+            let t = Ivl::from(self.b.exact) * Ivl::from(wk_hi);
+            if h.hi < -t.hi {
+                return None;
+            }
+            let w = {
+                let (wu, wv) = wk.f.degrees();
+                let err = casteljau_err(wk, wu + wv);
+                Ivl::from(wk.f.eval(y[0], y[1])) - Ivl::from(err)
+            };
+            let proved = w.lo > 0.0
+                && self.b.coincident > 0.0
+                && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+            if !proved {
+                return None;
+            }
+            // The inward slopes, at least `m_s` and `m_t`.
+            let ms = (Ivl::from(f64::from(ks)) * range(gs)).lo;
+            let mt = (Ivl::from(f64::from(kt)) * range(gt)).lo;
+            if !(ms > 0.0 && mt > 0.0 && ms.is_finite() && mt.is_finite()) {
+                return None;
+            }
+            let room = (t - Ivl::from(h.lo)).hi.max(0.0);
+            // Within the coincidence across the whole square along either side: a band, not
+            // a touch at the corner (as in [`Self::rim_graph_test`]).
+            let band = Ivl::from(self.b.coincident) * Ivl::from(wk_hi) - Ivl::from(h.lo);
+            if (band / Ivl::from(ms)).hi >= 1.0 || (band / Ivl::from(mt)).hi >= 1.0 {
+                return None;
+            }
+            let (hu, hv) = (
+                Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
+                Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
+            );
+            let es = Ivl::from(room) / Ivl::from(ms) * Ivl::from(cell.j[0]) * hu;
+            let et = Ivl::from(room) / Ivl::from(mt) * Ivl::from(cell.j[1]) * hv;
+            let reach = (es * es + et * et).sqrt().hi;
+            if !reach.is_finite() {
+                return None;
+            }
+            let at = Point2::new(
+                lerp(uv.x_min(), uv.x_max(), y[0]),
+                lerp(uv.y_min(), uv.y_max(), y[1]),
+            );
+            let p = self.ns.point(at);
+            let zeros = grow(
+                &Extent3d::from_corners(p, p)?,
+                up(reach + self.tol * ROUNDING),
+            )
+            .and_then(|z| z.intersect(*bbox));
+            let near = |wide| Near {
+                rect: *uv,
+                bbox: *bbox,
+                uv: at,
+                depth: (Ivl::from(h.mag()) / w).hi,
+                zeros,
+                wide,
+                proved: true,
+                rim: true,
+            };
+            // `(T - h) / m` in space does not narrow as the square halves: wide at once.
+            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
+        }
+        None
     }
 
     /// The coincident region over the square `uv` in both surfaces' uv, clipped to the

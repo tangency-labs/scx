@@ -70448,3 +70448,72 @@ sampled: none. retries: none. slow-downs: none declared (no built case got slowe
   the plane face is written directly, as the PF855 ledger note rules). Speed guard: SolidCraft's
   fixed oblique budget and its wire caps are the caller's budget here, so a caller that wants the
   old 16e6 guard sets it in `Settings::with_budget`.
+
+## ssi-plane-touch-1 port slice 1 as built (12-06): a rim touch in a field-path graph square (PF2531)
+
+Bug: `intersect` of the saddle `z = y^2 + x (2 - x)` (x in 0..1) against an analytic plane `z = 0`
+answered a certified empty; truth is one touch at the origin, where the saddle's side `x = 0`
+(`z = y^2`) rests on the plane. The field path's square at that side is a graph square (`g_s > 0`)
+with an indefinite Hessian (`g_ss = -2`, `g_tt = 2`), so no critical test ran, and the side's double
+root at `y = 0` is no crossing of the edge by the parity of its ends: the sweep found nothing. PF2112
+answers the same rim least point only where the Hessian is definite.
+Pin route (read, not probed: truth is closed form): `GlobalSurfaceIntersect` finds the point as a
+boundary start point of the NURBS side and answers it `TsectCurveType::Touching`
+(`surface_intersector::p3`, `DeferredTouching`). scx answers it in the field path's own terms.
+Fix (`scx-ssi` field.rs, `FieldRules::rim_graph_test`, `rim_corner_test`, `along_convex`): a graph
+square on the rim whose Hessian is not proved definite, where `sigma g` rises strictly inward from a
+rim side, has `sigma g(s, t) >= h(t) + m |s - e|` (`h` the side's restriction, `m` the slope's lower
+bound). Where `h` is proved convex the exact zeros lie in the critical test's disc along the side; where
+it is not, from a corner of the extent `h` rises from (linear lower bound with the curvature's bound);
+across, within `(T - min h) / m`. Proved within the coincidence at the least point, it is a touch on
+the rim (`Near::rim`, as PF2112's); with both slopes strictly signed, rising inward from a corner of
+the extent, a touch at that corner. A least point on a grid line (not a corner of the extent) is left
+to the neighbour where `h` is proved to fall on into it (a crossing beside it), so no touch is added
+where an arc crosses the rim. A strip across the side wider than half the coincidence (the exact band
+over the slope, which halving does not narrow) is a wide touch at once.
+Sweep: the test is in the field path, so every implicit field side (plane, cylinder, sphere, cone,
+torus) is covered; the cylinder case is tested. The NURBS floor reaches it through the proved-plane
+route (`algebraic`, PF2068) and now matches the analytic answer.
+Tests (scx-ssi rim_curves.rs, all failed on main): `a_touch_alone_on_an_analytic_floor`,
+`a_touch_alone_on_a_cylinder`, `a_corner_resting_on_an_analytic_floor_is_a_touch` (both orders, two
+frames, touch against truth); `a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane` now asserts
+the analytic answer is one touch (doc updated). Removed: none.
+Corpora (blessed locally and compared): booleans, fillets and rig count files unchanged; scx-ssi
+545 + 3 tests pass. sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## ssi-plane-touch-2 port slice 1 as built (12-06): no rim touch where the side lies on the other surface (PF2531)
+
+Carries ssi-plane-touch-1 slice 1 (rebased onto main; FS2-2's version of
+`a_refused_pair_with_a_flat_side_is_traced_on_its_proved_plane` kept, with the analytic floor's
+answer asserted as one touch, (0, 1)). Its CI refused non_manifold in nine booleans pin rows
+(pt-08f0bfb2, 0ef80de7, 1651622e, 3277f570, 5823115e, 5fa371e5, 904c669f, bccda197, e46b1482 #0)
+and two rig ops (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_*`, seeds 8 and 32); they still did
+after the rebase (BPG5-1's `as_vertex` joins did not reach them).
+Cause (traced on seed 8): `rim_graph_test` answered a touch at (15, -52.32, 2.53) between the
+block's wall `x = 15` and a face of the swept tool, whose rim edge (the sweep of the sketch point
+at `x = w`) lies on the wall to within 1e-9 along its whole length. Along that side the field is
+1.2e-10 to 8.5e-10 with curvature 6e-11, across it rises at slope 12: the side lies on the plane,
+and its least point is no contact of its own. The boolean then found the touch on neither a
+merged point (the nearest is 2.5 mm off) nor inside a piece (`cells::touches`: on a piece's
+boundary), so non_manifold. The coordinator's guess (a touch at a neighbour curve's end, to be
+merged in scx-boolean) did not hold: there is no curve end near; the pin's DeferredTouching merge
+does not apply, and the touch itself was the error, so the fix is in scx-ssi.
+Fix (scx-ssi field.rs): the rim test and the corner test answer no touch where the surfaces may
+stay within the coincidence (`coincident W^k` over the square) along the whole side (the strip
+`h <= C` covers the side) or across the whole square (`(C - min h) / m >= 1`); the square is
+traced as a graph, as before the rim test. A lying edge is the caller's (stage 2 spans), as on
+main. Three pin rows needed only the across test, the other six and both rig ops the along test.
+How PF2112's rim touches avoid this: PF2112 answers a rim least point only on a square whose
+Hessian of `sigma g` is proved definite, so the field rises quadratically from that point in every
+direction and the within-coincidence region about it is bounded; a side lying on the other
+surface has a flat field along it (no definite Hessian) and never reaches PF2112's test.
+Tests: scx-ssi rim_curves.rs `a_strip_or_a_side_on_the_floor_is_no_touch_on_its_rim` (two sheets
+against an analytic floor, both orders, two frames: a strip a hair above it across the square, and
+a side lying on it along its whole length; each answered a lone touch before the fix, now none);
+the nine pin rows and two rig ops pass again. Removed: none. scx-ssi 553 tests pass.
+Cost (instructions:u, one pinned core, best of 2; main a102ff5498 against this slice's code with
+slice 1 under it, so the rim test's whole cost): booleans corpus 3.047030e12 -> 3.048072e12
+(+0.034%), booleans pin tests 6.007620e12 -> 6.008089e12 (+0.008%), rig ops 1.041535e12 ->
+1.041563e12 (+0.003%). The along/across checks are a few interval operations on a square
+that already reached the rim test. sampled: none. retries: none. slow-downs: none beyond those
+figures (all under the 0.5% noise bar). solidcore bugs: none. pin-shape: none.
