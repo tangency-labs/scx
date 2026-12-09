@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use scx_brep::iso_face::{IsoFaceError, box_loops, iso_sheet};
 use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -120,7 +121,8 @@ pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)
     // uv, as the pin's procedural surface is its net (its boolean runs on the net). The
     // geometry is the same; the walls are NURBS faces, whose pcurves the fitter writes.
     let on = Surface::Nurbs(Arc::clone(&nurbs));
-    match iso_sheet(&on, &nurbs, loops, true, doc) {
+    // a box has no oblique side, so nothing is charged
+    match iso_sheet(&on, &nurbs, loops, true, &mut Budget::unlimited(), doc) {
         Ok(made) => Ok(Some(made)),
         Err(IsoFaceError::UvBox { .. } | IsoFaceError::MeetsItself) => Err(unsupported(by)),
         Err(_) => Err(BooleanError::Defect(BooleanDefect::Draft)),

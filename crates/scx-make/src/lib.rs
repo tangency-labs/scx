@@ -89,7 +89,7 @@ pub use extrude::{
     ruled_net,
 };
 pub use face::{Bound, face};
-pub use face_nurbs::nurbs_sheet;
+pub use face_nurbs::{nurbs_sheet, nurbs_sheet_on_plane};
 pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
     Station, Stop, corner_turn, frames, is_smooth_joint, smooth_within,
