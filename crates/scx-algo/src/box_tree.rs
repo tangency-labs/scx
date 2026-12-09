@@ -157,6 +157,45 @@ struct Links {
     leaf: Vec<usize>,
 }
 
+/// The union-find of [`BoxTree::groups`] and the nodes known to lie in one group.
+struct Groups {
+    /// Each item's parent; a root is its own, and the smaller of two roots is kept.
+    parent: Vec<usize>,
+    /// Each node: every item known to be in one group.
+    one: Vec<bool>,
+    /// The joins of two groups so far (at most one fewer than the items).
+    joins: usize,
+    /// Each node: the count of joins when it was last found not in one group, so it is not
+    /// read again until a join.
+    seen: Vec<usize>,
+}
+
+impl Groups {
+    fn root(&mut self, mut x: usize) -> usize {
+        while let Some(&p) = self.parent.get(x) {
+            if p == x {
+                break;
+            }
+            let gp = self.parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = p;
+        }
+        x
+    }
+
+    fn join(&mut self, i: usize, j: usize) {
+        let (ri, rj) = (self.root(i), self.root(j));
+        if ri != rj
+            && let Some(p) = self.parent.get_mut(ri.max(rj))
+        {
+            *p = ri.min(rj);
+            self.joins += 1;
+        }
+    }
+}
+
 impl Links {
     fn of<B>(nodes: &[Node<B>], order: &[usize], items: usize) -> Self {
         let mut parent = vec![NONE; nodes.len()];
@@ -776,6 +815,161 @@ impl<B: Bounds> BoxTree<B> {
         out
     }
 
+    /// The groups of items joined by chains of the pairs [`BoxTree::self_pairs`] reports
+    /// (two items whose boxes are not disjoint within `tol` are in one group, and so on through
+    /// every chain of such pairs), each ascending, the groups in the order of their first
+    /// members: the connected parts of the self-join, the same groups as a union over every
+    /// pair of [`BoxTree::self_pairs`].
+    ///
+    /// The pairs are not listed. The self-join runs as in [`BoxTree::self_pairs`], each pair
+    /// found joining its two groups at once, and a pair of nodes whose items are all in one
+    /// group already is not descended, since no pair under it can join anything. So the memory
+    /// is linear in the items, and a cluster of `n` boxes that all meet (`n (n - 1) / 2`
+    /// pairs) is joined in about `n log n` node visits: row PF2340, where 107,264 node
+    /// squares of a trace near a vanishing end listed pairs past 6 GB.
+    #[must_use]
+    pub fn groups(&self, tol: f64) -> Vec<Vec<usize>> {
+        let mut g = Groups {
+            parent: (0..self.boxes.len()).collect(),
+            one: vec![false; self.nodes.len()],
+            joins: 0,
+            seen: vec![usize::MAX; self.nodes.len()],
+        };
+        let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0, 0)]
+        };
+        while let Some((ka, kb)) = stack.pop() {
+            let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
+                continue;
+            };
+            if na.bounds.are_disjoint(&nb.bounds, tol) && nb.bounds.are_disjoint(&na.bounds, tol) {
+                continue;
+            }
+            // Every item of both nodes in one group: nothing under the pair can join more.
+            if self.joined(ka, &mut g)
+                && self.joined(kb, &mut g)
+                && g.root(self.first(na)) == g.root(self.first(nb))
+            {
+                continue;
+            }
+            if ka == kb {
+                if let Some((a, b)) = na.children {
+                    stack.push((a, b));
+                    stack.push((b, b));
+                    stack.push((a, a));
+                } else {
+                    let items = self.items(na);
+                    for (p, &i) in items.iter().enumerate() {
+                        for &j in items.get(p + 1..).unwrap_or(&[]) {
+                            self.join_if_met(&mut g, i, j, tol);
+                        }
+                    }
+                }
+                continue;
+            }
+            let descend_a = match (na.children, nb.children) {
+                (None, None) => {
+                    for &i in self.items(na) {
+                        for &j in self.items(nb) {
+                            self.join_if_met(&mut g, i, j, tol);
+                        }
+                    }
+                    continue;
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
+            };
+            if descend_a {
+                if let Some((a0, a1)) = na.children {
+                    stack.push((a1, kb));
+                    stack.push((a0, kb));
+                }
+            } else if let Some((b0, b1)) = nb.children {
+                stack.push((ka, b1));
+                stack.push((ka, b0));
+            }
+        }
+        // Pairs with an unplaced item, one by one.
+        for (p, &u) in self.unplaced.iter().enumerate() {
+            for &j in &self.order {
+                self.join_if_met(&mut g, u, j, tol);
+            }
+            for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
+                self.join_if_met(&mut g, u, v, tol);
+            }
+        }
+        // A union keeps the smaller root, so each group's root is its first member.
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut at = vec![usize::MAX; self.boxes.len()];
+        for k in 0..self.boxes.len() {
+            let r = g.root(k);
+            match at.get(r).copied() {
+                Some(slot) if slot != usize::MAX => {
+                    if let Some(group) = out.get_mut(slot) {
+                        group.push(k);
+                    }
+                }
+                _ => {
+                    if let Some(slot) = at.get_mut(r) {
+                        *slot = out.len();
+                    }
+                    out.push(vec![k]);
+                }
+            }
+        }
+        out
+    }
+
+    /// A node's first item (a placed node holds at least one).
+    fn first(&self, n: &Node<B>) -> usize {
+        self.order.get(n.start).copied().unwrap_or(NONE)
+    }
+
+    /// Whether every item of node `k` is in one group, read from the leaves up and kept
+    /// once true (groups only ever join): a child known joined is not read again, and a
+    /// node found not joined is not read again until two groups join.
+    fn joined(&self, k: usize, g: &mut Groups) -> bool {
+        if g.one.get(k).copied().unwrap_or(true) || g.seen.get(k) == Some(&g.joins) {
+            return g.one.get(k).copied().unwrap_or(true);
+        }
+        let Some(n) = self.nodes.get(k) else {
+            return true;
+        };
+        let one = if let Some((a, b)) = n.children {
+            self.joined(a, g)
+                && self.joined(b, g)
+                && self
+                    .nodes
+                    .get(a)
+                    .zip(self.nodes.get(b))
+                    .is_some_and(|(na, nb)| g.root(self.first(na)) == g.root(self.first(nb)))
+        } else {
+            let items = self.items(n);
+            let r = items.first().map(|&i| g.root(i));
+            items.iter().all(|&i| Some(g.root(i)) == r)
+        };
+        if one {
+            if let Some(slot) = g.one.get_mut(k) {
+                *slot = true;
+            }
+        } else if let Some(slot) = g.seen.get_mut(k) {
+            *slot = g.joins;
+        }
+        one
+    }
+
+    /// Joins the groups of the distinct items `i` and `j` if the lower's box is not
+    /// disjoint from the higher's ([`BoxTree::self_pairs`]'s test).
+    fn join_if_met(&self, g: &mut Groups, i: usize, j: usize, tol: f64) {
+        let (i, j) = if i < j { (i, j) } else { (j, i) };
+        if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
+            g.join(i, j);
+        }
+    }
+
     /// Pushes the distinct items `i` and `j` as `(lower, higher)` if the lower's box is not
     /// disjoint from the higher's.
     fn push_self_pair(&self, out: &mut Vec<(usize, usize)>, i: usize, j: usize, tol: f64) {
@@ -966,6 +1160,99 @@ mod tests {
                 assert_same_self_pairs(&flat, &what);
             }
         }
+    }
+
+    /// The groups by a union over every pair `self_pairs` lists.
+    fn groups_by_pairs<B: Bounds>(t: &BoxTree<B>, n: usize, tol: f64) -> Vec<Vec<usize>> {
+        let mut g = Groups {
+            parent: (0..n).collect(),
+            one: Vec::new(),
+            joins: 0,
+            seen: Vec::new(),
+        };
+        for (i, j) in t.self_pairs(tol) {
+            g.join(i, j);
+        }
+        let mut by_root = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for k in 0..n {
+            by_root.entry(g.root(k)).or_default().push(k);
+        }
+        by_root.into_values().collect()
+    }
+
+    #[test]
+    fn groups_match_a_union_over_the_pairs() {
+        for seed in [6, 7] {
+            for (what, boxes) in box_sets(seed) {
+                if boxes.len() > 300 {
+                    continue;
+                }
+                for tol in [0.0, 0.05, 0.5] {
+                    let t = BoxTree::new(&boxes);
+                    assert_eq!(
+                        t.groups(tol),
+                        groups_by_pairs(&t, boxes.len(), tol),
+                        "{what} tol {tol}"
+                    );
+                }
+                let mut nan = boxes.clone();
+                if let Some(b) = nan.get_mut(0) {
+                    *b = Extent3d::from_bounds(f64::NAN, 0.0, 0.0, 1.0, 1.0, 1.0).unwrap_or(*b);
+                }
+                let t = BoxTree::new(&nan);
+                assert_eq!(
+                    t.groups(0.0),
+                    groups_by_pairs(&t, nan.len(), 0.0),
+                    "{what} nan"
+                );
+            }
+        }
+    }
+
+    /// A cluster whose boxes all meet: the pairs are quadratic, the groups are not.
+    #[test]
+    fn groups_of_a_dense_cluster_without_listing_its_pairs() {
+        let n = 20_000;
+        let boxes: Vec<Extent3d> = (0..n)
+            .map(|i| {
+                let x = f64::from(u32::try_from(i).unwrap()) * 1e-6;
+                Extent3d::from_bounds(x, 0.0, 0.0, x + 1.0, 1.0, 1.0).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            BoxTree::new(&boxes).groups(0.0),
+            vec![(0..n).collect::<Vec<_>>()]
+        );
+        let apart: Vec<Extent3d> = (0..n)
+            .map(|i| {
+                let x = f64::from(u32::try_from(i).unwrap()) * 3.0;
+                Extent3d::from_bounds(x, 0.0, 0.0, x + 1.0, 1.0, 1.0).unwrap()
+            })
+            .collect();
+        assert_eq!(BoxTree::new(&apart).groups(0.0).len(), n);
+    }
+
+    /// Many small groups over a large set (100,000 boxes, about 3,900 groups; 40 ms against
+    /// 42 ms for the union over the listed pairs, measured 12-08).
+    #[test]
+    fn groups_of_many_chains() {
+        let mut rng = Rng::new(9);
+        let n = 100_000;
+        let boxes: Vec<Extent3d> = (0..n)
+            .map(|_| {
+                let c = Point3::new(
+                    rng.next_f64() * 100.0,
+                    rng.next_f64() * 100.0,
+                    rng.next_f64(),
+                );
+                let h = Vec3::new(0.2, 0.2, 0.2);
+                Extent3d::spanning(c - h, c + h).unwrap()
+            })
+            .collect();
+        let t = BoxTree::new(&boxes);
+        let groups = t.groups(0.0);
+        assert!(groups.len() > 1000 && groups.len() < n);
+        assert_eq!(groups, groups_by_pairs(&t, n, 0.0));
     }
 
     #[test]
