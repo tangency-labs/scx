@@ -67449,3 +67449,41 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `scx-import-sc/tests/open.rs::a_stale_pcurve_on_a_plane_face_is_written_exactly_when_opened` (the pin's second);
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
+
+## repin-local-reach-1 port slice 1 as built (12-06, area-repin-local-reach-1-1): the ring the move closes is left out (PF2167, #25602)
+
+Repin group `local-reach-closed-bands` (pin ba1011fe0d). Verified first: the pin test
+`a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out` (scx difftest case
+`ringed-countersink-cone-moves--2-closes-a-face`) refused `FaceCloses` on main; the pin builds it.
+- The pin keeps a band that closes (one that does not move itself, the first event) in the body, marks it
+  eliminated (`set_eliminated_bands`), pairs its rails (`band_pairs`) and mates its neighbours' new surfaces
+  across it, the reach reading across it to the far neighbour (`local_extension_reach_across`). scx deletes the
+  band before the move (`scx_offset::closes::without_band`, through `passes::deleted`, `scx_local::delete_faces`,
+  the PF875 design), so on the body moved its two neighbours are neighbours and `Work::local_reach` meets the far
+  one as any neighbour: no band handling in the reach, no rail pairing. A second band closing once the first is
+  gone is refused `FaceCloses` naming it, as the pin does. A band that moves itself keeps the join's refusal,
+  named by `closes::named` as before. Only for faces offset (`Offsetting::Faces`, the pin's local operation), after
+  the planar passes (`passes::squeezed`), as the pin's band check runs inside each pass.
+- Mapping: `reach::local_extension_reach_across` -> replaced by `closes::without_band` (scx design above);
+  `OffsetExecutive::set_eliminated_bands` -> replaced by the same; `local_operation::band_pairs` -> ported into
+  `scx_local::delete::ring_split` (its split of each side at the other side's vertex angles; the arc pairing serves
+  the pin's mating across a kept band and is not needed); `local_operation::closing_band` -> ported (the #25602
+  change, the elimination and the second-event refusal).
+- `scx_local::delete::ring` (LO6) merged both cycles' vertices at the first spoke's hit. With the cone turned
+  against the well (the pin test's 35 degree rows) the second seam was dragged round the circle and the pcurve loop
+  opened (`Defect(Pcurves(LoopOpen))`). Now a second spoke at another turn keeps its own vertex at its own hit with
+  the other neighbour, and the new circle is cut there into two arcs, each side's loop taking both from its own
+  vertex the way its rail ran (`ring_split`). Closed forms only (a traced ring keeps the old path).
+- Cost (instructions:u, one pinned core, best of 3, op alone = run minus run skipping the op): the ringed countersink
+  moved -2, scx 11.2M against the pin's 14,384M (0.0008x); moved -0.5, scx 12.0M against the pin's 9,535M. The
+  band check on cases it does not change (whole test programs, main -> branch): ringed cone within the ring 32.556M
+  -> 32.595M (+0.12%, built), cut ball cap 13.738M -> 13.745M (+0.05%), ringed cone moved out (refused) 25.047M ->
+  25.092M (+0.18%, under 0.5%).
+- Tests: + `offset_closes::a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out` (the pin's test,
+  five rows: 0.5, 1, 2 straight, 2 and 1 turned 35 degrees; volume to 1e-9 of the closed form, Solid, one face
+  fewer), + `offset_closes::a_ring_between_a_turned_cone_and_its_well_deletes_to_two_arcs` (the delete alone,
+  closed-form volume, two arcs). Removed on purpose: `a_ringed_countersinks_cone_moved_in_closes_the_ring`, which
+  asserted the FaceCloses refusal the pin gave before #25602. Difftest: `ringed-countersink-cone-moves--2-closes-a-face`
+  refused -> truth (blessed; no other offset replay, t_local, t_offset_inputs or offset rig row moves).
+- sampled: none. retries: none (decided up front, as the pin decides it). slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
