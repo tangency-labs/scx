@@ -69912,3 +69912,46 @@ skipped, one pinned core, best of 2): Prove 1352.25G, forced Defer 1215.65G (-10
 -10.05% on the zone rule).
 sampled: none (PcurveEdgeGap is a Deferred kind). retries: none. slow-downs: none under Prove (no added
 work); under Defer the op falls (above). solidcore bugs: none. pin-shape: none.
+
+## trace-refit-kink-1 slice 1 as built (12-06, area-trace-refit-kink-1): short runs refitted smooth at a branch's finish (PF2529, PF2478)
+
+Below it, offset-stack-land-2's compact slice (PF2150's hook where a `Branch` finishes; bounds proved
+again; a `ToIntersection`/`Away` claim grown by the move, 12-09 ruling). That slice collapsed each run of
+sub-bar spans into one joint, which keeps the run's turn as a C0 corner: 26766#2 with PF2409 kept
+CurveShape:Kink on edge 22 (the march's last 6.4e-6 mm into the tangent node: twenty-odd joints of up to
+4.7 degrees, the end tangent 23 degrees off the incoming one, its direction set by ~1e-7 normal
+differences).
+
+Now each run, widened by its own length either side out to the next breakpoints, is refitted as one
+cubic piece in every member (`scx_nurbs::short_runs::smooth_window`, `scx_surface::trace_refit::smooth_trace`):
+its ends interpolated, C1 to the kept pieces at an inner end, a free (parabolic) end at the domain's
+end, where the traced end tangent is the noise; windows that meet are merged, so an end run beside a
+short run is taken (the old `short_run` missed the 1.1e-7 end span). Each member's move is the certified
+`distance_within` of the new curve from its source over the parameters the insertions touch (a pcurve's
+through the surface's image speed over the hull) and must stay within the bar; the four gap searches then
+prove the bounds again over the new curves as before. Outside its windows (`TraceRefit::over`) a curve is
+its source to the bit, so a crossing's `Away` is kept unchanged where every refitted window lies inside a
+node ball (control points within the radius), and grown by the move otherwise. A branch whose pcurve
+claims already pass the bar (a tangent contact's residual) is left as traced: its re-proof could not end
+within the bar.
+
+**Outcome.** 26766#2 with PF2409 on top: CurveShape:Kink fail -> built, check 0 fail (1 warned, the
+SC7-1 FacesCross AtAllowance warning); three branches refitted (moves 3.9e-7, 5.5e-7, 4.8e-7 mm, bar
+1.25e-6), all re-proved within the bar. On main alone no count file changes (rig, booleans corpus,
+booleans pin tests): 26766#2 is already warned-not-failed there since SC7-1, and PF2478's kink was seen
+only with PF2451's bound forced tight (an unsound probe), so it is not reproducible on main.
+
+**Tests.** `short_runs::a_corner_s_window_is_one_smooth_piece_within_its_bound`;
+`trace_refit::a_kinked_end_run_and_its_neighbourhood_are_refitted_smooth_within_the_bound` (turn under
+1e-4 degrees, no span under the floor, ends kept, within its bound, refused at half the budget);
+`trace_refit::a_kinked_inner_run_is_refitted_between_the_kept_pieces_derivatives` (points outside the
+window identical; a collapse of the same run keeps a turn over 1 degree). The compact slice's test passes
+unchanged. Removed: none.
+
+**Cost** (instructions:u, one quiet host, back to back, main e073e65a3 vs this tip): rig corpus
+9556.48G -> 9589.19G (+0.34%); booleans corpus 3046.84G -> 3045.78G (noise); booleans pin tests
+6047.94G -> 6091.29G (+0.72%). The re-proof searches run over the whole domain (`// perf:` in compact.rs);
+narrowing them to the windows is the follow-up.
+
+sampled: none. retries: none. slow-downs: rig +0.34%, booleans pin tests +0.72% (declared, `// perf:`).
+solidcore bugs: none. pin-shape: none (the pin has no such refit; beyond pin).
