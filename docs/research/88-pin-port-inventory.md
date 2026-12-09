@@ -67367,3 +67367,18 @@ still proves the node.
 - pin -> scx: no pin function moves. `sub_topology`'s per-entity cancellation is replaced by `Cx`'s budget and stop, already in scx.
 - Tests: `scx-ssi apart::near_touching_analytic_spheres_are_cleared_at_the_cells` changes its count from 1 to 1 + 8 + 8 units (one unit per cell, eight cells per sphere); it still proves the pair with no halving. None removed.
 - sampled: none. retries: none. slow-downs: none measured (the check case is 2.5x faster; one budget charge per cell). Corpora not measured: case-cost runs per gate batch. solidcore bugs: none. pin-shape: none.
+
+## check-budget-1 slice 2 as built (12-09, area-check-budget-2): a curve piece costs by degree (PF2125)
+
+- **Ruling (a), scoped to the curve property searches.** A NURBS piece enclosure in `Curve::property_zeros` (`Search::piece`), `least`/`greatest` (`extreme`) and the shape check's speed pieces (`Run::slow_pieces`) charges `ceil((p + 1)^2 / 16)` units at degree `p` (`property::piece_units`): 1 up to cubic, 3 at degree 5, 7 at degree 9. Other curve kinds still charge 1.
+- **Measured** (one core; one unit a piece, a rational quarter circle raised to each degree, its radius search run to 20k pieces; polynomial in brackets): degree 2 15 us a piece (10), 3 20 (9), 4 30 (12), 5 41 (16), 7 62 (25), 9 104 (47), 11 181 (62). Per piece, cost tracks `(p + 1)^2 / 16` within about 20%. As charged, a unit costs 20, 14 and 15 us at degrees 3, 5 and 9. These numbers are in `Budget`'s doc.
+- **g4-blend-curve-meets-planes#0** (degree-9 edges 12 and 13, the radius search):
+  - 2^20 units: 58 s before, 8 s after.
+  - 2^24 units: about 940 s before (extrapolated at 56 us a unit), 128 s after (7.6 us a unit).
+  - Verdict unchanged: edges 12 and 13 are Exhausted (Warned, exhausted) at every budget.
+  - every-hole#3 (33 s, clean) and cov-patch#1 (186 s, Exhausted) are unchanged by this slice.
+- Exhausted comes sooner at degree 4 and up: a search that finished within its share before may now run out. Every rig or count-file row that moves goes from clean to Exhausted, never to Valid or Invalid. The rig census on CI lists them.
+- pin -> scx: none. The pin's curve checks have no budget (fixed sampling); this is how scx sizes the units of its own budget.
+- Slice 1's units, as CI found them: scx-blend `open_shaft_flat`'s `FIT_BUDGET` goes from 40,000 to 48,000. The round fit at the pin's seam now spends 40,000 to 41,000 units, since survey cells are counted. That is still far under the 550,000 of the SD46 march the cap guards.
+- Tests: + scx-curve `property_truth::a_high_degree_piece_costs_more_units_and_finds_the_same_zeros`. The S-cubic raised to degree 9 finds the same plane crossings, pays a multiple of 7 units, and runs out on a budget of 6. None removed.
+- sampled: none. retries: none. slow-downs: none (one multiply per search). solidcore bugs: none. pin-shape: none.
