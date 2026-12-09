@@ -68067,6 +68067,26 @@ Mapping: none.
 - **Tests.** Added `scx-surface` `enclose::tests::path_sweep_and_drafted_wall_normal_boxes_hold_the_normal` (a twisted line along a line then a quarter arc, over each piece, across the joint, whole and at a point; a drafted two-span cubic over narrow parts, across its knot and at a point: every sampled normal in the box and the point box along the unit normal, same way) and `scx-taper` `general::a_kinks_drafted_walls_have_their_radial_orders_decided` (two cubics kinked 0.3 past the band, round corner: Full check, nothing undecided). Changed `sweep_open::a_tilted_chains_walls_round_the_quarter_turn_are_banded_on_their_definitions`: it asserted one `RadialOrder` `Enclosure` left; now nothing undecided. Removed: none. Local: scx-surface, scx-check, scx-taper, scx-make pass but the two main-break `faces_cross_shared` tests (gate 697).
 - sampled: none. retries: none (the definition's partials are the route for these kinds, chosen from the definition's kind; no fallback). slow-downs: the +0.41% and +0.40% above; corpora not measured here (case-cost per gate batch). solidcore bugs: none. pin-shape: none. Ledger: no row moves (an scx enclosure; the pin has no certified normal box).
 
+## repin-datum-shell-1 port slice 1 as built (12-06, PF2189): a plane along a path
+
+Pin PR #26950 (Plane Along Path datum), group datum-plane-along-path (2 rows, 107 loc). Verified first: scx had neither
+function (`scx_algo::geom::datum` had the other constructions only), so both pin tests files' cases were missing.
+- `pin geom::datum::path_directions -> scx_algo::geom::datum::path_directions (whole)`: the same even steps, mid reads
+  and halving by dot-product signs; returns `UnitVec3`s. The pin's three constants are ported as named public consts
+  (`PATH_STEPS`, `PATH_READS_MAX`, `PATH_STEP_NARROWEST`) with their pin names.
+- `pin geom::datum::plane_along_path -> scx_algo::geom::datum::plane_along_path (whole)`: the same spanned axis, sense by
+  summed `fmath::atan2` turns, out-of-bend normal and the nearest wall within 60° (`PATH_WALL_COS`, the pin's inline 0.5);
+  returns a `Frame` (x the tangent, z the normal). `directions` are `UnitVec3`s, so the pin's not-finite check of them is
+  by type; `origin`/`tangent` not finite is `DatumError::NotFinite`.
+- The pin's ops wrappers (`solidcore-ops::datum::{path_directions, plane_along_path}`) only convert arrays and read the
+  model's tolerances; scx callers pass `Tolerances` themselves (as every other datum construction).
+Tests (ported): the pin's six kernel tests in `scx-algo` `geom::datum::tests` (circle both ways and a quarter round, the
+S, straight/no-direction refusals, a tangent square to the path's plane, a hole's rim walls, the slot); the ops test
+`a_plane_along_a_circle_read_through_ops_faces_out` as `scx-curve` `datum::datum_tests::a_plane_along_a_circle_read_from_the_curve_faces_out`
+(directions read by `point_at_fraction`). Added: the not-finite refusals, two walls within 60° (the nearer decides), a
+zero-length direction left out, the read cap. Removed: none.
+Cost: new functions with no scx caller yet; no case reaches them. sampled: none. retries: none. slow-downs: none.
+solidcore bugs: none. pin-shape: none.
 ## repin-wall-mesh port slice 2 as built (12-06, PF2194): a round ending on a wall held as two faces, verified
 
 Ledger group blend-end-two-face-wall (pin #25596, SolidCraft #24512, 76 pin loc). Verified first, nothing to port: the
