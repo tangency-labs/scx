@@ -69379,12 +69379,20 @@ the closed-form helix within the aim, each stated bound at least what 2000 sampl
 `op::deferred` lists the edge, the body finishes and passes the dense judge). Removed: none.
 Gates: under Prove the code path is the same as main's (the deferral test reads a flag that is false;
 the basis and proof branches take main's arms), and CI's progress and rig tests pass unchanged on
-5fa8b97f5; record hashes were not compared separately. Under Defer, cost and outcomes: see the slice
-report (instructions:u, one pinned core per run, the writer's Proofs forced to Defer at every caller
-for the measurement only).
+5fa8b97f5; record hashes were not compared separately. Cost under Defer (instructions:u of the whole
+progress test, op and Full check together, one pinned core a run, same host, Prove -> Defer, the
+writer's Proofs forced to Defer at every caller, the boolean's too, for the measurement only):
+fillets_corpus_progress 5032.92G -> 5032.23G (-0.014%); blend_replay_progress 888.624G -> 888.654G
+(+0.003%); offset_replay 32.7544G -> 32.7544G (0.000%); booleans_corpus_progress 3035.11G -> 3187.71G
+(+5.03%); rig_corpus_progress 9552.18G -> 9713.66G (+1.69%). Every progress test passes under the
+forced Defer (outcomes, topology and verdicts as under Prove). The fits are a small part of each run
+(fast-mode-3's probe: rig fit_pcurve about 5 s of about 40 min), so the op saves little; a deferred
+use hands the check no proof, and the check proves the whole use again, which costs more than the
+span proofs skipped. So the boolean writers are not switched (they would cost 5% more under Defer).
 sampled: none (PcurveEdgeGap is a Deferred kind, listed apart). retries: none. slow-downs: none under
-Prove (no added work); under Defer a deferred use hands the check no proof, so a Full check proves that
-use itself (work moved from the op to the check, not added). solidcore bugs: none. pin-shape: none.
+Prove (no added work); under Defer the whole run (op plus Full check) costs up to +5.03% (booleans,
+forced) and +1.69% (rig, forced), the check proving the uses the writer no longer proves; op-only not
+measured separately. solidcore bugs: none. pin-shape: none.
 
 
 ## ssi-contact-7 slice 1 as built (12-06, area-ssi-contact-7-1): a wide node group proved a crossing tangency is a node (PF2513)
