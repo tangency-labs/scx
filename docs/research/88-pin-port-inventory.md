@@ -67584,6 +67584,33 @@ Tests: `scx-repair/tests/snap_ends.rs` (4: the pin's first and third, the 0.35 m
 `tests/hold.rs::a_gap_outside_its_range_is_refused` now takes a gap past the ratio limit. Removed: none.
 sampled: none. retries: none. slow-downs: none (new work only on snap items). solidcore bugs: none. pin-shape: none.
 
+## fast-mode-1 port slice 1 as built (12-06): fast mode F1 plumbing (PF2479)
+
+Design: research 99 (F0, with its adversarial review in §9). The pin's Certify Geometry off mode
+(#25181 and its sites) gets an scx carrier and marking, with no site converted:
+- `scx_num::cert::Proofs { Prove (default), Defer }`, re-exported by `scx_brep::op`;
+  `Settings::proofs` / `with_proofs`; `Cx::proves()`; `Cx::defer(owed) -> Basis` (notes the
+  deferral in the scratch).
+- `Basis::Deferred { owed }`; `Basis::deferred()`, `Basis::owes()`; `Basis::join` gives
+  Sampled over Deferred over the rest.
+- scx-record basis code 5 (`deferred <owed>`); the content hash word 5.
+- `Scratch::memo_under(key, input, proofs)`: an entry whose fill deferred a proof (the
+  scratch's deferral count moved between lookup and keep, or the fill read a deferred entry)
+  is read only by a Defer lookup; `Scratch::memo` is the Prove lookup, so its four callers are
+  unchanged.
+- `op::deferred(&Brep) -> Vec<(Entity, Owed)>`, like `sampled_warnings`.
+- `cargo xtask sampled-ledger`: sites inside `Basis::Deferred { .. }` or `cx.defer(..)` are
+  listed in a second section, "Deferred proofs", and leave the Sampled counts alone; a kind
+  given both ways, or a `Basis::Deferred` that names no kind, is a fault.
+- Transform and deform keep a Deferred record as they keep a Sampled one (`owes()`).
+No pin function is ported, so no ledger row moves. Under Prove every result is unchanged: no
+code path produces a Deferred basis.
+Tests: `scx-num` cert `deferred_joins_below_sampled_and_above_the_rest`; `scx-brep` op
+`a_deferred_memo_entry_is_never_read_by_a_prover`; `scx-brep/tests/sampled.rs`
+`a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark`; `scx-record/tests/body.rs`
+`deferred_records_round_trip_with_their_skipped_proof`; xtask ledger
+`a_deferred_site_is_listed_apart_from_the_sampled_tier`. Removed: none.
+sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 ### PF2184 sketch-projection-pieces port slice 1 as built (12-06, repin-sketch-gn-1)
 
 **Verify first.** The pin's `a_merged_spline_cuts_back_into_its_saved_pieces` (#27512) gained a re-read part: the same ellipse on 37 stations instead of 40 has no knot near the saved joint at station 25. scx's `split_spline_at` cut only at a knot near a point, so that part returned `None` on main.
