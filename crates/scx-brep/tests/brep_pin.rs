@@ -66,8 +66,9 @@ fn close(got: Option<f64>, want: f64) -> bool {
 /// mirror and a rotation keep every bound; a scaling by 2 doubles each, and gives every
 /// other entity twice the resolution; a scaling by 1/4 quarters the wide bounds and drops
 /// the narrow one, now inside the resolution. A face's accuracy is its uses' pcurve bounds
-/// only (research 98, as the pin's face tolerance never takes its edges'), so no face using
-/// the wide edge reports the wide bound.
+/// only (research 98, as the pin's face tolerance never takes its edges'), less those its
+/// edge's own record already holds ((a1e)), so no face using the wide edge reports the wide
+/// bound.
 #[test]
 fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     let zone = doc().resolution().zone().mm();
@@ -124,9 +125,14 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
             if f.uses().any(|u| u.edge().id() == wide_edge) {
                 using += 1;
                 let acc = f.accuracy().map(|a| a.length().mm());
+                // (a1e): a use's bound its edge's record already holds is skipped
                 let uses = f
                     .uses()
-                    .filter_map(|u| u.bound().map(|r| r.acc.length().mm()))
+                    .filter_map(|u| {
+                        let b = u.bound().map(|r| r.acc.length().mm())?;
+                        let held = u.edge().accuracy().map(|r| r.acc.length().mm());
+                        held.is_none_or(|e| e < b).then_some(b)
+                    })
                     .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
                 assert_eq!(acc, uses, "{name}: face {}", f.id());
                 assert!(
@@ -141,10 +147,12 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
 }
 
 /// Research 98 (PF2329): a face's accuracy is the largest pcurve bound of its uses, never its
-/// edges' or vertices' own records. A block records wide bounds on one edge (1e-3) and its
-/// start vertex (2e-3) and a tight pcurve bound (5e-5) on one of that edge's two uses: the
-/// face holding that use reads 5e-5, the other face reads nothing, and every face away from
-/// the edge reads nothing. The face box still holds each of the face's boundary curves (the
+/// edges' or vertices' own records, and (step (a1e)) not a bound its edge's own record already
+/// holds. A block records wide bounds on one edge (1e-3) and its start vertex (2e-3), a tight
+/// pcurve bound (5e-5) on one of that edge's two uses, inside the edge's record, and the same
+/// 5e-5 on that face's use of another edge, which records nothing: the face reads 5e-5 from the
+/// second use only (without it, nothing), the other face reads nothing, and every face away
+/// from the edges reads nothing. The face box still holds each of the face's boundary curves (the
 /// pcurve bound is the curve's distance to the surface), and the edge and vertex boxes are
 /// still grown by their own records.
 #[test]
@@ -168,6 +176,26 @@ fn a_face_takes_its_pcurve_bounds_not_its_edges_records() {
         .iter_mut()
         .flat_map(|l| &mut l.uses)
         .find(|u| u.edge == e)
+        .unwrap();
+    u.bound = Some(measured(tight));
+    // the same face's first other edge, and the other face using it (each block edge bounds
+    // two faces)
+    let other = block
+        .face(users[0])
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .find(|&g| g != e)
+        .unwrap();
+    // the face holding only the use inside its edge's record reads nothing ((a1e))
+    let (inside, _) = d.clone().finish(&doc()).unwrap();
+    assert_eq!(inside.face(users[0]).unwrap().accuracy(), None, "(a1e)");
+    let rec = d.face_mut(users[0]).unwrap();
+    let u = rec
+        .loops
+        .iter_mut()
+        .flat_map(|l| &mut l.uses)
+        .find(|u| u.edge == other)
         .unwrap();
     u.bound = Some(measured(tight));
     let (b, _) = d.finish(&doc()).unwrap();

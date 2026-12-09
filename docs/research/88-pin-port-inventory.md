@@ -66889,3 +66889,46 @@ The 12-09 ruling said to check the end rule (a chamfer ending on a face oblique 
 - **Cost.** Work is added only on a pair that already fails a piece, and only at an end where it is tied: two point enclosures per end, then per try one point enclosure and one slope (two surface jets). The aslant test whole (instructions:u, one pinned core, three runs each, same host): main 6.5844e9 -> branch 6.5379e9 (-0.71%): the tied end pieces are no longer halved down to the floor.
 - Mapping: none (scx's own certificate; the pin reads the order at 0.456 of each edge). No ledger row moves.
 - sampled: none. retries: none (each try of `x` is decided from enclosures; a failed try halves toward the end, an adaptive search by a stated bound, not a retry after a refusal). solidcore bugs: none. pin-shape: none.
+
+
+## face-accuracy-7 port slice 1 as built (12-06): PF2435 planes_part, PF2329 step (a1e)
+
+Branch `area-face-accuracy-7-1` (on FA6-2). Three pieces, landed together because (a1e) alone
+regresses booleans/21687#7 and the other two alone change no corpus line.
+
+1. **PF2329 step (a1e)** (`scx-brep` `query.rs::face_accuracy`): a use's pcurve bound that its
+   edge's own record already holds is skipped (research 98 §3 (a1e)). B face 11 of 21687 (the
+   wall above the chamfer) drops from 4e-5 (its chamfer edges' pcurves) to the resolution;
+   readers near the chamfer edges still read their 4e-5 through `Parts::wide_edges`.
+2. **PF2435, the pin's plane-pair decision** (`scx-boolean` `planes.rs`, new): `planes_part`,
+   `plane_gap`, `PlaneLevel`, `edge_parts`, `line_parts`, `GapPiece` ported as written (gap
+   of each rim edge dropped onto its own plane, enclosed; band = coincidence of the faces' own
+   accuracies, or the zones' sum where the planes stand at an offset; each edge's band adds
+   its zone times sin φ). Stage 4 reads it through `planes::parted`: only for a planar pair
+   whose pair reach (`pair_accuracy`) is wider than its own accuracies and whose closed form
+   at that reach is coincident; proved apart, the pair is read at its own accuracies (a
+   crossing, not a shared region). In 21687, A face 0 (5.6e-6 rad off B11, its corner edge
+   1.125e-5 out) parts from B11 at 1e-5; at the 4e-5 pair reach it was a shared region while
+   A's corner edge, read away from the chamfer, stood off it.
+3. **Oblique cut beside a vertex cut** (`faceface.rs::on_edge_of`): a point cut only
+   obliquely now also stands beside an on-curve cut at an end vertex of the edge the oblique
+   point lies on (it was only the other way round). In 21687 the A4/B11 section along B's
+   corner edge 29 was cut at A's corner-edge contact with chamfer edge 15 (0.00015 off the
+   section, past edge 15's end) as well as at edge 15's end vertex 8; the scrap between left
+   the piece from it undecided (`UndecidedSpan` on B11).
+
+Pin map:
+- `query/face/p1.rs::planes_part`, `plane_gap`, `PlaneLevel::{new, homogeneous, lower,
+  upper}`, `line_parts`, `GapPiece::{end_beyond, hull_within, halves}` ->
+  `scx_boolean::planes` (whole).
+- `edge_parts` -> `planes::edge_parts` (partial: a conic, parabola or hyperbola edge proves
+  nothing; the pin reads its stored B-spline, scx builds a form with no rounding bound).
+- `faces_on_other_surfaces` -> `planes::parted` (partial: the plane pair, in stage 4; the
+  other kinds stay with the closed forms and the pair reach).
+- `de_casteljau_halves` -> `scx_nurbs::bezier::split` (duplicate of).
+
+Evidence (base FA6-2 34040f67f): booleans/21687#7 built truth -> with (a1e) alone
+`failed undecided_span` -> with all three `built truth+pin`. Without piece 2 (a1e + 3):
+`failed build`. Tests: `planes::tests::*` (the pin's two `edge_parts` tests ported:
+curved edge between samples, rational quarter circle and its cut quarter; plus 21687's
+corner edge at the 1e-5 and 4e-5 bands). No test removed. sampled: none. retries: none.
