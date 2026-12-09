@@ -66391,6 +66391,22 @@ scx-only; the pin has no band proof (it intersects each face pair whole), so no 
   refused in `scx_ssi::general::field::traced`).
 - **Test.** `a_band_cut_short_of_its_box_stops_at_the_edges_end_images`: a chart pcurve on a cylinder's rim, cut short
   of both box ends, is proved with no drops and the stretch at the end images. It failed before.
+## trace-vertex-hook-1 slice 1 as built (12-06, area-trace-vertex-hook-1-1): PF2422, a section's hook at a held tangent vertex
+
+- **The pin.** On #23204's rounded revolve cut (`a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid`), the pin ends each wall's section (E23 +x, E33 -x) at the true crossing, 2.83e-5 from the side edge's top vertex. There is no stub. The vertex holds 1.13e-4 and the edges 5.66e-5 / 5.68e-5. Each curve is a loose cubic fit (one Bezier on -x, two spans on +x), tangent to x = +-6 at the crossing along the asymptote. It does not follow the tip.
+- **The geometry.** Each section is a hyperbola centred on the vertex q, with its tip at the crossing: radius 5.2e-6 (about a sixth of the spread), and the asymptote 1.18 rad off the tip. scx's trace follows it, so test 14 and the trim test read the tip (PF2251's four findings). Nothing based on reach alone lifts the cut far enough: test 14's bar is reached only 4.3e-5 from q.
+- **What (ruled 12-09, option (a)).**
+  - `scx_curve::sharp_end_cut` gives the place where a curve's sharp end is cut off, so that the rest passes test 14 with its own geometry. It uses test 14's own tolerance (`radius_tol`, now shared with `split_sharp_ends`, the pin's #22184 `bounded_scale`). A floating-point scan picks the place, and the check (`ShapeCheck`) certifies the rest. A rest that fails is `None` and is never cut again.
+  - `scx_boolean::faceface::hook_cut` applies it only where a kept section's end is held at a tangent merged point off the curve's end (the structural trigger). The curve and both pcurves are cut exactly there, by knot insertion.
+  - The tail's certified ball (`piece_ball`), measured on its far side from q, is the point's gap, recorded as the spread is.
+  - `in_dip` makes sure the tail lies wholly inside the touch: an edge through q is proved within reach + gap of the other surface out to that distance (`curve_surface_gap`, as `spread_end` proves its dip). Anything else is refused as `TouchSpread`.
+- **Result.** pt-ecf33cd2 is Full-clean (list empty). The three undecided items (FacesCross 3/21 AtAllowance; SsiRefused 7/20 and 10/20 Unresolved) are not findings. Counts stay 16/41/26 and the volume is 15724.0435057032 (the pin's is 15724.0435057032). Edge 54 (-x) is recorded at 4.24e-5 and edge 58 (+x) at 4.13e-5, with point gaps of 4.55e-5 / 4.23e-5. The pin's edges are 5.66e-5 / 5.68e-5 and its vertices 1.13e-4, so no scx record is above the pin's.
+- **Tests.**
+  - scx-curve `sharp_ends::tests::a_sharp_end_cut_leaves_a_rest_that_passes`.
+  - The difftest `a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid` now asserts Full-clean and that each end record is under the pin's edge. It used to hold the 2+2 findings.
+  - checks.rs `Known` entry for pt-ecf33cd2 (PF2251) removed on purpose: the case is clean.
+  - Removed: none.
+- sampled: none (the cut place is a floating-point choice; the rest is certified by the check, and the tail by its ball and the dip gap). retries: none (one cut, certified or left alone; no second try). slow-downs: one `ShapeCheck` run (`sharp_end_cut`) and one curve-surface gap per held tangent end, only where that end is off the curve; not measured for cost on this slice beyond the case's run. solidcore bugs: none. pin-shape: none.
 
 ### face-accuracy-6 slice 1 as built (12-09, PF2329 S3: scx-boolean contact Parts)
 
