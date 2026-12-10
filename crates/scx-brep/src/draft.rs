@@ -42,6 +42,7 @@ use crate::document::Document;
 use crate::error::{Absent, TableFull};
 use crate::finish::Unfinished;
 use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId};
+use crate::op::Removed;
 use crate::record::{
     EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord, VertexRecord,
 };
@@ -641,6 +642,20 @@ impl Draft {
             Entity::Edge(e) => self.t.edges.get(e).is_some(),
             Entity::Vertex(v) => self.t.vertices.get(v).is_some(),
         }
+    }
+
+    /// The features left out so far, those of the body the draft was made from first
+    /// ([`Brep::removed`]).
+    #[must_use]
+    pub fn removed(&self) -> &[Removed] {
+        &self.t.removed
+    }
+
+    /// Records that the operation building this draft left `r` out: the finished body carries
+    /// it ([`Brep::removed`]). An operation that reads a second body (a Boolean's tool) adds
+    /// that body's list too, so its result answers for both.
+    pub fn note_removed(&mut self, r: Removed) {
+        self.t.removed.push(r);
     }
 
     // Reading: the same views as a `Brep`'s, at the draft stage.

@@ -14,7 +14,7 @@ use scx_num::units::Resolution;
 use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
-use crate::op::owing;
+use crate::op::{Removed, owing};
 use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
@@ -143,6 +143,7 @@ impl Brep {
                 a
             }),
             vertices: rebuilt(&self.t.vertices, Clone::clone),
+            removed: self.t.removed.clone(),
         };
         (Self::from_tables(t, self.resolution, self.oriented), map)
     }
@@ -181,6 +182,17 @@ impl Brep {
     #[must_use]
     pub fn outside(&self) -> Region<'_> {
         Finished::look(self.at().region(RegionId::OUTSIDE))
+    }
+
+    /// The features thinner than the resolution that the operations making this body left
+    /// out (12-10 sub-resolution ruling (a), (d)), each with its area and the bound it puts
+    /// on how far the body's volume may stand from the exact one ([`Removed`]), in the order
+    /// they were left out. A body made from a draft of another carries that body's list on
+    /// (an operation's result answers for every feature left out on its way). Empty for a
+    /// body nothing was left out of.
+    #[must_use]
+    pub fn removed(&self) -> &[Removed] {
+        &self.t.removed
     }
 
     /// The live regions in id order, the outside first.

@@ -78821,6 +78821,71 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2676 and PF2677 as built (12-06)
+
+Two SolidCraft weld unions that scx refused and the pin built: a fusion seam's cap
+(`weld_motion_tests::a_fusion_seam_follows_its_sheets`, turned and moved) and a stake's cap
+(`weld_stake::tests::an_arc_over_a_ring_web_is_snapped_to_the_web_s_radius`).
+
+- **PF2676, cause.** The cap's cylinder (along a line) and torus (three quarters round an arc)
+  touch along the meridian at the joint: the tube closed form's "Touching" pair
+  (`scx-ssi` `general::tube`, PF1723). That form was taken only where the equalities held exactly
+  in the frames' numbers. Turned 37 degrees and moved, the radii stand `1.4e-14` apart and the
+  axis a rounding off the torus's plane. So no closed form took the pair, and the general method
+  refused the whole region (`Unresolved`, size 8.27) after about 100 s.
+- **PF2676, rule.** `Pair::of` takes a gap. Where the sum of the departures from the exact
+  equalities (radii, the axis's height off the plane, its tilt over the reach, `R - |c|`) is
+  within the gap `closed` already takes a node within of its level (`min(tol, bar^2 / 32 r)`),
+  the pair is read as touching. Each point's error is grown by `sqrt((2 r + g) g)`, the reach a
+  touch within `g` can stand from the touching curve: the same bound `closed` adds to a node
+  near a touch (`touch_reach`, shared now). `touching_loop` (scx-check's fan) keeps the exact
+  form alone (gap 0). There is no new constant.
+- **PF2677, cause.** On the coplanar bases, the first dome's base circle meets the torus base's
+  end at a merged point an ulp past `pi` on the circle. Stage 2 read the circle's span on the
+  base a period on, `[2 pi, 3 pi]`, and the point's copy, `3 pi + ulp`, fell outside the range
+  `lying` shifted cuts into. The half circle was then kept with one open end, never imprinted on
+  the torus's base, and the draft did not close (`BooleanDefect::Build`).
+- **PF2677, rule.** `lying` (`scx-boolean` `faceface`) shifts each cut one more period either
+  side. The existing `at_end` test, which proves the curve stays within reach of the span's
+  end, decides whether a copy past an end is that end, as it already did for unshifted cuts.
+- **Truth.** The seam cap's volume is `15.89382179282`, from an independent height-field
+  quadrature (adaptive Simpson; refinements agree to `3e-12`). scx gives this both here and
+  turned, and the pin gives `15.893821792820` / `...817`. The stake's is `10.13820616766035` by
+  Pappus (the section's area swept half round at radius 10, plus one whole dome). scx gives this
+  for SolidCraft's operands and for a rebuilt cap, here and turned; the pin gives
+  `10.138206167660`.
+- Tests (scx-weld `fusion_cap`): `a_fusion_cap_along_a_line_and_three_quarters_round_unites`,
+  `a_stake_cap_over_a_half_circle_unites` and `a_stake_cap_as_solidcraft_made_it_unites` (the
+  captured operands as records). Each is Full-clean at the volume to `1e-12`. No tests removed.
+- sampled: none. retries: none. slow-downs: one departure sum in `Pair::of`, and up to two more
+  shifted candidates per cut on a closed edge's span (figures in the slice report). The turned
+  seam union goes from a refusal after about 100 s to about 90 ms. solidcore bugs: none.
+  pin-shape: none.
+
+## PF2676 tube rework as built (12-06)
+
+A review of PF2676's tube part found it unsound: a cylinder/torus pair read as touching within
+its gap (`ideal` above zero in `Form::Touching`) was certified as the exact pair is, the
+meridian circle a contact and the crossing loop `ToIntersection`. The true curves of such a pair
+are two loops that avoid the nodes, so the loop's points beside the nodes claimed a crossing
+with no true intersection within their bound (26 to 34 points a case, PF2676's own pair among
+them). Volumes were right; the certificate was not.
+
+- **Rule (ruling 12-10).** `tube::Ctx::contact` certifies every branch of a pair read within its
+  gap `ToSurfaces` (within its bound of both surfaces), never `ToIntersection`. The exact pair
+  (`ideal` zero) keeps its certificates: the circle a contact, the loop and any near loop
+  crossings. The nodes are unchanged. No other rule.
+- **Test.** `scx-ssi` `cyl_torus::a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have`
+  (from the review's probe): torus `R = 10`, `r = 2`, a cylinder along `x` with `rk = 2 +- 1e-15
+  .. 3e-13` or raised `1.5e-14`. Every knot and span middle of a `ToIntersection` branch must
+  have a true intersection within its bound, checked by an exact algebraic exclusion; every
+  `ToSurfaces` point must be within its bound of both surfaces; the near pairs have no crossing
+  branch, the exact pair three contacts and four crossings. It fails on the earlier tip (the
+  `h = 1.5e-14` case, `(0, 10, 2 + 1.5e-14)` with nothing within 5e-6). No tests removed.
+- **Builds.** `scx-weld` `fusion_cap` (PF2676's seam cap here and turned, PF2677's stake cap
+  rebuilt and as SolidCraft made it) still builds Full-clean at the closed-form volumes.
+- sampled: none. retries: none. slow-downs: none (one match arm). solidcore bugs: none.
+  pin-shape: none.
 ## PF2694 as built (12-06, area-arc-split-2-1): an arc swept in its own plane is plane strips
 
 - **What was refused.** SolidCraft's `split_face_by_a_3d_arc_halves_a_curved_sheet` sweeps
@@ -79557,3 +79622,52 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - **Open.** Near-fold-limit oblique sweeps on free-form paths are refused. Normals bounded per
   cut piece (the RMF turned in closed form on planar spans) would let them through. Square
   profiles and framed chains coming back near themselves stay unchecked, as in the pin.
+## PF2783 as built (12-06, area-subres-record-1): removed features are named and recorded
+
+- **What.** Brett's sub-resolution ruling, clause (d): a Boolean that leaves out a film
+  (a wall between two voids opened, a gap between two solids closed) or collapses a lens or
+  strip now says so. `scx_brep::op::WarningKind::FeatureRemoved { how: Removal }` names each
+  draft face left out (`Removal::{Opened, Closed, Collapsed}`), and the body records one
+  `scx_brep::op::Removed { how, area, bound }` per removed feature (`Brep::removed`,
+  `Draft::note_removed`): `area` an upper bound on the film's area (mm²), `bound` the volume
+  it can account for (mm³): area x the most its sides stood apart, the resolution's zone for
+  a film, the collapse's own width where that is larger. The list is carried through
+  `edit()`/`finish` like the other tables, and the Boolean appends `b`'s, so `scx-mass`
+  (PF2791) can read it from the result.
+- **Where.** `scx-boolean/src/removed.rs::films` asks every coincident pair of stage 4, every
+  lone piece `lies_on` put on the other side, and every strip pair (`Classes::strips`, new):
+  the cells below, in and above the film are read first (`guard::slab`, now shared with
+  `lost_sliver`), so a pair no way of reading can leave out takes no foot. Otherwise the
+  surfaces' offset is read along `a`'s normal at the shared polygons' corners and centroid,
+  a region's points, or the piece's vertices; an offset within the feet's rounding is one
+  place there. `build` names the pair's `On` pieces and records the film only where none of
+  them is kept. The lens and strip collapses (`build/lens.rs`) keep `LensDropped` /
+  `StripDropped` and also record `Removal::Collapsed` (lens: longest run length bracket x
+  tol; strip: radius x angle x height; both widened by gamma(4)).
+- **Raise.** No accuracy raise is added for a film: every film this records stood at most
+  the zone apart (wider is not one place), and a record of `None` already means within the
+  resolution stamp (docs/09). The collapses keep their existing raise where they reach
+  further than the zone.
+- **Area.** A coincident pair's polygons by the shoelace (rounding gamma(n+4) x the sum of
+  the terms' sizes) times the surface's element bound (|S_u x S_v| over the polygon's uv
+  hull, `Surface::normal_over`); a lone or strip piece by the element bound over its uv box.
+  Upper bounds, so the volume bound holds.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-boolean`'s `all` test program
+  filtered by module, test profile; main 9c178e1252 vs branch; one host):
+  `boxes_a_hair_apart` 460.3M -> 461.2M (+0.19%: the films' feet), `recipes` 47.774G ->
+  47.758G, `api_cases` 38.776G -> 38.777G, `near_records` 991.90M -> 991.92M, `pin_in_hole`
+  8.9014G -> 8.9051G (+0.04%). A Boolean whose pairs no reading leaves a film out of takes
+  only the cell reads.
+- Tests: `scx-boolean` `removed_features` (new): blocks 1e-6 and 5e-6 apart united (`Closed`,
+  area 25 and an offset pair's 15), overlapping by 1e-6 or 2e-5 apart (nothing); a tool top
+  2e-10, 1e-9 and 5e-6 under the blocks' (`PF1647`, `Opened`, area 16, volume
+  1000 - 16 (hi - lo) within the bound; 2e-10 over: nothing); a top tilted over [2e-6, 8e-6]
+  and level at 5e-6 (`Opened`, area 16, volume 452 within the bound). Each checks the
+  warning, the one record (area within 1e-9 relative, bound = area x zone) and the volume
+  against the closed form. No tests removed.
+- Left: touch and tangent closures (their area needs the contact's curvature; with
+  PF2784-2787); `scx-record` does not store `removed` (a reload loses it); ops that build a
+  fresh `Draft` drop the list; `scx-mass` reading it is PF2791.
+- retries: none. slow-downs: none (see costs; one foot per asked point only where a film can
+  be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
+  silently; scx-only record).

@@ -24,7 +24,7 @@ use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Raise, Warning, WarningKind};
+use scx_brep::op::{Raise, Removal, Removed, Warning, WarningKind};
 use scx_brep::seam::turn_seam_through_fitting;
 use scx_brep::{
     Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Given, LoopRecord, UseGeom, UvSide,
@@ -59,11 +59,18 @@ struct Collapse {
     far: f64,
     /// Whether the face is a strip ([`crevice`]) rather than a lens ([`lens`]).
     strip: bool,
+    /// How far the face's points may lie from where the collapse puts them: the reaches
+    /// summed a lens's edges run alongside each other within, a strip's proved spread.
+    width: f64,
+    /// An upper bound on the face's area, in mm² (infinite where none is found).
+    area: f64,
 }
 
 /// Collapses every lens and strip of `m`'s draft under the coincidence, and names each in a
 /// [`WarningKind::LensDropped`] or [`WarningKind::StripDropped`] warning on the face left
-/// out. The faces are read in id order; a collapse reads again the faces along the edge
+/// out, and records each on the result ([`Removal::Collapsed`]: the face's area and that
+/// times the larger of its width and the resolution, [`scx_brep::Brep::removed`]). The faces
+/// are read in id order; a collapse reads again the faces along the edge
 /// kept, whose neighbours it changed (PF2672: the screw union's hole-wall strip becomes one
 /// only once the lens above it is collapsed). The edge kept lies off the surface of the
 /// face it newly bounds by up to its certified gap there (and its new use's fitted
@@ -922,6 +929,11 @@ fn collapse(
         entity: Entity::Face(c.face),
         kind,
     });
+    m.draft.note_removed(Removed {
+        how: Removal::Collapsed,
+        area: c.area,
+        bound: c.area * c.width.max(zone),
+    });
     Ok(true)
 }
 
@@ -1153,6 +1165,15 @@ fn lens(
         }
     }
     let (far, kept, gone, across) = best?;
+    // A band no wider than `tol` along the longer of its two edges: their lengths' upper
+    // brackets times `tol`.
+    let length = |r: &Run| {
+        let [s, t] = r.over();
+        Extent1d::new(s, t)
+            .and_then(|over| r.curve().length_bracket(over, 0.0).ok())
+            .map_or(f64::INFINITY, |b| b.upper)
+    };
+    let area = length(&ra).max(length(&rb)) * tol * (1.0 + gamma(4));
     Some(Collapse {
         face: f,
         kept,
@@ -1160,6 +1181,8 @@ fn lens(
         across,
         far,
         strip: false,
+        width: tol,
+        area,
     })
 }
 
@@ -1372,6 +1395,8 @@ fn crevice(
     let mut edges: Vec<EdgeId> = uses.iter().map(|u| u.edge).collect();
     edges.sort_unstable();
     edges.dedup();
+    // The face lies on its cylinder inside its uv box, whose area there is `r du dv`.
+    let area = own.radius().mm() * (us.hi - us.lo) * height * (1.0 + gamma(4));
     let strip = match (rec.loops.len(), far_side.as_slice(), gaps.as_slice()) {
         (1, &[kept], &[(_, far)]) if uses.len() >= 3 && edges.len() == uses.len() => {
             Some(Collapse {
@@ -1381,6 +1406,8 @@ fn crevice(
                 across,
                 far,
                 strip: true,
+                width: spread,
+                area,
             })
         }
         _ => None,
