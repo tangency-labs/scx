@@ -807,3 +807,64 @@ fn a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere() {
         assert_eq!(got.made.len(), 1);
     }
 }
+
+/// The fill an edge-contact round of a rib `h` high at `r` puts over the disc of radius `rho`
+/// centred `x0` from the rib's wall on the floor: the section's height
+/// `z(x) = r - sqrt(r^2 - (c - x)^2)` (`x` from the wall, `x < c`) integrated over the disc.
+/// Across `x` the integral is closed, `F(x) = r x + (u sqrt(r^2 - u^2) + r^2 asin(u / r)) / 2`
+/// with `u = c - x`; along `y = y0 + rho sin(t)` the chord is `rho cos(t)` and the integrand
+/// is smooth in `t` (the disc inside `x < c`), so Simpson's rule is exact to rounding.
+fn fill_over_floor_disc(r: f64, h: f64, (x0, rho): (f64, f64)) -> f64 {
+    let c = (r * r - (r - h) * (r - h)).sqrt();
+    assert!(x0 + rho < c, "the disc lies under the round");
+    let big_f = |x: f64| {
+        let u = c - x;
+        r * x + (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r)) / 2.0
+    };
+    let g = |t: f64| {
+        let half = rho * fmath::cos(t);
+        (big_f(x0 + half) - big_f(x0 - half)) * rho * fmath::cos(t)
+    };
+    let n = 2000;
+    let (a, b) = (-PI / 2.0, PI / 2.0);
+    let step = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f64::from(if i % 2 == 1 { 4 } else { 2 }) * g(a + step * f64::from(i)))
+        .sum();
+    (g(a) + g(b) + inner) * step / 3.0
+}
+
+/// SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor` (row `PF2614`): a hole
+/// r 0.8 through the floor at (2, 8), 1 from the rib's wall, under the edge-contact round
+/// r 3 (its reach `c = sqrt 5` from the wall covers the whole hole). The hole runs on through
+/// the round's fill: the added volume is the uncut round's less its fill over the hole,
+/// 13.138234524007567 (main bridged the hole: the uncut 13.746538748877875). SolidCraft's
+/// own figure, 13.138233867, is its midpoint sum of the same integral.
+#[test]
+fn an_edge_contact_round_over_a_hole_through_the_floor_runs_through_its_fill() {
+    let (r, h) = (3.0, 1.0);
+    let plate = rib(h);
+    let doc = Document::default();
+    let axis = Frame::new(
+        Point3::new(2.0, 8.0, -3.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = made::cylinder(&axis, mm(0.8), mm(5.0), &doc).unwrap().body;
+    let body = scx_boolean::boolean(
+        &plate,
+        &hole,
+        scx_boolean::BooleanOp::Subtract,
+        &mut scx_brep::op::PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    let got = rounded(&body, &[(vec![e], r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let want = 20.0 * edge_contact_section(r, h) - fill_over_floor_disc(r, h, (1.0, 0.8));
+    close(want, 13.138_234_524_007_567, 1e-14);
+    close(vol(out) - vol(&body), want, 1e-11);
+}

@@ -770,6 +770,19 @@ fn a_hole_in_a_concave_round_s_band_is_refused() {
     assert_eq!(refused.kind(), ErrorKind::Refused);
 }
 
+/// A hole through the body under a concave round's fill runs on through the fill (row
+/// `PF2614`, the pin's `keep_features_in_bands`, which sections the round by a cut's walls
+/// whatever lies past them): the step, its fill less the fill over the hole's disc, and the
+/// hole through the block. Unlike a blind hole (above) nothing is sealed.
+#[test]
+fn a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill() {
+    let hole = cylinder([20.0, 12.0, -1.0], UP, 0.5, 22.0);
+    let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    println!("concave through hole: volume {v:.17}, faces {faces}");
+    let want = 28000.0 + 40.0 * spandrel(3.0) - PI * 0.25 * 20.0 - fill_over_disc();
+    assert_near_closed_form(v, want);
+}
+
 /// A boss the concave round's fill covers in part stands through it as a boss clear of the
 /// fill does (ruled 12-05: one re-apply rule for every kept boss): the step, its fill, and
 /// the boss's part above the fill. Where the fill covers the boss's foot, it meets the boss's
