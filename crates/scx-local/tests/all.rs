@@ -22,6 +22,7 @@ mod net_edit;
 mod outcome;
 mod project_trim;
 mod remove;
+mod removed_carried;
 mod replace;
 mod round_on_curved;
 mod round_walls;
