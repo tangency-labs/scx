@@ -16,7 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::project_onto_face as project_with;
 use scx_paths::{ProjectCause, Projection};
 use scx_planar::Segment;
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 /// Where an image leaves the face is placed within the body's coincidence.
 const TRIM: f64 = 1e-4;
@@ -271,4 +271,135 @@ fn a_spent_budget_or_a_set_stop_ends_the_projection() {
         ),
         "{stopped:?}"
     );
+}
+
+/// The sphere of `r` about `c`, its poles on Z and its seam the meridian through +X.
+fn ball(c: [f64; 3], r: f64) -> scx_brep::Brep {
+    let f = frame(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    sphere(&f, Length::from_mm(r), &doc()).unwrap().body
+}
+
+/// Every piece's points lie on the sphere of `rad` about `c` and above the sketch curve they
+/// were dropped from (`on_drop`, zero on the image), and the pieces on each half (the line of
+/// projection meets the sphere twice, and the projection keeps both, as the cylinder's rulings
+/// above) together reach x from `x[0]` to `x[1]`.
+fn lands_on_ball(
+    r: &Projection,
+    c: [f64; 3],
+    rad: f64,
+    on_drop: impl Fn(Point3) -> f64,
+    x: [f64; 2],
+) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &r.pieces {
+        let (a, b) = (p.extent.min(), p.extent.max());
+        for i in 0..=32 {
+            let q = p.curve.point(a + (b - a) * f64::from(i) / 32.0);
+            let d = Vec3::new(q.x - c[0], q.y - c[1], q.z - c[2]).length();
+            assert!(
+                (d - rad).abs() < TRIM,
+                "{q:?} off the sphere by {}",
+                d - rad
+            );
+            assert!(on_drop(q).abs() < TRIM, "{q:?} off the projected curve");
+            let half = usize::from(q.z > c[2]);
+            lo[half] = lo[half].min(q.x);
+            hi[half] = hi[half].max(q.x);
+        }
+    }
+    for half in 0..2 {
+        assert!(
+            (lo[half] - x[0]).abs() < TRIM && (hi[half] - x[1]).abs() < TRIM,
+            "half {half}: x in {} to {}",
+            lo[half],
+            hi[half]
+        );
+    }
+}
+
+/// PF2723: the point that picks the face is a sphere's pole, where its seam meets the collapsed
+/// edge and the foot's uv lies on the face's boundary. The face is still the one at the point,
+/// and a line across the pole (in the seam's meridian plane) lands on it.
+#[test]
+fn a_line_across_a_sphere_s_pole_picked_at_the_pole_lands() {
+    let sketch = frame([0.0, 0.0, 50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let segs = [Segment::line(
+        Point2::new(-10.0, 0.0),
+        Point2::new(10.0, 0.0),
+    )];
+    let r = project_onto_face(
+        &ball([0.0; 3], 20.0),
+        Point3::new(0.0, 0.0, 20.0),
+        &sketch,
+        &segs,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    lands_on_ball(&r, [0.0; 3], 20.0, |q| q.y, [-10.0, 10.0]);
+}
+
+/// PF2723, the second shape: cubic pieces across the pole of a sphere off the origin, picked at
+/// that pole. Each piece's image lies above its own sketch curve: checked through the cubic's
+/// y at the image's x (its x runs one way along each piece).
+#[test]
+fn cubics_across_an_offset_sphere_s_pole_picked_at_the_pole_land() {
+    let sketch = frame([0.0, 0.0, 40.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let segs = [
+        Segment::cubic(p(0.0, 0.0), p(3.4, 3.0), p(6.9, 6.1), p(10.0, 5.0)),
+        Segment::cubic(p(10.0, 5.0), p(13.6, 3.8), p(16.7, -2.9), p(20.0, -3.0)),
+        Segment::cubic(p(20.0, -3.0), p(23.1, -3.1), p(26.4, 2.8), p(30.0, 4.0)),
+        Segment::cubic(p(30.0, 4.0), p(33.2, 5.1), p(36.6, 2.5), p(40.0, 0.0)),
+    ];
+    let r = project_onto_face(
+        &ball([20.0, 0.0, 0.0], 30.0),
+        Point3::new(20.0, 0.0, 30.0),
+        &sketch,
+        &segs,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    // Each image point's (x, y) is a point of the sketch: its distance to the nearest cubic,
+    // found from 200 samples of each and then a ternary search about the best (the squared
+    // distance is unimodal that near).
+    let at = |s: &Segment, t: f64| {
+        let Segment::Cubic { start, c1, c2, end } = *s else {
+            unreachable!()
+        };
+        let m = 1.0 - t;
+        let b = [m * m * m, 3.0 * m * m * t, 3.0 * m * t * t, t * t * t];
+        Point2::new(
+            b[0] * start.x + b[1] * c1.x + b[2] * c2.x + b[3] * end.x,
+            b[0] * start.y + b[1] * c1.y + b[2] * c2.y + b[3] * end.y,
+        )
+    };
+    let drop = |q: Point3| {
+        let d = |s: &Segment, t: f64| {
+            let c = at(s, t);
+            Point2::new(q.x, q.y).distance(c)
+        };
+        segs.iter()
+            .map(|s| {
+                let k = (0..=200)
+                    .min_by(|&i, &j| {
+                        d(s, f64::from(i) / 200.0).total_cmp(&d(s, f64::from(j) / 200.0))
+                    })
+                    .unwrap();
+                let (mut lo, mut hi) = (
+                    (f64::from(k) - 1.0).max(0.0) / 200.0,
+                    (f64::from(k) + 1.0).min(200.0) / 200.0,
+                );
+                for _ in 0..100 {
+                    let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                    if d(s, m1) < d(s, m2) {
+                        hi = m2;
+                    } else {
+                        lo = m1;
+                    }
+                }
+                d(s, 0.5 * (lo + hi))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    lands_on_ball(&r, [20.0, 0.0, 0.0], 30.0, drop, [0.0, 40.0]);
 }

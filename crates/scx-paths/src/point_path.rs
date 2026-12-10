@@ -340,7 +340,7 @@ impl Caused for SectionCause {
 ///
 /// [`SectionCause`]: a point or direction that is not usable, a face the body lacks, a point
 /// off the face (more than a thousandth of the body's span plus 1e-6 mm from it, or outside
-/// its loops), a surface with no normal there, a direction along it; the section's refusals.
+/// its loops and away from them), a surface with no normal there, a direction along it; the section's refusals.
 pub fn face_section_along(
     body: &Brep,
     face: FaceId,
@@ -368,8 +368,13 @@ pub fn face_section_along(
         })? {
         Inversion::Inside(foot) | Inversion::Outside(foot) => foot,
     };
+    // A foot on the boundary is on the face (PF2723: a sphere's pole, its uv on the collapsed
+    // edge's pcurve, is neither inside nor outside the loops).
     if foot.point.distance(at) > size * 1e-3 + 1e-6
-        || f.contains_uv(foot.at) != Some(scx_brep::UvSide::Inside)
+        || !matches!(
+            f.contains_uv(foot.at),
+            Some(scx_brep::UvSide::Inside | scx_brep::UvSide::Near)
+        )
     {
         return Err(SectionCause::NotOnFace);
     }
