@@ -233,6 +233,23 @@ fn the_pf1770_union_s_two_copies_of_an_edge_are_found() {
     ));
 }
 
+/// The edge along a chain found in `b`, with its structure: the chain runs from the edge's
+/// start to its end through one joint that is neither end.
+fn one_chain(b: &Brep) -> (Findings, (EdgeId, [EdgeId; 2])) {
+    let f = check(b);
+    assert!(twins(&f).is_empty(), "{:?}", f.list);
+    let found = chains(&f);
+    assert_eq!(found.len(), 1, "{:?}", f.list);
+    let (e, [x, y]) = found[0];
+    let ends = |id: EdgeId| b.edge(id).unwrap().ends();
+    let ([p, q], [x0, x1], [y0, y1]) = (ends(e), ends(x), ends(y));
+    assert!(x0 == p || x1 == p);
+    let joint = if x0 == p { x1 } else { x0 };
+    assert!([y0, y1].contains(&joint) && [y0, y1].contains(&q));
+    assert!(![p, q].contains(&joint));
+    (f, found[0])
+}
+
 /// Row `PF2767`: PF2763's union as main built it before that fix (the plate first, a screw
 /// seated 1.5e-5 and 1.9e-5 off its hole, its shank's seam turned up the crevice, 12 faces,
 /// 27 edges and 19 vertices), as its record. The seam's end splits the shank's rim under the
@@ -258,20 +275,43 @@ fn pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain() {
             [b.faces().len(), b.edges().len(), b.vertices().len()],
             [12, 27, 19]
         );
-        let f = check(&b);
-        assert!(twins(&f).is_empty(), "{:?}", f.list);
-        let found = chains(&f);
-        assert_eq!(found.len(), 1, "{:?}", f.list);
-        let (e, [x, y]) = found[0];
-        let ends = |id: EdgeId| b.edge(id).unwrap().ends();
-        let ([p, q], [x0, x1], [y0, y1]) = (ends(e), ends(x), ends(y));
-        // The chain runs from the edge's start to its end through one joint.
-        assert!(x0 == p || x1 == p);
-        let joint = if x0 == p { x1 } else { x0 };
-        assert!([y0, y1].contains(&joint) && [y0, y1].contains(&q));
-        assert!(![p, q].contains(&joint));
+        let (f, _) = one_chain(&b);
         if settled {
             assert!(f.undecided.is_empty(), "{:?}", f.undecided);
         }
+    }
+}
+
+/// Row `PF2767`, the witnesses from lens-seam-3: the same screw with a radial drill of radius
+/// 0.1 at pi/2, 3 below the plate's top, both orders, as main built them before PF2763's fix
+/// (14 faces, 32 edges, 22 vertices). Each keeps the head's lens as a face of three uses, its
+/// one edge from crevice end to crevice end along the shank's rim split at the seam's end:
+/// found as an edge along that chain, certified, nothing undecided.
+#[test]
+fn pf2763_s_drilled_screw_keeps_its_lens_along_a_chain_in_both_orders() {
+    let doc = Document::default();
+    for (bytes, want) in [
+        (
+            &include_bytes!("data/pf2763_seam_up_crevice_drilled_ps.scxr")[..],
+            (23, [32, 34]),
+        ),
+        (
+            &include_bytes!("data/pf2763_seam_up_crevice_drilled_sp.scxr")[..],
+            (39, [7, 20]),
+        ),
+    ] {
+        let b = scx_record::decode(bytes, &doc, scx_record::Limits::default()).unwrap();
+        assert_eq!(
+            [b.faces().len(), b.edges().len(), b.vertices().len()],
+            [14, 32, 22]
+        );
+        let (f, (e, chain)) = one_chain(&b);
+        assert_eq!(
+            (e.raw(), chain.map(|c| c.raw())),
+            (want.0, want.1),
+            "{:?}",
+            f.list
+        );
+        assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     }
 }

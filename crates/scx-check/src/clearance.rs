@@ -263,7 +263,10 @@ fn read_gap(
 /// twice, its second copy split at the joint: PF2763's open lens, an edge of the head's rim
 /// along the shank's rim split by the shank's seam end, which [`edges`] (one edge against
 /// one) cannot see. Only an open edge is paired, and a chain's two edges are open and
-/// distinct.
+/// distinct. The joint must be proved further than the allowance (past the `AtAllowance`
+/// width, [`NEAR`]) from both of the edge's vertices: a copy split away from its ends. A chain one of whose edges is shorter than
+/// that is the edge and a face narrowing to a vertex (a sliver's short end, a thin
+/// triangle), which the vertex and degenerate edge findings read; it is not asked.
 ///
 /// **Method.** The open edges with a curve, grouped by their sorted vertex pair and listed
 /// at each of their two vertices. For each vertex `v` and each two of its edges whose far
@@ -312,6 +315,20 @@ pub(crate) fn chains(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Fo
                     let chain = if e.ends()[0] == p { [x, y] } else { [y, x] };
                     let allowed = reach(e.accuracy(), res)
                         + reach(x.accuracy(), res).min(reach(y.accuracy(), res));
+                    // A copy split away from its ends: the joint proved further than the
+                    // allowance, past its `AtAllowance` width, from both of the edge's
+                    // vertices. A chain one of whose edges closes within that is the edge
+                    // and a face narrowing to a vertex there (a sliver's or a wedge's short
+                    // end), which the vertex and degenerate edge findings read; not asked.
+                    let apart = |w: VertexId| {
+                        body.vertex(w)
+                            .and_then(|w| distance(joint, w.point()))
+                            .and_then(|d| d.exceeds(allowed * (1.0 + NEAR)))
+                            == Some(true)
+                    };
+                    if !(apart(p) && apart(q)) {
+                        continue;
+                    }
                     let mm = Length::from_mm(allowed);
                     let ids = chain.map(Edge::id);
                     let undecided = |gap, why| Undecided::EdgeAlongChain {

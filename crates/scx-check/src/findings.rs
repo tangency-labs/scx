@@ -320,7 +320,7 @@ pub enum Finding {
     /// `PF2767`): each point of the edge within the allowance of the chain and each point of
     /// the chain within it of the edge (certified one-sided Hausdorff distances), so they
     /// are one edge that the body holds twice, the second copy split at a vertex (a seam's
-    /// end, PF2763's open lens). [`Finding::EdgesWithinCoincidence`] for a chain of one.
+    /// end, PF2763's open lens) proved further than the allowance from both of its ends. [`Finding::EdgesWithinCoincidence`] for a chain of one.
     /// Every scope asks it.
     EdgeAlongChain {
         /// The edge.

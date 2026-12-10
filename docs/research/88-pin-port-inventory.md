@@ -80327,6 +80327,9 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
   - The cut only chooses the pairing. Every point of the edge lies within the larger bound of the chain whatever the cut, so the proof does not rest on the foot.
   - The allowance is the edge's reach plus the narrower of the chain's two reaches. This is the summed-reach rule of `EdgesWithinCoincidence` (PF1801), made conservative over the chain.
   - A straddled or exhausted search is undecided. So is a joint whose foot falls outside the edge.
+  - A chain is asked only when its joint is proved farther than the allowance from both of the edge's vertices, past the `AtAllowance` width (`NEAR`), so only a copy split away from its ends counts.
+    - Without that test, the first CI run found thin triangles and wedges in 8 tests: scx-make screw meeting_turns x3, scx-repair heal and truths, scx-taper drafted_walls, and pin test pt-5ac8e23.
+    - In each one, one chain edge is that face's short end. The face narrows to a vertex there, and the vertex and degenerate edge findings read that.
 - `read_gap` is now shared by `twins` and the new `along`, with no change to `twins`. `scx-step` build.rs treats `EdgeAlongChain` like the other coincidence findings when refusing a body whose extent was kept past (PF2063).
 - **PF2763's body.** Main's union records are now test data for d 1.5e-5 and 1.9e-5, plate first: 12 faces, 27 edges, 19 vertices.
   - Each is found, certified: gaps [1.4998e-5, 1.8404e-5] and [1.8997e-5, 1.9759e-5] against 2e-5.
@@ -80337,13 +80340,20 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
   - Probe: with the torus seam turned to pi or 0.5 rad, the boolean builds 4 faces at d 1.2e-5 to 1.8e-5 (no sliver), so the check was seam-dependent before this change. With the seam at 0, the sliver is found at d 1.2e-5, 1.5e-5 and 1.8e-5. At 2e-5 it is undecided (AtAllowance) at every seam.
   - Under the 12-10 sub-resolution ruling, the sliver (above the resolution) is the right body. The summed allowance is what PF2788 replaces.
   - PF2816 moves the check to max(res, acc1, acc2) and makes the boolean keep above-res slivers at every seam. The test comment names both rows. The boolean is unchanged.
+- **lens-seam-3's witnesses (12-10).** The bodies were built with main-era `lens.rs`; current main refuses the drilled one (LS2-1).
+  - The plain seam-up screw at d 1.5e-5, p+s, gives face F22: E23 (V18 to V13, crevice end to crevice end) along [E32, E34], split at the seam vertex V22.
+  - The radial drill of r 0.1 at pi/2, 3 deep (drill5), d 1.5e-5: p+s keeps F22 again (E23 along [E32, E34]); s+p keeps F14 (E39 along [E7, E20]).
+  - All are certified with nothing undecided, and recorded as test data.
+- **Re-expected, seam_strip_19680 w 2e-5** (`a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut`): the wall left inside the seam is 2e-5 wide. Its edge along the rim, split at the seam, reads `AtAllowance`: undecided, [1.99972e-5, 2.00015e-5] against 2e-5. The wall is above the resolution and stays; PF2816 clears it.
+- The difftest pin case `pt-5ac8e23fc6a594b6` (the pin's own rim-overhang-at-its-seam test, same body as the rim_overhang case) is listed in `checks::KNOWN` as `EdgeAlongChain` under PF2816.
 - Tests (edge_twins.rs):
   - `a_copy_of_a_touching_edge_cut_in_two_is_found_as_a_chain`: the touching blocks' split copy, cut at its middle, is found as a chain, and the uncut copy is never a chain.
   - `primitives_have_even_euler_counts_and_no_twin_edges` now also asserts no chains.
   - `pf2763_s_open_lens_on_a_seam_s_end_is_found_as_an_edge_along_a_chain`: the recorded bodies above.
+  - `pf2763_s_drilled_screw_keeps_its_lens_along_a_chain_in_both_orders`: drill5, both orders.
   - No pin tests: the pin has no such check. No tests removed.
 - scx-check suite 329/329. scx-boolean suite 948/949 before the re-expect; the one failure was the rim_overhang case above, and no other test gained a finding.
-- Cost: Full `check` instructions:u, one pinned core, best of 3, check run minus load-only run, test profile; main 3cdf2cabec vs head:
+- Cost: Full `check` instructions:u, one pinned core, best of 3, check run minus load-only run, test profile, main 3cdf2cabec vs head. Measured before the joint-apart test, which only skips candidates (one distance each):
   - PF2763 seam body: 127.48G / 127.60G, +0.09%
   - pf1770 union: 12.02M / 12.09M, +0.57%
   - elbow_inner_round: -0.09%
