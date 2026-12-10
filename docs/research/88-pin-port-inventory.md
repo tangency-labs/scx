@@ -81505,10 +81505,22 @@ retries: none (the cascade is a proof cascade, ruled 12-10). slow-downs: the cas
   bracket is wider than `zone / 64`, a second search to that width narrows it, and the common
   part of the two brackets is recorded. On 26766#2, eight uses take the second search (2.15 s
   in all, 2.02 s on one traced edge of 26294 knots).
-- **FacesRefused vs main.** Over the offset rig rows (shell/, 09-shells-and-offsets,
-  19685-hole-pattern-in-a-hollow-cone-top, cov-thicken, cov-reverse-normal: 263 rows), with
-  the check skipped, every row matches main's `rig_count.txt`. None refuses
-  `offset_faces_refused`.
+- **FacesRefused withdrawn (PF2850).** f631666723 also refused a pair the general
+  intersector refused (`Undecided::SsiRefused`) in the offset gate, as
+  `OffsetError::FacesRefused`. The offset rig rows (263, check skipped) are unchanged. But
+  seven scx-offset tests that build on main refuse with it:
+  - `pf87_shells` dome inward and outward;
+  - `offset_tube_flare` six thick;
+  - `pin_move_pm1_5c` spheroid bore;
+  - `pin_move_pm1_8c` chord-rounded pipe;
+  - `shell_tight_corner`;
+  - `shell_under_g2_corner`.
+
+  Those tests assert the Full check's findings empty, not its undecided list, so main passes
+  bodies with a pair the intersector refused. 26766#2 does not need the refusal: the
+  standing_off fix alone passes it. The gate change is withdrawn here, and the gate passes
+  such a pair as on main. Row PF2850 (tier S): make the intersector decide those pairs, then
+  make the gate strict and have the seven tests assert nothing is left undecided.
 - **Costs** (test profile with debug assertions, op only with the rig check skipped,
   instructions:u, one core, best of 3):
 

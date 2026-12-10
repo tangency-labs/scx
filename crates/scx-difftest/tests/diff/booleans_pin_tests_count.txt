@@ -741,7 +741,7 @@ pin_tests/pt-8b314a8c7c1bc861#0 built pin=built -
 pin_tests/pt-8b34e70b523a3b29#0 built pin=built -
 pin_tests/pt-8b6ce7a935b91727#0 built pin=built -
 pin_tests/pt-8bc7577174a1e304#0 built pin=built -
-pin_tests/pt-8bd54e39d4d67077#0 input pin=refused open: body record did not open at face 64: pcurve: edge e173: its pcurve is 0.0001583967778767895 to 0.00017107236916998685 mm off its curve, not proved within its reach
+pin_tests/pt-8bd54e39d4d67077#0 input pin=refused open: body record did not open at face 64: pcurve: edge e173: its pcurve is 0.00016672893044697779 to 0.00016685767072435444 mm off its curve, not proved within its reach
 pin_tests/pt-8bd89928f9cc0235#0 built pin=built -
 pin_tests/pt-8be6eb8f7671263f#0 built pin=built -
 pin_tests/pt-8beb46b22acb1a93#0 built pin=built owed=NurbsEdgeFoot

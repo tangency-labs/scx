@@ -17,7 +17,6 @@ use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_ssi::SsiError;
 use scx_surface::OffsetError as SurfaceOffsetError;
 
 use crate::sheets::OffsetSheetsError;
@@ -557,19 +556,6 @@ pub enum OffsetError {
         /// Why the search could not decide the pair.
         why: Why,
     },
-    /// The offset's result could not be shown free of two faces passing through each other:
-    /// the general intersector refused the pair `a`, `b` (faces of the result, lower id first)
-    /// with `cause` (a region it could not resolve, a march that stalled, a span it could not
-    /// certify), so whether they cross is not known. The full check refuses the same pair
-    /// ([`scx_check::Undecided::SsiRefused`]); the gate passed it before (row PF2795).
-    FacesRefused {
-        /// The lower face of the result.
-        a: FaceId,
-        /// The higher face of the result.
-        b: FaceId,
-        /// The intersector's refusal.
-        cause: SsiError,
-    },
     /// A stage the executive builds on failed for a reason the offset does not name (the
     /// replacement's refusal or defect). A context frame: the cause through
     /// [`std::error::Error::source`].
@@ -737,7 +723,6 @@ impl OffsetError {
                 ErrorKind::Unsupported
             }
             Self::Exhausted | Self::FacesUndecided { .. } => ErrorKind::Exhausted,
-            Self::FacesRefused { cause, .. } => cause.kind(),
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -774,7 +759,6 @@ impl OffsetError {
             Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
             Self::FacesUndecided { .. } => "offset_faces_undecided",
-            Self::FacesRefused { .. } => "offset_faces_refused",
             Self::Local(_) => "offset_local",
             Self::Round(_) => "offset_round",
             Self::Reblend(_) => "offset_reblend",
@@ -817,10 +801,6 @@ impl fmt::Display for OffsetError {
                     Why::TangentCorner { .. } => "they are tangent at a corner they share",
                     _ => "the search could not settle it",
                 }
-            ),
-            Self::FacesRefused { a, b, cause } => write!(
-                f,
-                "faces {a} and {b} of the offset could not be shown not to cross: {cause}"
             ),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
             Self::Stopped => f.write_str("stopped"),
@@ -891,7 +871,6 @@ impl std::error::Error for OffsetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Faces(e) => Some(e),
-            Self::FacesRefused { cause, .. } => Some(cause),
             Self::Local(e) => Some(e),
             Self::Round(e) | Self::Reblend(e) => Some(e),
             Self::Boolean(e) => Some(e),
