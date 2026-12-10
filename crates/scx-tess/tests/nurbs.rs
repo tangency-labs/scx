@@ -29,7 +29,10 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessError, TessSpec, tessellate};
+use scx_tess::{
+    EdgeIndex, EdgeSampler, Mesh, TessError, TessRefusal, TessSpec, edge_id, sample_edge,
+    tessellate,
+};
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::mesh as oracle;
 
@@ -627,4 +630,46 @@ fn a_sampled_display_mesh_across_a_nurbs_seam_is_closed() {
             }
         }
     }
+}
+
+#[test]
+fn a_sampler_shares_a_nurbs_face_grid_and_gives_each_edge_its_own_samples() {
+    // Every edge of the bumped block's NURBS top reads the top's grid: the sampler builds it
+    // once and gives each edge what `sample_edge` gives it alone, charged the same (PF2649).
+    let (body, top) = bumped();
+    let mut asked = spec(0.01);
+    asked = asked.with_angle(0.3).unwrap();
+    let sampler = EdgeSampler::new(&body, &asked).unwrap();
+    let stop = Stop::new();
+    let mut on_top = 0;
+    for e in body.edges() {
+        on_top += usize::from(e.uses().any(|u| u.face().id() == top));
+        let (mut alone, mut shared) = (Budget::unlimited(), Budget::unlimited());
+        let a = sample_edge(e, &asked, &mut alone, &stop).unwrap();
+        let b = sampler.sample(e.id(), &mut shared, &stop).unwrap();
+        assert_eq!(a.params(), b.params());
+        assert_eq!(a.points(), b.points());
+        assert_eq!(a.chord(), b.chord());
+        assert_eq!(alone.used(), shared.used());
+    }
+    assert_eq!(on_top, 4);
+    // an id past the body's edges is refused by name
+    let past = edge_id(EdgeIndex::new(u32::try_from(body.edge_slots()).unwrap()));
+    let e = sampler
+        .sample(past, &mut Budget::unlimited(), &stop)
+        .unwrap_err();
+    assert_eq!(e.name(), "no_edge");
+    assert_eq!(
+        e,
+        TessError::Refused(TessRefusal::NoEdge {
+            edge: scx_tess::edge_index(past)
+        })
+    );
+    // a spec of another resolution is refused before any edge is read
+    let coarse = Resolution::new(Length::from_mm(1e-3)).unwrap();
+    let other = TessSpec::new(Length::from_mm(0.01), coarse).unwrap();
+    assert!(matches!(
+        EdgeSampler::new(&body, &other),
+        Err(TessError::Refused(TessRefusal::Resolution { .. }))
+    ));
 }

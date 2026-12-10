@@ -50,6 +50,9 @@
 //! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
 //!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577); and a cone on
 //!   the screw's axis, the same way (row PF2616);
+//! - two procedural revolutions on one axis whose faces turn through apart angles, with
+//!   planar generators: only the shared pole on the axis, tangent (`axis_touch.rs`, row
+//!   PF2641);
 //! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
 //!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
 //! - two tubes of one radius whose centre lines touch (a ring torus and a cylinder on a
@@ -142,6 +145,7 @@
 //! [`Closed::General`]: the overlap of their latitude and longitude patches is no rectangle
 //! of either's uv.
 
+mod axis_touch;
 mod band;
 mod bend;
 mod clip;
@@ -474,6 +478,10 @@ pub fn intersect(
             .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
             .or_else(|| screw_meridian::meridian_pair(x, ae, y, be, tol.mm()))
+            // Revolutions on one axis turned through apart angles, touching at a shared pole
+            // (row PF2641, a bend's two sides past its axis). perf: a definition match and an
+            // axis test per procedural pair; the generators' control points where on one axis.
+            .or_else(|| axis_touch::apart(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
