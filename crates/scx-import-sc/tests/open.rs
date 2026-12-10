@@ -14,7 +14,7 @@
 mod common;
 
 use common::fixtures::*;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{
     Brep, Document, Entity, FinishCause, GeometryCause, OrientationCause, PcurveWriteError,
 };
@@ -22,7 +22,7 @@ use scx_import_sc::build::BuildCause;
 use scx_import_sc::record::{self, Loop, Region, Site, StructureCause};
 use scx_import_sc::{OpenCause, OpenError, Opened, Trust, open};
 use scx_mass::{MassSpec, RelAccuracy, mass};
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 
@@ -273,7 +273,7 @@ fn cone() -> record::Brep {
 #[test]
 fn a_walls_unread_piece_at_its_apex_is_recorded() {
     let o = opened(&cone(), Trust::Exact).unwrap();
-    assert_eq!(o.owed, [(0, scx_num::cert::Owed::SingularPiece)]);
+    assert_eq!(o.owed, [(0, Owed::SingularPiece)]);
     // A wall clear of the cone's apex owes nothing.
     let o = opened(&cylinder(1.0, 1.0), Trust::Exact).unwrap();
     assert!(o.owed.is_empty(), "{:?}", o.owed);
@@ -448,6 +448,97 @@ fn a_trim_within_its_edges_reach_plus_the_faces_tolerance_opens_as_written() {
         ),
         "{e:?}"
     );
+}
+
+/// [`opened`] under `proofs` (the caller's `cx.settings.proofs`).
+fn opened_under(r: &record::Brep, trust: Trust, proofs: Proofs) -> Result<Opened, OpenError> {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    open(r, trust, &mut cx)
+}
+
+/// The bounds (mm) of the uses of `o`'s body recorded `Deferred { PcurveEdgeGap }`, or certified.
+fn use_bounds(o: &Opened, deferred: bool) -> Vec<f64> {
+    o.body
+        .faces()
+        .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+        .filter_map(|u| u.bound.as_ref())
+        .filter(|b| {
+            if deferred {
+                b.basis
+                    == (Basis::Deferred {
+                        owed: Owed::PcurveEdgeGap,
+                    })
+            } else {
+                matches!(b.basis, Basis::Certified(_))
+            }
+        })
+        .map(|b| b.acc.length().mm())
+        .collect()
+}
+
+/// PF2828: opening a record exactly takes the caller's proofs to its fitting writer, as the
+/// Boolean's imprint does (PF2481). Under [`Proofs::Defer`] a kept trim of a spline face seen at
+/// most `s` off its edge, `2 s` within its tube (the edge's reach plus the face's tolerance),
+/// states `2 s` recorded `Deferred { PcurveEdgeGap }`; under Prove the same trim records its
+/// certified gap. A trim seen nearer its tube is searched as under Prove, so the one past its
+/// tube is refused `PastReach` alike. A heal repairs on the gap it finds, so it proves under
+/// Defer too.
+#[test]
+fn an_exact_open_under_defer_states_a_kept_trims_gap_and_a_heal_proves_it() {
+    let (by, t) = (5e-5, 1.6e-4);
+    let r = bowed_trim_within(by, t);
+
+    let proved = opened_under(&r, Trust::Exact, Proofs::Prove).unwrap();
+    assert!(use_bounds(&proved, true).is_empty());
+    let certified = use_bounds(&proved, false);
+    assert!(
+        certified
+            .iter()
+            .any(|&g| g >= by && g <= by * (1.0 + 1.0 / 64.0)),
+        "{certified:?}"
+    );
+
+    let fast = opened_under(&r, Trust::Exact, Proofs::Defer).unwrap();
+    // seen at 16 points a span, the nearest 1/32 of the span from the bow's middle; the
+    // straight trim on its edge states the 0 it saw (a sample proves no exactness)
+    let mut stated = use_bounds(&fast, true);
+    stated.sort_by(f64::total_cmp);
+    assert!(
+        matches!(stated[..], [0.0, s] if s >= by && s <= 2.0 * by && s <= t),
+        "{stated:?}"
+    );
+    assert!(use_bounds(&fast, false).iter().all(|&g| g < by), "{fast:?}");
+    assert!(fast.report.raised.is_empty(), "{:?}", fast.report.raised);
+    // the same body, only its bound stated
+    let ((_, a), (_, b)) = (measures(&fast.body), measures(&proved.body));
+    near(a, b, 1e-12, "area");
+
+    let healed = opened_under(&r, Trust::Heal, Proofs::Defer).unwrap();
+    assert!(use_bounds(&healed, true).is_empty());
+    assert_eq!(use_bounds(&healed, false), certified);
+
+    // 1e-4 off: `2 s` past the tube (1.6e-4), so searched, and taken with its certified gap
+    let near = opened_under(&bowed_trim_within(1e-4, t), Trust::Exact, Proofs::Defer).unwrap();
+    assert!(use_bounds(&near, true).iter().all(|&g| g == 0.0));
+    assert!(
+        use_bounds(&near, false)
+            .iter()
+            .any(|&g| g >= 1e-4 && g <= t),
+        "{near:?}"
+    );
+    for (off, proofs) in [(2e-4, Proofs::Prove), (2e-4, Proofs::Defer)] {
+        let e = opened_under(&bowed_trim_within(off, t), Trust::Exact, proofs).unwrap_err();
+        assert!(
+            matches!(
+                e.cause,
+                OpenCause::Build(BuildCause::Pcurve(PcurveWriteError::PastReach { .. }))
+            ),
+            "{proofs:?}: {e:?}"
+        );
+    }
 }
 
 /// PF2240 (the #17595 cube's edge e1, 3.3e-3 off its spline face, past its tolerance plus the

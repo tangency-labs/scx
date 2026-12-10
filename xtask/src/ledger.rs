@@ -418,14 +418,15 @@ impl<'a> Visit<'a> for Scan {
         self.deferring(|s| visit::visit_expr_struct(s, e));
     }
 
-    /// `cx.defer(Owed::X)` (a receiver named `cx`, or a field `.cx`): a deferred site.
+    /// `cx.defer(Owed::X)` or `cx.defer_at(Owed::X, at)` (a receiver named `cx`, or a field
+    /// `.cx`): a deferred site.
     fn visit_expr_method_call(&mut self, m: &'a syn::ExprMethodCall) {
         let on_cx = match &*m.receiver {
             syn::Expr::Path(p) => p.path.is_ident("cx"),
             syn::Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "cx"),
             _ => false,
         };
-        if m.method == "defer" && on_cx {
+        if (m.method == "defer" || m.method == "defer_at") && on_cx {
             self.visit_expr(&m.receiver);
             self.deferring(|s| {
                 for a in &m.args {

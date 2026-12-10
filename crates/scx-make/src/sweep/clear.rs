@@ -32,6 +32,22 @@
 //!   second's end) within a box of diameter `D` and curvature at most `kappa`, a point of a
 //!   section there is within `R + D` of every point of it, so `h` is strictly monotone and has
 //!   one zero while `kappa (R + D) < a`: sections there do not meet. This covers the part of the path the fold rule already holds together.
+//! - **Bent window** (PF2825; the whole path in one plane of unit normal `B`). The local
+//!   rule's `R + D` lets through only a sliver of path near the fold limit. In a plane the
+//!   frame turns about `B` with the tangent (`n' = kappa B x n`, `kappa` signed), so `c = B .
+//!   n`, a point's height `z = B . (X - p)`, `o = n . (c - p)` and `beta = (B x n) . t` stay
+//!   put, and `f(s) = (B x n) . (X - p(s))` has `f' = kappa (c z - o - h) - beta`: `f` is
+//!   linear in `s` but for `e Phi` (`e = c z - o`, `Phi` the tangent's turn) and the integral
+//!   of `kappa h`. Should `X` lie on the sections at `s1 < s2`, `h(s1) = h(s2) = 0`, `|f| <= R`
+//!   at both, and `h' = kappa f - n . t` must vanish or change sign between them. Between,
+//!   `f` is within `|e| kappa L / 2 + kappa H L / 2` of the chord of its end values, with `|h|
+//!   <= H = (kappa (R + L) + a) L / 2`, `L` the stretch's length. So no two sections of a
+//!   stretch meet while `kappa (R + |e| kappa L / 2 + kappa (kappa (R + L) + a) L^2 / 4) <
+//!   a`: the window grows as the square root of the margin `1 - kappa R / a`, not as the
+//!   margin. Read where every hull point lies within rounding of one plane; a span's pieces
+//!   there read their normal in closed form (its start's turned as far as the tangent turns,
+//!   off the skin's own end frame by its `slack`) and turn at most `kappa` times their
+//!   control polygon's length, where the planes rule then holds them apart.
 //! - **Apart** (the balls). Sections in the balls of radius `R` about points of two boxes more
 //!   than `2 R` (and the zone) apart do not meet.
 //! - **Planes apart.** A section of the second part misses the plane of every section of the
@@ -109,6 +125,17 @@ struct Stretch {
     /// The path piece it lies on, where that piece is a line or an arc of under a whole turn
     /// (module docs, "One exact piece").
     exact: Option<usize>,
+    /// The most its length can be (mm): a line's and an arc's own, a span's control polygon's.
+    length: f64,
+    /// A span's normal at its end (its next station's), for the planar turn's slack.
+    to: Option<Vec3>,
+    /// Where the whole path lies in one plane: its unit normal, about which the frame turns
+    /// with the tangent (module docs, "Bent window"); a span's pieces read their normal there
+    /// in closed form, within `slack` radians.
+    bend: Option<UnitVec3>,
+    /// How far the span's end station's normal lies from its start's turned with the tangent
+    /// in the plane `bend` (radians; the skin's frames against the closed form).
+    slack: f64,
 }
 
 /// The sections a profile sweeps, for [`Stretches::clear_of_itself`].
@@ -152,6 +179,10 @@ impl Stretches {
             turn: slack,
             kappa: 0.0,
             exact: Some(piece),
+            length: (b - a).length() * (1.0 + gamma(4)),
+            to: None,
+            bend: None,
+            slack: 0.0,
         });
     }
 
@@ -197,18 +228,23 @@ impl Stretches {
                 turn: step.abs() + slack,
                 kappa,
                 exact,
+                length: radius * step.abs() * (1.0 + gamma(8)),
+                to: None,
+                bend: None,
+                slack: 0.0,
             });
         }
     }
 
     /// A rational Bezier span by its homogeneous control points (2 to [`MOST_CTRL`], positive
-    /// weights), the normal `normal` at its start within `turn` radians over it, its curvature
-    /// at most `kappa`. `None` (nothing pushed) for a span out of that range.
+    /// weights), the carried plane's unit normal `from` at its start and `to` at its end (its
+    /// stations' frames), its curvature at most `kappa`. The normal turns over it at most
+    /// `kappa` times its length, or as far as `to` where that is farther. `None` (nothing
+    /// pushed) for a span out of that range.
     pub fn span(
         &mut self,
         ctrl: &[H],
-        normal: Vec3,
-        turn: f64,
+        (from, to): (Vec3, Vec3),
         kappa: f64,
         at: [f64; 2],
     ) -> Option<()> {
@@ -219,16 +255,19 @@ impl Stretches {
         }
         let mut h = [[0.0; 4]; MOST_CTRL];
         h.get_mut(..ctrl.len())?.copy_from_slice(ctrl);
+        let n = ctrl.len() - 1;
+        let length = polygon(n, &h);
         self.list.push(Stretch {
-            course: Course::Span {
-                n: ctrl.len() - 1,
-                h,
-            },
+            course: Course::Span { n, h },
             at,
-            normal,
-            turn,
+            normal: from,
+            turn: (kappa * length).max(angle(from, to)),
             kappa,
             exact: None,
+            length,
+            to: Some(to),
+            bend: None,
+            slack: 0.0,
         });
         Some(())
     }
@@ -240,20 +279,88 @@ impl Stretches {
     ///
     /// [`Refusal::MeetsItself`] for two parts of the path not proved apart.
     pub fn clear_of_itself(&self, sections: &Sections, zone: f64) -> Result<(), Refusal> {
-        if self.list.is_empty() {
+        let Some(first) = self.list.first() else {
             return Ok(());
+        };
+        // perf: the plane test and the bent window's reads cost an exact back-loop's refusal
+        // 11.4K instructions over 1.24M (0.9%; PF2825, research 88)
+        let bend = self.plane();
+        let mut list = self.list.clone();
+        if let Some(axis) = bend {
+            for s in &mut list {
+                s.bend_in(axis);
+            }
         }
-        let tree = Tree::new(&self.list);
+        let tree = Tree::new(&list);
         let guard = Guard {
             tree: &tree,
-            leaves: &self.list,
+            leaves: &list,
             reach: sections.reach,
             off: sections.off.abs(),
             lean: sections.lean,
             zone,
             least: sections.reach / LEAST,
+            bend: bend.is_some(),
+            // the carried point's height off the plane and the plane's offset (module docs,
+            // "Bent window"): `B . n` is the start's all along
+            drift: bend.map_or(0.0, |axis| {
+                (axis.as_vec().dot(first.normal).abs() * sections.reach + sections.off.abs())
+                    * (1.0 + gamma(8))
+            }),
         };
         guard.settle()
+    }
+
+    /// The unit normal of the plane the whole path lies in (within rounding), where it does
+    /// and bends somewhere; `None` otherwise (module docs, "Bent window").
+    fn plane(&self) -> Option<UnitVec3> {
+        let mut axis = None;
+        let mut scale = 0.0_f64;
+        let mut origin = None;
+        for s in &self.list {
+            let (pts, count) = s.hull();
+            for p in pts.iter().take(count) {
+                scale = scale.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+                origin.get_or_insert(*p);
+            }
+            if axis.is_some() {
+                continue;
+            }
+            axis = match s.course {
+                Course::Line { .. } => None,
+                Course::Arc { axis, .. } => Some(axis),
+                Course::Span { n, h } => {
+                    // the widest cross of two chords from the first point
+                    let pts: Vec<Point3> = points(n, &h).collect();
+                    let base = *pts.first()?;
+                    let mut best = Vec3::ZERO;
+                    for (i, &p) in pts.iter().enumerate() {
+                        for &q in pts.iter().skip(i + 1) {
+                            let c = (p - base).cross(q - base);
+                            if c.length_squared() > best.length_squared() {
+                                best = c;
+                            }
+                        }
+                    }
+                    best.normalized()
+                }
+            };
+        }
+        let (axis, origin) = (axis?, origin?);
+        let k = axis.as_vec();
+        let flat = gamma(64) * scale;
+        let lies = self.list.iter().all(|s| {
+            let (pts, count) = s.hull();
+            let on = pts
+                .iter()
+                .take(count)
+                .all(|p| k.dot(*p - origin).abs() <= flat);
+            on && match s.course {
+                Course::Arc { axis: a, .. } => a.as_vec().cross(k).length() <= gamma(64),
+                _ => true,
+            }
+        });
+        lies.then_some(axis)
     }
 }
 
@@ -361,6 +468,25 @@ impl Aabb {
 }
 
 impl Stretch {
+    /// The stretch read in the path's plane of unit normal `axis` (module docs, "Bent
+    /// window"): a span's frame then turns with its tangent, off the closed form by its end
+    /// station's normal against its start's turned as far as the tangent. Left as it is where
+    /// the tangent may turn a quarter turn or more over it, or does not show.
+    fn bend_in(&mut self, axis: UnitVec3) {
+        let (Course::Span { n, h }, Some(to)) = (self.course, self.to) else {
+            return;
+        };
+        if self.kappa * self.length >= core::f64::consts::FRAC_PI_2 {
+            return;
+        }
+        let (Some((t0, e0)), Some((t1, e1))) = (start_tangent(n, &h), end_tangent(n, &h)) else {
+            return;
+        };
+        let turned = Rotation::about(axis, signed(axis, t0, t1)).apply(self.normal);
+        self.bend = Some(axis);
+        self.slack = angle(turned, to) + e0 + e1 + gamma(16);
+    }
+
     /// Points whose convex hull holds the stretch.
     fn hull(&self) -> ([Point3; MOST_CTRL], usize) {
         let mut out = [Point3::ORIGIN; MOST_CTRL];
@@ -396,6 +522,27 @@ impl Stretch {
         (out, count)
     }
 
+    /// The interval of `n . (q - p)` over `p` on this stretch and `q` on `other`, by their
+    /// hulls' points (rounded outward).
+    fn across(&self, other: &Self, n: Vec3) -> (f64, f64) {
+        let span = |s: &Self| {
+            let (pts, count) = s.hull();
+            let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+            for p in pts.iter().take(count) {
+                let v = n.dot(p.to_vec());
+                lo = lo.min(v);
+                hi = hi.max(v);
+                size = size.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+            }
+            (lo, hi, size)
+        };
+        let (plo, phi, ps) = span(self);
+        let (qlo, qhi, qs) = span(other);
+        // the hulls' own rounding (as `bbox`), the dot products' and the difference's
+        let err = gamma(48) * (n.x.abs() + n.y.abs() + n.z.abs()) * (ps + qs);
+        (qlo - phi - err, qhi - plo + err)
+    }
+
     fn bbox(&self) -> Aabb {
         let (pts, n) = self.hull();
         let mut b = Aabb::EMPTY;
@@ -413,7 +560,7 @@ impl Stretch {
     /// where that is known in closed form (an arc's).
     fn sub(&self, t0: f64, t1: f64) -> Self {
         let share = t1 - t0;
-        let (course, normal, turn) = match self.course {
+        let (course, normal, turn, length) = match self.course {
             Course::Line { a, b } => (
                 Course::Line {
                     a: a.lerp(b, t0),
@@ -421,6 +568,7 @@ impl Stretch {
                 },
                 self.normal,
                 self.turn,
+                self.length * share * (1.0 + gamma(4)),
             ),
             Course::Arc {
                 centre,
@@ -439,14 +587,32 @@ impl Stretch {
                     turned.apply(self.normal),
                     // the slack past the arc's own angle stays; its angle shrinks
                     (self.turn - angle.abs() * (1.0 - share)).max(0.0),
+                    self.length * share * (1.0 + gamma(4)),
                 )
             }
             Course::Span { n, h } => {
-                // the part before `t1`, then its part after `t0 / t1`; a span's piece keeps the
-                // whole span's turn bound
+                // the part before `t1`, then its part after `t0 / t1`
                 let (head, _) = split(n, &h, t1);
                 let (_, tail) = split(n, &head, if t1 > 0.0 { t0 / t1 } else { 0.0 });
-                (Course::Span { n, h: tail }, self.normal, self.turn)
+                let length = polygon(n, &tail);
+                // in a plane, the frame turns with the tangent (module docs, "Bent window"):
+                // the piece's normal is the start's turned as far as the tangent, and it turns
+                // over the piece at most its curvature times its length; else the piece keeps
+                // the whole span's turn bound
+                let planar = self.bend.and_then(|axis| {
+                    let (t_start, e0) = start_tangent(n, &h)?;
+                    let (t_here, e1) = start_tangent(n, &tail)?;
+                    let phi = signed(axis, t_start, t_here);
+                    let turn =
+                        self.kappa * length * (1.0 + gamma(8)) + self.slack + e0 + e1 + gamma(16);
+                    Some((Rotation::about(axis, phi).apply(self.normal), turn))
+                });
+                match planar {
+                    Some((normal, turn)) if turn < self.turn => {
+                        (Course::Span { n, h: tail }, normal, turn, length)
+                    }
+                    _ => (Course::Span { n, h: tail }, self.normal, self.turn, length),
+                }
             }
         };
         let at = |t: f64| self.at[0] + (self.at[1] - self.at[0]) * t;
@@ -455,9 +621,70 @@ impl Stretch {
             at: [at(t0), at(t1)],
             normal,
             turn,
+            length,
+            to: None,
             ..*self
         }
     }
+}
+
+/// The span's control points `h` (degree `n`) as points.
+fn points(n: usize, h: &[H; MOST_CTRL]) -> impl Iterator<Item = Point3> + '_ {
+    h.iter()
+        .take(n + 1)
+        .map(|q| Point3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]))
+}
+
+/// The length of the span's control polygon, rounded up: at least the span's length (de
+/// Casteljau's points cut its corners, positive weights or not).
+fn polygon(n: usize, h: &[H; MOST_CTRL]) -> f64 {
+    let pts: Vec<Point3> = points(n, h).collect();
+    let sum: f64 = pts
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => a.distance(*b),
+            _ => 0.0,
+        })
+        .sum();
+    sum * (1.0 + gamma(n + 8))
+}
+
+/// The span's tangent direction at its start (the first control point apart from the first,
+/// less it), and how far its direction may be off by rounding (radians). `None` for a span
+/// of one point.
+fn start_tangent(n: usize, h: &[H; MOST_CTRL]) -> Option<(Vec3, f64)> {
+    let mut pts = points(n, h);
+    let first = pts.next()?;
+    let mut scale = first.x.abs().max(first.y.abs()).max(first.z.abs());
+    for q in pts {
+        scale = scale.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+        let d = q - first;
+        let len = d.length();
+        if len > 0.0 {
+            // the split points' and the quotients' rounding, against the chord's length
+            return Some((d, gamma(64) * scale / len));
+        }
+    }
+    None
+}
+
+/// The span's tangent direction at its end, as [`start_tangent`].
+fn end_tangent(n: usize, h: &[H; MOST_CTRL]) -> Option<(Vec3, f64)> {
+    let mut back = [[0.0; 4]; MOST_CTRL];
+    for (o, q) in back.iter_mut().zip(h.iter().take(n + 1).rev()) {
+        *o = *q;
+    }
+    start_tangent(n, &back).map(|(d, e)| (-d, e))
+}
+
+/// The angle between two vectors (radians, `0` to `pi`).
+fn angle(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b))
+}
+
+/// The signed angle (right-handed about the unit `axis`) from `a` to `b`, both square to it.
+fn signed(axis: UnitVec3, a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(axis.as_vec().dot(a.cross(b)), a.dot(b))
 }
 
 /// The span `h` (degree `n`) split at the parameter `x`: the part before and the part after
@@ -509,6 +736,8 @@ struct Tree {
     /// `boxes[j][i]`, `kappas[j][i]`: over leaves `i .. i + 2^j`.
     boxes: Vec<Vec<Aabb>>,
     kappas: Vec<Vec<f64>>,
+    /// `before[i]`: the most the leaves before leaf `i` are long, together.
+    before: Vec<f64>,
 }
 
 impl Tree {
@@ -541,10 +770,29 @@ impl Tree {
             kappas.push(nk);
             width *= 2;
         }
+        let mut before = Vec::with_capacity(leaves.len() + 1);
+        let mut sum = 0.0_f64;
+        before.push(sum);
+        for s in leaves {
+            sum += s.length;
+            before.push(sum);
+        }
         Self {
             nodes,
             boxes,
             kappas,
+            before,
+        }
+    }
+
+    /// The most leaves `lo..hi` are long, together.
+    fn length(&self, lo: usize, hi: usize) -> f64 {
+        let k = self.before.len() + 4;
+        match (self.before.get(lo), self.before.get(hi)) {
+            // each sum is off by at most gamma(count) of itself, and `a <= b`
+            (Some(a), Some(b)) if hi > lo => ((b - a) + 2.0 * gamma(k) * b) * (1.0 + gamma(2)),
+            (Some(_), Some(_)) => 0.0,
+            _ => f64::INFINITY,
         }
     }
 
@@ -629,6 +877,11 @@ struct Guard<'a> {
     lean: f64,
     zone: f64,
     least: f64,
+    /// Whether the whole path lies in one plane (module docs, "Bent window").
+    bend: bool,
+    /// The most `|e|` there: the carried point's height off the plane times `|B . n|`, plus
+    /// the profile plane's offset from the path's start.
+    drift: f64,
 }
 
 impl Guard<'_> {
@@ -733,7 +986,52 @@ impl Guard<'_> {
             }
             b
         };
-        kappa * (self.reach + bbox.diameter()) * (1.0 + gamma(8)) < self.lean
+        if kappa * (self.reach + bbox.diameter()) * (1.0 + gamma(8)) < self.lean {
+            return true;
+        }
+        self.bend && self.bent(kappa, self.length(p, q))
+    }
+
+    /// The most the path from the start of `p` to the end of `q` is long (as [`Guard::local`]
+    /// reads its box).
+    fn length(&self, p: &Read, q: &Read) -> f64 {
+        let leaf = |i: usize, t0: f64, t1: f64| {
+            self.leaves
+                .get(i)
+                .map_or(f64::INFINITY, |s| s.sub(t0, t1).length)
+        };
+        if core::ptr::eq(p, q) {
+            return match p.t {
+                Some(t) => leaf(p.lo, t[0], t[1]),
+                None => self.tree.length(p.lo, p.hi),
+            };
+        }
+        if let (Some(tp), Some(tq)) = (p.t, q.t)
+            && p.lo == q.lo
+        {
+            return leaf(p.lo, tp[0], tq[1]);
+        }
+        let (mut lo, mut hi, mut sum) = (p.lo, q.hi, 0.0);
+        if let Some(tp) = p.t {
+            sum += leaf(p.lo, tp[0], 1.0);
+            lo += 1;
+        }
+        if let Some(tq) = q.t {
+            sum += leaf(q.lo, 0.0, tq[1]);
+            hi -= 1;
+        }
+        if lo < hi {
+            sum += self.tree.length(lo, hi);
+        }
+        sum * (1.0 + gamma(2))
+    }
+
+    /// Whether, the whole path lying in one plane, sections over a stretch of it `len` long
+    /// at most, its curvature at most `kappa`, cannot meet (module docs, "Bent window").
+    fn bent(&self, kappa: f64, len: f64) -> bool {
+        let (k, l, a, r) = (kappa, len, self.lean, self.reach);
+        let most = r + self.drift * k * l * 0.5 + k * (k * (r + l) + a) * l * l * 0.25;
+        k * most * (1.0 + gamma(16)) < a
     }
 
     /// Whether every section over `a` misses the plane of every section over `b`, or the
@@ -755,13 +1053,16 @@ impl Guard<'_> {
             1.0 - fmath::cos(psi)
         };
         let slack = (self.reach * sin + self.off * omc) * (1.0 + gamma(8)) + self.zone;
-        let side = |s: &Stretch, from: &Aabb, to: &Aabb| {
+        let side = |s: &Stretch, from: &Aabb, (other, to): (&Stretch, &Aabb)| {
             let (lo, hi, far) = from.across(to, s.normal);
+            // the hulls' points read along the normal are tighter than the boxes'
+            let (hlo, hhi) = s.across(other, s.normal);
+            let (lo, hi) = (lo.max(hlo), hi.min(hhi));
             let wobble =
                 far * 2.0 * fmath::sin(0.5 * s.turn.min(core::f64::consts::PI)) * (1.0 + gamma(8));
             lo - wobble > slack || hi + wobble < -slack
         };
-        side(sa, ba, bb) || side(sb, bb, ba)
+        side(sa, ba, (sb, bb)) || side(sb, bb, (sa, ba))
     }
 
     fn refuse(&self, p: &Read, q: &Read) -> Refusal {

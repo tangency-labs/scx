@@ -14,11 +14,22 @@
 //! (1999), §3: the offset of a surface of revolution is a surface of revolution).
 //!
 //! **The meridian.** `g~` is a planar curve offset. It is fitted by FT3's certified fit
-//! ([`fit_within`], within a tenth of the asked bound, as the pin's) at the same
+//! ([`fit_within`](scx_nurbs::fit::fit_within), within a tenth of the asked bound, as the pin's) at the same
 //! parameter (so the surface's `uv` and every pcurve carry over unchanged), each end held
 //! along `g'` there, the direction of `g~'` ([`Fold`]), so a pole stays square to the axis
 //! and two meridians that met with one tangent still do. At a pole
 //! the source's point is put exactly on the axis.
+//!
+//! **Under `Proofs::Defer`** (research 99, row PF2826) the meridian's fit is
+//! [`fit_within_under`]'s: the same search, each span's certificate replaced by its sampled
+//! estimate, so the meridian's knots may differ and its distance from the exact offset is an
+//! estimate ([`RevolvedOffset::deferred`]). It is a refinement only: a search that ends past
+//! its aim refuses ([`RevolvedError::NotWithin`]) in both modes, and every regularity check
+//! below is proved in both. The surface built is a revolution of the fitted meridian, whose
+//! net is certified against that revolution either way; the fit's distance from the exact
+//! offset is carried by no surface or record (research 99 §9.2 says otherwise for
+//! revolutions: it holds for `Definition::Offset`, not here), so the caller notes the
+//! deferral on the face it builds.
 //!
 //! **Regularity, certified** (the checks below run before the fit; nothing is sampled):
 //!
@@ -80,12 +91,13 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
@@ -126,8 +138,15 @@ pub struct RevolvedOffset {
     pub origin: Point3,
     /// The axis: `u` turns right-handed about it.
     pub axis: Vec3,
-    /// The bound of the gap between the surface and the exact offset at the same `uv`.
+    /// The bound of the gap between the surface and the exact offset at the same `uv`; under
+    /// [`Proofs::Defer`] the meridian fit's part of it is the fit's sampled estimate, not a
+    /// bound ([`Self::deferred`]).
     pub bound: f64,
+    /// `None` where the meridian's fit is certified ([`Proofs::Prove`]); under
+    /// [`Proofs::Defer`] the basis its estimate carries, [`Basis::Deferred`] owing
+    /// [`scx_num::cert::Owed::FitWithin`] (module docs, "Under `Proofs::Defer`"). A caller
+    /// that holds the operation's context notes it on the face it builds (row PF2826).
+    pub deferred: Option<Basis>,
 }
 
 /// Why a revolution's offset is not built ([`offset_revolved`]). Errors follow research 62
@@ -287,6 +306,9 @@ impl std::error::Error for RevolvedError {
 /// `v`).
 ///
 /// The work charged is one unit per piece of the regularity checks plus the fit's.
+/// `proofs` is the caller's: under [`Proofs::Defer`] the meridian's fit takes its sampled
+/// estimate in place of each span's certificate ([`RevolvedOffset::deferred`]); every check
+/// before it is proved in both modes.
 ///
 /// # Errors
 ///
@@ -297,17 +319,20 @@ pub fn offset_revolved(
     surface: &Surface,
     d: f64,
     within: f64,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RevolvedOffset>, RevolvedError> {
     match surface {
         Surface::Procedural(p) => match p.definition() {
-            Definition::Revolution(r) => revolution_offset(r, d, within, budget, stop).map(Some),
+            Definition::Revolution(r) => {
+                revolution_offset(r, d, within, proofs, budget, stop).map(Some)
+            }
             _ => Ok(None),
         },
         Surface::Nurbs(n) => {
             if let Some(r) = NurbsRevolution::of(n) {
-                return r.offset(n, d, within, budget, stop).map(Some);
+                return r.offset(n, d, within, proofs, budget, stop).map(Some);
             }
             // A net whose turn runs along `v` (the pin's `swap_uv`; `derive_revolution` reads
             // `u`, then `v`): read swapped, whose normal is the other way, so offset by `-d`,
@@ -315,7 +340,7 @@ pub fn offset_revolved(
             // loosened or asked again.
             let t = n.swapped();
             match NurbsRevolution::of(&t) {
-                Some(r) => r.offset(&t, -d, within, budget, stop).map(|o| {
+                Some(r) => r.offset(&t, -d, within, proofs, budget, stop).map(|o| {
                     Some(RevolvedOffset {
                         surface: match o.surface {
                             Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
@@ -492,11 +517,12 @@ pub(crate) fn revolution_offset(
     r: &Revolution,
     d: f64,
     within: f64,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RevolvedOffset, RevolvedError> {
     let meridian = Meridian::new(r, d)?;
-    let (curve, bound) = meridian.fitted(within, budget, stop)?;
+    let (curve, bound, deferred) = meridian.fitted(within, proofs, budget, stop)?;
     let curve = Arc::new(curve);
     let made = Revolution::new(
         &Curve::Nurbs(Arc::clone(&curve)),
@@ -512,6 +538,7 @@ pub(crate) fn revolution_offset(
         origin: r.origin,
         axis: r.axis.as_vec(),
         bound,
+        deferred,
     })
 }
 
@@ -729,13 +756,15 @@ impl<'a> Meridian<'a> {
         }
     }
 
-    /// The fitted meridian and its bound, regularity checked first.
+    /// The fitted meridian, its bound (its estimate under [`Proofs::Defer`]) and the basis
+    /// of a deferred fit, regularity checked first (proved in both modes).
     fn fitted(
         &self,
         within: f64,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(NurbsCurve<3>, f64), RevolvedError> {
+    ) -> Result<(NurbsCurve<3>, f64, Option<Basis>), RevolvedError> {
         self.regular(within, budget, stop)?;
         let range = self.range;
         let start = self.slope(range.min(), Approach::Above).1;
@@ -750,7 +779,11 @@ impl<'a> Meridian<'a> {
             start: Some(start.to_array()),
             end: Some(end.to_array()),
         };
-        let fitted = fit_within(self, &aim, budget, stop).map_err(|e| match e {
+        // Under Defer each span's certificate is its sampled estimate (`fit_within_under`, the
+        // pin's offset meridian is sampled in both modes: `offset_curve_approximation`); the
+        // search, its halvings and its stop are the same rule, so a fit that ends past its aim
+        // refuses as under Prove.
+        let fitted = fit_within_under(self, &aim, proofs, budget, stop).map_err(|e| match e {
             FitError::Stopped(_) => RevolvedError::Stopped,
             FitError::Exhausted(_) => RevolvedError::Exhausted,
             e => RevolvedError::Fit(e),
@@ -761,7 +794,7 @@ impl<'a> Meridian<'a> {
                 ended: fitted.ended,
             });
         }
-        Ok((fitted.curve, fitted.bound + self.cut_gap))
+        Ok((fitted.curve, fitted.bound + self.cut_gap, fitted.deferred))
     }
 
     /// `λ > 0` over the range, and the offset parallels' radius positive off the poles
@@ -1106,11 +1139,12 @@ impl NurbsRevolution {
         n: &NurbsSurface<3>,
         d: f64,
         within: f64,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<RevolvedOffset, RevolvedError> {
         let r = self.revolution()?;
-        let (g, bound) = Meridian::new(&r, d)?.fitted(within, budget, stop)?;
+        let (g, bound, deferred) = Meridian::new(&r, d)?.fitted(within, proofs, budget, stop)?;
         let x = self.x;
         let t = self.z.cross(x);
         let mut off_plane = 0.0_f64;
@@ -1167,6 +1201,7 @@ impl NurbsRevolution {
             origin: self.centre,
             axis: self.z,
             bound: bound + off_plane + self.slack,
+            deferred,
         })
     }
 }

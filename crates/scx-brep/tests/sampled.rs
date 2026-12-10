@@ -255,3 +255,54 @@ fn a_deferred_record_is_listed_apart_from_sampled_and_keeps_its_mark() {
     // its uses' bounds are still Deferred, so it is still listed by them
     assert!(deferred(&r).contains(&(Entity::Edge(e), Owed::RibTrace)));
 }
+
+/// Row PF2826 (fast mode): a proof deferred where no record of the result carries its bound
+/// (`Cx::defer_at`, a revolution's meridian fit) is settled on the face named, on its first
+/// edge that owes no proof, as `Basis::Deferred`; `op::deferred` lists it, it warns of no
+/// parity debt, and the deferral counts for the memo like `Cx::defer`.
+#[test]
+fn a_deferral_noted_on_a_face_is_settled_on_its_edge_as_deferred() {
+    use scx_brep::op::{PlainCx, deferred, settle};
+    let d = doc();
+    let b = built();
+    let f = b.faces().last().unwrap().id();
+    let face_edges: Vec<EdgeId> = b
+        .face(f)
+        .unwrap()
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&d);
+    let mark = cx.scratch.owed_mark();
+    let basis = cx.defer_at(Owed::FitWithin, Some(Entity::Face(f)));
+    assert_eq!(
+        basis,
+        Basis::Deferred {
+            owed: Owed::FitWithin
+        }
+    );
+    let mut body = b.clone();
+    let w = settle(&mut body, cx.scratch, mark);
+    assert!(w.is_empty(), "a deferral is no Sampled warning: {w:?}");
+    let listed = deferred(&body);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let (Entity::Edge(e), Owed::FitWithin) = listed[0] else {
+        panic!("{listed:?}");
+    };
+    assert!(face_edges.contains(&e), "on one of the face's edges");
+    assert!(sampled_warnings(&body).is_empty());
+    assert!(deferred(&b).is_empty(), "the input is untouched");
+    // A body with no edge cannot hold it: it is warned of as deferred, not as Sampled.
+    let mut cx = plain.cx(&d);
+    let mark = cx.scratch.owed_mark();
+    let _ = cx.defer_at(Owed::FitWithin, None);
+    let mut empty = scx_brep::Draft::new().finish(&d).unwrap().0;
+    let w = settle(&mut empty, cx.scratch, mark);
+    assert_eq!(
+        w.iter().map(|w| w.kind).collect::<Vec<_>>(),
+        vec![WarningKind::Deferred {
+            owed: Owed::FitWithin
+        }]
+    );
+}

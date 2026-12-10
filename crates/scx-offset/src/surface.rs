@@ -19,7 +19,9 @@
 
 use std::sync::Arc;
 
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::domain::{Clamp, ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -92,14 +94,20 @@ pub struct SurfaceOffset {
     pub map: UvMap,
     /// How it was made.
     pub route: Route,
+    /// `None` where every proof of the offset was run; [`Basis::Deferred`] where one was
+    /// skipped under [`Proofs::Defer`]: a revolution's meridian fit ([`Route::Revolved`],
+    /// `Owed::FitWithin`, row PF2826), whose distance from the exact offset no record of the
+    /// surface carries, so the caller notes it on the face (`Cx::defer_at`).
+    pub deferred: Option<Basis>,
 }
 
 impl SurfaceOffset {
-    fn new(surface: Surface, map: UvMap, route: Route) -> Self {
+    const fn new(surface: Surface, map: UvMap, route: Route) -> Self {
         Self {
             surface,
             map,
             route,
+            deferred: None,
         }
     }
 }
@@ -496,7 +504,7 @@ fn defined(
     // the net has none of its own, or only rounding's), over the whole domain on the same uv.
     // Every other net takes the definition, and where that finds no normal (a pole of a net
     // that is no revolution) it is refused by name.
-    if let Some(made) = revolved(surface, d, aim, budget, stop)? {
+    if let Some(made) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
         return Ok(made);
     }
     let (regular, region) = regular
@@ -510,19 +518,20 @@ fn defined(
 
 /// A revolution's offset as its offset meridian's revolution, whose normal at a pole is the
 /// meridian's (research 74 §104, `CO22`); `None` where `surface` is no revolution this offsets.
+/// Under [`Proofs::Defer`] the meridian's fit is deferred ([`SurfaceOffset::deferred`], row
+/// PF2826); every check before it is proved in both modes.
 pub(crate) fn revolved(
     surface: &Surface,
     d: Length,
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<SurfaceOffset>, OffsetSurfaceError> {
-    match offset_revolved(surface, d.mm(), aim, budget, stop) {
-        Ok(Some(o)) => Ok(Some(SurfaceOffset::new(
-            o.surface,
-            UvMap::IDENTITY,
-            Route::Revolved,
-        ))),
+    match offset_revolved(surface, d.mm(), aim, proofs, budget, stop) {
+        Ok(Some(o)) => Ok(Some(SurfaceOffset {
+            deferred: o.deferred,
+            ..SurfaceOffset::new(o.surface, UvMap::IDENTITY, Route::Revolved)
+        })),
         Err(e) => from_revolved(e, d.mm()).map_or(Ok(None), Err),
         Ok(None) => Ok(None),
     }

@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Face, FaceId, UvSide};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
@@ -65,6 +66,10 @@ use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved};
 pub(crate) enum Meet {
     /// A closed form (or the face's own surface): the replacement meets it as it is.
     Exact(Surface),
+    /// A revolution's offset met as [`Meet::Exact`], its meridian's fit deferred under
+    /// `Proofs::Defer` (`Owed::FitWithin`, row PF2826): the caller notes the deferral on the
+    /// face (`Cx::defer_at`), as no record of the surface carries the fit's distance.
+    Deferred(Surface),
     /// The certified net that stands in for the face's offset: the face must end inside it.
     /// With the exact offset it stands in for (its base grown by the extension margin), on
     /// which a tangent-ended crease's stations are solved ([`crate::stations`]).
@@ -95,7 +100,7 @@ pub(crate) fn meet_surface(
     face: Face<'_>,
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
-    aim: f64,
+    (aim, proofs): (f64, Proofs),
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -109,16 +114,20 @@ pub(crate) fn meet_surface(
     // A net read as a revolution is offset as one on its own domain, then continued by its
     // margins (module docs, "A revolution"), decided by the net before anything is fitted.
     // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
-    // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked).
+    // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked). Under
+    // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
     if let Surface::Nurbs(_) = s
         && along.mm() != 0.0
-        && let Some(made) = revolved(s, along, aim, budget, stop)?
+        && let Some(made) = revolved(s, along, (aim, proofs), budget, stop)?
     {
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
         let margins =
             extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
         let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
-        return Ok(Meet::Exact(net));
+        return Ok(match made.deferred {
+            None => Meet::Exact(net),
+            Some(_) => Meet::Deferred(net),
+        });
     }
     let (base, over, regular) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {

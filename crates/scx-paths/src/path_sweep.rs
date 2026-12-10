@@ -1106,10 +1106,12 @@ impl<'a> Walk<'a> {
     /// `scx_make::Stretches`): the path cut at the stations, each stretch the segment's own
     /// piece between them (a span's by [`SpaceBezier::between`] at its arc-length parameters,
     /// the stations' own), its normal its start station's frame, turning over it at most its
-    /// segment's proved curvature (`curvature`, module `bend`) times its length, or as far as
-    /// the next station's frame where that is farther (the skin's own frames, Sampled with it,
-    /// [`Owed::PathSkin`]). The reach is the profile's from its plane's origin (`reach`) and
-    /// the origin's offset from the path's start, which the stations keep within the zone.
+    /// segment's proved curvature (`curvature`, module `bend`) times its control polygon's
+    /// length, or as far as the next station's frame where that is farther (the skin's own
+    /// frames, Sampled with it, [`Owed::PathSkin`]); on a path in one plane, its pieces turned
+    /// with the tangent in closed form. The reach is the profile's from its plane's origin
+    /// (`reach`) and the origin's offset from the path's start, which the stations keep within
+    /// the zone.
     ///
     /// # Errors
     ///
@@ -1171,11 +1173,8 @@ impl<'a> Walk<'a> {
                         let t0 = b.param_along(x0).ok_or(PathCause::Interval)?;
                         let t1 = b.param_along(x1).ok_or(PathCause::Interval)?;
                         let piece = b.between(t0, t1).ok_or(PathCause::Interval)?;
-                        // the quadrature's length, kept a hair long
-                        let length = (to.u - from.u) * self.total * (1.0 + 1e-9);
-                        let turn = (kappa * length).max(angle(n_from, n_to));
                         stretches
-                            .span(piece.ctrl(), n_from, turn, kappa, at)
+                            .span(piece.ctrl(), (n_from, n_to), kappa, at)
                             .ok_or(PathCause::Interval)?;
                     }
                 }

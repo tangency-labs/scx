@@ -60,7 +60,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::brep::Brep;
-use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
+use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished};
@@ -488,21 +488,37 @@ fn face(w: &mut dyn Words, rec: &FaceRecord) {
     for lp in &rec.loops {
         w.len(lp.uses.len());
         for u in &lp.uses {
-            w.sense(u.sense);
-            match &u.geom {
-                UseGeom::Pcurve { curve, interval } => {
-                    w.word(0);
-                    curve2(w, curve);
-                    w.all(&[interval.min(), interval.max()]);
-                }
-                UseGeom::Point(p) => {
-                    w.word(1);
-                    w.all(&[p.x, p.y]);
-                }
-            }
-            recorded(w, u.bound.as_deref());
+            edge_use(w, u);
         }
     }
+}
+
+/// A use's content: its sense, its pcurve and interval (or its point) and its recorded
+/// bound, not its edge's id.
+fn edge_use(w: &mut dyn Words, u: &EdgeUse) {
+    w.sense(u.sense);
+    match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            w.word(0);
+            curve2(w, curve);
+            w.all(&[interval.min(), interval.max()]);
+        }
+        UseGeom::Point(p) => {
+            w.word(1);
+            w.all(&[p.x, p.y]);
+        }
+    }
+    recorded(w, u.bound.as_deref());
+}
+
+/// Whether two surfaces have the same content (module doc), as a face's content holds it.
+pub(crate) fn same_surface(a: &Surface, b: &Surface) -> bool {
+    core::ptr::eq(a, b) || same_words(a, b, surface)
+}
+
+/// Whether two uses have the same content (module doc), as a face's content holds each.
+pub(crate) fn same_use(a: &EdgeUse, b: &EdgeUse) -> bool {
+    core::ptr::eq(a, b) || same_words(a, b, edge_use)
 }
 
 /// An edge's content: its shape and accuracy, no ids.

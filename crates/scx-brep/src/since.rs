@@ -19,9 +19,12 @@
 //! The cost is one pass over the records with a pointer test per shared face, and a word
 //! compare per edge and vertex (their tables are copied whole on a write).
 
+use std::collections::BTreeMap;
+
 use crate::brep::Brep;
-use crate::content::{same_edge, same_face, same_ids, same_vertex};
+use crate::content::{same_edge, same_face, same_ids, same_surface, same_use, same_vertex};
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::record::{EdgeUse, FaceRecord};
 use crate::table::{Id, Table};
 
 /// The records of a body that are new or differ from a base's ([`Brep::changed_since`]),
@@ -112,4 +115,62 @@ impl Brep {
             regions_same: same_whole(&s.regions, &t.regions, |x, y| x.solid == y.solid),
         })
     }
+}
+
+impl Brep {
+    /// The edges of this body whose own geometry, read from the edge, differs from `base`'s,
+    /// given `since` (this body's [`Brep::changed_since`] of `base`), in id order: an edge
+    /// that differs ([`Since::edges`]: its shape, accuracy, ends or fins), an edge at a vertex
+    /// that differs (its point or accuracy), and an edge with a use in a face that differs
+    /// where the face's surface differs from `base`'s face of the same id, or the edge's uses
+    /// in it (sense, pcurve or point, interval, recorded bound, in loop order) do. Every
+    /// other edge has, bit for bit, the curve, accuracy, end points and accuracies, faces'
+    /// surfaces and uses it had in `base`: a question asked of the edge alone (an edge
+    /// against its ends and its faces) has `base`'s answer. A face that gained or lost a
+    /// loop or another edge's use leaves its other edges out.
+    #[must_use]
+    pub fn edges_since(&self, base: &Self, since: &Since) -> Vec<EdgeId> {
+        let mut edges = since.edges.clone();
+        for &v in &since.vertices {
+            if let Some(v) = self.vertex(v) {
+                edges.extend(v.edges().map(crate::view::Edge::id));
+            }
+        }
+        let (s, t) = (self.tables(), base.tables());
+        for &f in &since.faces {
+            let Some(now) = s.faces.get(f) else {
+                continue;
+            };
+            match t.faces.get(f) {
+                Some(was) if same_surface(&now.surface, &was.surface) => {
+                    edges.extend(uses_differ(now, was));
+                }
+                _ => edges.extend(now.loops.iter().flat_map(|l| l.uses.iter().map(|u| u.edge))),
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+}
+
+/// The edges whose uses in `now`, in loop order, differ from their uses in `was`, a face on
+/// the same surface.
+fn uses_differ(now: &FaceRecord, was: &FaceRecord) -> Vec<EdgeId> {
+    fn by_edge(r: &FaceRecord) -> BTreeMap<EdgeId, Vec<&EdgeUse>> {
+        let mut m: BTreeMap<EdgeId, Vec<&EdgeUse>> = BTreeMap::new();
+        for u in r.loops.iter().flat_map(|l| &l.uses) {
+            m.entry(u.edge).or_default().push(u);
+        }
+        m
+    }
+    let (n, w) = (by_edge(now), by_edge(was));
+    n.into_iter()
+        .filter(|(e, us)| {
+            w.get(e).is_none_or(|vs| {
+                vs.len() != us.len() || us.iter().zip(vs).any(|(a, b)| !same_use(a, b))
+            })
+        })
+        .map(|(e, _)| e)
+        .collect()
 }
