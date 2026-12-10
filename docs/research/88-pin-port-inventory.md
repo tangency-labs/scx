@@ -72478,6 +72478,30 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
   newly built shifted cases: op cost vs the pin not measured.
 - retries: none. slow-downs: none known (newly built cases not measured vs the pin). sampled: the skin is the existing
   `Owed::PathSkin`. solidcore bugs: none. pin-shape: none.
+## blend-overflow port slice 1 (12-06)
+
+Row PF2594 (tier S, SolidCraft's gap list): three overflows scx refused where SolidCraft's tests build. Slice 1 lands the findings and the torus-groove test; the swept-turn change is not in it.
+
+- **The concave chain at a swept turn** (SolidCraft `the_default_sweeps_a_turn_the_mitre_cannot_build`), open. The
+  plan reads each run past its joins as far as a mitre reaches. Beside a notch near the boss's corner, rail 0 of the
+  `y = 10` base round leaves the plate at `x = 13.4`, past the vertex at `x = 15`: an overflow of the mitre (its foot
+  square reaches the notch), which the crease trim refuses as concave, and with it Auto, Swept and MitreFirst. Tried:
+  dropping every leave read past its run's edge at a corner `corner::classify` routes to the swept turn. That builds
+  SolidCraft's closed form `12450 + 40 A + 2 pi M` (r = 2) under Swept, Auto and MitreFirst, to the last bit, but it
+  is too broad: where a pocket's rim rounds overflow past their corners, Auto then sweeps where the pin mitres
+  (`overflow::a_pocket_rim_round_runs_on_and_mitres_at_the_corners`, `bands_cross::issue_871_...`, difftest
+  `every-pocket-rim-edges-r5-as-deep-as-pocket#3` off the pin by 1e-3). The leave must be dropped only where it lies
+  outside the swept turn's own reach (the pin finds overflows on the rails its corners trimmed); that test is the
+  next step.
+- **The torus groove's rim chamfer** (SolidCraft `groove_then_chamfer_tube_2_5_has_the_derived_volume`). Built on
+  main already (the turned crease trim): all four distances at SolidCraft's derived volumes within their stated
+  1e-7, Full check Solid. Locked by `torus_groove_rim_chamfer`. SolidCraft's refusal must come from its own build of
+  the groove or an older scx; repro asked.
+- **The thin groove's chamfer past its rim** (SolidCraft `a_thin_groove_with_spline_corner_walls_chamfers_past_its_rim`).
+  The pin's kernel refuses this chamfer too; SolidCraft builds it in its adapter (`filled_past_rim`, #2695) from the
+  kernel's plan (`fill_past_rim`, row PF2081). scx's `fill_past_rim` plans it on the scx-built body (rod r 20, depth
+  0.25: floor, ten walls, the rod's two faces as outside, direction +x), and the deep variant (rod r 21) chamfers
+  plainly. What is left is SolidCraft's adapter calling `fill_past_rim` on scx's refusal, as it does on the pin's.
 
 ## sweep-path-gaps port slice 2 as built (12-06)
 
