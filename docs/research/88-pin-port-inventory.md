@@ -73377,3 +73377,46 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
   none. scx-boolean `nurbs::` 29/29; clippy -D warnings on scx-boolean. Test-only: no CI run (ruling).
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none. pin-shape: none.
+## thread-end-chamfer-1 slice 1 as built (12-06, area-thread-end-chamfer-1-1): PF2604, a thread's chamfered end is the cut by its cone
+
+SolidCraft's solidcore after the pin (tangency-labs/solidcraft#12993) builds a Thread's chamfered
+start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) through
+`solidcore_ops::blend::chamfer_end_by_cone`, which its `smlib_chamfer_end` (kernel-api
+`Modelling::chamfer_end`, `EndChamfer`) calls: the same cone cut as the threaded rim's chamfer
+(`thread-rim-chamfer-1`), laid out from the thread's numbers rather than read from the rim's edges.
+
+- Pin -> scx: `solidcore-blend rim_cone::RimCone::at_end -> scx_blend::rim_cone::RimCone::at_end
+  (whole)`; `rim_cone::section_with -> rim_cone::section_with (whole; section_of now calls it)`;
+  `solidcore-ops blend::rim_cone::chamfer_end_by_cone -> scx_blend::chamfer_end_by_cone (whole)`;
+  `blend::rim_cone::Within -> rim_cone::Within (whole)`; `cut_by_cone -> rim_cone::cut_by_cone
+  (whole: now shared by both entries, the rim's made-face naming stays in chamfer_by_cone)`.
+- Entry: `scx_blend::chamfer_end_by_cone(&Brep, &ThreadEnd, &mut Cx) -> Result<EndChamfered,
+  RimConeError>`. `ThreadEnd` is SolidCraft's `EndChamfer` field for field (`wall: Option<Length>`,
+  `None` for its `f64::INFINITY`). `EndChamfered` holds the `Done` and the faces on the cone
+  (empty where the part's own end already clears the cone: not refused, as the pin). Its cone
+  faces are made from nothing (`Origin::Free`): no edge was picked.
+- `Within::TheThreadsOwn`: no intersection and no volume of the material within the section (the
+  thread's end is whatever surfaces it has); the rim's route keeps `OnlyTheRing`.
+- `at_end`: the centre is moved onto the nearest plane square to the axis within half the
+  chamfer; the margin is the pin's `MARGIN`, or half the wall left past the chamfer's foot where
+  that is less (a shallow tapped hole). Zone: the body's recorded zone, as `plan` takes it; the
+  pin's `max(brep zone, 1e-9 size)` floor and its bounding box are not repeated (scx's zone is the
+  body's own accuracy).
+- `RimCone.crest` moved out of the struct (`plan` returns `(RimCone, EdgeId)`): an end has no
+  picked crest.
+- Refusals: `RimConeError::NoSection` (Refused) where the numbers make no section (the pin's
+  `Error::Argument`); `LeavesNone`; the revolve's and Booleans' causes.
+- Ledger: no rows moved (post-pin code, no ledger rows).
+- Tests (tests/thread_end.rs, truth = the plain end chamfered by the blend, its ring in closed form
+  `pi d h (r -+ d/3)`, then threaded): the M10 bolt's 1 x 45 end, both ends (axis up and down);
+  a 30-degree end (0.5 along, 0.5 sqrt 3 down; truth by `Chamfer::Distances`); a tapped M10 bore's
+  entry chamfer (bore); each volume to 1e-9, `scx_check` Import clean, the truth's cone-face count,
+  removed volume some and at most the ring. A plain end (and a centre 1e-4 off the face) takes
+  exactly the ring; an end already chamfered past the cone takes nothing; numbers with no section
+  are refused typed. Unit tests: the pin's `an_unequal_section_runs_on_the_cone_through_both_feet`
+  and `a_threads_end_needs_a_finite_centre_and_axis` (ported), plus the centre's move onto the end
+  face and the shallow wall's margin. The pin's only test of the ops entry
+  (`a_threaded_rims_edge_picked_twice_is_refused`) is the rim's, already ported in TRC1-1.
+- sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
+  now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
+  none.
