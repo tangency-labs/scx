@@ -22,6 +22,7 @@ use crate::curved::Written;
 use crate::error::{TessError, TessRefusal};
 use crate::face::{Capture, plan_run};
 use crate::ids::{face_id, face_index};
+use crate::sampled::Quality;
 use crate::spec::TessSpec;
 use scx_tess_model::{IsoLine, MAX_ISOPARMS};
 
@@ -68,6 +69,7 @@ pub fn isoparms(
             written: true,
             corners: false,
         },
+        Quality::Proved,
         budget,
         stop,
     )?;

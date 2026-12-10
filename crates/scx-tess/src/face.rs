@@ -35,6 +35,7 @@ use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
 use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
+use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
 use crate::wire::{wire, wire_for};
@@ -238,6 +239,7 @@ pub(crate) fn plan_with(
         stations,
         guides,
         Capture::default(),
+        Quality::Proved,
         budget,
         stop,
     )?;
@@ -262,7 +264,8 @@ pub(crate) struct Capture {
     pub(crate) corners: bool,
 }
 
-/// [`plan_with`], and with `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
+/// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), and with
+/// `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
 /// each with its corners' `uv` ([`Written`]), for the display isoparm lines
 /// ([`crate::isoparms`]); each mesh triangle's corners, for a display plan ([`crate::plan`]).
 #[allow(clippy::too_many_arguments)]
@@ -272,12 +275,13 @@ pub(crate) fn plan_run(
     stations: &[Vec<f64>],
     guides: &[FaceGuides],
     uv: Capture,
+    quality: Quality,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::new(body);
+    let grids = Grids::of_quality(body, quality);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides

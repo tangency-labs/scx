@@ -379,6 +379,9 @@ pub(crate) struct Interference {
     /// The curved NURBS edges a stretch of which lies on a face of the other side by the
     /// pin's coincident drop, sampled, by side (80 `BO23m`).
     pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
+    /// The NURBS faces stage 2 read as the plane or cylinder they are (PF907, PF2242),
+    /// for stage 4 to read on from.
+    pub(crate) readings: crate::reading::Readings,
 }
 
 impl Interference {
@@ -474,5 +477,6 @@ pub(crate) fn interfere_pairs(
         touched: found.touched,
         feet,
         ranged,
+        readings: found.readings,
     })
 }

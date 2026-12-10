@@ -98,6 +98,24 @@ fn products_quotients_and_functions_hold_the_closed_forms() {
         |u, v| differences(r, u, v),
         boxed,
     );
+    // 1 / sqrt(2 + u v) by its own series, and no wider than the quotient of the root.
+    let rr = |u: f64, v: f64| 1.0 / (2.0 + u * v).sqrt();
+    holds(
+        |u, v| (BoxJet::lift(2.0) + u * v).recip_sqrt(),
+        |u, v| differences(rr, u, v),
+        boxed,
+    );
+    let (bu, bv) = (
+        BoxJet::<4>::variable(Ivl::new(boxed[0], boxed[1]), 0),
+        BoxJet::<4>::variable(Ivl::new(boxed[2], boxed[3]), 1),
+    );
+    let x = BoxJet::lift(2.0) + bu * bv;
+    let (series, quotient) = (x.recip_sqrt(), BoxJet::lift(1.0) / x.sqrt());
+    for (sr, qr) in series.c.iter().zip(&quotient.c) {
+        for (s, q) in sr.iter().zip(qr) {
+            assert!(s.hi - s.lo <= q.hi - q.lo, "{s:?} against {q:?}");
+        }
+    }
     let ch = |u: f64, v: f64| fmath::sinh_cosh(u - v).1;
     holds(
         |u, v| (u - v).sinh_cosh().1,
@@ -158,5 +176,63 @@ fn the_pure_partials_are_the_univariate_jet() {
             width(got) <= 1.01 * width(jet) + 1e-15,
             "{got:?} against {jet:?}"
         );
+    }
+}
+
+/// The product visits only the terms inside its factors' reaches, and is bit for bit the
+/// Cauchy product over every pair (exact zeros skipped): jets in `u` alone, in `v` alone,
+/// constants, zeros and full jets, each against each.
+#[test]
+fn the_product_by_reach_is_every_pair_s() {
+    fn every_pair<const W: usize>(x: BoxJet<W>, y: BoxJet<W>) -> BoxJet<W> {
+        let mut c = [[zero(); W]; W];
+        for (i, row) in c.iter_mut().enumerate() {
+            for (j, out) in row.iter_mut().enumerate().take(W - i) {
+                let mut s: Option<Ivl> = None;
+                for a in 0..=i {
+                    for b in 0..=j {
+                        let (p, q) = (x.at(a, b), y.at(i - a, j - b));
+                        if is_zero(p) || is_zero(q) {
+                            continue;
+                        }
+                        let t = p * q;
+                        s = Some(s.map_or(t, |s| s + t));
+                    }
+                }
+                *out = s.unwrap_or_else(zero);
+            }
+        }
+        BoxJet { c }
+    }
+    let (u, v) = (
+        BoxJet::<4>::variable(Ivl::new(0.2, 0.3), 0),
+        BoxJet::<4>::variable(Ivl::new(1.0, 1.25), 1),
+    );
+    let jets = [
+        u,
+        v,
+        BoxJet::lift(-2.5),
+        BoxJet::lift(0.0),
+        BoxJet::constant(Ivl::new(-0.5, 0.75)),
+        u.sin_cos().0,
+        u.sqrt() / (u + BoxJet::lift(1.0)),
+        (v * v).sin_cos().1,
+        (u * v).sin_cos().1 + u.sqr() / v,
+        <BoxJet as Trig>::atan2(v, u),
+        BoxJet::undefined(),
+    ];
+    for x in jets {
+        for y in jets {
+            let (got, want) = (x * y, every_pair(x, y));
+            for (gr, wr) in got.c.iter().zip(&want.c) {
+                for (g, w) in gr.iter().zip(wr) {
+                    assert_eq!(
+                        (g.lo.to_bits(), g.hi.to_bits()),
+                        (w.lo.to_bits(), w.hi.to_bits()),
+                        "{x:?} * {y:?}"
+                    );
+                }
+            }
+        }
     }
 }
