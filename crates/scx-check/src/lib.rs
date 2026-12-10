@@ -112,6 +112,7 @@ mod loops;
 mod nest;
 mod nest_loops;
 mod radial;
+mod rolled;
 mod structure;
 mod trims;
 mod tube;
@@ -136,9 +137,10 @@ use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
-    Finding, Findings, Scope, ShapeOpen, Spent, TrimFault, Undecided, Why, check, check_proved,
-    edge_gaps, faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps,
-    loops_cross, shapes, trim_shape, tube_clearance, vertex_clearance,
+    FacePair, Finding, Findings, Scope, ShapeOpen, Spent, Taken, TrimFault, Undecided, Why, check,
+    check_proved, check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_new,
+    faces_cross_pairs, faces_cross_since, gaps, loops_cross, pairs_since, pairs_taken, shapes,
+    trim_shape, tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
@@ -378,22 +380,7 @@ impl Reach {
     ///   edges' accuracy and their ends' accuracy: `C`'s faces, and the faces at `C`'s edges
     ///   and at the edges of `C`'s vertices.
     fn of(body: &Brep, since: &Since, contacts: Contacts) -> Self {
-        let mut near: Vec<EdgeId> = since.edges.clone();
-        for &v in &since.vertices {
-            if let Some(v) = body.vertex(v) {
-                near.extend(v.edges().map(Edge::id));
-            }
-        }
-        near.sort_unstable();
-        near.dedup();
-        let mut bounded: Vec<FaceId> = since.faces.clone();
-        for &e in &near {
-            if let Some(e) = body.edge(e) {
-                bounded.extend(e.fins().map(|fin| fin.face));
-            }
-        }
-        bounded.sort_unstable();
-        bounded.dedup();
+        let bounded = touched_faces(body, since);
         let mut edges: Vec<EdgeId> = since.edges.clone();
         if contacts == Contacts::Radial {
             for &f in &since.faces {
@@ -422,6 +409,32 @@ impl Reach {
             nest,
         }
     }
+}
+
+/// The faces of `body` an edit could have moved, given what differs from its base
+/// (`since`): the faces that differ, and the faces at the edges that differ and at the edges
+/// of the vertices that differ (a face's region is bounded by its uses' edges and their ends,
+/// read with their accuracies). In id order. Every other face is the base's, its surface,
+/// uses and the records round it bit for bit. What [`contract_since`]'s test 4 reads and
+/// what [`check_since`] asks the face pairs of.
+pub(crate) fn touched_faces(body: &Brep, since: &Since) -> Vec<FaceId> {
+    let mut near: Vec<EdgeId> = since.edges.clone();
+    for &v in &since.vertices {
+        if let Some(v) = body.vertex(v) {
+            near.extend(v.edges().map(Edge::id));
+        }
+    }
+    near.sort_unstable();
+    near.dedup();
+    let mut faces: Vec<FaceId> = since.faces.clone();
+    for &e in &near {
+        if let Some(e) = body.edge(e) {
+            faces.extend(e.fins().map(|fin| fin.face));
+        }
+    }
+    faces.sort_unstable();
+    faces.dedup();
+    faces
 }
 
 /// Test 4 on `faces` (every face when `None`).
