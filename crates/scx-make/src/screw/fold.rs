@@ -301,8 +301,34 @@ struct Piece {
     to: f64,
 }
 
-/// The Bezier pieces of `c`, each coefficient widened by the rounding of the knot insertion.
+/// The Bezier pieces of `c` moved by `-o`, each coefficient widened by the rounding of the
+/// move and of the knot insertion. The curve is moved before its knots are inserted, so the
+/// rounding scales with the profile's reach from `o`, not with its distance from the origin.
 fn pieces(c: &NurbsCurve<3>, o: Point3) -> Result<Vec<Piece>, MakeError> {
+    let moved: Vec<[f64; 3]> = c
+        .points()
+        .iter()
+        .map(|p| [p[0] - o.x, p[1] - o.y, p[2] - o.z])
+        .collect();
+    // each moved coordinate is within half an ulp of its own size of the exact one; the
+    // insertion's blends are convex in the homogeneous points, so their outputs are within
+    // the largest such error times its weight
+    let moved_err = moved
+        .iter()
+        .zip(
+            c.weights()
+                .map_or(&[][..], |w| w)
+                .iter()
+                .chain(core::iter::repeat(&1.0)),
+        )
+        .map(|(p, w)| f64::EPSILON * p.iter().fold(0.0_f64, |m, x| m.max(x.abs())) * w.abs())
+        .fold(0.0_f64, f64::max);
+    let c = &NurbsCurve::new(
+        c.knot_vector().clone(),
+        moved,
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .map_err(|_| MakeError::Defect(Defect::Interval))?;
     let spans = bezier_spans(c).ok_or(MakeError::Defect(Defect::Interval))?;
     let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
     let size = spans
@@ -310,7 +336,7 @@ fn pieces(c: &NurbsCurve<3>, o: Point3) -> Result<Vec<Piece>, MakeError> {
         .flatten()
         .map(|(p, w)| p.iter().map(|x| x.abs()).sum::<f64>() + w.abs())
         .fold(0.0_f64, f64::max);
-    let err = gamma(INSERTION_OPS * c.degree()) * size;
+    let err = gamma(INSERTION_OPS * c.degree()) * size + moved_err;
     let widen = |v: f64| Ivl::checked(v - err, v + err);
     let mut out = Vec::with_capacity(spans.len());
     for (span, ends) in spans.iter().zip(breaks.windows(2)) {
@@ -318,9 +344,9 @@ fn pieces(c: &NurbsCurve<3>, o: Point3) -> Result<Vec<Piece>, MakeError> {
         let (mut x, mut y, mut z, mut wt) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for &(p, w) in span {
             let cw = widen(w);
-            x.push(widen(p[0]) - Ivl::from(o.x) * cw);
-            y.push(widen(p[1]) - Ivl::from(o.y) * cw);
-            z.push(widen(p[2]) - Ivl::from(o.z) * cw);
+            x.push(widen(p[0]));
+            y.push(widen(p[1]));
+            z.push(widen(p[2]));
             wt.push(cw);
         }
         out.push(Piece {
