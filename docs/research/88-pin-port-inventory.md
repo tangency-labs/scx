@@ -78547,3 +78547,163 @@ No pin function ported: a soundness rework of edge-acc-1 slice 1 (scx-check) aft
   (+0.06%, five tests added). Declared with `// perf:` at `gaps::trim_bound`.
 - retries: none. slow-downs: as above (+2.4% scx-check integration tests). sampled: none. solidcore bugs: none.
   pin-shape: none.
+## PF2687 as built (12-06)
+
+- Case: SolidCraft's `a_revolved_arc_split_by_a_handle_path_keeps_one_face_and_takes_its_round`. A pot (the R100 ball
+  less its cap, revolved, its seam at +X) has a handle (an r 17.5 circle swept along a line, an arc and a leg) joined
+  to it. The junction is rounded R15. scx built a body that fails its own Full check: `CurveShape` `InnerPoles` on
+  the round's rail at `t = 30.442563999054443` (edges 21/22), the same parameter SolidCraft reported.
+- Cause: the Boolean cuts the junction's intersection curve at the ball's seam. The curve has a knot of full
+  multiplicity there (`30.442563999054443`), but the edges end one rounding past it (`30.442563999054446`, the next
+  float). The round crosses the ball's seam, so its net is the pin's sampled fit (`Owed::TraceAtSeam`). Its spans
+  were cut at the spine's knot and at the run's end, one float apart. Every control point of the rails' last span
+  lay within the inner pole zone of its first.
+- Fix (scx-surface `blend::net`):
+  - `drop_end_slivers` takes the net's `How`. Under the sampled fit (sampled or deferred) it also drops a spine knot
+    that leaves a sliver beside the run's own end, as `drop_pole_cuts` already does beside a joint. The pin's
+    sampled fit has no such knot (its leader is the fitted centre line), and a sampled span proves nothing across it.
+  - A certified net keeps the knot (two polynomials meet there) and now refuses by name with
+    `NetError::EndSliver { t }` (`blend_net_end_sliver`), the twin of `joint_sliver`'s refusal. Before this it
+    built a body that fails Full.
+- Volume: scx 4201542.96468; the pin 4201542.96461 (SolidCraft's own commands, run on the pin's engine), 1.7e-11
+  apart. Joined before the round: scx 4197016.19807, the pin 4197016.19807. The round adds 4526.77.
+- Not fixed here (filed as a suggestion): the Boolean ends an edge one rounding past the knot its own seam cut
+  writes. An edge end on that knot would leave no sliver for any consumer.
+- Tests:
+  - New: scx-blend `pot_handle_round::a_handle_junction_cut_at_the_pots_seam_rounds_clean`. The case rebuilt in
+    scx terms, the junction picked as SolidCraft picks it (nearest edge to `(81.4, 17.5, 133.1)`). Full check
+    clean, volume above the joined body's and against the pin's. It fails on main with the two `CurveShape`
+    findings.
+  - New: scx-surface `blend::net::tests::a_run_ending_a_rounding_past_a_spines_knot_leaves_no_sliver`. Sampled and
+    deferred drop the knot; certified keeps it and `end_sliver` names the end; a gap past the zone, or an end that is
+    a joint, is no sliver.
+  - None removed. No pin tests to port: the pin has no such knot.
+- retries: none (the certified refusal is decided once, from the knots, before any span is fitted).
+- slow-downs: not measured. The change adds one predicate per net end and removes one span from the affected nets.
+- sampled: no new site. The dropped knot lies in nets already recorded as sampled (`Owed::TraceAtSeam` here; any
+  `How::Sampled` or `How::Deferred` net, which carries its own tag).
+- solidcore bugs: none. pin-shape: none.
+## PF2675 as built (12-06, area-weld-arc-1): a curve touching a NURBS face at the coincidence check's samples only is searched
+
+- **Case.** SolidCraft's `weld_fusion` test `a_fusion_seam_site_takes_the_arcs_the_weld_builds`: the cap of a fusion seam along a half circle of radius 1.55 (the dome, 3 wide and 0.24 high, turned a whole turn about the normal at each end, and a half turn about the path's centre along it). The dome's circle (radius 4.8075) crosses the half turn's axis, so its wall is a spindle torus's outer arc, a procedural wall read through its NURBS net. Each spot's rim circle is tangent to that wall at the two corners of its extent on the spot's side (the wall's rims there are circles of radius 0.05 and 3.05) and starts at one of them. scx refused the join "operand 1: f1: NURBS geometry is not intersected yet (edge on surface)".
+- **Cause.** `nurbs_hits::searched`: the pin's coincidence check (`Search::coincident`, ported from `Surface::simple_coincidence_checker_from`) samples the circle at its middle, which is one touch, and its ends, which are the other, and reads it as lying on the wall. The stretches (`Search::stretches`, the pin's `coincident_drop`) find none, and the call was left `Undecided`.
+- **Pin.** `Surface::global_curve_intersect_from` answers such a curve by its drop's ranges, none: no meeting at all, the touches lost. Its join builds, 3.2047369896764115 (the pin probe, `solidcore_ops::sweep::revolve` and `boolean::union_all`).
+- **scx.** With the stretches none, the curve lies on the surface nowhere (to the walk's step, which `Owed::CoincidentRange` already owes), so it is searched as any other curve: the certified search finds the two tangent touches, or leaves the call undecided. No new sampled site; the search's answer is certified. The join builds Full-clean, 3.2047369896764115, equal to the closed form (the half turn by Pappus plus one spot's cap) and to the pin. Departs from the pin on purpose: the pin's empty answer drops two real touches (truth over pin; docs/12 `pin-coincident-no-drop-drops-touches`).
+- **Reach.** Only calls that were refused `Undecided` change (`intersect_curve_ranged`: the Boolean's edge-face test and `scx-ssi`'s rims); a call that answered before answers the same.
+- **Tests.** `scx-make/tests/fusion_arc.rs`: the cap's join (both orders, closed-form volumes, Full check); the rim against the wall's net, two tangent touches at x = -0.05 and -3.05; the zone's join (cones and planes, which built before too). No pin test covers this route (the pin's answer is SolidCraft's test only).
+- **Cost** (instructions:u, one pinned core, best of 3, debug assertions off): the two joins as SolidCraft makes them, scx 5.57e9 against the pin's 0.99e9 (5.6x). One search of the rim against the wall is 0.68e9, three of them run in the join (counted); the search near the corner touches is the bulk (`Search::foot_system`, Krawczyk feet). Over 1.5x the pin: SD320, not fixed here.
+## PF2760 as built (12-06, area-weld-thick-1): a cylinder sheet's spline rim thickens on its exact image
+SolidCraft's weld zones (three captures on 2ae83d65d8: a resistance seam, an edge zone held a hair past the band,
+a seam along a tube's axis) are faces of a tube (r 50) trimmed by a second, radial tube, so part of each rim is a
+NURBS curve on the cylinder. `thicken` refused every such rim `Sheet(Edge)`: `Read::of` admitted a rim that is no
+line or circle only on a spline face or on a plane or sphere (PF1466), and `certified_image` mapped a spline only
+by those two surfaces' similarities.
+- A cylinder's offset moves `x` to `a + (x - a)(R + d) / R`, `a` its foot on the axis: on the surface it is the
+  affine map that scales the part square to the axis and keeps the axial part. A NURBS rim mapped by it (control
+  points mapped, knots and weights kept) is its exact image at its own parameter, as on a sphere. So
+  `sheets::similar_image` takes a cylinder too (the scale read from the start point's move, refused `Off` where
+  that move is not square to the axis), `thicken::moves_affine` (was `moves_similar`) admits cylinder faces, and the
+  rim's wall is the existing PF1466 route: a plane where the rim and its normals lie in one, else ruled between the
+  rim and its image (`spline_rim::ruled`, the pin's `build_side_wall_of_edgeuse_with`). The pin images such a rim by
+  `curve_on_surfaces` (a sampled fit); here it is exact, nothing sampled.
+- The three captures now build (scx, Out 0.03 / 0.024 / 0.03): Solid, 6 / 4 / 6 faces, no Full findings. Case 2 is
+  Full-clean. Cases 1 and 3 leave one Full undecided each, `SsiRefused { Unresolved }` between the sheet face and the
+  ruled wall near the vertex where the rim leaves the axial ruling tangentially (the crossing runs along the
+  cylinder face's uv-box side there): a check-side gap, row `PF2765`. The same kind of undecided is on the PF718
+  ruled walls today (`thicken_off_iso` at Full). Volumes match `area t (1 - t / 2R)` of the sheet (the tube is
+  reversed, so Out moves inward) to 5e-14 relative.
+- Tests: new scx-offset `thicken_cylinder_rim` (a strip notched by a radial tube, and the zone inside it; Out 0.03
+  and In 0.5 on a cylinder of each sense; Full-clean, face counts, volume against `A |(R + t)^2 - R^2| / 2` with
+  the half round by Gauss quadrature, within 1e-7). Changed: the `sheets` unit test
+  `a_spline_on_a_sphere_or_plane_moves_by_the_similarity`, renamed `..._sphere_plane_or_cylinder_moves_by_the_affine_map`:
+  its cylinder case was the refusal `Kind`; it now checks the mapped points, an axial move refused `Off`, and a torus
+  still refused `Kind`. None removed. The gist sheets stay out of the repo (run as a local probe).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run minus load-only
+  run): the three captures 2.78e9 / 2.21e9 / 2.76e9 (main refuses them at once). Of that the walls and layers are
+  about 3.4e7 / 2.1e7 / 3.4e7; the rest is the existing faces-cross gate (`gate`) running the general intersector on
+  the ruled walls (`// perf:` at the gate). The pin's op is not measured: these sheets exist only as scx records,
+  and there is no scx-to-pin record writer. By construction the image is one affine map of the rim's control points
+  where the pin fits `curve_on_surfaces`.
+- retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
+  solidcore bugs: none. pin-shape: none.
+
+## PF2749 as built (12-06, cbore-1): a counterbore tangent inside its pilot hole is never a defect
+
+- Case: a plate with a radius 1.5 hole, less a ring whose bore is `1.5 + o` wide and `o` off the hole's axis.
+  The bore is internally tangent to the hole along one line. On main, `o = 6e-6` gave `Defect(Build)` at seam
+  angles 0 and 45, and `Defect(Loops)` at 60, 75, 285 and 300.
+- Cause 1 (scx-ssi `analytic::coaxial`): a pair whose axes are within `tol` is snapped onto one axis, moving `b`
+  by up to `delta`. The meridians were then judged one surface within `tol` alone, so walls up to `2 o` apart
+  (past `tol`) were read as one surface all round, and the build was left with an edge of one face.
+- Fix 1: a snapped pair is one surface only where the meridians are one within `tol - delta`. Otherwise the pair
+  goes to `quadric::pair`, the route for a pair the snap does not take (for two cylinders, `Parallel::circles`,
+  which reads the internal tangency as a touch). This is a route decided from the meridians before anything is
+  built, not a retry.
+- Cause 2 (scx-boolean `faceface::crossing_runs`, PF1074): the window from the bore rim's tangent point round to
+  its seam vertex was proved within the coincidence plus the larger of its ends' gaps. The seam vertex is the
+  operand's own, and its merged point's gap (about 1.2e-5) is not what the vertex records: `Imprint` keeps the
+  operand vertex's record. So the window round the far side, 1.2e-5 off the hole, was read as lying on it, and
+  the loop writer refused the piece (`OffSurface`).
+- Fix 2: `held_gap` gives each end the gap its vertex will record: the operand vertex's own accuracy where the
+  point is an operand vertex, otherwise the point's gap. The window is no longer proved, and the case is refused
+  `ThinnerThanResolution` (PF506), as are its neighbours.
+- Sweep (`o` = 1e-6, 2e-6, 4e-6, 5e-6, 6e-6, 8e-6, 1e-5, 1.5e-5, 2e-5; seams every 15 degrees; 216 cases): every
+  case builds clean under the full check or is refused, `ThinnerThanResolution` or `NonManifold` (the tangent line
+  not kept as a slit). There are no defects. At 1e-4 and 1e-3 (16 cases) every case builds: the contract holds under radial contacts (the tangent
+  line is an edge of four fins, BO31b), and the volume is the plate's less the ring's plus the crescent's.
+- Not settled: the full check on the built 1e-4 bodies is undecided (`FacesCross` between the hole's wall and the
+  counterbore's floor, the search exhausted, about 30 s a case). This is a checker gap, so the wide test asks for
+  the contract and the volume only.
+- Tests: new scx-ssi `coaxial::tests::a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less_the_snap`,
+  and new scx-boolean `counterbore_off_axis` (the sweep with the full check, and the wide cases). None removed.
+- Cost (instructions:u, one core): the sweep test 590.0e9 before (it built and fully checked the defective bodies)
+  and 38.9e9 after; the wide test 989.8M both ways. slow-downs: none. A pair the coaxial route now passes
+  on pays one more meridian `meet` before it does.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2678 as built (12-06, area-twist-pcurve-1): pieces of one periodic procedural face join across its seam
+
+- **Case.** SolidCraft's `moving_component_with_planar_sweep_path_recomputes_twisted_cut_pattern`
+  (after the path sketch moves): a hub cylinder r 15, height 40, cut by a circle r 3 centred 2
+  off a straight path up `z`, twisted a half turn, then by its circular pattern of four. The
+  circle reaches across the twist axis, so `scx_make::sweep` builds the procedural twisted
+  wall (`along`), not the screw. The wall is one face round the tube; its surface records the
+  closed conic profile's whole turn as a period in `v`. On main the cut refused: "operand 1:
+  f8: a new loop needs a fitted pcurve".
+- **Cause.** The hub's wall cuts the tube wall into pieces on both sides of its seam. The merge
+  joins pieces of one operand face across the seam, and `spliced` writes the joined loops.
+  The section edges have no exact pcurve on a procedural surface. For one operand face,
+  `spliced` reuses the pcurves imprint wrote and certified, moved by whole periods, only on
+  analytic surfaces and on NURBS surfaces that record a period (PF46, PF717). Procedural
+  surfaces were always refused there (`NeedsFit`).
+- **Rule.** A procedural surface that records a period is treated the same as such a NURBS
+  surface. By definition it takes a place a period away to itself, so the pieces' given
+  pcurves are moved by whole periods. Each one's gap is certified on the joined face as
+  before (`fitted_loops`, `certified`). A procedural face with no period (the screw coil's
+  common part in `screw_boolean`) is still refused. This follows the pin: its twisted sweep
+  (`sweep_controlled`) is a closed skin, and SMLib's Boolean gives the cut as one face.
+- **Result.** It builds. The volume of the single cut is 27740.6835282 (stated error 3.6e-5
+  at 1e-6). The closed form is 27740.6835314 (the lens of the turned disc with the hub,
+  integrated slice by slice). The pin gives 27740.683531487, valid, 5 faces; scx gives 4
+  faces. The pattern's four cuts match the closed form to within the stated error. The full
+  check of the first cut finds nothing. It is class Solid, and its undecided pairs are only
+  `SsiRefused { Procedural }` on the twisted wall, which the tool alone has on main too
+  (PF2671).
+- **Costs** (instructions:u, one pinned core, best of 3, op only; scx built in release, pin
+  probe built in release, one host):
+  - pin: 1643.4M;
+  - main: refuses at 2425.8M;
+  - branch: builds at 2978.3M. That is 1.81x the pin and +22.8% over main's refusal.
+  The added work is the joined face's loop write (about 7% of the op by samples). The rest is
+  the existing imprint route: march certification, and pcurve gap searches on the procedural
+  face. That route already put main's refusal at 1.48x the pin.
+- **Open.**
+  - `scx-mass` gives `Defect(StepControl)` on the joined twisted face at a relative accuracy
+    of 1e-8 or tighter. It integrates at 1e-6 and 1e-7. Row requested.
+  - The full check of the patterned bodies takes 10 to 40 s each on the test profile, all
+    in the checker's procedural pairs. Row requested.
+  - The op is over 1.5x the pin. SD row requested.
+- Tests: `scx-make` `twisted_cut::a_hub_cut_by_a_twisted_circle_off_its_path_and_its_pattern_is_the_closed_form`
+  (new; the full check on the first cut only, for time). No pin tests: the row comes from a
+  SolidCraft test. No tests removed.
+- sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
+  solidcore bugs: none. pin-shape: none.

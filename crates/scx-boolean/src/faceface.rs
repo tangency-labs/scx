@@ -4818,7 +4818,13 @@ fn crossing_runs(
                     if !touches(other, &n.on) {
                         continue;
                     }
-                    let within = reach + q.gap.max(n.gap);
+                    // The ends' slack is the gap each end's vertex will record, which the
+                    // loop writer holds the piece to ([`crate::imprint::ends_gap`]): a point
+                    // at an operand vertex keeps that vertex's own record, not its gap
+                    // (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
+                    // round the far side of its rim, 1.2e-5 off the hole, and the writer
+                    // refused the lying piece).
+                    let within = reach + held_gap(ops, q).max(held_gap(ops, n));
                     let Some(over) = Extent1d::new(tq.min(tn), tq.max(tn)) else {
                         continue;
                     };
@@ -4879,6 +4885,19 @@ fn crossing_runs(
         }
     }
     Ok(())
+}
+
+/// The gap the vertex made at merged point `p` records: an operand vertex's own record where
+/// the point is one ([`Imprint`](crate::imprint::Imprint) keeps it), else the point's gap.
+fn held_gap(ops: Operands<'_>, p: &Point) -> f64 {
+    match p.anchor {
+        Some((side, v)) => ops
+            .of(side)
+            .vertex(v)
+            .and_then(|v| recorded(v.accuracy()))
+            .map_or(0.0, |a| a.length().mm()),
+        None => p.gap,
+    }
 }
 
 /// Whether a merged point's entities `on` (both sides') name the face `of`, an edge of its
