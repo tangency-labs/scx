@@ -807,35 +807,40 @@ fn a_node_group_proves_only_a_non_degenerate_saddle_inside_its_box() {
     assert!(!proves_a_node(&within), "a saddle within its rounding");
 }
 
-/// The band rule (row PF2726) splits only a square whose Hessian looks indefinite: the
-/// determinant's middle below 0 and its spread within `BAND_SPREAD` times that. A near
-/// tangent run, whose determinant is tiny but not negative, or negative only within its
-/// spread, is refused at once as before; a crossing whose determinant is clearly negative is
-/// split, and the saddle is then left to the certified test.
+/// The band rule (row PF2726) splits only a square whose Hessian looks indefinite in a way the
+/// splits can prove by the node size: the determinant's middle below 0 and its spread within
+/// `2 diag / node` times that. A near tangent run, whose determinant is tiny but not negative,
+/// or negative only within a spread the levels left cannot close, is refused at once as
+/// before; a crossing whose determinant is clearly negative is split, and the saddle is then
+/// left to the certified test. At the node size the rule asks the determinant to be proved
+/// negative, so it splits no further there.
 #[test]
 fn the_band_rule_splits_only_a_hessian_that_looks_indefinite() {
     let x = Ivl::new;
+    // Eight levels above the node size: a side 256 times the node's.
+    let (diag, node) = (256.0 * 1e-3, 1e-3);
     // A tangent run: g_ss ~ curvature, g_tt ~ 0, g_st ~ 0; the determinant is 0 to rounding.
-    assert!(!looks_indefinite([
-        x(0.5, 0.5),
-        x(-1e-12, 1e-12),
-        x(-1e-12, 1e-12)
-    ]));
+    assert!(!band_splits(
+        [x(0.5, 0.5), x(-1e-12, 1e-12), x(-1e-12, 1e-12)],
+        diag,
+        node
+    ));
     // Tiny and not negative at its middle.
-    assert!(!looks_indefinite([
-        x(0.5, 0.5),
-        x(0.0, 0.0),
-        x(1e-14, 3e-14)
-    ]));
-    // Negative at its middle, but its spread far past that.
-    assert!(!looks_indefinite([
-        x(0.5, 0.5),
-        x(0.0, 0.0),
-        x(-1e-3, 9.9e-4)
-    ]));
+    assert!(!band_splits(
+        [x(0.5, 0.5), x(0.0, 0.0), x(1e-14, 3e-14)],
+        diag,
+        node
+    ));
+    // Negative at its middle, its spread (about 400 times the middle) past what eight levels
+    // close (512 times is the limit there, so nine would): split only with a level more.
+    let wide = [x(0.5, 0.5), x(0.0, 0.0), x(-1e-3, 9.9e-4)];
+    assert!(band_splits(wide, diag, node));
+    assert!(!band_splits(wide, 0.5 * diag, node));
     // A crossing: indefinite, not yet proved over the square (the determinant reaches 0).
     let crossing = [x(0.5, 0.5), x(-0.1, 0.1), x(-0.3, 0.05)];
-    assert!(looks_indefinite(crossing));
+    assert!(band_splits(crossing, diag, node));
     let [a, b, c] = crossing;
     assert!((a * c - b * b).hi >= 0.0);
+    // At the node size the rule asks `det.hi < 0`: a square not proved a saddle is refused.
+    assert!(!band_splits(crossing, node, node));
 }
