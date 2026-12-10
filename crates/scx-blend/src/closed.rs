@@ -12,10 +12,11 @@
 //!    a coaxial cone or cylinder, or a plane square to the axis: its feet and centre are the
 //!    meridian section's in closed form where both supports' meridians are lines
 //!    ([`crate::meridian`]), else one certified station's at the edge's middle, and every
-//!    rail is a coaxial circle. So is a chord along a line spine whose round is a plane
-//!    holding the spine's direction (row `SD20`, a chamfer between planes): one certified
-//!    station's feet and centre at the middle, every rail a line along the spine. Anything
-//!    else is the general trace's ([`crate::trace`]).
+//!    rail is a coaxial circle. So is a conic section about a circle spine whose section
+//!    turns about the spine's axis (row `SD32`), its face the revolution net. So is a chord
+//!    along a line spine whose round is a plane holding the spine's direction (row `SD20`, a
+//!    chamfer between planes): one certified station's feet and centre at the middle, every
+//!    rail a line along the spine. Anything else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
 //!    face. A ball whose feet are off its faces there is read at a joined end instead
@@ -530,6 +531,9 @@ pub(crate) fn run(
             Some(shape) => Some(shape),
             None => chord(ask, &side, budget, stop)?,
         },
+        // a conic about a circle spine coaxial with its supports (row `SD32`): the chord's
+        // feet and swept point, its face the revolution net between them
+        Section::Conic(_) => chord(ask, &side, budget, stop)?,
         _ => ball(ask, &side, budget, stop)?,
     };
     // a ball that stands still is run along its own great circle; where its zone is open at
@@ -861,12 +865,15 @@ pub(crate) fn run(
     };
     let out = Blend::new(pair, spine.clone(), blend.size(), blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
-    // a run with no analytic round is closed form only on a mitre seam's exact rails: its
-    // face is the net over them (row `PF1862`)
+    // a run with no analytic round is closed form only on a mitre seam's exact rails, or a
+    // conic section turning about its circle spine's axis (row `SD32`): its face is the net
+    // over them (row `PF1862`), the revolution net for the conic
     let exact = round.or_else(|| out.exact());
+    let revolves = matches!(out.section(), Section::Conic(_))
+        && Extent1d::new(ask.lims[0], ask.lims[1]).is_some_and(|reach| out.revolves(reach));
     let mut bound = bound;
     let mut close = None;
-    if exact.is_none() {
+    if exact.is_none() && !revolves {
         // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
         // placed from the closed form (ruled 12-07, option (a))
         let (Some(end), None) = (tip, centre) else {
@@ -1326,6 +1333,11 @@ fn apex(
 /// cuts of the rails with the faces' edges (the arc-top tube's open-end chamfer, op only:
 /// 59.3M instructions marched, 14.0M here; the pin 41.1M).
 ///
+/// A conic section about a circle spine (row `SD32`, the pin's exact revolved conic of
+/// `fillet_exact`) takes the same feet and swept point where its section turns about the
+/// spine's axis ([`Blend::revolves`]): its face is the revolution net between the feet, so
+/// there is no round to check the rails on; the residuals to the supports bound them.
+///
 /// [`Cone`]: scx_surface::Cone
 /// [`Cylinder`]: scx_surface::Cylinder
 /// [`Plane`]: scx_surface::Plane
@@ -1365,18 +1377,31 @@ fn chord(
                 && (w - z * w.dot(z)).length() <= ON_RADIUS * reach
         })
     };
-    let round = match (blend.exact(), axis, along) {
-        (Some(ExactRound::Cone(k)), _, _) if about(k.frame()) => Surface::Cone(k),
-        (Some(ExactRound::Cylinder(k)), _, _) if about(k.frame()) => Surface::Cylinder(k),
-        (Some(ExactRound::Plane(k)), Some((_, z, _)), _)
+    // a conic section (row `SD32`) has no analytic round: it is closed form where its
+    // section turns about the spine's axis, its net the revolution net
+    // ([`Blend::revolves`]), so the rails are coaxial circles through the feet as a chord's
+    let round = match (blend.section(), blend.exact(), axis, along) {
+        (Section::Conic(_), _, Some(_), _) => {
+            let Some(reach) = Extent1d::new(ask.lims[0], ask.lims[1]) else {
+                return Ok(None);
+            };
+            if !blend.revolves(reach) {
+                return Ok(None);
+            }
+            None
+        }
+        (Section::Conic(_), ..) => return Ok(None),
+        (_, Some(ExactRound::Cone(k)), _, _) if about(k.frame()) => Some(Surface::Cone(k)),
+        (_, Some(ExactRound::Cylinder(k)), _, _) if about(k.frame()) => Some(Surface::Cylinder(k)),
+        (_, Some(ExactRound::Plane(k)), Some((_, z, _)), _)
             if z.cross(k.frame().z().as_vec()).length() <= ON_RADIUS =>
         {
-            Surface::Plane(k)
+            Some(Surface::Plane(k))
         }
-        (Some(ExactRound::Plane(k)), _, Some(d))
+        (_, Some(ExactRound::Plane(k)), _, Some(d))
             if d.dot(k.frame().z().as_vec()).abs() <= ON_RADIUS =>
         {
-            Surface::Plane(k)
+            Some(Surface::Plane(k))
         }
         _ => return Ok(None),
     };
@@ -1466,14 +1491,18 @@ fn chord(
             let Some(g) = foot_on(s.surface(), c, None, budget, stop)? else {
                 return Ok(None);
             };
-            let Some(k) = foot_on(&round, p, None, budget, stop)? else {
-                return Ok(None);
+            // the rail on the round, where the round is a surface
+            let on_round = match &round {
+                Some(round) => {
+                    let Some(k) = foot_on(round, p, None, budget, stop)? else {
+                        return Ok(None);
+                    };
+                    (p - k.1).length()
+                }
+                None => 0.0,
             };
             let off = ((g.1 - c).length() - r).abs();
-            bound = bound
-                .max((p - g.1).length())
-                .max((p - k.1).length())
-                .max(off);
+            bound = bound.max((p - g.1).length()).max(on_round).max(off);
             scale = scale.max(p.to_vec().length());
         }
         rails3.push(Rail3::Curve(rail));
