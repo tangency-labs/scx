@@ -33,6 +33,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -227,6 +228,23 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
     })
 }
 
+/// Whether each foot of `c` lies within its face's surface's parameter domain (the closed
+/// range of each direction that has ends; a periodic or endless direction holds every value).
+fn feet_on_domains(body: &Brep, c: &Contact) -> bool {
+    let holds = |d: ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(r) => r.min() <= x && x <= r.max(),
+        ParamDomain::AtLeast { from, .. } => from <= x,
+        ParamDomain::AtMost { to, .. } => x <= to,
+        _ => true,
+    };
+    c.faces.iter().zip(c.station.uv()).all(|(&f, uv)| {
+        body.face(f).is_none_or(|face| {
+            let d = face.surface().domain();
+            holds(d.u, uv.x) && holds(d.v, uv.y)
+        })
+    })
+}
+
 /// The vertex at the start (`0`) or end (`1`) of edge `e`'s curve.
 fn end_vertex(body: &Brep, e: EdgeId, end: usize) -> Option<VertexId> {
     let edge = body.edge(e)?;
@@ -361,6 +379,14 @@ impl Judge<'_> {
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
                 s.reach = at.distance(c.station.centre());
+                // row PF2688: a foot past an end of its surface's parameter domain lies on
+                // the surface's continuation, not on it: the ball touches no face there, so
+                // the section is not the band's (a ball on the faces' far extensions, as
+                // T-4812's reach test reads it) and is not judged
+                if !feet_on_domains(self.body, &c) {
+                    self.unjudged = true;
+                    continue;
+                }
                 s.keeps = Some(self.keeps(s, &c, ask.section == Section::Chord, budget)?);
             }
         }
