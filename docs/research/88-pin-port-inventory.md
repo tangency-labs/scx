@@ -74273,6 +74273,35 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
 
+## mass / bodyq speed slice 1 as built (12-10, mass-perf-9, area-mass-perf-9-1): PF1689 measured below the pin, SolidCraft's hang cases guarded
+
+- **Measured on main 0da20938e** (every PF1689 case; op alone, instructions:u, one call less the load-only run, best of 3, one pinned core; scx release build with debug-assertions off, the pin's probe release at ba1011fe0d, a fresh body copy per call). No case is over the pin, so nothing was changed in the kernel.
+
+  | case | box scx | box pin | ratio | mass 1e-6 scx / pin | mass 1e-9 scx / pin |
+  |---|---|---|---|---|---|
+  | staper (tapered extrude of cubics) | 0.90M | 3.40M | 0.27 | 47.6M / 84.2M (0.57) | 47.6M / 113M (0.42) |
+  | screw (square section, pitch 4, 5 turns) | 2.32M | 179M | 0.013 | 557M / 1475M (0.38) | 721M / 3723M (0.19) |
+  | tri (triangle screw) | 2.02M | 319M | 0.006 | 633M / 1458M (0.43) | 1110M / 3543M (0.31) |
+  | axis (screw edge on the axis) | 0.79M | 72.8M | 0.011 | 371M / 787M (0.47) | 515M / 1176M (0.44) |
+  | coil (2 mm circle, pitch 8, 3 turns) | 1.86M | 62.9M | 0.03 | 293M / 467M (0.63) | 682M / 2757M (0.25) |
+  | coil10 (1 mm circle, pitch 3, 10 turns) | 2.40M | 3142M | 0.0008 | 984M / 1086M (0.91) | 2505M / 6597M (0.38) |
+  | twist (twisted square) | 0.59M | 45.5M | 0.013 | 113M / 192M (0.59) | 113M / 192M (0.59) |
+  | barrel (rational revolution) | 3.07M | 17.2M | 0.18 | 12.0M / 95.5M (0.13) | 55.5M / 705M (0.08) |
+  | conic (conic revolution) | 3.08M | 17.2M | 0.18 | 20.0M / 96.6M (0.21) | 45.9M / 705M (0.07) |
+  | halfrev (half turn of two cubics) | 20.5M | 37.8M | 0.54 | 17.1M / 133M (0.13) | 96.9M / 783M (0.12) |
+
+  scx's mass is the full set (volume, area and moments) and the pin's is the volume alone. The volumes agree within the accuracy asked. On staper, scx's 2875.5955589 is the ideal offset integral, and the pin's 2875.5955925 is 1e-8 off it.
+- **The coil wire's "step control gave up" at 1e-9.** SolidCraft's two wire records (mass_coil_wire_control, mass_coil_wire_below_end_plane) are byte-identical to scx-mass `tests/data/pf1779`. `coil_wire::*` measures both at 1e-9 and passes on main: PF1779 and SD139 fixed this after the SolidCraft run on 99a8896eb. Release figures: mass 0.05-0.06 s, box 27-34 ms.
+- **SolidCraft's later tight-box hangs** (perf_screwed_disc_groove cut1, perf_thread_m10_union, perf_thread_runout_band, each over 7 minutes on 99a8896eb). On main the boxes take 0.5, 0.3 and 1.4 ms, and mass at 1e-9 takes 3, 55 and 105 ms (release, one call). The boxes are right: the sector's, ±5 by 0..12, and ±5 by 0..30.
+- **Tests (test only, scx-make `screw_boolean`).**
+  - `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now also boxes the cut. The box is the sector's closed form, within twice the zone.
+  - New: `an_m10_thread_ridge_on_its_core_unites_measures_and_boxes_in_bounded_work`. SolidCraft's ISO ridge, six turns at pitch 1.5, is united with its core. Checks:
+    - the volume is the core plus the clipped section by Pappus, within the stated error;
+    - mass runs within a work budget;
+    - the box is ±5 by 0..12.
+  - Shared helper `assert_boxed_in_bounded_work`. It bounds the body box's work by the sum of the faces' own `tight_box_charged` work, using the kernel's own budget counter, never time or instructions.
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none. pin-shape: none.
 ### PF2617 slice 1 as built (area-sweep-joined-2-1)
 
 The pin's `smlib_sweeps::sweep` joins `whole_side_pieces` on every route its uncontrolled
@@ -74901,6 +74930,34 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## tube-secant-1 slice 1 as built (12-06, area-tube-secant-1): PF2620, a cylinder on a secant of a torus's centre circle in closed form
+
+- **What it does.** `scx-ssi` `general::tube` answers a ring torus and a cylinder on square axes with equal radii
+  exactly, the cylinder's axis in the torus's plane and a secant of its centre circle (`R - 2 r < |c| < R`, off both
+  ends by more than `cu`'s rounding), in closed form (module docs, "Secant"). `Form::Touching` carries
+  `delta = (R - |c|) / 2 r` and `cu`'s rounding; `delta = 0` is the touching pair as before. With `delta > 0` the
+  meridian circle parts into two near loops (`X^2 = (R - |c|)(R + |c| + 2 r sign(c) cos tau)`, on the cylinder's angle)
+  and the crossing loop is on its own angle `phi` (`cos tau = delta - (1 + delta) sin^2 phi`); the four nodes are at
+  `tau = +- pi / 2`, `tan phi = +- sqrt delta`. Each piece's second derivative in its parameter is bounded in closed
+  form (`Pair::touching_curvature`), so the chords hold beside the nodes.
+- **Node places.** A node is shared by a near loop (cylinder's angle) and the crossing loop (`phi`). The walk now asks
+  the pair for a point's place on a span's curve (`Walk::place`, default its `t`; the tube's is `Pair::on_way`), in the
+  span's chord bound and in the bisections of `closed_walk::cut` and `seam_cut`. Reading the node at its cylinder's
+  angle sent the seam bisection over the wrong stretch of the loop where a node sits on the cylinder's seam (the test's
+  `x = 18` nodes): at `e = 1e-3` the cut point landed near `X = 0` and the node-to-cut span certified only 8.7e-4
+  (bar 1e-5). No bound changed; `ring_pair` keeps the default.
+- **Pin -> scx.** None: the pin answers this pair by its general marcher. No ledger rows moved.
+- **Cost.** SolidCraft's handle swept with a circle (radius 2 then 3; `scx-make` sweep, union of the runs, Full check),
+  same host, test profile, with PF2606's chart change applied for both runs (without it the sweep refuses
+  `LoopSense` first): before 18.8 s to an `SsiRefused` (Unresolved) Full failure at radius 2 (the earlier figures
+  were 31.7 s and 11.2 s for the two unions); after 1.05 s for both radii, Full clean, Pappus volumes to 1e-9.
+- **Tests.** `cyl_torus::a_lead_a_hair_inside_the_tangent_meets_its_tube_in_closed_form` (e in 8e-9, 1e-3, 1: every
+  vertex on both surfaces to 1e-12, four crossing nodes each with four branch ends, every branch within 1e-5, the loop
+  out to its closed-form reach, either order). The handle's circle sweep test
+  (`sweep_corner_near_tangent::a_circle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`) passes only with
+  PF2606, so it lands with PF2606, not here. Removed: none.
+- sampled: none. retries: none. slow-downs: none (the pair leaves general SSI; `place` is a lookup). solidcore bugs:
+  none. pin-shape: none.
 ### wrong-answers-1 slice 1 as built (12-06): a hole through the floor under a concave round (PF2614 case 2)
 
 SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor`: a hole r 0.8 through the
@@ -74944,6 +75001,68 @@ closed form (the ball's section between the wall and the rim's circle, less the 
 hole's disc): r 1.5 gives 1645.118607226806716 against 1645.118607226806489, and r 1.1 gives
 1643.344112223816637 against 1643.344112223816637. The foot round together with the hole's round
 still refuses (`NotStrip`), and the hole's rim alone builds as the pin's.
+The pin's refusal is recorded as docs/12 `foot-round-over-drilled-strip-refused`.
+
+### wrong-answers-1 slice 2 as built (12-06): the law corner on a rim's seam (PF2614 case 1)
+
+SolidCraft's `a_variable_round_peaking_halfway_round_a_cone_rim_builds_at_every_height` at
+height 30 expects 5 faces; scx builds 6. The sixth is the corner ball's sphere at the rim's
+vertex, where the law (0.07, 0.14 halfway, 0.07) has its minimum. At a law minimum each side's
+characteristic circle on the corner ball leans towards its own larger balls, so the circles
+part, and the zone between them bounds the union of balls. The pin loses it because
+`find_law_corner_pieces` reads only interior knots (`i > 0 && i < last`). docs/12
+`law-corner-at-seam-zone-lost`.
+
+Truth: `scx_testkit::ball_sweep` (new): `depth` (a point against a set of balls) and
+`touch_plane` (the plane `(x - c) . c' = -r r'` of a ball's characteristic circle). The test
+checks both laws (minimum on the seam, and turned half a turn to a mid-edge minimum):
+- the sphere's centre and radius are the corner ball's;
+- each of its edges lies on one side's circle plane to 4.4e-16, and both planes hold one;
+- 81 points of the zone between the planes are inside no other ball of 19,999 along the edge, and inside the cone;
+- the zone is 6.758e-4 wide at its narrowest sampled meridian, 68 times the body's zone, so five faces would leave a gap.
+
+Mapping: pin `law_corners::find_law_corner_pieces` -> scx `scx_blend::law_split::cut`
+(replaced, unchanged; ledger note added). No kernel code changed.
+
+Tests added: `law_peak_on_cone_rim::a_law_minimum_on_a_rim_s_seam_keeps_the_corner_ball_s_zone`;
+`ball_sweep::tests::{a_constant_family_touches_square_to_its_line,
+a_growing_family_touches_behind_the_centre}`. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test only). solidcore bugs:
+law-corner-at-seam-zone-lost. pin-shape: none.
+
+### wrong-answers-1 slice 3 as built (12-06): a thread's crest edges over a hole wall (PF2614 case 3)
+
+SolidCraft's thread in a hole that runs into a bore subtracted the thread and gave a body with
+`VertexNotManifold`. Past the bore, the hole's wall is coincident with the thread's crest
+cylinder. The Boolean cuts the wall into pieces along the crest's edges and merges them back
+as one face. Each piece's helix is charted in its own period, so two pieces meet along a crest
+edge a period apart in uv. The merge's walk with the seams kept (`spliced`, `Seams::Kept`) kept
+every such edge as a seam, although the crest edges are not on the wall's seam. An edge kept
+that way was used twice by the one face. Now the edge is kept only where it lies on the
+surface's periodic seam (`at_period_seam`), and is otherwise an edge inside like any other.
+
+No pin function maps here; scx's own merge walk changed, and no ledger rows moved.
+
+Truth: `scx-make` `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+A tube (bore r 4, outside r 6, cross-bored r 5) less PF970's M8 thread, whose crest sits on the
+bore, is the tube itself: check Full finds nothing, and the volume equals the tube's to 1e-9.
+On main it had `VertexNotManifold` at two vertices. On the capture, the `VertexNotManifold` is
+gone. What remains are scx_check's undecided findings, filed as PF2651 (3x `SsiRefused`
+`Procedural`, the thread's faces against the bore) and PF2652 (a size-0 `Unresolved` between
+the bore and the wall near the seam vertex).
+
+Cost: SD306. Such a group's walk now winds and goes on to the existing slit search
+(Owed::ScxRetry, PF1251), about 117 single-slit walks on the capture. The op on the capture went
+from 59,575M to 61,454M instructions:u (+3.2%). Test-profile build, one pinned core, best of 3,
+op minus load-only. Pin not measured.
+
+Tests added: `thread_in_bore::a_thread_touching_a_bore_only_at_its_crest_leaves_the_bore_whole`.
+Removed: none.
+
+sampled: none. retries: no new retry; the case now reaches the existing Owed::ScxRetry
+(PF1251) slit search, recorded on the result as before. slow-downs: SD306 (+3.2%). solidcore
+bugs: none. pin-shape: none.
 ## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
 
 **Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
@@ -75026,6 +75145,65 @@ Research 100, slice 11. No pin function maps; no ledger row moves.
 - **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
   `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+### PF2618 slice 1 as built (area-sweep-joined-3-1): joined runs along a path of 3D sketch curves
+
+The pin's `sweep_whole_sides` and SolidCraft's `sweep_sheet_point_path_whole_curves` take any
+path, free-form spans included (`PointPath::segs`), and `smlib_sweeps::sweep` hands SMLib one
+B-spline per run (`curves`, `join_profile_pieces`) on the uncontrolled routes; the controlled
+sweep (a twist, an end scale, rails, a direction) reads no joins. scx now has
+`scx_paths::sweep_point_path_joined` and `sweep_point_path_open_joined` (the plain entries are
+their empty-joins calls):
+
+- Along lines and arcs (the exact route): `scx_make::sweep_joined` / `sweep_open_joined`, the
+  joins carried to the stored order when the region is moved onto the path's start
+  (`scx_make::stored_joins`, as `sweep_joined` does for a carried region).
+- On the skin (a free-form path), decided up front: by laws or rails (`PathFrame::controlled`)
+  no joins, as the pin. Otherwise a region's asked straight runs are merged into one line
+  (`scx_make::merged_straight`, PF2632's `sweep::merged`, asked joints only, rulings 12-10),
+  then `scx_make::skin_runs` / `chain_skin_runs` keep each joint the pin's rule keeps
+  (`one_curve_kinds`: free-form of one degree; PF2617's `section_joins`). An open smooth path's
+  loft reads them as `Section::with_joins` (one wall per run, as the helix skin does); the
+  stitched routes (corners, closed paths) and the chain's sheets take each run as one curve of
+  every section: its pieces joined once in the profile's plane (`scx_make::run_form`:
+  `piece_nurbs`, `joined_pieces`, exact) and carried by the section's affine map (control
+  points moved, knots and weights kept, exact).
+- Free-form profile segments (cubic, conic, ellipse arc, Bezier) now go through the stitched
+  and joined routes the same way (`loop_sides`), which took lines and circles only and refused
+  `PathSweepCause::Segment` before; a closed path's landing check reads their controls
+  (`fixing`).
+- Observation, not changed: on the stitched routes and for chains, `loft_sheet` makes one face
+  wherever its columns run on into each other, so smooth runs are one face with or without
+  joins (the pin's plain sweep keeps a face per segment there). The open smooth loft keeps a
+  face per segment unless joined.
+
+Mapping:
+- kernel-solidcore `build.rs::sweep_whole_sides` along a path of 3D sketch curves ->
+  `scx_paths::sweep_point_path_joined` (whole).
+- kernel-solidcore `surfaces.rs::sweep_sheet_point_path_whole_curves` (`sweep_sheet_whole_curves`,
+  `swept_sheet` with `joining`) -> `scx_paths::sweep_point_path_open_joined` (whole; lines not
+  merged, as the pin's sheet).
+- `solidcore_ops::sweep::join_profile_pieces` -> also `scx_make::run_form` (ledger row target
+  and note extended).
+
+Tests (`scx-paths/tests/joined_path.rs`, truths by Pappus on a symmetric profile along the
+planar PH cubic, length 52): `a_run_along_a_cubic_path_lofts_one_wall` (faces 4 against 6,
+volume `A L` within 1e-8, A by exact Gauss-Legendre on the Bezier; Full clean),
+`a_run_round_a_corner_of_a_free_form_path_sweeps_one_wall_each_side` (cubic, line on, corner,
+line: 6 faces, `A (L + 40)` within 1e-6, 9e-8 measured; Full clean; refused before),
+`collinear_lines_joined_along_a_cubic_path_sweep_one_wall` (7 to 6 faces, `64 L`),
+`a_twisted_sweep_along_a_cubic_path_reads_no_joins` (same body), `an_open_chain_s_run_along_a_free_form_path_sweeps_one_face_per_run`
+(area `24 L` and `24 (L + 40)`; Full clean as a sheet), and the pin's
+`sweep_sheet_whole_curves_sweeps_one_wall_over_the_spans_of_one_curve` ported as
+`a_chain_s_spans_along_a_polyline_sweep_one_face_per_run` (1 against 3, 2 against 6 round the
+corner, same area). The pin test's twist leg is covered by
+`a_twisted_sweep_along_a_cubic_path_reads_no_joins`. Removed: none.
+
+Cost (test profile, instructions:u, one P core): unjoined sweeps keep their geometry code;
+`loop_sides` groups each loop's segments once. `a_corner_between_free_form_runs_is_mitred`
+86.792G -> 86.805G (+0.015%), `a_closed_path_with_corners_mitres_each` 76.299G -> 76.348G
+(+0.065%), `a_chain_along_a_free_form_path_is_one_sheet` 4.2907G -> 4.2904G. The pin's
+op was not probed (its sweep sits in kernel-solidcore).
 ## tess-slow slice 1 as built (12-06, area-tess-slow-1-1): PF2626, a pole's grown boxes read once a span
 
 PF2626 (tier S, SolidCraft test past 300 s). Mapping: none (scx's own proved grid, `scx_tess::grid`); no ledger row moves.
@@ -75132,3 +75310,50 @@ moves.
   pin-shape: none. Constants: `mvs.rs` keeps the PR's construction guards (`1e-12` determinant
   and length floors, `1e-6` length floors, `1e-12` least-squares rank), matching `graph.rs` and
   `planar_fill.rs`; acceptance rests on the fold, convexity, clear-of-faces and net checks.
+
+## cliff-law-cost-2 slice 1 as built (12-06, SD7, area-cliff-law-cost-2-1): a side face stated crossing its support along the rail
+
+After AR-24 the crease take B - W of the cubic cliff law still traced the support plane against
+the region's ruled side face from the rail to its stand-off (`crease_net`'s `ruled`, degree 1
+across): that face stands on the support along the rail, crossing it, and the trace (1 ms) gave a
+curve of 2581 control points along the rail edge, which `runs_along` then proved along W's edge
+(36-47 ms), and the same on the other rail (2 ms + 8-10 ms). The trace only finds the rail again.
+
+- **The Fact.** `Fact::CrossesAlong { operand, edge, own, face }`: as `TangentAlong`, but
+  `own` crosses `face`'s surface along the edge and meets it nowhere else. Checked the same way:
+  stage 2 checks the edge on the face (`EdgeOnFace`), `own` must be bounded by the edge, and
+  stage 4 proves the pair and skips it; a disproved fact is `FalseFact`, surfaces with no proof
+  `BooleanUnsupported::TangentFact`. Neither is traced in its place.
+- **The proof** (`tangent_along::meets_along`, `Contact::Crossing`): the rim row alone within
+  `e` of the plane, every other control point of the whole net one-signed by at least `m`, the
+  degree across at least 1 and its end span a Bézier piece. Then `W >= r (1 - (1 - x)^p) >= r x`
+  (the clamped rim row's B-spline is `(1 - x)^p` over the end span), so a common point has
+  `x <= e / (m r)`, and the strip `δ` and the bar are the tangent proof's. One function for both
+  contacts: the rows in the plane (2 or 1) and the root (square or none) differ.
+- **Caller.** `crease::tangent_facts` states, beside each rail's `TangentAlong`, a
+  `CrossesAlong` for each NURBS face of W other than the round bounded by the rail, on each face
+  of the body on that support (circle sections only, as since the CLC1-2 fix). The side face's
+  stand-off row is the rail moved by `e` along `da`, `da . n = cos(half wedge) > 0`, so it
+  proves with `m` about `e cos(half)`.
+- **Same result.** Geometry identical (Debug dumps of body and changes, cubic and quadratic).
+  The quadratic's body record and changes hash the same; the cubic's differ in one record only:
+  the line edge from (0, 0, 30) along x no longer carries a zero-length `Sampled { owed:
+  ScxRetry }` accuracy, which the skipped pair's trace left (its PF1216 retry). Nothing sampled
+  is now owed there; the edge is the block's own.
+- **Cost**, op only (instructions:u, taskset one core, best of 3, 5 reps minus 0 reps, release
+  with frame pointers, one binary with the facts switched off and on, main box): cubic 4.273G ->
+  3.450G (pin 1.500G: 2.85x -> 2.30x); quadratic 2.236G -> 2.133G (pin 1.518G: 1.47x ->
+  1.41x).
+- **What is left** (perf, cubic, with the facts): the region's net `to_nurbs` 27%, the take's
+  edge-face tests (the block's lines against the round net, `nurbs_hits` global search) 20.5%,
+  `balls_fold` 17% (three calls: the trace route's, `crease::section` over `[0, len]`, and
+  `net_region` over the reach past the cuts, which holds `[0, len]`), the support/end pairs'
+  SSI 19%.
+- Tests: scx-boolean `tangent_along::tests::a_net_crossing_a_plane_along_its_rim_meets_it_only_there`
+  (degrees 1 to 3, rational, rows a rounding off; the plane moved off ten times the bar either
+  way, the next row in the plane, a row through it: not; a ruled face has no tangent proof);
+  `tests/given.rs` `a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported`.
+  The cliff law tests run with the facts. No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none (one fewer ScxRetry owed on the
+  cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
+  place of its trace). solidcore bugs: none. pin-shape: none.

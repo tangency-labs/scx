@@ -30,6 +30,9 @@
 //!   [`BooleanRefusal::FalseFact`]; surfaces it has no proof for are
 //!   [`BooleanUnsupported::TangentFact`](crate::BooleanUnsupported::TangentFact). Neither
 //!   is traced in its place.
+//! - [`Fact::CrossesAlong`] (SD7): as `TangentAlong`, but `own` crosses the surface along
+//!   the edge (a NURBS net whose rim row alone lies on the plane, every other row strictly on
+//!   one side). Checked and used the same way, with the crossing's proof.
 //!
 //! **The same result.** A fact only ever replaces [`scx_surface::intersect_curve`] by
 //! [`scx_surface::curve_on_surface`] for one edge and face. That gives the same answer to
@@ -102,6 +105,22 @@ pub enum Fact {
         /// The other operand's face.
         face: FaceId,
     },
+    /// The edge of `operand` lies on the surface of `face`, a face of the other operand, and
+    /// `own`, a face of `operand` the edge bounds, crosses that surface along it: the two
+    /// meet nowhere else (SD7; a blend region's side face standing on its support along the
+    /// rail). Checked as [`Fact::TangentAlong`] is: stage 2 checks the edge on the face, and
+    /// stage 4 proves that the pair (`own`, `face`) has no branch but the edge, and does not
+    /// trace it.
+    CrossesAlong {
+        /// The edge's operand: 0 or 1.
+        operand: Operand,
+        /// The edge.
+        edge: EdgeId,
+        /// The face of `operand` the edge bounds that crosses `face` along it.
+        own: FaceId,
+        /// The other operand's face.
+        face: FaceId,
+    },
 }
 
 impl fmt::Display for Fact {
@@ -123,6 +142,15 @@ impl fmt::Display for Fact {
             } => write!(
                 f,
                 "{operand}'s {edge} on the other operand's {face}, its {own} tangent to it there"
+            ),
+            Self::CrossesAlong {
+                operand,
+                edge,
+                own,
+                face,
+            } => write!(
+                f,
+                "{operand}'s {edge} on the other operand's {face}, its {own} crossing it there"
             ),
         }
     }
@@ -242,6 +270,12 @@ impl Given {
                 edge,
                 face,
                 ..
+            }
+            | Fact::CrossesAlong {
+                operand,
+                edge,
+                face,
+                ..
             } = fact
             {
                 let side = Side::BOTH
@@ -252,7 +286,7 @@ impl Given {
                     return Err(false_fact(fact));
                 }
                 given.edges.insert((side, edge, face), Lies::Stated(fact));
-                if let Fact::TangentAlong { own, .. } = fact {
+                if let Fact::TangentAlong { own, .. } | Fact::CrossesAlong { own, .. } = fact {
                     // `own` must be a face of the edge's operand that the edge bounds.
                     let bounds = ops
                         .of(side)

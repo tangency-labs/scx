@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The check of a stated [`Fact::TangentAlong`](crate::Fact::TangentAlong) in stage 4 (row
-//! AR-24): a plane and a NURBS net that touches it along one rim meet nowhere else, so the
-//! pair has no branch but the rim, which stage 2's edge-face tests already answer.
+//! The check of a stated [`Fact::TangentAlong`](crate::Fact::TangentAlong) or
+//! [`Fact::CrossesAlong`](crate::Fact::CrossesAlong) in stage 4 (rows AR-24 and SD7): a plane
+//! and a NURBS net that touches it along one rim, or crosses it there, meet nowhere else, so
+//! the pair has no branch but the rim, which stage 2's edge-face tests already answer.
 //!
 //! # The proof
 //!
@@ -25,6 +26,11 @@
 //!   `ρ = sqrt(e / (m r))` of the end span's length from the rim, within
 //!   `δ = ρ L max |S_across|` of it in space (`L` the end span's length, the partial enclosed
 //!   over the strip and the face's range along).
+//! - **Crossing** ([`Contact::Crossing`], SD7: a ruled face standing on the plane along
+//!   its rim, as a blend region's side face on a support): only the rim row has `|h| <= e`,
+//!   every other point `s h >= m`, and the degree across is 1 or more. Then
+//!   `W = Σ_{j >= 1} R_ij >= r (1 - B_0^p(x)) = r (1 - (1 - x)^p) >= r x`, so a common point
+//!   has `x <= ρ = e / (m r)`, and `δ` is as above.
 //! - `δ` at most a quarter of the pair's coincidence (the strip bar of the boundary plane
 //!   test, row PF693): every point the pair could trace lies along the rim within the reach,
 //!   that is along the net face's rim edges, which lie on the plane and which stage 2 tests
@@ -42,7 +48,26 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Plane, Surface};
 
-/// What the check of a tangent contact found.
+/// How a net stands on the plane along its rim: the rows from the rim that lie in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Contact {
+    /// Tangent along the rim: the rim row and the next in the plane (degree 2 or more across).
+    Tangent,
+    /// Crossing the plane along the rim: the rim row alone in it (degree 1 or more across).
+    Crossing,
+}
+
+impl Contact {
+    /// The rows from the rim that lie in the plane.
+    const fn rows(self) -> usize {
+        match self {
+            Self::Tangent => 2,
+            Self::Crossing => 1,
+        }
+    }
+}
+
+/// What the check of a contact along a rim found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Tangent {
     /// The pair meets only along the net's rim, within `delta` of it.
@@ -50,24 +75,37 @@ pub(crate) enum Tangent {
         /// The bound in space on a common point's distance from the rim.
         delta: f64,
     },
-    /// The net does not stand on the plane as a tangent contact (a row off the plane on
-    /// both sides, or no rim with its two rows in it), or the strip is wider than the bar.
+    /// The net does not stand on the plane as the contact (a row off the plane on both
+    /// sides, or no rim with its rows in it), or the strip is wider than the bar.
     Not,
     /// No proof here for these surfaces: a support that is not a plane, a net whose end span
-    /// across is not a Bézier piece, or of degree below 2 across.
+    /// across is not a Bézier piece, or of degree across below the contact's rows.
     NoProof,
 }
 
-/// Whether `plane` and `net` (the net face's box `uv`) meet only along a rim of the net, to
-/// within a quarter of `reach` (module docs).
+/// Whether `plane` and `net` (the net face's box `uv`), tangent along a rim of the net, meet
+/// only along it, to within a quarter of `reach` (module docs).
+#[cfg(test)]
 pub(crate) fn tangent_along(plane: &Surface, net: &Surface, uv: &Extent2d, reach: f64) -> Tangent {
+    meets_along(plane, net, uv, reach, Contact::Tangent)
+}
+
+/// Whether `plane` and `net` (the net face's box `uv`), standing on each other as `contact`
+/// along a rim of the net, meet only along it, to within a quarter of `reach` (module docs).
+pub(crate) fn meets_along(
+    plane: &Surface,
+    net: &Surface,
+    uv: &Extent2d,
+    reach: f64,
+    contact: Contact,
+) -> Tangent {
     let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, net) else {
         return Tangent::NoProof;
     };
     let mut any_shape = false;
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
-            match side(plane, net, uv, axis, high, reach) {
+            match side(plane, net, uv, axis, high, reach, contact) {
                 Tangent::Proved { delta } => return Tangent::Proved { delta },
                 Tangent::Not => any_shape = true,
                 Tangent::NoProof => {}
@@ -90,12 +128,15 @@ fn side(
     axis: ParamAxis,
     high: bool,
     reach: f64,
+    contact: Contact,
 ) -> Tangent {
     let across = net.knot_vector(axis);
     let p = across.degree();
     let n_across = across.point_count();
-    // The end span at the rim a Bézier piece across, degree 2 or more (module docs).
-    let Some(end) = end_span(across.knots(), p, high).filter(|_| p >= 2 && across.is_clamped())
+    let rows = contact.rows();
+    // The end span at the rim a Bézier piece across, of degree at least the rows in the plane
+    // (module docs).
+    let Some(end) = end_span(across.knots(), p, high).filter(|_| p >= rows && across.is_clamped())
     else {
         return Tangent::NoProof;
     };
@@ -144,7 +185,7 @@ fn side(
             wlo = wlo.min(w);
             whi = whi.max(w);
             let d = h(q) / len;
-            if from_rim < 2 {
+            if from_rim < rows {
                 e = e.max(d.mag());
                 continue;
             }
@@ -169,8 +210,12 @@ fn side(
     // The weights' share, a lower bound: the rational basis off the rim rows is at least
     // `ratio` times the polynomial one.
     let ratio = (Ivl::from(wlo) / Ivl::from(whi)).lo;
-    // `x^2 <= e / (m ratio)`.
-    let rho = (Ivl::from(e) / (Ivl::from(m) * Ivl::from(ratio))).sqrt().hi;
+    // Tangent: `x^2 <= e / (m ratio)`; crossing: `x <= e / (m ratio)`.
+    let bound = Ivl::from(e) / (Ivl::from(m) * Ivl::from(ratio));
+    let rho = match contact {
+        Contact::Tangent => bound.sqrt().hi,
+        Contact::Crossing => bound.hi,
+    };
     if !(rho.is_finite() && rho < 1.0) {
         return Tangent::Not;
     }
@@ -366,6 +411,52 @@ mod tests {
             panic!("rational not proved");
         };
         assert!(dw >= delta, "the ratio widens the strip: {dw} < {delta}");
+    }
+
+    /// A net standing on the plane along its rim, crossing it (its rim row on the plane, the
+    /// others on one side: a blend region's ruled side face on its support, SD7), meets it
+    /// only there, degree 1 to 3 across; rows a rounding off it give a strip of `e / m`. Its
+    /// next row on the plane too, or a row through it, is not a crossing contact.
+    #[test]
+    fn a_net_crossing_a_plane_along_its_rim_meets_it_only_there() {
+        let up = |j: usize| [0.0, 1.0, 3.0, 6.0][j];
+        let cross =
+            |n: &Surface, h: f64| meets_along(&plane(h), n, &whole(), REACH, Contact::Crossing);
+        for p in [1, 2, 3] {
+            assert!(nil(cross(&net(p, up, None), 0.0)), "degree {p}");
+        }
+        let off = |j: usize| if j == 0 { 1e-15 } else { up(j) };
+        let Tangent::Proved { delta } = cross(&net(3, off, Some(4.0)), 0.0) else {
+            panic!("not proved");
+        };
+        assert!(delta > 0.0 && delta <= 0.25 * REACH, "delta {delta}");
+        // A ruled face (degree 1 across) moved off by ten times the bar either way.
+        for h in [10.0 * 0.25 * REACH, -10.0 * 0.25 * REACH, 0.5] {
+            assert_eq!(cross(&net(1, up, None), h), Tangent::Not, "plane at {h}");
+        }
+        // The next row on the plane too: a tangent contact, not a crossing one; a row below.
+        let flat = |j: usize| [0.0, 0.0, 3.0, 6.0][j];
+        assert_eq!(cross(&net(3, flat, None), 0.0), Tangent::Not);
+        assert!(nil(meets_along(
+            &plane(0.0),
+            &net(3, flat, None),
+            &whole(),
+            REACH,
+            Contact::Tangent
+        )));
+        let both = |j: usize| [0.0, 1.0, -1.0, 6.0][j];
+        assert_eq!(cross(&net(3, both, None), 0.0), Tangent::Not);
+        // A crossing proof is no tangent one: a ruled face is not tangent along its rim.
+        assert_eq!(
+            meets_along(
+                &plane(0.0),
+                &net(1, up, None),
+                &whole(),
+                REACH,
+                Contact::Tangent
+            ),
+            Tangent::NoProof
+        );
     }
 
     /// The plane moved off the tangent rows by ten times the bar's strip, through the net, or

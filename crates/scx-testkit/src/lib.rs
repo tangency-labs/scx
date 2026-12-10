@@ -38,6 +38,8 @@
 //!   nested, reversed) with the verdict a region builder must give (research 72 T11).
 //! - [`mesh`]: a triangle mesh's invariants (closed, manifold, oriented, no degenerate or folded
 //!   triangles) and its volume gap against a reference (research 72 T13).
+//! - [`ball_sweep`]: the union of a rolling-ball round's balls by dense sampling, and the
+//!   plane of a ball's characteristic circle (row `PF2614`).
 //! - [`recipe`]: the step-4 test cases as data: constructors and Booleans with their expected
 //!   outcome (built, `Refused`, `Unsupported`), closed-form volume and area, hand-stated topology
 //!   and lineage (research 72 T12).
@@ -51,6 +53,7 @@
 //!   accuracy (research 74 MR1).
 
 pub mod analytic;
+pub mod ball_sweep;
 #[cfg(feature = "bodies")]
 pub mod bodies;
 pub mod bound;
