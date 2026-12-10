@@ -39,8 +39,9 @@ use scx_surface::{
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
+use crate::reading::Readings;
 
 /// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
 /// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
@@ -230,6 +231,8 @@ pub(crate) struct Found {
     pub(crate) spans: Vec<Span>,
     /// The faces the pairs name, with their parts.
     pub(crate) touched: Touched,
+    /// The NURBS faces read as the plane or cylinder they are ([`ef`], PF2242).
+    pub(crate) readings: Readings,
 }
 
 /// A test to run. `side` is the side of the first entity named; the second is of the other.
@@ -693,6 +696,7 @@ pub(crate) fn interferences(
 ) -> Result<Found, BooleanError> {
     let touched = Touched::of(ops, pairs);
     let mut found = Found::default();
+    let mut readings = Readings::default();
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {
         for c in candidates(ops, &touched) {
             stop.check()?;
@@ -705,7 +709,8 @@ pub(crate) fn interferences(
                         .extend(vf(ops, &touched, s, v, f, budget, stop)?);
                 }
                 Candidate::Ef(s, e, f) => {
-                    let (contacts, spans) = ef(ops, &touched, given, s, e, f, budget, stop)?;
+                    let (contacts, spans) =
+                        ef(ops, &touched, given, &mut readings, s, e, f, budget, stop)?;
                     found.contacts.extend(contacts);
                     found.spans.extend(spans);
                 }
@@ -726,6 +731,7 @@ pub(crate) fn interferences(
         });
     }
     found.touched = touched;
+    found.readings = readings;
     Ok(found)
 }
 
@@ -1151,9 +1157,20 @@ pub(crate) fn wire_cuts(
         }
     };
     let mut ts: Vec<f64> = Vec::new();
+    let mut readings = Readings::default();
     for &f in &faces {
         stop.check()?;
-        let (contacts, spans) = ef(ops, &touched, &Given::NONE, side, e, f, budget, stop)?;
+        let (contacts, spans) = ef(
+            ops,
+            &touched,
+            &Given::NONE,
+            &mut readings,
+            side,
+            e,
+            f,
+            budget,
+            stop,
+        )?;
         ts.extend(contacts.iter().filter_map(at));
         for s in spans {
             ts.extend([s.t.min(), s.t.max()]);
@@ -1799,6 +1816,7 @@ fn ef(
     ops: Operands<'_>,
     touched: &Touched,
     given: &Given,
+    readings: &mut Readings,
     side: Side,
     e: EdgeId,
     f: FaceId,
@@ -1838,12 +1856,22 @@ fn ef(
     // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
     // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided;
     // and for a circle on a revolution's axis in a plane through it (a ball's seam), the
-    // generator against the circle's sphere (PF1551).
-    let (surface, gap) = if scx_surface::reads_exactly_along(curve, interval, fc.surface()) {
-        (std::borrow::Cow::Borrowed(fc.surface()), 0.0)
+    // generator against the circle's sphere (PF1551). A NURBS face proved a plane, a
+    // cylinder (PF907) or a torus is read as that, the reach widened by the proved bound, as stage 4
+    // reads it (PF2242: a twisted skin within 4e-8 of a cylinder, where the general
+    // curve-net intersector refuses); its hits' uv are then the net's feet.
+    // perf: the face is read once per operation, shared with stage 4; stage 2 reads every
+    // NURBS face an edge reaches (booleans corpus +6.5% instructions, PF2242).
+    let reading = readings.of(ops, fside, fc, budget, stop)?;
+    let (surface, gap, over) = if let Some(r) = reading {
+        (std::borrow::Cow::Borrowed(r.surface()), r.gap, *r.over())
+    } else if scx_surface::reads_exactly_along(curve, interval, fc.surface()) {
+        (std::borrow::Cow::Borrowed(fc.surface()), 0.0, uv_box)
     } else {
-        read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm())
+        let (s, g) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+        (s, g, uv_box)
     };
+    let is_read = reading.is_some();
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
@@ -1872,7 +1900,7 @@ fn ef(
             }
         })
     };
-    let (mut hits, ranged) = read(&uv_box, budget)?;
+    let (mut hits, ranged) = read(&over, budget)?;
     // Two copies of one curve, the edge's and the face's, may be apart by their recorded
     // accuracies. The face's box is where its own copy reaches, so the edge's copy may pass
     // that box's side by as much where the curve turns along it (a hole's edge at its
@@ -1892,7 +1920,7 @@ fn ef(
         .count();
     if apart > 0.0
         && pieces > 1
-        && let Some(grown) = within(&surface, grown_by(&surface, uv_box, apart))
+        && let Some(grown) = within(&surface, grown_by(&surface, over, apart))
     {
         let (wide, _) = read(&grown, budget)?;
         hits = bridged(hits, &wide);
@@ -1922,6 +1950,46 @@ fn ef(
                 point,
                 contact,
             } => {
+                // A hit on a read face is only located by the reading: a crossing is refined
+                // onto the net by the certified curve-net solve from the reading's `t` and the
+                // net's foot there (PF2242 ruling: hits left on the read cylinder lay up to
+                // its bound off the net, and the loops built on them crossed); one proved
+                // within roundings of an end of the edge is at that end. A hit at an end of
+                // the edge (the vertex, on the read face within its gap, places it) and a
+                // tangent hit (no crossing to prove) keep their point; their uv is the net's
+                // foot. The route is the hit's kind, decided before any solve; an unproved
+                // crossing is refused by name. A hit whose net foot (certified, over the whole
+                // net) is farther than the reach and the reading's bound is no point of the
+                // face: the surface read runs on past the net's image (a half-turn net is read
+                // over the whole turn, `reading::placed`), the net does not pass there, and the
+                // hit is dropped before any solve (pt-9feda7b8: an edge across a boss's
+                // half-cylinder meets the read cylinder on its far side too, 5.4 off the net).
+                // perf: one foot per hit, and one Newton + Krawczyk solve per crossing, on a
+                // read face.
+                let (t, uv, point) = match fc.surface() {
+                    Surface::Nurbs(net) if is_read => {
+                        let (foot, _, d) = surface_foot(fc, fside, point, budget, stop)?;
+                        if d > reach + gap {
+                            continue;
+                        }
+                        if contact == HitContact::Crossing
+                            && t != interval.min()
+                            && t != interval.max()
+                        {
+                            budget.charge(1)?;
+                            let x = scx_surface::net_crossing(curve, *interval, net, t, foot)
+                                .ok_or(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                                    operand,
+                                    at: Entity::Face(f),
+                                    site: NurbsSite::EdgeSurface,
+                                }))?;
+                            (x.t, x.uv, x.point)
+                        } else {
+                            (t, foot, point)
+                        }
+                    }
+                    _ => (t, uv, point),
+                };
                 // PF670 edge-level R2 (the coordinator's 12-06 ruling for boolean48's slice
                 // 2): an edge of a wall crossing the other wall inside their band, where the
                 // two walls are one surface to within the band's bound, meets it at no

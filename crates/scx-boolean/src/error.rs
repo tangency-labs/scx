@@ -205,7 +205,8 @@ pub enum NurbsSite {
     Ranged,
     /// A coincident piece on a net read round a cylinder (stage 4's `reading`) with a side
     /// that is no iso line of the cylinder: its image in the net's uv is curved, so it has
-    /// no polygon there.
+    /// no polygon there; or a coincident pair on such a net that cannot be walked where no
+    /// lattice point lies inside both faces (PF2538), so the region is not placed.
     RoundOverlap,
     /// The strip between a section and a seam beside it (`seam_strip`): a surface's foot,
     /// box or normals over a ball about the section.
