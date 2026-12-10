@@ -73699,17 +73699,22 @@ picks surviving a spline change (plain, same paths).
 no joins and `sweep_open` is `sweep_open_joined` with none: one implementation, the same body
 (tested). No new value types: the joins are the same `Vec<bool>` per loop as `extrude_joined`,
 `extrude_sheet_joined` and `revolve_joined` take, read with the same helpers
-(`extrude::joins_in_loop` for a turned loop, `extrude::runs_of`), and cut with the same rule
-(`extrude::cut_where_walls_part`, `scx_planar::one_wall_across`): a joint stays joined only at G1
-between free-form pieces, or at G2 next to a line or an arc; a corner (G0) is always cut, so a run
-is G1 inside. `SweepFaces` is unchanged: `walls[piece][loop][segment]` gives every segment of a
+(`extrude::joins_in_loop` for a turned loop, `extrude::runs_of`). The join rule is the pin's
+(`whole_side_pieces`, `free_form_degree`; review 12-10): a joint asked for joins only between two
+free-form segments of one degree (a conic or an ellipse arc 2, a cubic 3, a Bezier its degree), now the shared
+helper `extrude::one_curve_kinds` (PF2619 moves `extrude_joined` onto it). A line or an arc keeps
+its own plane, cylinder or torus, mixed degrees part, and no tangent is read: the caller's word
+is the joint, as in the pin. Not `cut_where_walls_part` (`one_wall_across`), whose curvature rule
+joins collinear lines, arcs of one circle and G2 line-to-cubic joints, and would break the
+on-axis vertex, `split_touches` and the spindle arcs. The pin's merge of collinear lines into one
+line (a plane either way) is not done here: an open item. `SweepFaces` is unchanged: `walls[piece][loop][segment]` gives every segment of a
 run its run's wall (the same `Wall::Face`), which is the pin's per-wall segment set read the other
 way, as `ExtrudeFaces::walls` does.
 
 **How a run sweeps (the plain walls, module `walls`).** A run's pieces are joined once, in the
 profile's plane, into the one B-spline they are (`extrude::piece_nurbs` each, lifted to `z = 0`,
-then `loft::joined_pieces` within the zone, mixed degrees raised to the highest, as
-`extrude_joined` does; the pin refuses mixed degrees). Each section places that curve by its
+then `loft::joined_pieces` within the zone, as `extrude_joined` does; one degree by the rule
+above). Each section places that curve by its
 affine `Place` (a rigid station, or a mitre's stretch at a corner between lines): an affine image
 of a NURBS curve is its control points moved, weights and knots kept, so every section's rim is
 exact and all rims share one knot vector. Then, per path piece, exactly as a general segment's wall
@@ -73725,11 +73730,11 @@ is made today:
 Topology: vertices only at run starts (and an open chain's last end), one section edge per run
 per section, one edge along each piece per run start. A loop that is one run all round is one
 wall with one seam, at its first segment's start, built as a whole circle's loop is (one segment
-closing on itself). All geometric checks (reach, tight arc, short piece, the on-axis vertex rule,
-the hull) keep reading the given segments: a run is the same point set as its segments, so no
-check changes; only the vertices inside a run go. An inner joint of a run cannot be an on-axis
-vertex (that rule takes only vertices between lines or at an arc's end, and a run's inner joint
-is between free-form pieces), so such a run is refused `TightArc` as its segments are today.
+closing on itself). The geometric checks (reach, tight arc, the on-axis vertex rule, the hull)
+keep reading the given segments: a run is the same point set as its segments. The short-piece
+check skips the joints inside a run, which are no edges. A joint the on-axis rule keeps on an
+arc piece's axis stays a vertex (the run is cut there), and an axis touch splits only arcs, so
+`split_touches` never meets a run.
 
 **Routes.** Decided up front from the same inputs as `sweep` decides them; no route is tried
 after another fails.
@@ -73738,19 +73743,21 @@ after another fails.
   the same profile with the same joins by `walls::build`, so they carry the joins with no change
   of their own (their cuts and unions act on the bodies). Slice 1.
 - `bent` (a profile past a bend's centre): it cuts the profile by the planar Boolean, so the
-  given segment numbering is lost; slice 1 refuses joins there by name
-  (`Unsupported::JoinedRun { route: JoinedRoute::Bent }`, a new typed cause), slice 2 maps the
-  cut's lineage back to the runs.
+  given segment numbering is lost; slice 1 refuses a run there by name
+  (`Unsupported::JoinedRun { route: JoinedRoute::Bent }`, a new typed cause), only where a run
+  of two or more segments survives the rule (joins that leave none sweep as `sweep`); PF2617
+  maps the cut's lineage back to the runs.
 - Shape laws (twist, end scale, orientation) and rails, and the helix skin: the pin sweeps every
   segment as its own wall here, so `sweep_joined` builds what `sweep` builds and every segment
   names its own wall. This is the gears' route (`screwed`, the exact screw, for a twist along one
   line). Joining them (one procedural generator per run) would be beyond the pin: post-parity row.
 - `Orientation::Parallel` with no twist and no scale is the pin's translated sweep, which does
-  join (`sweep` with `translate`): in scx it is the procedural `along` route. Slice 2 joins it (one
-  procedural sweep surface per run, its generator the run's B-spline); until then the parallel
-  frame with joins is refused `Unsupported::JoinedRun { route: JoinedRoute::Along }`.
+  join (`sweep` with `translate`): in scx it is the procedural `along` route, as is a plain
+  profile carried from where it lies or along a helix. PF2617 joins them (one procedural sweep
+  surface per run, its generator the run's B-spline); until then a surviving run there is
+  refused `Unsupported::JoinedRun { route: JoinedRoute::Along }`.
 - Free-form path pieces (SolidCraft's `PathSeg::Curve` / `Bezier`, `sweep_sheet_point_path_whole_curves`):
-  `scx_paths::sweep_point_path`'s skin. Slice 3 (a `joins` argument there, the loft's
+  `scx_paths::sweep_point_path`'s skin. PF2618 (a `joins` argument there, the loft's
   `Section::joins` already carries runs). Not reached by the 14 tests.
 
 **Certification.** Every surface is exact: `joined_pieces` is exact (control points in a row,
@@ -73780,3 +73787,23 @@ straight sweep (the gear route) with joins: the same body as `sweep` (pin parity
 **SolidCraft adapter** (coord/swap-time-solidcraft.md): `sweep_whole_sides` -> `scx_make::sweep_joined`,
 `sweep_sheet_whole_curves` -> `scx_make::sweep_open_joined` (one call per chain), the joins built
 exactly as the adapter builds them for `extrude_joined` (`ExtrudeSides::Whole`).
+
+### PF2611 slice 1 as built (area-sweep-joined-1-1)
+
+`scx_make::sweep_joined` / `sweep_open_joined` (`sweep` and `sweep_open` are their empty-joins
+calls). In `sweep::walls`, `mark_joins` takes each asked joint the pin's rule keeps
+(`extrude::one_curve_kinds`, shared for PF2619) between whole, adjacent segments; the short-piece
+check skips those joints; after the checks `join_runs` stores each run as one item (its first
+segment as placeholder, the run's B-spline in the profile plane, its end, its member segments),
+cutting at a vertex the on-axis rule keeps and renumbering `on_axis` and the turns. The rims
+(`general_rim`, `nurbs_rim`), the walls (ruled net, revolution, oblique) and the corner point of an
+open chain read the run's curve; `walls()` names the run's face for every member. The joins pass
+through `ends::plain` (both halves) and `cornered` (each run of the path). `Unsupported::JoinedRun
+{ Bent | Along }` fires only when `Profile::has_run` finds a surviving run: on `bent`, on a
+parallel frame with no laws, and on a plain profile off the plain walls (carried from where it
+lies, or along a helix). Shape laws, rails and the screw read no joins (pin parity, the gears).
+Tests: `scx-make/tests/sweep_joined.rs` (8): the pin test (faces 4 against 6, area x 20 by exact
+Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2 x_c)`, a loop of
+one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
+twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
+procedural pairs undecided as for `sweep`).

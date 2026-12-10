@@ -521,11 +521,12 @@ fn joined(e: BooleanError) -> MakeError {
 /// (module docs).
 pub(super) fn plain(
     profile: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Region(profile), plane, path, cx)
+    swept(Profile::Region(profile), joins, plane, path, cx)
 }
 
 /// The open sweep's walls of the chain `profile`, placed in `plane`, along `path`, a path
@@ -535,11 +536,12 @@ pub(super) fn plain(
 /// do not.
 pub(super) fn open(
     profile: &Polycurve,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Chain(profile), plane, path, cx)
+    swept(Profile::Chain(profile), joins, plane, path, cx)
 }
 
 /// One run as it is swept: its given pieces, the route with its leads, the frame it starts
@@ -623,6 +625,7 @@ pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<Fa
 #[allow(clippy::too_many_lines)]
 fn swept(
     profile: Profile<'_>,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
@@ -631,7 +634,7 @@ fn swept(
     let res = doc.resolution();
     let zone = res.zone().mm();
     let Some(c) = cuts(path, res) else {
-        return walls::built(profile, plane, path, doc);
+        return walls::built(profile, joins, plane, path, doc);
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = pieces.len();
@@ -867,7 +870,8 @@ fn swept(
                 .and_then(|k| run.pieces.get(k).copied())
                 .unwrap_or(s)
         };
-        let made = walls::built(profile, &frame, &route, doc).map_err(|e| renamed(e, index))?;
+        let made =
+            walls::built(profile, joins, &frame, &route, doc).map_err(|e| renamed(e, index))?;
         // the leads' walls, by the corner each runs past (module docs: a lead's walls are
         // not a piece's)
         let mut leads = Vec::new();

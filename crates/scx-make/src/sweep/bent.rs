@@ -356,7 +356,7 @@ pub(super) fn plain(
                 Frame::new(st.at, st.turn.apply(z), st.turn.apply(x))
                     .ok_or(MakeError::Defect(Defect::PlaneFrame))?
             };
-            let made = super::ends::plain(profile, &pose, &sub, cx)
+            let made = super::ends::plain(profile, &[], &pose, &sub, cx)
                 .map_err(|e| super::walls::renamed(e, |k| k + i))?;
             groups.push(Part {
                 body: made.body,
