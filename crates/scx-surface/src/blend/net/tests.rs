@@ -2202,3 +2202,91 @@ fn a_sampled_net_drops_a_spines_knot_that_leaves_a_pole_beside_a_joint() {
     super::drop_pole_cuts(b.spine(), &mut after, [true, false]);
     assert_eq!(ts(&after), [0.9, 1.5]);
 }
+
+/// A cylinder's rim (radius 10, top at 10) under the two-distance conic (row `SD32`, the
+/// pin's `two_distance_fillet_of_a_cylinder_rim_revolves_the_conic`): setbacks 4 along the
+/// top and 2 down the wall, so the centre stands 2 below the top and 4 inside the wall, at
+/// `(rho, h) = (6, 8)`, and the section is the quarter ellipse about it with semi-axes 4 and
+/// 2, the middle weight `cos 45`.
+fn conic_rim(size: Size) -> Blend {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let wall = Surface::Cylinder(
+        Cylinder::new(frame(Point3::ORIGIN, z), mm(10.0), Sense::Forward).unwrap(),
+    );
+    let top = plane(Point3::new(0.0, 0.0, 10.0), z);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(0.0, 0.0, 8.0), z),
+            mm(6.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let rho = super::super::Rho::new(w / (1.0 + w)).unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(top),
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(6.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(wall),
+                Side::Back,
+                Curve2::Line(Line2::new(Point2::new(0.0, 8.0), Vec2::new(10.0, 0.0)).unwrap()),
+            ),
+        ],
+        spine,
+        size,
+        Section::Conic(rho),
+    )
+    .unwrap()
+}
+
+/// Truth row (`SD32`, the pin's exact conic on a circle spine): the two-distance conic about
+/// a cylinder's rim takes its revolution net up front, one span per quarter, every point on
+/// the quarter ellipse about `(6, 8)` with semi-axes 4 and 2 in the meridian within the
+/// bound, and at every spine parameter the net's section is the generator's at that station
+/// (feet, apex and weight). Equal offsets (a constant radius with the conic) revolve too;
+/// a conic along a line has no revolution net.
+#[test]
+fn a_conic_rims_revolution_net_is_the_quarter_ellipse() {
+    use core::f64::consts::PI;
+    let b = conic_rim(Size::Offsets([mm(2.0), mm(4.0)]));
+    let along = run(0.0, 1.5 * PI);
+    let n = net(&b, along, 1e-9);
+    assert!(matches!(n.leader(), super::Leader::Arcs(_)));
+    assert_eq!(n.spans().len(), 3);
+    let bound = n.bound().unwrap();
+    assert!(bound <= 1e-12, "{bound}");
+    let back = stored(&n).unwrap();
+    assert!(back.net() == n.net() && back.leader() == n.leader());
+    let mut memo = super::SectionMemo::new();
+    for k in 0..=24 {
+        let t = along.min() + along.length() * f64::from(k) / 24.0;
+        let (c, s) = (fmath::cos(t), fmath::sin(t));
+        let st = super::station::solve(&b, t).unwrap();
+        let section = b.section_at(&st, &mut memo).unwrap();
+        for j in 0..=8 {
+            let tau = f64::from(j) / 8.0;
+            let p = led_point(&n, t, tau);
+            let [x, y, z] = section.curve().point(tau, Approach::Above).unwrap();
+            let gap = (p - Point3::new(x, y, z)).length();
+            assert!(gap <= 1e-9, "t {t} tau {tau}: {gap}");
+            let rho = p.x * c + p.y * s;
+            let off = (p.y * c - p.x * s).abs();
+            let e = ((rho - 6.0) / 4.0).powi(2) + ((p.z - 8.0) / 2.0).powi(2) - 1.0;
+            assert!(off <= 1e-12 && e.abs() <= 1e-12, "{off} {e} at {p:?}");
+        }
+    }
+    let round = conic_rim(Size::Constant(mm(3.0)));
+    assert!(round.revolves(along));
+    let rho = super::super::Rho::new(0.6).unwrap();
+    assert!(
+        square(1.0, Section::Conic(rho), x_line(1.0))
+            .to_nurbs_revolved(run(0.0, 1.0), 1e-9)
+            .unwrap()
+            .is_none()
+    );
+}
