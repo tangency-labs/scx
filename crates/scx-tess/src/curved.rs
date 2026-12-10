@@ -44,6 +44,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
+use scx_num::polygon;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3, sqrt};
@@ -1282,6 +1283,13 @@ impl Points {
     /// period: a Boolean can write a hole's a period past the outer loop's, outside it in `uv`,
     /// where the triangulation would fill the hole and leave the face round it open. A face
     /// that does not wind lies within one period, so the nearest copy is the one inside it.
+    ///
+    /// An outer loop wider than one period (a helical strip whose pcurves run on round the
+    /// surface, a thread's crest: PF2690) holds several copies' worth of `uv`, and the copy
+    /// nearest its middle may lie outside it, beside the strip; there the hole goes to the
+    /// copy with the most of its points inside the outer loop ([`copy_inside`]), the pin's
+    /// own reason for its rule (the copy inside the face). Decided once, from the loops; a
+    /// hole with no copy inside keeps the nearest one.
     /// Called once the loops are gathered, before [`Points::weld`].
     fn holes_beside_outer(&mut self, periods: [Option<f64>; 2]) {
         if self.rings.len() < 2 {
@@ -1330,17 +1338,30 @@ impl Points {
         else {
             return;
         };
+        let Some(outer_ring) = spans.get(outer).map(ring) else {
+            return;
+        };
         let mut shifts: Vec<(usize, usize, f64)> = Vec::new();
         for (d, per) in periods.into_iter().enumerate() {
             let Some(per) = per.filter(|p| p.is_finite() && *p > 0.0) else {
                 continue;
             };
-            let Some(centre) = spans.get(outer).map(|r| middle(ring(r), d)) else {
-                continue;
-            };
+            let (lo, hi) = reach(outer_ring, d);
+            let centre = 0.5 * (lo + hi);
+            // perf: only an outer loop wider than a period tests its holes' copies (a point
+            // in polygon test per hole point and copy); every other face as before.
+            let wide = hi - lo > per;
             for (i, r) in spans.iter().enumerate() {
-                let k = ((middle(ring(r), d) - centre) / per).round();
-                if i != outer && k.is_finite() && k != 0.0 {
+                if i == outer {
+                    continue;
+                }
+                let nearest = ((middle(ring(r), d) - centre) / per).round();
+                let k = if wide {
+                    copy_inside(outer_ring, ring(r), d, per, (lo, hi)).unwrap_or(nearest)
+                } else {
+                    nearest
+                };
+                if k.is_finite() && k != 0.0 {
                     shifts.push((i, d, k * per));
                 }
             }
@@ -1532,6 +1553,65 @@ pub(crate) struct Lines<'m> {
 }
 
 /// The `v` range of `face`'s pcurves' ends: where its circumference radii are read.
+/// How many of a hole's points [`copy_inside`] tests per copy: enough that the few a hole
+/// touching the outer loop has on it do not decide.
+const SAMPLES: usize = 16;
+
+/// The least and the most of `q`'s coordinate `d` (0: `u`, 1: `v`).
+fn reach(q: &[Point2], d: usize) -> (f64, f64) {
+    q.iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+            let x = if d == 0 { p.x } else { p.y };
+            (a.min(x), b.max(x))
+        })
+}
+
+/// The whole number of periods `per` the hole `hole` is moved back along `d` to lie inside
+/// `outer` (whose coordinate `d` spans `span`): of the copies that meet `span`, the one with
+/// the most of its points inside `outer` (even-odd, [`polygon::contains`]), counted over up to
+/// [`SAMPLES`] of them spread round the hole; a point on the outer loop (a hole touching it)
+/// may fall either way, so the count decides. `None` where no copy has a point inside.
+fn copy_inside(
+    outer: &[Point2],
+    hole: &[Point2],
+    d: usize,
+    per: f64,
+    span: (f64, f64),
+) -> Option<f64> {
+    let (lo, hi) = reach(hole, d);
+    // The copies `hole - k per` that meet `span`.
+    let first = ((lo - span.1) / per).ceil();
+    let last = ((hi - span.0) / per).floor();
+    if !(first.is_finite() && last.is_finite()) || last < first {
+        return None;
+    }
+    // perf: up to `SAMPLES` of the hole's points per copy, each a pass over the outer loop
+    // (all of them took 2% of the PF2690 body's display plan, its strip's loop long).
+    let step = hole.len().div_ceil(SAMPLES).max(1);
+    let mut best: Option<(usize, f64)> = None;
+    let mut k = first;
+    while k <= last {
+        let by = k * per;
+        let inside = hole
+            .iter()
+            .step_by(step)
+            .filter(|p| {
+                let q = if d == 0 {
+                    Point2::new(p.x - by, p.y)
+                } else {
+                    Point2::new(p.x, p.y - by)
+                };
+                polygon::contains(outer, q)
+            })
+            .count();
+        if inside > 0 && best.is_none_or(|(n, _)| inside > n) {
+            best = Some((inside, k));
+        }
+        k += 1.0;
+    }
+    best.map(|(_, k)| k)
+}
+
 pub(crate) fn v_range(face: Face<'_>) -> (f64, f64) {
     let mut range = (f64::INFINITY, f64::NEG_INFINITY);
     for u in face.uses() {
@@ -4049,6 +4129,47 @@ mod tests {
         let before = s.uv.clone();
         s.holes_beside_outer([Some(10.0), None]);
         assert_eq!(s.uv, before);
+    }
+
+    /// PF2690: an outer loop wider than a period (a thread's crest strip, its pcurves running on
+    /// round the cylinder: here a band over u in [0, 10] from v = 0 up to the helix
+    /// v = 3 + 0.4 u, which runs on to u = 40 above the strip's lower helix v = 0.4 u, so no
+    /// two copies overlap) holds the hole in its band, at u in [2, 3]. The copy nearest the
+    /// loop's middle (u = 20) is two periods on, beside the strip and outside the face, where
+    /// the hole was filled and the band meshed across it; the hole stays in the copy inside
+    /// the loop.
+    #[test]
+    fn a_hole_below_a_strip_wider_than_a_period_stays_inside_it() {
+        let outer = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [40.0, 16.0],
+            [40.0, 19.0],
+            [0.0, 3.0],
+        ];
+        let hole = vec![[2.0, 1.0], [2.0, 2.5], [3.0, 2.5], [3.0, 1.0]];
+        let mut s = gathered(&[outer.clone(), hole]);
+        s.holes_beside_outer([Some(10.0), None]);
+        assert_eq!(
+            s.uv[6],
+            Point2::new(2.0, 1.0),
+            "the hole moved: {:?}",
+            &s.uv[6..]
+        );
+        let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+        let (ok, holed) = closed(&s, &tris);
+        let whole = polygon::signed_area(
+            &outer
+                .iter()
+                .map(|q| Point2::new(q[0], q[1]))
+                .collect::<Vec<_>>(),
+        );
+        assert!(ok);
+        assert!(
+            (holed - (whole - 1.5)).abs() < 1e-9,
+            "area {holed} of {whole}"
+        );
     }
 
     /// PF1697: [`Rules::torus_turn`] bounds the angle between a ring torus's normals at any two

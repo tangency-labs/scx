@@ -166,7 +166,7 @@ pub(super) fn close(
         grown.push((sa, curve.clone(), lo, hi));
     }
     let patch = patch.ok_or(LocalDefect::NoBox)?;
-    collapse_reach(work, faces, runs, &grown, None, given.0)?;
+    collapse_reach(work, faces, runs, &grown, &[], given.0)?;
     plan.merges.insert(ja, jb);
     plan.spokes.insert(sa, (curve.clone(), new));
     take_runs(runs, plan);
@@ -295,7 +295,7 @@ fn across_seam(
         }
         plan.spokes.insert(e, (c, i));
     }
-    collapse_reach(work, faces, runs, &grown, None, given.0)?;
+    collapse_reach(work, faces, runs, &grown, &[], given.0)?;
     plan.merges.insert(ja, v);
     plan.merges.insert(jb, v);
     plan.points.insert(v, p);

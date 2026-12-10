@@ -7,10 +7,12 @@
 //!   at the curve's samples, refused where it runs along the face (within [`ALONG_FACE`]) at
 //!   every sample.
 //! - [`sweep`]: each piece of a chain of curves as the exact surface its sweep is: a line a
-//!   plane strip, an arc about an axis exactly along the sweep a cylinder strip, any other
-//!   piece (an arc about another axis, an ellipse arc, a NURBS curve) its surface of linear
-//!   extrusion along the sweep ([`Extrusion`]), over heights that pass the box. An open chain's
-//!   ends run on along their tangents until they pass the box across the sweep.
+//!   plane strip, an arc about an axis exactly along the sweep a cylinder strip, an arc or
+//!   ellipse arc whose plane holds the sweep plane strips of that plane (one per part between
+//!   the points where its tangent runs along the sweep, PF2694), any other piece (an arc about
+//!   another axis, an ellipse arc, a NURBS curve) its surface of linear extrusion along the
+//!   sweep ([`Extrusion`]), over heights that pass the box. An open chain's ends run on along
+//!   their tangents until they pass the box across the sweep.
 //! - [`loop_turn`]: which way a closed chain's polyline turns about the sweep, so which side
 //!   of each sheet is inside it; `None` where its view crosses itself or encloses nothing.
 //!
@@ -22,7 +24,7 @@
 
 use std::sync::Arc;
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_curve::Curve;
 use scx_curve::arcs::Arcs;
@@ -190,9 +192,10 @@ pub struct Swept {
 }
 
 /// The chain `pieces` (each piece's end the next one's start) swept along the unit `dir`
-/// across the box `reach`: one [`Swept`] per piece (a circle or ellipse extruded over more
-/// than a turn of quarter arcs, one per turn), in order, and for an open chain whose end
-/// piece is not a line a line before it or after it. An open chain's ends run on along their
+/// across the box `reach`: one [`Swept`] per piece, in order, and for an open chain whose end
+/// piece is not a line a line before it or after it. A circle or ellipse extruded over more
+/// than a turn of quarter arcs gives one per turn; one whose plane holds `dir` gives one plane
+/// strip per part between its folds ([`flat_strips`]). An open chain's ends run on along their
 /// tangents until they have passed the box across the sweep (an end line is lengthened);
 /// a chain whose last end is within a billionth of its size of its start ([`closes`]) is
 /// closed.
@@ -249,9 +252,13 @@ pub fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d) -> Result<Vec<Sw
             Curve::Circle(c) => arc_strip(c, p.span, dir),
             _ => None,
         };
-        match strip {
-            Some(s) => out.push(s),
-            None => extruded(p, d, reach, i, &mut out)?,
+        match (strip, conic_axes(&p.curve)) {
+            (Some(s), _) => out.push(s),
+            // Decided up front from the conic's plane: the extrusion would be refused as flat.
+            (None, Some((_, a, b))) if Extrusion::conic_runs_flat(a, b, d) => {
+                flat_strips(p, (a, b), d, i, &mut out)?;
+            }
+            (None, _) => extruded(p, d, reach, i, &mut out)?,
         }
     }
     let tail = ends[1].filter(|_| !matches!(last.curve, Curve::Line(_)));
@@ -333,6 +340,110 @@ fn arc_strip(c: &scx_curve::Circle, span: Extent1d, dir: UnitVec3) -> Option<Swe
     })
 }
 
+/// A circle's or ellipse's centre and axes as it states its points, `o + a cos t + b sin t` at
+/// the angle `t` (`b` turned by its sense); `None` for any other curve.
+fn conic_axes(curve: &Curve) -> Option<(Point3, Vec3, Vec3)> {
+    match curve {
+        Curve::Circle(c) => {
+            let (f, r) = (c.frame(), c.radius().mm());
+            let b = r * c.sense().sign();
+            Some((f.origin(), f.x().as_vec() * r, f.y().as_vec() * b))
+        }
+        Curve::Ellipse(e) => {
+            let f = e.frame();
+            let b = e.semi_y().mm() * e.sense().sign();
+            Some((
+                f.origin(),
+                f.x().as_vec() * e.semi_x().mm(),
+                f.y().as_vec() * b,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The conic piece `p` (index `i`), `o + a cos t + b sin t` in a plane that holds the unit
+/// `dir` ([`Extrusion::conic_runs_flat`]), swept along `dir`: its sweep is the part of that
+/// plane its points' runs across `dir` cover, and each part of it between folds (the angles
+/// where its tangent runs along `dir`, so its run across turns back) covers exactly its
+/// chord's strip, the chord's [`line_strip`], front and all.
+///
+/// Why: across `dir` the conic runs `g(t) = (a.w) cos t + (b.w) sin t` (`w` square to `dir`
+/// in the plane), whose turns `g' = 0` are the folds, `pi` apart. Between two of them `g` is
+/// monotone, so the part's points sweep the band of the plane from `g` at its start to `g` at
+/// its end, which is the chord's strip; and its travel crosses `dir` the chord's way, so its
+/// left as the sweep sees it, `dir x C'`, is the chord's. Parts on two sides of a fold cover
+/// the fold's side of the band twice with opposite fronts, as the sheet the conic sweeps is
+/// folded there.
+///
+/// A part with no area is left out: one whose points lie within a billionth of its size
+/// (plus a unit) of the line along `dir` through its start, the pin's test for a sweep with
+/// no area (`geom::curve_sweep::extruded_rows`). Its run across is read from `g` in closed
+/// form, not from its rounded ends, which near a fold differ across by less than their
+/// rounding. Only a part ending at a fold can be so thin (the parts between two folds run
+/// `2 |a.w, b.w|` across), and its band then lies inside its neighbour's past the same fold
+/// where that part runs longer (`g` runs monotone away from a fold, so the longer part runs
+/// further across), and otherwise passes it by less than its own width.
+///
+/// # Errors
+///
+/// [`SweepRefusal::AlongSweep`] when no part has area, or a part with area has a chord
+/// within 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for more than
+/// a billion folds.
+fn flat_strips(
+    p: &Piece,
+    (a, b): (Vec3, Vec3),
+    dir: Vec3,
+    i: usize,
+    out: &mut Vec<Swept>,
+) -> Result<(), SweepError> {
+    let w = a
+        .cross(b)
+        .cross(dir)
+        .normalized()
+        .ok_or(SweepRefusal::AlongSweep(i))?
+        .as_vec();
+    // g(t) = r cos(t - fold): its turns at `fold + k pi`.
+    let (ga, gb) = (a.dot(w), b.dot(w));
+    let (r, fold) = (fmath::hypot(ga, gb), fmath::atan2(gb, ga));
+    let (t0, t1) = (p.span.min(), p.span.max());
+    let (k0, k1) = (
+        ((t0 - fold) / PI).floor() + 1.0,
+        ((t1 - fold) / PI).ceil() - 1.0,
+    );
+    if !(r.is_finite() && k0.is_finite() && k1.is_finite() && k1 - k0 < 1e9) {
+        return Err(SweepRefusal::NotFinite(i).into());
+    }
+    // g(to) - g(from) = -2 r sin(mid - fold) sin(half), exact near a fold.
+    let across = |from: f64, to: f64| {
+        let (mid, half) = (0.5 * (from + to), 0.5 * (to - from));
+        (2.0 * r * fmath::sin(mid - fold) * fmath::sin(half)).abs()
+    };
+    let (mut from, mut k) = (t0, k0);
+    let mut any = false;
+    loop {
+        let to = if k <= k1 { fold + k * PI } else { t1 };
+        // A turn computed past the span's end, by rounding, is no turn inside it.
+        if to > from && to <= t1 {
+            let (s, e) = (p.curve.point(from), p.curve.point(to));
+            if across(from, to) > 1e-9 * (1.0 + s.distance(e)) {
+                out.push(line_strip(s, e, dir).ok_or(SweepRefusal::AlongSweep(i))?);
+                any = true;
+            }
+            from = to;
+        }
+        if k > k1 {
+            break;
+        }
+        k += 1.0;
+    }
+    if any {
+        Ok(())
+    } else {
+        Err(SweepRefusal::AlongSweep(i).into())
+    }
+}
+
 /// A turn and the rounding the pin allows past it.
 const TURN: f64 = core::f64::consts::TAU + 1e-12;
 
@@ -411,22 +522,11 @@ fn extruded(
 /// control points' (its weights positive). `None` for a line (unbounded) or a NURBS curve with
 /// a weight that is not positive, and for numbers that are not finite.
 fn heights(curve: &Curve, dir: Vec3) -> Option<(f64, f64)> {
-    let conic = |o: Point3, a: Vec3, b: Vec3| {
-        let (m, r) = (o.to_vec().dot(dir), fmath::hypot(a.dot(dir), b.dot(dir)));
-        (m - r, m + r)
-    };
     let (lo, hi) = match curve {
-        Curve::Circle(c) => {
-            let (f, r) = (c.frame(), c.radius().mm());
-            conic(f.origin(), f.x().as_vec() * r, f.y().as_vec() * r)
-        }
-        Curve::Ellipse(e) => {
-            let f = e.frame();
-            conic(
-                f.origin(),
-                f.x().as_vec() * e.semi_x().mm(),
-                f.y().as_vec() * e.semi_y().mm(),
-            )
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let (o, a, b) = conic_axes(curve)?;
+            let (m, r) = (o.to_vec().dot(dir), fmath::hypot(a.dot(dir), b.dot(dir)));
+            (m - r, m + r)
         }
         Curve::Nurbs(n) => {
             if n.weights().is_some_and(|w| w.iter().any(|w| *w <= 0.0)) {

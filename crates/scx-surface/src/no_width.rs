@@ -32,14 +32,28 @@ pub fn partial_bounds(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<([f64; 2], f
 
 /// The coincidence `tol` in the uv of `n` over `e`, by the bound of its first partials: the
 /// slack of a part of no width (0 where there is no bound, so nothing is taken as on a side).
+/// One slack for both directions, the smaller of [`slack_uv`]'s.
 #[must_use]
 pub fn slack(n: &NurbsSurface<3>, e: &Extent2d, tol: f64) -> f64 {
-    partial_bounds(n, e).map_or(0.0, |([ju, jv], _)| slack_of(ju.max(jv), tol))
+    let [su, sv] = slack_uv(n, e, tol);
+    su.min(sv)
+}
+
+/// The coincidence `tol` in the uv of `n` over `e` in each direction: `tol / |S_u|` across a
+/// u side and `tol / |S_v|` across a v side, by the bounds of the first partials over `e`
+/// (`[0, 0]` where there is no bound). A point moved off a u side by at most the u slack, v
+/// fixed, along a segment where `|S_u|` is so bounded, moves within `tol` in space; on a
+/// patch whose speeds differ a lot, the larger speed's slack would hold the slower direction
+/// to a fraction of `tol` (row PF2739).
+#[must_use]
+pub fn slack_uv(n: &NurbsSurface<3>, e: &Extent2d, tol: f64) -> [f64; 2] {
+    partial_bounds(n, e).map_or([0.0; 2], |(j, _)| j.map(|j| slack_of(j, tol)))
 }
 
 /// `tol / j` rounded down: the uv slack of a part of no width where `j` bounds the lengths of
 /// the first partials (0 where `j` is not positive).
-fn slack_of(j: f64, tol: f64) -> f64 {
+#[must_use]
+pub fn slack_of(j: f64, tol: f64) -> f64 {
     if j > 0.0 {
         (Ivl::from(tol) / Ivl::from(j)).lo
     } else {

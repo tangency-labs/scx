@@ -27,7 +27,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{
-    Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, offset_faces, shell, thicken,
+    Join, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part, SheetWhy,
+    Thicken, offset_faces, shell, thicken,
 };
 use scx_surface::{Plane, Surface};
 
@@ -196,13 +197,26 @@ fn changes(r: &Result<Brep, OffsetError>) -> bool {
 }
 
 /// The trough's least radius of curvature is 4, on the focus's side: it is built to just
-/// short of that and refused past it, and built to any thickness on the other side.
+/// short of that and refused past it, and built to any thickness on the other side. Past it
+/// the offset folds on the face, refused as that fold (the pin's fold test, row `PF2686`;
+/// the sweep's unproved one to one before), the largest wall named at about 4.
 #[test]
 fn a_trough_thickens_up_to_its_radius() {
     let sheet = trough();
     let made = thick(&sheet, Thicken::Out(mm(3.9))).unwrap();
     close("3.9", vol(&made), trough_volume(3.9, 0.0), 1e-6 * 110.0);
-    assert!(changes(&thick(&sheet, Thicken::Out(mm(4.1)))));
+    match thick(&sheet, Thicken::Out(mm(4.1))) {
+        Err(OffsetError::Faces(OffsetFacesError::Face {
+            cause:
+                OffsetSurfaceError::Collapses {
+                    part: Part::Fold { .. },
+                    at,
+                    ..
+                },
+            ..
+        })) => close("largest wall", at.abs(), 4.0, 1e-3),
+        r => panic!("{:?}", r.map(|_| ())),
+    }
     let made = thick(&sheet, Thicken::In(mm(20.0))).unwrap();
     close("-20", vol(&made), trough_volume(0.0, 20.0), 1e-6 * 440.0);
 }
