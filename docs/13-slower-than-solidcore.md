@@ -44,6 +44,21 @@ scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb
 
 **Follow-up:** SD13 stays open on PF1243.
 
+### The Full check of a framed sweep's walls across their crease (SD297, PF2580, scx-check, 2026-12-10)
+
+scx `area-framed-sweep-band-1-1` against scx main 48651b7efa: user-mode instructions on one pinned core, best of 3, test profile (debug assertions on). The op is `scx_check::check(.., Scope::Full)` on the sheet, less the run that only builds it. The sheet is `sweep_open.rs`'s bent chain (0,0)-(0,2)-(1.5,2) on the xy frame, swept round `quarter()` with each frame. The pin was not measured: solidcore has no certified check to set against `scx-check`. On main the pair was refused at once (`SsiRefused { cause: Procedural }`, undecided); the branch decides it.
+
+| frame | scx main (undecided) | scx branch (clean) | branch / main |
+|---|---|---|---|
+| twist 0.3 | 0.72e9 | 5.81e9 | 8.1 |
+| end scale 0.95 | 0.64e9 | 5.13e9 | 8.0 |
+| Direction (1,1,0) upright | 0.94e9 | 9.22e9 | 9.8 |
+
+- Where the time goes: nearly all of the pair's time is the walls' bands on their definitions (twist: 177 ms of a 181 ms pair). The images link (`band::images_apart`) encloses each wall's image on its definition apart, so the derivative term shrinks only with the square of the piece. Twist and end scale prove at 16 pieces. Upright's two accuracies (3.3e-6 each) leave 9.997e-6 against the 1e-5 allowance, so it proves only at 128 pieces.
+- Tried: reading the cost per count. Nothing cheaper fits in this slice.
+- Ideas left (estimates): by the frame law both walls are one motion, `S(u, v) = M(u, g(v))`, affine in the profile point at each `u`. So the two images' difference is the motion's linear part applied to the profiles' difference, `M(u, g_a) - M(u, g_b)`. Enclosed that way, the difference cancels at the shared corner rather than costing twice. This needs a `PathMotion` call for the moved difference (in scx-surface) and a band route to it. It should bring upright to the twist case's count.
+- Follow-up: SD297.
+
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)
 
 scx `area-blend-ribtrace-1-1` against solidcore ba1011fe0d and scx main f8ec764b37: user-mode instructions on one pinned core, best of 3. The pin's op is a probe running its `blend` (every SolidCraft fix) on the body, less the run that only builds the body; scx's is `scx_blend::blend` alone, less the run that skips it. The body is `cone_wall.rs`'s `arc_wedge`, the ruling alone rounded.

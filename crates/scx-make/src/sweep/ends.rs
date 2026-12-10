@@ -27,13 +27,15 @@ use scx_planar::{Region, RegionBooleanError, Segment};
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
-use crate::error::{Defect, MakeError, Unsupported};
+use crate::error::{Defect, JoinedRoute, MakeError, Unsupported};
 use crate::frames::{Path, Piece, Stop};
 use crate::revolve::Wall;
 
-/// The plain sweep of `profile`, placed in `plane`, along `path` (module docs).
+/// The plain sweep of `profile`, placed in `plane`, along `path` (module docs), with the runs
+/// `joins` asks for joined ([`sweep_joined`](crate::sweep_joined)).
 pub(super) fn plain(
     profile: &Region,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
@@ -41,18 +43,23 @@ pub(super) fn plain(
     let doc = *cx.doc;
     let res = doc.resolution();
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
+        if walls::Profile::Region(profile).has_run(joins) {
+            return Err(MakeError::Unsupported(Unsupported::JoinedRun {
+                route: JoinedRoute::Bent,
+            }));
+        }
         return super::bent::plain(profile, plane, path, cx);
     }
     if super::cornered::takes(path, res) {
-        return super::cornered::plain(profile, plane, path, cx);
+        return super::cornered::plain(profile, joins, plane, path, cx);
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
     if pieces.len() < 2 || path.is_closed(res) || path.corners().next().is_some() {
-        return walls::build(profile, plane, path, doc);
+        return walls::build(profile, joins, plane, path, doc);
     }
     let end = place_end(path, plane, doc)?;
     if !ends_share_area(profile, plane, &end, cx)? {
-        return walls::build(profile, plane, path, doc);
+        return walls::build(profile, joins, plane, path, doc);
     }
     let (head, tail) = pieces.split_at(pieces.len() / 2);
     let head = path.alike(head, res)?;
@@ -64,8 +71,8 @@ pub(super) fn plain(
         joint.apply(plane.x().as_vec()),
     )
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let first = plain(profile, plane, &head, cx)?;
-    let second = plain(profile, &tail_plane, &tail, cx)?;
+    let first = plain(profile, joins, plane, &head, cx)?;
+    let second = plain(profile, joins, &tail_plane, &tail, cx)?;
     // both halves are the sweep's own: merge across their construction edges
     let joined = boolean_with(
         &first.body,
