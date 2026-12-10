@@ -154,8 +154,8 @@ blend.rs::rounds_and_chamfers_take_their_closed_forms#curvature built truth -
 blend.rs::rounds_and_chamfers_take_their_closed_forms#round built truth -
 blend.rs::rounds_turn_round_a_boss_edge_mitred_or_swept#boss_mitre built truth -
 blend.rs::rounds_turn_round_a_boss_edge_mitred_or_swept#pocket_mitre built truth -
-blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48 built sampled owed=RibTrace
-blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.05 built sampled owed=RibTrace
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48 built truth -
+blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.05 built truth -
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1 built truth -
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11 built truth -
 blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.13 refused blend_too_large pin=refused
