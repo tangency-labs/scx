@@ -59,9 +59,9 @@
 use std::sync::Arc;
 
 use scx_bodyq::PointClass;
-use scx_boolean::{BooleanError, Tool, split_faces};
+use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent1d::Extent1d;
@@ -71,13 +71,14 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::blend::NetFit;
+use scx_stitch::{StitchError, Want};
+use scx_surface::blend::{Blend, NetFit};
 use scx_surface::{Surface, SurfaceError};
 
-use crate::crease_trim::Cut;
+use crate::crease_trim::{Creased, Cut};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
-use crate::{Bend, BlendAsk, GeomError, InsertError, PlanError};
+use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanError};
 
 /// The intervals of each run's reach it is marched at to find its swaps (as the crease trim's
 /// first stations).
@@ -137,6 +138,10 @@ pub struct CreaseSheet {
     /// Each end of the chain's end face, with its plane, normal toward the chain (the pin
     /// bounds a chain's open ends by their end faces' surfaces continued).
     ends: Vec<(FaceId, Cut)>,
+    /// Each face's blend, as [`Self::faces`].
+    blends: Vec<Blend>,
+    /// The ask the chain is of.
+    ask: usize,
 }
 
 impl CreaseSheet {
@@ -276,8 +281,10 @@ impl CreaseSheet {
     /// the pin's `edge_on_surface` scans): an edge the split made lies on the wall face that
     /// cut it (its lineage, `Origin::Operand(1, Face(g))`); any other is a stretch of a rail,
     /// on the one of its piece's two supports whose surface holds its middle within the
-    /// piece's bound and the tolerance. `None` where a rail's support is not decided (on
-    /// both, or on neither).
+    /// piece's bound and the tolerance; an end section on neither (the run's reach ending
+    /// on the chain's end face) lies on that end face where its plane holds it within the
+    /// same. `None` where a rail's support is not decided (on both, or on neither and no end
+    /// face).
     fn lying_on(
         &self,
         faces: &[(FaceId, Surface)],
@@ -356,6 +363,25 @@ impl CreaseSheet {
                     held.push(s);
                 }
             }
+            // on neither support: the run's end section where its reach ends on the chain's
+            // end face (not run on past it, so no plane cut it), on that face's plane: its
+            // ends and middle within the piece's bound and the tolerance
+            if held.is_empty() {
+                let at = [
+                    curve.point(interval.min()),
+                    mid,
+                    curve.point(interval.max()),
+                ];
+                let reach = sf.bound + tol;
+                held.extend(
+                    self.ends
+                        .iter()
+                        .filter(|(_, c)| {
+                            at.iter().all(|&q| (q - c.at).dot(c.normal).abs() <= reach)
+                        })
+                        .map(|&(g, _)| g),
+                );
+            }
             let [one] = held.as_slice() else {
                 return Ok(None);
             };
@@ -415,6 +441,180 @@ impl Inside {
         &self.on
     }
 
+    /// The lamina sewn into `body` in place of the material the round of `sheet` takes
+    /// off (the pin's `trim_sheet_into`, steps 4 to 6; module docs), with what changed from
+    /// `body`: each free edge imprinted on the faces it lies on, the faces between the
+    /// imprint and the blended edges taken off, and the lamina stitched into what is left
+    /// as a solid. Each kept piece is made along its link's edge. `None` where an edge lies
+    /// past an end face (the pin's extension of that face is not built here), or an
+    /// imprint, the take-off or the stitch is refused.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn sewn_into(
+        &self,
+        sheet: &CreaseSheet,
+        body: &Brep,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<(Brep, Changes)>, InsertError> {
+        let mut chain: Vec<EdgeId> = sheet.faces.iter().map(SheetFace::edge).collect();
+        chain.dedup();
+        let Some(imprint) = self.imprinted(body, &chain, cx)? else {
+            return Ok(None);
+        };
+        let Some(open) = imprint.taken_off(cx) else {
+            return Ok(None);
+        };
+        let done = match scx_stitch::stitch(&[&open, &self.body], Want::Solid, cx) {
+            Ok(s) => s.done,
+            Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+            Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        // the stitch as an edit of the imprinted body: the lamina's pieces (operand 1) made
+        // along their links' edges, the rest of it new; what the take-off removed, removed
+        let piece_edge = |f: FaceId| {
+            self.of
+                .iter()
+                .find(|&&(p, _)| p == f)
+                .and_then(|&(_, i)| sheet.faces.get(i))
+                .map(SheetFace::edge)
+        };
+        let mut stitched = done.changes;
+        let map = |o: &Origin| match *o {
+            Origin::Operand(op, Entity::Face(f)) if op == Operand::from_raw(1) => {
+                piece_edge(f).map_or(Origin::Free, Origin::Edge)
+            }
+            Origin::Operand(..) => Origin::Free,
+            o => o,
+        };
+        let fix = |os: &mut Origins| *os = Origins::new(os.iter().map(map).collect());
+        stitched
+            .faces
+            .created
+            .iter_mut()
+            .for_each(|(_, os)| fix(os));
+        stitched
+            .edges
+            .created
+            .iter_mut()
+            .for_each(|(_, os)| fix(os));
+        stitched
+            .vertices
+            .created
+            .iter_mut()
+            .for_each(|(_, os)| fix(os));
+        stitched.faces.coincident.clear();
+        stitched.edges.coincident.clear();
+        stitched.vertices.coincident.clear();
+        let result = &done.body;
+        let ib = &imprint.body;
+        let mut faces: Vec<FaceId> = ib
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| result.face(*f).is_none() && !stitched.faces.removed.contains(f))
+            .collect();
+        let mut edges: Vec<EdgeId> = ib
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
+            .collect();
+        let mut vertices: Vec<scx_brep::VertexId> = ib
+            .vertices()
+            .map(scx_brep::Vertex::id)
+            .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
+            .collect();
+        stitched.faces.removed.append(&mut faces);
+        stitched.edges.removed.append(&mut edges);
+        stitched.vertices.removed.append(&mut vertices);
+        stitched.faces.removed.sort_unstable();
+        stitched.edges.removed.sort_unstable();
+        stitched.vertices.removed.sort_unstable();
+        let changes = imprint.changes.then(stitched, result, |o| o);
+        Ok(Some((done.body, changes)))
+    }
+
+    /// Step 4: `body` with each free edge of the lamina imprinted on the faces it lies on,
+    /// one face at a time ([`imprint_curves`], as the pin's `merge_curves` per target
+    /// face); the imprint's edges and `chain`'s are followed through each later imprint's
+    /// cuts (the pin's #12342 fix-up: every piece of an imprint edge cut by a later imprint
+    /// is still the imprint). `None` where an edge lies past an end face or an imprint is
+    /// refused.
+    fn imprinted(
+        &self,
+        body: &Brep,
+        chain: &[EdgeId],
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Imprint>, InsertError> {
+        let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
+        for (e, lies) in &self.on {
+            let Lies::On(faces) = lies else {
+                return Ok(None);
+            };
+            let Some(edge) = self.body.edge(*e) else {
+                return Ok(None);
+            };
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Ok(None);
+            };
+            for &f in faces {
+                let cut = BoolCut::over(curve.clone(), *interval);
+                match by_face.iter_mut().find(|(g, _)| *g == f) {
+                    Some((_, cuts)) => cuts.push(cut),
+                    None => by_face.push((f, vec![cut])),
+                }
+            }
+        }
+        by_face.sort_by_key(|(f, _)| *f);
+        let mut out = body.clone();
+        let mut changes: Option<Changes> = None;
+        let mut edges: Vec<EdgeId> = Vec::new();
+        let mut chain = chain.to_vec();
+        for (f, cuts) in by_face {
+            cx.stop.check()?;
+            let done = match imprint_curves(&out, f, &cuts, cx) {
+                Ok(d) => d.done,
+                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            let ch = &done.changes;
+            let pieces = |es: Vec<EdgeId>| -> Vec<EdgeId> {
+                es.into_iter()
+                    .flat_map(|e| {
+                        ch.edges
+                            .split_of(e)
+                            .map_or_else(|| vec![e], |s| s.pieces.clone())
+                    })
+                    .collect()
+            };
+            edges = pieces(edges);
+            chain = pieces(chain);
+            edges.extend(
+                ch.edges
+                    .created
+                    .iter()
+                    .filter(|(_, os)| {
+                        os.contains(Origin::Face(f))
+                            && !os.iter().any(|o| matches!(o, Origin::Edge(_)))
+                    })
+                    .map(|(e, _)| *e),
+            );
+            changes = Some(match changes {
+                Some(c) => c.then(done.changes, &done.body, |o| o),
+                None => done.changes,
+            });
+            out = done.body;
+        }
+        Ok(Some(Imprint {
+            body: out,
+            changes: changes.unwrap_or_default(),
+            edges,
+            chain,
+        }))
+    }
+
     /// The first of `sheet`'s chain edges whose round keeps no piece (the pin's
     /// `trim_sheet_into`, step 3): the blend keeps no length of that edge, larger than the
     /// faces allow (`CornersTakeWholeEdge`, `OverflowKeepsNothing`); `None` where every edge
@@ -428,6 +628,114 @@ impl Inside {
                 .any(|&(_, i)| sheet.faces.get(i).is_some_and(|f| f.edge == e))
         })
     }
+}
+
+/// A body with a lamina's boundary imprinted on it ([`Inside::imprinted`]).
+struct Imprint {
+    body: Brep,
+    /// What the imprints changed.
+    changes: Changes,
+    /// The edges the imprint made (every piece of them).
+    edges: Vec<EdgeId>,
+    /// The blended edges (every piece of them).
+    chain: Vec<EdgeId>,
+}
+
+impl Imprint {
+    /// Step 5: the sheet of the body less the faces round the blended edges, up to the
+    /// imprint (the pin's take-off: from the faces of the blended edges, across every edge
+    /// that is not the imprint's); `None` where it takes off nothing or every face (the
+    /// pin's `TakesOffNothing`, `TakesOffEveryFace`).
+    fn taken_off(&self, cx: &Cx<'_>) -> Option<Brep> {
+        let b = &self.body;
+        let mut gone: Vec<FaceId> = Vec::new();
+        let mut front: Vec<FaceId> = Vec::new();
+        for &e in &self.chain {
+            for fin in b.edge(e)?.fins() {
+                if !gone.contains(&fin.face) {
+                    gone.push(fin.face);
+                    front.push(fin.face);
+                }
+            }
+        }
+        while let Some(f) = front.pop() {
+            for lp in b.face(f)?.loops() {
+                for u in lp.uses() {
+                    let e = u.record().edge;
+                    if self.edges.contains(&e) {
+                        continue;
+                    }
+                    for fin in b.edge(e)?.fins() {
+                        if !gone.contains(&fin.face) {
+                            gone.push(fin.face);
+                            front.push(fin.face);
+                        }
+                    }
+                }
+            }
+        }
+        if gone.is_empty() || gone.len() >= b.faces().count() {
+            return None;
+        }
+        b.without_faces(&gone, cx.doc).ok()
+    }
+}
+
+/// The body less the round of `asks`' one chain by the pin's crease trim of its sheet
+/// (`trim_sheet_into`; row `PF2558`): the sheet traced past its face ([`crease_sheet`]),
+/// its pieces in the material kept ([`CreaseSheet::inside`]) and sewn in
+/// ([`Inside::sewn_into`]), each kept piece made along its link's edge. `None` where any
+/// step is refused or a link keeps no piece (the caller's refusal then stands).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn sheet_trim(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
+    let Some(sheet) = crease_sheet(body, asks, tolerance, budget, cx)? else {
+        return Ok(None);
+    };
+    let Some(inside) = sheet.inside(body, cx)? else {
+        return Ok(None);
+    };
+    if inside.bare_edge(&sheet).is_some() {
+        return Ok(None);
+    }
+    let Some((done, changes)) = inside.sewn_into(&sheet, body, cx)? else {
+        return Ok(None);
+    };
+    let mut made = Vec::new();
+    for (f, os) in &changes.faces.created {
+        let Some(edge) = os.iter().find_map(|o| match *o {
+            Origin::Edge(e) => Some(e),
+            _ => None,
+        }) else {
+            continue;
+        };
+        // the piece's blend: the first sheet face of that edge whose piece it is
+        let Some(i) = sheet.faces.iter().position(|s| s.edge == edge) else {
+            continue;
+        };
+        let Some(blend) = sheet.blends.get(i) else {
+            return Ok(None);
+        };
+        made.push(MadeFace {
+            face: *f,
+            edge,
+            chain: 0,
+            ask: sheet.ask,
+            blend: MadeBlend::Rolled(blend.clone()),
+        });
+    }
+    if made.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((done, changes, made, Vec::new())))
 }
 
 /// The sheet of `asks`' one chain on `body`, traced past its face
@@ -465,6 +773,7 @@ struct Placed {
     faces: [FaceId; 2],
     over: [f64; 2],
     bound: f64,
+    blend: Blend,
 }
 
 /// The sheet of `plan`'s one chain (the module docs).
@@ -499,7 +808,20 @@ pub(crate) fn sheet_of(
             Ok(None) | Err(_) => return Ok(None),
         };
         let mut these = Vec::with_capacity(pieces.len());
+        let zone = cx.doc.resolution().zone().mm();
+        let Some(EdgeShape::Curve { curve: spine, .. }) =
+            body.edge(run.edge()).map(scx_brep::Edge::shape)
+        else {
+            return Ok(None);
+        };
         for p in pieces {
+            // a piece whose stretch of the spine (the link's edge) is one place, within the
+            // zone (a support swap at the run's reach, within rounding of it: the next link's
+            // run carries on from there), makes no face
+            let [a, b] = p.over;
+            if (spine.point(b) - spine.point(a)).length() <= zone {
+                continue;
+            }
             let Some(one) = place(&p, run.edge(), link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
@@ -513,6 +835,7 @@ pub(crate) fn sheet_of(
     let Some(mut sheet) = written(placed, planned.bend(), tol, budget, cx)? else {
         return Ok(None);
     };
+    sheet.ask = planned.ask();
     // each end of the chain's end face and its plane, kept toward the sheet's middle
     let links = planned.chain().links();
     let (Some(first), Some(last)) = (links.first(), links.last()) else {
@@ -610,6 +933,7 @@ fn place(
         faces: piece.faces,
         over: piece.over,
         bound,
+        blend: piece.blend.clone(),
     }))
 }
 
@@ -734,6 +1058,7 @@ fn written(
     // each piece's rails, between its two sections' vertices on the same `v` side
     let mut faces = Vec::with_capacity(n);
     let mut sheets = Vec::with_capacity(n);
+    let mut blends: Vec<Blend> = Vec::with_capacity(n);
     for (k, p) in placed.into_iter().enumerate() {
         let (Some(&(_, s0)), Some(&(_, s1))) = (sections.get(k), sections.get(k + 1)) else {
             return Ok(None);
@@ -782,6 +1107,7 @@ fn written(
             return Ok(None);
         };
         sheets.push((p.edge, p.faces, p.over, p.bound));
+        blends.push(p.blend);
         faces.push(RegionFace {
             surface: p.surface,
             uses,
@@ -806,6 +1132,8 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
+        blends,
+        ask: 0,
     }))
 }
 
@@ -865,6 +1193,8 @@ mod tests {
             faces: vec![face(0, e0), face(1, e1), face(2, e1)],
             bend: Bend::Convex,
             ends: Vec::new(),
+            blends: Vec::new(),
+            ask: 0,
         };
         let inside = |of: Vec<(FaceId, usize)>| Inside {
             body: empty.clone(),

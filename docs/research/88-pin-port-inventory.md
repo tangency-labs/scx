@@ -72852,8 +72852,14 @@ pin skins one station per degree of turn, 90 stations round the bend, against th
 more, unbounded).
 
 **Cost.** Op alone, instructions:u, one pinned core, best of 3, release: SD25 1664.6M (main) -> 1628.7M (product
-by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`) -> 1126.8M (offset met before `t`), against the
-pin's 813.6M: 2.05x -> 1.38x.
+by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`), against the pin's 813.6M: 2.05x -> 1.54x.
+
+*Corrected (sweep-fit-cost-3, 12-06).* The 1126.8M step above ("offset met before `t`") was not a separate change: the
+reorder is the merged `path::upright`, and the 1126.8M and 1250.9M figures came from two different machines. Measured
+again on one machine, release, op alone, best of 3: the merged code (main 5f456670) is 1121.2M, and the pin's
+`sweep_controlled` alone on the same machine is 460.5M. The pin's 813.6M was its op plus the volume
+(`volume(1e-10)` in the probe's full run, 699.3M on that machine): SD25 is 2.43x the pin op for op, not 1.38x or
+1.54x.
 
 - Tests: `box_jet::tests::the_product_by_reach_is_every_pair_s` (bits against the all-pairs product over `u`-only,
   `v`-only, constant, zero, full and whole jets); `products_quotients_and_functions_hold_the_closed_forms` gains
@@ -74044,6 +74050,29 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+## SD8 cone-wall cost slice 1 as built (12-06)
+
+Branch `area-cone-wall-cost-2-1` (cone-wall-cost-2, after cone-wall-cost-1's prototype; SD8 ruling 12-10 (a)).
+
+- `scx_blend::cone_wall`: the caps stand on the edge's end faces' planes at the edge's ends (`end_plane`, normal along the
+  edge), not square to the edge `CAP_AT` past them. `W` is then bounded by those planes as written, so the
+  `W ∩ slab` Boolean, the "cap wholly past its end face" check and the slab's sample points are gone; `B \ W` is the
+  one Boolean. `CAP_AT` is renamed `MARCH_TO`: it now only stops the march short of a fold past an end.
+- The two refusals the prototype added (turn 0.4 r1.8, turn 0.2 r1.2, `section` finding no piece): each rail's crossing
+  of a cap's plane was taken at the first end within `tol` (`corner::crossing_in_spans`), 2e-6 to 5e-6 off the
+  plane, so the rail's end (the section's far end) missed the cone's circle by more than `tol`. Square caps hid it
+  (the crossing's off is near linear there and the secant lands on it). Now `corner::crossing_settled` refines the
+  same bracket until it no longer shrinks and takes the end nearer the plane; `crossing_in_spans` keeps its old stop
+  for its other callers, bit for bit (one shared `crossing_refined`).
+- Volumes: all 14 built cone-wall cases (12 rounds, 2 chamfers) are bit-identical to main's (12 printed digits),
+  Solid; within 1e-9 of the quadrature truths in `tests/cone_wall.rs`.
+- Cost: op only, release (debug assertions off), 7-8% less on the cases reaching `W` (docs/13 SD8 slice 1 table);
+  1.7-2.7x the pin's release op, 5.2x at turn 0.2 r2.
+- Tests: `corner::crossing::a_settled_crossing_lies_on_the_plane_to_rounding` (new). The cone-wall volume tests
+  (`tests/cone_wall.rs`, against quadrature and pin volumes) and the curved-edge strip
+  (`rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`) cover the route. None
+  removed.
+- sampled: none. retries: none. slow-downs: none (7-8% faster). solidcore bugs: none. pin-shape: none.
 
 ### fillet-curv-cost port slice 2 as built (12-06, area-fillet-curv-cost-2-1): SD3, a knot's box test read from its station's proof
 
@@ -74297,3 +74326,245 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
   the pin 28.4M; `// perf:` in `curved::lattice`), the full round's -35%, the rest within 0.5%. solidcore bugs: none.
   pin-shape: rows through both sides' nodes in the CDT lattice where the pin zips a structured grid; the zip would
   match the pin's counts (scx is +20% on the full round and notched block) at the cost of a second triangulation path.
+## ssi-slot-certify-6/7 as built (12-06, area-ssi-slot-certify-6-1): a crossing corner's clear wedges and their hairpins (PF2533)
+
+PF2533 (beyond the pin, tier P). Mapping: none. This is scx's own march past a crossing corner of two nets (`scx_ssi` `general::touch_end::corner`, `march`), so no ledger row moves. The pin's `p4::SurfaceIntersector::trace_curve` walks on along a strand by sampled points without asking; it is named as the pin method of the new Owed tag.
+
+- **What.** About a crossing-corner touch end, `Corner::clear` proves wedges, from the arms into their lobes, that hold no curve point between two radii (each surface's enclosed height over the corner's plane, Hessian enclosures per held quadrant per piece). The march does not join a span to the end across such a wedge (`March::pinched`): a strand there turns back short of the end in a hairpin, or bends out of the wedge on its way in, so the walk goes on. Beside the corner, a span's distance bound is also proved by the corner's bracket (`Corner::bracket`). The Krawczyk test's inverse Jacobian grows as one over the surfaces' angle there. Both are proofs, computed up front, and the span keeps the tighter one.
+- **The hairpin test (ruled 12-10).** Each wedge's hairpin is read shell by shell outward from the wedge's far edge (`hairpin.rs`). Proved: the two sign changes of the height difference are proved more than res apart, each off every knot ray of both nets, and the walk goes on certified. Some runs of unproved pieces lie near a ray. A run with opposite proved signs on its two sides holds one strand. A run at a lobe's end is the arm's strand. A whole-lobe run is the two arms' strands. A lobe that stays one-signed out to the cap apart from such runs forces no hairpin. In all four cases the walk goes on Sampled under `Owed::KnotRayStrand` (184). A run with the same sign on both sides is a tip by the ray: Open, and the branch ends at the corner as a touch at resolution (t1). Zero-width pieces are dropped.
+- **Results.** The PF2409 shell's t = 2 slot pair (`pf2533_slot_t2.txt`) refused on main (`Uncertified` at (-5.703, -2.851, 18.833)). It now builds 5 branches, 2 ends at each corner, and owes KnotRayStrand from the bottom corner's narrow lobe. The pin builds 5 curves on the same pair, ending at the same top corner. The t = 1 slot pairs (t1, mirror, plus_y) keep 6 branches with nothing owed; their nearest wedge is Open. Census (side channel over the scx-ssi lib, 414 tests): `clear` runs in 5 marches, all in the slot pairs (16 wedges); `pinched` fires only in the t2 pair (3x Proved at TOP, 3x Sampled at BOTTOM); the bracket is asked on 7,403 spans and proves 1,379, all in those marches.
+- **Costs** (scx: scx-ssi lib test binary, debug assertions off, one pinned core, op-only = pair minus load, best of 3; pin: release probe of `global_surface_intersect` on the same dumps, same method). t2: main refuses at 218.82G; the branch builds at 303.00G; the pin builds at 6.875G (44.1x). t1: 120.62G -> 138.15G (+14.5%), pin 5.529G (main 21.8x, branch 25.0x). mirror: 94.73G -> 110.05G (+16.2%). plus_y: 93.88G -> 109.69G (+16.8%). Nearly all of the added work is `clear`'s wedge and hairpin proof per crossing-corner march: 0.57-0.64 s per t1-like march and 3.2 s on t2 in the side channel. The bracket adds 0.11 s over the whole lib. The `// perf:` comments sit at both sites. Both pairs were already far past 1.5x the pin on main; that cost is not this slice's.
+- **Offset stack trial** (osl7 f62c3363d0 plus these commits, report only, osl7 not landed): see the coordinator report of 12-10.
+- Tests: `hairpin::tests::a_run_s_sides_tell_a_strand_from_a_tip` (a synthetic lobe), `slot_corner::the_top_corner_s_clear_wedges_hold_no_curve_point`, `slot_corner::the_t2_walls_meet_through_both_corners`, `slot_corner::each_corner_s_wedges_read_their_hairpins`, plus the bracket's tests in `bracket.rs`. The t1 slot test now also asserts nothing is owed. None removed.
+- sampled: `march.rs` `pinched` (Owed::KnotRayStrand), set by `hairpin.rs` (Sampled verdicts). The case is the t2 slot pair's bottom corner (whole-lobe run beside net B's knot ray, and edge runs one-signed to the cap). The proof owed is that each near-ray run holds exactly one strand, bracketed per side with that side's one-sided jets. That proof was not built: t2's strands run along B's knot rays within res (ruling 12-10, fallback (c)).
+- retries: none. The bracket and the Krawczyk bound are both computed and the tighter is kept: two proofs, no fallback. slow-downs: t1 +14.5%, mirror +16.2%, plus_y +16.8% (op-only, above). t2 goes from a refusal at 218.82G to a build at 303.00G. Case-cost was not run (coordinator, per gate batch). solidcore bugs: none. pin-shape: none.
+
+## draft-spline-side slice 1 as built (12-09): a drafted wall closes across a smooth seam (PF866)
+
+The rig's booleans/22809 drafts the one side face of a prism on a closed cubic outline (one clamped cubic of eight
+Bezier pieces, a seam at (80/3, 0)). PF866 drafts each face of an outline split into pieces; on one closed face
+the replacement refused, `ReplaceUnsupported::Seam`: the drafted wall's net had no period, so the old seam had no
+image (`replace.rs` `net_seam`).
+
+- `DraftWall::closes` (`scx-surface` `procedural/draft.rs`): a NURBS generator over its whole domain whose
+  extrusion along the pull closes smoothly, proved by `NurbsSurface::with_smooth_periods` (ends one point to the
+  rounding scale, end tangents one direction). The wall reads only `G` and the direction of `G'`, so it closes
+  too. Its `u` is then periodic (`Procedural::domain`), and `with_net_periods` proves the net's period.
+- The net is closed by construction. A ruled wall (`draft/ruled.rs`) closes each row across its ends
+  (`closed_row`: one end point and one end derivative, the mean of the two) and proves the row again against its
+  exact section (`offset_hermite::proved`, `generator_gap`), so the bound is the closed net's. A wall fitted in
+  two directions gives `SurfaceFn::seams` and `close_seams` closes it, as an offset's net. The per-line closing is
+  one function, `approximate::seam_ends`, used by both.
+- The pin (`drafted_extrusion`) closes its two offsets' end points to their middle and certifies the net as built;
+  scx does the same, with the end derivatives matched too.
+- Moved results: rig booleans/22809 `unsupported #1 draft offset_local` -> `built truth` (29229.560066 mm^3, rel
+  1e-6). Every other difftest gate unchanged (746 pass). booleans/3437 landed `refused` in the bless run where
+  `unsupported` is blessed; it has no draft and is not blessed here (board note t5121/3437-move.md).
+- Cost: not measured in instructions (the build server's `perf_event_paranoid` is 4); the scx-offset test drafts
+  the side in 0.59 s wall, the eight-face #23104 draft 0.94 s.
+- Tests: `scx-offset` `pin_move_pm1_4c::a_closed_spline_sides_one_face_drafts_across_its_seam` (new: solid, volume
+  to 1e-7 of `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`, 3 faces and 3 edges; refused `Seam` on the base);
+  `scx-surface` `procedural::draft::tests::a_smoothly_closed_generators_wall_closes_across_its_seam` (new). Removed:
+  none. retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## draft-spline-side vet fix (12-10): a tangent-only seam closes by its end points (PF866)
+
+On top of the slice above (by @jyviko). `DraftWall::closes` takes any positive factor between the generator's end legs
+(`NurbsSurface::with_smooth_periods`), so a seam that is only tangent-continuous closes too. The ruled rows were closed
+with their end derivatives matched as well (`approximate::seam_ends`), which, for end legs of different lengths, moved
+the generator's row off its exact section by about half the legs' difference: 22809's outline with its first leg 0.98
+or 1.02 times the last refused in `Procedural::new` (`DraftRow`, `NotProved`), where before the slice it built a wall
+with no period.
+
+- `ruled.rs` `closed_row` now closes a row's end points only, to their mean, as the pin's `drafted_extrusion` closes
+  its offsets' end points to their middle; the end derivatives stay as fitted. The net's period needs only that the
+  end rows meet (`with_net_periods`). `seam_ends` stays shared by `close_seams` (an offset's or a two-direction
+  wall's fit, where a round that misses its aim refines the seam's spans).
+- The walls are now base's at every aim probed (same bounds to the bit, same refusals), with the period added. On
+  22809 (exactly C1) the drafted volume moves from about 29229.560066 to 29229.560032 mm^3 (rel 1.2e-9, inside the
+  net's bound; truth 29229.560066 by Steiner's formula).
+- Not reached: at draft_faces' aim (zone x 0.1 = 1e-6) the tangent-only outline refuses `DraftRow` (`NotProved`) in
+  the Hermite offset fit itself, on base too, before any closing (row PF2635).
+- Tests: `scx-surface` `a_smoothly_closed_generators_wall_closes_across_its_seam` gains the tangent-only seams (k
+  0.98, 1.02 at the test's aim: closes, net period 8, net within its bound; they refused `DraftRow` before this fix);
+  `scx-offset` `pin_move_pm1_4c::a_spline_plates_one_side_face_drafts_under_two_bosses_that_nearly_touch` (new,
+  PF2613: #26774's plate with its side one face, the app's form, refused `Seam` before the slice; Full check clean,
+  its closed form to 1e-9). The plate, the drafting and the outline's A0 and L are shared helpers now;
+  `a_spline_plates_side_drafts_under_two_bosses_that_nearly_touch` and
+  `a_closed_spline_sides_one_face_drafts_across_its_seam` check what they checked. Removed: none.
+- Cost (instructions:u, one core, release, the scx-offset tests whole): the slice's walls that do not close pay
+  nothing measurable (#23104's eight faces 11.4984e9 -> 11.4978e9; cylinder, cone and plane drafts within 0.05%).
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## rail-crossing-1 slice 1 as built (12-06, area-rail-crossing-1-1): PF2631, a plane support's spline edge crossed across its swept fence
+
+**Cause.** SolidCraft's case a (PF2590; private, not committed): a round on an extended spline
+wall, its rails on the floor plane crossing edge 31, a cubic spline in the plane between the floor
+and the wall. The wall meets the floor in a G1 seam there: at the crossing its `S_v` is 3.4e-7 out
+of the plane over a length of 14 (the planes within 3e-8 rad), and its `S_vv` reaches about 20
+out of it. `leave/patch.rs`'s square system `x_j(t) - S(a, b)` is then a near-double root in `v`:
+the two roots lie about 3.4e-8 apart in `v` (their `F_z` differs by about 3e-15), while the
+station's proved foot puts `F` in a box of +/-1.5e-12, so Krawczyk's first box is about 1.75e-6
+wide in `v`, holds both roots and is never proved (the `S_v` z-entry over it covers
+[-3.5e-5, 3.5e-5], `I - C F'` has entries up to 1.5e3). This is no tangency of the rail with the
+edge: in the plane the rail crosses the spline at about 70 degrees. It is the smooth-seam double
+root that `fence.rs` already reads across a fence for a line or circle edge (row BL47), with no
+fence for a spline edge.
+
+**Fix.** `leave::fence::swept`: a plane support's spline edge (every control point in the plane
+to the edge's accuracy, weights positive) has the spline swept along the plane's normal for its
+fence, `S(s, w) = C(s) + (2w - 1) n`, a NURBS surface exactly (`NurbsSurface::translational` of
+the edge by a segment). It meets the plane in the spline, to the edge's accuracy, and stands
+square to it, so the rail crosses it transversally. Where the NURBS system is undecided and the
+edge has neither an implicit fence nor an iso line, `leave_fenced` crosses the swept fence with
+the same system (`patch::root`) and offers its root as any crossing (`Leaver::offer` holds it to
+the edge's span); smoothness is read as for the other fences. Krawczyk proves both rails'
+crossings of edge 31 on the case (edge 46 at t -55.0552062938, edge 45 at t 53.4117400619, root
+boxes about 3e-12 wide). Reached only where the call refused `Undecided` before, so no built case
+changes.
+
+**Next refusal (not this row).** The case now refuses later: `Geom RollOn { Rail { edge 46,
+Order { t: [-55.0552062938, -55.0552062938] } } }`, the roll-on piece past the smooth crossing
+(BL47b, `trace/roll_on.rs`) with an empty rail window at the crossing. Filed separately.
+
+**Where the time goes (the 18 s).** perf on the case (dev profile, server lane, 24 s there):
+about two thirds in the trace march's rail knots and spans (`Blend::rail_knot`, `span_by`,
+`cells_and_bound` -> `net::feet_coefficients` -> `system_series` -> `net::deboor::point` in
+series arithmetic, `Ser` mul/sub/add 60% self), on the wall's NURBS net of 554 knots; stations'
+solves and certificates under 10%. The crossing itself is a few ms. Not changed here.
+
+Tests: `leave::fence::tests` (2, unit): the swept fence equals `C(s) + (2w - 1) n` to 1e-14 for a
+polynomial and a rational cubic in a plane; none for a spline off the plane past the accuracy or
+on a cylinder support, one within it. sampled: none. retries: none. slow-downs: none on built
+cases (the path runs only where the call refused before; the refused case now runs on to its
+next refusal). pin-shape: none (scx's own leave route).
+
+## PF2605 cone-order-1 slice 1 as built (12-06, area-cone-order-1-1): one cone either way round, and coincide asks every kind both ways
+
+Two copies of the cone `rho = 14 - z / 5`, one written from a frame at z -2 (radii 14.4 to 14)
+and one from z 0 (radii 14 to 13.8), have half angles 9e-16 apart. The coaxial closed form
+(`scx_ssi::analytic::coaxial::lines`) tested the two meridian lines for one line only over the
+heights both extents share. Where the extents only meet at a height, that is one point, and the
+form then asked where the two lines cross: for lines this close the crossing is rounding, and in
+one order it fell at the shared height (a transversal circle of radius 14, `Pieces`) and in the
+other it did not (`Coincident`). Fix: the lines are first tested for one line over both extents'
+heights end to end (the gap is linear in the height, so its two ends bound it): one cylinder or
+one cone, the same apex and half angle within the tolerance over each extent. That answer is
+`Coincident` either way round and is decided before any crossing is looked for. Two cones that
+really cross at the shared height part by more than the tolerance across the extents and still
+take the crossing route, which is unchanged.
+
+With that, `scx_boolean::build::coincide` asks the closed form both ways for every kind, not only
+two planes (PF2592): a merge needs each face's box on the other surface, and the answer no longer
+hangs on which face is met first. The closed form's own one-way reading for two planes
+(`section::plane_plane`, first box only) is unchanged, for the thin-lens guard.
+
+Order check of the other closed-form pair kinds (read and tested, `coaxial/tests.rs`):
+- cylinder pair: meridians parallel, no crossing is computed; symmetric.
+- sphere pair: decided by `d + |r1 - r2|` (symmetric); `spheres` reads the snap with the first
+  radius, which differs from the second's by at most the tolerance.
+- torus pair: circle meridians, decided by `d + |r1 - r2|`; symmetric.
+- cone and cylinder, two different cones: one line over both extents fails, so the crossing
+  route runs as before; tested both ways (a crease circle).
+- any coaxial pair with tilted axes: `shared` bounds the snap with the second surface's reach, so
+  near the tolerance one order may answer `General` where the other solves. Not a wrong answer
+  (General hands it to the general intersector), and coincide now needs both orders anyway.
+- two planes: `section::plane_plane` reads the first box only (by design, PF2592); coincide asks
+  both ways.
+
+Mapping: none (an scx closed-form defect, not a pin function). Ledger rows moved: none.
+
+Tests:
+- scx-ssi `analytic::coaxial::tests` (new): `two_copies_of_one_cone_met_at_a_height_are_one_cone_either_way_round`
+  (fails on main: `Coincident(1)` one way, `Pieces(1, 0)` the other),
+  `two_cones_crossing_where_their_extents_meet_cross_either_way_round`,
+  `a_cone_on_a_cylinder_s_rim_creases_either_way_round`,
+  `copies_of_a_cylinder_a_sphere_and_a_torus_are_one_surface_either_way_round`.
+- scx-boolean `cone_copies` (new): `two_stacked_frusta_of_one_cone_unite_into_one_cone_face_either_way_round`:
+  the union is one cone face, three faces, Full-clean Solid and the frustum's closed-form volume to
+  1e-9 rel, both orders (main gives two cone faces with the short frustum first).
+- scx-blend `a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones` (the PF2592 CI failure of
+  every-kind both-ways) passes unchanged.
+
+Removed: none.
+
+Cost (instructions:u, one pinned P-core, best of 3, whole test as written, test profile, main vs
+branch built in one tree):
+
+| test | main | branch |
+|---|---|---|
+| scx-boolean cone_copies (new) | 32.48e6 (fails at the short-first order) | 40.80e6 (both orders built) |
+| scx-boolean cone_run_on a_merged_cones_seam_runs_on_down_the_whole_cone | 80.77e6 | 80.52e6 |
+| scx-blend a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones | 2472.30e6 | 2472.61e6 (+0.01%) |
+| scx-blend a_round_past_a_ring_tab_rolls_on_its_edge_and_ends_on_the_ring_s_cylinders | 842.97e6 | 843.34e6 (+0.04%) |
+| scx-blend a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders | 4448.81e6 | 4449.55e6 (+0.02%) |
+
+sampled: none. retries: none. slow-downs: one more closed form per pair of non-plane faces met
+across an edge, asked only when the first finds them coincident (cached per pair; `// perf:` at
+the site), measured above at +0.01-0.04%; two gap evaluations per coaxial line pair. solidcore
+bugs: none. pin-shape: none.
+### cone-wall-chain-1 slice 1 as built (12-06, area-cone-wall-chain-1-1, PF2558)
+
+- **What:** a cone wall over a chain of more than one link, with no fold, goes to the crease sheet (the pin's
+  `trim_sheet_into`, as ruled 12-09) instead of refusing `ConeWall { cause: None }`. Steps 1-3 were built
+  (`crease_sheet`, `inside`, `bare_edge`); this slice builds steps 4-6 for sheets whose free edges all lie on faces:
+  `Inside::imprinted` imprints each face's sheet edges (`scx_boolean::imprint_curves`, faces in id order),
+  `Imprint::taken_off` floods from the chain's faces across every edge but the imprinted ones and takes those faces
+  off, and `Inside::sewn_into` stitches the sheet in (`scx_stitch`, `Want::Solid`), mapping each sheet face to its
+  chain edge. `sheet_trim` names the made faces (`MadeBlend::Rolled`). Two fixes on the way in: a run's end section
+  that lies on neither support counts as on the chain's end face when it lies in that face's plane (`lying_on`), and a
+  piece over a stretch of spine within the zone (a support swap at the run's reach, two ulps long) makes no face.
+- **Imprint (`scx_boolean::imprint_curves::uv::shared_end`):** two pcurves that share an end and are proved by their
+  derivative enclosures to leave it to opposite sides meet only there near it; only the rest of their ranges is halved.
+  The chamfer's rails continue G1 from one piece onto the next on the start plane, and halving could not part them
+  at the joint (`Undecided`).
+- **Truth:** the arc_wedge (trapezoid turned 0.4 rad, slanted line, tangent R3 arc, upright) with equal chamfers
+  1.45/1.5/1.55 on the three-link chain builds Solid at the pin's volumes, 83.620567200414 / 82.151436137107 /
+  80.597403627235 against 83.620567186233 / 82.151436122785 / 80.597403609715 (1.5e-10 relative). Full check clean at
+  1.5 and 1.55; at 1.45 one pair (the cone's sliver face at the rail's tip against the chamfer piece) is left
+  undecided, PF2629.
+- **Left:** sheet edges past their face (`Lies::Past`: the pin's `extend` / `make_extension_face`); a chain ending on a
+  curved end face (the two-link arc_wedge ends on the upright cylinder: `end_face_plane` has no plane).
+- **Cost** (instructions, op minus body build, best of 3, one call per process; scx release, the pin's probe
+  release): three-link chamfer 1.45 / 1.5 / 1.55: main refused at 1.09G / 1.12G / 1.15G; built now at 95.3G / 102.1G /
+  20.6G against the pin's 3.39G / 3.38G / 3.57G (28x, 30x, 5.8x). Timed by stage at 1.5: the sheet 0.24 s, inside
+  0.01 s, imprint and take-off 0.06 s, the stitch 5.7 s of 6.1 s: `scx_stitch`'s `tightened`, which searches each
+  joined curved pair's gap to 1e-9 (the sheet's exact curves against the imprinted edges' fitted ones). The two-link
+  chamfer 1.5 still refuses, at 8.46G against main's 3.07G (the sheet route runs before the end face refuses).
+  Slow-down declared (SD row).
+- Tests: `cone_wall::a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases`
+  (new). None removed.
+## union-edge-cost-5 slice 1 as built (12-06, area-union-edge-cost-5-1): SD36, straight segments that run together refused up front by proved_places
+
+SD36, tier P late. No pin function is ported; no ledger row moves.
+
+**Case.** Rig 6848 #2 (union of a solid elliptic ring and an elliptic tube whose inner wall is the ring's wall): `rim_curves::trace` on the coincident wall pair asks `Curve::meetings` of each rim against the other patch's sides. Ten of those calls are two straight degree-1 seams lying along each other (1.6 and 3.2 long, reach 1e-5). `Curve::proved_places`, the first step of `meetings`, cannot prove such a pair: it halves both down to pieces 64 reaches long all along the shared stretch and gives up at its 2048-pair cap, about 15% of the op (the profile's `meetings` time is all in `proved_places`).
+
+**Fix.** `Curve::straight_along` decides up front, from the two lines alone, that the search would prove nothing, and `proved_places` then answers `None` without it. Two segments (`Curve::as_line`) with an end of each within half the reach of the other's: the pieces holding those two points are never set aside, so the search gives up or ends with one place holding both, and a segment's cone over any part is its direction within the cone's half angle, so that place's cones part by no more than the directions do, turned as its shared end turns them. Where every turn the place could be asked with (pairs of ends within twice the reach) parts the directions by less than half of `PART`, the place is refused, as is a cone that cannot be had and a search that gives up. The answer is the same `None` as before, in every caller (`meetings`, scx-blend `touch`, `crease_ring`); only its cost changes. `meetings` then finds the overlap exactly as before.
+
+**Results.** Rig 6848 #2 result body hash identical (84e53fb7b67b3609, 5 faces).
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op).** Rig 6848 #2: 876.92M -> 809.50M (-7.7%); the pin 272.5M (88 union-edge-cost-1), so 3.22x -> 2.97x. Added work where it does not apply: two `as_line` checks per `proved_places` call, and where both are lines four end points and two angles.
+
+**Tests.** `places::tests::straight_segments_refused_up_front_are_refused_by_the_search` (new): eight segment pairs (one segment twice each way, a shorter along a longer, a shared end at 0.01 and 0.5 rad, one segment going on from the other, two side by side three reaches apart); the up-front test takes exactly the five that run together or meet at too small an angle, and on each the search alone also gives `None`; the two it leaves are proved one place by the search. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work; the check above on every call). solidcore bugs: none. pin-shape: none.
+## cross-proof-3 slice 1 as built (12-06, area-cross-proof-3-1): PF2597 slice 3 item 1, the blend names the faces it only trims
+
+Beyond-pin work (research 101 slice 3, item 1); no ledger row moves. `scx_blend::blend_proved`
+(new, `proof.rs`) returns `blend_with`'s result with a `CrossProof::by_origin`: each result
+face whose record is its given face's own, or which is that face with only its rounded
+edges' strips cut off along rails (same surface and loop count; every edge a piece of an old
+one or a rail shared with a rolled round of a removed edge; no owed record), is `Inherited`.
+Decided after the build, no route trusted. Item 2 (Met for traced end-face ribs) not built.
+
+Cost (research 101 has the table): check on the ten fillet cases 78.176 G -> 78.166 G; op
++21-50 k instructions a call (+0.15% on cov, the smallest; under 0.1% elsewhere), paid only by
+`blend_proved` callers.
+
+Tests (scx-blend `cross_proof`): `faces_a_blend_only_trims_are_named_and_faces_it_grows_are_not`
+(block, L concave, two full roll-overs: face areas as the oracle, a named face never grows),
+`the_check_takes_a_blend_s_proof_without_changing_a_verdict` (census adds up, Feature with
+and without agree, Full clean). Removed: none.
+
+sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
+the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.

@@ -33,7 +33,6 @@ Ledger on 12-03: 9,100 functions ported, 19,161 covered by scx's own code, 1,424
 | Where two weld beads meet at a corner | 12 / 516 | PF530 |
 | A flush peg in a bore proved apart | 11 / 446 | PF864 |
 | Filling a narrow channel between two near walls of one outline | 16 / 418 | PF874 |
-| Draft of a spline extrusion's side | 7 / 312 | PF866 |
 | A block with crossing bores read back from its mesh | 9 / 288 | PF865 |
 | Offset of a face past the point where a flat neighbour closes, on a body with curved faces | 7 / 185 | PF875 |
 | Bodies accepted uncertified and proved later (needs a design first) | 10 / 123 | PF877 |
