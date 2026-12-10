@@ -63,6 +63,10 @@ pub struct Chain {
     /// ([`crate::join_gap::Across::Behind`]): the second link runs on past the vertex to the
     /// first's section ([`Chain::behind_at`]).
     behind: Vec<VertexId>,
+    /// Row `PF2602`: whether the chain is one open edge ending at a vertex where another
+    /// asked edge ends (a corner the blend builds), so that it may start a quarter in where
+    /// its middle is off its faces ([`Chain::cornered`]).
+    cornered: bool,
 }
 
 impl Chain {
@@ -159,6 +163,7 @@ impl Chain {
             turned,
             across: Vec::new(),
             behind: Vec::new(),
+            cornered: false,
         })
     }
 
@@ -275,6 +280,18 @@ impl Chain {
             .filter(|v| behind.contains(v))
             .collect();
         self
+    }
+
+    /// The chain, told whether it is one open edge ending at a corner of the blend (row
+    /// `PF2602`, read by the trace's quarter start: [`Chain::is_cornered`]).
+    pub(crate) const fn cornered(mut self, cornered: bool) -> Self {
+        self.cornered = cornered;
+        self
+    }
+
+    /// Row `PF2602`: whether the chain is one open edge ending at a corner of the blend.
+    pub(crate) const fn is_cornered(&self) -> bool {
+        self.cornered
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge by the first-order bound

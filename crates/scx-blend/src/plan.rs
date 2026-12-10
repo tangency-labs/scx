@@ -2337,7 +2337,8 @@ fn plan_body(
         let open = !closed && edges.len() > 1;
         let mut chain = Chain::rolled(body, &edges, size_of(first), open)
             .map_err(|cause| PlanError::trace(ask, cause))?
-            .joined_across(&across, &behind);
+            .joined_across(&across, &behind)
+            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -2384,9 +2385,8 @@ fn plan_body(
         // end face cuts the round there, as the pin's trace from the end sections does);
         // any other leave stays off its face, for the roll, the crease
         // trim and the traces past the face, as before
-        // perf: the quarter's run is traced, then dropped, on a lone edge that stays off
-        // (SD row asked: cone_wall r 2.5 refused 0.228G -> 2.910G), and a kept one that the
-        // corner then refuses goes further (open_round_seam r 12: 0.529G -> 4.162G)
+        // perf: on a lone edge at a corner that stays off, the quarter's run is traced, then
+        // dropped
         let traced = match traced {
             Ok(t)
                 if let Some((edge, face)) = t.lone_off()
@@ -5036,6 +5036,18 @@ fn lone_on_end_faces(
                 .face(l.onto())
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     }))
+}
+
+/// Row `PF2602`: whether edge `e` ends at a vertex where another edge asked in `asks` ends (a
+/// corner of the blend).
+fn at_a_corner(body: &Brep, asks: &[BlendAsk], e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    [edge.start(), edge.end()].iter().any(|v| {
+        v.edges()
+            .any(|o| o.id() != e && asks.iter().any(|a| a.edges.contains(&o.id())))
+    })
 }
 
 /// Whether a loop of `face` passes through `v`.

@@ -1161,6 +1161,7 @@ fn trace_links(
                   joins: [Option<VertexId>; 2],
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
+        cornered: chain.is_cornered(),
         spined: [false; 2],
         waits: [false; 2],
         on_beside: [false; 2],
@@ -1932,6 +1933,9 @@ struct LinkAsk<'a, 'b> {
     /// faces, joined there and running on smoothly ([`on_beside`]): a start at that join is
     /// marched as at a split of its faces (row `PF1906`).
     on_beside: [bool; 2],
+    /// Row `PF2602`: whether the link, a chain of one open edge, ends at a corner of the
+    /// blend ([`Chain::is_cornered`]), so that it starts a quarter in where its middle is off.
+    cornered: bool,
     stop: &'a Stop,
 }
 
@@ -2017,7 +2021,8 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
 ) -> Result<Begun<R::Out>, TraceError> {
     match ask.run::<R>(None, [None; 2], budget) {
         Err(outside @ TraceError::StartsOutside { face, .. })
-            if (n > 1 && !split_at_join(ask.body, face, ask.joins)) || lone(n, ask.joins) =>
+            if (n > 1 && !split_at_join(ask.body, face, ask.joins))
+                || (ask.cornered && lone(n, ask.joins)) =>
         {
             // row PF1906: a join is a start only where no station before it marched
             let mut marched = false;
@@ -2216,6 +2221,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let size = sizes.into_iter().nth(at).unwrap_or_else(|| size.clone());
         Ok(Some(Retried {
             value: LinkAsk {
+                cornered: chain.is_cornered(),
                 body,
                 rims: self.rims,
                 e: link.edge(),
@@ -2543,7 +2549,12 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 /// back edge at the arc's middle) is traced from where it is on and leaves there
 /// ([`crate::Overflow::Leaves`]), not refused as off its face all across. A round off its face
 /// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
-/// as at an open end of a longer chain (`starts`).
+/// as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
+/// blend ([`Chain::is_cornered`]) starts so: a lone edge whose two ends run out keeps the
+/// plan past the face, which builds the #851 arc round alone at the wall's full height (r
+/// 10, `851-fillet-arc-top-edge-full-wall-height`) where the quarter's run-out end refuses
+/// it, and refuses the rounds too large for the cone wall and the open seam's boss at main's
+/// cost.
 fn lone_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
     vec![ta + q, tb - q]
