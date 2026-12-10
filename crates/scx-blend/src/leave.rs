@@ -731,7 +731,7 @@ fn leave_fenced(
                         continue;
                     };
                     let middle = [0.5 * (lo + hi)];
-                    match crate::chain::unseen_at(body, c.edge, &middle, reach, budget, stop) {
+                    match crate::chain::unseen_at(body, c.edge, &middle, reach, 1.0, budget, stop) {
                         Ok(true) => true,
                         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
                             return Err(e);
@@ -767,7 +767,19 @@ fn leave_fenced(
                     // bound: read as a seam, the rail's roll-on piece past the joint was empty)
                     Ok(false)
                 } else {
-                    crate::chain::unseen_at(body, c.edge, &[found.at], reach, budget, stop)
+                    // the bound split with the other creases of its faces near the crossing
+                    match crate::chain::share(body, c.edge, found.point, reach, budget, stop)? {
+                        Some(ways) => crate::chain::unseen_at(
+                            body,
+                            c.edge,
+                            &[found.at],
+                            reach,
+                            ways,
+                            budget,
+                            stop,
+                        ),
+                        None => Ok(false),
+                    }
                 };
                 match read {
                     Ok(true) => {}

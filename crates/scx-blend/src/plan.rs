@@ -3115,11 +3115,12 @@ fn corner_at(
                 reach = Some(r);
                 r
             };
+            let r = shared(body, v, o, r, budget, stop)?;
             let at = match r {
                 Some(_) => crate::chain::along(body, o).unwrap_or_default(),
                 None => Vec::new(),
             };
-            let across = r.map(|r| (at.as_slice(), r));
+            let across = r.map(|(r, ways)| (at.as_slice(), r, ways));
             if side_character(body, o, size, across, budget, stop)? != Character::Smooth {
                 return Ok(CornerKind::Join(JoinKind::Cliff));
             }
@@ -3388,11 +3389,12 @@ fn side_at(
     } else {
         rounds_reach(body, v, &asked, spans, budget, stop)?
     };
+    let reach = shared(body, v, o, reach, budget, stop)?;
     let at = match reach {
         Some(_) => crate::chain::along(body, o).unwrap_or_default(),
         None => Vec::new(),
     };
-    let across = reach.map(|r| (at.as_slice(), r));
+    let across = reach.map(|(r, ways)| (at.as_slice(), r, ways));
     if side_character(body, o, size, across, budget, stop)? == Character::Smooth {
         return Ok(SideAt::Smooth);
     }
@@ -3648,13 +3650,14 @@ pub(crate) fn character(
 
 /// [`character`] of a side edge beside a round of `size`, read by
 /// [`crate::chain::sides_across`]: smooth also where `across` names the edge's parameters the
-/// round meets it at and the round's reach there, and its faces fold there by less than the
-/// round resolves (row `PF2725`, 12-10 ruling).
+/// round meets it at, the round's reach there and how many ways the bound is split
+/// ([`crate::chain::share`]), and its faces fold there by less than the round resolves (row
+/// `PF2725`, 12-10 ruling).
 fn side_character(
     body: &Brep,
     e: EdgeId,
     size: f64,
-    across: Option<(&[f64], f64)>,
+    across: Option<(&[f64], f64, f64)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Character, PlanError> {
@@ -3683,9 +3686,28 @@ fn crease_seen(
     let Ok((t, _, _)) = crate::join_gap::end_at(body, o, v) else {
         return Ok(true);
     };
-    let unseen = crate::chain::unseen_at(body, o, &[t], size, budget, stop)
+    let unseen = crate::chain::unseen_at(body, o, &[t], size, 1.0, budget, stop)
         .map_err(|cause| plan_read(o, cause))?;
     Ok(!unseen)
+}
+
+/// The rounds' reach at `v` and how many ways side edge `o`'s unseen bound is split there
+/// between it and the other creases of its faces near ([`crate::chain::share`]); `None`
+/// (read as before) where `reach` is, `v` does not read, or a near crease is not unseen.
+fn shared(
+    body: &Brep,
+    v: VertexId,
+    o: EdgeId,
+    reach: Option<f64>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, PlanError> {
+    let (Some(r), Some(x)) = (reach, body.vertex(v)) else {
+        return Ok(None);
+    };
+    let ways = crate::chain::share(body, o, x.point(), r, budget, stop)
+        .map_err(|cause| plan_read(o, cause))?;
+    Ok(ways.map(|w| (r, w)))
 }
 
 /// The reach at `v` of the rounds `asked` ([`crate::join_gap::reach_at`]).
@@ -3723,7 +3745,7 @@ fn character_by(
     body: &Brep,
     e: EdgeId,
     size: f64,
-    across: Option<(&[f64], f64)>,
+    across: Option<(&[f64], f64, f64)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Character, PlanError> {

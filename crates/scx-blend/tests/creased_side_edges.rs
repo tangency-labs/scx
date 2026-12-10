@@ -17,9 +17,15 @@
 //!   the surface's kind read them as curved walls, smooth, and refused `Rib`).
 //! - A plate whose line wall runs on into a cylinder wall of radius 1e6, kinked at their
 //!   vertical side edge by 0.5 and 0.99 of the unseen bound of a round 0.3: the round and
-//!   chamfer of the two top edges build Full-clean, as before PF2725 (the leave fence read the
+//!   chamfer of the two top edges build Full-clean (the second build's leave fence read the
 //!   side edge as a seam where the rail crosses it at the joint itself, and the roll-on piece
-//!   past the joint was empty: refused `RollOn`).
+//!   past the joint was empty: refused `RollOn`; main refuses the convex round at 0.99
+//!   `RibNeedsGeneral`).
+//! - The third review: a plate whose line wall, short arc wall and long arc wall fold at their
+//!   two vertical side edges by up to 0.99 of the unseen bound each, a short wall apart. The
+//!   two turns add, so the bound is split between the creases near each other and these build
+//!   as on main (they had built a vertex that was not manifold, an undecided torus pair, a
+//!   volume 1.2e-5 off, or refused `End(AtSmooth)` and `SsiPair`).
 
 #![allow(
     clippy::unwrap_used,
@@ -475,5 +481,190 @@ fn a_wall_kinked_into_a_cylinder_is_crossed_at_its_joint() {
                 assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
             }
         }
+    }
+}
+
+/// One top segment of [`curved_plate`]: its length, its radius (infinite for a line), whether
+/// it bends toward the material, and its kink from the segment before (+ turns left).
+#[derive(Clone, Copy)]
+struct Seg {
+    len: f64,
+    big: f64,
+    convex: bool,
+    kink: f64,
+}
+
+/// A plate of height `h` whose top outline runs from (0, 0) along +x through `segs`, material
+/// on the right, closed by a wall square to the last segment and back to (0, -30). Returns the
+/// body and its top edges in order.
+fn curved_plate(segs: &[Seg], h: f64) -> (Brep, Vec<EdgeId>) {
+    let p = Point2::new;
+    let mut cur = p(0.0, 0.0);
+    let mut head = 0.0_f64;
+    let mut out = vec![];
+    let mut tops = vec![];
+    for s in segs {
+        head += s.kink;
+        let right = (sin(head), -cos(head));
+        let e = if s.big.is_finite() {
+            let phi = s.len / s.big;
+            let (c, sense, a1) = if s.convex {
+                let c = p(cur.x + s.big * right.0, cur.y + s.big * right.1);
+                (c, Sense::Reversed, atan2(cur.y - c.y, cur.x - c.x) - phi)
+            } else {
+                let c = p(cur.x - s.big * right.0, cur.y - s.big * right.1);
+                (c, Sense::Forward, atan2(cur.y - c.y, cur.x - c.x) + phi)
+            };
+            let e = p(c.x + s.big * cos(a1), c.y + s.big * sin(a1));
+            out.push(Segment::arc(c, cur, e, sense));
+            head += if s.convex { -phi } else { phi };
+            e
+        } else {
+            let e = p(cur.x + s.len * cos(head), cur.y + s.len * sin(head));
+            out.push(Segment::line(cur, e));
+            e
+        };
+        tops.push([cur, e]);
+        cur = e;
+    }
+    let f = p(cur.x + 30.0 * sin(head), cur.y - 30.0 * cos(head));
+    out.push(Segment::line(cur, f));
+    out.push(Segment::line(f, p(0.0, -30.0)));
+    out.push(Segment::line(p(0.0, -30.0), p(0.0, 0.0)));
+    let doc = Document::default();
+    let region = Region::new(out, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let part = scx_make::extrude(
+        &region,
+        &frame,
+        Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let edges = tops
+        .iter()
+        .map(|[a, b]| {
+            let (a, b) = (Point3::new(a.x, a.y, h), Point3::new(b.x, b.y, h));
+            part.edges()
+                .find(|x| {
+                    let EdgeShape::Curve { curve, interval } = x.shape() else {
+                        return false;
+                    };
+                    let (p0, p1) = (curve.point(interval.min()), curve.point(interval.max()));
+                    ((p0 - a).length() < 1e-6 && (p1 - b).length() < 1e-6)
+                        || ((p0 - b).length() < 1e-6 && (p1 - a).length() < 1e-6)
+                })
+                .unwrap()
+                .id()
+        })
+        .collect();
+    (part, edges)
+}
+
+/// The material a blend of size `r` along `segs`' top edges takes: the section's area along
+/// each segment's centroid path, plus the mitre's wedge at each kink.
+fn plate_want(segs: &[Seg], r: f64, round: bool) -> f64 {
+    let quarter = core::f64::consts::PI / 4.0;
+    let (a, m) = if round {
+        ((1.0 - quarter) * r * r, (5.0 / 6.0 - quarter) * r * r * r)
+    } else {
+        (0.5 * r * r, r * r * r / 6.0)
+    };
+    let c = m / a;
+    segs.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let along = if s.big.is_finite() {
+                let phi = s.len / s.big;
+                if s.convex {
+                    phi * (s.big - c)
+                } else {
+                    phi * (s.big + c)
+                }
+            } else {
+                s.len
+            };
+            a * along
+                + if i > 0 {
+                    2.0 * m * tan(s.kink / 2.0)
+                } else {
+                    0.0
+                }
+        })
+        .sum()
+}
+
+/// The third review's counterexamples: a line wall, a short arc wall and a long arc wall
+/// whose two vertical side edges fold by `k1` and `k2` of the unseen bound, a short wall
+/// apart. Each fold alone is under the bound, but the two turn the rounds' sections by their
+/// sum, so the bound is split between them (`chain::share`), and these build as on main:
+/// Full-clean, within the zone over the blend's area of the closed form.
+#[test]
+fn two_creases_a_short_wall_apart_share_the_bound() {
+    // (r, R, convex, s, k1, k2, round, edges asked)
+    let cases = [
+        // a vertex that was not manifold
+        (1.0, 5.0, true, 3e-5, 0.99, -0.99, true, 3),
+        // an undecided torus pair, a wall 3 long
+        (1.0, 5.0, true, 3.0, -0.99, -0.99, true, 3),
+        // a volume 1.2e-5 off the closed form
+        (1.0, 50.0, false, 3e-2, -0.99, -0.99, true, 3),
+        // refused (End(AtSmooth), SsiPair) where main builds
+        (1.0, 1e3, true, 3e-2, 0.5, 0.5, true, 2),
+        (0.3, 5.0, false, 3e-5, 0.99, -0.99, true, 3),
+    ];
+    for (r, big, convex, s, k1, k2, round, n) in cases {
+        // the unseen bound of #16627 at a right wedge: reach (sqrt 2 + 1) r, zone 1e-5
+        let bound = 2.0 * atan(1e-5 / (2.0 * (2.0_f64.sqrt() + 1.0) * r));
+        let segs = [
+            Seg {
+                len: 50.0,
+                big: f64::INFINITY,
+                convex: false,
+                kink: 0.0,
+            },
+            Seg {
+                len: s,
+                big,
+                convex,
+                kink: k1 * bound,
+            },
+            Seg {
+                len: 20.0_f64.min(big),
+                big: big.max(50.0),
+                convex: !convex,
+                kink: k2 * bound,
+            },
+        ];
+        let (part, edges) = curved_plate(&segs, 2.0 * r + 1.0);
+        let what = format!("r {r} R {big} convex {convex} s {s} k {k1} {k2} edges {n}");
+        let (size, section) = if round {
+            (Size::Radius(Length::from_mm(r)), BlendSection::Circle)
+        } else {
+            (
+                Size::Chamfer(Chamfer::Equal(Length::from_mm(r))),
+                BlendSection::Chord,
+            )
+        };
+        let asks = [BlendAsk {
+            edges: edges[..n].to_vec(),
+            size,
+            section,
+        }];
+        let out = with_cx(|cx| blend_with(&part, &asks, &BlendOptions::default(), cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        assert_clean(&out, &what);
+        let want = plate_want(&segs[..n], r, round);
+        let off = vol(&part).0 - vol(&out).0;
+        // within the zone over a unit of the blend's area (main within 1.6e-12 on these)
+        assert!((off - want).abs() < 1e-5, "{what}: off {off} want {want}");
     }
 }

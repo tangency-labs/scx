@@ -765,6 +765,11 @@ pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3>
 /// and arc meet within `4e-8` rad, read sharp past [`ROUNDING`], put a side edge's Join where
 /// the rails cross a seam the pin reads smooth (its `EFF_ZERO_SQRT`).
 ///
+/// `share`: the bound is split between this crease and the other creases of its faces whose
+/// rounds' sections meet this one's ([`share`]), each held to `1 / share` of the angle, so
+/// that their turns together move a point within the reach by at most the zone (third
+/// review: two creases each just under the whole bound, a short wall apart, added up).
+///
 /// # Errors
 ///
 /// A spent budget or a stop (an edge that does not read is not read unseen).
@@ -773,17 +778,18 @@ pub(crate) fn unseen_at(
     edge: EdgeId,
     at: &[f64],
     reach: f64,
+    share: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let zone = body.resolution().zone().mm();
-    let angle = crate::join_gap::behind(reach, zone, TANGENCY_TOL);
+    let angle = crate::join_gap::behind(reach, zone, TANGENCY_TOL) / share;
     let most = fmath::sin(angle) * (1.0 - gamma(4));
     let rounding = scx_num::certified::dot_error(
         scx_num::certified::unit_error(),
         scx_num::certified::unit_error(),
     );
-    if !(reach > 0.0 && most > rounding) || at.is_empty() {
+    if !(reach > 0.0 && share >= 1.0 && most > rounding) || at.is_empty() {
         return Ok(false);
     }
     // the fold's sign where it shows past the rounding: faces whose fold changes sign along
@@ -831,6 +837,81 @@ pub(crate) fn along(body: &Brep, edge: EdgeId) -> Result<Vec<f64>, TraceError> {
     let mut at = vec![lo, hi];
     at.extend(crate::join_gap::SAMPLES.iter().map(|s| lo + s * (hi - lo)));
     Ok(at)
+}
+
+/// The most other creases [`share`] splits the bound between; past it the crease is read
+/// as before.
+const MOST_SHARED: usize = 4;
+
+/// How many ways the unseen bound of side edge `edge`'s crease is split where a round meets
+/// it at `at` with reach `reach` (row `PF2725`, the third review): one, and one more for each
+/// other edge of either of its faces, sharing no vertex with it, whose box (grown by its
+/// records and the resolution) comes within twice the reach of `at`: that crease's own rounds
+/// reach as far from it, so their sections and this one's may meet, and the two turns add
+/// (a short wall between two folds each just under the whole bound built a vertex that was
+/// not manifold, and a volume `1.2e-5` off). Each such crease must itself read unseen with
+/// the bound split as many ways, along its whole length ([`along`]), so the turns together
+/// stay within the zone. Edges at `edge`'s own ends (the rounded edges, a thin plate's floor)
+/// are this crease's own corner, not another crease. `None` (read as before, by
+/// [`ROUNDING`]) where an edge has no box, more than [`MOST_SHARED`] are near, or one of them
+/// does not read unseen so split.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn share(
+    body: &Brep,
+    edge: EdgeId,
+    at: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let Some(e) = body.edge(edge) else {
+        return Ok(None);
+    };
+    let ends = [e.start().id(), e.end().id()];
+    let near = 2.0 * reach * (1.0 + gamma(4));
+    let Some(point) = scx_num::extent3d::Extent3d::from_point(at) else {
+        return Ok(None);
+    };
+    if !near.is_finite() {
+        return Ok(None);
+    }
+    let mut others: Vec<EdgeId> = Vec::new();
+    for f in e.fins() {
+        let Some(face) = body.face(f.face) else {
+            return Ok(None);
+        };
+        for o in face.uses().map(scx_brep::Use::edge) {
+            if o.id() == edge
+                || others.contains(&o.id())
+                || ends.contains(&o.start().id())
+                || ends.contains(&o.end().id())
+            {
+                continue;
+            }
+            match o.bounding_box() {
+                Some(b) if b.min_distance(&point) * (1.0 - gamma(4)) > near => {}
+                Some(_) => others.push(o.id()),
+                None => return Ok(None),
+            }
+        }
+    }
+    if others.len() > MOST_SHARED {
+        return Ok(None);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let ways = (others.len() + 1) as f64;
+    for o in others {
+        let Ok(at) = along(body, o) else {
+            return Ok(None);
+        };
+        if !unseen_at(body, o, &at, reach, ways, budget, stop)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ways))
 }
 
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
@@ -910,8 +991,8 @@ pub fn sides(
 
 /// [`sides`] of a side edge beside or across a round (not one it rounds): also
 /// [`TraceError::Smooth`] where `across` names the parameters the round meets it at and its
-/// reach there, and the crease is one the round does not resolve at each of them
-/// ([`unseen_at`]).
+/// reach there and how many ways its bound is split ([`share`]), and the crease is one the
+/// round does not resolve at each of them ([`unseen_at`]).
 ///
 /// # Errors
 ///
@@ -920,12 +1001,12 @@ pub(crate) fn sides_across(
     body: &Brep,
     edge: EdgeId,
     size: f64,
-    across: Option<(&[f64], f64)>,
+    across: Option<(&[f64], f64, f64)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Side; 2], TraceError> {
-    if let Some((at, reach)) = across
-        && unseen_at(body, edge, at, reach, budget, stop)?
+    if let Some((at, reach, ways)) = across
+        && unseen_at(body, edge, at, reach, ways, budget, stop)?
     {
         return Err(TraceError::Smooth { edge });
     }
