@@ -1050,6 +1050,36 @@ fn a_closed_spline_sides_one_face_drafts_across_its_seam() {
     assert_eq!((d.faces().len(), d.edges().len()), (3, 3));
 }
 
+/// Row PF2635 (built on PR #4 by @jyviko): #22809's outline with its first leg 0.98 or 1.02
+/// times the last, so the side is one face across a seam that is tangent-continuous but not of
+/// one speed, and the curvature jumps at the first span's end. At `draft_faces`' own aim the
+/// wall's rows refused (`DraftRow`, the Hermite offset not proved: its pieces were joined
+/// with one derivative across the jump in the offset's speed). Now each builds, Full clean,
+/// to the closed form `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3` of the outline's own A0 and L (by
+/// quadrature: A0 exactly, the integrand a polynomial).
+#[test]
+fn a_spline_side_tangent_but_not_of_one_speed_at_its_seam_drafts() {
+    let h = 20.0;
+    let three = 3f64.to_radians();
+    let t = tan(three);
+    for k in [0.98, 1.02] {
+        let mut spans = spline_spans();
+        let (p0, last) = (spans[0][0], spans[7][3]);
+        let leg = [last[0] - spans[7][2][0], last[1] - spans[7][2][1]];
+        spans[0][1] = [p0[0] + k * leg[0], p0[1] + k * leg[1]];
+        let (a0, l) = outline_area_and_length(&spans);
+        let prism = spline_prism(&spans, h, true);
+        near("prism", vol(&prism), a0 * h, 1e-9).unwrap();
+        let d = draft_spline_sides(&prism, three);
+        full_clean(&d);
+        let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+        // to 1e-7 as the exactly C1 outline above: the wall's net is within about 8.6e-7 of
+        // it over a side of about 6000 mm^2 (measured: 1.0e-9 rel)
+        near(&format!("k {k}"), vol(&d), want, 1e-7).unwrap();
+        assert_eq!((d.faces().len(), d.edges().len()), (3, 3));
+    }
+}
+
 /// #26774's plate (below) with two R0.24 x 0.48 bosses joined on its top 1e-5 apart, its side
 /// one face (SPANS joined, `joined`) or one face per span, drafted 3 degrees about its bottom
 /// leaning in: the drafted body and its closed-form volume, `A0 h - L t h^2 / 2 + pi t^2 h^3 /

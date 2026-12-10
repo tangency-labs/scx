@@ -74644,6 +74644,30 @@ and without agree, Full clean). Removed: none.
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
 
+## union-edge-cost-5 slice 2 as built (12-06, area-union-edge-cost-5-2): SD36, curves proved to run together refused up front by proved_places
+
+SD36, tier P late. No pin function is ported; no ledger row moves.
+
+**Case.** After slice 1, rig 6848 #2's `Curve::meetings` time is two calls of the ring's elliptic rim (a closed rational quadratic, four spans) against the plate's rim traced the other way, within 1e-5 of each other all round. `Curve::proved_places` halves both down to pieces 64 reaches long and gives up at its 2048-pair cap, about 9.5% of the op.
+
+**Fix.** `Curve::runs_along` decides up front that the search would run out of pairs, and `proved_places` answers `None` without it. The condition is geometric: a monotone map from one curve's parameters to the other's under which every point of a stretch of `over`, mapped into `other_over`, has the other curve's point there within half the reach, the stretch spanning more than `4 LEAF MAX_PAIRS` reaches. Any two curves that meet it are refused by the search: the pair of pieces holding a point and its mapped point is made at every halving and never set aside, so a search that finishes leaves one for every point of the stretch, and pieces at most 64 reaches from their first hull point need more than twice the 2048-pair cap to cover it. Bases and tangents play no part (the search gives up before it looks at a cone).
+
+The condition is decided from `Reparam::stray_bounds` (scx-curve proximity), a certified bound for any two NURBS curves of one degree with positive weights whose knot ranges a shift or a reversal takes one onto the other: both are written on the union of their knots (Boehm's insertion in interval arithmetic, which changes neither curve), and on one basis `a(t) - b(t)` is at most the largest `|w_i P_i - v_i Q_i| + |b| |w_i - v_i|` over the least weight. Shared bases need no insertion. Pairs it does not cover (two degrees, a scaled parameter) are left to the search, which gives the same answer at its own cost. The answer is the same `None` as before in every caller; only its cost changes.
+
+**Results.** Every result body hash below is identical before and after.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op; base main with slice 1).**
+
+| union | base | slice 2 |
+| --- | --- | --- |
+| rig 6848 #2 (pin 272.5M) | 809.73M (2.97x) | 776.38M (2.85x, -4.1%) |
+| 12117 cylinder flush with strap leg | 18.276M | 18.274M |
+| 3194 tab across a tube bore and rim (its union) | 22.865M | 22.864M |
+| 23492 revolved segment on a cylinder's end disc (its last union) | 6102.7M | 6101.0M |
+
+**Tests.** `places::tests::curves_running_together_are_refused_up_front_as_by_the_search` (new): the ellipse against itself, each way, over sub-ranges, on two bases (knots inserted in one, in the other, or in both), moved 0.3 reach, and raised a degree; every pair that meets the condition is refused by the search alone, every pair refused up front meets it, and the up-front test leaves the two-degree pair, a copy moved 0.6 reach and a stretch too short to the search. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work; where both curves are NURBS of one degree, one pass over their control points per `proved_places` call, more where their knots differ). solidcore bugs: none. pin-shape: none.
 
 ## trace-refusals-2 port slice 1 as built (12-06, area-trace-refusals-2-1): PF2590 (c), the fold decision proved piece by piece
 
@@ -74811,3 +74835,138 @@ closed form (the ball's section between the wall and the rim's circle, less the 
 hole's disc): r 1.5 gives 1645.118607226806716 against 1645.118607226806489, and r 1.1 gives
 1643.344112223816637 against 1643.344112223816637. The foot round together with the hole's round
 still refuses (`NotStrip`), and the hole's rim alone builds as the pin's.
+## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
+
+**Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
+
+**Fix (scx-ssi zeros.rs).**
+- `Cell::undecided`: some outer segment of the group (held by one member, off the rim) reads no crossing, the exact field is not proved signed on it (`segment_clear`: `g -/+ exact wk` restricted, rounding counted), and neither end is a crossing the group read at that exact grid point. The end rule covers an exact saddle's zeros along grid lines (`tangent::an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node`).
+- `Cell::proved_node`: the field is made again over the members' bounding box (`Rules::about` now takes a uv extent). `saddle_in` then needs the Hessian determinant proved < 0 over the box from Bernstein coefficient ranges, and one Krawczyk step (`scx_algo::krawczyk::{contraction, k_operator}`) with X = the box, `K(X)` strictly inside, with no widening. The members' own fields cannot serve: the cell field's gradient rounding at a node-size square is several Newton steps wide (node_join tangent node: 6e-9 against a curvature of 5.6e-10), or the members were remade one by one (the hyperbola: two polynomials).
+- `node_arcs`: a non-wide group that is undecided and has a proved node goes the ring way (split, read, grown-box check as PF2516). A wide group keeps main's read: its node is `wide_node`'s, and ring splits only add node squares until refused (`tangent::crossing_nodes_are_traced_through`).
+
+**Ring-extent box tried and dropped (12-10 (b)).** Proving over the box grown by the members' least side (the ring's extent) fails plain `wedge::w1_is_one_certified_curve` (2 branches). w1's node is on the edge between cells 0 and 1, where the grown box is clipped to the cell. Cell 0 then proves the node at 0.9995 of its box and reads its ring, but the split grows the group to 39 squares, err 4.8e-5 against tol 4e-5. Per the ruling the proof box stays the group's own box.
+
+**Harness (SCX_NG_HARNESS, PF2608 trigger 1, WIP only): 572 of 579 pass, hyperbola fixed.** The 7 that still fail:
+- other placement paths, which reach no undecided node group: `knot_fork::..._two_thick` and `node_join::{a_tangent_floor_ending_on_a_crossing_meets_it_at_a_node, field_path_crossings_are_bounded_away_from_their_proved_node}` (Unresolved stalls in the split), and `tube_top::a_crossing_touching_a_knot_line_at_its_extreme_has_a_vertex_there` (vertex placement);
+- `node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`: its group is wide, so main's read applies; it fails on the march's dense-fallback ScxRetry (PF1216);
+- `wedge::{w1_is_one_certified_curve, w3_traces_in_either_order}`: the node lies within 3e-5 to 5e-4 of the group's width of the group's edge (on the cell edge), so Krawczyk over the group box overshoots and proves nothing. Main's read applies, as ruled.
+
+**Tests.** Added `general::zeros::tests::a_node_group_proves_only_a_non_degenerate_saddle_inside_its_box`. It checks that `saddle_in` proves a saddle inside the box (also at scale 1e-15). It also checks that it proves nothing for a saddle outside the box, a minimum, a tangent band (det = 0), or a saddle within its own rounding. No test changed or removed. On main the change shows only under the WIP harness; no knot placement that fails on main was found (a knot sweep probe was started and stopped unfinished).
+
+**Cost (instructions:u, main -> branch).** `march::the_field_path_reads_a_gap_as_the_exact_hyperbola` +0.006%, `tangent::an_exact_saddle..` +0.024%, `tangent::the_march_ends..` +0.007%, `crossing_nodes_are_traced_through` -0.011%, `wedge w1` +0.19%, `w3` +0.16%, `node_join` +0.01..0.05%. The added work per non-blind group is one segment_clear per unread outer segment. An undecided group adds one net and one field_about.
+
+- sampled: none (Hessian and Krawczyk are proved over the box from Bernstein coefficient ranges and rounding bounds).
+- retries: none (the ring read is decided up front by the proof, not tried after a failure).
+- slow-downs: none (cost above).
+- solidcore bugs: none.
+- pin-shape: none.
+## cone-wall-chain-2 slice 1 as built (12-06, area-cone-wall-chain-2-1): SD300, one curve's two pieces bounded without a search
+
+SD300, from cone-wall-chain-1 (PF2558). No pin function is ported; no ledger row moves.
+
+**Cause.** The imprinted edges already carry the lamina's own curves: `imprint_curves` writes each kept piece
+with the cut's curve as given (`Piece::curve`), so the stitch joins two pieces of one curve. Their ranges differ
+by a rounding at their ends (4e-16 to 4e-9 in the curve's parameter, from where each imprint met the face's
+boundary), so `curve_curve_gap`'s same-curve shortcut (one range within the other) did not apply, and both the
+join's test and `edges::tightened` searched a gap that is zero over the whole overlap to 1e-9. One such pair on
+the 3-link 1.5 chamfer took 3.7 s.
+
+**Fix.** `curve_curve_gap` (scx-surface `gap.rs`, `same_curve_overhang`): for the same curve over overlapping
+ranges, a point of the overlap is a point of `b`, and a point of an overhang lies in the overhang's
+`Curve::enclose_over` box, which holds `b`'s end point too, so the gap is at most the larger overhang box's
+diagonal, rounded up. Where that bracket meets the aim it is the answer, as the shared-net bounds beside it.
+The stitch (`edges.rs`) no longer tightens a joined pair whose two curves are equal: its join gap is already
+that bound wherever it is within the allowance; it is only the gap reported. Chosen up front from the curves,
+not after a refusal. GAP_WIDTH is unchanged.
+
+**Cost (instructions:u, op alone, release, one pinned core, best of 3; scx: op run less load run; pin: row run
+less SKIP run, one call per process; same host).**
+
+| case | main | branch | pin | branch/pin |
+|---|---|---|---|---|
+| arc_wedge 3-link chamfer 1.45 | 95,028M | 5,550M | 3,450M | 1.61x |
+| arc_wedge 3-link chamfer 1.5 | 101,876M | 5,781M | 3,447M | 1.68x |
+| arc_wedge 3-link chamfer 1.55 | 20,401M | 7,634M | 3,635M | 2.10x |
+| arc_wedge 2-link chamfer 1.45 / 1.5 / 1.55 (refused, Unrolled Leaves) | 7,291M / 7,834M / 9,467M | same | built (pin 4,296M / 4,274M / 4,369M) | - |
+
+The 2-link refusals cost exactly as on main (they refuse before the stitch). Added work elsewhere: one curve
+equality per `curve_curve_gap` call (cheap: the discriminant, then the first differing point), and one per
+joined curved pair in the stitch. The three built cases stay over 1.5x the pin (the rest of the crease sheet
+route: plan past the faces, net certification, split and imprint); SD300 stays open with these figures.
+
+**Tests.** `gap::tests::one_curve_over_two_close_ranges_is_bounded_by_its_overhangs` (new): a cubic NURBS curve
+and a circle, each over two ranges 1e-10 apart at both ends and at one end each way, bounded with no budget,
+holding the true gap within the width; ranges that do not overlap still search. The cone_wall tests (3-link
+volumes at the pin's) pass unchanged. None removed.
+
+sampled: none. retries: none. slow-downs: none added (less work; the equality checks above). solidcore bugs:
+none. pin-shape: none.
+## step-pmi port slice 11 as built (12-06, area-step-pmi-5-2): datum targets (PF2622)
+
+Research 100, slice 11. No pin function maps; no ledger row moves.
+- **What.** `Target`, `TargetKind` (`Placed` / `Area` / `Curve`), `TargetShape` and `Pmi::targets`;
+  `Record::Target`; written (placed only), read (all), counted and given element figures;
+  `PmiCause` gains `TargetId`, `TargetMovable`, `TargetGeometry`; `Skip` gains `TargetKind`;
+  `write::axis_item` takes the placement's name. API: `Pmi` gains a field, `Record`, `Skip`
+  and `PmiCause` a variant each.
+- **Tests.** Added: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+  `explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`; six refusal cases in
+  `pmi_that_cannot_be_written_refuses_the_whole_write`. Changed: the NIST census has a fourth
+  class (targets; 21 of 21 read) and the NIST counts test asserts no datum-target figure
+  differs. Removed: none.
+- **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
+  `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## draft-g1-hermite-1 slice 1 as built (12-06, area-draft-g1-hermite-1-1): PF2635, a drafted wall's rows across a jump in curvature
+
+Built on PR #4 by @jyviko (PF866, a drafted wall closing across a smooth seam).
+
+**Cause.** #22809's outline with its first leg 0.98 or 1.02 times the last refused at
+`draft_faces`' aim (1e-6) in the ruled route's Hermite offset (`offset_hermite::fit_dense`,
+`NotProved`), base included. It is not the seam: every Hermite span was proved within the aim,
+but the joined B-spline was 7.6e-4 off. The changed leg leaves the outline C1 at its first knot
+but breaks C2 there, so the curvature jumps; the offset's speed `|O'| = |B'| (1 + d kappa)` jumps
+with it, and the offset is only tangent-continuous at that knot. `hermite_offset` joins every two
+pieces with one derivative (the knot four times, the joint point dropped), which assumes `O'` is
+the same on both sides. The exactly C1 (uniform, so C2) outline never meets it.
+
+**What the pin does.** Its `nurbs::planar_offset::hermite_offset` has the same join, so it has no
+fit of such a profile (`None`); its blend (`wall_plane`) then takes the traced build, and its taper
+offsets the profile by its general curve offset, not this fit. So this is a fit the pin lacks, not
+a pin answer that differs; `docs/12` gets nothing.
+
+**Fix** (`scx_curve::offset::hermite`). A joint is dropped only where the move it makes and the
+two pieces' proved bounds stay within the tolerance: dropping the joint `P` puts the B-spline's
+point there at `J = (h_r L4 + h_l R1) / (h_l + h_r)`, and the curve becomes the one with `P` kept
+(the knot five times) plus `(J - P) N(t)` for a basis function `0 <= N <= 1`, so it moves by at
+most `|J - P|` (`joint_move`). Elsewhere `P` is kept and the knot is `FIT_DEGREE` times. Where
+`O` is C1, `J - P` is rounding and the joint drops as before, so walls that built before keep
+their nets to the bit (22809's C1 wall: the same bound, 8.632874429622422e-7). The refit
+(`coarsened`) holds a profile knot as often as the dense fit has it. Decided up front from
+quantities the fit already has; no constant, no retry; `proved` still proves the stored curve.
+
+**Mapping.** `nurbs::planar_offset::hermite_offset -> scx_curve::offset::hermite::hermite_offset`
+(whole; differs on purpose at a joint where `O'` jumps, as above);
+`nurbs::planar_offset::coarsened_at -> scx_curve::offset::hermite::coarsened` (whole; held
+multiplicity from the dense fit). Ledger notes updated; states stay `ported`.
+
+**Tests.** `scx-curve` `a_profile_whose_curvature_jumps_at_a_knot_is_fitted_tangent_there`
+(two cubic pieces, C1 at the knot, flat on one side: `fit_dense` and `fit_offset` within their
+bound of the exact offset sampled on each side, knot five times; the profile made C2 keeps
+four). `scx-offset` `a_spline_side_tangent_but_not_of_one_speed_at_its_seam_drafts` (22809's
+outline at k 0.98 and 1.02, one side face, `draft_faces` at its own aim: Full clean, 3 faces and
+3 edges, closed form `A0 h - L t h^2 / 2 + pi t^2 h^3 / 3`, measured 1.0e-9 rel; refused
+`DraftRow` on base). Removed: none. The pin's planar_offset tests have no such profile (gap noted
+in coord/test-gaps.md).
+
+**Cost** (instructions:u, one core, test profile, the whole test each, best of 3): 22809's C1
+draft (`a_closed_spline_sides_one_face_drafts_across_its_seam`) 7.904245e9 -> 7.904550e9
+(+0.004%, the joint checks; same net to the bit). The k 0.98/1.02 test: base refused the first
+outline at 2.198e9; it now builds both, Full checks included, at 21.741e9. The pin's op on this
+outline is not measured (no pin case holds it; the pin's taper takes its general offset there).
+On base the refusal surfaced from `draft_faces` as `Local(Defect(Surface(Procedural(DraftRow(..)))))`,
+a Defect wrapping a typed refusal; reported to the coordinator, not changed here.
+
+sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
+pin-shape: none.

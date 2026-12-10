@@ -368,7 +368,42 @@ of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
   and the counts written). A refusal of the integrator on a face (the `error: Some` path) is
   not exercised: no face of the test bodies makes it refuse.
 
+## Slice 11: datum targets (12-10, area-step-pmi-5-2)
+
+RP 4.1 §6.6. `Pmi::targets: Vec<Target<I>>`; a `Target` is a datum's letters, its number in the
+datum (`A1`'s `1`) and a `TargetKind`:
+- **Placed** (`PLACED_DATUM_TARGET_FEATURE`, Table 10): a `TargetShape` (`Point`, `Line`,
+  `Circle`, `CircularCurve`, `Rectangle`, with their sizes in mm), a placement `at: Frame` (an
+  `AXIS2_PLACEMENT_3D` named `orientation`: z the surface normal pointing away from the
+  material, x the length direction), the features it lies on (`on`, a
+  `FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`; a file may name none, as NIST ctc_05) and an
+  optional `movable` direction (§6.6.4).
+- **Explicit** (`DATUM_TARGET`, §6.6.2): `Area` or `Curve` with the items its usages name.
+  Their geometry is supplemental, so they are read only: the writer refuses them
+  (`step_pmi_target_geometry`), as it writes no supplemental geometry (ruling Q3).
+
+The writer writes each placed target after the datums and sizes (it relates to its `DATUM` by a
+`SHAPE_ASPECT_RELATIONSHIP` named `datum target`), its placement and sizes in the
+`SHAPE_REPRESENTATION_WITH_PARAMETERS` of a property definition on the target, and its
+feature relationship. With validation properties it states what the target is, as RP 4.1
+§10.1.2 asks for "the length or area of the target geometry": a circle's or rectangle's area,
+a line's or circular curve's length, nothing for a point. `Pmi::counts` counts `number of
+datum targets` (no longer 0) and each target as an element. New write refusals: `step_pmi_target_id`
+(no number, or the datum's number twice), `step_pmi_target_movable`, `step_pmi_target_geometry`;
+an unknown datum is `step_pmi_unknown_datum`, a size not positive `step_pmi_not_a_length`.
+
+The reader reads the placement through the part 42 reader with the units of the representation
+context, so a file in inches gives millimetres. A target skips with `TargetKind` (a
+description outside the tables), `NoLetters` (no datum), `NoValue` (a size missing, or no
+length and plane-angle units in the context) or `Broken` (no geometry or an unreadable
+placement). All 21 NIST targets read (ctc_02 9, ctc_05 2, ftc_06 6, ftc_10 4 explicit areas),
+and the files' own `number of datum targets` (ctc_02 9, ftc_06 6) now equal the targets read.
+
+Tests: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+`explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`, six refusal cases in
+`pmi_that_cannot_be_written_refuses_the_whole_write`, and the NIST census and counts tests
+check the targets.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
-- Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
-  union.
+- A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
