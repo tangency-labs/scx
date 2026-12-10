@@ -74662,3 +74662,19 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## step-pmi port slice 11 as built (12-06, area-step-pmi-5-2): datum targets (PF2622)
+
+Research 100, slice 11. No pin function maps; no ledger row moves.
+- **What.** `Target`, `TargetKind` (`Placed` / `Area` / `Curve`), `TargetShape` and `Pmi::targets`;
+  `Record::Target`; written (placed only), read (all), counted and given element figures;
+  `PmiCause` gains `TargetId`, `TargetMovable`, `TargetGeometry`; `Skip` gains `TargetKind`;
+  `write::axis_item` takes the placement's name. API: `Pmi` gains a field, `Record`, `Skip`
+  and `PmiCause` a variant each.
+- **Tests.** Added: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+  `explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`; six refusal cases in
+  `pmi_that_cannot_be_written_refuses_the_whole_write`. Changed: the NIST census has a fourth
+  class (targets; 21 of 21 read) and the NIST counts test asserts no datum-target figure
+  differs. Removed: none.
+- **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
+  `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
