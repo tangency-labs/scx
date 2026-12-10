@@ -21,7 +21,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{
     MakeError, Needed, Path, PathFrame, Piece, Rail, RailFit, Rails, Refusal, Shape, SweepFaces,
-    Unsupported, sweep_open,
+    Unsupported, Wall, sweep_open,
 };
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -1859,5 +1859,48 @@ fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions
         let truth = framed_walls_area(law);
         let got = area_of(&made.body);
         near(got, truth, 1e-6);
+    }
+}
+
+/// PF2674 (SolidCraft's `planar_surface_sweep_rail_in_moved_component_recomputes_and_matches_fresh`):
+/// a whole circle of radius 10 swept 40 along `z` (up or down), its seam on a rail running in
+/// from 10 out to 5 out. By [`RailFit::Scale`] each section is the circle scaled about the
+/// path, so the sheet is the cone frustum's side, `pi (10 + 5) sqrt(5^2 + 40^2)`, one wall
+/// with a seam as the pin's one curve sweeps (1 face, area 1899.6247285051581 both ways, as
+/// here). It was `Unsupported::Segment`.
+#[test]
+fn a_whole_circle_by_a_scaling_rail_is_a_frustum_side() {
+    let circle = Polycurve::new(
+        vec![Segment::circle(
+            Point2::new(0.0, 0.0),
+            10.0,
+            scx_num::frame::Sense::Forward,
+        )],
+        doc().resolution(),
+    )
+    .unwrap();
+    let side = PI * 15.0 * 1625.0_f64.sqrt();
+    for z in [40.0, -40.0] {
+        let along = [line(Point3::ORIGIN, p3(0.0, 0.0, z))];
+        let railed = PathFrame::Railed {
+            rails: Rails::One(Rail::Line {
+                from: p3(10.0, 0.0, 0.0),
+                to: p3(5.0, 0.0, z),
+            }),
+            fit: RailFit::Scale,
+        };
+        let start = Frame::new(Point3::ORIGIN, Vec3::Z * z.signum(), Vec3::X).unwrap();
+        let (body, faces) = swept_by(&circle, &start, &along, &railed);
+        near(area_of(&body), side, 1e-9);
+        assert_eq!(body.faces().count(), 1);
+        let [Wall::Face(_)] = faces.walls[0][0][..] else {
+            panic!("{:?}", faces.walls);
+        };
+        assert_eq!(
+            faces.basis,
+            Some(Basis::Sampled {
+                owed: Owed::PathSkin
+            })
+        );
     }
 }
