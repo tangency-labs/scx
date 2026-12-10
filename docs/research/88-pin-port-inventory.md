@@ -78062,6 +78062,40 @@ one face around) to the extrusion of its first section. The stitch refused with 
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF2755 as built (12-06, area-band-2z-1): a stretch ending on a crossing meets only its own crescent
+
+Row PF2755: on main the union of the plate and a shank or screw off its hole by more than twice the zone (1e-5)
+came back with the full check listing `FacesCross` between the hole wall and the shank's wall (witness on the hole's
+bottom rim, depth 0.59 to 2.1). The Boolean itself is right: it reads the operands' whole walls, the pair parts by
+more than 2 tol, and it keeps the exact crossings (the 12-06 boolean28 switch), within 1e-12 of the closed form.
+
+- Cause: the check asks the result's faces, each cut at a crossing. `band::resolved` reads the parting over the
+  faces' shared stretch (the 12-08 PF2238 ruling), and `parting_over` put every candidate in the crescent of its
+  gap's sign. At a box end on the crossing the gap is a rounding (2.6e-16 at d 2.2e-5), so its sign is the
+  rounding's: where it fell on the other crescent, that crescent was "met" with a parting of zero, the pair read
+  unresolved, the closed forms answered the band (`Mixed`), and the check's coincident rule scored the hole wall's
+  rim against the shank's face. Which d failed was a coin flip: on main 2.1e-5, 2.2e-5, 2.4e-5, 2.6e-5 and 5e-5
+  listed it for some tool and order; 2.05e-5, 2.8e-5 to 4e-5 did not.
+- Change (scx-ssi `analytic/band.rs`, `parting_over`): a candidate whose gap is within the closed forms' rounding
+  (`rounding_of`) lies on a crossing and joins neither crescent. The gap is monotone between candidates, so the part
+  of a crescent a piece holds past such an end parts by no more than that end's gap: nothing of it is lost. Where no
+  candidate is off the crossing the result is that within-rounding gap, so the pair is never resolved by it. No
+  tolerance moved; a stretch that really reaches into the other crescent (1e-3 rad: gap 2e-8) still meets it.
+- Sweep (both orders, shank and screw, union, rest and common, d 1.9e-5, 2e-5, 2.05e-5, 2.1e-5, 2.2e-5, 2.4e-5,
+  2.6e-5, 2.8e-5, 3e-5, 3.5e-5, 4e-5, 5e-5): every body and volume unchanged from main (union and rest within
+  3e-13 of the closed form past 2 zones; the band bound at 1.9e-5 and 2e-5); the full check's list is empty for
+  every built case from 2e-5 up (main: 9 listed). Common is refused `ThinnerThanResolution` at 1.9e-5 and 2e-5 as
+  on main, built to the closed form from 2.05e-5.
+- Left: at 1.9e-5 the screw union, both orders, is still listed (faces 19 x 25: the hole-wall strip sharing three
+  edges with the shank inside the band, row PF2672's crevice, lens-screw's work), as on main. Every built union
+  keeps one or two `Undecided::FacesCross` (`Exhausted`) between a plate face and the shank, as on main.
+- Tests: scx-ssi `band::tests::a_stretch_ending_on_a_crossing_meets_only_its_own_crescent`; scx-boolean
+  `interference::the_union_of_a_screw_off_its_hole_past_two_zones_checks_clean` (plate with screw at 2.2e-5, shank
+  with plate at 5e-5, both listed on main: volume within 1e-7, full check list empty; about 30 s, the full check). `the_parting_over_a_stretch_is_read_per_crescent`
+  takes the rounding argument, same assertions. No test removed.
+- Mapping: none (scx's own band rule; the pin has no such reading). Ledger keys: none.
+- sampled: none. retries: none. slow-downs: none added (one comparison a candidate; the check's affected pairs take
+  the closed-form answer instead of the traced one; not measured). solidcore bugs: none. pin-shape: none.
 
 ## PF2606 sweep-circle-loop-1 slice 1 as built (12-06, area-sweep-circle-loop-1-1): a chart's turn over a box narrowed to its corners
 
@@ -78450,3 +78484,37 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
 - **Reach.** Only calls that were refused `Undecided` change (`intersect_curve_ranged`: the Boolean's edge-face test and `scx-ssi`'s rims); a call that answered before answers the same.
 - **Tests.** `scx-make/tests/fusion_arc.rs`: the cap's join (both orders, closed-form volumes, Full check); the rim against the wall's net, two tangent touches at x = -0.05 and -3.05; the zone's join (cones and planes, which built before too). No pin test covers this route (the pin's answer is SolidCraft's test only).
 - **Cost** (instructions:u, one pinned core, best of 3, debug assertions off): the two joins as SolidCraft makes them, scx 5.57e9 against the pin's 0.99e9 (5.6x). One search of the rim against the wall is 0.68e9, three of them run in the join (counted); the search near the corner touches is the bulk (`Search::foot_system`, Krawczyk feet). Over 1.5x the pin: SD320, not fixed here.
+## PF2760 as built (12-06, area-weld-thick-1): a cylinder sheet's spline rim thickens on its exact image
+SolidCraft's weld zones (three captures on 2ae83d65d8: a resistance seam, an edge zone held a hair past the band,
+a seam along a tube's axis) are faces of a tube (r 50) trimmed by a second, radial tube, so part of each rim is a
+NURBS curve on the cylinder. `thicken` refused every such rim `Sheet(Edge)`: `Read::of` admitted a rim that is no
+line or circle only on a spline face or on a plane or sphere (PF1466), and `certified_image` mapped a spline only
+by those two surfaces' similarities.
+- A cylinder's offset moves `x` to `a + (x - a)(R + d) / R`, `a` its foot on the axis: on the surface it is the
+  affine map that scales the part square to the axis and keeps the axial part. A NURBS rim mapped by it (control
+  points mapped, knots and weights kept) is its exact image at its own parameter, as on a sphere. So
+  `sheets::similar_image` takes a cylinder too (the scale read from the start point's move, refused `Off` where
+  that move is not square to the axis), `thicken::moves_affine` (was `moves_similar`) admits cylinder faces, and the
+  rim's wall is the existing PF1466 route: a plane where the rim and its normals lie in one, else ruled between the
+  rim and its image (`spline_rim::ruled`, the pin's `build_side_wall_of_edgeuse_with`). The pin images such a rim by
+  `curve_on_surfaces` (a sampled fit); here it is exact, nothing sampled.
+- The three captures now build (scx, Out 0.03 / 0.024 / 0.03): Solid, 6 / 4 / 6 faces, no Full findings. Case 2 is
+  Full-clean. Cases 1 and 3 leave one Full undecided each, `SsiRefused { Unresolved }` between the sheet face and the
+  ruled wall near the vertex where the rim leaves the axial ruling tangentially (the crossing runs along the
+  cylinder face's uv-box side there): a check-side gap, row `PF2765`. The same kind of undecided is on the PF718
+  ruled walls today (`thicken_off_iso` at Full). Volumes match `area t (1 - t / 2R)` of the sheet (the tube is
+  reversed, so Out moves inward) to 5e-14 relative.
+- Tests: new scx-offset `thicken_cylinder_rim` (a strip notched by a radial tube, and the zone inside it; Out 0.03
+  and In 0.5 on a cylinder of each sense; Full-clean, face counts, volume against `A |(R + t)^2 - R^2| / 2` with
+  the half round by Gauss quadrature, within 1e-7). Changed: the `sheets` unit test
+  `a_spline_on_a_sphere_or_plane_moves_by_the_similarity`, renamed `..._sphere_plane_or_cylinder_moves_by_the_affine_map`:
+  its cylinder case was the refusal `Kind`; it now checks the mapped points, an axial move refused `Off`, and a torus
+  still refused `Kind`. None removed. The gist sheets stay out of the repo (run as a local probe).
+- Cost (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op = run minus load-only
+  run): the three captures 2.78e9 / 2.21e9 / 2.76e9 (main refuses them at once). Of that the walls and layers are
+  about 3.4e7 / 2.1e7 / 3.4e7; the rest is the existing faces-cross gate (`gate`) running the general intersector on
+  the ruled walls (`// perf:` at the gate). The pin's op is not measured: these sheets exist only as scx records,
+  and there is no scx-to-pin record writer. By construction the image is one affine map of the rim's control points
+  where the pin fits `curve_on_surfaces`.
+- retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
+  solidcore bugs: none. pin-shape: none.

@@ -311,6 +311,9 @@ pub fn thicken(
     // A single plane face's prism cannot cross itself and a spline sheet's is proved not to
     // before it is built; any other result is checked for faces passing through each other
     // (a concave fold thickened past its room).
+    // perf: on a cylinder sheet with spline rims (row PF2760) the gate's general intersections
+    // of the ruled walls are about 2.75e9 instructions of a 2.79e9 thicken (SolidCraft's weld
+    // zones); the layers and walls themselves are about 3.4e7.
     if !read.single_plane && !read.one_surface {
         let decided = read.decided(&ended, &built, kept != 0.0, cx)?;
         if decided.is_empty() {
@@ -547,13 +550,13 @@ impl Read {
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {
-                    let similar = || {
+                    let affine = || {
                         body.face(one.face)
-                            .is_some_and(|f| moves_similar(f.surface()))
+                            .is_some_and(|f| moves_affine(f.surface()))
                     };
                     if image.is_none()
                         && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
-                        && !similar()
+                        && !affine()
                     {
                         return Err(bad());
                     }
@@ -1055,11 +1058,11 @@ impl Read {
                 }
                 Err(fail())
             }
-            // Any other rim on a plane or sphere: its image is the rim moved by the offset's
-            // similarity (`certified_image`), at the rim's own parameter, so the normals sweep
-            // a plane where they and the rim lie in one, else the surface ruled between the rim
-            // and its image (row `PF1466`).
-            _ if moves_similar(&surface) => {
+            // Any other rim on a plane, sphere or cylinder: its image is the rim moved by the
+            // offset's affine map (`certified_image`), at the rim's own parameter, so the
+            // normals sweep a plane where they and the rim lie in one, else the surface ruled
+            // between the rim and its image (rows `PF1466`, `PF2760`).
+            _ if moves_affine(&surface) => {
                 let at = ts.iter().copied().zip(ups);
                 match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
                     Some(p) => Ok(Wall::On(Surface::Plane(p))),
@@ -1537,14 +1540,17 @@ fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, Offset
     Ok(sigma)
 }
 
-/// Whether two walls are one plane, facing one way.
-/// Whether the offset of `s` is a similarity of space (a plane's a translation, a sphere's a
-/// scaling about its centre), so that any rim curve on it has its image in closed form
-/// (`certified_image`).
-fn moves_similar(s: &Surface) -> bool {
-    matches!(s, Surface::Plane(_) | Surface::Sphere(_))
+/// Whether the offset of `s` is an affine map of space on it (a plane's a translation, a
+/// sphere's a scaling about its centre, a cylinder's a scaling square to its axis), so that
+/// any rim curve on it has its image in closed form (`certified_image`).
+fn moves_affine(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+    )
 }
 
+/// Whether two walls are one plane, facing one way.
 fn same_plane(a: &Wall, b: &Wall) -> bool {
     let (Wall::On(Surface::Plane(p)), Wall::On(Surface::Plane(q))) = (a, b) else {
         return false;
