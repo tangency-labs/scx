@@ -78821,6 +78821,59 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
 - sampled: none. retries: none. slow-downs: the op as above (a refusal that now builds).
   solidcore bugs: none. pin-shape: none.
 
+## PF2697 as built (12-06): the lowest confluent interpolant
+
+- **Row.** SolidCraft's `spline_space::tests::interpolation_meets_values_and_derivatives`
+  (and `spline_interpolation_with_end_derivatives`) refused: its `Interpolant::lowest`
+  adapter had no scx operator to call. Re-checked on main 44ece38c: scx had interpolation
+  with end conditions only (`fit::interpolate_on`), no operator for values and derivatives
+  in any order at any parameter. The ledger mapped the pin's `Interpolant` to
+  `scx_make::patch::across::fit_across`, which is the Gordon fit across, not this operator.
+  The pin's own callers (`nurbs::network` `Piece::new`, `Across::new`) are replaced in scx
+  by other designs (`scx_make::patch::unit`, `gordon::rows_across`), so no scx caller
+  reaches it; SolidCraft's API does.
+- **Built.** `scx_nurbs::fit::Confluent` and `fit::Cond`:
+  - `Confluent::new(knots, conds)`: a clamped knot vector and one condition per control
+    point. It checks up front that the conditions determine a spline (the rows are factored
+    once with no data), so a singular set is refused when it is made, as the pin's LU does.
+  - `Confluent::lowest(conds, a, b)`: the pin's choice of space. Up to four conditions, one
+    polynomial piece of degree one less than their number; a lone value gets a zero-slope
+    condition and degree one (the pin's constant). More than four, a cubic with interior
+    knots by eq. 9.8 on the sorted sequence of the conditions' parameters. The averaging is
+    the one `averaging_repeated` uses, now one helper (`knots::averaged_interior`).
+  - `Confluent::fit(data)`: one datum per condition, any `[f64; N]`, a `fit::Spline`.
+  - Two new `FitError` causes: `Condition { index }` (a parameter not finite or outside the
+    domain) and `Crowded { at }` (averaged knots meet: four or more conditions at one
+    parameter; the pin's `Refusal::Parameter`).
+- **Differences from the pin, on purpose.**
+  - The solve is the crate's banded rotation solver (`fit::band`), not the pin's dense LU:
+    `O(n p^2)` time and `O(n p)` storage, so the pin's `MAX_SPACE_DIMENSION` (2048, the
+    dense bound) is not ported. The rank test is the band's (pivot at most
+    `n eps scale`), not the LU's `1e-13 scale`. A system the LU calls singular between those
+    two is solved here; the conditions are met to rounding either way (the tests check it).
+  - `Confluent::new` refuses a condition outside the domain; the pin's `Space::basis`
+    clamped it onto the domain, meeting a condition somewhere else than asked. `lowest`
+    refused it in the pin too.
+  - `fit` refactors the band for each call (`O(n p^2)`, against the pin's `O(n^2)`
+    substitution on a stored LU). For the cubic case this is fewer operations than the pin's
+    solve for any n above about 16, and the pin's factoring is `O(n^3)`.
+- **SolidCraft adapter.** `crates/geom/src/spline_space.rs` `Interpolant::lowest` should hold
+  a `Confluent` from `Confluent::lowest` and take `Space` from `knot_vector()` and `conds()`
+  from it; `Interpolant::new` can call `Confluent::new` in place of its own dense LU. Noted
+  in the swap-time list.
+- **Tests** (`scx-nurbs` `tests/fit_confluent.rs`, new): the pin's
+  `confluent_cubic_fit_matches_independently_derived_hermite_controls` (ported); the pin's
+  hostile `Interpolant::new` (repeated conditions) and `lowest` (2049 conditions at one
+  parameter) cases (ported, in `hostile_conditions_are_refused`); SolidCraft's two tests
+  (ported); independent truths: a cubic comes back exactly from ten mixed conditions in any
+  order with each condition met at its own parameter, and `t^(k-1)` from its own
+  derivatives at the lowest degree `k - 1`. The pin's `tensor_fit` test is `complete`'s, not
+  this row's. No tests removed.
+- **Costs.** New operator with no scx caller: no case reaches it, nothing to compare on
+  main. Not measured against the pin (the pin's probe has no entry for it).
+- sampled: none. retries: none. slow-downs: none (no existing path changed; the
+  `averaging_repeated` refactor is the same sums in the same order). solidcore bugs: none.
+  pin-shape: none.
 ## PF2765 as built (12-06, area-ruled-tangent-1): a rim run's unjoined end leaves the box across its side
 
 - Cause. A cylinder sheet's rounded rim, thickened Out 0.03 (PF2760's captures 1 and 3, and case 2's second call at

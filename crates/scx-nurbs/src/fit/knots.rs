@@ -121,12 +121,19 @@ pub fn averaging_repeated(
         });
     }
     let mut knots = vec![first; degree + 1];
-    for j in 1..=r - degree {
-        let window = s.get(j..j + degree).unwrap_or_default();
-        knots.push(window.iter().sum::<f64>() / degree as f64);
-    }
+    knots.extend(averaged_interior(&s, degree));
     knots.extend(core::iter::repeat_n(last, degree + 1));
     Ok(KnotVector::new(degree, knots)?)
+}
+
+/// The interior knots of `degree` by averaging the sequence `s[0..=r]` (eq. 9.8):
+/// `(s[j] + ... + s[j + p - 1]) / p` for `j = 1..=r - p`, none where `r <= p`.
+pub(crate) fn averaged_interior(s: &[f64], degree: usize) -> impl Iterator<Item = f64> + '_ {
+    let count = s.len().saturating_sub(1).saturating_sub(degree);
+    (1..=count).map(move |j| {
+        let window = s.get(j..j + degree).unwrap_or_default();
+        window.iter().sum::<f64>() / degree as f64
+    })
 }
 
 /// The clamped knot vector of `degree` for a least-squares fit of `points` control points to
