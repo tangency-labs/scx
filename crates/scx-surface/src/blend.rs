@@ -50,6 +50,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 
 use crate::Surface;
 
@@ -352,6 +353,19 @@ pub struct Blend {
     leads: [Option<Lead>; 2],
     size: Size,
     section: Section,
+    /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
+    /// before the first cut and each line cut since: a cut end is no end of the surface, so a
+    /// march whose step turns back across one goes on on the whole supports
+    /// ([`Blend::turned_back`], row PF2589).
+    uncut: Option<Arc<Uncut>>,
+}
+
+/// The whole supports of a blend cut to pieces at knot lines ([`Blend::piece`]), and each
+/// line cut with whether the piece kept is the one below it.
+#[derive(Debug, Clone, PartialEq)]
+struct Uncut {
+    supports: [Support; 2],
+    cuts: Vec<(KnotLine, bool)>,
 }
 
 impl Blend {
@@ -417,6 +431,41 @@ impl Blend {
             spine,
             size,
             section,
+            uncut: None,
+        })
+    }
+
+    /// This blend on its whole supports where it is a piece cut at a knot line
+    /// ([`Blend::piece`]) and the feet `to` lie strictly across a cut line from the piece, on
+    /// the side it was cut away from; `None` otherwise.
+    ///
+    /// The cut piece ends at the line, and past a domain's end a support is its end piece's
+    /// polynomial continued (research 80 `BL8n` decision 1), so a rail that turns back across
+    /// the line on the cut piece runs on that polynomial, not the surface: no knot line is
+    /// met there to stop it. On a six-section loft's wall whose sections' knots were unified,
+    /// a foot round's rail dipped into a cluster of knots 1e-5 apart and back out, and ran on
+    /// to the closing vertex up to 0.17 mm off its support (row PF2589). On the whole supports
+    /// the line is met again as a knot line. A march stays on the piece while its steps keep
+    /// to the piece's side: there a step that starts beside the line it has just crossed is
+    /// read on the piece's polynomial, which the whole surface's piece test would refuse for a
+    /// box that reaches over the line.
+    #[must_use]
+    pub fn turned_back(&self, to: [Point2; 2]) -> Option<Self> {
+        let uncut = self.uncut.as_deref()?;
+        let back = uncut.cuts.iter().any(|&(line, below)| {
+            let Some(p) = to.get(line.support) else {
+                return false;
+            };
+            let x = match line.axis {
+                ParamAxis::U => p.x,
+                ParamAxis::V => p.y,
+            };
+            if below { x > line.knot } else { x < line.knot }
+        });
+        back.then(|| Self {
+            supports: uncut.supports.clone(),
+            uncut: None,
+            ..self.clone()
         })
     }
 

@@ -3355,7 +3355,13 @@ fn screw_jet<const D: usize>(
     side: Approach,
     g: &CurveJet<D>,
 ) -> SurfaceJet<Vec3, D> {
-    screw_jet_with(s, g, |i, j, pj| s.partial(u, side, i, j, pj))
+    // The turn is read once for every term (row PF2729: a span search, a tangent, a sine and
+    // cosine and an arctangent per term made a coil's node normals 15% of its display plan),
+    // bit for bit as each term would read it.
+    match s.turns(u, side, D) {
+        Some(t) => screw_jet_with(s, g, |i, j, pj| s.partial_on(&t, i, j, pj)),
+        None => screw_jet_with(s, g, |i, j, pj| s.partial(u, side, i, j, pj)),
+    }
 }
 
 /// [`screw_jet`] with the term `S^(i, j)` from `P^(j)` read by `partial`.

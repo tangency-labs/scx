@@ -19,6 +19,8 @@
 //!   holds only if boxes are dropped along the surface's normal (N1a);
 //! - a line along `-y` crossing a thread band, whose feet run past the band's end to the side
 //!   of the box they were proved in, crosses where `C_x(u) = x0` (PF1936);
+//! - a curve leaving a flat patch from its side close to its plane touches it at its end;
+//!   from a few tolerances inside the side it overlaps it, its feet on the patch (PF2712);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -43,7 +45,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
     Cone, Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
@@ -875,6 +877,45 @@ fn a_line_leaving_a_flat_patch_from_its_side_touches_it_there() {
     }
 }
 
+/// A parabola in the plane square to the flat patch through its 45 degree radius, from
+/// radius `r0` outwards, rising as `8 s^2` over `[0, 1]`: within the tolerance of the patch's
+/// plane for its first `3.5e-4` of `s`, about `1e-3` along.
+fn rising(r0: f64) -> Curve {
+    let a = r0 * core::f64::consts::FRAC_1_SQRT_2;
+    let points = vec![
+        [a, a, 0.0],
+        [a + 0.5, a + 0.5, 0.0],
+        [a + 1.0, a + 1.0, 8.0],
+    ];
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(knots, points, None).unwrap().into()
+}
+
+/// A curve leaving a patch from its end on its side, close to the patch's surface continued
+/// past that side, touches the patch at its end: its feet are proved past the side wherever
+/// it is beyond its end's coincidence (PF2712: a gear's G1 profile edge leaving its vertex
+/// over a wall's corner). From a few tolerances inside the side its feet lie on the patch over
+/// part of the run, the proof does not close, and the run stays an overlap.
+#[test]
+fn a_curve_leaving_a_flat_patch_from_its_side_close_to_its_plane_touches_it_at_its_end() {
+    let s = annulus(None);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    let c = rising(2.0);
+    let got = points(&hits(&c, &ce, &s, &se).unwrap());
+    let [(t, p, contact)] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert!(t.abs() <= 4.0 * TOL, "{got:?}");
+    assert!((*p - c.point(0.0)).length() <= 4.0 * TOL, "{got:?}");
+    assert_eq!(*contact, Contact::Tangent, "{got:?}");
+    let got = hits(&rising(2.0 - 3.0 * TOL), &ce, &s, &se).unwrap();
+    let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert_eq!(t.min(), 0.0, "{got:?}");
+}
+
 #[test]
 fn a_line_along_a_straight_side_of_a_flat_patch_overlaps_it_between_its_ends() {
     let s = annulus(None);
@@ -1011,14 +1052,14 @@ fn a_line_along_an_extruded_wall_lies_on_it_over_its_height() {
 fn the_profile_of_an_extruded_wall_lies_on_it() {
     let (s, se) = extruded_wall();
     let at = |z: f64| {
-        scx_nurbs::NurbsCurve::new(
+        NurbsCurve::new(
             KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
             vec![[0.0, 0.0, z], [1.0, 1.0, z], [2.0, 1.0, z], [3.0, 0.0, z]],
             None,
         )
         .unwrap()
     };
-    let on = |c: scx_nurbs::NurbsCurve<3>, ce: Extent1d| {
+    let on = |c: NurbsCurve<3>, ce: Extent1d| {
         let got = hits(&Curve::Nurbs(c.into()), &ce, &s, &se);
         match got.as_ref().map(Vec::as_slice) {
             Ok([CurveSurfaceHit::Overlap { t }]) => assert_eq!(*t, ce),
@@ -1043,7 +1084,7 @@ fn the_profile_of_an_extruded_wall_lies_on_it() {
 
 /// The rational ellipse of semi-axes 28.4 and 15.2 about the z axis at height `z` (nine
 /// points, four quarter arcs), as rig booleans 6848's plate and ring write their rims (SD36).
-fn ellipse_rim(z: f64) -> scx_nurbs::NurbsCurve<3> {
+fn ellipse_rim(z: f64) -> NurbsCurve<3> {
     let (a, b, w) = (28.4, 15.2, core::f64::consts::FRAC_1_SQRT_2);
     let xy = [
         [a, 0.0],
@@ -1056,7 +1097,7 @@ fn ellipse_rim(z: f64) -> scx_nurbs::NurbsCurve<3> {
         [a, -b],
         [a, 0.0],
     ];
-    scx_nurbs::NurbsCurve::new(
+    NurbsCurve::new(
         KnotVector::new(
             2,
             vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
@@ -1094,7 +1135,7 @@ fn a_closed_rim_of_an_extruded_wall_lies_on_it_proved() {
     let se = n.domain();
     let s = Surface::from(n);
     let ce = Extent1d::new(0.0, 4.0).unwrap();
-    let ranged = |c: scx_nurbs::NurbsCurve<3>, ce: Extent1d| {
+    let ranged = |c: NurbsCurve<3>, ce: Extent1d| {
         scx_surface::intersect_curve_ranged(
             &Curve::Nurbs(c.into()),
             &ce,
@@ -1126,7 +1167,7 @@ fn a_closed_rim_of_an_extruded_wall_lies_on_it_proved() {
         .iter()
         .map(|&[x, y, z]| [x.next_up(), y, z])
         .collect();
-    nudged = scx_nurbs::NurbsCurve::new(
+    nudged = NurbsCurve::new(
         nudged.knot_vector().clone(),
         moved,
         nudged.weights().map(<[f64]>::to_vec),
@@ -1142,7 +1183,7 @@ fn a_closed_rim_of_an_extruded_wall_lies_on_it_proved() {
         .iter()
         .map(|&[x, y, z]| [x * (1.0 + 1e-4), y * (1.0 + 1e-4), z])
         .collect();
-    wider = scx_nurbs::NurbsCurve::new(
+    wider = NurbsCurve::new(
         wider.knot_vector().clone(),
         moved,
         wider.weights().map(<[f64]>::to_vec),
@@ -1186,7 +1227,7 @@ fn a_rim_beside_an_extruded_wall_is_clear_of_it() {
             .iter()
             .map(|&[x, y, z]| [x + by * sign(x), y + by * sign(y), z])
             .collect();
-        scx_nurbs::NurbsCurve::new(
+        NurbsCurve::new(
             r.knot_vector().clone(),
             moved,
             r.weights().map(<[f64]>::to_vec),
@@ -1216,7 +1257,7 @@ fn a_rim_beside_an_extruded_wall_is_clear_of_it() {
     let (a, b) = (28.4_f64, 15.2_f64);
     let x = a * ((r * r - b * b) / (a * a - b * b)).sqrt();
     let rim = ellipse_rim(1.6);
-    let circle = scx_nurbs::NurbsCurve::new(
+    let circle = NurbsCurve::new(
         rim.knot_vector().clone(),
         rim.points()
             .iter()
@@ -1851,7 +1892,7 @@ fn a_rail_level_with_a_walls_top_edge_is_decided() {
         [-3.149633363567081, 8.247411538322446, 1.2],
         [-3.290830360416129, 8.195280249601257, 1.2],
     ];
-    let c = scx_nurbs::NurbsCurve::new(KnotVector::new(3, knots).unwrap(), rail, None).unwrap();
+    let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), rail, None).unwrap();
     let zone = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let got = intersect_curve(
         &Curve::Nurbs(c.into()),

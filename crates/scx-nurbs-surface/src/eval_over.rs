@@ -64,13 +64,16 @@ impl<const D: usize> NurbsSurface<D> {
             let t = if h == lo { t } else { at_value(t, lo, h) };
             return pieces(kv, t, side);
         }
-        let Some(wrapped) = self.param_domain(axis).wrapped(lo, hi) else {
+        let domain = self.param_domain(axis);
+        let Some(wrapped) = domain.wrapped(lo, hi) else {
             return pieces(kv, t, side);
         };
-        // `t` itself is moved, not its range alone: a ring with derivatives keeps them.
+        // `t` itself is moved, not its range alone: a ring with derivatives keeps them. By
+        // the copies `wrapped` took its parts from (PF2736 review: a floor of its own was a
+        // copy off where the quotient rounds, and the parts then met no moved range).
         let (a, b) = kv.ends();
         let p = self.period(axis)?;
-        let turns = ((lo - a) / p).floor();
+        let turns = domain.turns(lo)?;
         let moved = |k: f64| t + T::lift(-k) * T::lift(p);
         if hi - lo >= p {
             return pieces(kv, moved(turns).join(moved(turns + 1.0)).clip(a, b), side);

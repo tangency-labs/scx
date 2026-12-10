@@ -85,6 +85,7 @@ pub(crate) fn thin_at_contacts(
     rule: &Rule<'_>,
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
+    strip_edges: &BTreeSet<usize>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -206,7 +207,14 @@ pub(crate) fn thin_at_contacts(
             ));
         }
     }
-    for l in &ff.lying {
+    // A lying piece that bounds a strip (`classify::strips`) stands off its face by no wall:
+    // the strip's two pieces are one place and both go, so nothing is pinched (`PF2751`).
+    for (_, l) in ff
+        .lying
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !strip_edges.contains(i))
+    {
         stop.check()?;
         if let Some(faces) = pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
             return Err(BooleanError::Refused(

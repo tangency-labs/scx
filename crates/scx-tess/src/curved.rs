@@ -2124,6 +2124,10 @@ pub(crate) fn refine(
     s.averaged.clear();
     let mut leaning = leaning.into_iter().peekable();
     mesh.triangles.reserve(tris.len());
+    // perf: each point's normal read from both sides above, once (row PF2729): a point is
+    // the corner of about six triangles, and on a procedural face each read is the
+    // definition's jet. One slot a point (40 bytes), for this face's run.
+    let mut above: Vec<Option<Option<Vec3>>> = vec![None; s.uv.len()];
     for t in tris {
         let mut ids = [0u32; 3];
         let mut normals = [Vec3::ZERO; 3];
@@ -2190,9 +2194,16 @@ pub(crate) fn refine(
                         Approach::Above
                     }
                 };
-                surface
-                    .normal(uv, [side(uv.x, g.x), side(uv.y, g.y)])
-                    .map(scx_num::vector3d::UnitVec3::as_vec)
+                let sides = [side(uv.x, g.x), side(uv.y, g.y)];
+                let read = || {
+                    surface
+                        .normal(uv, sides)
+                        .map(scx_num::vector3d::UnitVec3::as_vec)
+                };
+                // The same arguments give the same bits: the point's own `uv`, both sides
+                // above, read the first time a triangle asks.
+                let slot = above.get_mut(l).filter(|_| sides == [Approach::Above; 2]);
+                read_once(slot, read)
             }
             .or_else(|| {
                 surface
@@ -3477,6 +3488,14 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
         .any(|&[a, b]| a + clear <= x && x <= b - clear)
 }
 
+/// `read()` kept in `slot` the first time and its copy after; read every time with no slot.
+fn read_once<T: Copy>(slot: Option<&mut Option<T>>, read: impl FnOnce() -> T) -> T {
+    match slot {
+        Some(kept) => *kept.get_or_insert_with(read),
+        None => read(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -3486,6 +3505,29 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    /// The corner normals' memo (row PF2729): a kept read is read once and given back the
+    /// same; a read with no slot is read each time.
+    #[test]
+    fn a_kept_read_is_read_once() {
+        let mut calls = 0;
+        let mut slot = None;
+        for _ in 0..3 {
+            let got = read_once(Some(&mut slot), || {
+                calls += 1;
+                Some(Vec3::new(0.0, 0.6, 0.8))
+            });
+            assert_eq!(got, Some(Vec3::new(0.0, 0.6, 0.8)));
+        }
+        assert_eq!(calls, 1);
+        for _ in 0..3 {
+            read_once(None, || {
+                calls += 1;
+                1.0
+            });
+        }
+        assert_eq!(calls, 4);
+    }
 
     /// A sliver of a cylinder, on three points or four, whose neighbour across side 0-1 lies
     /// back on it.
