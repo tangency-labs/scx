@@ -77706,6 +77706,15 @@ every triangle corner's jet).
   removed.
 - sampled: none. retries: none. slow-downs: none (memo 40 bytes a point per face run).
   solidcore bugs: none. pin-shape: none.
+
+## PF2751 as built (12-06, area-pfn-flap-1): a flap the strip test drops is no pinched wall
+
+FZ1-1 (`PF2716`) made `classify::strips` read SolidCraft's fuzz-seed-185 flap (the boss's top and the pin's wall, at most 3.8e-6 apart, under the 1e-5 resolution) as one strip, both pieces `On`, so it goes. PFN1-1 (`PF2740`, `guard::pinched_corner`) then asked the boss's rim, the lying piece bounding that strip inside the pin's wall, as a convex edge standing off a face with a wall between, and refused the cut `ThinnerThanResolution`. Main failed two of the three `pf2716` tests.
+
+- `classify::strips` now also returns the indices in `FaceFace::lying` of the lying pieces that bound a strip; `Classes::strip_edges` carries them to `guard::thin_at_contacts`, which does not ask `pinched_corner` for them. The strip's pieces are one place with the face (the 12-07 PF1647 ruling: a wall under the resolution beside a coincident pair merges), so there is no wall to pinch. The strip test runs before the guard (classify, then build), so nothing is reordered; the tangent-line and coincident-pair asks of `thin_at_contacts` are unchanged.
+- Tests: the three `pf2716` tests pass (two were failing on main); the three `tilted_film` tests (PFN1-1's) pass unchanged; scx-boolean's whole test program passes. No tests added or removed (the failing pair is the regression test).
+- Cost: one set insert per strip found and one set lookup per lying piece, on a path that already ran; not measured (no added geometry). The two fuzz-seed-185 cuts now build instead of refusing.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2718 as built (12-06, area-stitch-loft-1): a seam on a closed net with no period is placed as a period's
 No pin function ported. It fixes how scx writes the pcurves of a seam on a NURBS net that closes across its ends
 but records no period. SolidCraft stitched a surface loft (circle r 10 at z 10, square end, to circle r 5 at z 30,

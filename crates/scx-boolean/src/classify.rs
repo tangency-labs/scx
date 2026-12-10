@@ -85,6 +85,10 @@ pub(crate) struct Classes {
     /// Each lone piece [`lies_on`] found [`Class::On`] a face of the other operand (no
     /// section bounds it, so the imprint drew no copy of it in that face): that face.
     pub(crate) lying: BTreeMap<FaceId, FaceId>,
+    /// The indices in [`FaceFace::lying`] of the lying pieces that bound a strip
+    /// ([`strips`]): the wall between such an edge and the face it lies in is one place with
+    /// the face, dropped, not a wall of the result (`PF2751`).
+    pub(crate) strip_edges: BTreeSet<usize>,
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -163,7 +167,8 @@ pub(crate) fn classify(
             }
         }
     }
-    for (pa, pb, same) in strips(ops, ff, m, &owner)? {
+    let (strip_pairs, strip_edges) = strips(ops, ff, m, &owner)?;
+    for (pa, pb, same) in strip_pairs {
         on.entry(pa).or_insert(Class::On { same });
         on.entry(pb).or_insert(Class::On { same });
     }
@@ -324,6 +329,7 @@ pub(crate) fn classify(
         owner,
         class,
         lying,
+        strip_edges,
     })
 }
 
@@ -926,7 +932,8 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 
 /// The pieces of `a` and of `b` that are one strip, each pair with whether the operands'
 /// materials lie on one side of it: both bounded by the same edges, and every point of one
-/// within coincidence of the other's surface ([`strip_gap`]).
+/// within coincidence of the other's surface ([`strip_gap`]); and the indices in
+/// [`FaceFace::lying`] of the lying pieces that bound one.
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
@@ -937,8 +944,9 @@ fn strips(
     ff: &FaceFace,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
-) -> Result<BTreeSet<(FaceId, FaceId, bool)>, BooleanError> {
+) -> Result<(StripPairs, BTreeSet<usize>), BooleanError> {
     let mut out = BTreeSet::new();
+    let mut bounding = BTreeSet::new();
     let edges = |f: FaceId| {
         m.draft.face(f).map(|f| {
             f.uses()
@@ -946,7 +954,7 @@ fn strips(
                 .collect::<BTreeSet<_>>()
         })
     };
-    for (l, &e) in ff.lying.iter().zip(&m.lying) {
+    for (i, (l, &e)) in ff.lying.iter().zip(&m.lying).enumerate() {
         let (fa, fb) = match l.side {
             Side::A => (None, Some(l.face)),
             Side::B => (Some(l.face), None),
@@ -1003,12 +1011,17 @@ fn strips(
                 if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
                     out.insert((pa, pb, with == (backs[0] == backs[1])));
+                    bounding.insert(i);
                 }
             }
         }
     }
-    Ok(out)
+    Ok((out, bounding))
 }
+
+/// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials lie
+/// on one side of it.
+type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
 /// cylinder, or a plane's piece against a plane.
