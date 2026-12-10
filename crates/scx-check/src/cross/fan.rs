@@ -82,6 +82,7 @@ use scx_ssi::general;
 use scx_surface::Surface;
 
 use super::{Bound, Halt, Item, Pair, box_lower};
+use crate::gaps::reach;
 
 mod cone;
 
@@ -703,8 +704,7 @@ impl Pair<'_> {
                 if !lp.nodes.iter().any(|p| (*p - q).length() <= rv) {
                     return None;
                 }
-                let zone = self.body.resolution().zone().mm();
-                let err = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone)) + rv;
+                let err = reach(e.accuracy(), self.body.resolution()) + rv;
                 // `w = coefficient s^2` away from `out` along the branch from the node to the
                 // edge's other end.
                 let reach = other / 2.0;

@@ -82,7 +82,7 @@ use scx_surface::{Surface, one_period};
 use crate::TIED;
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
-use crate::gaps::Found;
+use crate::gaps::{Found, reach_mm};
 
 mod sections;
 
@@ -192,9 +192,7 @@ impl<'a> Edgewise<'a> {
         let (lo, hi) = (interval.min(), interval.max());
         let s = 0.5 * (lo + hi);
         let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
-        let rho = edge
-            .accuracy()
-            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        let rho = reach_mm(edge.accuracy(), zone);
         let mut legs = Vec::with_capacity(edge.fins().len());
         let mut dirs = Vec::with_capacity(edge.fins().len());
         for (fin, u) in edge.fins().zip(edge.uses()) {

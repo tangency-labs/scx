@@ -78475,6 +78475,78 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
   face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
   the slice report). solidcore bugs: none. pin-shape: none.
 
+## edge-acc-1 slice 1 as built (12-06, PF2744, area-edge-acc-1): an unrecorded edge is within the zone
+No pin function ported: a soundness fix in scx's own check (scx-check). No ledger keys.
+- Cause (wts-review-1): an edge, vertex or use with no record lies within the body's resolution, not on its
+  geometry (`scx_brep::Edge::accuracy`: "`None` within the body's resolution"; `gaps` proves the lift only to
+  `max(bound, zone)`). `corner::half_space` (the rim), `corner::edge_ball` (the band, and its `t.min(recorded)` cap,
+  which made a measured trim 0) and `band::laid_along` (each side's accuracy) read a missing record as 0, so their
+  proofs assumed exact trims. `fan`, `tube`, `radial`, `radial::sections`, `lib::leavings_where` and `cross::corners`
+  floored it at the zone, each with its own copy of the rule.
+- One reading, in `gaps`: `stated` (the record as given, the zone where none) for proof bounds; `reach` (also at
+  least the zone, finish's rule) for allowances. The inline copies call `reach`/`reach_mm`.
+- A plain zone floor at the proof sites was tried first: it left the shared-edge ball and most bands with no room
+  (the allowance is about the zone), failing seven scx-check tests and running the PF2436 fits on every band (one
+  test past 900 s). So where a proof's bound has a term with no record, `gaps::trim_bound` measures the use's lift
+  against its edge (`pcurve_edge_gap`), or a collapsed edge's use against its point (`lift_gap`): the smaller of
+  that and the stated bound is certified. Where the records as given (missing terms adding nothing) are already
+  at least that, they are kept: any value past a bound is one too, and taking the measure there narrowed the bands
+  of rig 1207's corner rims and 26766's shell corner (their `t_rig` tests went undecided, F7/F10 and F8/F10). So
+  the bound is raised to the measure only where the records alone fell under it. The measure is chosen by the
+  records up front, not after a failure. The search ends at a bracket a quarter of the zone wide (`LIFT_WIDTH`, a choice of
+  method: a band's least bound `2 acc + acc'` then stays at three quarters of it).
+- `cross::outside_plane` read the face's accuracy, which leaves out uses an edge's record holds and reads none as 0;
+  it now reads each use's `reach`, the bound `gaps` proves.
+- `cross::corners` took a vertex's gap from seam ends too, while scores read only `bounds`, which leaves seams out;
+  a seam's end is no boundary point, so it gives no gap now.
+- Not changed: allowance readers that already floor (they now share `reach`); `cross::records_near` and
+  `cross::pair`'s accuracies (they only grow an allowance by recorded terms on top of the zone); `knee` (needs a
+  certified record).
+- Moved: nothing. scx-check's tests, `weld_tab_slot` (scx-boolean), `weld_cap_round` (scx-make), every `t_rig`
+  test and the rig corpus (blessed, `rig_count.txt` unchanged) all as on main.
+- Tests: `cross::tests::an_unrecorded_trim_is_measured_and_a_seam_end_gives_no_corner_gap` (a made cylinder: the
+  stated and reach readings of no record are the zone, each trim's measured bound is under it, and the side/cap
+  corner's gap comes from boundary edge ends only). None removed.
+- Cost (instructions:u, one pinned core, scx-check `all` test program, test profile, base 6898bd6d2a vs head, same
+  host): whole program 447.17e9 -> 458.27e9 (+2.5%; head rebased on a later main, whose scx-check is unchanged).
+  Per test, before keeping the records' width (the band's lifts are the same calls): Up: `valid_twins_are_clean` 8.36e9 -> 10.03e9 (+20%),
+  `the_tilted_cylinders_caps_are_resolved_clean` 0.45e9 -> 0.73e9 (+61%), `a_shared_edge_tangent_to_a_boxs_side`
+  +16%, `a_thickened_loft_sheet` +1.7%. Down: r36 shell -5.0%, three twin tests -26% to -36%. At a thousandth of the
+  zone the lift cost the tilted caps +285% and the twins +95%; a quarter was taken. Declared with `// perf:` at
+  `gaps::trim_bound`.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## edge-acc-2 slice 1 as built (12-06, PF2744 rework, area-edge-acc-2): a trim's bound is what the gaps prove, raised by records
+No pin function ported: a soundness rework of edge-acc-1 slice 1 (scx-check) after its review (ea-review-1). No ledger keys.
+- Cause. Slice 1's `gaps::trim_bound` took `min(lift, largest stated record)`. That is no certified bound where a
+  caller passes a record that does not bound the trim: `half_space` and `edge_ball`'s unmeasured branch pass only
+  the edge's record. F1: a block use whose bound is recorded at 100 zones, lifted 50 zones off its unrecorded edge,
+  passes the gaps; the bound read the zone. F2: a cone's apex use (collapsed edge, nothing recorded) moved 2 zones
+  off the apex passes the gaps (`rb + re + rv`, 3 zones); the bound read the zone. F3: records under the zone
+  (1e-9 on use, edge and ends) with a lift of half a zone: the gaps prove only `max(record, zone)`, so a sub-zone
+  record is never verified, and the bound read 1e-9.
+- Fix. New `gaps::allowance(u)`: the allowance the gaps prove a use's lift within, `rb` for a curve edge's use,
+  `rb + re + rv` for a collapsed edge's use (against its point). `trim_bound` is now that allowance, or the lift
+  measured where smaller (`min(allowance, lift)`, both certified), raised to the largest record the caller passes;
+  records never cap it. The lift is measured only where the records' largest is under the allowance (decided up
+  front, not after a failure). F3 is covered by the same rule: a sub-zone record no longer caps the bound, which is
+  at least the measured lift or the zone floor. `edge_ball` caps the band's measured trims (PF2541) at each face's
+  use allowance instead of the edge's stated record.
+- `cross::outside_plane`: reads each use's `allowance` (not only `reach(u.bound())`), and a plane face with a
+  collapsed edge's use or a point use gives no bound there (`pcurves_on_curves`): such a use's image lies near a
+  vertex, not near a curve `bounds` holds, so the "no foot meets the boundary" argument does not cover it.
+- The cross proofs read the gaps as holding (they read every record so); a body that fails its gaps is listed by
+  them. `faces_cross` alone is called only where the gaps are the caller's own closed forms.
+- Tests: `gaps::trim_tests::a_use_bound_past_an_unrecorded_edge_bounds_its_trim` (F1),
+  `records_under_the_zone_do_not_cap_a_trim` (F3), `a_collapsed_use_off_its_point_within_its_allowance_bounds_its_trim`
+  (F2): each body passes the gaps at `Scope::Full`, and `trim_bound` with the callers' records is at least the lift
+  sampled from below at 65 parameters (slice 1's code fails all three: 1e-5 vs 5e-4, 1e-5 vs 2e-5, 1e-9 vs 5e-6).
+  `cross::tests::a_face_with_a_collapsed_use_has_no_boundary_of_curves_alone` (cone: side no, cap yes). None removed.
+- Cost (instructions:u, one pinned core, test profile (debug assertions on), same host, main 393d51e186 vs head):
+  scx-check `all` 447.51e9 -> 458.22e9 (+2.4%, as slice 1's +2.5%); scx-check lib tests 347.82e9 -> 348.03e9
+  (+0.06%, five tests added). Declared with `// perf:` at `gaps::trim_bound`.
+- retries: none. slow-downs: as above (+2.4% scx-check integration tests). sampled: none. solidcore bugs: none.
+  pin-shape: none.
 ## PF2687 as built (12-06)
 
 - Case: SolidCraft's `a_revolved_arc_split_by_a_handle_path_keeps_one_face_and_takes_its_round`. A pot (the R100 ball
