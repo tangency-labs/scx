@@ -76233,3 +76233,21 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+
+## hlr-ray-cost-1 slice 2 as built (12-10, SD38, area-hlr-ray-cost-1-2): a root on a side kept
+
+`take_root` took a root box's middle unclamped where the box meets the clip; a box straddling a
+side has its middle past it as often as not, and `point_hit` drops a `uv` past the clip by more
+than 1e-9, so a ray through the seam of two faces could lose its crossing on both. On booleans
+case 1140 b223 (top view) main drew seven pieces of the outer seam (edge 68, 0.88 mm) visible
+between hidden ones; a box split by image alone (slice 1, not landed) lost 16 mm of the inner
+seam the same way. The middle is now moved onto the clip, still inside the proved box.
+
+- Tests: scx-surface module test `a_root_straddling_a_side_of_the_clip_is_taken_on_it` (fails on
+  main). No tests removed.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (one clamp).
+  solidcore bugs: none. pin-shape: none.
+- Slice 1 (`halve` by image, b223 top 1400 s -> 113 s) is held: CI failed scx-make
+  `spire::a_square_spire_is_the_common_of_two_cubic_extrusions` (SSI Uncertified) and
+  `rod_into_thread::the_seams_anywhere_give_the_same_answers` (Unsupported AfterFoot); both pass
+  with the old weighing. The split needs rework; SD38 stays open.
