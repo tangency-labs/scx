@@ -77669,3 +77669,40 @@ unsound. Ruled 12-10 (coordinator): drop that widening, keep the pole pass with 
   (the census STEP files run through scx's reader only). `// perf:` note at `pole_pass`.
 - sampled: none. retries: none. slow-downs: pole_pass halving (above; at most 256 boxes per
   use and pole before it refuses). solidcore bugs: none. pin-shape: none.
+## coil-cost-1 slice 1 as built (12-10, PF2729, area-coil-cost-1-1): a coil's screw reads each turn and profile point once
+
+SolidCraft's `coil_revolutions_arrows_step_whole_turns` steps a coil (a circle r 1.5 at r 20,
+pitch 8) to 202, 201 and 1500 turns; it stays over the 297 s line on gate 721. Its seam gaps go
+through `Way::Field` (the screw's procedural pcurves), so SD237's plane chart does not reach
+it. Profiled in release on main (c6fdfa8a2), one 202-turn coil: `check(Full)` is 47%
+`Screw::eval::<Jet2>` (the seam field's pieces) and 19% `enclose_jet2_hull_centred`;
+`display_plan` is 59% `Grid::on` (span bounds: `quartered` 28%, `boxes` 15%, `tight` 7%) and
+36% `refine`, of which 15.5% the node normals (the screw's turn read again for every term of
+every triangle corner's jet).
+
+- **The turn read once per jet.** `screw_jet` takes every term from `Screw::turns` (PF1689's
+  read-once turn, now built from one `TurnBase`: span, middle, scale, `x`, `q`, `e^(i m)`)
+  instead of a span search, a tangent, a sine and cosine and an arctangent per term. Bit for
+  bit as each term read alone; orders past `TURNS_KEPT` read per term as before (chosen by the
+  order up front, not a retry).
+- **A corner's normal read once per point.** `refine` keeps each point's normal read from both
+  sides above (the common case) and hands it to the point's other triangles: the same
+  arguments, the same bits. `// perf:` one 40-byte slot a point for the face's run.
+- **A profile point placed once per eval.** `Screw::eval` reads `p - O`, its part along the
+  axis, its radial part and `k x r` once (`Placing`) for every span it meets, and divides by no
+  corner (it divided by a lifted one). `f64` bits are unchanged; enclosures are the same or
+  tighter (no product by one to round).
+- Costs (release, line tables, one pinned core, best of 3 instructions:u, process total incl.
+  make): 202 turns, check 134.71G to 119.33G (-11.4%), plan 359.88G to 316.85G (-12.0%); wall
+  check about 5.9-8.4 s to 4.9-6.7 s, plan 16-21.7 s to 13.0-14.6 s. 1500 turns: check 79.9 s
+  to 71.2 s; plan 48.6 s both (the face is refused past `MAX_CELLS` after every span is
+  bounded; unchanged). Results: plan hash (positions, triangles, normals bits) identical,
+  check class, findings, undecided and work identical.
+- Not built (ideas): an analytic seam lift for the field (the D'' interval's pops are the
+  `Jet2` product's, inherent to the rational lift); deciding the 1500-turn `MAX_CELLS`
+  refusal before bounding every span; `quartered` is the largest single plan cost left.
+- Tests: scx-surface `a_turn_read_once_gives_each_term_bit_for_bit`,
+  `a_place_with_no_corner_is_a_corner_of_one`; scx-tess `a_kept_read_is_read_once`. No tests
+  removed.
+- sampled: none. retries: none. slow-downs: none (memo 40 bytes a point per face run).
+  solidcore bugs: none. pin-shape: none.

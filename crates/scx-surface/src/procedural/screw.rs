@@ -412,6 +412,73 @@ pub(crate) struct Turns {
     n: usize,
 }
 
+/// What [`Screw::place`] reads of one profile point at any angle ([`Screw::placing`]): the
+/// screw's origin `o` and axis `k`, the point's part `along` the axis, its radial part `r`
+/// and `kr = k x r`.
+#[derive(Debug, Clone, Copy)]
+struct Placing<T> {
+    o: Point3<T>,
+    k: Vec3<T>,
+    along: T,
+    r: Vec3<T>,
+    kr: Vec3<T>,
+}
+
+/// The part of a screw's `u` derivatives at one `u` that every order reads
+/// ([`Screw::turn_jet`]): the span's law segment, middle `m` and scale `a`, `x = a (u - m)`,
+/// `q = 1 / (1 - i x)` and `e^(i m)`.
+#[derive(Debug, Clone, Copy)]
+struct TurnBase {
+    seg: Segment,
+    m: f64,
+    a: f64,
+    x: f64,
+    q: C,
+    em: C,
+}
+
+impl TurnBase {
+    /// Order `i` of `s`'s turn here: `(E^(i), theta^(i), delta^(i))` for `E = e^(i theta)`.
+    fn order(&self, s: &Screw, i: usize) -> (C, f64, f64) {
+        let Self {
+            seg,
+            m,
+            a,
+            x,
+            q,
+            em,
+        } = *self;
+        let ia: C = (0.0, a);
+        // n! (ia)^n q^(n+1)
+        let term = |n: usize| {
+            let mut z = q;
+            let mut f = 1.0;
+            for j in 1..=n {
+                z = cmul(cmul(z, ia), q);
+                f *= j as f64;
+            }
+            (z.0 * f, z.1 * f)
+        };
+        let e = if i == 0 {
+            cmul(em, (2.0 * q.0 - 1.0, 2.0 * q.1))
+        } else {
+            let z = term(i);
+            cmul(em, (2.0 * z.0, 2.0 * z.1))
+        };
+        let theta = if i == 0 {
+            m + 2.0 * fmath::atan(x)
+        } else {
+            2.0 * a * term(i - 1).0
+        };
+        let delta = match &s.law {
+            None => 0.0,
+            Some(l) if i == 0 => l.offset_on(seg, theta),
+            Some(l) => l.slope(seg).0 * theta,
+        };
+        (e, theta, delta)
+    }
+}
+
 const fn cmul(a: C, b: C) -> C {
     (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
 }
@@ -1087,19 +1154,50 @@ impl Screw {
         lift: T,
         seg: Segment,
     ) -> Point3<T> {
+        self.place_from(&self.placing(p), theta, sc, Some(corner), lift, seg)
+    }
+
+    /// What [`Screw::place`] reads of the profile point `p` at any angle: `p - O`, its part
+    /// along the axis and its radial part `r`, and `k x r`.
+    fn placing<T: Ring>(&self, p: Point3<T>) -> Placing<T> {
         let k = self.axis.as_vec().map(T::lift);
         let o = self.origin.map(T::lift);
         let w = p - o;
-        let r = self.radial_of(w);
+        let along = w.dot(k);
+        let r = w - k * along;
+        Placing {
+            o,
+            k,
+            along,
+            r,
+            kr: k.cross(r),
+        }
+    }
+
+    /// [`Screw::place`] from the point's [`Placing`], read once for every span it is placed
+    /// on; `corner` `None` divides by nothing (a corner of one: the same in `f64`, and in a
+    /// ring of enclosures no product by one to round, row PF2729).
+    fn place_from<T: Ring>(
+        &self,
+        pl: &Placing<T>,
+        theta: T,
+        sc: (T, T),
+        corner: Option<T>,
+        lift: T,
+        seg: Segment,
+    ) -> Point3<T> {
         let (s, c) = sc;
-        let mut turned = r * c + k.cross(r) * s;
+        let mut turned = pl.r * c + pl.kr * s;
         if let Some(l) = &self.law {
             let e = self.radial.map(T::lift);
             let d = l.offset_on(seg, theta);
-            turned = turned + (e * c + k.cross(e) * s) * d;
+            turned = turned + (e * c + pl.k.cross(e) * s) * d;
         }
-        let one = T::lift(1.0);
-        o + k * (w.dot(k) + lift) + turned * (one / corner)
+        let turned = match corner {
+            Some(corner) => turned * (T::lift(1.0) / corner),
+            None => turned,
+        };
+        pl.o + pl.k * (pl.along + lift) + turned
     }
 
     /// `S` at `u` (the net's parameter, any [`Trig`] scalar) for the profile point `p`: each
@@ -1110,6 +1208,7 @@ impl Screw {
         let i1 = self.span_of(hi, Approach::Below).max(i0);
         let last = self.spans().saturating_sub(1);
         let lambda = T::lift(self.pitch) / tau_in::<T>();
+        let pl = self.placing(p);
         let mut out: Option<Point3<T>> = None;
         for i in i0..=i1 {
             let sp = self.span(i);
@@ -1121,14 +1220,7 @@ impl Screw {
                 u.clip(a, b)
             };
             let theta = sp.theta(uc);
-            let q = self.place(
-                p,
-                theta,
-                theta.sin_cos(),
-                T::lift(1.0),
-                lambda * theta,
-                sp.seg,
-            );
+            let q = self.place_from(&pl, theta, theta.sin_cos(), None, lambda * theta, sp.seg);
             out = Some(match out {
                 None => q,
                 Some(o) => Point3::new(o.x.join(q.x), o.y.join(q.y), o.z.join(q.z)),
@@ -1241,41 +1333,26 @@ impl Screw {
     /// The `u` derivatives at `t` (span by `side`): `(E^(i), theta^(i), delta^(i))` for
     /// `E = e^(i theta)`.
     pub(crate) fn turn_jet(&self, t: f64, side: Approach, i: usize) -> (C, f64, f64) {
+        self.turn_base(t, side).order(self, i)
+    }
+
+    /// What every order of [`Screw::turn_jet`] at `t` reads, worked out once: the span (a
+    /// search of the stations), its middle and scale (a tangent), `x`, `q` and `e^(i m)` (a
+    /// sine and cosine).
+    fn turn_base(&self, t: f64, side: Approach) -> TurnBase {
         let sp = self.span(self.span_of(t, side));
         let (m, a) = sp.middle_scale();
         let x = a * (t - m);
         let d = 1.0 + x * x;
-        let q: C = (1.0 / d, x / d);
         let (sm, cm) = fmath::sin_cos(m);
-        let em: C = (cm, sm);
-        let ia: C = (0.0, a);
-        // n! (ia)^n q^(n+1)
-        let term = |n: usize| {
-            let mut z = q;
-            let mut f = 1.0;
-            for j in 1..=n {
-                z = cmul(cmul(z, ia), q);
-                f *= j as f64;
-            }
-            (z.0 * f, z.1 * f)
-        };
-        let e = if i == 0 {
-            cmul(em, (2.0 * q.0 - 1.0, 2.0 * q.1))
-        } else {
-            let z = term(i);
-            cmul(em, (2.0 * z.0, 2.0 * z.1))
-        };
-        let theta = if i == 0 {
-            m + 2.0 * fmath::atan(x)
-        } else {
-            2.0 * a * term(i - 1).0
-        };
-        let delta = match &self.law {
-            None => 0.0,
-            Some(l) if i == 0 => l.offset_on(sp.seg, theta),
-            Some(l) => l.slope(sp.seg).0 * theta,
-        };
-        (e, theta, delta)
+        TurnBase {
+            seg: sp.seg,
+            m,
+            a,
+            x,
+            q: (1.0 / d, x / d),
+            em: (cm, sm),
+        }
     }
 
     /// The jet's term `S^(i, j)` for `j > 0` or `i = 0`, given the profile's `P^(j)` (`P - o`
@@ -1292,9 +1369,10 @@ impl Screw {
         if n >= TURNS_KEPT {
             return None;
         }
+        let base = self.turn_base(t, side);
         let mut at = [((0.0, 0.0), 0.0, 0.0); TURNS_KEPT];
         for (i, a) in at.iter_mut().enumerate().take(n + 1) {
-            *a = self.turn_jet(t, side, i);
+            *a = base.order(self, i);
         }
         Some(Turns { at, n })
     }
@@ -1675,5 +1753,94 @@ mod tests {
         assert!(
             (Point3::from_array(path.point(0.0, Approach::Above).unwrap()) - p).length() <= 1e-12
         );
+    }
+
+    /// A screw with a law and one without, over a few turns.
+    fn two_screws() -> [Screw; 2] {
+        let law = RadialLaw::new(Vec3::X, vec![1.0, 9.0], vec![0.0, 0.75]).unwrap();
+        let turn = Extent1d::new(0.0, 2.5 * TAU).unwrap();
+        let res = Resolution::DEFAULT;
+        let o = Point3::new(0.5, -0.25, 1.0);
+        [
+            Screw::new(o, Vec3::Z, 2.0, turn, Some(law), res).unwrap(),
+            Screw::new(o, Vec3::new(0.0, 0.6, 0.8), 8.0, turn, None, res).unwrap(),
+        ]
+    }
+
+    /// The turn read once (row PF2729) gives every term of the jet bit for bit as the term
+    /// read alone, at the stations from either side and between them.
+    #[test]
+    fn a_turn_read_once_gives_each_term_bit_for_bit() {
+        let pjs = [
+            Vec3::new(20.0, 0.0, 0.0),
+            Vec3::new(1.5, -0.5, 0.25),
+            Vec3::ZERO,
+        ];
+        for s in two_screws() {
+            let mut us: Vec<f64> = s.stations().to_vec();
+            us.extend([0.37, 0.61, 3.0].map(|f| f * TAU));
+            for &u in &us {
+                for side in [Approach::Below, Approach::Above] {
+                    let t = s.turns(u, side, 4).unwrap();
+                    for i in 0..=4 {
+                        for (j, &pj) in pjs.iter().enumerate() {
+                            let got = s.partial_on(&t, i, j, pj);
+                            let want = s.partial(u, side, i, j, pj);
+                            assert_eq!(
+                                got.to_array().map(f64::to_bits),
+                                want.to_array().map(f64::to_bits),
+                                "{u} {side:?} ({i}, {j})"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(s.turns(1.0, Approach::Above, TURNS_KEPT).is_none());
+        }
+    }
+
+    /// A point placed with no corner (row PF2729) is the point placed at a corner of one:
+    /// to the bit in `f64`, and in enclosures it holds the `f64` point and is no wider.
+    #[test]
+    fn a_place_with_no_corner_is_a_corner_of_one() {
+        let ps = [Point3::new(21.5, 0.0, 0.0), Point3::new(-3.0, 4.0, 0.5)];
+        for s in two_screws() {
+            let lambda = s.pitch / TAU;
+            for p in ps {
+                for k in 0..40 {
+                    // Between stations: at one the enclosure joins both spans.
+                    let u = 2.5 * TAU * (f64::from(k) + 0.37) / 41.0;
+                    let sp = s.span(s.span_of(u, Approach::Above));
+                    let th = sp.theta(u);
+                    let one = s.place(p, th, fmath::sin_cos(th), 1.0, lambda * th, sp.seg);
+                    let got = s.eval(u, p);
+                    assert_eq!(
+                        got.to_array().map(f64::to_bits),
+                        one.to_array().map(f64::to_bits),
+                        "{u}"
+                    );
+                    let ui = Ivl::from(u);
+                    let pi = p.map(Ivl::from);
+                    let thi = sp.theta(ui);
+                    let wide = s.place(
+                        pi,
+                        thi,
+                        thi.sin_cos(),
+                        Ivl::from(1.0),
+                        Ivl::from(s.pitch) / tau_in::<Ivl>() * thi,
+                        sp.seg,
+                    );
+                    let tight = s.eval(ui, pi);
+                    for (c, (t, w)) in [
+                        (got.x, (tight.x, wide.x)),
+                        (got.y, (tight.y, wide.y)),
+                        (got.z, (tight.z, wide.z)),
+                    ] {
+                        assert!(t.lo <= c && c <= t.hi, "{u}: {t:?} misses {c}");
+                        assert!(t.hi - t.lo <= w.hi - w.lo, "{u}: {t:?} wider than {w:?}");
+                    }
+                }
+            }
+        }
     }
 }
