@@ -1394,26 +1394,25 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         }
     };
     // What is read of each file (datums, dimensions, tolerances), so a reading lost shows.
-    // The rest is skipped for a cause the record cannot hold: supplemental geometry
-    // (`NotAnItem`), a centre derived from several faces, no value or no items in the file
-    // (research 100, slices 3-4).
+    // The rest is skipped for a cause the record cannot hold: a centre derived from several
+    // faces, no value or no items in the file (research 100, slices 3-4, 7-9).
     const READ: [(&str, [usize; 3]); 16] = [
         ("ctc_01", [3, 8, 6]),
         ("ctc_02", [6, 7, 22]),
         ("ctc_03", [6, 9, 13]),
-        ("ctc_04", [8, 7, 6]),
-        ("ctc_05", [2, 2, 9]),
-        ("ftc_06", [6, 20, 27]),
+        ("ctc_04", [8, 9, 7]),
+        ("ctc_05", [2, 6, 10]),
+        ("ftc_06", [6, 24, 27]),
         ("ftc_07", [5, 17, 26]),
         ("ftc_08", [11, 10, 33]),
-        ("ftc_09", [8, 21, 31]),
-        ("ftc_10", [11, 23, 36]),
+        ("ftc_09", [8, 22, 31]),
+        ("ftc_10", [11, 26, 39]),
         ("ftc_11", [2, 6, 4]),
         ("stc_06", [6, 17, 25]),
         ("stc_07", [3, 45, 12]),
         ("stc_08", [8, 7, 29]),
-        ("stc_09", [8, 20, 25]),
-        ("stc_10", [9, 21, 32]),
+        ("stc_09", [8, 22, 27]),
+        ("stc_10", [9, 27, 37]),
     ];
     for (file, (short, want)) in files.into_iter().zip(READ) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -2128,4 +2127,82 @@ fn each_element_states_the_area_and_length_it_affects_and_its_datum_references()
     // Without validation properties, none.
     let plain = export(&bodies, pmi).unwrap();
     assert!(elements::stated(&plain.exchange).is_empty());
+}
+
+/// Supplemental geometry (RP 4.1 §6.8: a trimmed curve, a curve set, a point) and a whole solid
+/// named by a usage are items of a record, as `FileItem::Geometry`; the record reads, and
+/// `on_bodies` leaves it out, listed with each such item. What is none of those still skips as
+/// `NotAnItem`.
+#[test]
+fn supplemental_geometry_is_an_item_no_body_has() {
+    let text = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=PRODUCT_DEFINITION_SHAPE('','',$);
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#12,#13),$);
+#11=ADVANCED_FACE('',(),$,.T.);
+#12=TRIMMED_CURVE('Isolated Curve',#14,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);
+#13=GEOMETRIC_CURVE_SET('Thread',(#12));
+#14=LINE('',#15,#16);
+#15=CARTESIAN_POINT('',(0.,0.,0.));
+#16=VECTOR('',#17,1.);
+#17=DIRECTION('',(1.,0.,0.));
+#18=MANIFOLD_SOLID_BREP('Body',#19);
+#19=CLOSED_SHELL('',());
+#20=SHAPE_ASPECT('',$,#1,.T.);
+#21=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#20,#10,#11);
+#22=SHAPE_ASPECT('',$,#1,.T.);
+#23=ITEM_IDENTIFIED_REPRESENTATION_USAGE('',$,#22,#10,SET_REPRESENTATION_ITEM((#12,#13,#15)));
+#24=SHAPE_ASPECT('',$,#1,.T.);
+#25=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#24,#10,#18);
+#26=SHAPE_ASPECT('',$,#1,.T.);
+#27=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#26,#10,#17);
+#40=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#41);
+#41=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#42=FLATNESS_TOLERANCE('on a face','',#40,#20);
+#43=STRAIGHTNESS_TOLERANCE('on curves','',#40,#22);
+#44=FLATNESS_TOLERANCE('on a solid','',#40,#24);
+#45=FLATNESS_TOLERANCE('on a direction','',#40,#26);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let got = read_pmi(&parse(text).unwrap().exchange);
+    assert_eq!(
+        got.skipped,
+        vec![Skipped {
+            entity: 45,
+            why: Skip::NotAnItem { entity: 17 }
+        }]
+    );
+    let [part] = got.parts.as_slice() else {
+        panic!("{:?}", got.parts);
+    };
+    let items: Vec<&Vec<FileItem>> = part.pmi.tolerances.iter().map(|t| &t.items).collect();
+    assert_eq!(
+        items,
+        [
+            &vec![FileItem::Face(11)],
+            &vec![
+                FileItem::Geometry(12),
+                FileItem::Geometry(13),
+                FileItem::Geometry(15)
+            ],
+            &vec![FileItem::Geometry(18)],
+        ]
+    );
+    // No imported body has any of it: each record with some is left out, with its first.
+    let (on, left) = on_bodies(&part.pmi, &[]);
+    assert!(on.tolerances.is_empty());
+    assert_eq!(
+        left,
+        [
+            (Record::Tolerance(0), FileItem::Face(11)),
+            (Record::Tolerance(1), FileItem::Geometry(12)),
+            (Record::Tolerance(2), FileItem::Geometry(18)),
+        ]
+    );
 }

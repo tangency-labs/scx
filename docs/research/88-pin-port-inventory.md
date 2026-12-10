@@ -73807,6 +73807,22 @@ faces and edges it names once (memoised across elements by the integrator's scra
 own area and volume are separate integrals as before (the face memo is keyed by what is
 integrated, so the area figures are not shared with the mass integral). solidcore bugs: none.
 pin-shape: none.
+
+## step-pmi port slice 9 as built (12-06, area-step-pmi-4-3): supplemental geometry as an item (PF2622)
+
+`FileItem::Geometry(entity)`: a usage's item that is supplemental geometry or a whole solid reads
+as an item of its record instead of skipping the record as `NotAnItem` (research 100, slice 9);
+the 34 NIST records read (712 of 731 in all). `on_bodies` leaves a record with one out, listed
+with that item. API: `FileItem` (public enum) gains `Geometry(u64)`; a `match` on it needs an
+arm. No pin function maps (solidcore has no PMI); no ledger row moves. Tests: 1 added
+(`supplemental_geometry_is_an_item_no_body_has`: trimmed curve, curve set, point, solid and a
+direction that is still `NotAnItem`; `on_bodies` leaves out three records); the NIST census
+expects the new read counts (ctc_04 [8, 9, 7], ctc_05 [2, 6, 10], ftc_06 [6, 24, 27], ftc_09 [8, 22,
+31], ftc_10 [11, 26, 39], stc_09 [8, 22, 27], stc_10 [9, 27, 37]); none removed. Cost: the census
+test (parse + read of 16 files, test profile, one pinned core, best of 3) 6.3957G -> 6.3905G
+instructions:u (-0.08%, noise); writing unchanged. sampled: none. retries: none. slow-downs:
+none (one name match per item that is not a face, edge or vertex). solidcore bugs: none.
+pin-shape: none.
 ## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
 
 - **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per
