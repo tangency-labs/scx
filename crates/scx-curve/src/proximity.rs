@@ -486,7 +486,7 @@ struct PathNode {
 /// those of `a` at `t`, so `a(t) - b(beta ± t)` is the NURBS of the paired control points'
 /// differences.
 #[derive(Clone, Copy, Debug)]
-struct Reparam {
+pub(crate) struct Reparam {
     beta: f64,
     reversed: bool,
 }
@@ -558,9 +558,173 @@ impl Reparam {
         }
     }
 
+    /// `b`'s parameter for `a`'s `t`, enclosed.
+    pub(crate) fn enclose(self, t: f64) -> Ivl {
+        let t = Ivl::from(t);
+        if self.reversed {
+            Ivl::from(self.beta).sub_ulp(t)
+        } else {
+            Ivl::from(self.beta).add_ulp(t)
+        }
+    }
+
     /// `b`'s parameter for `a`'s `t`, where it is a float exactly; `None` where it is not.
     fn at(self, t: f64) -> Option<f64> {
         exact_sum(self.beta, if self.reversed { -t } else { t })
+    }
+}
+
+impl Reparam {
+    /// For any two NURBS curves of one degree with positive weights, each map, the shift then
+    /// the reversal, that takes `a`'s knot range onto `b`'s exactly, with an upper bound on how
+    /// far `b`'s point at the mapped parameter strays from `a`'s point at `t`, for every `t` of
+    /// `a`'s range. Their bases need not be one: both are written on the union of their knots
+    /// (Boehm's insertion, which changes neither curve, in interval arithmetic), so that one
+    /// basis `N_i` holds both, with homogeneous points `(w_i P_i, w_i)` and `(v_i Q_i, v_i)`.
+    /// Then `a(t) - b(t) = sum N_i ((w_i P_i - v_i Q_i) - b(t) (w_i - v_i)) / sum N_i w_i`,
+    /// and as the `N_i` are a partition of unity and not negative, it is at most the largest
+    /// `|w_i P_i - v_i Q_i| + |b(t)| |w_i - v_i|` over the least `w_i`, `|b(t)|` being at most
+    /// `b`'s farthest control point from the origin (its hull holds it). Shared bases, the one
+    /// written twice or backwards, need no insertion. A map whose knots are not floats exactly,
+    /// or a knot range a union knot falls outside, gives no bound.
+    pub(crate) fn stray_bounds<'c>(
+        a: &'c NurbsCurve<3>,
+        b: &'c NurbsCurve<3>,
+    ) -> impl Iterator<Item = (Self, f64)> + 'c {
+        let p = a.degree();
+        [false, true]
+            .into_iter()
+            .filter(move |_| p == b.degree())
+            .filter_map(move |reversed| {
+                let (ka, kb) = (a.knots(), b.knots());
+                let beta = if reversed {
+                    exact_sum(*kb.first()?, *ka.last()?)?
+                } else {
+                    exact_sum(*kb.first()?, -*ka.first()?)?
+                };
+                let map = Self { beta, reversed };
+                // b's knots in a's parameter
+                let mut kt = kb
+                    .iter()
+                    .map(|&u| exact_sum(u, -beta).map(|t| if reversed { -t } else { t }))
+                    .collect::<Option<Vec<f64>>>()?;
+                if reversed {
+                    kt.reverse();
+                }
+                if kt.first() != ka.first() || kt.last() != ka.last() {
+                    return None;
+                }
+                let (mut xa, mut pa) = (ka.to_vec(), homogeneous(a, false)?);
+                let (mut xb, mut pb) = (kt.clone(), homogeneous(b, reversed)?);
+                for u in missing(ka, &kt) {
+                    insert(&mut xa, &mut pa, p, u)?;
+                }
+                for u in missing(&kt, ka) {
+                    insert(&mut xb, &mut pb, p, u)?;
+                }
+                (xa == xb && pa.len() == pb.len()).then_some(())?;
+                Some((map, refined_gap(&pa, &pb, b)))
+            })
+    }
+}
+
+/// A NURBS curve's homogeneous control points `(w P, w)`, enclosed, read backwards where
+/// `reversed`; `None` where a weight is not positive.
+fn homogeneous(c: &NurbsCurve<3>, reversed: bool) -> Option<Vec<[Ivl; 4]>> {
+    let one = vec![1.0; c.points().len()];
+    let weights = c.weights().unwrap_or(&one);
+    let mut out = c
+        .points()
+        .iter()
+        .zip(weights)
+        .map(|(&[x, y, z], &w)| {
+            let v = Ivl::from(w);
+            (w > 0.0).then(|| {
+                [
+                    v.mul_ulp(Ivl::from(x)),
+                    v.mul_ulp(Ivl::from(y)),
+                    v.mul_ulp(Ivl::from(z)),
+                    v,
+                ]
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if reversed {
+        out.reverse();
+    }
+    Some(out)
+}
+
+/// The knots of `y` not in `x`, each as many times more as it is in `y` than in `x`; both
+/// sorted.
+fn missing(x: &[f64], y: &[f64]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut rest = y;
+    while let Some(&v) = rest.first() {
+        let many = rest.iter().take_while(|&&k| k == v).count();
+        let have = x.iter().filter(|&&k| k == v).count();
+        out.extend(std::iter::repeat_n(v, many.saturating_sub(have)));
+        rest = rest.get(many..).unwrap_or_default();
+    }
+    out
+}
+
+/// Boehm's insertion of the knot `u` once into a curve of degree `p` with these knots and
+/// homogeneous points, enclosed; `None` where `u` is not inside the knot range.
+fn insert(knots: &mut Vec<f64>, points: &mut Vec<[Ivl; 4]>, p: usize, u: f64) -> Option<()> {
+    let n = points.len();
+    if !(*knots.get(p)? < u && u < *knots.get(n)?) {
+        return None;
+    }
+    let k = knots.iter().rposition(|&x| x <= u)?;
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        out.push(if i + p <= k {
+            *points.get(i)?
+        } else if i > k {
+            *points.get(i - 1)?
+        } else {
+            let (ui, up) = (Ivl::from(*knots.get(i)?), Ivl::from(*knots.get(i + p)?));
+            let alpha = Ivl::from(u).sub_ulp(ui).div_ulp(up.sub_ulp(ui));
+            let beta = Ivl::from(1.0).sub_ulp(alpha);
+            let mix = |x: Ivl, y: Ivl| alpha.mul_ulp(x).add_ulp(beta.mul_ulp(y));
+            let ([x0, x1, x2, x3], [y0, y1, y2, y3]) = (*points.get(i)?, *points.get(i - 1)?);
+            [mix(x0, y0), mix(x1, y1), mix(x2, y2), mix(x3, y3)]
+        });
+    }
+    knots.insert(k + 1, u);
+    *points = out;
+    Some(())
+}
+
+/// [`Reparam::stray_bounds`]' bound from the two curves' homogeneous points on one basis:
+/// infinite where a figure is not finite or a weight not proved positive.
+fn refined_gap(pa: &[[Ivl; 4]], pb: &[[Ivl; 4]], b: &NurbsCurve<3>) -> f64 {
+    let far = b
+        .points()
+        .iter()
+        .map(|&[x, y, z]| length_bounds([x, y, z].map(Ivl::from)).0)
+        .fold(0.0, f64::max);
+    let least = pa
+        .iter()
+        .chain(pb)
+        .map(|&[_, _, _, w]| w.lo)
+        .fold(f64::INFINITY, f64::min);
+    let most = pa
+        .iter()
+        .zip(pb)
+        .map(|(&[x0, x1, x2, x3], &[y0, y1, y2, y3])| {
+            let (d, _) = length_bounds([x0.sub_ulp(y0), x1.sub_ulp(y1), x2.sub_ulp(y2)]);
+            Ivl::from(d)
+                .add_ulp(Ivl::from(far).mul_ulp(Ivl::from(x3.sub_ulp(y3).mag())))
+                .hi
+        })
+        .fold(0.0, f64::max);
+    let gap = Ivl::from(most).div_ulp(Ivl::from(least)).hi;
+    if least > 0.0 && gap.is_finite() {
+        gap
+    } else {
+        f64::INFINITY
     }
 }
 
