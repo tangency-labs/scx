@@ -1753,6 +1753,38 @@ fn wider_than_resolution(ops: Operands<'_>, reach: f64) -> bool {
     reach > ops.coincidence(None, None)
 }
 
+/// PF2234: whether the other side's straight edge `x` is, at `t`, inside the ball of a
+/// sphere the edge `ed` lies on (a face of `ed`'s), farther than `reach` from both its
+/// crossings with that sphere ([`crate::faceface::deep_between_crossings`], the closed-form
+/// roots). A point of `ed` is on the sphere, so it is not on `x` there however near: `x`
+/// meets the sphere at its crossings only (the pin: a block edge grazing a small sphere has
+/// no vertex where the sphere's seam passes over it). Near a crossing the point may be that
+/// crossing's, so it is kept.
+// perf: one closed-form root pair per sphere face of `ed`, only where a straight edge is near.
+fn inside_own_ball(
+    ops: Operands<'_>,
+    side: Side,
+    ed: scx_brep::Edge<'_>,
+    x: EdgeId,
+    t: f64,
+    reach: f64,
+) -> bool {
+    let Some(xe) = ops.of(side.other()).edge(x) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = xe.shape() else {
+        return false;
+    };
+    if !matches!(curve, Curve::Line(_)) {
+        return false;
+    }
+    ed.fins().any(|fin| {
+        ops.of(side)
+            .face(fin.face)
+            .is_some_and(|w| crate::faceface::deep_between_crossings(curve, t, w.surface(), reach))
+    })
+}
+
 /// PF1745: whether the other side's straight edge `x`, within `reach` of `p` (a point of an
 /// edge or vertex of `side` whose planar walls are `walls`), crosses one of those walls
 /// inside it, at a point of `x` farther than `reach` from `p`. The edge then meets the
@@ -1942,6 +1974,40 @@ fn ef(
     {
         hits.retain(|h| !matches!(h, CurveSurfaceHit::Overlap { .. }));
     }
+    // PF2234: a line edge proved to cross a sphere twice, its crossings farther apart than the
+    // reach (the closed-form roots), is inside the ball between them. The intersector reads a
+    // dip shallower than the reach as one touch at the nearest approach; the edge meets the
+    // face at its two crossings instead, each placed as any crossing.
+    // perf: one closed-form root pair per tangent hit of a line on a sphere.
+    let hits: Vec<CurveSurfaceHit> = hits
+        .into_iter()
+        .flat_map(|h| match h {
+            CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } if let Some(ts) =
+                crate::faceface::proved_crossings(curve, *interval, fc.surface(), t, reach) =>
+            {
+                ts.into_iter()
+                    .filter_map(|t| {
+                        let point = curve.point(t);
+                        let Surface::Sphere(k) = fc.surface() else {
+                            return None;
+                        };
+                        let uv = k.invert(point, Some(&over)).foot().at;
+                        Some(CurveSurfaceHit::Point {
+                            t,
+                            uv,
+                            point,
+                            contact: HitContact::Crossing,
+                        })
+                    })
+                    .collect()
+            }
+            h => vec![h],
+        })
+        .collect();
     for h in hits {
         match h {
             CurveSurfaceHit::Point {
@@ -2040,6 +2106,7 @@ fn ef(
                 // walls inside it farther than the reach from the point is apart from it there.
                 if let Near::Edges(list) = &mut near {
                     list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
+                    list.retain(|x| !inside_own_ball(ops, side, ed, x.0, x.1, reach));
                 }
                 if matches!(&near, Near::Edges(list) if list.is_empty()) {
                     near = Near::Clear;
