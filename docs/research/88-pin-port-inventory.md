@@ -75454,6 +75454,200 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
   cubic). slow-downs: none (one pass over a ruled face's control points per stated pair, in
   place of its trace). solidcore bugs: none. pin-shape: none.
 
+## loft-tip-survey-1 slice 1 as built (12-06, area-loft-tip-survey-1-1): PF2624, a loft to a tangent tip read by its walls' pole factors
+
+SolidCraft's `a_loft_to_a_point_takes_a_tangent_tip` lofts a 20 x 20 square to a point with
+a tangent tip. Its full check took 130-165 s (test profile, all in `Survey::edges` ->
+`roots_deciding<Iso, 3>`) and left all six wall pairs undecided (`SsiRefused Unresolved` at
+the tip). The survey was not the cause. The cause was that scx-check asked the intersector
+into the tip:
+- the corner ball at the apex was open, because both faces collapse there ("Both faces
+  collapsed: open");
+- the adjacent walls' crease closes to tangency at the apex, so its band's end pieces fail.
+  PF2503's failing-end drop applied only at a smooth joint, so the crease was not banded,
+  and the whole pair was asked along it into the tip.
+
+There, Survey::edges sweeps a collapsed side whose every point lies on the other face's
+collapsed side: a whole family of roots that no box count separates.
+
+No pin function maps here: the pin has no full check. No ledger row moves.
+
+- **What.**
+  - `NurbsSurface::pole_factors_about(n)` (scx-nurbs-surface) factors a pole in a frame
+    whose normal is given. It is `Fan::About(n)`, the PF2515 leaning factor with `n`
+    imposed rather than chosen.
+  - `corner::at_vertex` takes two collapsed faces when the second, factored about the
+    first's `n`, has the first's frame and apex bit for bit (`second_pole`). Otherwise the
+    corner stays open, as before.
+  - `corner::local` reads both faces by `pole_read` and expands the pair with `pole_pair`.
+  - `band` allows the failing-end drop at any joint whose end vertex both faces collapse to.
+- **Proof, two-pole expansion.**
+  - Pointwise bound. `pole_read` (PF2382) proves, for every point of face X within the
+    reach whose plane part lies in bin b at radius ρ about the apex, that its height over
+    the frame's plane is in `c_X,b ρ² ± lean_X ρ ± gap_X`.
+  - The second face's frame. It is not its own widest-fan frame. Its fan's part off the
+    plane is carried in its residual, and so in `lean_X`, exactly as for a leaning factor
+    (PF2515). The bound therefore holds in the shared frame.
+  - No graph assumption. A point common to both faces has one (x, y, h), so both bounds
+    hold at it at once. Hence `(c_a - c_b) ρ² ∈ ±(lean_a + lean_b) ρ ± (gap_a + gap_b)`,
+    with `q = 2(c_a - c_b)`, `g = lean_a + lean_b` and `D_0 = gap_a + gap_b`. Each is widened
+    by 1024 ε relative, plus 4 ε on `g` and ε·scale on `D_0`, for the rounding of the sums.
+  - Bins. A bin where either face has no points holds no common point (`q` is `None`). A
+    bin whose `q` is kept from zero holds none beyond `need = 2(D_0 + g·inner)/inner²`, the
+    radius `local` already uses for one pole face against a regular one (PF2382).
+  - Offset. `off` covers the corner vertex lying off the apex: `|apex - v|` plus the larger
+    gap.
+  - Pointwise only (review point). `c_f` is enclosed per bin over the band's cells and moves
+    with `λ` as well as `θ`, so it is never differentiated along a ray nor taken as a function
+    of `θ` alone, and `q` is not a second derivative. `local` uses it only as
+    `|D| >= |q| ρ²/2 - g ρ - D_0` at each point, and the right side grows with `ρ` once it
+    is positive at `inner`, so a bin kept from zero at `inner` is kept from zero beyond it.
+  - Normals (review point). Each factor's `n` is put on the side of `S_u x S_v` (the
+    factor's `m~`, `normal_at`) whichever axis is across. The second face must match the
+    first's frame bit for bit, so a face whose `S_u x S_v` is turned against the first's is
+    left open. The tests cover both across axes: wall 1 across `v` and across `u` expands
+    alike, and a turned wall across either axis stays open.
+  - Bins whose `q` holds zero (the crease) are not decided by the ball. They are left to
+    the band and the asks, as in PF2382.
+- **Proof, both-collapse drop.** The drop changes which pieces are proved by the band, never
+  a verdict. Dropped runs go to the asks (`Band::beyond`, tubes as before). The corner ball's
+  hole takes them out only where the ball is proved. With the corner open, they are asked, as
+  at any failing end. So the drop can at worst send a run to an ask that refuses it. It cannot
+  hide an intersection. The argument is PF2503's, with "a face's net side collapses at a
+  smooth joint" widened to "both faces' net sides collapse at the end vertex". In both cases
+  the vertex's ball reads the nets by their factors.
+- **Tests.**
+  - scx-check `tests/loft_tip.rs`, `a_loft_to_a_tangent_tip_is_checked_in_full`: the
+    SolidCraft body as test data (`tests/data/loft_tangent_tip.scx.txt`). It asserts Solid,
+    an empty list, nothing undecided, and volume 8000 in closed form, since the section at
+    height z is the square scaled by sqrt(1 - (z/30)²).
+  - Unit tests in `cross::corner`:
+    - `two_walls_collapsed_to_one_apex_are_expanded_about_it_together`: the seeded sampled
+      oracle. Wall points within the reach lie in their bins' `c ρ² ± lean ρ ± gap`. The
+      adjacent walls' crease (D = 0) lies within the expansion's `q ρ²/2 ± (g ρ + D_0)`.
+      Opposite walls share no bin.
+    - `pole_faces_with_other_apexes_or_turned_frames_are_not_read_together`: the negative
+      test. An apex lifted by 1e-9, or a wall run the other way (its normal turned) across
+      `v` or across `u`, stays open. The positive test also reads wall 1 across `u`.
+  - Removed: none.
+- **Cost.** The test's check went from 130-172 s to 0.28 s. Whole test, instructions:u, one
+  core: 2.683e12 -> 6.50e9 (-99.76%). Both figures are from the test profile (debug
+  assertions on), and the head figure includes the new volume check. Added work only at corners where both faces collapse: one
+  more pole factoring and pole read of the second face. These replace an open corner whose
+  asks cost seconds. The band's at_pole closure tests both faces' pole
+  side at the edge's end vertices, already computed for the smooth case. It is lazy and runs
+  only where a failing band comes up.
+- sampled: none. retries: none. slow-downs: none measured (the added reads run only at
+  both-collapsed corners, which were open before). solidcore bugs: none. pin-shape: none.
+
+## loft-tip-fix-1 slice 1 as built (12-06, area-loft-tip-fix-1-1): PF2624 review fixes
+
+The adversarial review of loft-tip-survey-1 slice 1 found it sound with fixes (ruled 12-10).
+This slice makes them. It corrects the section above where the two disagree.
+
+- **Gaps carried, not refused (fix 1, ruled 12-10 option (a)).** The bounds `pole_read`
+  proves hold for the surface read, `M_f`. The face as evaluated, `X_f`, lies within
+  `γ_f = face_gap` of it. The walls of the loft carry `γ ≈ 9.4e-16` from their stored
+  points' rounding (the middle row's weight is `sqrt(1/2)`), so the earlier "the apex row is
+  exact, gap 0" was wrong, and a strict `γ = 0` rule leaves all six pairs refused at the tip.
+  `pole_pair` now moves the bound to `X_f`'s own radius `ρ'` and direction:
+  - Radial term. `|ρ_M² - ρ'²| <= 2 ρ' γ + γ²`, so the face's height is within
+    `c ρ'² ± ((lean + 2 k γ) ρ' + γ (1 + lean) + k γ²)` (`k = kmax = max |c|`). These terms
+    are summed into `g` and `D_0`. Every term is a sum and product of non-negative upper
+    bounds, rounded up by 1024 ulps.
+  - Bin straddle. `M_f`'s direction is within `asin(γ / (ρ' - γ))` of `X_f`'s, which is less
+    than one bin exactly when `ρ' > γ / sin(bin) + γ` (the bin's sine is rounded down and
+    the bound rounded up). Past that radius, each face's `c` is the hull over the bin and
+    its two neighbours. A bin is `None` only where none of the three has a point. `local`
+    takes the pair only with an inner disc wider than that radius; otherwise the corner
+    stays undecided (`Tangent`). At `γ = 0` everything is as before.
+- **No apart cone at the tip (fix 2).** With both faces read by their factors, `D` is not
+  differentiable at the tip. The apart cone's mean-value argument is not made there; the
+  pair is always expanded.
+- **Pointwise docs (fix 3).** The corner module doc, the `PoleTangent.q` doc and the
+  `pole_tangent` doc no longer say "second derivative along a ray" or "`2 c_b` exactly".
+  They state the pointwise bound. "No graph assumption" (above) is true of `pole_pair`
+  only. `edge_ball`'s graph-ness for pole faces is PF2654 (corner-pole-read-1).
+- **Whole frame (fix 4).** `NurbsSurface::pole_factors_about` takes the first factor's whole
+  frame `[e1, e2, n]`, not just `n`. A first factor that was turned to its surface's normal
+  (`[e1, -e2, -n]`, with `e1` built from the unturned `n`) is now matched. Built from `n`
+  alone, the second's `e1` came out the other way and nothing matched.
+- **Tests.**
+  - `corner::tests::a_pole_pair_s_gap_widens_its_expansion_and_its_least_inner_disc`: a
+    wall nudged 1e-13 at one apex point. It checks the radial terms in `D_0` and `g`, each
+    bin's `q` holding its neighbours' unwidened ones, the least inner disc past
+    `γ / sin(bin)`, and a 0.2 gap whose least disc is past the reach (open).
+  - `corner::tests::a_turned_first_frame_is_matched_whole`: the transposed wall at x = 10
+    has a turned own factor. Walls 0 and 2 now match it; the turned wall does not.
+  - `loft_tip::a_loft_to_a_pyramid_tip_is_never_wrongly_reported`: the loft with straight
+    walls to the apex, built in the test from the tangent-tip record. Volume 4000 in closed
+    form; no findings. The tip stays undecided (six `SsiRefused`), the same with and without
+    fix 2. A pyramid tip that is decided would be a separate row.
+  - Existing tests are kept and adapted: `wall` takes two lifts, and `pole_pair` returns the
+    straddle radius too.
+  - No tests removed.
+- **Cost.** The `loft_tip` tangent-tip test, instructions:u on one pinned core, best of 3,
+  test profile (debug assertions on): 6,498,530,541 before (the survey slice) and
+  6,498,298,184 after (-0.004%, noise). The added work is three hulls per bin, only where a
+  face has a gap.
+- sampled: none. retries: none. slow-downs: none (above). solidcore bugs: none. pin-shape:
+  none.
+
+## loft-tip-fix-1 slice 1, re-check fixes (12-06, area-loft-tip-fix-1-1): PF2624
+
+An adversarial re-check of the review fixes above found them sound with fixes. This part
+makes them and corrects the section above where the two disagree.
+
+- **`face_gap` is a Euclidean distance.** `stored` and `spread` are each the largest single
+  coordinate moved; the numerators are, per coordinate, a convex combination of the net's,
+  so each coordinate moves by at most that, and the vector by `sqrt 3` times it, taken as 2:
+  `numerators = 2 (stored + spread)` (before, `stored` went in unscaled, so `g`, the
+  straddle and `pole_read`'s `past_reach` and `lean_lift` could come up short by up to
+  `sqrt 3`).
+- **Within the straddle the corner is open.** `local` with an inner disc no wider than the
+  straddle radius returns `Open` (nothing proved there), not `Tangent`; with no inner disc
+  at all it stays `Tangent` as before.
+- **The apart cone at a two-pole tip.** It is not tried there as a caution, not a
+  correctness need (the "`D` is not differentiable at the tip" reason above does not hold
+  up: a single pole face is no more differentiable at `A`, and its path keeps the cone,
+  whose mean value argument holds for a height continuous along each segment with its
+  gradient enclosed wherever it exists). At a common tangent tip both gradient enclosures
+  hold zero at `A`, so the cone would not form anyway.
+- **Tests.** `corner::tests::a_pole_pair_s_corner_is_open_within_its_least_inner_disc`:
+  `local` on two opposite walls of the committed tangent-tip loft, with allowances set from
+  the pair's own straddle radius: twice it gives a ball, half of it open, 1e-15 tangent. No
+  tests removed.
+- sampled: none. retries: none. slow-downs: see the slice report. solidcore bugs: none.
+  pin-shape: none.
+## hell-chamfer slice 1 as built (12-06, area-hell-chamfer-1-1): PF2646, PF2647 (SolidCraft hell_with_a_chamfer)
+
+SolidCraft's `hell_with_a_chamfer` reduced to two scx bodies (`scx-blend/tests/hell_chamfer.rs`),
+each checked against the pin running the same features (SolidCraft's design with the other
+features suppressed). No pin function maps; no ledger row moves.
+- **PF2646 (one chamfer face across the wall's seam).** Pin parity, no code change. The pin
+  splits its fillet geometry where a rail crosses an edge of its support (`split_fillet_geom` by
+  the classification intervals), a seam edge too, so it also builds three faces on the hole's
+  `-y` rim, two of them meeting at the wall's seam (its edge names `#[F2:side:c1]#1` and `#2`).
+  scx keeps the pin's split (`geom/groups.rs` `on_a_seam`, row PF2489). One face across the seam
+  would go beyond the pin: a post-parity choice, not built.
+- **PF2647 (the chain's end against a narrower corner chamfer).** The pin's end rule there is
+  SMLib's Nx1 end on the extended end face: the chamfer is cut by its end face carried on
+  (the corner chamfer's plane), and where the chamfer is wider than that face the cap on its
+  plane runs on into the boss (to `x = -67.83` on the bottom in the design). The pin builds the
+  same notch, its cap an exact plane. scx builds it by the crease trim (`B \ W`), same geometry
+  and volume (closed form in the test). SolidCraft's `exact: false` is its naming, not the
+  geometry: the cap came out of `crease::own` with no origin (`Free`), so SolidCraft named it by
+  geometry. `crease::own` now gives every face of region `i` that the result keeps the origin
+  `Edge(e_i)` (the pin's face log names the cap a face of the edge's fillet), and returns the
+  round's pieces apart, which the crease trim, `crease_trim`, `rollover`, `cone_wall` and
+  `on_edge` read their made faces from (a cap is no `MadeFace`).
+- **Tests.** Added: `a_chamfer_round_a_rim_split_at_the_walls_seam_makes_a_face_per_edge_as_the_pin`
+  (pin volumes), `a_chamfer_wider_than_its_end_face_is_cut_by_it_carried_on_into_the_boss`
+  (closed-form volume, the cap's vertex at `x = -68`, every made face's origin an asked edge).
+  Removed: none.
+- **Cost.** One more pass over the created faces in `crease::own` (a set of the round's pieces);
+  no geometry added.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## thread-check port slice 2 as built (12-06, area-thread-check-2-1): PF2651, a thread's flanks against a cylinder crossing its axis
 
 - Ledger question: as slice 1, the pin's check asks no face-pair question, and its boolean reads
@@ -75651,6 +75845,76 @@ assertions off; not committed).
 - Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
   only remove work). solidcore bugs: none. pin-shape: none.
 
+## join-query port slice 1 as built (12-06)
+
+PF2663, scx-only (no pin op: the pin's smooth flags came from the mesh). SolidCraft's
+`smooth_edges::join` reads three flags per edge from `continuity`: tangent (G1 proved), smooth
+(G2 proved) and crease (G1 refuted, or the measured angle certified above its `CREASE`). On
+the held hell_with_a_chamfer bodies most of that work was the G0 proof on edges whose G1 is
+then refuted (edge-classify-cost finding).
+
+- **`scx_bodyq::join(body, edge, &JoinTolerances { gap, angle, curvature }, budget, stop) ->
+  Result<Join, BodyqError>`** reads the normals' angle at `continuity`'s nine stations first.
+  If one of them is certified above `angle`, the answer is `Join::Crease { at, angle }`, a
+  certified G1 refutation, and nothing else is read: G0 is neither proved nor refuted, so an
+  edge whose faces are also apart reports `Crease` (SolidCraft reads no G0 answer). Otherwise
+  G0, G1 and G2 are proved in turn, exactly as `continuity` proves them (`Join::Read { proved,
+  limit, angle }`, where `angle` is the station whose certified lower bound is largest). The
+  rates past G2 are never read. `Join::{tangent, smooth, crease(least)}` give the flags.
+  `crease` uses the station with the largest lower bound, where SolidCraft reads
+  `measured[1]` (the station with the largest upper bound). Either way the answer is a
+  certified witness, and the two can only differ where a wide bracket at one station hides a
+  certified angle at another: then `join` says crease.
+- One implementation: `continuity`'s proof loop is factored out (`prove`, used by both for their
+  claims), and `stations` reads any number of claims.
+- **Cost**, op only (instructions:u, one pinned core, best of 3, scx-check probe example over
+  every edge, dev profile with debug assertions off; the load-only run subtracted): body8
+  17.18G -> 0.81G, body9 109.80G -> 1.79G, body10 109.92G -> 1.81G. Per edge, `join` costs no
+  more budget units than `continuity` on any of the 321 edges.
+- **Flags** equal the continuity-derived flags on every edge of body8, body9 and body10 (0
+  edges differ, crease included). 44 of body8's edges are refuted at a station.
+- Tests (`scx-bodyq/tests/join.rs`): box edges are creases after nine reads; stadium tangent
+  arcs (analytic and NURBS twin) are tangent and not smooth; a cylinder's seam is smooth and its
+  caps are creases; bad tolerances and a short budget are refused; on every edge of held body8
+  (fixture `tests/data/hell_chamfer_body8.scxr`), the flags equal continuity's, there is no
+  crease difference, and the cost is under a quarter of continuity's.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (removes
+  work). solidcore bugs: none. pin-shape: none.
+## step-regress-1 slice 1 as built (12-06, area-step-regress-1-1): a STEP edge's gap raised to its pcurve writer's reading (PF2658)
+
+- **Regression.** SolidCraft STEP extracts 25538, 26140 and 26145 built on 12-08 and refused
+  `pcurve_off_surface` on main (the pin builds all three). Bisected on the first-parent line to
+  the merge of repin-bool-gaps-5 slice 1, and inside it to PF2235 itself (its parent builds
+  all three; the commit refuses all three).
+- **Cause.** PF2235 closes a line's gap from a plane, sphere or cylinder in exact sums, a few
+  units of its own last place wide. scx-step's gap pass records that upper end as the edge's
+  accuracy (`Assembler::gaps`), and the exact pcurve writer then reads the same distance at its
+  samples in floating point (`pcurve_standing`'s `NotOnSurface` miss): the reading stood above
+  the record by 9.7e-17 (25538, edge 597, 8.5e-4 mm), 6.5e-18 (26140, edge 456) and 3.1e-17
+  (26145, edge 417), so `refusal` took the edge as off the face past its reach. Before PF2235
+  the search's looser upper end left the reading under the record.
+- **Fix** (the rule `scx-boolean` `imprint::write_loops` took in PF2235): the gap pass records
+  the larger of the certified upper end and the writer's own reading of the curve against that
+  face's surface (`assemble::writer_reading`). The certified end bounds the true distance and
+  the reading is that distance rounded at a sample, so the larger is still a bound and only a
+  rounding above the certified one. No tolerance changes; the writer's test is unchanged.
+- **Results.** The three extracts build with the face counts they had on 12-08 (260, 386,
+  270). All 28 extracts of the SolidCraft eef set give the same outcome with and without the
+  fix but those three.
+- **Test.** scx-step `tp_step::a_turned_cube_with_its_top_lifted_records_the_gap_its_writer_reads`:
+  the lifted cube (`a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face`, pin #25648)
+  turned about two axes and moved off the origin; 356 of 400 such turns refused on main, none
+  with the fix. Three of them build with four edges raised to the lift. The SolidCraft files
+  are not added: their README asks that the source design stay out of repositories.
+- **Cost.** One `pcurve_standing` per edge and face whose gap is past the zone (the writer runs
+  the same reading later). instructions:u, whole build_body probe (parse, read, closing gaps,
+  heal), release, one pinned core, best of 3, one binary with the reading switched off and on:
+  built either way 25430 +0.012%, 25572 +0.019%, 26747 +0.051%, 25429 +0.015%, 26741 +0.011%.
+  The three now built: 25538 36.83G (pin ba10 step_import 43.42G unchecked, 78.38G full, from
+  step-perf4's table: 0.85x / 0.47x), 26140 3.33G (17.79G / 179.46G), 26145 2.72G (5.11G /
+  7.70G); refused on main at 26.31G, 1.32G and 1.62G. No tests removed. sampled: none.
+  retries: none. slow-downs: the reading above, under 0.06%. solidcore bugs: none. pin-shape:
+  none.
 ## edge-classify-cost port slice 3 as built (12-06)
 
 PF2649, continued. SolidCraft samples a body's edges one at a time with `sample_edge` (for its
@@ -75782,3 +76046,45 @@ Tests: `forms_cap_sheets_close_with_every_gap_read_off_the_points` (scx-stitch, 
 joins, gaps and work bounded), and three `gap` unit tests (a fit at a higher degree, knots off by
 rounding, an edge cut short of its knot). None removed. sampled: none. retries: none. slow-downs: none
 (less work). solidcore bugs: none. pin-shape: none.
+### law-seam-check-1 slice 1 as built (12-06): PF2670, the law minimum's corner zone re-checked
+
+SolidCraft argued that wrong-answers-1 slice 2 has the wrong sign. Their argument: at a law
+minimum the leaving side's characteristic circle sits behind the corner ball's centre
+(`(p - c).c' = -r r'_+`) and the arriving side's sits ahead of it, so every point of the
+corner ball is inside a neighbour and there should be 5 faces. On that view a sphere zone
+belongs at a maximum instead. Their algebra holds when `c'` is the same on both sides of the
+corner, as it is for balls on a fixed spine. A rolling ball's centre moves with its radius
+(`c = e + r b`, `|b| = 1/sin(half angle) > 1`), so `c' = e' + r' b` jumps at the corner. Write
+`x = (p - c).e'` and `y = (p - c).b`. At a minimum with slopes `±a`, a corner-ball point is
+uncovered iff `x + a y <= -r a` and `x - a y >= r a`. These hold together only for `y <= -r`,
+the part of the ball facing the edge, between its two face contacts. At a maximum they cannot
+both hold there.
+
+Independent check (not `ball_sweep`): 40,000 Fibonacci points on the corner ball, each tested
+against 200,000 balls along the whole edge, with each ball's centre taken from its radius on
+the real curved rim path. A point is exposed when its depth is above 1e-13; the sampling error
+is about 3.5e-10.
+
+| family | part of the corner ball | law minimum: exposed | law maximum: exposed |
+|---|---|---|---|
+| fixed spine (SolidCraft's model) | whole ball | 0 / 40000 | 1800 / 40000 |
+| rolling ball, right-angle straight edge | edge-facing part | 124 / 5861 (up to +3.6e-8) | 0 / 5861 |
+| rolling ball, cone rim h 30 (the case) | edge-facing part | 117 / 5279 (up to +2.4e-7) | 0 / 5279 |
+
+On the rim, the exposed points span ±1.25e-3 mm along the edge. The first-order bound gives
+1.28e-3. At the maximum, the 2530 points exposed over the whole ball are on its back, inside
+the material.
+
+The first slice's oracle has no sign error. `touch_plane` is `(x - c).c' = -r r'`.
+`rim_ball`'s `c'` carries the `k r'` and `-r'` terms, and the zone is sampled on the
+edge-facing meridians. Verdict: 6 faces stand. `law_split::cut` is unchanged.
+`law-corner-at-seam-zone-lost` stands, and its entry in docs/12 now gives the reason. No
+SolidCraft result changes. Their test's 5 faces is the pin's answer.
+
+Tests added: `ball_sweep::tests::{a_rolling_ball_s_corner_zone_shows_at_a_law_minimum_only,
+balls_on_a_fixed_spine_show_the_corner_ball_at_a_law_maximum_only}`. Both test the corner
+ball's point facing the edge, at a minimum and at a maximum. For the rolling ball the closed
+form is `|p - c(t)| = sqrt(t^2 + (r0 + sqrt2 a |t|)^2)`. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs:
+law-corner-at-seam-zone-lost (reason added). pin-shape: none.
