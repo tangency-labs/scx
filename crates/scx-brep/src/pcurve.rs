@@ -1754,9 +1754,13 @@ fn certified_gap(
 
 /// How far a pcurve's edge curve stands off it over the whole use, certified, where that is
 /// more than rounding ([`Standing::Near`]). A line or conic on an analytic surface is
-/// searched to a thousandth of the zone; with a spline in it the gap is only proved within
-/// the zone, which costs a fraction of that and is all the check asks; one not proved there
-/// is searched to a sixty-fourth of the zone. The answer is the bracket's upper end.
+/// searched to a thousandth of the zone, one with a spline in it to a sixty-fourth. The
+/// answer is the bracket's upper end, so what is recorded is the gap measured to that width.
+/// A search stopped as soon as the gap is proved within the zone left its bracket's upper end
+/// anywhere up to the zone, and that was recorded: the check takes a use's record as a floor
+/// on its trim's reach (`scx_check` `gaps::trim_bound`, row PF2744), so an unmeasured record
+/// held a band at a width the gap never had (26766's shell, E18 on F10: recorded 9.78e-6, the
+/// gap 2.2e-6; row PF2795).
 ///
 /// # Errors
 ///
@@ -1812,14 +1816,9 @@ fn standing_off(
             Err(PcurveWriteError::PastReach { edge, gap })
         };
     }
-    let mut gap = search(if spline {
-        Aim::Against(zone)
-    } else {
-        Aim::Width(zone / 1024.0)
-    })?;
-    if spline && gap.upper() > zone && gap.lower() <= re {
-        gap = search(Aim::Width(fine))?;
-    }
+    // perf: a spline's gap is narrowed to `fine` where it was asked only against the zone
+    // (PF2795): one search, to the width the straddling case searched to a second time.
+    let gap = search(Aim::Width(if spline { fine } else { zone / 1024.0 }))?;
     if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
         Ok(Length::from_mm(gap.upper()))
     } else {

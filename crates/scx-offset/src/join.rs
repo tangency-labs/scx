@@ -958,7 +958,9 @@ fn pairs_asked(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
 /// change of topology; with none found, the first pair left undecided is
 /// [`OffsetError::FacesUndecided`], naming the pair and why the search could not settle it
 /// (PF2490; it was [`OffsetError::Exhausted`] whatever the cause, though most causes spend no
-/// budget).
+/// budget), or [`OffsetError::FacesRefused`] where the general intersector refused it: a
+/// refused pair is not proved apart, so the gate does not pass what the full check refuses
+/// (row PF2795).
 fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), OffsetError> {
     for finding in list {
         if let Finding::FacesCross { a, b, .. } = finding {
@@ -970,10 +972,19 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
         }
     }
     match undecided.iter().find_map(|u| match u {
-        Undecided::FacesCross { a, b, why, .. } => Some((*a, *b, *why)),
+        Undecided::FacesCross { a, b, why, .. } => Some(OffsetError::FacesUndecided {
+            a: *a,
+            b: *b,
+            why: *why,
+        }),
+        Undecided::SsiRefused { a, b, cause } => Some(OffsetError::FacesRefused {
+            a: *a,
+            b: *b,
+            cause: *cause,
+        }),
         _ => None,
     }) {
-        Some((a, b, why)) => Err(OffsetError::FacesUndecided { a, b, why }),
+        Some(e) => Err(e),
         None => Ok(()),
     }
 }
@@ -1387,6 +1398,16 @@ mod tests {
                 Err(OffsetError::FacesUndecided { a, b, why })
             );
         }
+        // A pair the intersector refused is not proved apart: refused with the pair and the
+        // intersector's cause (row PF2795), as the full check leaves it undecided.
+        let cause = scx_ssi::SsiError::Unresolved {
+            at: Point3::new(1.0, 2.0, 3.0),
+            size: Length::from_mm(1e-5),
+        };
+        assert_eq!(
+            faces_verdict(&[], &[Undecided::SsiRefused { a, b, cause }]),
+            Err(OffsetError::FacesRefused { a, b, cause })
+        );
         // Other undecided questions are not this gate's.
         assert_eq!(
             faces_verdict(
