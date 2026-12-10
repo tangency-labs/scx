@@ -74272,6 +74272,21 @@ scx's own body has the torus seam at the outer equator. Three steps refused in t
 - sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
   takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
   bugs: none. pin-shape: none.
+## union-edge-cost-5 slice 1 as built (12-06, area-union-edge-cost-5-1): SD36, straight segments that run together refused up front by proved_places
+
+SD36, tier P late. No pin function is ported; no ledger row moves.
+
+**Case.** Rig 6848 #2 (union of a solid elliptic ring and an elliptic tube whose inner wall is the ring's wall): `rim_curves::trace` on the coincident wall pair asks `Curve::meetings` of each rim against the other patch's sides. Ten of those calls are two straight degree-1 seams lying along each other (1.6 and 3.2 long, reach 1e-5). `Curve::proved_places`, the first step of `meetings`, cannot prove such a pair: it halves both down to pieces 64 reaches long all along the shared stretch and gives up at its 2048-pair cap, about 15% of the op (the profile's `meetings` time is all in `proved_places`).
+
+**Fix.** `Curve::straight_along` decides up front, from the two lines alone, that the search would prove nothing, and `proved_places` then answers `None` without it. Two segments (`Curve::as_line`) with an end of each within half the reach of the other's: the pieces holding those two points are never set aside, so the search gives up or ends with one place holding both, and a segment's cone over any part is its direction within the cone's half angle, so that place's cones part by no more than the directions do, turned as its shared end turns them. Where every turn the place could be asked with (pairs of ends within twice the reach) parts the directions by less than half of `PART`, the place is refused, as is a cone that cannot be had and a search that gives up. The answer is the same `None` as before, in every caller (`meetings`, scx-blend `touch`, `crease_ring`); only its cost changes. `meetings` then finds the overlap exactly as before.
+
+**Results.** Rig 6848 #2 result body hash identical (84e53fb7b67b3609, 5 faces).
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op).** Rig 6848 #2: 876.92M -> 809.50M (-7.7%); the pin 272.5M (88 union-edge-cost-1), so 3.22x -> 2.97x. Added work where it does not apply: two `as_line` checks per `proved_places` call, and where both are lines four end points and two angles.
+
+**Tests.** `places::tests::straight_segments_refused_up_front_are_refused_by_the_search` (new): eight segment pairs (one segment twice each way, a shorter along a longer, a shared end at 0.01 and 0.5 rad, one segment going on from the other, two side by side three reaches apart); the up-front test takes exactly the five that run together or meet at too small an angle, and on each the search alone also gives `None`; the two it leaves are proved one place by the search. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work; the check above on every call). solidcore bugs: none. pin-shape: none.
 ## cross-proof-3 slice 1 as built (12-06, area-cross-proof-3-1): PF2597 slice 3 item 1, the blend names the faces it only trims
 
 Beyond-pin work (research 101 slice 3, item 1); no ledger row moves. `scx_blend::blend_proved`
