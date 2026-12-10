@@ -73085,6 +73085,44 @@ sampled: none. retries: none (route chosen up front; where `proved_apart` does n
 - retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
   is two faces sharing it, scx's B-rep form).
 
+## PF2593 as built (12-06)
+
+SolidCraft's `a_round_on_a_knuckle_cap_circle` (oracle 63's hinge): a round or chamfer of 0.728 on
+the knuckle's cap circle at `x = 40`, which meets the leaf's top `z = 3` and side `y = 30`. On an scx
+body the circle is one edge of 333°, open 26.9° where the leaf joins it. Its rail on the cap's plane
+crosses the leaf's side 17.9° past one end (0.312 of the spine's parameter) and its top 3.3° past
+the other. The trace runs on past an open arc's ends no further than where the ends' tangent lines
+meet (the closing extension, 0.239 here, a little over half the open turn), so the first rail never
+reached its side edge: `geom_run_out`.
+
+The pin refuses the same body ("SmFilletEdge::CalcFilletIntSideFace(): failure to calculate
+intersection of fillet surface with side face", probe with the knuckle's seam inside the leaf), and
+builds it where the knuckle's seam splits the circle at its top (seam at the top or the bottom: both
+2.5641312239 round, 5.8836770624 chamfer at 1e-10). Its closing extension is measured on each
+support face's own domain, and neither half-cylinder turns back far enough to stop the trace there
+(read from the code, not traced). The
+answer is the parameterisation's, not the geometry's: solidcore bug
+`seam-placed-run-out-refused`.
+
+scx (beyond the pin, row PF2593): `runout::share_turn`. Where one end of an open circle or ellipse
+must run on past half the open turn, and the other end's rails all crossed their edges inside its
+trace, that end is run on to twice its secant step and this one up to the open turn less that. The
+two runs never reach the same section, so no point of the spine is held twice. The trace
+(`trace::run`) takes both runs past the closing extension when together they fit in the turn
+(`runout::turn_shared`, within the sums' rounding). Elsewhere nothing changes: the extra reads are
+the side values `run_on` already took, and the turn is tested only on a circle or an ellipse that
+must run on past half its open turn.
+
+Tests: scx-blend tests/knuckle_cap.rs
+`a_round_or_chamfer_on_a_knuckle_cap_circle_runs_out_on_the_leaf`: the hinge built as SolidCraft
+builds it, both blends Solid by the check, the contract clean, repeat runs give the same bytes, and
+the volume taken equals the pin's split-seam answer to 1e-9 (agreement 1e-12). The pin PR for the
+SolidCraft test (#1280) changed only SolidCraft's retired curve-blend code, so there are no pin tests
+to port.
+
+sampled: none. retries: none. The run-on rounds are PT10b's existing loop (at most `RUN_ON`), and a
+shared turn is decided from the first round's sides, never after a failure. slow-downs: none outside
+the case (no new evaluations). solidcore bugs: `seam-placed-run-out-refused`. pin-shape: none.
 ## display-mesh slice 1 as built (12-06, area-display-mesh-1-1): PF2598, an opt-in sampled display mesh
 
 - **What.** `scx_tess::display_mesh(body, spec, budget, stop)` returns a `DisplayMesh`, a separate type

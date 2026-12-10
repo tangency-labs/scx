@@ -1159,6 +1159,9 @@ pub(crate) fn run_on(
         return Ok(further);
     }
     let edge_reach = REACH * (tv[1] - tv[0]).abs();
+    // per end, how far past the vertex its rails that crossed their edge inside the trace
+    // need it to run: twice the secant's step to the furthest crossing ([`share_turn`])
+    let mut crossed: [Option<f64>; 2] = [None; 2];
     for (end, slot) in further.iter_mut().enumerate() {
         let (None, Some(&v), Some(&t_v)) = (
             joins.get(end).copied().flatten(),
@@ -1188,6 +1191,18 @@ pub(crate) fn run_on(
             ) else {
                 continue;
             };
+            // across it inside the trace: its need, for the open turn's share
+            if (gv > 0.0) != (gr > 0.0) || gv == 0.0 || gr == 0.0 {
+                let step = if gv == gr {
+                    0.0
+                } else {
+                    (gv / (gv - gr)).abs()
+                };
+                let need = 2.0 * step.min(1.0) * (reached - t_v).abs();
+                if let Some(c) = crossed.get_mut(end) {
+                    *c = Some(c.map_or(need, |x: f64| x.max(need)));
+                }
+            }
             // falling toward the edge, past the vertex, not yet across it
             if !(gv != 0.0 && (gv > 0.0) == (gr > 0.0) && gr.abs() < gv.abs()) {
                 continue;
@@ -1266,7 +1281,93 @@ pub(crate) fn run_on(
             });
         }
     }
-    Ok(further)
+    Ok(share_turn(body, run, tv, joins, further, crossed))
+}
+
+/// Row `PF2593`: an open arc of a circle or an ellipse, whose spine runs on past each end as
+/// itself, leaves a turn of `g = 2π − (t1 − t0)` open between its ends. The trace runs on past
+/// each end no further than where the ends' tangent lines meet ([`crate::trace`]'s closing
+/// extension), a little over half the turn each way. A rail that must run on further at one
+/// end (`further`) may take the turn the other end does not need: where the other end's rails
+/// all crossed their edges inside its trace, at `crossed` past its vertex at most, that end
+/// is run to `crossed` and this one up to `g` less it, so the two runs past the ends never
+/// reach the same section and no point of the spine is held twice. The trace takes both runs
+/// as given where they fit in the turn together ([`turn_shared`]). A hinge's knuckle cap
+/// circle, open 26.9° where the leaf joins it, has its rail on the cap's plane cross the
+/// leaf's side 17.9° past one end and its top 3.3° past the other: the closing extension
+/// stops both at 13.4°. Elsewhere `further` as it is.
+fn share_turn(
+    body: &Brep,
+    run: &Run,
+    tv: [f64; 2],
+    joins: [Option<VertexId>; 2],
+    mut further: [Option<f64>; 2],
+    crossed: [Option<f64>; 2],
+) -> [Option<f64>; 2] {
+    let Some(gap) = open_turn(body, run.edge(), joins, tv) else {
+        return further;
+    };
+    for end in 0..2 {
+        let other = 1 - end;
+        let (Some(w), None, Some(need), Some(&t), Some(&t_o)) = (
+            further.get(end).copied().flatten(),
+            further.get(other).copied().flatten(),
+            crossed.get(other).copied().flatten(),
+            tv.get(end),
+            tv.get(other),
+        ) else {
+            continue;
+        };
+        let (dir, dir_o) = if end == 0 { (-1.0, 1.0) } else { (1.0, -1.0) };
+        let past = (w - t) * dir;
+        // within half the turn the closing extension holds as before
+        if !(past > 0.5 * gap && need < 0.5 * gap) {
+            continue;
+        }
+        if let Some(slot) = further.get_mut(end) {
+            *slot = Some(t + dir * past.min(gap - need));
+        }
+        if let Some(slot) = further.get_mut(other) {
+            *slot = Some(t_o + dir_o * need);
+        }
+    }
+    further
+}
+
+/// The turn an open arc of a circle or an ellipse leaves between its ends, at spine
+/// parameters `tv` (its angle): `2π` less its sweep. `None` for any other curve, a joined
+/// end (the chain's spine runs on along the next link) or a closed edge.
+pub(crate) fn open_turn(
+    body: &Brep,
+    e: EdgeId,
+    joins: [Option<VertexId>; 2],
+    tv: [f64; 2],
+) -> Option<f64> {
+    if joins.iter().any(Option::is_some) {
+        return None;
+    }
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return None;
+    };
+    if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        return None;
+    }
+    let gap = core::f64::consts::TAU - (tv[1] - tv[0]).abs();
+    (gap > 0.0 && edge.start().id() != edge.end().id()).then_some(gap)
+}
+
+/// Whether runs past an open arc's ends to `on` (spine parameters, its ends at `tv`) fit in
+/// the turn it leaves open together ([`share_turn`]): then the trace takes them past the
+/// closing extension.
+pub(crate) fn turn_shared(gap: Option<f64>, tv: [f64; 2], on: [Option<f64>; 2]) -> bool {
+    let (Some(gap), [Some(a), Some(b)]) = (gap, on) else {
+        return false;
+    };
+    let past = (tv[0] - a).max(0.0) + (b - tv[1]).max(0.0);
+    // the rounding of the sums that made and measure the runs
+    let rounding = 8.0 * f64::EPSILON * (tv[0].abs() + tv[1].abs() + gap);
+    past <= gap + rounding
 }
 
 /// Row PF1957: how far, in spine parameter, the rail on `support` may run on past end `end` (at
