@@ -156,11 +156,13 @@ fn eligible(it: &Item<'_>) -> bool {
         })
 }
 
-/// Whether an edge with one face on both sides (a closed surface's seam) ends at `v`: the
-/// pin splits its fillet geometry where a rail crosses an edge of its support
-/// (`split_fillet_geom` by the classification intervals), a seam edge too, so its faces on
-/// either side of such a Join are two (`open_shaft_flat`'s round across the seam's vertex:
-/// the pin's 6 faces).
+/// Whether an edge with one face on both sides (a closed surface's seam) ends at `v`. The pin
+/// splits its fillet geometry where a rail crosses an edge of its support (`split_fillet_geom`
+/// by the classification intervals), a seam edge too; scx does not (row `PF2703`, beyond the
+/// pin, docs/12 `seam-split-blend-face`): a seam is where a closed surface's parameter wraps,
+/// no edge of its shape, so the blend's pieces either side of it are one surface and one face.
+/// Only a group that closes on itself keeps its split at a seam ([`paths`]): a closed face
+/// needs its seam.
 fn on_a_seam(body: &Brep, v: VertexId) -> bool {
     body.vertex(v).is_some_and(|x| {
         x.edges().any(|e| {
@@ -173,11 +175,17 @@ fn on_a_seam(body: &Brep, v: VertexId) -> bool {
 /// The Join ends of the eligible items, each `(item, end)`, by vertex and sorted supports.
 type JoinEnds = BTreeMap<(VertexId, [FaceId; 2]), Vec<(usize, usize)>>;
 
+/// Per item and end, the item across its Join, that item's end there, and whether the Join's
+/// vertex is on a support's seam ([`on_a_seam`]).
+type Links = Vec<[Option<(usize, usize, bool)>; 2]>;
+
 /// The groups of the items of `items` that `admit` takes (module docs), each in order from
-/// one end of its path, two members or more. A Join at a vertex a closed support's seam edge ends at ([`on_a_seam`])
-/// does not join a group.
+/// one end of its path, two members or more. A group joins its members across a Join on a
+/// support's seam too (row `PF2703`, [`on_a_seam`]), except a group that closes on itself: it
+/// is cut at its seam Joins, where its closed face keeps its seam (a ring with none is no
+/// group, as before).
 fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<Vec<Member>> {
-    // each Join end of an admitted item off a seam, by its vertex and the item's supports
+    // each Join end of an admitted item, by its vertex and the item's supports
     let mut at = JoinEnds::new();
     for (i, it) in items.iter().enumerate() {
         if !admit(i) {
@@ -185,9 +193,6 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         }
         for (end, e) in it.ready.ends.iter().enumerate() {
             if let EndAt::Join(v, _) = e {
-                if on_a_seam(body, *v) {
-                    continue;
-                }
                 let [a, b] = it.run.faces();
                 at.entry((*v, [a.min(b), a.max(b)]))
                     .or_default()
@@ -195,9 +200,8 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
             }
         }
     }
-    // per item and end, the item across its Join and that item's end there
-    let mut next: Vec<[Option<(usize, usize)>; 2]> = vec![[None, None]; items.len()];
-    for pair in at.values() {
+    let mut next: Links = vec![[None, None]; items.len()];
+    for ((v, _), pair) in &at {
         let [(a, ea), (b, eb)] = pair[..] else {
             continue;
         };
@@ -207,13 +211,17 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         if a == b || ia.run.edge() == ib.run.edge() {
             continue;
         }
+        // perf: SD310: a group across a seam's vertex is traced on as one run, which costs
+        // more than its pieces apart (open_shaft_flat's round fit 47,374 -> 51,768 units)
+        let seam = on_a_seam(body, *v);
         if let Some(sa) = next.get_mut(a).and_then(|n| n.get_mut(ea)) {
-            *sa = Some((b, eb));
+            *sa = Some((b, eb, seam));
         }
         if let Some(sb) = next.get_mut(b).and_then(|n| n.get_mut(eb)) {
-            *sb = Some((a, ea));
+            *sb = Some((a, ea, seam));
         }
     }
+    cut_rings_at_seams(&mut next);
     let mut seen = vec![false; items.len()];
     let mut out = Vec::new();
     for start in 0..items.len() {
@@ -235,7 +243,7 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
             to: Some(to),
         }];
         let mut cur = next.get(start).and_then(|n| n.get(to)).copied().flatten();
-        while let Some((i, from)) = cur {
+        while let Some((i, from, _)) = cur {
             if path.iter().any(|m| m.item == i) {
                 break;
             }
@@ -258,6 +266,41 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         }
     }
     out
+}
+
+/// Each group of `next` that closes on itself (every member linked at both ends, back to the
+/// first) unlinked at its Joins on a support's seam: its one face would be closed, and a
+/// closed face keeps its seam.
+fn cut_rings_at_seams(next: &mut Links) {
+    for start in 0..next.len() {
+        let mut ring = Vec::new();
+        let (mut i, mut out_end) = (start, 0);
+        loop {
+            let Some((j, from, seam)) = next.get(i).and_then(|n| n.get(out_end)).copied().flatten()
+            else {
+                ring.clear();
+                break;
+            };
+            ring.push((i, out_end, j, from, seam));
+            if j == start {
+                break;
+            }
+            if ring.len() > next.len() {
+                ring.clear();
+                break;
+            }
+            (i, out_end) = (j, 1 - from);
+        }
+        for (i, ei, j, ej, seam) in ring {
+            if seam {
+                for (k, e) in [(i, ei), (j, ej)] {
+                    if let Some(slot) = next.get_mut(k).and_then(|n| n.get_mut(e)) {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The plane `it`'s blend is ([`Blend::exact`](scx_surface::blend::Blend::exact), a

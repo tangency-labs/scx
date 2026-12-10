@@ -167,7 +167,8 @@ fn tilt_20_seam_over_the_rim_refused_on_the_whole_rim() {
     named(&cause);
 }
 
-/// Below the bound the round builds, 11 faces (the pin's `tilt_20_below_the_bound_builds`
+/// Below the bound the round builds, 10 faces: the round is one face across the cylinder's
+/// seam, where the pin splits it in two (row `PF2703`, docs/12 `seam-split-blend-face`; the pin's `tilt_20_below_the_bound_builds`
 /// at 0.25 and 0.2625: the pin removes -0.576118851131 and -0.635617720312; scx's volume
 /// of the same round is within 1e-7 of each). At 0.2625 the wall's rail crosses the rim
 /// at a shallow angle, within the rim's accuracy of it over most of the overhang: the
@@ -177,7 +178,7 @@ fn tilt_20_below_the_bound_builds() {
     for (r, want) in [(0.25, -0.576_118_851_131), (0.2625, -0.635_617_720_312)] {
         let (removed, faces) = rounded(20.0, 0.0, r).unwrap();
         assert!((removed - want).abs() <= 1e-7, "{r}: {removed}");
-        assert_eq!(faces, 11);
+        assert_eq!(faces, 10);
     }
 }
 
@@ -192,7 +193,8 @@ fn tilt_40_rail_continued_across_the_seam_vertex() {
     assert_eq!(faces, 10);
 }
 
-/// At the radius the refusal names, 0.262514174, the round builds, 11 faces. The rail on the
+/// At the radius the refusal names, 0.262514174, the round builds, 10 faces (one round face
+/// across the seam, row `PF2703`). The rail on the
 /// wall crosses the rim and back within 0.03 of the overhang's middle, between two of the
 /// run-out's samples: its end is the first crossing, not the second. The pin builds this
 /// radius on the seam turned 170 degrees (`tilt_20_seam_over_the_rim_refused_on_the_whole_rim`:
@@ -201,7 +203,7 @@ fn tilt_40_rail_continued_across_the_seam_vertex() {
 fn tilt_20_at_the_named_radius_builds() {
     let (removed, faces) = rounded(20.0, 0.0, 0.262_514_174).unwrap();
     assert!((removed - -0.635_686_873_036).abs() <= 1e-7, "{removed}");
-    assert_eq!(faces, 11);
+    assert_eq!(faces, 10);
 }
 
 /// The pin's `tilt_20_seam_over_the_rim_refused_on_the_whole_rim`, its second half: at the

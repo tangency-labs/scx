@@ -6,7 +6,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_curve::{Circle, Ellipse};
+use scx_curve::{Circle, Ellipse, OnChart};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -697,4 +697,128 @@ fn a_circle_or_ellipse_edge_on_a_rational_sheet_is_bounded() {
             .collect();
         checked(&n, &uv_curve(points), &curve, |q| q);
     }
+}
+
+/// A curve in 3-D over `[0, 1]` (one span) whose control points are `O + u x + v y + h z`
+/// in `frame`, each `[u, v, h, w]` (`w` its weight where `rational`).
+fn over_plane(frame: &Frame, points: &[[f64; 4]], rational: bool) -> Curve {
+    let p = points.len() - 1;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(vec![1.0; p + 1]);
+    let (o, x, y, z) = (
+        frame.origin(),
+        frame.x().as_vec(),
+        frame.y().as_vec(),
+        frame.z().as_vec(),
+    );
+    let pts = points
+        .iter()
+        .map(|&[u, v, h, _]| (o + x * u + y * v + z * h).to_array())
+        .collect();
+    let weights = rational.then(|| points.iter().map(|q| q[3]).collect());
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), pts, weights).unwrap(),
+    ))
+}
+
+/// The pcurve of `curve` through the plane chart of `frame` (the pin's pcurve of an edge on
+/// a fill whose parameters are its plane's coordinates, `scx_repair::patch_loop`).
+fn plane_pcurve(frame: Frame, curve: &Curve) -> Curve2 {
+    let chart = scx_curve::Chart::new(frame, Sense::Forward, ChartKind::Plane).unwrap();
+    let ends = [0.0, 1.0].map(|t| chart.inverse(curve.point(t)));
+    Curve2::OnChart(Arc::new(
+        OnChart::new(
+            curve.clone(),
+            chart,
+            scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+            ends,
+        )
+        .unwrap(),
+    ))
+}
+
+/// Row SD237: a pcurve through a plane's chart of a line, a polynomial or a rational spline
+/// composes as the affine image of the curve's homogeneous Bernstein coefficients, the
+/// rational one with the curve's weights, on polynomial and rational sheets, across cell
+/// lines: the composed bound holds the gap at 4001 parameters and is tight (`checked`).
+#[test]
+fn a_plane_charts_pcurve_composes_rational_or_not() {
+    let frame = Frame::new(
+        Point3::new(0.3, -0.2, 0.5),
+        Vec3::new(0.2, -0.1, 1.0),
+        Vec3::new(1.0, 0.3, 0.0),
+    )
+    .unwrap();
+    let mut seq = Seq(237);
+    for case in 0..24 {
+        let rational = case % 2 == 1;
+        let n = net_over(
+            [(3, 1), (2, 1), (3, 2)][case % 3],
+            [(3, 1), (1, 1), (2, 1)][case % 3],
+            case % 4 >= 2,
+        );
+        // degree 1 to 5, inside the sheet's domain [0, 4] x [0, 3], off it by up to 0.4
+        let points: Vec<[f64; 4]> = (0..2 + case % 5)
+            .map(|_| {
+                [
+                    0.3 + 3.4 * seq.next(),
+                    0.3 + 2.4 * seq.next(),
+                    0.4 * seq.next() - 0.2,
+                    0.5 + seq.next(),
+                ]
+            })
+            .collect();
+        let curve = over_plane(&frame, &points, rational);
+        let pcurve = plane_pcurve(frame, &curve);
+        checked(&n, &pcurve, &curve, |q| q);
+        // A line through the same chart.
+        let line =
+            Curve::Line(scx_curve::Line::through(curve.point(0.0), curve.point(1.0)).unwrap());
+        if case % 4 == 0 {
+            let pl = plane_pcurve(frame, &line);
+            checked(&n, &pl, &line, |q| q);
+        }
+    }
+}
+
+/// Only a plane's chart composes: a cylinder's chart of the same curve goes to the search.
+#[test]
+fn only_a_plane_charts_pcurve_composes() {
+    let frame = Frame::new(
+        Point3::new(0.3, -0.2, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let n = net_over((3, 1), (3, 1), false);
+    let curve = over_plane(
+        &frame,
+        &[
+            [0.5, 0.5, 0.0, 1.0],
+            [1.5, 2.0, 0.1, 0.7],
+            [3.0, 1.0, 0.0, 1.0],
+        ],
+        true,
+    );
+    let plane = plane_pcurve(frame, &curve);
+    assert!(PcurveOnCells(&field(&n, &plane, &curve)).composes());
+    let cylinder = scx_curve::Chart::new(
+        frame,
+        Sense::Forward,
+        ChartKind::Cylinder {
+            radius: Length::from_mm(2.0),
+        },
+    )
+    .unwrap();
+    let ends = [0.0, 1.0].map(|t| cylinder.inverse(curve.point(t)));
+    let on_cylinder = Curve2::OnChart(Arc::new(
+        OnChart::new(
+            curve.clone(),
+            cylinder,
+            scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+            ends,
+        )
+        .unwrap(),
+    ));
+    assert!(!PcurveOnCells(&field(&n, &on_cylinder, &curve)).composes());
 }

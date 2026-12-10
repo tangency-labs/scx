@@ -62,6 +62,7 @@
 //! | Rust | Upstream |
 //! |------|----------|
 //! | [`krawczyk`], [`krawczyk_region`], [`ProvedRoot`], [`newton`], [`KRAWCZYK_STEPS`], [`NEWTON_STEPS`] | (not upstream: #15009's, moved) |
+//! | [`newton_until`], [`Settle`] | (not upstream: scx's, PF2709; [`Settle::Step`] is [`newton`]'s rule) |
 //! | [`inverse3`], [`Invert`] | (not upstream: #15009's `inverse_of_columns2`/`3`/`4`, moved) |
 //! | [`contraction`], [`k_operator`] | `sm_GnEncloseOver`'s `C`, `q` and `K` (the fork's order), extracted (#15140) |
 //! | [`inverse4`], [`solve4`] | `sm_Inverse4`, `sm_Solve4` (the fork's `SmFilletSection.cpp`; from solidcore's certificate and station) |
@@ -690,17 +691,49 @@ fn gauss_jordan<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
 
 /// Newton's root of `F` from `start` (`at` gives `F` and its columns there, inverted by
 /// [`Invert`]): the root, or `None` where a step is not defined or the steps do not settle.
+/// Settled as #15009 settles it, [`Settle::Step`].
 ///
 /// # Errors
 ///
 /// Those of `at`.
-pub fn newton<E, F, const N: usize>(start: [f64; N], mut at: F) -> Result<Option<[f64; N]>, E>
+pub fn newton<E, F, const N: usize>(start: [f64; N], at: F) -> Result<Option<[f64; N]>, E>
+where
+    F: FnMut([f64; N]) -> Result<Linearised<N>, E>,
+    [[f64; N]; N]: Invert,
+{
+    newton_until(start, Settle::Step, at)
+}
+
+/// When [`newton_until`] has settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    /// The step no longer shrinks (#15009's rule, [`newton`]'s). From a start where Newton's
+    /// second step is longer than its first, as it is on its way in from a box's middle to a
+    /// root the box straddles, it stops after one step, far from the root.
+    Step,
+    /// The step no longer shrinks and neither does `F` (its largest component): only at the
+    /// rounding of `F`, where neither falls any more. A step that grows while `F` falls is
+    /// Newton on its way in, and goes on (still at most [`NEWTON_STEPS`] steps).
+    Residual,
+}
+
+/// Newton's root of `F` from `start`, as [`newton`], settled by `settle`.
+///
+/// # Errors
+///
+/// Those of `at`.
+pub fn newton_until<E, F, const N: usize>(
+    start: [f64; N],
+    settle: Settle,
+    mut at: F,
+) -> Result<Option<[f64; N]>, E>
 where
     F: FnMut([f64; N]) -> Result<Linearised<N>, E>,
     [[f64; N]; N]: Invert,
 {
     let mut y = start;
     let mut last = f64::INFINITY;
+    let mut last_f = f64::INFINITY;
     for _ in 0..NEWTON_STEPS {
         let Some((f, j)) = at(y)? else {
             return Ok(None);
@@ -718,13 +751,19 @@ where
             size = size.max(step.abs());
             *yi -= step;
         }
+        let size_f = f.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         // settled: the step no longer shrinks, at the rounding of `F` wherever the part
         // lies (no stop relative to `y`, which a part far from the origin never meets)
-        if size == 0.0 || size >= last {
+        let stalls = match settle {
+            Settle::Step => true,
+            Settle::Residual => size_f >= last_f,
+        };
+        if size == 0.0 || (size >= last && stalls) {
             return Ok(Some(y));
         }
         y = next;
         last = size;
+        last_f = size_f;
     }
     // a start only: Krawczyk's box decides whether a root is near
     Ok(y.iter().all(|x| x.is_finite()).then_some(y))
@@ -929,6 +968,41 @@ mod tests {
         };
         assert_eq!(newton([0.0, 0.0], at).unwrap(), None);
     }
+
+    /// `F = (x³ − 2x − 7/4, y − 1)` from `(0, 0)`: Newton's steps in `x` are 0.875, then
+    /// 2.26 (past the flat of the cubic) while `|F|` falls from 1.75 to 0.67, then they
+    /// shrink to the root `x ≈ 1.7346`. [`newton`] (`Settle::Step`) stops where the step
+    /// first grows, at `(−0.875, 1)`; [`Settle::Residual`] goes on while `F` falls and reaches
+    /// the root to the rounding of `F` (PF2709).
+    #[test]
+    fn newton_goes_on_past_a_longer_step_while_f_still_falls() {
+        let at = |p: [f64; 2]| -> Result<Linearised<2>> {
+            let x = p[0];
+            Ok(Some((
+                [x * x * x - 2.0 * x - 1.75, p[1] - 1.0],
+                [[3.0 * x * x - 2.0, 0.0], [0.0, 1.0]],
+            )))
+        };
+        let f = |p: [f64; 2]| (p[0] * p[0] * p[0] - 2.0 * p[0] - 1.75).abs();
+        let short = newton([0.0, 0.0], at).unwrap().unwrap();
+        assert_eq!(short, [-0.875, 1.0]);
+        assert!(f(short) > 0.5, "{short:?}");
+        let root = newton_until([0.0, 0.0], Settle::Residual, at)
+            .unwrap()
+            .unwrap();
+        assert!(f(root) < 1e-14, "{root:?}");
+        assert!(
+            (root[0] - 1.734_610_113_373_037_8).abs() < 1e-14,
+            "{root:?}"
+        );
+        assert_eq!(root[1], 1.0);
+        // where the steps shrink from the start, both reach the root
+        for settle in [Settle::Step, Settle::Residual] {
+            let near = newton_until([1.7, 1.0], settle, at).unwrap().unwrap();
+            assert!(f(near) < 1e-14, "{settle:?} {near:?}");
+        }
+    }
+
     /// `F = (x − y², y)` about `(1e-4, 1e-2)`, preconditioned by `F′`'s inverse there: its
     /// root `(0, 0)`, and the partial `∂F₀/∂y = −2y` passes through 0 in every box round it.
     #[allow(clippy::type_complexity)] // the closures' types

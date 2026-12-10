@@ -6,10 +6,13 @@ use std::sync::Arc;
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Plane, Surface};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use scx_num::cert::Owed;
 use scx_ssi::analytic::Contact;
@@ -190,4 +193,71 @@ fn a_tangent_contact_line_is_taken_by_the_pins_measure_and_owes_its_proof() {
     assert_eq!(owed, Owed::TangentContact);
     assert!(dev <= TOL, "{dev}");
     assert_eq!(curve.domain(), spike.domain());
+}
+
+/// A closed branch (PF2717): the unit circle where `z = 0` meets the cylinder of radius 1
+/// about the z axis, in 4096 chords from `(1, 0, 0)` round to a point `1e-9` rad short of it,
+/// so its two ends stand a rounding apart, the later one behind the first along the
+/// branch, as a traced loop from a seam node round to it ends. The pcurves are the plane's
+/// `(x, y)` and the cylinder's `uv` at each angle and height 0.
+fn closed_branch(wall: &Cylinder) -> (NurbsCurve<3>, [Curve2; 2]) {
+    const SPANS: usize = 4096;
+    let short = 1e-9;
+    let angle = |i: usize| (core::f64::consts::TAU - short) * i as f64 / SPANS as f64;
+    let curve = polyline(
+        (0..=SPANS)
+            .map(|i| [cos(angle(i)), sin(angle(i)), 0.0])
+            .collect(),
+    );
+    let on_plane = polyline(
+        (0..=SPANS)
+            .map(|i| [cos(angle(i)), sin(angle(i))])
+            .collect(),
+    );
+    let on_wall = polyline(
+        (0..=SPANS)
+            .map(|i| {
+                let uv = wall.from_step(Point2::new(angle(i), 0.0));
+                [uv.x, uv.y]
+            })
+            .collect(),
+    );
+    (
+        curve,
+        [on_plane, on_wall].map(|p| Curve2::Nurbs(Arc::new(p))),
+    )
+}
+
+/// PF2717: the refit of a closed branch keeps its ends' derivatives along the branch. Its two
+/// ends are within the bar of each other, but the span between them is the whole loop, not a
+/// short one: the chord between them (here pointing back along the branch) is rounding, no
+/// direction. Oriented by it, both end derivatives turned against the branch, the refit
+/// hooked back at each end, and the imprint walked the loop round the needle's wall the
+/// wrong way (the pcurve writer refused it: it wound twice).
+#[test]
+fn a_closed_branch_is_refitted_with_its_ends_running_along_it() {
+    let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let (guide, pcurves) = closed_branch(&cylinder);
+    let wall = Surface::from(cylinder);
+    let plane = Surface::from(Plane::new(Frame::WORLD));
+    let (curve, _, Taken { dev, .. }) = refit(
+        &guide,
+        &pcurves,
+        Contact::Transversal,
+        [&plane, &wall],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(dev < TOL, "{dev}");
+    let d = curve.domain();
+    let along = |t: f64, side: Approach| {
+        let [p, d1] = curve.derivs::<2>(t, side).unwrap();
+        // The branch runs counter-clockwise about z: its direction at `p` is `(-y, x)`.
+        d1[0] * -p[1] + d1[1] * p[0]
+    };
+    assert!(along(d.min(), Approach::Above) > 0.0);
+    assert!(along(d.max(), Approach::Below) > 0.0);
 }

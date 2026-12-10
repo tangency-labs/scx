@@ -30,7 +30,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::frames::Piece;
 use scx_testkit::bodies::check::{Tolerance, violations};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 fn doc() -> Document {
     Document::default()
@@ -740,6 +740,43 @@ fn a_face_is_cut_by_the_plane_through_a_point_and_a_direction() {
         c(p3(5.0, 3.0, 6.0), Vec3::new(0.0, 0.0, 0.0)),
         SectionCause::Input
     );
+}
+
+/// PF2723: a point on the face's boundary is on the face. A point on the top's rim cuts the top
+/// as one inside it does, and a sphere's pole (its uv on the collapsed edge's pcurve) cuts the
+/// sphere's face along a whole great circle, its sections' total length `2 pi r`.
+#[test]
+fn a_face_is_cut_through_a_point_on_its_boundary() {
+    let b = block(&xy(), [10.0, 8.0, 6.0].map(Length::from_mm), &doc())
+        .unwrap()
+        .body;
+    let top = top_of(&b, 6.0);
+    let s = run(|cx| face_section_along(&b, top, p3(0.0, 3.0, 6.0), Vec3::new(1.0, 0.0, 0.0), cx))
+        .unwrap();
+    near(wire_length(&s.body), 10.0, 1e-9, "section from the rim");
+    let ball = sphere(&xy(), Length::from_mm(20.0), &doc()).unwrap();
+    let s = run(|cx| {
+        face_section_along(
+            &ball.body,
+            ball.faces.face,
+            p3(0.0, 0.0, 20.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            cx,
+        )
+    })
+    .unwrap();
+    let total: f64 = s
+        .body
+        .edges()
+        .map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                interval,
+            } => c.radius().mm() * (interval.max() - interval.min()),
+            other => panic!("an arc of the great circle: {other:?}"),
+        })
+        .sum();
+    near(total, TAU * 20.0, 1e-9, "the great circle through the pole");
 }
 
 #[test]
