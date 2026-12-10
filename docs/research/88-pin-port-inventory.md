@@ -78861,3 +78861,28 @@ Two SolidCraft weld unions that scx refused and the pin built: a fusion seam's c
   shifted candidates per cut on a closed edge's span (figures in the slice report). The turned
   seam union goes from a refusal after about 100 s to about 90 ms. solidcore bugs: none.
   pin-shape: none.
+
+## PF2676 tube rework as built (12-06)
+
+A review of PF2676's tube part found it unsound: a cylinder/torus pair read as touching within
+its gap (`ideal` above zero in `Form::Touching`) was certified as the exact pair is, the
+meridian circle a contact and the crossing loop `ToIntersection`. The true curves of such a pair
+are two loops that avoid the nodes, so the loop's points beside the nodes claimed a crossing
+with no true intersection within their bound (26 to 34 points a case, PF2676's own pair among
+them). Volumes were right; the certificate was not.
+
+- **Rule (ruling 12-10).** `tube::Ctx::contact` certifies every branch of a pair read within its
+  gap `ToSurfaces` (within its bound of both surfaces), never `ToIntersection`. The exact pair
+  (`ideal` zero) keeps its certificates: the circle a contact, the loop and any near loop
+  crossings. The nodes are unchanged. No other rule.
+- **Test.** `scx-ssi` `cyl_torus::a_pair_touching_within_its_gap_certifies_no_crossing_it_does_not_have`
+  (from the review's probe): torus `R = 10`, `r = 2`, a cylinder along `x` with `rk = 2 +- 1e-15
+  .. 3e-13` or raised `1.5e-14`. Every knot and span middle of a `ToIntersection` branch must
+  have a true intersection within its bound, checked by an exact algebraic exclusion; every
+  `ToSurfaces` point must be within its bound of both surfaces; the near pairs have no crossing
+  branch, the exact pair three contacts and four crossings. It fails on the earlier tip (the
+  `h = 1.5e-14` case, `(0, 10, 2 + 1.5e-14)` with nothing within 5e-6). No tests removed.
+- **Builds.** `scx-weld` `fusion_cap` (PF2676's seam cap here and turned, PF2677's stake cap
+  rebuilt and as SolidCraft made it) still builds Full-clean at the closed-form volumes.
+- sampled: none. retries: none. slow-downs: none (one match arm). solidcore bugs: none.
+  pin-shape: none.

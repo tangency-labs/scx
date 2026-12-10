@@ -41,7 +41,10 @@
 //! difference, the axis's height off the torus's plane and its tilt over the reach, and
 //! `| R - |c| |` together (PF2676: a weld's cap turned and moved, each a rounding off). A gap
 //! `g` parts the circle into curves within `sqrt((2 r + g) g)` of it, under a quarter of the
-//! bar, which each point's error then carries, as a node within the gap of its level does. A
+//! bar, which each point's error then carries, as a node within the gap of its level does.
+//! There the true curves are two loops that avoid the nodes, which neither the circle nor
+//! the crossing loop follows beside them: every curve of such a pair is a contact
+//! (`CurveBound::ToSurfaces`), within its bound of both surfaces, and none a crossing. A
 //! wider gap is the general method's (or "Secant" below). `analytic::bend` answers the pair
 //! first where the extents keep the loop out exactly; a face's uv box that reaches past the
 //! meridian (a pcurve's hull) lets short stretches of the loop in beside the nodes, and this
@@ -1099,15 +1102,22 @@ impl Walk for Ctx<'_> {
         self.p.ti == 1
     }
 
-    // The touching pair's meridian circle: the surfaces touch all along it (module docs,
-    // "Touching").
     fn place(&self, a: &Pt, b: &Pt) -> f64 {
         self.p.on_way(a, b)
     }
 
+    // The touching pair's meridian circle: the surfaces touch all along it (module docs,
+    // "Touching"). A pair read as touching within its gap (`ideal` above zero) is a contact
+    // on every curve: its true curves are two loops that avoid the nodes, which the circle
+    // and the crossing loop only stand within the reach of, so no point of either is a
+    // crossing (wt-review-1: points beside the nodes with no intersection within their
+    // bound); each is within its bound of both surfaces.
     fn contact(&self, vs: &[RunPt]) -> bool {
-        matches!(self.p.form, Form::Touching { delta, .. } if delta == 0.0)
-            && vs.iter().all(|v| v.pt.way.s == 0.0)
+        match self.p.form {
+            Form::Touching { ideal, .. } if ideal > 0.0 => true,
+            Form::Touching { delta, .. } => delta == 0.0 && vs.iter().all(|v| v.pt.way.s == 0.0),
+            _ => false,
+        }
     }
 
     fn uvs(&self, a: &Pt) -> [Point2; 2] {
