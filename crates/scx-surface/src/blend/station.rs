@@ -742,6 +742,22 @@ pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) ->
     over_box_met(blend, ts, x, radius).ok()
 }
 
+/// Row `PF2590` (c): the ball's centre (the first support's offset point) enclosed at every
+/// `t` of `ts` on the branch through `x`, with the box Krawczyk's test ran on (the system has
+/// one root in it at each `t`); `None` where [`over_box`] does not prove the box.
+pub(super) fn centre_over(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    radius: [f64; 4],
+) -> Option<(Vec3<Ivl>, [Ivl; 4])> {
+    let ov = over_box(blend, ts, x, radius)?;
+    let value = system_over(blend, ts, Approach::Above, x)?;
+    let v = value(ov.root).ok()??;
+    let [c, _] = v.centres;
+    Some((c, ov.region))
+}
+
 /// [`over_box`], naming why it failed as [`over_met`] does.
 pub(super) fn over_box_met(
     blend: &Blend,

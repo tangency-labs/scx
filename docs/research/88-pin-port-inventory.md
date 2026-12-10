@@ -74643,6 +74643,97 @@ and without agree, Full clean). Removed: none.
 
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
+
+
+## trace-refusals-2 port slice 1 as built (12-06, area-trace-refusals-2-1): PF2590 (c), the fold decision proved piece by piece
+
+- What: row PF1724's up-front choice between the edge's own march and the centre curve's
+  route (`planes_may_fold`) is now proved where it can be. Past its gate (`κ far` reaches 1),
+  Krawczyk's test runs over each piece of the edge's parameter, outward from the middle
+  station (`Blend::centre_over`, which seeds each piece from the station already solved at
+  its near end). It encloses the centre over the piece, and from that `κ (x - c) · N` too.
+  Pieces adapt in width: each starts at twice the last proved width, and is halved to
+  1/65536 of the run. If the enclosure is under 1 on every piece, the edge's march is taken,
+  with no probe. Anywhere else the decision is PF1724's probes, as before: an enclosure that
+  straddles 1, a box that fails, or over 1 all along. An edge march chosen that way is
+  Sampled, `Owed::FoldUnproved` (185).
+- Why not the centre route where unproved (the first ruling): on the knife-tip loop it
+  refuses (TooLarge fits 0.20 at r 6) rounds the edge's march builds.
+- Why not over 1 all along: the same loop at r 6 (seam +X) is proved over 1 all along, its
+  edge march is refused TooLarge, and the centre route the probes choose builds.
+- The r 3.7 miss: the opening's volume is 34486.367224, its quadrature converged to 1e-10
+  at 24x64, 32x128 and 48x256 nodes. The two seams' builds stand -5.45e-5 and +2.44e-4 from
+  it. Their round faces lie at most 4.5e-6 from the true rolling ball, inside the 5e-6
+  traced to. The faces' signed deviation, integrated over their area, equals each volume gap
+  exactly. The test's bar is the round's stated accuracy (approximation tolerance times the
+  round faces' area, plus the volume's error estimate); no tolerance raised.
+- (b), the pin's seed, was dropped by ruling: no variant passes every test without a retry.
+- Ledger: no pin function maps (the pin always traces a constant round on the centre
+  curve); no rows moved.
+- Cost (12-10, instructions:u, one pinned core, test profile; base = main at e67cd8c0e4, head = this
+  branch; the same test file run on both, so only the code differs):
+  - end_rail_rollover (9 tests, none passes the `κ far` gate): +0.00002% to +0.0023%, at most 2M of
+    8.8e11 (the `h > 0` test in the march and layout). No added work.
+  - knife_tip_loop, whole test (builds, quadrature and volume included): `rounds_as_the_pin_does`
+    192.89G -> 196.94G (+2.1%), `rounds_past_the_cylinder_seam` 83.24G -> 94.45G (+13.5%),
+    `the_round_does_not_depend_on_the_sphere_s_seam` 486.8G -> 518.6G (+6.5%); the refused and
+    opening tests +0.0002%. The added work is the piece-by-piece proof, two station solves and a
+    Krawczyk box per piece (hundreds of pieces where a box fails or φ straddles 1).
+  - Corpus, whole test programs (the difftest fillets groups): blend_replay +0.27%, fillets
+    +0.25%, pin_tests +0.28%, bt +0.57%; together +0.30% (35.35e12 -> 35.46e12).
+  - The ten cases that reach the gate and are chosen unproved (whole case minus the empty run):
+    +0.9% to +10.2% each, +1.0G to +4.7G (4143-fillet-notch-rim-on-bspline-ramp +0.9%,
+    report-peg-front-and-concave-rounds-together-r5 +5.1%, pt-6f3a7fc59b261c24 +10.2%,
+    pt-b527babfa5f81020 +6.2%, the rest 1.9% to 3.2%).
+  - Not measured against the pin: no route here exists in the pin (it always traces the centre).
+- Difftests moved: ten calls that built before still build, and now carry `owed=FoldUnproved`
+  (fillets_count: 4143-fillet-notch-rim-on-bspline-ramp#3,
+  report-drafted-peg-front-and-concave-rounds-together-r2#5,
+  report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5,
+  report-fillet-edge-tangent-at-one-end-into-cylinder#3,
+  report-peg-front-and-concave-rounds-together-r5#5,
+  report-peg-front-round-then-concave-round-r2#3; fillets_pin_tests_count: pt-6f3a7fc59b261c24#0,
+  pt-8aafe5fa1bce0479#0, pt-b527babfa5f81020#0; fillets_bt_count:
+  24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9). No volume changed;
+  no call moved to the centre route or off built. (Six pin-test lines on main were already
+  stale: they read sampled where main now builds with no owed tag; left as they are.)
+- The seam at -X at r 6 (ignored test `the_round_with_the_seam_at_minus_x_at_6_does_not_stall`):
+  edge 9s pieces are proved under 1 up to t 53.02, where the box test fails even at the least
+- Cost (12-10, instructions:u, one pinned core, test profile; base = main at e67cd8c0e4, head = this
+  branch; the same test file run on both, so only the code differs):
+  - end_rail_rollover (9 tests, none passes the `κ far` gate): +0.00002% to +0.0023%, at most 2M of
+    8.8e11 (the `h > 0` test in the march and layout). No added work.
+  - knife_tip_loop, whole test (builds, quadrature and volume included): `rounds_as_the_pin_does`
+    192.89G -> 196.94G (+2.1%), `rounds_past_the_cylinder_seam` 83.24G -> 94.45G (+13.5%),
+    `the_round_does_not_depend_on_the_sphere_s_seam` 486.8G -> 518.6G (+6.5%); the refused and
+    opening tests +0.0002%. The added work is the piece-by-piece proof: two station solves and a
+    Krawczyk box per piece (hundreds of pieces where a box fails or φ straddles 1).
+  - Corpus, whole test programs (the difftest fillets groups): blend_replay +0.27%, fillets
+    +0.25%, pin_tests +0.28%, bt +0.57%; together +0.30% (35.35e12 -> 35.46e12).
+  - The ten cases that reach the gate and are chosen unproved (whole case minus the empty run):
+    +0.9% to +10.2% each, +1.0G to +4.7G (4143-fillet-notch-rim-on-bspline-ramp +0.9%,
+    report-peg-front-and-concave-rounds-together-r5 +5.1%, pt-6f3a7fc59b261c24 +10.2%,
+    pt-b527babfa5f81020 +6.2%, the rest 1.9% to 3.2%).
+  - Not measured against the pin: no route here exists in the pin (it always traces the centre).
+- Difftests moved: ten calls that built before still build, and now carry `owed=FoldUnproved`
+  (fillets_count: 4143-fillet-notch-rim-on-bspline-ramp#3,
+  report-drafted-peg-front-and-concave-rounds-together-r2#5,
+  report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5,
+  report-fillet-edge-tangent-at-one-end-into-cylinder#3,
+  report-peg-front-and-concave-rounds-together-r5#5,
+  report-peg-front-round-then-concave-round-r2#3; fillets_pin_tests_count: pt-6f3a7fc59b261c24#0,
+  pt-8aafe5fa1bce0479#0, pt-b527babfa5f81020#0; fillets_bt_count:
+  24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9). No volume changed;
+  no call moved to the centre route or off built. (Six pin-test lines on main were already
+  stale: they read sampled where main now builds with no owed tag; left as they are.)
+- The seam at -X at r 6 (ignored test `the_round_with_the_seam_at_minus_x_at_6_does_not_stall`):
+  edge 9's pieces are proved under 1 up to t 53.02, where the box test fails even at the least
+  piece (704 pieces), and the march stalls (typed `Stalled`) at 53.063 where the rails' system
+  turns singular: the planes' tangency to the centres' path is a fold of the branch, not of φ.
+  Trial (not committed): reading "the box fails at the least piece" as the fold (the centre route)
+  moves edge 9 onto the centre curve, which builds it; the case then refuses edge 11 `TooLarge`
+  with fits 5.48 at r 6. Elsewhere the box failure at the least piece is rare (the knife-tip
+  tests: one edge each in the +X r 6 and r 3.7 runs, which still pass with it). Left to a row.
 ## extrude-join-rule-1 slice 2 as built (12-06, area-extrude-join-rule-1-2): PF2636, revolve joins by the pin's rule
 
 `scx_make::revolve_joined` (and `revolve_open`'s joins) used `cut_where_walls_part`, which kept a caller-marked joint wherever `one_wall_across` held. So collinear lines, a line or arc meeting a cubic at G2, and (with `join_arcs` off) arcs of one circle turned as one B-spline wall. The pin's Revolve (`kernel-solidcore` `build.rs` `revolved`, for `RevolveProfile::JoinFreeForm` / `JoinArcsAndFreeForm`) marks `joins_previous` only between free-form segments of one degree that `one_curve` calls one curve. It merges lines only along the axis (`merged_lines(axis_run)`, which scx's axis handling covers), and joins arcs of one circle only through `join_arcs` (`join_profile_arcs`, #18538).
