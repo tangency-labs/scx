@@ -79393,3 +79393,53 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: the route runs inside the existing `Winds` chain of
   `build::splice` (Owed::ScxRetry PF1251, recorded by `late`); no new retry. slow-downs: none.
   solidcore bugs: none. pin-shape: none.
+
+## PF2783 as built (12-06, area-subres-record-1): removed features are named and recorded
+
+- **What.** Brett's sub-resolution ruling, clause (d): a Boolean that leaves out a film
+  (a wall between two voids opened, a gap between two solids closed) or collapses a lens or
+  strip now says so. `scx_brep::op::WarningKind::FeatureRemoved { how: Removal }` names each
+  draft face left out (`Removal::{Opened, Closed, Collapsed}`), and the body records one
+  `scx_brep::op::Removed { how, area, bound }` per removed feature (`Brep::removed`,
+  `Draft::note_removed`): `area` an upper bound on the film's area (mm²), `bound` the volume
+  it can account for (mm³): area x the most its sides stood apart, the resolution's zone for
+  a film, the collapse's own width where that is larger. The list is carried through
+  `edit()`/`finish` like the other tables, and the Boolean appends `b`'s, so `scx-mass`
+  (PF2791) can read it from the result.
+- **Where.** `scx-boolean/src/removed.rs::films` asks every coincident pair of stage 4, every
+  lone piece `lies_on` put on the other side, and every strip pair (`Classes::strips`, new):
+  the cells below, in and above the film are read first (`guard::slab`, now shared with
+  `lost_sliver`), so a pair no way of reading can leave out takes no foot. Otherwise the
+  surfaces' offset is read along `a`'s normal at the shared polygons' corners and centroid,
+  a region's points, or the piece's vertices; an offset within the feet's rounding is one
+  place there. `build` names the pair's `On` pieces and records the film only where none of
+  them is kept. The lens and strip collapses (`build/lens.rs`) keep `LensDropped` /
+  `StripDropped` and also record `Removal::Collapsed` (lens: longest run length bracket x
+  tol; strip: radius x angle x height; both widened by gamma(4)).
+- **Raise.** No accuracy raise is added for a film: every film this records stood at most
+  the zone apart (wider is not one place), and a record of `None` already means within the
+  resolution stamp (docs/09). The collapses keep their existing raise where they reach
+  further than the zone.
+- **Area.** A coincident pair's polygons by the shoelace (rounding gamma(n+4) x the sum of
+  the terms' sizes) times the surface's element bound (|S_u x S_v| over the polygon's uv
+  hull, `Surface::normal_over`); a lone or strip piece by the element bound over its uv box.
+  Upper bounds, so the volume bound holds.
+- **Costs** (instructions:u, one pinned core, best of 3, `scx-boolean`'s `all` test program
+  filtered by module, test profile; main 9c178e1252 vs branch; one host):
+  `boxes_a_hair_apart` 460.3M -> 461.2M (+0.19%: the films' feet), `recipes` 47.774G ->
+  47.758G, `api_cases` 38.776G -> 38.777G, `near_records` 991.90M -> 991.92M, `pin_in_hole`
+  8.9014G -> 8.9051G (+0.04%). A Boolean whose pairs no reading leaves a film out of takes
+  only the cell reads.
+- Tests: `scx-boolean` `removed_features` (new): blocks 1e-6 and 5e-6 apart united (`Closed`,
+  area 25 and an offset pair's 15), overlapping by 1e-6 or 2e-5 apart (nothing); a tool top
+  2e-10, 1e-9 and 5e-6 under the blocks' (`PF1647`, `Opened`, area 16, volume
+  1000 - 16 (hi - lo) within the bound; 2e-10 over: nothing); a top tilted over [2e-6, 8e-6]
+  and level at 5e-6 (`Opened`, area 16, volume 452 within the bound). Each checks the
+  warning, the one record (area within 1e-9 relative, bound = area x zone) and the volume
+  against the closed form. No tests removed.
+- Left: touch and tangent closures (their area needs the contact's curvature; with
+  PF2784-2787); `scx-record` does not store `removed` (a reload loses it); ops that build a
+  fresh `Draft` drop the list; `scx-mass` reading it is PF2791.
+- retries: none. slow-downs: none (see costs; one foot per asked point only where a film can
+  be left out). sampled: none. solidcore bugs: none. pin-shape: none (the pin drops the films
+  silently; scx-only record).

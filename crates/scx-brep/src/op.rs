@@ -741,6 +741,46 @@ pub enum WarningKind {
         /// The face that takes `kept` in the run's place.
         onto: FaceId,
     },
+    /// The face was a side of a feature thinner than the resolution at every point, left out
+    /// whole (12-10 sub-resolution ruling (a), (d)): a wall between two voids opened, or a
+    /// gap between two solids closed ([`Removal`]). The face is one of the operation's own
+    /// (its draft's), not of the result. The result records the feature's area and the
+    /// bound it puts on the volume ([`Brep::removed`]).
+    FeatureRemoved {
+        /// How it was left out.
+        how: Removal,
+    },
+}
+
+/// How a feature thinner than the resolution left a result ([`Removed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Removal {
+    /// A wall between two voids, thinner than the resolution at every point, is opened: the
+    /// voids are one (a pocket's tool whose top lies a hair under the plate's top).
+    Opened,
+    /// A gap between two solids, thinner than the resolution at every point, is closed: the
+    /// solids are one (two blocks a hair apart, united).
+    Closed,
+    /// A face no wider than the edges either side of it reach is made one of them, the faces
+    /// beside it meeting along it ([`WarningKind::LensDropped`],
+    /// [`WarningKind::StripDropped`], which name it).
+    Collapsed,
+}
+
+/// A feature an operation left out as thinner than the resolution ([`Brep::removed`]): how,
+/// over how much area, and how far that may have moved the body's volume from the exact
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Removed {
+    /// How it was left out.
+    pub how: Removal,
+    /// An upper bound on its area, in mm²: of the faces either side of it, read on one.
+    pub area: f64,
+    /// An upper bound on the volume it held or left (mm³): its area times the most its
+    /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
+    /// more only where a collapse's edges reached further.
+    pub bound: f64,
 }
 
 /// One [`WarningKind::Sampled`] warning per edge or vertex of `body` that carries a Sampled
