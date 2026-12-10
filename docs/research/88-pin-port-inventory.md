@@ -80400,5 +80400,12 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
   `a_concave_round_away_from_the_carried_one_keeps_it` (F1 at the truth, the rim control,
   bit-equal on a repeat; the plate alone in either order at `plate_front`). No test removed.
 - retries: none (the two routes are chosen from the plan's bends before anything is built;
-  a failing Boolean refuses `Swallowed`). slow-downs: COST_LINE. sampled: none. solidcore
+  a failing Boolean refuses `Swallowed`). slow-downs: F1's op (one call per process, op run minus
+  body-only run, best of 3, instructions:u on one pinned core, the test profile with debug
+  assertions on) 124.0M against main's drop 62.7M (1.98x): one blend alone and two
+  Booleans, where main dropped the edge (`// perf:` at the site); the rim control 142.6M
+  against main's 96.7M (1.47x) and slice 1's 149.3M (its route
+  unchanged). Slice 1 refused F1 at 63.3M. The pin's op on F1 not measured
+  (no pin recorder case; it drops the edge as main does). Convex plans take slice 1's code
+  unchanged (one Boolean). sampled: none. solidcore
   bugs: none new (docs/12 `overflowed-round-drops-an-asked-edge`). pin-shape: none.

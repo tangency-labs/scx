@@ -5125,7 +5125,8 @@ fn carry_swallowed(
         // perf: one more blend and one Boolean per swallowed edge (two with a concave round
         // in the plan), where main dropped the edge (PF2798): the 20 mm cube's R21 with two
         // R5 uprights costs 149.2M instructions:u for the op, main's drop 66.3M (2.25x), the
-        // pin's drop 150.1M (0.99x)
+        // pin's drop 150.1M (0.99x); ib-review-1's F1 (a concave boss root beside, two
+        // Booleans) 124.0M, main's drop 62.7M (1.98x)
         let alone = match blend_once(body, &one, &rules, cx) {
             Ok(b) => b,
             Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => return Err(e),
