@@ -664,9 +664,8 @@ fn arc_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
 /// (`arc_wedge`, the ruling and the arc, or all three links), at the pin's volumes (pin
 /// ba1011fe0d, `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid.
 /// None of these leaves the cone. The pin's equal chamfers 1.45, 1.5 and 1.55 on these chains
-/// leave it over the far side and are trimmed at their creases (`trim_sheet_into`); scx
-/// refuses them (`ConeWall`: `cone_wall` takes one link): row PF2558, to come through
-/// `crease_sheet` (the pin's route) once PF101's steps 4-6 land.
+/// leave it over the far side and are trimmed at their creases (`trim_sheet_into`): row
+/// PF2558, `a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases`.
 #[test]
 fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
     let doc = Document::default();
@@ -726,6 +725,71 @@ fn blends_on_a_chain_from_a_cone_wall_ruling_take_the_pin_s_volumes() {
         assert!(
             (v - pin).abs() < 1e-9 * before,
             "{what}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// Row PF2558 (cone-wall-chain-1): equal chamfers 1.45, 1.5 and 1.55 on `arc_wedge`'s three
+/// links (the ruling, the arc and the upright) leave the cone over its far side (the plane
+/// at 0.4 rad) by the chain's start: the cone wall over a chain, which the pin trims at its
+/// creases (`trim_sheet_into`, `cliff_overflow` set). Here by the same route
+/// (`crease_sheet::sheet_trim`): the sheet traced past the faces, its pieces in the material
+/// kept, their free edges imprinted on the faces they lie on (the far side among them), the
+/// faces between taken off, the pieces sewn in. At the pin's volumes (pin ba1011fe0d,
+/// `blend` with every SolidCraft fix, all valid there) within 1e-9 relative, Solid under the
+/// full check.
+#[test]
+fn a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases() {
+    let doc = Document::default();
+    let (body, edges) = arc_wedge(doc);
+    let volume = |b: &Brep| {
+        scx_mass::volume(
+            b,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let before = volume(&body);
+    for (d, pin) in [
+        (1.45, 83.620_567_186_233),
+        (1.5, 82.151_436_122_785),
+        (1.55, 80.597_403_609_715),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d}: {report:?}");
+        // nothing found; at 1.45 the rail on the cone crosses the far side 0.04 above the
+        // bottom, and the full check leaves the sliver of cone face there against the chamfer
+        // undecided at that tip (one pair, `SsiRefused`; row PF2629), which 1.5 and 1.55
+        // decide
+        assert!(report.list.is_empty(), "{d}: {report:?}");
+        assert!(
+            report.undecided.is_empty()
+                || (d == 1.45
+                    && matches!(
+                        report.undecided.as_slice(),
+                        [scx_check::Undecided::SsiRefused { .. }]
+                    )),
+            "{d}: {report:?}"
+        );
+        let v = volume(&done);
+        assert!(
+            (v - pin).abs() < 1e-9 * before,
+            "{d}: {v} against the pin's {pin}"
         );
     }
 }
