@@ -69,7 +69,10 @@
 //! **The face (`PT67g'b2`).** The bicubically blended Coons patch in homogeneous
 //! coordinates of the four sides and their ribbons ([`algebra::coons`]), each ribbon in
 //! the span of its side, the side's derivative and the neighbour's transversal field: the
-//! round's own `S_u` along the side (exact), `T`'s in-plane normal to the conic. The
+//! round's own `S_u` along the side (exact), `T`'s in-plane normal to the conic. A net
+//! round's `S_u` is the round's to the net's accuracy only, so at its mate, where the conic
+//! leaves along the round's rail, the field's end is turned onto the conic's tangent (row
+//! `PF2738`, [`end_along`]). The
 //! ribbons meet the adjacent sides at the corners ([`algebra::first_order`]) and their
 //! twists agree ([`algebra::twists`], within `1e-8` of the corner's size), so the patch
 //! meets each neighbour G1 along the whole side, exact to rounding. The pin builds its
@@ -475,8 +478,8 @@ pub(crate) fn corner(
         )
     };
     let side_k = image_of(&srf_k, &pc_k).map_err(patch)?;
-    let side_a = image_of(&srf_a, &pc_a).map_err(patch)?;
-    let side_b = image_of(&srf_b, &pc_b).map_err(patch)?;
+    let mut side_a = image_of(&srf_a, &pc_a).map_err(patch)?;
+    let mut side_b = image_of(&srf_b, &pc_b).map_err(patch)?;
     let (conic, across) = match &top_chart {
         TChart::Plane(p) => {
             let lift = |q: Point2| {
@@ -491,6 +494,25 @@ pub(crate) fn corner(
         TChart::Turn(c) => side_on(&c.srf, &side_t, [1.0, 1.0]).map_err(patch)?,
         TChart::Own(c) => side_on(&c.srf, &side_t, c.metric).map_err(patch)?,
     };
+    // (row `PF2738`) a net round's side meets the side on `T` at its mate, which leaves there
+    // along the round's rail ([`net_mate`], the pin's incoming rail tangent): the round's own
+    // `S_u` at that foot. The side's field read off the net is the net's `S_u` instead, off the
+    // rail by the net's accuracy (2e-8 rad on a cubic wall's top round, past the first-order
+    // bound), so its end there is turned onto the side on `T`'s tangent ([`end_along`]); the
+    // pin's fill reads no field
+    if !pin {
+        let net = |all: &mut [Vec<BlendFace>], i: usize| {
+            Ok::<_, CornerError>(face_at(all, x_of(&xs, i)?)?.exact.is_none())
+        };
+        if net(all, a)? {
+            let along = tangent(&conic, 1.0).map_err(patch)?;
+            side_a.1 = end_along(&side_a.0, &side_a.1, 1, along).map_err(patch)?;
+        }
+        if net(all, b)? {
+            let along = tangent(&conic, 0.0).map_err(patch)?;
+            side_b.1 = end_along(&side_b.0, &side_b.1, 1, along).map_err(patch)?;
+        }
+    }
     let size = 1.0
         + points
             .iter()
@@ -1241,6 +1263,51 @@ fn tangent(c: &Crv, t: f64) -> Result<Vec3, MixedStep> {
         algebra::eval(c, t)?,
         algebra::crv_deriv_at(c, t, 1)?,
     ))
+}
+
+/// The transversal field `dir` of the side `c` (both over `[0, 1]`) with its value at end `e`
+/// turned onto `along`, the tangent there of the neighbouring side (row `PF2738`). Taken
+/// modulo `c` (a ribbon `alpha c + beta c' + gamma D` sees `D` only so), the field's direction
+/// there `D - (D_w / c_w) c` keeps its length and sense and is turned onto `along`; the change
+/// `delta` is added as `delta h(u)` with `h` the cubic `3u^2 - 2u^3` from that end (`1 - h` at
+/// `u = 0`): 0 with zero derivative at the other end, zero derivative at this one, so the
+/// field's other end and both ends' derivatives (the twists' `D'`) are as they were. Along
+/// the side the field moves by at most `|delta|`, the angle it is turned through.
+///
+/// # Errors
+///
+/// [`MixedStep::SideLeavesTangentPlane`] where the field there is square to `along` (or not
+/// finite): it does not lie near the neighbour's tangent at all; [`MixedStep::Table`] for a
+/// field not over `[0, 1]`.
+fn end_along(c: &Crv, dir: &Crv, e: usize, along: Vec3) -> Result<Crv, MixedStep> {
+    if dir.brk.first() != Some(&0.0) || dir.brk.last() != Some(&1.0) {
+        return Err(MixedStep::Table);
+    }
+    let t = e as f64;
+    let (p, d) = (algebra::eval(c, t)?, algebra::eval(dir, t)?);
+    let k = d[3] / p[3];
+    let own = Vec3::new(d[0] - k * p[0], d[1] - k * p[1], d[2] - k * p[2]);
+    let along = unit(along).ok_or(MixedStep::SideLeavesTangentPlane)?;
+    let s = own.dot(along);
+    if !s.is_finite() || s == 0.0 {
+        return Err(MixedStep::SideLeavesTangentPlane);
+    }
+    let delta = algebra::dir(along * (own.length() * s.signum()) - own);
+    let zero = algebra::dir(Vec3::splat(0.0));
+    let step = if e == 0 {
+        vec![delta, delta, zero, zero]
+    } else {
+        vec![zero, zero, delta, delta]
+    };
+    algebra::sum(
+        dir,
+        &Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![step],
+        },
+        1.0,
+        1.0,
+    )
 }
 
 /// The polynomial uv curve over `[0, 1]` with Bezier control points `pts` (`None` for fewer
@@ -2687,6 +2754,93 @@ mod tests {
         assert!(d0.cross(tangent(&c, 1e-5)).length() < 1e-4 * d0.length());
         // parallel rails: no interpolant
         assert!(interpolant(s, e, Vec2::new(0.0, 1.0), Vec2::new(0.0, 1.0)).is_none());
+    }
+
+    /// Row `PF2738`: a net round's side whose field at its mate is off the neighbouring side's
+    /// tangent by `2e-8` rad (a cubic wall's top round, the net's `S_u` against its exact
+    /// rail) fails the first-order condition by more than its bound; the field turned onto
+    /// that tangent ([`end_along`]) meets it to rounding, keeps its length and sense there,
+    /// and leaves the other end and both ends' derivatives as they were.
+    #[test]
+    fn a_net_sides_field_is_turned_onto_its_neighbours_tangent_at_the_mate() {
+        // a rational side (end weights 1) and a rational field with weight terms
+        let c = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![
+                algebra::point(Point3::new(5.0, 1.0, 0.3), 1.0),
+                algebra::point(Point3::new(5.3, 1.5, 0.0), 0.8),
+                algebra::point(Point3::new(5.5, 2.0, -0.5), 1.0),
+            ]],
+        };
+        let field = |d1: Vec3| Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![
+                [-0.05, 0.98, 0.0, 0.01],
+                [-0.06, 0.99, 0.1, -0.02],
+                [-0.07, 1.0, 0.05, 0.03],
+                [d1.x, d1.y, d1.z, 0.02],
+            ]],
+        };
+        let at1 = algebra::eval(&c, 1.0).unwrap();
+        // the field's direction at u = 1 modulo the side, and the neighbour's tangent
+        // 2e-8 rad from it about the side's own tangent there
+        let d1 = Vec3::new(-0.078, 0.996, 0.0);
+        let own = |f: &Crv, t: f64| {
+            let (p, d) = (algebra::eval(&c, t).unwrap(), algebra::eval(f, t).unwrap());
+            let k = d[3] / p[3];
+            Vec3::new(d[0] - k * p[0], d[1] - k * p[1], d[2] - k * p[2])
+        };
+        let e = own(&field(d1), 1.0);
+        let axis = super::tangent(&c, 1.0).unwrap();
+        let turn = unit(axis.cross(e)).unwrap();
+        let along = unit(e).unwrap() + turn * 2e-8;
+        let size = 8.48;
+        // the neighbour's homogeneous derivative: along its tangent, with a weight term
+        let target = algebra::add(algebra::dir(along * 2.7), algebra::mul(at1, 0.3));
+        let first = |f: &Crv| {
+            let mut s = Side {
+                c: c.clone(),
+                dir: f.clone(),
+                ..Side::default()
+            };
+            algebra::side_ends(&mut s).unwrap();
+            algebra::first_order(&mut s, 1, target, size)
+        };
+        assert!(
+            first(&field(d1)).is_err(),
+            "the net's field is off by more than the bound"
+        );
+        let turned = end_along(&c, &field(d1), 1, along).unwrap();
+        first(&turned).unwrap();
+        let got = own(&turned, 1.0);
+        assert!(got.cross(unit(along).unwrap()).length() <= 1e-15 * got.length());
+        assert!((got.length() - e.length()).abs() <= 1e-15 * e.length());
+        assert!(got.dot(e) > 0.0);
+        // the other end and both ends' derivatives as they were
+        let before = field(d1);
+        let near = |a: algebra::V4, b: algebra::V4| {
+            a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= 1e-15)
+        };
+        assert!(near(
+            algebra::eval(&turned, 0.0).unwrap(),
+            algebra::eval(&before, 0.0).unwrap()
+        ));
+        for t in [0.0, 1.0] {
+            assert!(near(
+                algebra::crv_deriv_at(&turned, t, 1).unwrap(),
+                algebra::crv_deriv_at(&before, t, 1).unwrap()
+            ));
+        }
+        // a field with no part along the neighbour's tangent there (here none at all) is not
+        // turned
+        let mut flat = field(d1);
+        if let Some(q) = flat.seg.first_mut().and_then(|s| s.last_mut()) {
+            *q = algebra::mul(at1, 0.02);
+        }
+        assert_eq!(
+            end_along(&c, &flat, 1, along).err(),
+            Some(MixedStep::SideLeavesTangentPlane)
+        );
     }
 
     #[test]

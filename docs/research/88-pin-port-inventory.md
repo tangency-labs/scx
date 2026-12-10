@@ -79491,6 +79491,48 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
 
+## nxn-exact port slice 1 as built (12-06, nxn-exact-1): PF2738, a net round side's field at its mate
+
+- Cases: the concave N x N corner on a NURBS `T` (`cubic_wall`, bulge 0.8, `K` 1.0) and on the drafted spline wall
+  (draft 0, `K` 0.3), refused `Patch { SideLeavesTangentPlane }` since the Taylor nets (PF2589, loft-foot-round-4).
+- Cause, re-checked on main 9c178e125: of the exact fill's eight first-order conditions only `A`'s side at its mate
+  `ta` (side 3, end 1) failed, residual 9.57e-9 against the bound 8.48e-9 (1e-9 of the corner's size; draft 0:
+  2.35e-8 against 8.46e-9). There the side on `T` leaves along `A`'s rail (`net_mate`, the pin's incoming rail
+  tangent), and on an extruded wall that rail is the spine's exact copy (PF1126). `A`'s field is read off its net
+  (`image_of`, the net's `S_u`), which is off the rail by the net's accuracy: 2.0e-8 rad in the plane of `T`. Every
+  other condition holds to 1e-12 or better on both bodies.
+- Fix: `end_along` (scx-blend `mixed/concave_nxn.rs`) turns a net round's field end at its mate onto the side on
+  `T`'s tangent there, the round's own `S_u` at that foot (the definition: the round meets `T` along its rail).
+  The field's direction there, modulo the side (`D - (D_w / c_w) c`, all the ribbon sees), keeps its length and
+  sense; the change is added as a smoothstep `3u^2 - 2u^3` from that end, so the other end and both ends'
+  derivatives (the twists' `D'`) are as they were, and the field moves along the side by at most the angle turned
+  (2e-8 rad here). An analytic round's field is exact and is left alone; the pin's fill (`pin_fill`) reads no field.
+  The bound is not raised: the residual is now 1e-16 to 2e-15 at every condition of both bodies.
+- The patch is now G1 to `T` exactly at `ta` and to `A`'s net within the net's own angle to `T` there (2e-8 rad):
+  the net is tangent to `T` only to its accuracy, so no patch can be G1 to both exactly.
+- Results: NURBS `T` bulge 0.8 `K` 1.0 builds, 930.7766808968 against the pin's 930.770850683616 (6.3e-6, inside
+  the `CornerVolume::Pin` 1e-5; its siblings are 4.3e-6 and 4.1e-6 off: the corner face's interior, PF1716).
+  Drafted wall draft 0 `K` 0.3 builds, 1004.6143483891 against the pin's 1004.612378459868 (2.0e-6, inside 5e-6),
+  Solid, no finding in Import. The other three NURBS-`T` cases and draft -0.05 pass their asserts as before (on
+  main their first-order residuals at the mates were 1e-16 to 4.1e-9, inside the bound, so their fields now turn by
+  as much); bulge 2 `K` 1.0, which asserts scx's own volume 984.897302706, gives 984.897302704105 (1.9e-12). Their
+  volumes were not otherwise compared with main's.
+- Tests: `concave_nxn::tests::a_net_sides_field_is_turned_onto_its_neighbours_tangent_at_the_mate` (new: a field
+  2e-8 rad off fails `first_order`, turned it passes; length, sense, the other end and both derivatives kept; a field
+  with no part along the tangent is refused). `a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route` and
+  `a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters`: the PF2738 refusal expectations are
+  dropped, both cases assert the pin's volume as their siblings do. None removed. No pin test: the exact fill and
+  `first_order` at this corner are scx's (the pin's `sm_MxFirstOrder` has no test, and its concave N x N corner is
+  `corner_blend_4`). All 20 `concave` difftests pass.
+- Cost (instructions:u, one pinned core, best of 3, whole blend op: run minus body-only run; scx test profile with
+  debug assertions, the pin's probe release, ba1011fe0d, same host): NURBS `T` `K` 1.0 main 151.71G (refused) ->
+  185.68G (built), pin 132.75G (1.40x); draft 0 `K` 0.3 main 146.37G (refused) -> 154.61G (built), pin 85.31G
+  (1.81x); NURBS `T` `K` 0.3 (built on both) 154.193G -> 154.195G (+2.4M, +0.002%: `end_along`), pin 82.32G (1.87x
+  on main already).
+- Mapping: none (an scx route). No ledger keys moved.
+- sampled: none. retries: none. slow-downs: +0.002% on a built corner (`end_along`'s evaluations and one curve sum);
+  the draft 0 case at 1.81x the pin and its `K` 0.3 sibling at 1.87x (pre-existing, test profile against release).
+  solidcore bugs: none. pin-shape: none.
 ## PF2776 as built (12-06, area-plane-cyl-1): a plane a hair off square to a cylinder cuts its circle in the plane
 
 - **Cause (PF2683).** `scx-ssi` `section::cylinder` answers a plane square to a cylinder's
