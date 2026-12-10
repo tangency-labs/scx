@@ -10,7 +10,9 @@
 use core::fmt;
 
 use scx_bodyq::BodyqError;
-use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull};
+use scx_brep::{
+    Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
+};
 use scx_curve::CurveError;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -89,6 +91,16 @@ pub enum LocalRefusal {
     Fans(FanRefusal),
     /// An edge the split cannot take ([`crate::split_edge`]).
     EdgeEdit(EdgeEditRefusal),
+    /// A pick of a [`crate::defeature`] feature that an earlier feature of the same call took
+    /// away (a loop edge) or joined to a face this feature is not named by: nothing the
+    /// feature names takes its place alone, so it is neither dropped nor taken off past what
+    /// was asked (docs/07 §12, PF2799).
+    PickTaken {
+        /// The feature, by its index in the call's list.
+        feature: usize,
+        /// The pick, by its id in the body the call was given.
+        pick: Entity,
+    },
 }
 
 /// Valid input this build cannot do.
@@ -329,6 +341,10 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::NoFace(face)) => {
                 write!(f, "{face}: not a face of the body")
             }
+            Self::Refused(LocalRefusal::PickTaken { feature, pick }) => write!(
+                f,
+                "feature {feature}: {pick} was taken by an earlier feature of the same call"
+            ),
             Self::Refused(LocalRefusal::NoEdge(_)) => {
                 f.write_str("an edge named is not the body's")
             }
