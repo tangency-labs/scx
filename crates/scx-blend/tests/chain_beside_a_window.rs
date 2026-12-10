@@ -589,6 +589,8 @@ fn the_kept_sheet_s_free_edges_lie_on_the_faces_named() {
                     "{c:?}"
                 );
             }
+            // both ends have an end face: no section end
+            scx_blend::Lies::Section(v) => panic!("{e:?} on a section end at {v:?}"),
         }
     }
     assert_eq!(past, 1);

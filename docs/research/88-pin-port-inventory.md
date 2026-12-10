@@ -75266,6 +75266,52 @@ a Defect wrapping a typed refusal; reported to the coordinator, not changed here
 
 sampled: none. retries: none. slow-downs: +0.004% on the C1 draft (above). solidcore bugs: none.
 pin-shape: none.
+
+
+## cone-wall-chain-2 slice 2 as built (12-06, area-cone-wall-chain-2-2): PF2558, the 2-link chain ending at a section end
+
+**Case.** Equal chamfers 1.45, 1.5 and 1.55 on `arc_wedge`'s first two links (the ruling and the arc). The
+arc's edge runs on tangentially into the upright's, where the torus face meets the cylinder, and the upright is
+not asked. The plan calls that end `EndKind::AtSmooth`. The pin cuts it as a section end in its cliff overflow
+(WR-674: `runs_on_past_fillet`, then `note_open_end(.., section = true)`, `fillet_cliff_overflow::section_end`,
+`section_edge`, `section_end_face`): the plane through the vertex square to the edge, closed by the flat face
+from the section to the vertex. Creases with the cylinder are dropped as Touching (`cut_fillet_at_open_end`).
+Before, `crease_sheet` refused the case, because that end has no end face (`end_face_plane` None at the
+torus/cylinder vertex). An earlier draft ran the sheet on past the vertex and gave the 3-link volume, which is
+wrong.
+
+**Here** (`crease_sheet.rs`, the same route as slice 1). At an `AtSmooth` end, the sheet's end is
+`EndBy::Section(v)`: a `Cut` through the vertex along the edge's tangent there (`section_at`), used as one more
+plane tool of the split, like an end face's plane. The faces at that vertex are held out of the walls: the sheet
+only touches them there, the pin's dropped Touching section (the cylinder's tangent touch was an `SsiPair
+Unresolved`). A free edge cut by that plane alone, or a sheet section of its own lying on it (here the piece
+boundary where the rail swaps onto the cylinder), is `Lies::Section(v)`. When sewing, the supports at the vertex
+are first split by the plane (`CreaseSheet::sectioned`). Their edges on the plane, whether cut there or there
+before (the torus/cylinder seam), join the imprint's barrier edges, so the take-off stops at the section. The
+flat face closing the lamina (`Inside::section_face`, the pin's `section_end_face`) is one open face on the
+plane, bounded by the lamina's section edge and the two support edges from its ends to the vertex. Those are
+the body's own curves, so the stitch joins them exactly. It is stitched in with the lamina.
+
+**Truth.** scx volumes 89.112481422466 / 88.113873509477 / 87.057470453090 against the pin's 89.112481409796 /
+88.113873496501 / 87.057470433576 (within 2e-8 absolute, 2.3e-10 relative). Solid under `Scope::Full`. The
+3-link volumes are unchanged.
+
+**Known difference.** The plane splits the planar support along its whole line through the vertex, so past
+rail A the result keeps an edge between two coplanar pieces of that face. The pin's Boolean leaves one face
+there. The volume and the Full check are unaffected. It is a follow-up (merge the coplanar pieces, or split
+only from the vertex to the rail).
+
+**Tests.** `cone_wall::a_chamfer_on_a_chain_from_a_cone_wall_ruling_past_the_far_side_is_trimmed_at_its_creases`
+now also runs the three 2-link sizes against the pin's volumes, Solid under the full check. In
+`chain_beside_a_window` a `Lies::Section` arm panics; that case has no section end. None removed.
+
+**Cost (instructions:u, op alone, release, best of 3, one host; pin as slice 1).** 2-link 1.45 / 1.5 / 1.55: refused
+on main (7,291M / 7,834M / 9,467M), now built at 9,071M / 9,640M / 12,097M against the pin's 4,296M / 4,274M /
+4,369M (2.1x / 2.3x / 2.8x). The 3-link 1.5 case costs 5,780M, as in slice 1. Under SD300's ruling these are
+slow-downs of built cases, so they do not block the merge. They are recorded on SD300.
+
+sampled: none. retries: none. slow-downs: the 2-link cases above (new builds, 2.1-2.8x the pin; on SD300).
+solidcore bugs: none. pin-shape: none (scx's lamina route; the pin's region Boolean is not ported here).
 ## helix-net-cost-1 slice 1 as built (12-06, area-helix-net-cost-1-1): PF1730, rows of one helix proved by the phased map
 
 No pin function maps (the pin's `classify_edge_interval` / `curve_piece_runs_along_edge` are
