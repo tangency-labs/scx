@@ -75,10 +75,105 @@ pub(crate) struct Found {
     pub(crate) touches: Vec<VanishingTouch>,
 }
 
-/// The reach of a recorded accuracy: finish's rule.
+/// What a record states, in mm: its accuracy as given, and the zone where there is none
+/// (row `PF2744`). The one reading of an entity's record in the check: an edge, a vertex or
+/// a use with no record lies within the body's resolution (`scx_brep::Edge::accuracy`), not
+/// on its geometry exactly, so `None` is never read as 0. A proof that bounds a distance by
+/// records reads them so ([`trim_bound`]); an allowance floors them at the zone too
+/// ([`reach`]).
+pub(crate) fn stated(recorded: Option<&Recorded>, zone: f64) -> f64 {
+    recorded.map_or(zone, |r| r.acc.length().mm())
+}
+
+/// The reach of a recorded accuracy: finish's rule, [`stated`] and at least the zone.
 pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
-    let zone = res.zone().mm();
-    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
+    reach_mm(recorded, res.zone().mm())
+}
+
+/// [`reach`] with the zone in mm, for readers handed the zone alone.
+pub(crate) fn reach_mm(recorded: Option<&Recorded>, zone: f64) -> f64 {
+    stated(recorded, zone).max(zone)
+}
+
+/// A bound, in mm, on how far use `u`'s trim (its pcurve's image) lies from its edge's
+/// curve at the same parameter, from the `records` a reader takes to hold that distance.
+/// Where all are recorded, their largest. Where one is not (it lies within the zone, not
+/// exactly: row `PF2744`), the records' largest no longer bounds the distance, so the lift
+/// is measured ([`lift`]), the smaller of it and the largest [`stated`] is the certified
+/// bound, and the records' largest is kept where it is already at least that: any value
+/// past a bound is one too, and a band laid at the records' width keeps the reach it had
+/// (rig 1207's corner rims, 26766's shell corner). The measure is decided up front by the
+/// records alone, not after a failure. `None` where the bound is not finite.
+// perf: one lift search per use where a record is missing, at every banded edge, edge ball
+// and half-space rim with an unrecorded term (most made bodies). scx-check's integration
+// tests +2.5% instructions in all, the NURBS twins and the tilted cylinders' caps the most
+// (docs/research/88 "edge-acc-1 slice 1").
+pub(crate) fn trim_bound<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+) -> Option<f64> {
+    let (given, most, unrecorded) =
+        records
+            .into_iter()
+            .fold((0.0f64, 0.0f64, false), |(g, m, none), r| {
+                let given = r.map_or(0.0, |r| r.acc.length().mm());
+                (g.max(given), m.max(stated(r, zone)), none || r.is_none())
+            });
+    let b = if unrecorded {
+        given.max(lift(u, zone).map_or(most, |g| g.min(most)))
+    } else {
+        most
+    };
+    Some(b).filter(|b| b.is_finite())
+}
+
+/// How much work [`lift`] may spend on one use: a bound on the work, not a tolerance.
+const LIFT_WORK: u64 = 100_000;
+
+/// The share of the zone [`lift`] narrows its bracket to: a choice of method (the bound
+/// holds at any width), not a tolerance. A lift within a quarter of the zone leaves a band's
+/// least bound, `2 acc + acc'` (`band::least_of`), at three quarters of it, under the
+/// allowance. A thousandth of the zone cost up to four times the check of a NURBS pair for no
+/// verdict gained (docs/research/88 "edge-acc-1 slice 1").
+const LIFT_WIDTH: f64 = 0.25;
+
+/// A certified bound, in mm, on how far use `u`'s pcurve image lies from its edge's curve at
+/// the same parameter (the lift [`run`] proves within the use's reach), searched until its
+/// bracket is [`LIFT_WIDTH`] of the zone wide: where a proof needs the distance and the body
+/// states only that it is within the zone ([`trim_bound`]). A collapsed edge's use is
+/// measured against its point. `None` for a curve edge's use with no pcurve, or a search
+/// that does not end in its work.
+pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
+    let mut budget = Budget::new(LIFT_WORK);
+    let stop = Stop::new();
+    let surface = u.face().surface();
+    let r = match u.edge().shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                return None;
+            };
+            scx_surface::pcurve_edge_gap(
+                surface,
+                pc,
+                curve,
+                interval,
+                Aim::Width(LIFT_WIDTH * zone),
+                &mut budget,
+                &stop,
+            )
+        }
+        // A collapsed edge's use against its point, decided at the same width.
+        EdgeShape::Collapsed => lift_gap(
+            surface,
+            lift_of(u),
+            Target::Point(u.edge().start().point()),
+            LIFT_WIDTH * zone,
+            &mut budget,
+            &stop,
+        ),
+    };
+    Some(r.ok()?.upper()).filter(|b| b.is_finite())
 }
 
 /// Every gap of `body`, the edges sharing what is left of `budget`.

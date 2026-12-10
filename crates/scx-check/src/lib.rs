@@ -836,9 +836,7 @@ fn leavings_where(
     };
     let s = 0.5 * (interval.min() + interval.max());
     let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
-    let rho = edge
-        .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    let rho = gaps::reach_mm(edge.accuracy(), zone);
     let mut fins = Vec::with_capacity(edge.fins().len());
     for u in edge.uses().filter(|u| keep(u.face().id())) {
         let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {

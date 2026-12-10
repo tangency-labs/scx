@@ -24,8 +24,11 @@
 //!
 //! A common point `p` in the ball lies on `B`, so `d(p) <= eps`, so on `A` within `x` of a
 //! point `X` of a pcurve of `A`'s. `A` has no seam (a seam's pcurves are no boundary). `X` on
-//! an edge with a curve lies within that edge's recorded accuracy of it; on an edge collapsed
-//! to `V` (the apex side), within that edge's accuracy of `V`, which is within the vertex's
+//! an edge with a curve lies within that edge's recorded accuracy of it, or where it has none
+//! (it is then within the zone, not exact) within the use's lift measured against it (row
+//! `PF2744`, `gaps::trim_bound`); on an edge collapsed
+//! to `V` (the apex side), within that edge's accuracy of `V` (with no record, its use's lift
+//! measured against `V`), which is within the vertex's
 //! gap of an end of a boundary edge of either face. So `p` scores at most `x` plus the larger
 //! of those (`cross` module doc, "Depth" and "Shared corners"): the ball's bound, which must
 //! be within the allowance. `eps` is a quarter of the room the allowance leaves past those
@@ -52,6 +55,7 @@ use scx_surface::{Surface, one_period};
 
 use super::{Local, iv};
 use crate::cross::{as_asked, box_lower, seam};
+use crate::gaps::trim_bound;
 
 /// The most cells either face is cut into before the corner is left open: a bound on the
 /// work, not a tolerance.
@@ -64,7 +68,7 @@ const HALVINGS: u32 = 60;
 /// What the half-space route proves at `vertex` (at `v`, edge-end gap `gap`) for `faces`
 /// read as `surfaces`, face `k` the one singular at its foot, over a ball of radius `r`
 /// (module doc): [`Local::Ball`] with the bound every common point in it scores within, else
-/// [`Local::Open`].
+/// [`Local::Open`]. `zone` is the body's resolution, which an edge with no record is within.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn local(
     faces: [Face<'_>; 2],
@@ -75,8 +79,9 @@ pub(super) fn local(
     gap: f64,
     allowed: f64,
     r: f64,
+    zone: f64,
 ) -> Local {
-    proved(faces, surfaces, k, vertex, v, gap, allowed, r)
+    proved(faces, surfaces, k, vertex, v, gap, allowed, r, zone)
         .map_or(Local::Open, |inner| Local::Ball { at: v, r, inner })
 }
 
@@ -91,6 +96,7 @@ fn proved(
     gap: f64,
     allowed: f64,
     r: f64,
+    zone: f64,
 ) -> Option<f64> {
     let (fa, fb) = (*faces.get(k)?, *faces.get(1 - k)?);
     let (sa, sb) = (*surfaces.get(k)?, *surfaces.get(1 - k)?);
@@ -109,9 +115,9 @@ fn proved(
         if seam(e, fa) {
             return None;
         }
-        let acc = e.accuracy().map_or(Some(0.0), |x| {
-            Some(x.acc.length().mm()).filter(|b| b.is_finite())
-        })?;
+        // The trim's distance from the edge: its record, or measured where there is none
+        // (an edge with no record lies within the zone of it, not on it: row `PF2744`).
+        let acc = trim_bound(u, [e.accuracy()], zone)?;
         match e.shape() {
             EdgeShape::Curve { curve, interval } => {
                 rim = rim.max(acc);

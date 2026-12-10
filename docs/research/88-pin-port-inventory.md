@@ -78474,3 +78474,44 @@ loft shelled with both caps open, at t 2 and 1 (`Local(Defect(Surface(Undecided 
   to the intersector, which was main's only route). slow-downs: one certified gap search per
   face for a non-line given curve at a given split; lines pay one `as_line` check (figures in
   the slice report). solidcore bugs: none. pin-shape: none.
+
+## edge-acc-1 slice 1 as built (12-06, PF2744, area-edge-acc-1): an unrecorded edge is within the zone
+No pin function ported: a soundness fix in scx's own check (scx-check). No ledger keys.
+- Cause (wts-review-1): an edge, vertex or use with no record lies within the body's resolution, not on its
+  geometry (`scx_brep::Edge::accuracy`: "`None` within the body's resolution"; `gaps` proves the lift only to
+  `max(bound, zone)`). `corner::half_space` (the rim), `corner::edge_ball` (the band, and its `t.min(recorded)` cap,
+  which made a measured trim 0) and `band::laid_along` (each side's accuracy) read a missing record as 0, so their
+  proofs assumed exact trims. `fan`, `tube`, `radial`, `radial::sections`, `lib::leavings_where` and `cross::corners`
+  floored it at the zone, each with its own copy of the rule.
+- One reading, in `gaps`: `stated` (the record as given, the zone where none) for proof bounds; `reach` (also at
+  least the zone, finish's rule) for allowances. The inline copies call `reach`/`reach_mm`.
+- A plain zone floor at the proof sites was tried first: it left the shared-edge ball and most bands with no room
+  (the allowance is about the zone), failing seven scx-check tests and running the PF2436 fits on every band (one
+  test past 900 s). So where a proof's bound has a term with no record, `gaps::trim_bound` measures the use's lift
+  against its edge (`pcurve_edge_gap`), or a collapsed edge's use against its point (`lift_gap`): the smaller of
+  that and the stated bound is certified. Where the records as given (missing terms adding nothing) are already
+  at least that, they are kept: any value past a bound is one too, and taking the measure there narrowed the bands
+  of rig 1207's corner rims and 26766's shell corner (their `t_rig` tests went undecided, F7/F10 and F8/F10). So
+  the bound is raised to the measure only where the records alone fell under it. The measure is chosen by the
+  records up front, not after a failure. The search ends at a bracket a quarter of the zone wide (`LIFT_WIDTH`, a choice of
+  method: a band's least bound `2 acc + acc'` then stays at three quarters of it).
+- `cross::outside_plane` read the face's accuracy, which leaves out uses an edge's record holds and reads none as 0;
+  it now reads each use's `reach`, the bound `gaps` proves.
+- `cross::corners` took a vertex's gap from seam ends too, while scores read only `bounds`, which leaves seams out;
+  a seam's end is no boundary point, so it gives no gap now.
+- Not changed: allowance readers that already floor (they now share `reach`); `cross::records_near` and
+  `cross::pair`'s accuracies (they only grow an allowance by recorded terms on top of the zone); `knee` (needs a
+  certified record).
+- Moved: nothing. scx-check's tests, `weld_tab_slot` (scx-boolean), `weld_cap_round` (scx-make), every `t_rig`
+  test and the rig corpus (blessed, `rig_count.txt` unchanged) all as on main.
+- Tests: `cross::tests::an_unrecorded_trim_is_measured_and_a_seam_end_gives_no_corner_gap` (a made cylinder: the
+  stated and reach readings of no record are the zone, each trim's measured bound is under it, and the side/cap
+  corner's gap comes from boundary edge ends only). None removed.
+- Cost (instructions:u, one pinned core, scx-check `all` test program, test profile, base 6898bd6d2a vs head, same
+  host): whole program 447.17e9 -> 458.27e9 (+2.5%; head rebased on a later main, whose scx-check is unchanged).
+  Per test, before keeping the records' width (the band's lifts are the same calls): Up: `valid_twins_are_clean` 8.36e9 -> 10.03e9 (+20%),
+  `the_tilted_cylinders_caps_are_resolved_clean` 0.45e9 -> 0.73e9 (+61%), `a_shared_edge_tangent_to_a_boxs_side`
+  +16%, `a_thickened_loft_sheet` +1.7%. Down: r36 shell -5.0%, three twin tests -26% to -36%. At a thousandth of the
+  zone the lift cost the tilted caps +285% and the twins +95%; a quarter was taken. Declared with `// perf:` at
+  `gaps::trim_bound`.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
