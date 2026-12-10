@@ -909,6 +909,7 @@ fn helical(path: &Path) -> bool {
 /// whole turn.
 fn skin_route(
     profile: walls::Profile<'_>,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     frame: &PathFrame,
@@ -957,7 +958,7 @@ fn skin_route(
             *fit == RailFit::Stretch
         }
     };
-    skin::build(profile, plane, placed, stretch, cx)
+    skin::build(profile, joins, plane, placed, stretch, cx)
 }
 
 /// Whether [`sweep`] builds the walls of a profile carried along `path` by `frame` (once its
@@ -1114,12 +1115,10 @@ pub fn sweep_open_joined(
         None => frame,
     };
     if *frame != PathFrame::Shaped(Shape::PLAIN) {
-        if lawless_parallel(frame) && walls::Profile::Chain(profile).has_run(joins) {
-            return Err(MakeError::Unsupported(Unsupported::JoinedRun {
-                route: JoinedRoute::Along,
-            }));
-        }
-        return framed_open(profile, plane, path, frame, cx);
+        // kept parallel with no twist or scale, the pin's translated sweep joins; shape laws
+        // and rails read no joins (`sweep_controlled`)
+        let joins = if lawless_parallel(frame) { joins } else { &[] };
+        return framed_open(profile, joins, plane, path, frame, cx);
     }
     // A chain of lines on the line where its plane, holding the path's direction at the
     // start, meets the plane square to it: the same points drawn square (kc-make8).
@@ -1163,6 +1162,7 @@ pub fn sweep_open_joined(
 /// those).
 fn framed_open(
     profile: &Polycurve,
+    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     frame: &PathFrame,
@@ -1201,9 +1201,12 @@ fn framed_open(
         // station skin (5.1x; an end scale 0.93M against 4.9M, rails on the skin 0.65M
         // against 5.1M); SD59 (KC-18 item 4), as SD25 for regions.
         PathFrame::Shaped(shape) if !helical(path) => {
-            along::build(chain, plane, path, shape, (&at, &placed), *doc)
+            along::build(chain, joins, plane, path, shape, (&at, &placed), *doc)
         }
-        _ => skin_route(chain, plane, path, frame, (&at, &placed), cx),
+        _ if chain.has_run(joins) => Err(MakeError::Unsupported(Unsupported::JoinedRun {
+            route: JoinedRoute::Skin,
+        })),
+        _ => skin_route(chain, &[], plane, path, frame, (&at, &placed), cx),
     }
 }
 
@@ -1342,17 +1345,20 @@ pub fn sweep(
 /// pin, a joint joins only between free-form segments of one degree (a conic or an ellipse
 /// arc, a cubic, a Bezier); a line or an arc keeps its own plane, cylinder or torus. A run's
 /// wall is one exact surface (a ruled net along a line piece, a revolution round an arc piece,
-/// a mitre at a corner), named by each of its segments in [`SweepFaces`]. Empty `joins` is [`sweep`].
+/// a mitre at a corner, the procedural sweep of the run's B-spline on the procedural walls),
+/// named by each of its segments in [`SweepFaces`]. Empty `joins` is [`sweep`]. A plain
+/// profile reaching past an arc piece's axis joins its runs on each side of the cut; one kept
+/// parallel with no twist or scale, or carried from where it lies, joins them on the
+/// procedural walls (PF2617).
 ///
-/// The routes by shape laws (a twist, an end scale), by rails and along a helix sweep a wall
-/// per segment, as the pin's controlled sweep does.
+/// The routes by shape laws (a twist, an end scale) and by rails sweep a wall per segment,
+/// as the pin's controlled sweep does.
 ///
 /// # Errors
 ///
 /// [`sweep`]'s; [`MakeError::Loft`] for a run whose pieces are not one B-spline; and
-/// [`Unsupported::JoinedRun`] for a run on a route that does not join one yet: a plain
-/// profile reaching past an arc piece's axis ([`JoinedRoute::Bent`]) or one kept parallel
-/// with no twist or scale off the plain sweep ([`JoinedRoute::Along`]).
+/// [`Unsupported::JoinedRun`] ([`JoinedRoute::Pinched`]) for a run of a pinched region on
+/// the procedural walls, which does not join one yet.
 pub fn sweep_joined(
     profile: &Region,
     joins: &[Vec<bool>],
@@ -1451,15 +1457,14 @@ pub fn sweep_joined(
             document: doc.resolution(),
         }));
     }
-    // a plain profile off the plain walls (carried from where it lies, or along a helix) and
-    // one kept parallel: the pin joins its runs there, the procedural walls do not yet
-    if (lawless_parallel(frame) || plain) && walls::Profile::Region(profile).has_run(joins) {
-        return Err(MakeError::Unsupported(Unsupported::JoinedRun {
-            route: JoinedRoute::Along,
-        }));
-    }
-    // shape laws, rails and a helix sweep a wall per segment: the pin's controlled sweep
-    // reads no joins (`sweep_controlled`)
+    // a plain profile off the plain walls (carried from where it lies) and one kept parallel
+    // join their runs, as the pin's sweep does (PF2617); shape laws and rails sweep a wall
+    // per segment: the pin's controlled sweep reads no joins (`sweep_controlled`)
+    let joins = if lawless_parallel(frame) || plain {
+        joins
+    } else {
+        &[]
+    };
     if let Some(made) = screwed(profile, plane, path, frame, cx)? {
         return Ok(made);
     }
@@ -1469,6 +1474,7 @@ pub fn sweep_joined(
     if skinned {
         return skin_route(
             walls::Profile::Region(profile),
+            joins,
             plane,
             path,
             frame,
@@ -1484,6 +1490,7 @@ pub fn sweep_joined(
     {
         return along::build(
             walls::Profile::Region(profile),
+            joins,
             plane,
             path,
             shape,
@@ -1497,7 +1504,7 @@ pub fn sweep_joined(
     if let PathFrame::Shaped(shape) = frame
         && translated(frame, path, doc.resolution())
     {
-        return along::build_runs(profile, plane, path, shape, *doc);
+        return along::build_runs(profile, joins, plane, path, shape, *doc);
     }
     // Any other frame (rails, a corner, a closed path): one wall per
     // profile segment on the procedural sweep surface of that segment carried by `placed`,

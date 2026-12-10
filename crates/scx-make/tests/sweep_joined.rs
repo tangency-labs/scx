@@ -377,11 +377,41 @@ fn a_twisted_sweep_reads_no_joins() {
     close(volume(&w.body), area * 20.0, 1e-8);
 }
 
-/// A run kept parallel round a corner is on the procedural walls, which do not join yet:
-/// refused by name, while joins that leave no run (only lines asked) sweep as `sweep`.
+fn parallel() -> PathFrame {
+    PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    })
+}
+
+/// Kept parallel with no twist or scale (the pin's translated sweep, which joins: PF2617) up
+/// a straight line, on the procedural walls: one wall over the run, every span naming it;
+/// the volume the area times the length, as `sweep`'s.
 #[test]
-fn a_parallel_run_is_refused_by_name() {
-    let (r, _) = arch();
+fn a_parallel_run_sweeps_one_procedural_wall() {
+    let (r, s) = arch();
+    let (area, _) = area_and_x_moment(&s);
+    let route = up(20.0);
+    let a = apart(&r, &route, &parallel());
+    let w = joined(&r, &arch_joins(), &route, &parallel());
+    assert_eq!(a.body.faces().len(), 3 + 1 + 2);
+    assert_eq!(w.body.faces().len(), 1 + 1 + 2);
+    clean(&w.body, Class::Solid);
+    one_wall(&w, &[0, 1, 2]);
+    close(volume(&w.body), area * 20.0, 1e-8);
+    close(volume(&w.body), volume(&a.body), 1e-8);
+}
+
+/// Kept parallel round a corner (the pin's translate `sweep_placed`, scx's run-by-run
+/// procedural walls): one wall per path run over the profile's run, each run starting on the
+/// one before's rims. A translated section is the profile itself, so the volume is the area
+/// times the rise along the profile's normal, `A (20 + 10)`.
+#[test]
+fn a_parallel_run_round_a_corner_sweeps_one_wall_per_path_run() {
+    let (r, s) = arch();
+    let (area, _) = area_and_x_moment(&s);
     let corner = Point3::new(0.0, 0.0, 20.0);
     let route = path(&[
         Piece::Line {
@@ -393,44 +423,108 @@ fn a_parallel_run_is_refused_by_name() {
             to: corner + Vec3::new(10.0, 10.0, 10.0),
         },
     ]);
-    let frame = PathFrame::Shaped(Shape {
-        orientation: Orientation::Parallel {
-            least_crossing: 0.0,
-        },
-        ..Shape::PLAIN
-    });
-    let e = sweep_joined(
-        &r,
-        &arch_joins(),
+    let w = joined(&r, &arch_joins(), &route, &parallel());
+    assert_eq!(w.body.faces().len(), 2 * (1 + 1) + 2);
+    clean(&w.body, Class::Solid);
+    one_wall(&w, &[0, 1, 2]);
+    close(volume(&w.body), area * 30.0, 1e-8);
+    // joins that leave no run (only lines asked) sweep as `sweep`
+    let lines = joined(&r, &[vec![true, false, false, true]], &route, &parallel());
+    assert_eq!(lines.body.faces().len(), 2 * (3 + 1) + 2);
+}
+
+/// The open chain kept parallel up a line: one sheet face over the spans.
+#[test]
+fn an_open_chain_kept_parallel_sweeps_one_wall() {
+    let chain = Polycurve::new(
+        spans().iter().map(|&c| cubic(c)).collect(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let m = sweep_open_joined(
+        &chain,
+        &[false, true, true],
         &at_origin(),
+        &up(20.0),
+        &parallel(),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(m.body.faces().len(), 1);
+    clean(&m.body, Class::Sheet);
+    one_wall(&m, &[0, 1, 2]);
+}
+
+/// Along a helix the plain profile is on the skin through the stations (the pin sweeps it
+/// along the helix, joined): the run's segments go into the sections as one curve, so the
+/// skin makes one wall over the run, every span naming it; the same point set as `sweep`'s
+/// skin to the skin's sampling (Sampled, `PathSkin`), fewer faces.
+#[test]
+fn a_run_along_a_helix_skins_one_wall() {
+    let (r, _) = arch();
+    let (radius, rise) = (50.0, 2.0);
+    let route = path(&[Piece::Helix {
+        centre: Point3::new(0.0, -radius, 0.0),
+        axis: UnitVec3::X,
+        start: Point3::ORIGIN,
+        angle: 1.0,
+        rise,
+    }]);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(rise, 0.0, radius), Vec3::Y).unwrap();
+    let run = |joins: &[Vec<bool>]| {
+        sweep_joined(
+            &r,
+            joins,
+            &plane,
+            &route,
+            &plain(),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+    };
+    let a = run(&[]);
+    let w = run(&arch_joins());
+    assert_eq!(a.body.faces().len(), 3 + 1 + 2);
+    assert_eq!(w.body.faces().len(), 1 + 1 + 2);
+    one_wall(&w, &[0, 1, 2]);
+    close(volume(&w.body), volume(&a.body), 1e-6);
+}
+
+/// An open chain on the skin along a helix is lofted as one sheet through sections of
+/// segments, which do not join a run yet: refused by name rather than swept a wall per span
+/// where the pin joins.
+#[test]
+fn an_open_chain_s_run_along_a_helix_is_refused_by_name() {
+    let (radius, rise) = (50.0, 2.0);
+    let route = path(&[Piece::Helix {
+        centre: Point3::new(0.0, -radius, 0.0),
+        axis: UnitVec3::X,
+        start: Point3::ORIGIN,
+        angle: 1.0,
+        rise,
+    }]);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(rise, 0.0, radius), Vec3::Y).unwrap();
+    let chain = Polycurve::new(
+        spans().iter().map(|&c| cubic(c)).collect(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let e = sweep_open_joined(
+        &chain,
+        &[false, true, true],
+        &plane,
         &route,
-        &frame,
+        &parallel(),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err();
     assert_eq!(
         e,
         MakeError::Unsupported(Unsupported::JoinedRun {
-            route: JoinedRoute::Along
+            route: JoinedRoute::Skin
         })
     );
     assert_eq!(e.name(), "joined_run");
-    let lines = sweep_joined(
-        &r,
-        &[vec![true, false, false, true]],
-        &at_origin(),
-        &route,
-        &frame,
-        &mut PlainCx::new().cx(&doc()),
-    );
-    let a = sweep(
-        &r,
-        &at_origin(),
-        &route,
-        &frame,
-        &mut PlainCx::new().cx(&doc()),
-    );
-    assert_eq!(lines.is_ok(), a.is_ok());
 }
 
 /// An ellipse drawn as two halves is one curve (the pin joins an ellipse's rational pieces):
@@ -451,4 +545,51 @@ fn an_ellipse_in_halves_sweeps_one_wall() {
     clean(&s.body, Class::Solid);
     one_wall(&s, &[0, 1]);
     close(volume(&s.body), core::f64::consts::PI * a * b * l, 1e-9);
+}
+
+/// Past a bend's axis (PF2617, the pin's `swept_run` with `halves_across`): up 20, a quarter
+/// turn of radius 15 about `+y` and on 20 along `+x`, the arch's middle span cut by the axis
+/// at `x = 15`. The bend's sides now take the spans (their rigid images, no longer refused
+/// as a tight arc) and revolve each side's part of the run as one wall (`bent::side_joins`,
+/// unit-tested there), but the stretch's spline wall and the side's revolution, which share
+/// the section's rim, are not yet intersected (an unresolved NURBS-procedural pair at a span
+/// joint on the rim): joined or not, the sweep refuses the union there by the same typed
+/// cause, never a body with a wall per span where the pin joins.
+#[test]
+fn a_joined_run_past_a_bend_s_axis_refuses_as_the_unjoined_sweep() {
+    let (r, _) = arch();
+    let (l, rho) = (20.0, 15.0);
+    let route = path(&[
+        Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, l),
+        },
+        Piece::Arc {
+            centre: Point3::new(rho, 0.0, l),
+            axis: UnitVec3::Y,
+            start: Point3::new(0.0, 0.0, l),
+            angle: FRAC_PI_2,
+        },
+        Piece::Line {
+            from: Point3::new(rho, 0.0, l + rho),
+            to: Point3::new(rho + l, 0.0, l + rho),
+        },
+    ]);
+    let run = |joins: &[Vec<bool>]| {
+        sweep_joined(
+            &r,
+            joins,
+            &at_origin(),
+            &route,
+            &plain(),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_err()
+    };
+    let (a, w) = (run(&[]), run(&arch_joins()));
+    assert!(
+        matches!(w, MakeError::Unsupported(Unsupported::CornerJoin(_))),
+        "{w:?}"
+    );
+    assert_eq!(a.name(), w.name());
 }
