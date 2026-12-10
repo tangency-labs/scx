@@ -82,6 +82,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-notch-past-narrow-end-face`](#chamfer-notch-past-narrow-end-face): a chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, which notches the boss beyond the cut.
 - [`pocket-under-a-hair-of-top-torn-or-dropped`](#pocket-under-a-hair-of-top-torn-or-dropped): a pocket whose tool's top edge lies a hair under the plate's top is returned as a body that is neither a manifold nor touching solids, or the pocket is dropped whole.
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
+- [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 
 **Wrong intersections, projections and sections**
 
@@ -962,6 +963,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::curve_sweep`, `SweepFrame::Follow`, `profile_at_path_start`): builds all four (r 0.5: 21.2497 exact path, 20.8846 spans; r 1: 85.8628, 84.2424, each pi r^2 L cos 60 within the path's length), and `CheckLevel::All` passes on each.
 - scx: refuses `Refusal::MeetsItself` between the start and the return, on both routes (`scx_make::sweep::clear`, PF2805). Tests: `crates/scx-make/tests/sweep_along.rs` and `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_that_would_meet_itself_where_the_path_comes_back_is_refused`.
 - Evidence: research 88, "PF2805 as built" and "PF2825 as built".
+- Seen: current pin.
+
+### `oblique-skin-rounds-joint-crease`
+
+**A disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.**
+
+- Input: a disc of radius r on the plane through the path's start with normal (cos theta, sin theta, 0) (theta off square to the start tangent +x, turned about the path's binormal z), swept rigidly from where it lies (`SweepFrame::Follow`, `profile_at_path_start`) along an S-curve of two arcs of radius 5 turning 90 or 170 degrees left, then as far right, each arc as cubic spans of at most 90 degrees (the arcs' usual 4/3 tan(phi / 4) cubics); r = 0.9 x 5 cos theta, theta 50, 70, 85; also a line of 3 run on into such an arc.
+- Truth: carried rigidly by the rotation-minimising frame with its centroid on the path, the disc sweeps pi r^2 L cos theta (L the path's length), since its normal keeps its part cos theta along the tangent. The same path as lines and arcs gives that to 1e-14 on both kernels. The walls are not smooth across the joint: the carrying turn kappa B jumps with the curvature there, so a point w of the disc changes its speed by kappa B x w, which has a part along the disc's normal for a disc not square to the path. The true walls crease along the joint's section, and the exact sweep's walls meet there on an edge.
+- solidcore (ba1011fe0d, probe of `solidcraft_kernel_solidcore::sweep_point_path_with`, plain `SweepControl`): skins the joined path as one surface across the joint and rounds the crease. Volume off by -2.5e-6, -5.8e-6, -2.4e-5 (90 degrees, theta 50, 70, 85) and -1.9e-5, -4.3e-5, -1.8e-4 (170 degrees). A circle's two cubic spans turning one way (no jump) are right to 7e-8.
+- scx: cuts the skin at each joint where the curvature jumps enough for the crease to matter (`scx_paths` path_sweep `Walk::creased`, `Loft::with_corners`), and gives pi r^2 L cos theta to 3e-11 on these. Before PF2847 it rounded the crease too (-1.9e-5, -4.4e-5, -1.8e-4 at 90 degrees). Test: `crates/scx-paths/tests/path_sweep.rs`, `an_oblique_profile_is_cut_where_the_path_s_curvature_jumps`.
+- Evidence: research 88, "PF2847 as built"; the probes of cs-review-2 (12-11).
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
