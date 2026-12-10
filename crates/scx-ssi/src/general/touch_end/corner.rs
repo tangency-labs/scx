@@ -86,6 +86,8 @@ use super::{Contact, height_hessian_of, height_hessian_over};
 mod bracket;
 mod hairpin;
 
+pub(crate) use hairpin::Hairpin;
+
 /// The quadrants' sides about a corner, `u` then `v`.
 const SIDES: [[Approach; 2]; 4] = [
     [Approach::Below, Approach::Below],
@@ -559,7 +561,7 @@ impl Corner<'_> {
                     n,
                     within,
                     far,
-                    resolved: self.hairpin_resolved(from, span, far, reach, res),
+                    hairpin: self.hairpin(from, span, far, reach, res),
                 });
             }
         }
@@ -763,9 +765,10 @@ pub(crate) struct Clear {
     pub(crate) within: f64,
     /// The radius out to which the proof holds.
     pub(crate) far: f64,
-    /// The hairpin the wedge forces past `far` is resolved ([`hairpin`]): the march may
-    /// walk on past the corner across this wedge (row PF2533, ruled 12-10).
-    pub(crate) resolved: bool,
+    /// How the hairpin the wedge forces past `far` is resolved ([`hairpin`]): the march
+    /// walks on past the corner across this wedge unless it is [`Hairpin::Open`] (row
+    /// PF2533, ruled 12-10).
+    pub(crate) hairpin: Hairpin,
 }
 
 impl Clear {

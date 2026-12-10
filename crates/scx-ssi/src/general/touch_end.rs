@@ -63,7 +63,7 @@ use super::sampled::turn;
 
 mod corner;
 
-pub(crate) use corner::{Arm, Clear, Corner};
+pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).

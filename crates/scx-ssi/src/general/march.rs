@@ -154,6 +154,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -167,7 +168,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
-use super::touch_end::{self, Arm, Clear, Corner, TouchEnd};
+use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -219,6 +220,9 @@ pub(crate) struct Marched {
     /// The rim seeds whose curve only grazes a corner: the one point of it within the
     /// extents, in the caller's order of the surfaces.
     pub grazed: Vec<Touch>,
+    /// What the answer owes: [`Owed::KnotRayStrand`] where the walk went on past a crossing
+    /// corner across a wedge whose hairpin is sampled ([`Hairpin::Sampled`], row PF2533).
+    pub owed: Option<Owed>,
 }
 
 impl Marched {
@@ -759,6 +763,9 @@ struct March<'a, 'b> {
     /// for any other end): the spans beside it are bracketed there (row PF2533,
     /// [`Corner::bracket`]).
     corners: Vec<Option<(Corner<'a>, f64)>>,
+    /// The walk went on past a crossing corner across a sampled hairpin (row PF2533): the
+    /// answer owes [`Owed::KnotRayStrand`].
+    sampled_hairpin: bool,
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -797,6 +804,7 @@ impl<'a, 'b> March<'a, 'b> {
             arms: Vec::new(),
             clear: Vec::new(),
             corners: Vec::new(),
+            sampled_hairpin: false,
             budget,
             stop,
             tries: 0,
@@ -1153,6 +1161,7 @@ pub(crate) fn march(
         branches,
         nodes: out_nodes,
         grazed,
+        owed: m.sampled_hairpin.then_some(Owed::KnotRayStrand),
     })
 }
 
@@ -2229,17 +2238,26 @@ impl March<'_, '_> {
     }
 
     /// The point `p`, `dist` from touch end `t`, lies in a wedge about it proved clear of
-    /// the curve ([`Clear`]) outside the radius the proof holds from: a span from `p` to the
-    /// end crosses the wedge where no curve point lies.
-    fn pinched(&self, t: &TouchEnd, p: Point3, dist: f64) -> bool {
-        self.touch
+    /// the curve ([`Clear`]) outside the radius the proof holds from, and the hairpin the
+    /// wedge forces is not [`Hairpin::Open`]: a span from `p` to the end crosses the wedge
+    /// where no curve point lies. A [`Hairpin::Sampled`] wedge marks the answer sampled.
+    fn pinched(&mut self, t: &TouchEnd, p: Point3, dist: f64) -> bool {
+        let hairpin = self
+            .touch
             .iter()
             .position(|o| o == t)
             .and_then(|i| self.clear.get(i))
-            .is_some_and(|w| {
+            .and_then(|w| {
                 w.iter()
-                    .any(|c| c.resolved && dist > c.within && c.holds(p - t.point))
-            })
+                    .find(|c| {
+                        c.hairpin != Hairpin::Open && dist > c.within && c.holds(p - t.point)
+                    })
+                    .map(|c| c.hairpin)
+            });
+        // Owed::KnotRayStrand (ruled 12-10, fallback (c)): the walk goes on as the pin's
+        // march does where a strand by a knot ray is not proved.
+        self.sampled_hairpin |= hairpin == Some(Hairpin::Sampled);
+        hairpin.is_some()
     }
 
     /// The reach of touch end `t`'s node bound ([`node_reach`]'s cap at its point).

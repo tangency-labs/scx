@@ -11,9 +11,15 @@
 //!   nets. On a knot ray the one-sided jets differ, so a zero there cannot be shown to
 //!   belong to one strand.
 //!
-//! Where it is not resolved, the walls stay within the resolution of each other past the
-//! corner, and the branch ends at the corner (a touch at resolution). This is decided from
-//! the enclosures before the walk continues.
+//! Where a place a zero may lie comes within the resolution of a knot ray but the strands
+//! are still proved apart on an arc beyond it, the hairpin is taken as the pin's march takes
+//! it, sampled ([`Hairpin::Sampled`], ruled 12-10 fallback (c)): the pin walks on along the
+//! strand without telling which strand a zero by the ray belongs to, and the answer owes
+//! [`scx_num::cert::Owed::KnotRayStrand`].
+//!
+//! Where no arc shows the strands apart, the walls stay within the resolution of each other
+//! past the corner, and the branch ends at the corner (a touch at resolution). This is
+//! decided from the enclosures before the walk continues.
 //!
 //! Over a piece of the lobe (angles `t0` to `t1`), `f` at radius `r` is
 //! `f(0) + r L + r^2 Q / 2`, as the wedge proof reads it ([`Corner::piece`]): `L` from the
@@ -32,6 +38,18 @@ use super::{Cone, Corner, arc_box, sq};
 
 /// How finely the arcs beyond `far` are spaced: each radius is this times the last.
 const ARC_STEP: f64 = 1.189_207_115_002_721; // 2^(1/4)
+
+/// How the hairpin a clear wedge forces is resolved ([`Corner::hairpin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hairpin {
+    /// Proved: the strands apart on an arc, every possible zero before it off every knot ray.
+    Proved,
+    /// The strands proved apart on an arc, but a possible zero before it lies within the
+    /// resolution of a knot ray (module docs): the pin's walk-on, sampled.
+    Sampled,
+    /// No arc within the reach shows the strands apart: the branch ends at the corner.
+    Open,
+}
 
 /// One piece of a lobe with its enclosed terms ([`Corner::forms`]).
 struct Piece {
@@ -108,15 +126,8 @@ impl Corner<'_> {
     }
 
     /// The hairpin the clear wedge of the lobe from angle `from` through `span` forces
-    /// past radius `far` is resolved within `reach` at the resolution `res` (module docs).
-    pub(super) fn hairpin_resolved(
-        &self,
-        from: f64,
-        span: f64,
-        far: f64,
-        reach: f64,
-        res: f64,
-    ) -> bool {
+    /// past radius `far`, read within `reach` at the resolution `res` (module docs).
+    pub(super) fn hairpin(&self, from: f64, span: f64, far: f64, reach: f64, res: f64) -> Hairpin {
         let cuts = self.pieces(from, span);
         let rays: Vec<f64> = self
             .nets
@@ -126,27 +137,35 @@ impl Corner<'_> {
             .collect();
         // Shell by shell outward from `far`, each read over the boxes of its own outer
         // radius: every piece of a shell where a zero may lie is off every knot ray by more
-        // than `res`, until an arc on which the two strands are proved apart.
+        // than `res` (else the answer is sampled), until an arc on which the two strands are
+        // proved apart.
         // perf: per lobe of a clear wedge, the lobe's pieces' terms per shell (a Hessian
         // enclosure per held quadrant per piece), until the arc is found.
         let mut inner = far;
+        let mut near_ray = false;
         loop {
             let r = inner * ARC_STEP;
             if !(r < reach) {
-                return false;
+                return Hairpin::Open;
             }
             let Some(pieces): Option<Vec<Piece>> =
                 cuts.iter().map(|&(t0, t1)| self.forms(t0, t1, r)).collect()
             else {
-                return false;
+                return Hairpin::Open;
             };
-            for p in pieces.iter().filter(|p| p.sign(inner, r).is_none()) {
-                if !self.zero_free_near_rays(p.t0, p.t1, inner, r, &rays, res, SPLITS) {
-                    return false;
-                }
-            }
+            // Owed::KnotRayStrand (ruled 12-10, fallback (c)): a piece where a zero may lie
+            // within `res` of a knot ray is not told apart from the ray; the pin's march walks
+            // on there without asking, and the answer then owes that strand's proof.
+            near_ray = near_ray
+                || pieces.iter().filter(|p| p.sign(inner, r).is_none()).any(|p| {
+                    !self.zero_free_near_rays(p.t0, p.t1, inner, r, &rays, res, SPLITS)
+                });
             if apart(&pieces, r, res) {
-                return true;
+                return if near_ray {
+                    Hairpin::Sampled
+                } else {
+                    Hairpin::Proved
+                };
             }
             inner = r;
         }
