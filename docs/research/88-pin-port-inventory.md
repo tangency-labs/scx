@@ -75001,6 +75001,35 @@ closed form (the ball's section between the wall and the rim's circle, less the 
 hole's disc): r 1.5 gives 1645.118607226806716 against 1645.118607226806489, and r 1.1 gives
 1643.344112223816637 against 1643.344112223816637. The foot round together with the hole's round
 still refuses (`NotStrip`), and the hole's rim alone builds as the pin's.
+The pin's refusal is recorded as docs/12 `foot-round-over-drilled-strip-refused`.
+
+### wrong-answers-1 slice 2 as built (12-06): the law corner on a rim's seam (PF2614 case 1)
+
+SolidCraft's `a_variable_round_peaking_halfway_round_a_cone_rim_builds_at_every_height` at
+height 30 expects 5 faces; scx builds 6. The sixth is the corner ball's sphere at the rim's
+vertex, where the law (0.07, 0.14 halfway, 0.07) has its minimum. At a law minimum each side's
+characteristic circle on the corner ball leans towards its own larger balls, so the circles
+part, and the zone between them bounds the union of balls. The pin loses it because
+`find_law_corner_pieces` reads only interior knots (`i > 0 && i < last`). docs/12
+`law-corner-at-seam-zone-lost`.
+
+Truth: `scx_testkit::ball_sweep` (new): `depth` (a point against a set of balls) and
+`touch_plane` (the plane `(x - c) . c' = -r r'` of a ball's characteristic circle). The test
+checks both laws (minimum on the seam, and turned half a turn to a mid-edge minimum):
+- the sphere's centre and radius are the corner ball's;
+- each of its edges lies on one side's circle plane to 4.4e-16, and both planes hold one;
+- 81 points of the zone between the planes are inside no other ball of 19,999 along the edge, and inside the cone;
+- the zone is 6.758e-4 wide at its narrowest sampled meridian, 68 times the body's zone, so five faces would leave a gap.
+
+Mapping: pin `law_corners::find_law_corner_pieces` -> scx `scx_blend::law_split::cut`
+(replaced, unchanged; ledger note added). No kernel code changed.
+
+Tests added: `law_peak_on_cone_rim::a_law_minimum_on_a_rim_s_seam_keeps_the_corner_ball_s_zone`;
+`ball_sweep::tests::{a_constant_family_touches_square_to_its_line,
+a_growing_family_touches_behind_the_centre}`. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test only). solidcore bugs:
+law-corner-at-seam-zone-lost. pin-shape: none.
 ## node-group-2 slice 1 as built (12-06, area-node-group-2-1): PF2621, a node group reads its ring only around a proved node
 
 **Gap.** PF2516 reads a node group's ring only when no group edge reads a crossing. A node within rounding of one group edge reads no crossing there but two on the other edge, so the ring is skipped and two of its four branches are joined. Splitting the squares differently (the PF2608 anisotropic harness) exposes this on `march::the_field_path_reads_a_gap_as_the_exact_hyperbola`. Ruled 12-10 (coordinator): such a group takes its ring, neighbour splits included, only where Krawczyk on `grad g = 0` proves one critical point and the Hessian determinant is proved negative (a non-degenerate saddle). Otherwise main's read stands.
