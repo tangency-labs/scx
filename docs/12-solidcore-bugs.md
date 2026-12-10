@@ -2808,3 +2808,14 @@ Evidence: scx-make tests/drawn_profiles.rs `an_outward_lobe_extrudes_to_a_cylind
 - scx: builds both on the one-edge body (scx's own), with the pin's split-seam volumes to 1e-12. The two ends share the open turn (`runout::share_turn`).
 
 Evidence: scx-blend tests/knuckle_cap.rs `a_round_or_chamfer_on_a_knuckle_cap_circle_runs_out_on_the_leaf`; research 88, "PF2593 as built". Current pin.
+
+### `corner-takes-upright-internal-failure`
+
+**The pin fails inside its build, with no fit named, when the ball of a three-round corner beside a curved face takes the whole of a straight edge.**
+- Input: the #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part: a plate 10 high whose corner is hollowed by a cylinder of radius 21 about (62 1/6, -21)). The front top edge, the arc's top edge and the upright where the arc meets the front are rounded together at r 10.
+- Truth: the corner's ball touches the top plane, which is square to the upright, so its centre lies r below the top. At r 10 the corner takes the upright's whole length, 10, and the round cannot build. This is the case the pin's own `corner_takes_per_radius` refuses as too large between three planes. The answer due is a typed too-large refusal that names the upright's length less the fit margin.
+- solidcore (ba1011fe0d, probe): code 4, "Unable to map new Fillet Edge back to Edge in Target Brep". It builds r 9.999 (volume 8141.966455196316, check clean) and refuses r 12 with code 3.
+- scx: refused before the build as `TooLarge`, naming 9.99 (`taken_whole::square_across`), at r 10, 10.001 and 12.
+
+Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge`; research 88, "bl16-overflow-2 port slice 1 as built". Current pin.
+

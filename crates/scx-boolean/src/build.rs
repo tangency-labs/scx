@@ -104,6 +104,9 @@ pub(crate) struct Built {
     pub(crate) warnings: Vec<scx_brep::op::Warning>,
     /// The edges whose accuracy a collapsed lens raised.
     pub(crate) raised: Vec<scx_brep::op::Raise>,
+    /// Each face of `body` that is a piece of one operand face alone, with that face: every
+    /// kept face but a merge's survivor (research 101).
+    pub(crate) origins: BTreeMap<FaceId, (Side, FaceId)>,
 }
 
 /// The kept piece of `side`'s face `of` that loses the tangent contact `e`, if one does:
@@ -684,12 +687,21 @@ fn selected(
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;
+    for &(survivor, _, _) in absorbed.values() {
+        kept.remove(&survivor);
+    }
+    let origins = kept
+        .into_iter()
+        .filter(|(f, _)| body.face(*f).is_some())
+        .map(|(f, k)| (f, (k.side, k.of)))
+        .collect();
     Ok(Built {
         body,
         changes,
         cells,
         warnings,
         raised,
+        origins,
     })
 }
 

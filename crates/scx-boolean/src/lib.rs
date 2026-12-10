@@ -68,6 +68,7 @@ mod pinch;
 mod planar;
 mod planes;
 mod points;
+mod proof;
 mod quadric;
 mod reading;
 mod seam_strip;
@@ -81,7 +82,9 @@ mod trim_dropped;
 mod wires;
 mod witness;
 
-pub use boolean::{BooleanOp, NoItems, boolean, boolean_with, combine, combine_with, manifold};
+pub use boolean::{
+    BooleanOp, NoItems, boolean, boolean_proved, boolean_with, combine, combine_with, manifold,
+};
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
 pub use given::{Fact, Incidences, boolean_given};
@@ -92,7 +95,7 @@ pub use interference::{
 };
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
-pub use nary::boolean_all;
+pub use nary::{boolean_all, boolean_all_proved};
 pub use pinch::order_fins;
 pub use planar::{PlanarFaceOn, PlanarOp, planar, planar_faces_on};
 pub use section::{

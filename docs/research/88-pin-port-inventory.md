@@ -73619,6 +73619,98 @@ start (`tip: start` with a chamfer, e.g. the M10 bolt's 1 x 45 degree lead-in) t
 - sampled: none. retries: none. slow-downs: none on existing routes (a new entry; the rim route
   now skips nothing and adds nothing: same Booleans and volume). solidcore bugs: none. pin-shape:
   none.
+
+## cross-proof-1 slice 2 as built (12-06, area-cross-proof-1-2): PF2597, the Boolean proves its pairs
+
+Beyond-pin work (research 101); no ledger row moves. `scx_boolean::boolean_proved` and
+`boolean_all_proved` return the result with its `CrossProof`, named by origin
+(`CrossProof::by_origin`): each result face the build kept whole from one operand face, on
+that face's surface; `Met` for pieces of two operands' faces whose pair stage 4 answered with
+no sampled, coincident or owed part (research 101 lists exactly which outcomes count);
+`Inherited` for two pieces of one operand's faces where that operand is one the caller passed
+(`boolean_all_proved`: `first`, and the tools when all are apart; nothing on the balanced fold
+route). `Built` keeps its `kept` map as `origins`, `Meet` keeps stage 3's pairs. `boolean`,
+`boolean_all` and every other caller are unchanged.
+
+Cost on the three Boolean cases of PF2575's 13 (research 101 has the table): check, with the
+proof over Feature, 1107 43.57x -> 1.00x, 3455 1.57x -> 1.02x, 114 1.03x (its coincident pair
+is asked); op +0.001%, +0.07%, +0.06%. Over the 13, median 2.14x, worst 29.13x (a fillet case).
+
+Tests (scx-boolean `cross_proof`): `a_join_s_answered_pairs_are_taken_from_its_proof` (a hub
+and blade, two blocks: Met taken, the census adds up, Feature with and without the proof
+agree, Full finds nothing), `a_proof_kept_past_an_edit_is_not_taken_for_the_faces_it_touched`,
+`a_join_of_blades_apart_is_proved_in_its_one_step` (`boolean_all_proved`). Removed: none.
+
+sampled: none (sampled answers are left out of the proof). retries: none. slow-downs: none.
+solidcore bugs: none. pin-shape: none.
+## bl16-overflow-1 port slice 1 as built (12-10, PF2602)
+
+The #851 knife-edge plate (the pin's `issue_2403_chain_over_end_curve` part) with its top front edge, the arc's top edge and the upright at the arc rounded together at r. Past r = 21 (sqrt 2 - 1), about 8.70, the arc round's ball at the arc's middle has its top foot past the back edge (y = 0). scx traced each lone edge from its middle only, so it read the round as off the top face all across (`Overflow::Off`), and the crease trim refused the roll at the three-edge ball corner (`RollWhy::Corner`, BL16). The pin traces every edge from its end sections (`c3_trace_start`) and builds every r below the plate's height (r 9, 9.5, 9.9 and 9.999 built, check clean; r 10 code 4; r 12 and up code 3, Fill Corner).
+
+- `trace::started`: a chain of one open edge (`lone`: one link, no joins) whose middle starts outside is tried from a quarter in from each end (`lone_starts`), the same restart loop as PT15e's joined quarters. The ends themselves are not tried. A round off its face at both quarters stays `Off`.
+- `plan`: a lone edge traced from a quarter keeps that trace only where every rail leaves onto a plane face holding the vertex at that end (`lone_on_end_faces`: the end face cuts the round there). Any other leave goes back to `Off`, for the roll, the crease trim and the traces past the face as on main. Without this, four built or refused-by-name cases moved: keep_features boss astride (built, then TooLarge), smooth_end_crease cusp cap (built, then RibTrace), short_end torus end (Crowded changed), cone_wall r 2.5 (Off became Leaves). perf: on a lone edge that stays off, the quarter's run is traced, then dropped (not measured yet).
+- WIP: at r 10 exactly (the front round takes the whole 10-high front face) the corner now fails `CornerSolve { cause: Trim }`, a Defect. Main refused r 10 as Unrolled (the arc chain Off). It needs a typed refusal before this lands.
+- `geom::rail_past_end_face` (PF2332) read each rail at the span nearest the edge's middle. For a lone edge started off its middle, that point is past the end face by construction (the rail leaves onto the end face before the middle). It now reads at the run's first station (`Trace::lone_start`), where the feet are on their faces.
+- Truth: `quadric_ball::knife`'s section closed form, generalised in r (23 -> 21 + r, straight height 10 - r). It agrees with the pin's volumes to 3e-15 at r 2, 5, 8, 9, 9.5, 9.9 and 9.999. scx builds r 9 to 9.999 at 10 faces, Full clean, within 1e-10 of it. r 10 and 12 refuse (CornerSolve Trim, Off at the front). r 2 to 8.5 are unchanged (same volumes to the bit as main).
+- Mapping: pin `fillet_solver::p4::c3_trace_start` -> `scx_blend::trace::started` + `lone_starts` (partial: the pin starts at the end sections themselves; scx starts at quarters, as PT15e does for joined links).
+- sampled: none. retries: none (the quarter stations are first-station choices made before any march, like PT15e's; no refusal is redone). pin-shape: none.
+
+## bl16-overflow-2 port slice 1 as built (12-10, PF2602)
+
+This finishes bl16-overflow-1's WIP (its section above). The r 10 Defect is now a typed refusal, the quarter start is narrowed, and the costs are measured.
+
+- r 10, the plate's height. The corner's ball takes the whole upright: the upright is the straight edge between the front plane and the arc's cylinder, and the top plane is square to it, so the ball's centre is `r` below the top. `taken_whole::corners_take` (the pin's `corner_takes_per_radius`) read only corners of three planes. It now also reads a corner beside a curved face where the face across the edge is a plane square to it (`square_across`, one radius per radius).
+  - The blend is refused before the build as `TooLarge`, naming 9.99 (the height less 1000 accuracies of 1e-5). r 10, 10.001 and 12 refuse this way, in both edge orders.
+  - The pin fails at r 10 inside its build ("Unable to map new Fillet Edge back to Edge in Target Brep", code 4; docs/12 `corner-takes-upright-internal-failure`). It refuses r 12 with code 3.
+  - Any other corner beside a curved face gives no limit. It is never guessed.
+- Pin probes (same pin) on a 30 x 20 x 10 box:
+  - one top edge alone builds at r 10 and past it;
+  - two top edges meeting at a corner also build at r 10 and past it;
+  - a top edge with its upright refuses at r 10.
+  So a rail lying on its face's far edge is not refused by itself. Only a corner that takes the edge is.
+- The quarter start is narrowed to a lone edge that ends at a corner of the blend: a vertex where another asked edge ends (`Chain::cornered`, `plan::at_a_corner`).
+  - The first CI run, with the start on every lone edge, refused `851-fillet-arc-top-edge-full-wall-height#3` (the arc round alone at r 10, built at truth on main and by the pin) as `geom_passes_over_end_face` fits 9.99. The quarter run's run-out end judged the ball too large.
+  - The same run moved `pt-f42bab1c55cb5bed#0` within its rank.
+  - It also made two refused cases dear: cone_wall r 2.5 went from 0.228G to 2.910G, the quarter trace being run and then dropped. open_round_seam seam 125 r 12 went from 0.529G to 4.162G and refused at the corner (`End(RunsOut)`) instead of `Unrolled`; the pin's answer there, TooLarge 8.367, matches neither.
+  - A lone edge whose two ends run out now keeps main's route, the plan past the face, as before.
+- Full scx-blend run (1972 tests, before the narrowing): the four cases bl16-overflow-1 saw move without the plane-end-face guard all pass.
+- Costs. Instructions:u on one pinned core, best of 3. The op is the full run less a skip run, scx built with debug assertions off. The pin is one call per process less a load-only run.
+
+| case | main (70e2d53d5f) | branch | pin |
+|---|---|---|---|
+| knife r 9 (built) | refused (BandsCross; 1.864G on fccbb2f7) | 0.604G | 1.713G |
+| knife r 9.999 (built) | refused (BandsCross; 3.563G on fccbb2f7) | 1.960G | 1.823G |
+| knife r 10 (refused) | 2.385G | 0.0006G (TooLarge) | code 4 |
+| knife r 12 (refused) | 0.073G | 0.0006G (TooLarge) | code 3 |
+| open_round_seam seam 125 r 12 (refused, Unrolled) | 0.06543G | 0.06544G | TooLarge 8.367 |
+| cone_wall r 2.5 (refused) | 0.04335G | 0.04335G | |
+| cone_wall r 3 (refused) | 0.04389G | 0.04389G | |
+| cone_wall r 4 (refused) | 0.04102G | 0.04104G | |
+
+  The built knife cases cost 0.35x and 1.07x the pin. The refused cases cost what they cost on main, within 0.05%: a lone edge with both ends running out reads only `at_a_corner`, and the knife's r 10 and 12 are refused before the build.
+
+- Tests: `quadric_ball::the_knife_edge_plate_s_corner_is_a_ball_past_the_back_edge` now asserts `TooLarge` naming 9.99 at r 10, 10.001 and 12, in both orders. Removed: none.
+- Mapping:
+  - pin `fit_size::corner_takes_per_radius` -> `scx_blend::taken_whole::corners_take` + `square_across` (whole, plus the curved-face corner the pin does not read);
+  - `c3_trace_start` stays partial (the quarter start, at blend corners only).
+- sampled: none. retries: none. solidcore bugs: `corner-takes-upright-internal-failure` (docs/12). pin-shape: none.
+## union-edge-cost-4 slice 1 as built (12-06, area-union-edge-cost-4-1): SD36, proved_apart encloses each piece once
+
+**Case.** The failed proof `nurbs_hits::extruded::clear_of` pays first where a NURBS curve crosses an extruded wall (88 union-edge-cost-3: +6.28M a call on a NURBS circle of radius 20 crossing the 6848 ellipse wall), and every other `Curve::proved_apart` / `proved_disjoint` caller.
+
+**Cause.** The proof is depth-bound, not pair-bound: on the crossing pair (projected, gap 1e-6, also 0.1) the search dives to a pair of pieces whose distance straddles the gap, neither clear nor nearer, and stops at depth `2 DEPTH` after about 110 visits (never the 4096-pair cap). Each visit cost about 79k instructions: two boxes (`enclose_over`) and, where the boxes overlap, two hulls (`hull_points`), each a blossom of its piece; one piece of each pair is its parent's, enclosed again.
+
+**Fix.** The search hands the unsplit piece's box and (lazily computed) hull points to both child pairs (`Held`, shared). The same functions of the same pieces: the same bits, the same answers. `hulls_apart` takes the hull points. No pin function moves (the pin's `on_face::apart` test unchanged); ledger unchanged.
+
+**Brief item 3 (dropped).** A sound early "not clear" exit (a pair whose boxes are within the gap at their farthest points) was built and measured: 8.73M -> 8.66M (-0.7%) on the failed proof, because the search reaches the gap-straddling pair before any pair is that near; a pair nearer than the gap needs boxes under it (about 57 halvings at 1e-6), so even best-first order would save at most about a tenth. Not committed.
+
+**Results.** Rig 6848 #2 result body hash identical (84e53fb7b67b3609, 5 faces). CI's rig job passes.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op).** Failed proof alone (`proved_apart`, projected circle against projected ellipse, base 68892460fd vs branch): gap 1e-6 8.51M -> 4.78M (-44%); gap 0.1 9.50M -> 5.16M (-46%). Rig 6848 #2, main box (base binary from 68892460fd, branch on e16ca1cbf2): 877.65M -> 877.62M, within noise (base runs 877.6M-885.1M; `clear_of` proves early there); the pin 272.5e6 (another host's count, 88 union-edge-cost-1). The `// perf:` figure at `clear_of` (+6.3M) is from before this slice; the failed proof now costs about 4.8M where it cost 8.5M.
+
+**Tests.** scx-curve `pt43_truth::curves_are_proved_a_gap_apart_up_to_their_distance` also asks crossing circles with a gap (0.05: not apart). Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work per visit; one Rc and one lazy cell per piece). solidcore bugs: none. pin-shape: none.
 ## survey-halving-cost-3 slice 1 as built (12-06, area-survey-halving-cost-3-1): SD288, halving raced against the trial
 
 SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
@@ -73659,3 +73751,142 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
 - Cost: Full check, scx main 48651b7efa against the branch, test profile, instructions:u best of 3 on one core: twist 0.72e9 -> 5.81e9, end scale 0.64e9 -> 5.13e9, upright 0.94e9 -> 9.22e9 (proves at 128 pieces). The pairs were refused at once before and are now decided. Declared as SD297 (docs/13, `// perf: SD297` at the site); the lever is a frame-law cancellation of the two images.
 - Tests: added `sweep_open.rs` `a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions` (three frames). Each case checks two procedural walls past the net room, a Full check that is clean with nothing undecided, a Sheet, and area against an independent frame-law oracle (`framed_walls_area`: the motion written out, composite Gauss-Legendre) within 1e-6 relative. `band.rs`'s two `banded` unit calls pass `defined: false` and are unchanged otherwise. None removed.
 - sampled: none. retries: none. slow-downs: SD297 (above). solidcore bugs: none. pin-shape: none.
+## PF2611 design (12-10, area-sweep-joined-1, for adversarial review): one sweep wall over a joined run
+
+**What the pin does.** SolidCraft's `kernel::sweep_whole_sides` / `sweep_sheet_whole_curves`
+(and `sweep_sheet_point_path_whole_curves`) mark each profile segment that goes on the curve of
+the one before (`whole_side_pieces`: free-form segments of one degree that `one_curve` says are
+spans of one spline or ellipse; collinear lines merged first) as `Piece::joins_previous`, and
+`kernel::smlib_sweeps::sweep` hands SMLib one B-spline per run (`curves` ->
+`ops::sweep::join_profile_pieces`, every inner knot at full multiplicity, speed kept through each
+joint), so each run sweeps one wall, named by every segment of the run (`curve_pieces`). That
+holds on every route of the plain and the translated sweep (`swept_open`, `cornered`,
+`swept_run`). A sweep that places the profile at stations (a twist, an end scale, rails, an
+orientation direction: `sweep_controlled`) uses `pieces(region.loops())`, every segment its own
+wall, whatever the joins say; `sweep_whole_sides`'s doc says so ("swept as `sweep_with` sweeps
+it"). The helical gear (SolidCraft `cmd::gears`: `solid.sweep` along a straight line with a
+twist) is such a sweep: in the pin its walls are one per span. The 14 SolidCraft tests: 8 gear
+tests (twisted line), 2 `solid.sweep` and 2 `surface.sweep` along one straight line (plain), 2
+picks surviving a spline change (plain, same paths).
+
+**Entry points** (scx-make, beside `sweep` / `sweep_open`, the convention of `extrude_joined`):
+
+    pub fn sweep_joined(profile: &Region, joins: &[Vec<bool>], plane: &Frame, path: &Path,
+                        frame: &PathFrame, cx: &mut Cx<'_>) -> Result<Made<SweepFaces>, MakeError>
+    pub fn sweep_open_joined(profile: &Polycurve, joins: &[bool], plane: &Frame, path: &Path,
+                             frame: &PathFrame, cx: &mut Cx<'_>) -> Result<Made<SweepFaces>, MakeError>
+
+`joins[l][i]` (loop `l` numbered as `SweepFaces::walls` numbers it, segment `i` as given to
+`Region::new`; `joins[i]` along the chain) says segment `i` goes on the curve of segment `i - 1`
+(a closed loop's first on its last); a missing entry is `false`. `sweep` is `sweep_joined` with
+no joins and `sweep_open` is `sweep_open_joined` with none: one implementation, the same body
+(tested). No new value types: the joins are the same `Vec<bool>` per loop as `extrude_joined`,
+`extrude_sheet_joined` and `revolve_joined` take, read with the same helpers
+(`extrude::joins_in_loop` for a turned loop, `extrude::runs_of`). The join rule is the pin's
+(`whole_side_pieces`, `free_form_degree`; review 12-10): a joint asked for joins only between two
+free-form segments of one degree (a conic or an ellipse arc 2, a cubic 3, a Bezier its degree), now the shared
+helper `extrude::one_curve_kinds` (PF2619 moves `extrude_joined` onto it). A line or an arc keeps
+its own plane, cylinder or torus, mixed degrees part, and no tangent is read: the caller's word
+is the joint, as in the pin. Not `cut_where_walls_part` (`one_wall_across`), whose curvature rule
+joins collinear lines, arcs of one circle and G2 line-to-cubic joints, and would break the
+on-axis vertex, `split_touches` and the spindle arcs. The pin's merge of collinear lines into one
+line (a plane either way) is not done here: an open item. `SweepFaces` is unchanged: `walls[piece][loop][segment]` gives every segment of a
+run its run's wall (the same `Wall::Face`), which is the pin's per-wall segment set read the other
+way, as `ExtrudeFaces::walls` does.
+
+**How a run sweeps (the plain walls, module `walls`).** A run's pieces are joined once, in the
+profile's plane, into the one B-spline they are (`extrude::piece_nurbs` each, lifted to `z = 0`,
+then `loft::joined_pieces` within the zone, as `extrude_joined` does; one degree by the rule
+above). Each section places that curve by its
+affine `Place` (a rigid station, or a mitre's stretch at a corner between lines): an affine image
+of a NURBS curve is its control points moved, weights and knots kept, so every section's rim is
+exact and all rims share one knot vector. Then, per path piece, exactly as a general segment's wall
+is made today:
+- line piece: the ruled net between the run's rims at the two sections (`extrude::ruled_net`,
+  as `general_rim` walls are; exact, since the swept surface over a line piece is the cylinder
+  over the curve and both sections are affine images of it);
+- arc piece: the exact revolution of the run's rim about the arc's axis (`revolution`, as
+  `revolved_rim`), with the same reach rule as any general segment (kept off the axis by `near`,
+  `Refusal::TightArc` otherwise);
+- a corner between lines: the mitre section is the run's rim on the bisecting plane, as for any
+  segment.
+Topology: vertices only at run starts (and an open chain's last end), one section edge per run
+per section, one edge along each piece per run start. A loop that is one run all round is one
+wall with one seam, at its first segment's start, built as a whole circle's loop is (one segment
+closing on itself). The geometric checks (reach, tight arc, the on-axis vertex rule, the hull)
+keep reading the given segments: a run is the same point set as its segments. The short-piece
+check skips the joints inside a run, which are no edges. A joint the on-axis rule keeps on an
+arc piece's axis stays a vertex (the run is cut there), and an axis touch splits only arcs, so
+`split_touches` never meets a run.
+
+**Routes.** Decided up front from the same inputs as `sweep` decides them; no route is tried
+after another fails.
+- Plain frame, `walls::build` / `build_open` (a straight line, lines and arcs, corners between
+  lines, closed paths): joined as above. `ends::plain`'s two halves and `cornered`'s runs sweep
+  the same profile with the same joins by `walls::build`, so they carry the joins with no change
+  of their own (their cuts and unions act on the bodies). Slice 1.
+- `bent` (a profile past a bend's centre): it cuts the profile by the planar Boolean, so the
+  given segment numbering is lost; slice 1 refuses a run there by name
+  (`Unsupported::JoinedRun { route: JoinedRoute::Bent }`, a new typed cause), only where a run
+  of two or more segments survives the rule (joins that leave none sweep as `sweep`); PF2617
+  maps the cut's lineage back to the runs.
+- Shape laws (twist, end scale, orientation) and rails, and the helix skin: the pin sweeps every
+  segment as its own wall here, so `sweep_joined` builds what `sweep` builds and every segment
+  names its own wall. This is the gears' route (`screwed`, the exact screw, for a twist along one
+  line). Joining them (one procedural generator per run) would be beyond the pin: post-parity row.
+- `Orientation::Parallel` with no twist and no scale is the pin's translated sweep, which does
+  join (`sweep` with `translate`): in scx it is the procedural `along` route, as is a plain
+  profile carried from where it lies or along a helix. PF2617 joins them (one procedural sweep
+  surface per run, its generator the run's B-spline); until then a surviving run there is
+  refused `Unsupported::JoinedRun { route: JoinedRoute::Along }`.
+- Free-form path pieces (SolidCraft's `PathSeg::Curve` / `Bezier`, `sweep_sheet_point_path_whole_curves`):
+  `scx_paths::sweep_point_path`'s skin. PF2618 (a `joins` argument there, the loft's
+  `Section::joins` already carries runs). Not reached by the 14 tests.
+
+**Certification.** Every surface is exact: `joined_pieces` is exact (control points in a row,
+inner knots at full multiplicity, only each piece's parameter scaled), an affine image of a NURBS
+curve is exact, a ruled net between two exact rims on one knot vector holds both rims to the bit,
+and the revolution is procedural. No `Owed` tag, no sampled site. The body passes the Full check
+(tests assert `scx_check` Full clean).
+
+**Errors, typed.** `sweep`'s own, plus: `MakeError::Loft` (the joining's refusal) for a run whose
+pieces cannot be one B-spline, at the run's first segment, as `extrude_joined`;
+`Unsupported::JoinedRun { route }` for the two routes above not joined yet (Bent, Along), so
+nothing is silently swept a wall per segment where the pin joins. No new `Defect`, no retry, no
+fallback.
+
+**Truth for the tests.** (1) The pin's `a_sweep_with_whole_sides_makes_one_wall_over_the_spans_of_one_curve`
+(a cubic split in three spans and a line, up a straight path 20): faces 1 + 1 + 2 against 3 + 1 + 2,
+volume = area x 20, the area by the cubic's closed form (Green's theorem on the Bézier), Full clean.
+(2) The same profile along a line then a tangent arc (straight-plus-arc path): volume by Pappus,
+`A L + A rho theta` (`rho` the centroid's distance from the arc's axis), against the joined and
+the unjoined body. (3) A closed loop that is one run (an ellipse in two halves, a closed spline):
+one wall, one seam. (4) An open chain (`sweep_open_joined`): one sheet face over the spline, its
+area against the unjoined sheet's. (5) A corner between lines (mitred): volume against the
+unjoined body and by the closed form of the two prisms cut at the bisector. (6) A twisted
+straight sweep (the gear route) with joins: the same body as `sweep` (pin parity), volume
+`A L`. (7) Joins on `bent` and on a parallel frame refused by name.
+
+**SolidCraft adapter** (coord/swap-time-solidcraft.md): `sweep_whole_sides` -> `scx_make::sweep_joined`,
+`sweep_sheet_whole_curves` -> `scx_make::sweep_open_joined` (one call per chain), the joins built
+exactly as the adapter builds them for `extrude_joined` (`ExtrudeSides::Whole`).
+
+### PF2611 slice 1 as built (area-sweep-joined-1-1)
+
+`scx_make::sweep_joined` / `sweep_open_joined` (`sweep` and `sweep_open` are their empty-joins
+calls). In `sweep::walls`, `mark_joins` takes each asked joint the pin's rule keeps
+(`extrude::one_curve_kinds`, shared for PF2619) between whole, adjacent segments; the short-piece
+check skips those joints; after the checks `join_runs` stores each run as one item (its first
+segment as placeholder, the run's B-spline in the profile plane, its end, its member segments),
+cutting at a vertex the on-axis rule keeps and renumbering `on_axis` and the turns. The rims
+(`general_rim`, `nurbs_rim`), the walls (ruled net, revolution, oblique) and the corner point of an
+open chain read the run's curve; `walls()` names the run's face for every member. The joins pass
+through `ends::plain` (both halves) and `cornered` (each run of the path). `Unsupported::JoinedRun
+{ Bent | Along }` fires only when `Profile::has_run` finds a surviving run: on `bent`, on a
+parallel frame with no laws, and on a plain profile off the plain walls (carried from where it
+lies, or along a helix). Shape laws, rails and the screw read no joins (pin parity, the gears).
+Tests: `scx-make/tests/sweep_joined.rs` (8): the pin test (faces 4 against 6, area x 20 by exact
+Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2 x_c)`, a loop of
+one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
+twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
+procedural pairs undecided as for `sweep`).

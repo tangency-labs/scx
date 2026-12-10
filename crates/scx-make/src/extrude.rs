@@ -296,6 +296,28 @@ pub(crate) fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool>
         .collect()
 }
 
+/// The free-form degree of `s` as the pin reads it (`kernel-solidcore`'s `free_form_degree`):
+/// a conic or an ellipse arc 2 (the pin joins an ellipse's rational quarters), a cubic 3, a
+/// Bezier its degree; a line, an arc or a circle none.
+#[must_use]
+pub(crate) fn free_form_degree(s: &Segment) -> Option<usize> {
+    match s {
+        Segment::Conic { .. } | Segment::Ellipse { .. } => Some(2),
+        Segment::Cubic { .. } => Some(3),
+        Segment::Bezier(b) => Some(b.degree()),
+        _ => None,
+    }
+}
+
+/// Whether the pin goes on as one wall from `before` to `here` where its caller says they are
+/// pieces of one curve (`kernel-solidcore`'s `whole_side_pieces`): both free-form of one
+/// degree ([`free_form_degree`]). A line or an arc keeps its own plane, cylinder or torus, and
+/// mixed degrees part. The pin reads no tangent here; the caller's word is the joint.
+#[must_use]
+pub(crate) fn one_curve_kinds(before: &Segment, here: &Segment) -> bool {
+    free_form_degree(before).is_some_and(|d| free_form_degree(here) == Some(d))
+}
+
 /// `joins` (in loop order) kept only where one wall goes on across the joint
 /// ([`scx_planar::one_wall_across`], the pin's `p3::sweeps::joined_free_form`, #26596): a
 /// drawn curve's joints are cut at a corner, and next to a line, an arc or another rational

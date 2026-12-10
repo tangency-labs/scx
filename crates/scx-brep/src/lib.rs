@@ -57,7 +57,7 @@ pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, LineageError, Merge, Operand, Origin, Origins,
     Split, Touch, Tracked, carry,
 };
-pub use cross_proof::{CrossProof, CrossWhy};
+pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{
     Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, Refusal, ReverseError, SplitError,

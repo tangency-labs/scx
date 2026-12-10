@@ -29,7 +29,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, MergeFaces, Outcome, Report};
-use scx_brep::{Brep, Changes, Draft, Operand, RegionId};
+use scx_brep::{Brep, Changes, CrossProof, Draft, Operand, RegionId};
 
 use crate::boolean::{Meet, NoItems, meet, same_document};
 use crate::build::{Built, build};
@@ -310,9 +310,9 @@ impl Merged<'_> {
         across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
-        let (done, _) = self
+        let (done, _, _) = self
             .fold
-            .built(self.meet.clone(), rule, false, across, cx)?;
+            .built(self.meet.clone(), rule, false, None, across, cx)?;
         self.with_wires(rule, done, cx)
     }
 
@@ -323,11 +323,35 @@ impl Merged<'_> {
         across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
-        let (done, _) = self.fold.built(self.meet, rule, false, across, cx)?;
+        let (done, _, _) = self.fold.built(self.meet, rule, false, None, across, cx)?;
         match self.wires {
             Some(w) => w.apply(rule, done, cx),
             None => Ok(done),
         }
+    }
+
+    /// [`into_select`](Self::into_select) with the result's crossing proof (research 101):
+    /// for two operands, the face pairs stage 4 and the operands answered, proved on the body
+    /// as built before any wire is written back (so a face a wire touches loses it); for more,
+    /// an empty proof.
+    ///
+    /// `inherit` says which operands' own pairs hold ([`crate::proof::proved`]).
+    pub(crate) fn into_select_proved(
+        self,
+        rule: &Rule<'_>,
+        across: MergeFaces,
+        inherit: [bool; 2],
+        cx: &mut Cx<'_>,
+    ) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
+        let (done, _, proof) =
+            self.fold
+                .built(self.meet, rule, false, Some(inherit), across, cx)?;
+        let proof = proof.unwrap_or_else(|| CrossProof::new(&done.body, []));
+        let done = match self.wires {
+            Some(w) => w.apply(rule, done, cx)?,
+            None => done,
+        };
+        Ok((done, proof))
     }
 
     /// `done` with the operands' wires the selection `rule` keeps written into it.
@@ -350,10 +374,11 @@ impl Merged<'_> {
     ///
     /// As [`select`](Self::select).
     pub fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError> {
-        let (done, regions) = self.fold.built(
+        let (done, regions, _) = self.fold.built(
             self.meet.clone(),
             &WALLS,
             true,
+            None,
             MergeFaces::KeepOperandEdges,
             cx,
         )?;
@@ -365,16 +390,24 @@ impl Merged<'_> {
     }
 }
 
-/// A selection built, with the result's cells where they were asked for.
-type Selected = (Done<NoItems>, Option<BTreeMap<RegionId, Membership>>);
+/// A selection built, with the result's cells and its crossing proof where they were asked
+/// for.
+type Selected = (
+    Done<NoItems>,
+    Option<BTreeMap<RegionId, Membership>>,
+    Option<CrossProof>,
+);
 
 impl Fold<'_> {
-    /// The selection `rule` built from `meet`, with the result's cells where `cells`.
+    /// The selection `rule` built from `meet`, with the result's cells where `cells`, and
+    /// its crossing proof where `prove` names which operands' own pairs hold and the fold is
+    /// of two operands.
     fn built(
         &self,
         meet: Meet,
         rule: &Rule<'_>,
         cells: bool,
+        prove: Option<[bool; 2]>,
         across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
@@ -408,6 +441,18 @@ impl Fold<'_> {
                 e
             }
         })?;
+        let proof = prove
+            .filter(|_| self.count == 2 && self.changes.is_none())
+            .map(|inherit| {
+                crate::proof::proved(
+                    &built.body,
+                    ops,
+                    &built.origins,
+                    &meet.ff,
+                    &meet.asked,
+                    inherit,
+                )
+            });
         let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
         Ok((
             Done::new(
@@ -416,6 +461,7 @@ impl Fold<'_> {
                 Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
             ),
             built.cells,
+            proof,
         ))
     }
 }

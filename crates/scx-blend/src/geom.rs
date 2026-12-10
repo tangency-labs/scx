@@ -1351,8 +1351,12 @@ pub(crate) fn chain_faces(
     // every run's face made ready before any is built (row `BL47d`), so a chain refused
     // there builds none of its faces
     let past = past_the_end(body, planned, runs)?;
+    // a lone edge started off its middle is judged at its first station (row PF2602)
+    let lone = (planned.chain().links().len() == 1)
+        .then(|| trace.lone_start())
+        .flatten();
     for run in runs {
-        rail_past_end_face(body, plan, run, tol)?;
+        rail_past_end_face(body, plan, run, lone, tol)?;
     }
     let mut items: Vec<groups::Item<'_>> = Vec::with_capacity(n);
     for (i, run) in runs.iter().enumerate() {
@@ -6935,8 +6939,9 @@ fn passes_over_stopped(
 /// Row `PF2332`, scx's cause where the pin's trim leaks (`TrimLoopDoesNotSeparate`, the
 /// #10876 ledge's convex chain after its concave round): for a convex round, at each [`EndKind::OnEndFace`] end
 /// of `run` on a plane end face `E`, each rail must reach `E` from the side of `E` the run's
-/// edge lies on (read at the edge's middle). The rail's stored point at the span end nearest
-/// the edge's middle, more than the span's certified bound and `tol` on `E`'s far side, is a
+/// edge lies on (read at the edge's middle; for a lone edge whose middle's feet are off
+/// their faces, at its first station, `lone`, where they are on: row `PF2602`). The rail's
+/// stored point at the span end nearest the edge's middle (or `lone`), more than the span's certified bound and `tol` on `E`'s far side, is a
 /// rail that runs past the end face before the cut ends it, where the span's uv cell on its
 /// support also lies wholly outside the support's region (the rail is off the body there, as
 /// in a roll-over or a lens past the end it is not): the region the rails bound
@@ -6946,7 +6951,13 @@ fn passes_over_stopped(
 /// plane, is not judged.
 ///
 /// Work: per End on a plane, one edge point and two rail points, each with a plane distance.
-fn rail_past_end_face(body: &Brep, plan: &Plan, run: &Run, tol: f64) -> Result<(), GeomError> {
+fn rail_past_end_face(
+    body: &Brep,
+    plan: &Plan,
+    run: &Run,
+    lone: Option<f64>,
+    tol: f64,
+) -> Result<(), GeomError> {
     let e = run.edge();
     let Some(edge) = body.edge(e) else {
         return Ok(());
@@ -6960,7 +6971,7 @@ fn rail_past_end_face(body: &Brep, plan: &Plan, run: &Run, tol: f64) -> Result<(
         return Ok(());
     }
     let spans = run.spans();
-    let t_m = interval.min() + 0.5 * interval.length();
+    let t_m = lone.unwrap_or_else(|| interval.min() + 0.5 * interval.length());
     let mid = curve.point(t_m);
     for (end, v) in [edge.start().id(), edge.end().id()].into_iter().enumerate() {
         // an end a roll-on to an End settles (`Run::rolls_on`) runs past its face by design

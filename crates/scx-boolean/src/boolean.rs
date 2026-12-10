@@ -5,7 +5,7 @@ use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report};
 use std::collections::BTreeSet;
 
 use scx_brep::{
-    Brep, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
+    Brep, CrossProof, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
 };
 use scx_num::budget::{Budget, Stop};
 
@@ -154,6 +154,51 @@ pub fn boolean_with(
     Ok(done)
 }
 
+/// [`boolean`] with the result's crossing proof (research 101): the face pairs of the result
+/// the Boolean's own stages answered, for scx-check's `check_since` to take instead of
+/// asking them again. Two pieces of one operand's faces are proved by that operand
+/// (`Inherited`: the caller's operands are bodies that pass their check), and pieces of two
+/// operands' faces by stage 4's certified answer for their pair (`Met`). Building it reads
+/// only what the stages hold; the body and its changes are [`boolean`]'s.
+///
+/// # Errors
+///
+/// As [`boolean`].
+pub fn boolean_proved(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
+    proved_with(a, b, op, [true; 2], cx)
+}
+
+/// [`boolean_proved`], each operand's own pairs held where `inherit` says: not for an
+/// operand built on the way ([`crate::boolean_all_proved`]'s union of a group of tools).
+pub(crate) fn proved_with(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    inherit: [bool; 2],
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
+    if core::ptr::eq(a, b) {
+        let done = same_body(a, op, cx)?;
+        let proof = CrossProof::new(&done.body, []);
+        return Ok((done, proof));
+    }
+    let (done, proof) = crate::merge::merge(&[a, b], cx)?.into_select_proved(
+        &Rule::of(op),
+        MergeFaces::KeepOperandEdges,
+        inherit,
+        cx,
+    )?;
+    if done.body.faces().next().is_none() {
+        refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
+    }
+    Ok((done, proof))
+}
+
 /// `body` as a manifold result, for a caller that cannot take an edge contact (`BO31c`): an
 /// edge of more than two fins, which [`boolean`] builds where the operands touch along a
 /// line (D5, BO31), is refused by name as [`BooleanUnsupported::NonManifold`] at the first
@@ -284,6 +329,7 @@ pub(crate) fn staged(
         imprinted,
         classes,
         ff,
+        ..
     } = met;
     let built = build(
         ops,
@@ -331,6 +377,9 @@ pub(crate) struct Meet {
     pub(crate) classes: Classes,
     /// What stage 4 found, which the build reads again (touches, tangent contacts).
     pub(crate) ff: FaceFace,
+    /// The face pairs stage 4 answered ([`Interference::pairs`]), for the result's crossing
+    /// proof (research 101).
+    pub(crate) asked: Vec<(FaceId, FaceId)>,
 }
 
 /// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
@@ -357,6 +406,7 @@ pub(crate) fn meet(
         imprinted,
         classes,
         ff,
+        asked: found.pairs.clone(),
     };
     Ok((met, found))
 }

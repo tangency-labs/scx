@@ -86,8 +86,8 @@ use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{
-    Place as ExtrudePlace, extrude_into, general_reach, given, loops_of, ruled_loop, ruled_net,
-    segment_nurbs,
+    Place as ExtrudePlace, extrude_into, general_reach, given, joins_in_loop, loops_of,
+    one_curve_kinds, piece_nurbs, ruled_loop, ruled_net, runs_of, segment_nurbs,
 };
 use crate::face_nurbs::face_surface;
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
@@ -170,11 +170,12 @@ pub struct CornerFaces {
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub(crate) fn build(
     profile: &Region,
+    joins: &[Vec<bool>],
     frame: &Frame,
     path: &Path,
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    built(Profile::Region(profile), frame, path, doc)
+    built(Profile::Region(profile), joins, frame, path, doc)
 }
 
 /// The walls alone of the plain sweep of the chain `profile` ([`sweep_open`](crate::sweep_open)),
@@ -188,11 +189,12 @@ pub(crate) fn build(
 /// corner band (a chain does not turn in place on the axis, as a region's outer loop does).
 pub(crate) fn build_open(
     profile: &Polycurve,
+    joins: &[Vec<bool>],
     frame: &Frame,
     path: &Path,
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    built(Profile::Chain(profile), frame, path, doc)
+    built(Profile::Chain(profile), joins, frame, path, doc)
 }
 
 /// What a sweep carries: a region's loops, capped on an open path, or a chain's walls alone.
@@ -220,6 +222,45 @@ impl<'a> Profile<'a> {
                 .collect(),
             Profile::Chain(c) => vec![(c.segments(), false, LoopId::Outer)],
         }
+    }
+
+    /// `joins` as given ([`sweep_joined`](crate::sweep_joined): `joins[l][i]` by loop, segment
+    /// `i` as given to `Region::new`, or along the chain) in the stored order of each loop
+    /// ([`Self::loops`]), the joint at stored segment `i` its start: a turned loop's read the
+    /// other way ([`joins_in_loop`]). An open chain's first segment joins nothing.
+    pub(super) fn stored_joins(self, joins: &[Vec<bool>]) -> Vec<Vec<bool>> {
+        let open = self.open();
+        self.loops()
+            .iter()
+            .enumerate()
+            .map(|(l, (segments, turned, _))| {
+                let given = joins.get(l).map_or(&[][..], Vec::as_slice);
+                let mut stored = joins_in_loop(given, *turned, segments.len());
+                if let (true, Some(first)) = (open, stored.first_mut()) {
+                    *first = false;
+                }
+                stored
+            })
+            .collect()
+    }
+
+    /// Whether `joins` (as given) asks for a run the sweep joins: a joint where both segments
+    /// are free-form of one degree ([`one_curve_kinds`]), before any split at an axis touch.
+    pub(super) fn has_run(self, joins: &[Vec<bool>]) -> bool {
+        self.stored_joins(joins)
+            .iter()
+            .zip(self.loops())
+            .any(|(asked, (segments, ..))| {
+                let n = segments.len();
+                n > 1
+                    && (0..n).any(|i| {
+                        asked.get(i).copied().unwrap_or(false)
+                            && segments
+                                .get((i + n - 1) % n)
+                                .zip(segments.get(i))
+                                .is_some_and(|(b, h)| one_curve_kinds(b, h))
+                    })
+            })
     }
 
     /// Whether the profile is an open chain: its one run has two free ends.
@@ -251,15 +292,24 @@ impl<'a> Profile<'a> {
     }
 }
 
+/// [`build`] or [`build_open`] of `profile`, `joins` as given
+/// ([`sweep_joined`](crate::sweep_joined)).
 pub(super) fn built(
     profile: Profile<'_>,
+    joins: &[Vec<bool>],
     frame: &Frame,
     path: &Path,
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let joined = Joined::of(path, doc);
-    let plan = Plan::new(profile, frame, joined.path.as_ref().unwrap_or(path), doc)
-        .map_err(|e| joined.named(e))?;
+    let plan = Plan::new(
+        profile,
+        joins,
+        frame,
+        joined.path.as_ref().unwrap_or(path),
+        doc,
+    )
+    .map_err(|e| joined.named(e))?;
     // A pinched region (`Region::with_pinches`, PF1656) along one straight line is the pin's
     // linear sweep (`ops::sweep::sweep_placed`'s `path_as_line` route, `create_linear_sweep`):
     // the extrusion of the region along the frame's z (the start's tangent, `Plan::new`
@@ -276,7 +326,7 @@ pub(super) fn built(
         let made = extrude_into(
             &mut asm,
             region,
-            &[],
+            joins,
             &ExtrudePlace::of(frame),
             [0.0, from.distance(to)],
             true,
@@ -641,12 +691,26 @@ pub(super) enum Run {
 /// arc or circle touching an arc piece's axis inside itself is stored as two arcs split at
 /// the touch ([`split_touches`]); `parts` maps each stored segment to the stored segment it
 /// was and which part of it, of the `given` stored before splitting.
+///
+/// A run of segments joined into one wall ([`join_runs`], PF2611) is stored as one item: its
+/// first segment in `segments` (the item's start), its joined B-spline in the profile's plane
+/// in `curves`, its end in `ends` and the stored segments it stands for in `members`.
 struct Lp {
     segments: Vec<Segment>,
     turned: bool,
     id: LoopId,
     given: usize,
     parts: Vec<(usize, Part)>,
+    /// By item: the run's one B-spline (`z = 0` in the profile's coordinates); `None` for a
+    /// segment of its own.
+    curves: Vec<Option<NurbsCurve<3>>>,
+    /// By item: where it ends.
+    ends: Vec<Point2>,
+    /// By item: the segments stored before splitting it stands for (one, but a run's).
+    members: Vec<Vec<usize>>,
+    /// By item: whether it goes on as one wall from the item before it ([`mark_joins`]):
+    /// the joint at its start is inside a run, no vertex.
+    joined: Vec<bool>,
 }
 
 /// Which part of a stored segment a segment is.
@@ -663,6 +727,11 @@ impl Lp {
     fn at(&self, i: usize) -> SegmentRef {
         let (j, _) = self.parts.get(i).copied().unwrap_or((i, Part::Whole));
         given(self.id, self.turned, self.given, j)
+    }
+
+    /// Item `i`'s joined B-spline, if it is a run.
+    fn form(&self, i: usize) -> Option<&NurbsCurve<3>> {
+        self.curves.get(i).and_then(Option::as_ref)
     }
 }
 
@@ -707,6 +776,7 @@ impl Plan {
     #[allow(clippy::too_many_lines)]
     fn new(
         profile: Profile<'_>,
+        joins: &[Vec<bool>],
         frame: &Frame,
         path: &Path,
         doc: Document,
@@ -725,6 +795,10 @@ impl Plan {
             id,
             given: segments.len(),
             parts: (0..segments.len()).map(|i| (i, Part::Whole)).collect(),
+            curves: vec![None; segments.len()],
+            ends: segments.iter().map(Segment::end).collect(),
+            members: (0..segments.len()).map(|i| vec![i]).collect(),
+            joined: vec![false; segments.len()],
         };
         let mut loops: Vec<Lp> = profile
             .loops()
@@ -867,6 +941,8 @@ impl Plan {
         if let (false, Some(lp)) = (open, loops.first_mut()) {
             split_touches(lp, &axes);
         }
+        // which joints the runs of `joins` keep, by the pin's rule: the checks below skip them
+        mark_joins(&mut loops, &profile.stored_joins(joins));
         let outer: &[Segment] = loops.first().map_or(&[], |l| &l.segments);
         let farthest = farthest(outer);
 
@@ -1077,6 +1153,10 @@ impl Plan {
                         // it stays on the axis: no edge
                         continue;
                     }
+                    if lp.joined.get(j) == Some(&true) {
+                        // inside a joined run: no edge (PF2611)
+                        continue;
+                    }
                     let length = rail_length(run, from.point(q), to.point(q));
                     if length.above(zone) != Verdict::Yes {
                         return Err(MakeError::Refused(Refusal::ShortPiece {
@@ -1088,7 +1168,11 @@ impl Plan {
             }
         }
 
-        let turns = turns(&on_axis, &runs, &sections, outer, closed, zone)?;
+        let mut turns = turns(&on_axis, &runs, &sections, outer, closed, zone)?;
+
+        // Every check above read the segments as given; a run joined into one wall is the
+        // same point set, so only its inner vertices go (PF2611).
+        join_runs(&mut loops, (&mut on_axis, &mut turns), open, zone)?;
 
         // Every wall's surface.
         let mut surfaces = Vec::with_capacity(n);
@@ -1112,7 +1196,8 @@ impl Plan {
                     walls.push(if line && on(i) && on(i + 1) {
                         None
                     } else {
-                        Some(wall(run, (&place, oblique), ends, t, s, lp.at(i), zone)?)
+                        let form = (s, lp.form(i));
+                        Some(wall(run, (&place, oblique), ends, t, form, lp.at(i), zone)?)
                     });
                 }
                 per_loop.push(walls);
@@ -1201,18 +1286,22 @@ fn wall(
     (place, oblique): (&Place, bool),
     [from, to]: [&Place; 2],
     t: Vec3,
-    s: &Segment,
+    (s, form): (&Segment, Option<&NurbsCurve<3>>),
     at: SegmentRef,
     zone: f64,
 ) -> Result<Surface, MakeError> {
     if let (true, Run::Line) = (oblique, run) {
-        return oblique_wall(place, [from, to], t, s, at);
+        return oblique_wall(place, [from, to], t, (s, form), at);
     }
-    if s.is_general() || oblique {
+    // a joined run (PF2611) is general: its rims are its one B-spline placed
+    if s.is_general() || oblique || form.is_some() {
         return match run {
             Run::Line => {
                 let net = ruled_net(
-                    [&general_rim(from, s, at)?, &general_rim(to, s, at)?],
+                    [
+                        &general_rim(from, (s, form), at)?,
+                        &general_rim(to, (s, form), at)?,
+                    ],
                     [0.0, 1.0],
                 )?;
                 Ok(face_surface(Arc::new(net)))
@@ -1220,7 +1309,7 @@ fn wall(
             // A tilted section's segment (kc-make7) is in general skew to the axis: a line
             // sweeps a hyperboloid, an arc a surface no torus; each is the exact revolution
             // of its form in the section.
-            Run::Arc { foot, axis, .. } => revolved_rim(place, s, at, foot, axis),
+            Run::Arc { foot, axis, .. } => revolved_rim(place, (s, form), at, foot, axis),
         };
     }
     let frame = |o: Point3, z: Vec3, x: Vec3| {
@@ -1348,12 +1437,12 @@ fn wall(
 /// circle crosses the axis outside it (a spindle torus's arc, PF1604).
 fn revolved_rim(
     place: &Place,
-    s: &Segment,
+    form: (&Segment, Option<&NurbsCurve<3>>),
     at: SegmentRef,
     foot: Point3,
     axis: Vec3,
 ) -> Result<Surface, MakeError> {
-    revolution(nurbs_rim(place, s, at)?.reversed(), foot, axis)
+    revolution(nurbs_rim(place, form, at)?.reversed(), foot, axis)
 }
 
 /// The exact revolution of `generator` over its domain about the line through `foot` along
@@ -1428,10 +1517,14 @@ fn oblique_wall(
     place: &Place,
     [from, to]: [&Place; 2],
     t: Vec3,
-    s: &Segment,
+    (s, form): (&Segment, Option<&NurbsCurve<3>>),
     at: SegmentRef,
 ) -> Result<Surface, MakeError> {
     let rims = match *s {
+        _ if form.is_some() => [
+            general_rim(from, (s, form), at)?,
+            general_rim(to, (s, form), at)?,
+        ],
         Segment::Line { start: a, end: b } => {
             let along = place.dir((b.x - a.x, b.y - a.y));
             let frame = Frame::new(place.point(a), along.cross(t), along)
@@ -1447,7 +1540,10 @@ fn oblique_wall(
             let rim = |p: &Place| arc_nurbs(centre, start, end, sense, &|q| p.point(q));
             [rim(from)?, rim(to)?]
         }
-        _ if s.is_general() => [general_rim(from, s, at)?, general_rim(to, s, at)?],
+        _ if s.is_general() => [
+            general_rim(from, (s, form), at)?,
+            general_rim(to, (s, form), at)?,
+        ],
         _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
     };
     let [a, b] = &rims;
@@ -1457,15 +1553,43 @@ fn oblique_wall(
 /// A general segment placed by `place` (a rigid station or a mitre, both affine) as the exact
 /// NURBS curve it is ([`segment_nurbs`]), running the segment's way: the rim edge in that
 /// section, and on a line piece the ruled wall's iso curve to the bit.
-fn general_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>, MakeError> {
-    segment_nurbs(s, &|q| place.point(q).to_array(), at)
+///
+/// A joined run (`form`, PF2611) is its one B-spline placed: an affine map of a NURBS curve
+/// moves its control points and keeps its weights and knots, so every section's rim is exact
+/// and all share one knot vector.
+fn general_rim(
+    place: &Place,
+    (s, form): (&Segment, Option<&NurbsCurve<3>>),
+    at: SegmentRef,
+) -> Result<NurbsCurve<3>, MakeError> {
+    let Some(c) = form else {
+        return segment_nurbs(s, &|q| place.point(q).to_array(), at);
+    };
+    let points = c
+        .points()
+        .iter()
+        .map(|&[x, y, _]| place.point(Point2::new(x, y)).to_array())
+        .collect();
+    Ok(NurbsCurve::new(
+        c.knot_vector().clone(),
+        points,
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .map_err(scx_curve::CurveError::Nurbs)?)
 }
 
 /// Segment `s` placed by `place` as the exact NURBS curve it is, running its way: a line's
 /// degree-1 form over `[0, 1]`, an arc's rational quadratic pieces ([`arc_nurbs`]), any other
 /// curve's [`general_rim`]. An oblique section's rims next to an arc piece and the generator
 /// of its revolved walls (kc-make7), so each rim is the wall's iso curve to the bit.
-fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>, MakeError> {
+fn nurbs_rim(
+    place: &Place,
+    (s, form): (&Segment, Option<&NurbsCurve<3>>),
+    at: SegmentRef,
+) -> Result<NurbsCurve<3>, MakeError> {
+    if form.is_some() {
+        return general_rim(place, (s, form), at);
+    }
     match *s {
         Segment::Line { start, end } => {
             let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
@@ -1479,7 +1603,7 @@ fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>
             end,
             sense,
         } => arc_nurbs(centre, start, end, sense, &|q| place.point(q)),
-        _ => general_rim(place, s, at),
+        _ => general_rim(place, (s, None), at),
     }
 }
 
@@ -1621,7 +1745,7 @@ fn placed_hull(loops: &[Lp], place: &Place) -> Result<Vec<Point3>, MakeError> {
     let mut hull = Vec::new();
     for lp in loops {
         for (i, s) in lp.segments.iter().enumerate() {
-            let c = nurbs_rim(place, s, lp.at(i))?;
+            let c = nurbs_rim(place, (s, lp.form(i)), lp.at(i))?;
             hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
         }
     }
@@ -1990,8 +2114,134 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
         parts.push((j, Part::First));
         parts.push((j, Part::Second));
     }
+    lp.curves = vec![None; segments.len()];
+    lp.ends = segments.iter().map(Segment::end).collect();
+    lp.members = parts.iter().map(|&(j, _)| vec![j]).collect();
+    lp.joined = vec![false; segments.len()];
     lp.segments = segments;
     lp.parts = parts;
+}
+
+/// Marks each item of `loops` that goes on as one wall from the item before it (PF2611):
+/// `joins` (by loop, in the stored order before splitting, [`Profile::stored_joins`]) asks
+/// for it and the pin's rule takes it ([`one_curve_kinds`]: both free-form, of one degree),
+/// both whole segments (an axis touch splits only arcs) next to each other in the loop. A
+/// line or an arc keeps its own exact wall, as in the pin.
+fn mark_joins(loops: &mut [Lp], joins: &[Vec<bool>]) {
+    for (l, lp) in loops.iter_mut().enumerate() {
+        let asked = joins.get(l).map_or(&[][..], Vec::as_slice);
+        let n = lp.segments.len();
+        lp.joined = (0..n)
+            .map(|i| {
+                let b = (i + n - 1) % n.max(1);
+                let (Some(&(j, part)), Some(&(jb, part_b))) = (lp.parts.get(i), lp.parts.get(b))
+                else {
+                    return false;
+                };
+                let (Some(here), Some(before)) = (lp.segments.get(i), lp.segments.get(b)) else {
+                    return false;
+                };
+                n > 1
+                    && part == Part::Whole
+                    && part_b == Part::Whole
+                    && jb == (j + lp.given - 1) % lp.given.max(1)
+                    && asked.get(j).copied().unwrap_or(false)
+                    && one_curve_kinds(before, here)
+            })
+            .collect();
+    }
+}
+
+/// Each run of items [`mark_joins`] marked as one item of its loop ([`Lp`]): the one B-spline
+/// its pieces are ([`piece_nurbs`] each in the profile's plane, joined by
+/// [`joined_pieces`](crate::loft::joined_pieces) within `zone`, as `extrude_joined` joins a
+/// run), so it sweeps one wall with no vertex inside it. The outer loop's joint at a vertex
+/// an arc piece keeps on its axis stays a vertex (the on-axis rule is the segments'). A loop
+/// whose runs wrap past its first item starts at a run's start; `on_axis` and `turns` (the
+/// outer loop's vertices) are renumbered with it.
+///
+/// # Errors
+///
+/// The joining's refusal ([`MakeError::Loft`]) for a run whose pieces cannot be one B-spline.
+fn join_runs(
+    loops: &mut [Lp],
+    (on_axis, turns): (&mut [Vec<bool>], &mut Turns),
+    open: bool,
+    zone: f64,
+) -> Result<(), MakeError> {
+    for (l, lp) in loops.iter_mut().enumerate() {
+        let n = lp.segments.len();
+        let kept = |i: usize| l != 0 || on_axis.iter().all(|f| f.get(i) != Some(&true));
+        let joined: Vec<bool> = (0..n)
+            .map(|i| !(open && i == 0) && lp.joined.get(i) == Some(&true) && kept(i))
+            .collect();
+        if !joined.contains(&true) {
+            continue;
+        }
+        let runs = runs_of(&joined, n);
+        // old vertex (a run's first segment's start) to its new number
+        let mut renumber = BTreeMap::new();
+        let mut segments = Vec::with_capacity(runs.len());
+        let mut parts = Vec::with_capacity(runs.len());
+        let mut curves = Vec::with_capacity(runs.len());
+        let mut ends = Vec::with_capacity(runs.len());
+        let mut members = Vec::with_capacity(runs.len());
+        for run in &runs {
+            let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
+            let item = |i: usize| {
+                lp.segments
+                    .get(i)
+                    .ok_or(MakeError::Defect(Defect::Interval))
+            };
+            renumber.insert(first, segments.len());
+            segments.push(*item(first)?);
+            parts.push(lp.parts.get(first).copied().unwrap_or((first, Part::Whole)));
+            ends.push(item(last)?.end());
+            let mut of = Vec::with_capacity(run.len());
+            for &i in run {
+                of.extend(lp.members.get(i).cloned().unwrap_or_default());
+            }
+            members.push(of);
+            curves.push(if run.len() > 1 {
+                let pieces = run
+                    .iter()
+                    .map(|&i| piece_nurbs(item(i)?, &|p: Point2| [p.x, p.y, 0.0], lp.at(i)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Some(crate::loft::joined_pieces(&pieces, zone)?)
+            } else {
+                None
+            });
+        }
+        if open {
+            renumber.insert(n, segments.len());
+        }
+        if l == 0 {
+            for flags in on_axis.iter_mut().filter(|f| !f.is_empty()) {
+                *flags = runs
+                    .iter()
+                    .map(|r| {
+                        r.first()
+                            .and_then(|&i| flags.get(i))
+                            .copied()
+                            .unwrap_or(false)
+                    })
+                    .collect();
+            }
+            *turns = core::mem::take(turns)
+                .into_iter()
+                .filter_map(|((k, i), v)| renumber.get(&i).map(|&j| ((k, j), v)))
+                .collect();
+        }
+        lp.segments = segments;
+        lp.parts = parts;
+        lp.curves = curves;
+        lp.ends = ends;
+        lp.members = members;
+        lp.joined = vec![false; lp.segments.len()];
+    }
+    Ok(())
 }
 
 /// Whether a section with unit normal `z` stands tilted from the path's unit tangent `t`
@@ -2113,6 +2363,11 @@ impl<'p, 'd> Build<'p, 'd> {
             .ok_or(MakeError::Defect(Defect::Interval))
     }
 
+    /// Item `i` of loop `l`'s joined B-spline, if it is a run (PF2611).
+    fn form(&self, l: usize, i: usize) -> Option<&'p NurbsCurve<3>> {
+        self.plan.loops.get(l).and_then(|lp| lp.form(i))
+    }
+
     fn count(&self, l: usize) -> usize {
         self.plan.loops.get(l).map_or(0, |lp| lp.segments.len())
     }
@@ -2131,7 +2386,13 @@ impl<'p, 'd> Build<'p, 'd> {
     fn corner_point(&self, l: usize, i: usize) -> Result<Point2, MakeError> {
         let n = self.count(l);
         if self.plan.open && i == n && n > 0 {
-            return Ok(self.segment(l, n - 1)?.end());
+            return self
+                .plan
+                .loops
+                .get(l)
+                .and_then(|lp| lp.ends.get(n - 1))
+                .copied()
+                .ok_or(MakeError::Defect(Defect::Interval));
         }
         Ok(self.segment(l, i)?.start())
     }
@@ -2247,9 +2508,11 @@ impl<'p, 'd> Build<'p, 'd> {
         let next_to_arc = self.oblique_arc(k) || before.is_some_and(|b| self.oblique_arc(b));
         let oblique_arc = match s {
             Segment::Arc { .. } if self.plan.oblique => {
-                Some(nurbs_rim(&place, &s, self.at(l, i)?)?)
+                Some(nurbs_rim(&place, (&s, None), self.at(l, i)?)?)
             }
-            Segment::Line { .. } if next_to_arc => Some(nurbs_rim(&place, &s, self.at(l, i)?)?),
+            Segment::Line { .. } if next_to_arc => {
+                Some(nurbs_rim(&place, (&s, None), self.at(l, i)?)?)
+            }
             _ => None,
         };
         if let Some(curve) = oblique_arc {
@@ -2263,8 +2526,9 @@ impl<'p, 'd> Build<'p, 'd> {
             self.rims.insert((k, l, i), e);
             return Ok(e);
         }
-        if s.is_general() {
-            let curve = general_rim(&place, &s, self.at(l, i)?)?;
+        let form = self.form(l, i);
+        if s.is_general() || form.is_some() {
+            let curve = general_rim(&place, (&s, form), self.at(l, i)?)?;
             let along = curve.domain();
             let e = (
                 self.asm
@@ -2413,10 +2677,21 @@ impl<'p, 'd> Build<'p, 'd> {
                         .and_then(|lp| Some((lp.at(i), lp.parts.get(i)?.1)))
                         .ok_or(MakeError::Defect(Defect::Interval))?;
                     if part == Part::Whole {
-                        let slot = faces
-                            .get_mut(at.segment)
+                        // a joined run's wall is each of its segments' (PF2611)
+                        let lp = self
+                            .plan
+                            .loops
+                            .get(l)
                             .ok_or(MakeError::Defect(Defect::Interval))?;
-                        *slot = Some(face);
+                        let members = lp.members.get(i).map_or(&[][..], Vec::as_slice);
+                        for &m in members {
+                            let slot = faces
+                                .get_mut(
+                                    crate::extrude::given(lp.id, lp.turned, lp.given, m).segment,
+                                )
+                                .ok_or(MakeError::Defect(Defect::Interval))?;
+                            *slot = Some(face);
+                        }
                         continue;
                     }
                     // a split part's face: the given segment's start is the stored end of
@@ -2479,7 +2754,12 @@ impl<'p, 'd> Build<'p, 'd> {
         let spindle = matches!(seg, Segment::Arc { .. })
             && matches!(surface, Surface::Procedural(_))
             && matches!(self.plan.runs.get(p), Some(Run::Arc { .. }));
-        if seg.is_general() || tilted_curve || self.oblique_arc(p) || spindle {
+        if seg.is_general()
+            || self.form(l, i).is_some()
+            || tilted_curve
+            || self.oblique_arc(p)
+            || spindle
+        {
             return self.general_wall(p, l, i, surface, sides);
         }
         let whole = self.plan.sections.len() == 1;
@@ -2572,7 +2852,7 @@ impl<'p, 'd> Build<'p, 'd> {
         let end = self.rail(p, l, i + 1)?;
         let (_, place) = self.section(p)?;
         let seg = self.segment(l, i)?;
-        let along = nurbs_rim(&place, &seg, self.at(l, i)?)?.domain();
+        let along = nurbs_rim(&place, (&seg, self.form(l, i)), self.at(l, i)?)?.domain();
         // A spindle torus's arc (PF1604): its rims are circles over `[0, sweep]`, each the
         // generator's angle line `v = arcs(-+t)`.
         let spindle = match (run, arc2(&seg)) {
