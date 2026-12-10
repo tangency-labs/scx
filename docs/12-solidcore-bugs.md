@@ -79,6 +79,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pinched-profile-turned-loses-its-holes`](#pinched-profile-turned-loses-its-holes): a revolve of a profile whose loops touch at a point passes its check but leaves the holes out; its translate sweep along an arc fills them.
 - [`lobe-profile-extruded-inside-out`](#lobe-profile-extruded-inside-out): a square drawn as one loop with a disc touching its corner from outside extrudes to a body that passes its check with the disc's volume taken away, negative.
 - [`pin-merges-resolvable-lens`](#pin-merges-resolvable-lens): a round whose rail crosses the edge it runs beside merges the two edges from their shared vertex to the crossing, losing the thin face between them, though it is wider than the coincidence.
+- [`chamfer-notch-past-narrow-end-face`](#chamfer-notch-past-narrow-end-face): a chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, which notches the boss beyond the cut.
 
 **Wrong intersections, projections and sections**
 
@@ -225,6 +226,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-coincident-conics-meet-not-overlap`](#near-coincident-conics-meet-not-overlap): two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.
 - [`inside-round-fill-not-counted-breaks-through`](#inside-round-fill-not-counted-breaks-through): an outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.
 - [`crossing-bands-refused-ridge-valid`](#crossing-bands-refused-ridge-valid): rounds or chamfers whose bands cross on a wall thinner than both (R1 both sides of a 1.26 wall, 0.8 chamfers crossing by 0.024 at a ring's corners) are refused, though the blends meeting at a ridge are a valid body.
+- [`region-overlap-past-resolution-read-as-touch`](#region-overlap-past-resolution-read-as-touch): a planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.
+
+- [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
 **Suspected**
 
@@ -923,6 +927,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - solidcore: builds the volume scx builds (to 7e-9) with 5 faces, 11 edges and 8 vertices: each lens's two edges made one, the face between them gone.
 - scx: builds 13 curve edges, the two lenses kept, Class::Solid and clean under the Full check. A lens under the coincidence (`w 1.2 h 1.2 r 1.2`, under 2e-5 wide all along) is no face at the document's resolution, and the Boolean collapses it (PF2204): there scx has the pin's 5 faces and 11 edges. A count or rig row differing here is this recorded difference, not a gap.
 - Evidence: pin probe of the two cases (face, edge and vertex counts; a scratch crate, not kept); `crates/scx-blend/tests/rails_off_faces.rs`, `a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`.
+- Seen: current pin.
+
+### `chamfer-notch-past-narrow-end-face`
+
+**A chamfer wider than the small corner cut it ends on is capped on that cut's plane carried on, so the cap notches the boss beyond the cut.**
+
+- Input: SolidCraft's `hell_with_a_chamfer` (Chamfer5), reduced in `crates/scx-blend/tests/hell_chamfer.rs`. A bar `|y| <= 10`, `0 <= z <= 20`, from `x = -60` to a half disc of radius 10 about the origin. Its `-x` corners are cut 3 at 45 degrees, from `(-60, -10)` to `(-63, -7)` and the mirror, onto a boss `|y| <= 7` out to `x = -73`. The bottom outline past the cuts (two lines and the half disc's arc) is chamfered 8 (equal distances).
+- Truth: the chamfer is its triangular section (legs 8 on the bottom and on the side) swept along the edges. At the corner cut `E` the section is wider than `E` (3 against 8), so it runs on across `E` until `E` ends, at its far bottom vertex `(-63, -7, 0)`; there the face beyond `E` is the boss's side `y = -7`, along the run-out, so the cap is the plane `x = -63` square to the edge. The cap is the flat triangle `(-63, -7, 0)`, `(-63, -7, 5)`, `(-63, -2, 0)`, which is SolidCraft's front-plane triangle `(-62.83, -6.69, 0)`, `(-62.83, -6.69, 5)`, `(-62.83, -1.69, 0)` in its design's frame. With `s = y + 10`, the material taken past `x = -60` at each end is the section within the body between `x = -60` and `x = -63`: `int_0^3 s (8 - s) ds + 3 int_3^8 (8 - s) ds = 27 + 75 / 2 = 129 / 2`. The whole removed volume is `32 * 120 + 32 (10 pi - 8 pi / 3) + 2 * 129 / 2` (Pappus round the half disc, the section's area 32).
+- solidcore: caps the chamfer on `E`'s plane `x + y = -70` carried on (SMLib's Nx1 end on the extended end face). That plane runs through the boss, and the cap notches it on the bottom to `x = -68`, so each end takes `int_0^8 s (8 - s) ds = 256 / 3`: `125 / 6` more than the chamfer's own section reaches, out of the boss no edge of the chain touches.
+- scx: the chamfer runs on across `E` and is capped where `E` ends (row PF2702, `crates/scx-blend/src/narrow_end.rs`, called from the crease trim's end cut). Rule: the face `F` beyond `E` at that vertex must be one plane square to the support `E`'s edge runs along, or leaning back over it (a face bevelling that support is another blend ending on `E`, which meets this one past `E`: the pin's cut stands, as for the cube's top chamfers past its upright ones); then (1) where `F` crosses the run-out, the cap lies flush on `F`, provided its plane stays past the end vertex's section plane across the section (`d |n . t| >= s_max sqrt(1 - (n . t)^2)`, `d` the run-out to the vertex, `s_max` the section's widest span); (2) otherwise the cap is the plane through that vertex square to the edge; (3) otherwise the pin's cut on `E`'s plane stands. The HC1 shape takes (2), `129 / 2` per end. A narrower boss (`|y| <= 4`) leaves the bar's front `x = -63` as `F` and takes (1), the same answer; that front turned by `theta` about `(-63, -7)` takes (1) with `129 / 2 + (125 / 6) tan(theta)` per end.
+- Evidence: `hell_chamfer.rs`, `a_chamfer_wider_than_its_end_face_runs_on_across_it_to_a_flat_cap`, `..._is_capped_flush_on_the_square_front_face_past_it`, `..._is_capped_on_the_turned_front_face_past_it`, `a_straight_chamfer_wider_than_its_end_faces_runs_on_to_flat_caps_at_both_ends`; research 88, "chamfer-beyond-pin slice 1 as built". Beyond the pin by the SolidCraft owner's ruling (12-10).
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -2008,6 +2023,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 **Two conics closer than the resolution give their crossings as meets in scx and one overlap in solidcore.** Two ellipses of semi-axes 20 and 12, the second moved `1e-11` or `1e-13` along its major axis or turned `1e-12` about its centre, cross exactly at the ends of the minor axis; two circles of radius 20 whose centres are `1e-11` apart cross on the line square to the centres' offset; two circles tangent to within `2e-11` touch at one point. solidcore's `curve::crossings` (tolerance `1e-6` and `1e-9`) gives each pair one crossing at parameter 0, reading the pair as the same curve within its tolerance. scx's `scx_planar::crossings` gives the meets that hold the closed-form crossing parameters (one simple meet at the minor vertex, one at 45 degrees, one meet of multiplicity 2 at the touch), in tens to a couple of hundred units (PF2411). The pairs do cross there, so scx keeps its meets (coordinator ruling, correct over pin). Evidence: scx-planar `near_conics::`. Current pin.
 
+### `region-overlap-past-resolution-read-as-touch`
+
+**A planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.**
+
+- Input: SolidCraft's `sheet.fold` trimming a panel (a trapezoid whose bottom edge runs along y = y0) with a relief cut (a rectangle 64 wide whose top edge is at y0 + 1.4e-7), Subtract, resolution 1e-7 (gist `repro-pf2615-fold-leaning`). scx's own form: scx-planar `fold_pieces::a_cut_a_little_over_the_resolution_into_a_panel_notches_it` (a 58-wide cut 1.5e-7 in).
+- Truth: the cut's top edge lies 1.4e-7 inside the panel, more than the resolution, so the difference is the panel less a 64 by 1.4e-7 strip: its outline has the notch's three sides, and its area is the panel's less 64 x 1.4e-7 (closed form).
+- solidcore: `planar_regions_boolean_with_history` (tolerance 1e-7) answers the panel unchanged, four sides, as if the two edges were one (how it reads them was not traced).
+- scx: builds the notched panel (PF2719; before it, refused `Undecided`, the cut's sides inside the panel being only 1.4e-7 long). The notch is what the input holds at the resolution asked for; an answer without it would raise the tolerance. A caller whose edges carry more error than the resolution it passes gets the slivers that error makes.
+- Seen: current pin (ba1011fe0d).
+
 ### `inside-round-fill-not-counted-breaks-through`
 
 **An outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.**
@@ -2027,6 +2052,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: refuses (1) `TooLarge { BandsOverlap }` and (2) `NoRoom`, as its tests assert.
 - scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
 - Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
+
+### `seam-split-blend-face`
+
+**A blend whose chain crosses a closed support's seam is split into two faces there, though its surface runs on smoothly across it.**
+
+- Input: SolidCraft's `hell_with_a_chamfer` (Chamfer4), reduced in `crates/scx-blend/tests/hell_chamfer.rs`. A disc of radius 24.2 is joined to a bar by arcs of radius 21, and an elliptic hole is cut through along y; the hole's wall is one face whose seam lies at the ellipse's major-axis end (x = -3.2). The hole's `-y` rim is three edges: one on the arc's wall, and two on the disc's cylinder, split at the wall's seam vertex. The three are chamfered 5. Also `crates/scx-blend/tests/open_shaft_flat.rs`: a round or chamfer of a shaft's flat edge running on across the cylinder's seam vertex.
+- Truth: a seam is where a closed surface's parameter wraps, not an edge of the shape: the wall is one smooth surface on both sides of it, and so is the cylinder. The two chamfer pieces on the cylinder have the same two supports and meet with the same section (the joined spine turns by 0 there), so together they are one smooth surface, and one face is the answer. The volume does not depend on the split. A blend that closes on itself still keeps a seam, so a closed ring keeps its split there; where the supports change (the arc's wall against the cylinder) the faces stay apart.
+- solidcore: three faces. Its `split_fillet_geom` (`fillet_solver/p1.rs`) splits the fillet geometry wherever a rail crosses an edge of its support, a seam edge included, so the two pieces on the cylinder are two faces meeting at the seam (SolidCraft's edge 81; the pin's `#[F2:side:c1]#1` and `#2`). Volume 107842.48538220274. On `open_shaft_flat` it makes 6 faces, 11 edges and 7 vertices.
+- scx: two faces, the pin's volume to 1e-9 (row PF2703, `geom/groups.rs` `paths`, `trace/joined_run.rs`): the members of a group join across a Join on a support's seam too, a NURBS support whose seam the joined run crosses is unrolled there (as for a single link, research 80 `BL45f`) and the run is then the pin's sampled one (`Owed::TraceAtSeam`), and a group that closes on itself is cut at its seam Joins. A procedural support (a revolved spindle's) has no unrolled copy to trace across, so there the pin's split stands (`slot_in_revolved_body.rs`). `open_shaft_flat` becomes 5 faces, 9 edges and 6 vertices at the pin's volumes; tracing on as one face costs more there (SD310).
+- Evidence: `hell_chamfer.rs` `a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam`; `open_shaft_flat.rs` (every build); research 88, "chamfer-beyond-pin slice 2 as built". Beyond the pin by the SolidCraft owner's ruling (12-10); SolidCraft's pin-encoding test becomes a Test change.
+- Seen: current pin.
 
 ## Suspected
 

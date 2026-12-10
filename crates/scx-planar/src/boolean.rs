@@ -1892,7 +1892,7 @@ fn arrange(
                 if far {
                     continue;
                 }
-                match p.classify(m) {
+                match p.classify(m).map(|at| by_ends(p, &rep, at)) {
                     Ok(Place::Inside) => {
                         g.left.get_mut(side).push(f);
                         g.right.get_mut(side).push(f);
@@ -1922,6 +1922,29 @@ pub(crate) struct Kept {
     pub(crate) faces: Pair<Vec<usize>>,
     /// The operand segments it lies on, where sources are asked for.
     pub(crate) srcs: Vec<u32>,
+}
+
+/// Where piece `rep` lies against region `p`, given `at`, where its midpoint lies: where the
+/// midpoint is within the resolution of `p`'s boundary, where an end proved clear of it lies
+/// (PF2719). Every crossing of the piece's atom with `p`'s boundary is a cut, so the piece
+/// crosses that boundary nowhere between its ends, and an end more than the resolution from
+/// it is on the side the whole piece is: a piece as short as a little over the resolution
+/// (an edge crossing another `1.4e-7` from its end, at `1e-7`) has its middle on the
+/// boundary but an end clear inside. Ends proved on two sides, or neither proved clear,
+/// leave it on the boundary (undecided).
+fn by_ends(p: &Region, rep: &Sub, at: Place) -> Place {
+    if at != Place::Boundary {
+        return at;
+    }
+    let ends = [rep.from.at, rep.to.at].map(|e| p.classify(e).ok());
+    match ends {
+        [Some(x), Some(y)] if x != Place::Boundary && y != Place::Boundary && x != y => {
+            Place::Boundary
+        }
+        [Some(x), _] if x != Place::Boundary => x,
+        [_, Some(y)] if y != Place::Boundary => y,
+        _ => Place::Boundary,
+    }
 }
 
 fn keeps(op: RegionOp, a: bool, b: bool) -> bool {
@@ -2342,8 +2365,9 @@ pub(crate) fn ring(
     let tracked = lp.iter().any(|k| !k.srcs.is_empty());
     // One curve all the way round: a whole circle. With decided touches (profiles), also one
     // broken only where it meets another curve at one point; the region boolean keeps such a
-    // loop as before (a degenerate arc, so undecided), but where that point is one of an
-    // operand's pinches (`pinched`), where the operand's own circle met it.
+    // loop to the runs below (one curve throughout: a degenerate arc, so undecided; several
+    // curves: a segment per curve), but where that point is one of an operand's pinches
+    // (`pinched`), where the operand's own circle met it.
     let one_break = |i: usize| {
         joined.iter().filter(|j| !**j).count() == 1
             && (touches == Touches::Decided
@@ -2416,6 +2440,23 @@ pub(crate) fn ring(
             if tracked {
                 let (x, y) = run.split_at(half);
                 provs.extend([Prov::of(x), Prov::of(y)]);
+            }
+        } else if head.from.id == tail.to.id && run.len() > 1 {
+            // One run all the way round from the loop's only break (PF2719): the curves the
+            // run joined within the resolution are not one curve, as the break between its
+            // last piece and its first shows (arcs of several ellipses, each a rounding off
+            // the others, joined one to the next but not the last to the first). One segment
+            // would close on itself; each stretch of pieces on one curve exactly is one
+            // segment instead. A run on one curve throughout is kept as before (a degenerate
+            // arc, so undecided).
+            for part in run.chunk_by(|x, y| x.geo == y.geo) {
+                let (Some(first), Some(last)) = (part.first(), part.last()) else {
+                    return Err(defect());
+                };
+                segs.push(segment_of(first.geo, first.from.at, last.to.at));
+                if tracked {
+                    provs.push(Prov::of(part));
+                }
             }
         } else {
             segs.push(segment_of(head.geo, head.from.at, tail.to.at));

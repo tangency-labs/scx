@@ -3713,6 +3713,15 @@ fn pairs(
             if undecided(budget)?.is_none() {
                 continue;
             }
+            // A NURBS face standing on the plane of its own rim with the other face wholly
+            // on the plane's far side meets it only along that rim, which stage 2's
+            // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
+            // trace. A loft's wall leaving a cylinder's end rim is such a pair.
+            if crate::tangent_along::stands_clear(sa, &ua, sb, ub, reach).is_some()
+                || crate::tangent_along::stands_clear(sb, &ub, sa, ua, reach).is_some()
+            {
+                continue;
+            }
             let read = readings
                 .intersect(
                     ops,

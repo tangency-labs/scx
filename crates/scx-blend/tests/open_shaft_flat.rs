@@ -9,6 +9,9 @@
 //!
 //! The pin builds a round of 3, the named fit 3.9704 and the chamfer fit 0.9774, all valid,
 //! with 6 faces, 11 edges and 7 vertices; the volumes below are the pin's (pin 303f928276).
+//! scx builds them with 5 faces, 9 edges and 6 vertices (row `PF2703`, beyond the pin, docs/12
+//! `seam-split-blend-face`): the pin splits the blend at the seam's vertex into two faces,
+//! where its surface runs on smoothly across it, and scx makes it one.
 //! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
 //! the round of 3 and both fits build from the one piece as from both. Larger sizes are
 //! refused by both. The pin names its fit (`TooLarge`) there;
@@ -56,16 +59,17 @@ fn within<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut cx)
 }
 
-/// The work a built size may spend (row `SD46`): past the flat's bottom end the run on past
-/// the net's open end creeps toward a limit point of the rails' system, where the step's box
-/// test shrinks the step without end. The leg stops at the first span whose feet each move
-/// less than the tolerance there, as it does where a rail has left its face (row `PF1087`),
-/// or sooner, once the step there taken for every span the cap still allows falls short of the
-/// leg's limit (SD46 slice 2). The chamfer fit builds in under 25,000 units and the round fit
-/// in under 41,000 (since a survey cell of a surface pair costs a unit, PF2125; under 40,000
-/// before); with the first stop alone they spent about 48,000 and 60,000, and marched to the
-/// 65,536-span cap at both ends about 550,000.
-const FIT_BUDGET: u64 = 48_000;
+/// The work a built size may spend (rows `SD46`, `SD310`): past the flat's bottom end the run
+/// on past the net's open end creeps toward a limit point of the rails' system, where the
+/// step's box test shrinks the step without end. The leg stops at the first span whose feet
+/// each move less than the tolerance there, as it does where a rail has left its face (row
+/// `PF1087`), or sooner, once the step there taken for every span the cap still allows falls
+/// short of the leg's limit (SD46 slice 2); with the first stop alone the fits spent about
+/// 48,000 and 60,000 units, and marched to the 65,536-span cap at both ends about 550,000. The
+/// blend traced on as one face across the seam's vertex (row PF2703) costs more than its two
+/// pieces (SD310): the round fit builds in 51,768 units (47,374 as two faces) and the chamfer
+/// fit in 35,170 (30,289), each within 500; the budget is the round's cost and about 5%.
+const FIT_BUDGET: u64 = 54_500;
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
@@ -168,13 +172,13 @@ fn ask(e: EdgeId, size: Size) -> BlendAsk {
     }
 }
 
-/// The asked size runs on across the seam's vertex, to the pin's volume and counts.
+/// The asked size runs on across the seam's vertex, to the pin's volume, as one face.
 fn runs_on(size: &Size, pin: f64) {
     built(size, pin, false);
 }
 
 /// `size` on the side piece, or on `both` pieces asked together, within [`FIT_BUDGET`], to
-/// the pin's volume and counts.
+/// the pin's volume, the blend one face across the seam's vertex.
 fn built(size: &Size, pin: f64, both: bool) {
     let body = shaft();
     let mut asked = ask(side_piece(&body), size.clone());
@@ -197,7 +201,7 @@ fn built(size: &Size, pin: f64, both: bool) {
     sound(&out);
     let v = vol(&out);
     assert!((v - pin).abs() <= 1e-8 * pin, "{size:?}: {v} (pin {pin})");
-    assert_eq!(counts(&out), [6, 11, 7], "{size:?}");
+    assert_eq!(counts(&out), [5, 9, 6], "{size:?}");
 }
 
 #[test]
@@ -206,7 +210,7 @@ fn a_round_of_the_flat_s_side_edge_runs_on_across_the_seam() {
 }
 
 /// At the pin's fits, asked on the side piece alone: run on across the seam before the plan
-/// (PF1515), the pin's volumes and counts.
+/// (PF1515), the pin's volumes.
 #[test]
 fn the_round_at_the_pin_s_fit_runs_on_across_the_seam() {
     runs_on(&Size::Radius(mm(3.970_440_963_887_304)), 2_248.518_916_113);

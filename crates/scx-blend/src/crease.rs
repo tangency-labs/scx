@@ -2990,6 +2990,32 @@ fn end_cut(
             if law && (into || p.is_none()) {
                 return Err(RollWhy::Section);
             }
+            // a chamfer wider than its end face runs on across it and is capped where that face
+            // ends (row PF2702, beyond the pin: [`crate::narrow_end`]): a plane cut past `v`,
+            // its region reaching no farther than the end face's own edge from `v`
+            if let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
+                let ([f0, f1], [g0, g1]) = (feet, r.faces);
+                let sec = crate::narrow_end::EndSection {
+                    vertex: (v, at),
+                    out: -d,
+                    feet: [(f0, g0), (f1, g1)],
+                    edge: r.edge,
+                };
+                if let Some(cap) = crate::narrow_end::run_out(body, &sec, *g, tol) {
+                    return Ok(Cut {
+                        at: cap.at,
+                        normal: cap.normal,
+                        past: None,
+                        cliff: None,
+                        on: cap.on,
+                        gap: None,
+                        crossing: None,
+                        wall: None,
+                        beside: None,
+                        end_wall: None,
+                    });
+                }
+            }
             if kind == EndKind::RunsOut && !into {
                 return ran_out(body, r, (v, at), *g);
             }
