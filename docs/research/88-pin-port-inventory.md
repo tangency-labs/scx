@@ -73377,6 +73377,60 @@ nothing reaches a result from the far side, and stage 2 needs no new test: the i
   none. scx-boolean `nurbs::` 29/29; clippy -D warnings on scx-boolean. Test-only: no CI run (ruling).
 - Ledger: no pin function maps; no rows moved.
 - retries: none. slow-downs: none (no code). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 3 as built (12-06, area-step-pmi-3-1): reading what NIST writes (PF2596)
+
+`scx_step::pmi::read` now reads the AP242 structures the NIST census skipped (research 100,
+slice 3): composite aspects (a feature of several faces, multiple features, groups, all around,
+between, a datum on a group in both RP forms) take their components' items; a complex aspect's
+shape and description come from its `SHAPE_ASPECT` record; a typed `SET_REPRESENTATION_ITEM` is
+read; `Size` has all 14 names of RP 4.1 Table 4; a datum feature with no items of its own takes
+those its `DATUM` names. One write is schema-wrong and fixed: the IIRU set is written typed
+(ISO 10303-21 §12.1.8). Read share of the 16 NIST AP242 files: 280 -> 666 of 727 records
+(datum features 102/102, dimensions 236/263, tolerances 328/362); the rest skip typed (34
+supplemental geometry, 10 centre of two faces, 8 common datum, 5 no value, 4 no items). No
+ledger row moves (solidcore has no PMI). Tests: 2 added
+(`composite_aspects_read_the_items_of_their_components`,
+`every_size_name_of_the_table_writes_and_reads_back`), the census asserts each file's read
+counts; none removed. Cost: census test (parse + read of 16 files) 6.30825G -> 6.31275G
+instructions:u (+4.49M, +0.07%, one pinned core, test profile); writing and importing without
+PMI unchanged. sampled: none. retries: none (the datum-usage reading is an order fixed before
+reading). slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 4 as built (12-06, area-step-pmi-3-2): common datums (PF2596)
+
+Ruling Q-a (12-10): `Tolerance::datums` is `Vec<Compartment>`, `Compartment(pub Vec<DatumRef>)`
+(a public type change). A common datum `A-B` writes as a compartment whose base is a typed
+`COMMON_DATUM_LIST` of `DATUM_REFERENCE_ELEMENT`s (RP 4.1 §6.9.8) and reads back; an empty
+compartment or a repeated datum refuses (`step_pmi_compartment`). NIST read share 666 -> 674 of
+727 (tolerances 328 -> 336 of 362; the 8 `DatumReference` skips read). No ledger row moves
+(solidcore has no PMI). Tests: 1 added (`a_common_datum_is_one_compartment_of_a_common_datum_list`)
+and 2 refusal cases; none removed. sampled: none. retries: none. slow-downs: none (one match on a
+compartment's base per compartment). solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 5 as built (12-06, area-step-pmi-3-3): the dimensioning standard (PF2596)
+
+Ruling Q4's extras (research 100, slice 5). `Pmi::standard: Option<Standard>` (RP 4.1 §4
+Figure 1: ASME Y14.5-2009, ASME Y14.5M-1994, ISO 1101) writes as a document applied to the
+part's own GD&T context (an additional context of its product definition, written for every part
+with records) and reads back per part. ID_ATTRIBUTE is not written: the ed4 rule
+`unique_gdt_element_id_constraint` (all shape aspects of a shape with ids, or none) and
+`general_datum_reference` WR3 (no id on a compartment) cannot both hold on a part with a datum
+system. No ledger row moves (solidcore has no PMI). Tests: 2 added
+(`each_part_reads_back_its_own_dimensioning_standard`, `nist_files_read_the_standard_they_apply`);
+none removed. sampled: none. retries: none. slow-downs: a part with PMI writes 4 more entities
+(13 with a standard, the document chain shared between parts); the reader makes one more pass
+over the file's instances when it has PMI.
+solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 6 as built (12-06, area-step-pmi-3-4): PMI validation counts (PF2596)
+
+With validation properties on (the default), a part with PMI writes RP 4.1 §10.1.1's part-level
+counts (all Table 22 types, 0 included) in one combined property (§10.3); research 100, slice 6.
+No ledger row moves (solidcore has no PMI). Tests: 1 added
+(`the_pmi_validation_counts_are_the_files_own`); none removed. sampled: none. retries: none.
+slow-downs: 10 entities per part with PMI when validation properties are on, no measurement or
+geometry work. solidcore bugs: none. pin-shape: none.
 ## stepped-chamfer-cost-1 slice 1 as built (12-06, area-stepped-chamfer-cost-1-1): SD24 remeasured; its fix is PF929 (design note)
 
 No code change. This section remeasures SD24, says where the cost goes, and gives the design and slice plan for PF929 as SD24's fix (ruled 12-10 by the coordinator: PF929 to tier P late, built by a successor from this note).
