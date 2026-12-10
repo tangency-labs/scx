@@ -73784,6 +73784,29 @@ list excludes the `-tg` file and expects 45 dimensions of stc_07; none removed. 
 change to writing or to `read` (one added name match per entity in the reader's loop);
 `check` is one pass over the file's instances plus the skipped. sampled: none. retries: none.
 slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 8 as built (12-06, area-step-pmi-4-2): element-level validation properties (PF2622)
+
+RP 4.1 §10.1.2's affected area, affected curve length and datum references per datum, dimension
+and tolerance, written with the part's validation properties and read back by
+`scx_step::pmi::elements::stated` (research 100, slice 8). No pin function maps (solidcore has no
+PMI); no ledger row moves. API: `write::Omitted::Affected { record, error }` (the enum is
+non-exhaustive) and `Written::pmi_owed` (non-exhaustive struct) are new; `pmi::elements` is new.
+Tests: 1 added (`each_element_states_the_area_and_length_it_affects_and_its_datum_references`:
+block and pin closed forms for 15 elements, a centre's face, a vertex adding nothing, none
+without validation); `the_pmi_validation_counts_are_the_files_own` now picks the part-level
+property by its definition (a `PRODUCT_DEFINITION_SHAPE`), as there are more than one; none
+removed. Cost (instructions:u, one pinned core, test profile with debug assertions, best of 3):
+the writing test `the_pmi_validation_counts_are_the_files_own` (builds a block and two pins and
+writes 15 elements with validation properties) 35.63M -> 37.15M (+1.52M, +4.3%), all of it
+the face and edge integrals of the elements; writing without validation properties is
+unchanged. sampled: none. retries: none declared by this code; the integrator's own PF1222
+retry, where it runs for an element's face or edge, is reported in `Written::pmi_owed`
+(Owed::ScxRetry). slow-downs: with validation properties on, each PMI element integrates the
+faces and edges it names once (memoised across elements by the integrator's scratch); the part's
+own area and volume are separate integrals as before (the face memo is keyed by what is
+integrated, so the area figures are not shared with the mass integral). solidcore bugs: none.
+pin-shape: none.
 ## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
 
 - **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per

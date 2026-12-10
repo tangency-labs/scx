@@ -4,9 +4,13 @@
 //! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
 //! as given, or the whole write refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::op::Scratch;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_surface::Surface;
@@ -45,11 +49,37 @@ pub(crate) struct Anchors<'a> {
 
 type Fail = (Record, PmiCause);
 
-struct Out<'w, 'a> {
+/// What the part's validation properties are written with: the accuracy asked and the pieces of
+/// the operation the integrator reads.
+pub(crate) struct Measure<'a> {
+    pub accuracy: RelAccuracy,
+    pub scratch: &'a mut Scratch,
+    pub budget: &'a mut Budget,
+    pub stop: &'a Stop,
+}
+
+/// What an element's affected-geometry figures could not be stated for.
+pub(crate) struct Unstated {
+    pub record: Record,
+    /// The integrator's refusal, or `None` where its estimate was past the accuracy asked.
+    pub error: Option<MassError>,
+}
+
+/// What the part's validation properties left out and owe.
+#[derive(Default)]
+pub(crate) struct Written {
+    pub unstated: Vec<Unstated>,
+    pub owed: Option<Owed>,
+}
+
+struct Out<'w, 'a, 'm> {
     w: &'w mut Writer,
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
     systems: BTreeMap<String, u64>,
+    /// With validation properties: how to measure what each element affects.
+    measure: Option<Measure<'m>>,
+    done: Written,
 }
 
 fn add(w: &mut Writer, name: &str, params: Vec<Param>) -> Result<u64, WriteError> {
@@ -64,19 +94,22 @@ fn logical(b: bool) -> Param {
     Param::Enum(if b { "T" } else { "F" }.to_owned())
 }
 
-/// Writes `pmi` for the part `at` names, with its validation properties if `validation`.
-/// Refused with the first record that does not write.
+/// Writes `pmi` for the part `at` names, with its validation properties if `validation` is
+/// given. Refused with the first record that does not write.
 pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
     pmi: &Pmi<On>,
-    validation: bool,
-) -> Result<(), WriteError> {
+    validation: Option<Measure<'_>>,
+) -> Result<Written, WriteError> {
+    let counts = validation.is_some();
     let mut out = Out {
         w,
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
+        measure: validation,
+        done: Written::default(),
     };
     let fail = |(record, cause): Fail| WriteError::Pmi {
         part: at.part,
@@ -94,10 +127,10 @@ pub(crate) fn write(
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
     out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
-    if validation {
+    if counts {
         out.counts(pmi).map_err(|e| e.into_write(fail))?;
     }
-    Ok(())
+    Ok(out.done)
 }
 
 /// A record's refusal, or the exchange's.
@@ -129,7 +162,7 @@ impl From<scx_p21::P21Error> for E {
 
 type R<T> = Result<T, E>;
 
-impl Out<'_, '_> {
+impl Out<'_, '_, '_> {
     fn add(&mut self, name: &str, params: Vec<Param>) -> R<u64> {
         Ok(add(self.w, name, params)?)
     }
@@ -216,7 +249,7 @@ impl Out<'_, '_> {
     }
 
     /// The `DATUM` of `letters` established by `feature`.
-    fn datum_of(&mut self, rec: Record, letters: &str, feature: u64) -> R<()> {
+    fn datum_of(&mut self, rec: Record, letters: &str, feature: u64) -> R<u64> {
         if letters.is_empty() || self.datums.contains_key(letters) {
             return Err(E::Pmi((
                 rec,
@@ -230,7 +263,7 @@ impl Out<'_, '_> {
         let datum = self.add("DATUM", p)?;
         self.relate(feature, datum)?;
         self.datums.insert(letters.to_owned(), datum);
-        Ok(())
+        Ok(datum)
     }
 
     fn datum(&mut self, k: usize, d: &Datum<On>) -> R<()> {
@@ -246,7 +279,8 @@ impl Out<'_, '_> {
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
         self.usages(rec, feature, &d.items)?;
-        self.datum_of(rec, &d.letters, feature)
+        let datum = self.datum_of(rec, &d.letters, feature)?;
+        self.element(rec, datum, &d.items, None)
     }
 
     /// A shape aspect of `items`, or the centre of symmetry of a lone centre.
@@ -362,7 +396,8 @@ impl Out<'_, '_> {
                     let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
                     debug_assert_eq!(feature, me);
                     self.usages(rec, feature, items)?;
-                    self.datum_of(rec, letters, feature)?;
+                    let datum = self.datum_of(rec, letters, feature)?;
+                    self.element(rec, datum, items, None)?;
                     feature
                 }
             },
@@ -409,6 +444,14 @@ impl Out<'_, '_> {
                 )?
             }
         };
+        let affected: Vec<On> = match &d.measured {
+            Measured::Size { items, .. } => items.clone(),
+            Measured::Pattern { features, .. } => features.concat(),
+            Measured::Distance { from, to } | Measured::Angle { from, to } => {
+                from.iter().chain(to).copied().collect()
+            }
+        };
+        self.element(rec, dimension, &affected, None)?;
         let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
         if let Some(q) = d.qualifier {
             items.push(self.add(
@@ -685,6 +728,154 @@ impl Out<'_, '_> {
             p.extend([refs(&[tolerance]), r(form)]);
             self.add("TOLERANCE_ZONE", p)?;
         }
+        let references = t
+            .datums
+            .iter()
+            .map(|c| {
+                let letters: Vec<&str> = c.0.iter().map(|d| d.letters.as_str()).collect();
+                letters.join("-")
+            })
+            .collect::<Vec<_>>();
+        let references = if references.is_empty() {
+            "none".to_owned()
+        } else {
+            references.join(",")
+        };
+        self.element(rec, tolerance, &t.items, Some(&references))
+    }
+
+    /// The element's validation property (RP 4.1 §10.1.2), when validation properties are on: a
+    /// `pmi validation property` on `entity` stating the area of the faces and the length of the
+    /// edges its `items` name (each once) and, for a tolerance, the letters of its datum
+    /// references. A figure whose integral is not within the accuracy asked is left out and listed.
+    fn element(
+        &mut self,
+        rec: Record,
+        entity: u64,
+        items: &[On],
+        references: Option<&str>,
+    ) -> R<()> {
+        let Some(m) = self.measure.as_mut() else {
+            return Ok(());
+        };
+        let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
+        let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
+        let mut failed = None;
+        for on in items {
+            let Some(b) = self.at.bodies.get(on.body) else {
+                continue;
+            };
+            match on.item {
+                Item::Face(f) | Item::Centre(f) => {
+                    if faces.insert((on.body, f)) {
+                        let got = b
+                            .brep
+                            .face(f)
+                            .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
+                        if let Some(sum) = area.as_mut() {
+                            match got {
+                                Some(Ok(e)) => {
+                                    sum.0 += e.value;
+                                    sum.1 += e.error;
+                                    self.done.owed = self.done.owed.or(e.owed);
+                                }
+                                Some(Err(e)) => {
+                                    failed = failed.or(Some(Some(e)));
+                                    area = None;
+                                }
+                                None => area = None,
+                            }
+                        }
+                    }
+                }
+                Item::Edge(e) => {
+                    if edges.insert((on.body, e)) {
+                        let got = b
+                            .brep
+                            .edge(e)
+                            .map(|edge| edge_length(edge, m.accuracy, m.budget, m.stop));
+                        if let Some(sum) = length.as_mut() {
+                            match got {
+                                Some(Ok(x)) => {
+                                    sum.0 += x.value;
+                                    sum.1 += x.error;
+                                    self.done.owed = self.done.owed.or(x.owed);
+                                }
+                                Some(Err(x)) => {
+                                    failed = failed.or(Some(Some(x)));
+                                    length = None;
+                                }
+                                None => length = None,
+                            }
+                        }
+                    }
+                }
+                Item::Vertex(_) => {}
+            }
+        }
+        let accuracy = m.accuracy.get();
+        // What the integrator is held to is "within the accuracy asked", as the part's own.
+        let mut stated = |sum: Option<(f64, f64)>| match sum {
+            Some((v, e)) if e <= accuracy * v.abs() => Some(v),
+            Some(_) => {
+                failed = failed.or(Some(None));
+                None
+            }
+            None => None,
+        };
+        let area = if faces.is_empty() { None } else { stated(area) };
+        let length = if edges.is_empty() {
+            None
+        } else {
+            stated(length)
+        };
+        if let Some(error) = failed {
+            self.done.unstated.push(Unstated { record: rec, error });
+        }
+        let mut figures = Vec::new();
+        if let Some(v) = area {
+            let unit = super::validation::derived(self.w, "AREA_UNIT", 2.0)?;
+            figures.push(self.add(
+                "MEASURE_REPRESENTATION_ITEM",
+                vec![
+                    s("affected area"),
+                    Param::typed("AREA_MEASURE", real(v)),
+                    r(unit),
+                ],
+            )?);
+        }
+        if let Some(v) = length {
+            let mm = self.at.mm;
+            figures.push(self.add(
+                "MEASURE_REPRESENTATION_ITEM",
+                vec![
+                    s("affected curve length"),
+                    Param::typed("LENGTH_MEASURE", real(v)),
+                    r(mm),
+                ],
+            )?);
+        }
+        if let Some(text) = references {
+            figures.push(self.add(
+                "DESCRIPTIVE_REPRESENTATION_ITEM",
+                vec![s("datum references"), s(text)],
+            )?);
+        }
+        if figures.is_empty() {
+            return Ok(());
+        }
+        let property = self.add(
+            "PROPERTY_DEFINITION",
+            vec![s("pmi validation property"), s(""), r(entity)],
+        )?;
+        let rep = self.add(
+            "REPRESENTATION",
+            vec![s(""), refs(&figures), r(self.at.ctx)],
+        )?;
+        self.add(
+            "PROPERTY_DEFINITION_REPRESENTATION",
+            vec![r(property), r(rep)],
+        )?;
         Ok(())
     }
 }

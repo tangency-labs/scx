@@ -242,7 +242,7 @@ fn quantity(ex: &Exchange, id: u64, length: Option<f64>) -> Option<Quantity> {
 /// The cubic or square millimetres in unit `#id`: a derived unit (`DERIVED_UNIT`, `AREA_UNIT`,
 /// `VOLUME_UNIT`) of length units whose whole-number exponents add up to `dimension`. `None` for
 /// any other unit.
-fn scale(ex: &Exchange, id: u64, dimension: i64) -> Option<f64> {
+pub(crate) fn scale(ex: &Exchange, id: u64, dimension: i64) -> Option<f64> {
     let e = ex.get(id)?;
     let elements = ["DERIVED_UNIT", "AREA_UNIT", "VOLUME_UNIT"]
         .into_iter()
