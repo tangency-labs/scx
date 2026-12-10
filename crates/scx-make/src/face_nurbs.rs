@@ -33,9 +33,10 @@ use std::sync::Arc;
 use scx_brep::iso_face::{IsoFaceError, Loops, box_loops, iso_sheet, plane_sheet};
 use scx_brep::{Document, FaceId};
 use scx_num::budget::Budget;
+use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::NurbsSurface;
 use scx_planar::Segment;
-use scx_surface::Surface;
+use scx_surface::{ProceduralError, Surface, SurfaceError};
 
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -158,6 +159,51 @@ pub(crate) fn nurbs_face(
 ) -> Result<Made<FaceId>, MakeError> {
     let boxed = matches!(bound, Bound::Box(_));
     let (body, faces) = iso_sheet(surface, nurbs, loops(bound, doc)?, boxed, budget, doc)?;
+    Ok(Made { body, faces })
+}
+
+/// The face of the procedural `surface` inside `bound`, as a sheet, written on its exact
+/// NURBS image over the bound's hull ([`Surface::to_nurbs`], the same uv) and carrying that
+/// image, as the split tool's sheet does (scx-boolean's `iso_tool`) and as the pin's swept
+/// split strip is its rational Bezier patch (`kernel-solidcore` `splitface::extruded`).
+///
+/// # Errors
+///
+/// [`Refusal::UvBox`] for a bound past the surface's domain or empty;
+/// [`Unsupported::FittedSurface`] for a kind whose net is a fit (no exact image); otherwise
+/// as [`nurbs_face`].
+pub(crate) fn procedural_face(
+    surface: &Surface,
+    bound: &Bound,
+    budget: &mut Budget,
+    doc: Document,
+) -> Result<Made<FaceId>, MakeError> {
+    let loops = loops(bound, doc)?;
+    let hull = Extent2d::hull(loops.iter().flatten().flatten().copied())
+        .ok_or(MakeError::Defect(Defect::Interval))?;
+    let (hu, hv) = (hull.x_interval(), hull.y_interval());
+    let image = surface.to_nurbs(&hull).map_err(|e| match e {
+        SurfaceError::OutsideDomain { .. } | SurfaceError::EmptyExtent { .. } => {
+            MakeError::Refused(Refusal::UvBox {
+                u: [hu.min(), hu.max()],
+                v: [hv.min(), hv.max()],
+            })
+        }
+        SurfaceError::Procedural(ProceduralError::Inexact { .. }) => {
+            MakeError::Unsupported(Unsupported::FittedSurface)
+        }
+        e => MakeError::Defect(Defect::Surface(e)),
+    })?;
+    let image = Arc::new(image);
+    let boxed = matches!(bound, Bound::Box(_));
+    let (body, faces) = iso_sheet(
+        &face_surface(Arc::clone(&image)),
+        &image,
+        loops,
+        boxed,
+        budget,
+        doc,
+    )?;
     Ok(Made { body, faces })
 }
 

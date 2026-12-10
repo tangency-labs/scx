@@ -256,15 +256,85 @@ semantic pmi elements` (its records) and every Table 22 type, 0 included as the 
 dimensional locations, dimensional sizes, geometric tolerances, composite tolerances (0: none
 are written), datums (the `DATUM`s, a size's datum included), datum targets (0). Each is an
 `INTEGER_REPRESENTATION_ITEM` with its value written as a real (§10.1). The element-level
-properties (§10.1.2: affected geometry, datum references, Unicode string) and checking the counts
-on import are left for later.
+properties (§10.1.2: affected geometry, datum references, Unicode string) are left for later
+(slice 8); checking the counts on import is slice 7.
 
 Test: `the_pmi_validation_counts_are_the_files_own` (each count against the file's own number of
 entities of its type; none without validation properties).
 
-## Left for later
+## Slice 7: checking a file's PMI counts (12-10, area-step-pmi-4-1)
 
-- Element-level PMI validation properties (RP 4.1 §10.1.2) and checking the counts on import.
+`scx_step::pmi::counts` reads the counts a file states and checks them against what `read`
+found, as `scx_step::validation` does for volume and area. `stated(&Exchange)` gives each
+Table 22 figure of each `pmi validation property` on a `PRODUCT_DEFINITION_SHAPE`;
+`check(&Exchange, &Read)` gives a `Mismatch` for each figure that is not the number of records
+read for that part, with the number of entities of that kind the reader skipped (`accounted()`
+says the figure is the records read plus the skips). It does not fail and is not on the import's
+path. The writer and the reader count by one function, `Pmi::counts`, so a written file always
+checks clean. `Count::DatumFeatures` is the name older files give the datums' figure.
+
+What the check found on the 16 NIST files, and what was done:
+- **Unread entity: `DIRECTED_DIMENSIONAL_LOCATION`** (a subtype of `DIMENSIONAL_LOCATION` with
+  no attribute of its own; stc_07, 4). The reader looked for the supertype's name only, so these
+  were neither read nor skipped and the census did not list them; stc_07 stated 4 locations and
+  had 0 read. They read now: stc_07 dimensions 41 -> 45 of 45, read share 674 -> 678 of 731
+  records.
+- Figures that differ for another reason are the file's: `composite tolerances` and `datum
+  targets` are not read (stc_06 4, ftc_06 4 and 6, ftc_07 6); NIST's `semantic pmi elements` sums
+  differ per file (ctc_02's includes its 9 datum targets, stc_08's has no datums); stc_10 states
+  19 locations of a file with 2; a skip accounts for the rest. Six files state no count.
+
+The census test's file list now leaves out `ftc_08 ... ap242-e1-tg` (the tessellated variant of
+the same part, which the corpus manifest holds as a 17th AP242 file).
+
+## Slice 8: element-level validation properties (12-10, area-step-pmi-4-2)
+
+RP 4.1 §10.1.2, in the form the NIST files carry (every file with validation properties states
+`affected area`, `datum references` and, for edges, `affected curve length`). With validation
+properties on, each datum (its `DATUM`), dimension and geometric tolerance gets a `pmi
+validation property` on the element itself, one `REPRESENTATION` of:
+- `affected area`: the sum of the areas of the faces its items name, each face once
+  (`scx_mass::face_area`), an `AREA_MEASURE` in the square millimetre `DERIVED_UNIT` the part's
+  own area uses; a centre counts its cylinder face; a vertex adds nothing;
+- `affected curve length`: the length of its edges, each once (`scx_mass::edge_length`), a
+  `LENGTH_MEASURE` in millimetres;
+- `datum references` (tolerances only): the letters of its datum frame, `,` between
+  compartments and `-` within a common datum (`A,B,C`; `A-B,C`); `none` for a tolerance with no
+  datum, as NIST writes it. Modifiers are not part of it.
+Each figure is written only where the integrator's own estimate is within the accuracy asked
+(`WriteOptions::validation`), as the part's volume and area are; otherwise it is left out and
+listed in `Written::omitted` as `Omitted::Affected { record, error }`, the record's other figures
+still written. A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
+`pmi::elements::stated(&Exchange)` reads the three figures back, in millimetres, for a caller to
+check against the bodies it built.
+
+Not written: `equivalent unicode string` and `number of PMI presentation elements`. Both
+describe the presentation of an element (the NIST files give them only with their annotation
+presentation: a text such as `FCF` plus symbol glyphs and `\w` separators, and a count of the
+element's presentation entities). scx-step writes no presentation, so there is no string to
+state, and the RP's glyph and separator forms are not in the sources at hand (no
+invented format). It lands with presentation PMI.
+
+## Slice 9: supplemental geometry as an item (12-10, area-step-pmi-4-3)
+
+A usage may name something that is none of a face, an edge or a vertex: supplemental geometry
+(RP 4.1 §6.8: a trimmed curve, a composite curve, a curve set, a point, a plane) or, for a feature
+of a whole body, its solid (NIST ctc_02 8 points, ctc_04, ctc_05, ftc_06 20 trimmed curves,
+ftc_10, stc_09 111, stc_10 and four `MANIFOLD_SOLID_BREP`s: 34 records skipped as `NotAnItem`).
+`FileItem::Geometry(entity)` is such an item: the record reads with it, by the file's entity id
+(a new variant of a public enum). No imported body has it, so `on_bodies` leaves a record with
+one out and lists it with that item, as with any item that came in as nothing. The kinds taken
+are those of `SUPPLEMENTAL` (points, lines and conics, B-spline curves and surfaces, trimmed and
+composite curves, polylines, geometric sets and curve sets, planes and cylindrical surfaces,
+axis placements, solids); any other entity still skips as `NotAnItem`. Writing supplemental
+geometry is not ported: the ruling (Q3) keeps a centre's axis out of the file.
+
+All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locations included),
+tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
+of two half-cylinder faces (stc_07, 10), no value (5) and no items (4).
+
+## Left for later
+- `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.
