@@ -77055,3 +77055,22 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
   36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
   (same class). pin-shape: none.
+## weld-proj-1 as built (12-10, PF2717, area-weld-proj-1): a closed branch's refit keeps its ends along it
+No pin function ported: a fix in scx's own refit of a loose traced branch (`hermite_spans`, BO40). SolidCraft's
+weld projection (a sheet cylinder r 50 combined with a needle cylinder r about 5e-4 under a sheet-intersect rule)
+was refused with `Defect(Loops)`: the pcurve writer found a loop on the needle's wall that wound twice.
+- Cause: the branch round the needle's wall is closed (from its seam node round to it), and loose, so it is
+  refitted. Its two ends are one point, so `hermite_spans` took the first span `[lo, hi]` as "short" (ends within
+  `tol`) and oriented both end derivatives by the chord between them, which is rounding (about 1e-9) with no
+  direction. Both came out against the branch, the refit hooked back about 3e-6 at each end, and the imprint,
+  which orders the edges leaving a node by their end tangents, walked the loop the wrong way round.
+- Fix: a span is short only where the guide between its ends also stays within `tol` of the first end (every
+  control point of the knot spans covering it does; the curve lies in their hull). Decided before any solve: no
+  retry. A real short span beside a tangent node is unchanged.
+- Tests: `tests::sampled_span::a_closed_branch_is_refitted_with_its_ends_running_along_it` (the circle where
+  `z = 0` meets a unit cylinder, its last point 1e-9 rad short of its first; both refit end derivatives run along
+  the branch). It fails without the fix. The SolidCraft repro now builds (1 face). None removed.
+- Cost: one pass over a span's control points, only where its ends are within `tol` (the first span of a closed
+  branch); no extra solves. The repro op went from refused to built.
+- retries: none. slow-downs: none. sampled: none (the refit's existing `Owed::TracedSpan`). solidcore bugs: none.
+  pin-shape: none.

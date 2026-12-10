@@ -693,9 +693,15 @@ fn hermite_spans(
         if budget.charge(1).is_err() {
             return Ok(None);
         }
+        // A span is short where the guide between its ends stays within `tol` of one, not
+        // where its ends alone are: a closed branch's two ends are one point, and the chord
+        // between them is rounding with no direction, which turned the refit's end
+        // derivatives against the branch (PF2717: a needle's wall met by a curved sheet, a
+        // loop from its seam node round to it, refitted with a hook at each end).
         let short = |a: &Ends3, b: &Ends3| {
             let v = |x: [f64; 3]| Vec3::new(x[0], x[1], x[2]);
             (v(a.space.at) - v(b.space.at)).length() <= tol
+                && guide_within(curve, a.t, b.t, a.space.at, tol)
         };
         // A chord across the surfaces' common normal (a span of a contact line too long
         // for its chord to lie in the tangent plane) gives no direction: the span is halved.
@@ -774,6 +780,26 @@ fn hermite_spans(
         ahead.push(m);
     }
     Ok(Some((out, touched)))
+}
+
+/// Whether `curve` between the parameters `a` and `b` stays within `tol` of `p`: every
+/// control point of the knot spans covering them does, and the curve there lies in their
+/// hull (its weights positive). One pass over those points; `false` where a parameter is
+/// not finite.
+fn guide_within(curve: &NurbsCurve<3>, a: f64, b: f64, p: [f64; 3], tol: f64) -> bool {
+    let kv = curve.knot_vector();
+    let (lo, hi) = (a.min(b), a.max(b));
+    let (Ok(first), Ok(last)) = (kv.span(lo, Approach::Above), kv.span(hi, Approach::Below)) else {
+        return false;
+    };
+    let q = Point3::new(p[0], p[1], p[2]);
+    curve
+        .points()
+        .get(first.saturating_sub(curve.degree())..=last)
+        .is_some_and(|pts| {
+            pts.iter()
+                .all(|c| Point3::new(c[0], c[1], c[2]).distance(q) <= tol)
+        })
 }
 
 /// The C1 cubic through the spans' Bezier points that `pick` takes, each span between its
