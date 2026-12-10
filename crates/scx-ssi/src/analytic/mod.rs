@@ -44,9 +44,15 @@
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
+//! - a screw sweep's wall of a line and a cylinder off its axis: the section on the net, a
+//!   certified polynomial fit of the strip's one crossing per ruling (`screw_cross.rs`, row
+//!   PF2651);
 //! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
 //!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577); and a cone on
 //!   the screw's axis, the same way (row PF2616);
+//! - two procedural revolutions on one axis whose faces turn through apart angles, with
+//!   planar generators: only the shared pole on the axis, tangent (`axis_touch.rs`, row
+//!   PF2641);
 //! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
 //!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
 //! - two tubes of one radius whose centre lines touch (a ring torus and a cylinder on a
@@ -139,6 +145,7 @@
 //! [`Closed::General`]: the overlap of their latitude and longitude patches is no rectangle
 //! of either's uv.
 
+mod axis_touch;
 mod band;
 mod bend;
 mod clip;
@@ -153,6 +160,7 @@ mod overlap;
 mod quadric;
 mod screw;
 mod screw_corner;
+mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
 mod section;
@@ -470,6 +478,10 @@ pub fn intersect(
             .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
             .or_else(|| screw_meridian::meridian_pair(x, ae, y, be, tol.mm()))
+            // Revolutions on one axis turned through apart angles, touching at a shared pole
+            // (row PF2641, a bend's two sides past its axis). perf: a definition match and an
+            // axis test per procedural pair; the generators' control points where on one axis.
+            .or_else(|| axis_touch::apart(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
@@ -492,10 +504,11 @@ pub fn intersect(
                 })
                 .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
-        // A screw sweep's wall on the cylinder's axis; a spindle part with the cylinder
-        // carrying an end meridian on (PF1551). perf: one definition match each.
+        // A screw sweep's wall on the cylinder's axis, or off it (PF2651), the route chosen
+        // up front by the axes; a spindle part with the cylinder carrying an end meridian on
+        // (PF1551). perf: one definition match each.
         (Surface::Procedural(w), Surface::Cylinder(c)) => {
-            match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
+            match screw_cross::wall_cylinder(w, ae, (b, c), be, tol.mm(), Order::PlaneSecond) {
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
@@ -504,7 +517,7 @@ pub fn intersect(
             }
         }
         (Surface::Cylinder(c), Surface::Procedural(w)) => {
-            match screw::screw_cylinder(w, be, (a, c), ae, tol.mm(), false) {
+            match screw_cross::wall_cylinder(w, be, (a, c), ae, tol.mm(), Order::PlaneFirst) {
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
@@ -569,6 +582,8 @@ pub fn section_by_plane(
 mod screw_cone_tests;
 #[cfg(test)]
 mod screw_corner_tests;
+#[cfg(test)]
+mod screw_cross_tests;
 #[cfg(test)]
 mod screw_meridian_tests;
 #[cfg(test)]

@@ -70,4 +70,49 @@ mod tests {
         let ball = depth(touch, [([0.0, 0.0, 2.0], 1.0)]);
         assert!(ball.abs() < 1e-15, "{ball}");
     }
+
+    /// The corner ball's point facing the edge, against the other balls of a family with a
+    /// law corner at `t = 0` (`r = 0.07 + slope |t|`, `|t| <= 0.2`) whose centres sit at
+    /// `centre(t, r)`. Positive when the point bounds the union.
+    fn corner_point_depth(centre: fn(f64, f64) -> [f64; 3], slope: f64) -> f64 {
+        let r0 = 0.07;
+        let c0 = centre(0.0, r0);
+        let h = r0 * core::f64::consts::FRAC_1_SQRT_2;
+        let p = [c0[0], c0[1] - h, c0[2] - h];
+        let balls = (-2000..=2000).filter(|&i| i != 0).map(|i| {
+            let t = f64::from(i) * 1e-4;
+            let r = r0 + slope * t.abs();
+            (centre(t, r), r)
+        });
+        depth(p, balls)
+    }
+
+    /// A rolling ball between the floor `y = 0` and the wall `z = 0` (centre `(t, r, r)`):
+    /// its centre moves with its radius, `c' = e' + r' b` with `b = (0, 1, 1)`, `|b| > 1`,
+    /// so at a law corner `c'` jumps with `r'`. At a law minimum the corner ball reaches
+    /// deeper into the edge than its neighbours: its point facing the edge is inside no other
+    /// ball (closed form: `|p - c(t)| = sqrt(t^2 + (r0 + sqrt2 a |t|)^2) > r0 + a |t|`), so
+    /// the corner ball's zone bounds the union. At a law maximum that point is buried.
+    /// (Row `PF2670`: the rim round of `law_peak_on_cone_rim` is this case.)
+    #[test]
+    fn a_rolling_ball_s_corner_zone_shows_at_a_law_minimum_only() {
+        let rolling = |t: f64, r: f64| [t, r, r];
+        let at_min = corner_point_depth(rolling, 0.045);
+        let at_max = corner_point_depth(rolling, -0.045);
+        assert!(at_min > 1e-9, "{at_min}");
+        assert!(at_max < -1e-9, "{at_max}");
+    }
+
+    /// Balls on a fixed spine (centre `(t, 0, 0)`, `c'` the same on both sides of the law
+    /// corner) do the reverse: the corner ball is buried at a law minimum and shows at a
+    /// maximum. That is the family behind the argument that a minimum has no sphere zone; a
+    /// rolling ball is not such a family (row `PF2670`).
+    #[test]
+    fn balls_on_a_fixed_spine_show_the_corner_ball_at_a_law_maximum_only() {
+        let spine = |t: f64, _: f64| [t, 0.0, 0.0];
+        let at_min = corner_point_depth(spine, 0.045);
+        let at_max = corner_point_depth(spine, -0.045);
+        assert!(at_min < -1e-9, "{at_min}");
+        assert!(at_max > 1e-9, "{at_max}");
+    }
 }
