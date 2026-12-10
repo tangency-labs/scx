@@ -7,11 +7,23 @@
 //! off in the order given, each from the body the ones before it left, and the changes compose
 //! ([`Changes::then`](scx_brep::Changes::then)). A feature whose deletion is refused stays in
 //! the body and is reported as a [`Skipped`] item, its refusal the cause: the pin's kept
-//! feature and its limit. A feature named by a face an earlier feature's heal took away is
-//! refused as [`LocalRefusal::NoFace`]. When none comes off, the call is refused with the
-//! first kept feature's refusal, as the pin refuses with its limit. An unsupported closure, a
-//! defect and the stop flag end the call: the input is read only, so the base is as it was
-//! (the pin puts its snapshot back).
+//! feature and its limit. When none comes off, the call is refused with the first kept
+//! feature's refusal, as the pin refuses with its limit. An unsupported closure, a defect and
+//! the stop flag end the call: the input is read only, so the base is as it was (the pin puts
+//! its snapshot back).
+//!
+//! The features are one request (docs/07 §12, PF2799): each is named in the body given, and
+//! an earlier feature's heal does not drop a later one's pick. Before it comes off, each
+//! feature's faces and loop edges are read in the body the earlier ones left as the entities
+//! descending from them ([`scx_bodyq::descendants`] over the composed changes): a face the
+//! heal joined to another face of the same feature (a slot's heal joining the pad's top
+//! across it) is the face they became, a face already taken off is honoured and left out, and
+//! a feature every face of which is gone so has come off. A pick joined to a face the feature
+//! is not named by, or a loop edge with no descendant, has nothing that takes its place alone:
+//! the call is refused with [`LocalRefusal::PickTaken`] naming it, never skipped. A feature
+//! named by a face or a loop edge not in the body given fails on its own and is kept
+//! ([`LocalRefusal::NoFace`], [`DeleteRefusal::NotALoopEdge`]). The pin removes the features
+//! one after another from the base it edits in place and has no such reading.
 //!
 //! A feature may be named by its faces, or by a seed face and the loop edges that cut it from
 //! the body ([`Feature::bounded_by`], the pin's `add_feature_with_edges`).
@@ -63,8 +75,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{Step, descendants};
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, Draft, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, Draft, EdgeId, Entity, EntityChanges, FaceId};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 
@@ -234,14 +247,16 @@ impl Feature {
     }
 }
 
-/// `body` with `features` taken off in turn (module docs). The report's skipped items are the
-/// kept features, by index into `features`, each with its refusal (round 0); its work is the
-/// deletions'.
+/// `body` with `features` taken off in turn, each read in the body the earlier ones left
+/// (module docs). The report's skipped items are the kept features, by index into
+/// `features`, each with its refusal (round 0); its work is the deletions'.
 ///
 /// # Errors
 ///
 /// - [`LocalRefusal::NoFaces`] for no features; when no feature comes off, the first kept
 ///   feature's refusal.
+/// - [`LocalRefusal::PickTaken`] for a pick an earlier feature took away or joined to a face
+///   its own feature is not named by.
 /// - A deletion's [`LocalError::Unsupported`], [`LocalError::Defect`] and
 ///   [`LocalError::Stopped`], as [`crate::delete_faces`].
 pub fn defeature(
@@ -255,9 +270,25 @@ pub fn defeature(
     let mut made: Option<Done<LocalRefusal>> = None;
     let mut kept: Vec<Skipped<LocalRefusal>> = Vec::new();
     let mut work = 0_u64;
-    for (item, feature) in features.iter().enumerate() {
-        let now = made.as_ref().map_or(body, |d| &d.body);
-        match off(now, feature, cx) {
+    for (item, asked) in features.iter().enumerate() {
+        let (now, feature) = match &made {
+            None => (body, Named::Now(asked.clone())),
+            Some(d) => (&d.body, named_now(body, &d.changes, &d.body, asked, item)?),
+        };
+        let feature = match feature {
+            Named::Now(f) => f,
+            // every face already taken off by the features before it
+            Named::Off => continue,
+            Named::Kept(cause) => {
+                kept.push(Skipped {
+                    item,
+                    round: 0,
+                    cause,
+                });
+                continue;
+            }
+        };
+        match off(now, &feature, cx) {
             Ok(next) => {
                 work = work.saturating_add(next.report.work);
                 let mut raised = next.report.raised;
@@ -291,6 +322,95 @@ pub fn defeature(
         done.changes,
         Report::new(done.report.warnings, kept, done.report.raised, work),
     ))
+}
+
+/// A feature of a [`defeature`] call as it names the body the features before it left.
+enum Named {
+    /// The feature, by the entities descending from its picks.
+    Now(Feature),
+    /// Every face of it already taken off by the features before it.
+    Off,
+    /// A face or loop edge not in the body given: the feature fails on its own.
+    Kept(LocalRefusal),
+}
+
+/// The face changes of `c`.
+const fn faces_of(c: &Changes) -> &EntityChanges<FaceId> {
+    &c.faces
+}
+
+/// `feature` (the call's `item`), named in `body`, read in `now`, which `changes` made of
+/// `body` (module docs, docs/07 §12): each face as the faces descending from it, each loop
+/// edge as the edges descending from it.
+///
+/// # Errors
+///
+/// [`LocalRefusal::PickTaken`] for a face whose descendant also descends from a face of
+/// `body` the feature is not named by, or a loop edge with no descendant.
+fn named_now(
+    body: &Brep,
+    changes: &Changes,
+    now: &Brep,
+    feature: &Feature,
+    item: usize,
+) -> Result<Named, LocalError> {
+    if let Some(&f) = feature.faces.iter().find(|&&f| body.face(f).is_none()) {
+        return Ok(Named::Kept(LocalRefusal::NoFace(f)));
+    }
+    if let Some(&(e, _)) = feature.loops.iter().find(|l| body.edge(l.0).is_none()) {
+        return Ok(Named::Kept(LocalRefusal::Delete(
+            DeleteRefusal::NotALoopEdge { edge: e },
+        )));
+    }
+    let history = [Step::Edit(changes)];
+    let mine: BTreeSet<FaceId> = feature.faces.iter().copied().collect();
+    // What the faces the feature is not named by became: a pick's face among them was
+    // joined to one of those, and taking it off would take off more than was asked.
+    let others = body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !mine.contains(f));
+    let others = descendants(others, &history, faces_of);
+    // in the order named, each once
+    let mut faces = Vec::new();
+    for &f in &feature.faces {
+        for d in descendants([f], &history, faces_of) {
+            if now.face(d).is_none() || faces.contains(&d) {
+                continue;
+            }
+            if others.contains(&d) {
+                return Err(LocalRefusal::PickTaken {
+                    feature: item,
+                    pick: Entity::Face(f),
+                }
+                .into());
+            }
+            faces.push(d);
+        }
+    }
+    if faces.is_empty() && !feature.faces.is_empty() {
+        return Ok(Named::Off);
+    }
+    let mut loops = Vec::new();
+    for &(e, rebuild) in &feature.loops {
+        let now_e: Vec<EdgeId> = descendants([e], &history, |c| &c.edges)
+            .into_iter()
+            .filter(|&d| now.edge(d).is_some())
+            .collect();
+        if now_e.is_empty() {
+            return Err(LocalRefusal::PickTaken {
+                feature: item,
+                pick: Entity::Edge(e),
+            }
+            .into());
+        }
+        loops.extend(now_e.into_iter().map(|d| (d, rebuild)));
+    }
+    Ok(Named::Now(Feature {
+        faces,
+        loops,
+        ..feature.clone()
+    }))
 }
 
 /// A feature taken off and the body it was ([`separate`]).

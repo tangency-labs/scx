@@ -316,9 +316,21 @@ pub(super) fn cylinder(
         return Some(());
     }
     if nz != 0.0 && r * s <= tol * nz.abs() {
-        // Square to the axis within the tolerance: a circle.
+        // Square to the axis within the tolerance: a circle about the axis's point in the
+        // plane, of the cylinder's radius, written in the plane (PF2776). The true section is
+        // the ellipse of semi-axes `r` and `r / |nz|`; the circle lies on the plane exactly and
+        // within `r (1 - |nz|) = r s^2 / (1 + |nz|)` of the cylinder (a hair over `r s^2 / 2`,
+        // and under `r s^2`), inside it (a point whose in-plane direction rises `w . z <= s`
+        // stands `r sqrt(1 - (w . z)^2) >= r |nz|` from the axis). The
+        // circle square to the axis instead stands `r s / |nz|` off the plane, a first-order
+        // error a face in that plane cannot read as its own edge (PF2683).
         let c = axes.point([0.0, 0.0, d / nz]);
-        found.conic(c, axes.x * r, axes.y * r, true, Transversal);
+        let (x, y) = if s == 0.0 {
+            (axes.x, axes.y)
+        } else {
+            in_plane(&axes, n)?
+        };
+        found.conic(c, x * r, y * r, true, Transversal);
         return Some(());
     }
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
@@ -382,6 +394,20 @@ pub(super) fn cylinder(
     let a = n.cross(w) * semi;
     found.conic(axes.point([0.0, 0.0, d / nz]), a, w * r, false, Transversal);
     Some(())
+}
+
+/// The axes' `x` and `y` turned into the plane of unit normal `n` (a plane all but square to
+/// the axis): `x` projected onto the plane and made unit, and `y` completing it with the
+/// axes' handedness, so `x cross y` is `n` on the side of `axes.x cross axes.y`. `None` where
+/// `x` has no length in the plane (a plane along the axis, never here).
+fn in_plane(axes: &Axes, n: Vec3) -> Option<(Vec3, Vec3)> {
+    let x = *(axes.x - n * n.dot(axes.x)).normalized()?;
+    let m = if n.dot(axes.x.cross(axes.y)) >= 0.0 {
+        n
+    } else {
+        -n
+    };
+    Some((x, m.cross(x)))
 }
 
 /// The direction, in the axes, of the one end of a wall's sweep `[u0, u1]` along which the

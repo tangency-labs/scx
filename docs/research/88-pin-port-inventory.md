@@ -79491,6 +79491,155 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
 - sampled: none. retries: none. slow-downs: none (+0.001% on the bands suite).
   solidcore bugs: none. pin-shape: none.
 
+## PF2776 as built (12-06, area-plane-cyl-1): a plane a hair off square to a cylinder cuts its circle in the plane
+
+- **Cause (PF2683).** `scx-ssi` `section::cylinder` answers a plane square to a cylinder's
+  axis within the tolerance (`r s <= tol |nz|`) with a circle. It wrote that circle square to
+  the axis: on the cylinder, but `r s / |nz|` off the plane. At SolidCraft's slot lean
+  (`s = 2.24e-6`, `r = 2.5`) that is 5.6e-6, so a face's rim left its own plane by more
+  than half the zone and `scx_bodyq::edge_has_parallel_projection` (and SolidCraft's
+  `planar_edges`) refused to read it as a planar arc.
+- **Rule.** The circle is written in the plane: centre the axis's point in the plane, radius
+  `r`, axes the cylinder's `x` projected into the plane and `y` completing it with the same
+  handedness (`in_plane`). It lies on the plane exactly and within `r (1 - |nz|) =
+  r s^2 / (1 + |nz|)` of the cylinder, a hair over `r s^2 / 2` (6e-12 at the slot lean).
+  `s == 0` keeps the old frame bit for bit. The true section is the ellipse of semi-axes `r`
+  and `r / |nz|`; the circle is within about `r s^2 / 2` of it as well.
+- **Pcurve.** The circle is no longer a parallel of the cylinder. `scx_surface::pcurve`'s
+  closed form tried a circle as a parallel whenever its axis was within `NEAR = 1e-6` of the
+  cylinder's; for a lean under that, the parallel `AngleLine2` missed the edge by `r s` (the
+  writer recorded that gap, up to 2.5e-6; at `r = 8` the lifting check failed and the fit
+  took it, a fitted NURBS pcurve with a 5e-6 bound). Now a circle on a cylinder whose plane
+  leans by more than its points' rounding (`leans`: `|z_c x z_axis| rho > lift_rounding`)
+  is tried as the plane's section (`section`, the `AngleWave2` an ellipse already takes,
+  with both semi-axes `rho`): the true cylinder-plane ellipse, its gap recorded and
+  certified by the existing Near path. (As first built the wave was phased from the azimuth
+  of the circle's `x` and missed by up to 1.207 `r (1 - |nz|)`, not `r s^2 / 2`: fixed in
+  "PF2776 section phase as built" below.) Chosen from the geometry,
+  not after a failure: no retry. A first cut sent these circles through the chart
+  (`OnChart`, exact): about 235 times the op's work on the slot cut (8.1e9 against 3.4e7
+  instructions), almost all in certifying the chart pcurve's gap; dropped.
+- **Pin.** `Cone::intersect_with_plane_owned` (surface/cone/p3.rs): a circle only below
+  `ang_tol = 3.6e-8` rad, written square to the axis with the cylinder's own `x`, `y` (on the
+  cylinder, `r` times the lean off the plane); above, the exact ellipse in the plane (centre
+  the midpoint of the two generator hits, minor `r`). Its cylinder pcurve is
+  `cylinder_section::exact_uv_curve` (WR-680), a rational curve. So the pin also keeps the
+  section in the plane at the slot lean; scx's circle is within `r s^2 / 2` of the pin's
+  ellipse.
+- **Result.** SolidCraft's slot case, rebuilt in scx terms (a 80 x 55 x 1.5 panel, two
+  stadium slots r 2.5 and a bore r 8, cut by tools leaning 0 to 1e-5): every rim stays in its
+  face's plane, `edge_has_parallel_projection` holds, the arcs project as arcs of their
+  radius, the full check is clean (Solid, nothing undecided) and the volume matches the
+  closed form to 1e-9. On main the rims lean off the plane from 1e-6 (the bore's first).
+- **Reach.** Over scx-ssi, -surface, -boolean, -make, -bodyq, -check, -brep (5546 tests)
+  and the blend tests, the near-square branch is taken in 32 + 69 tests; in 27 + 66 of them
+  the lean is rounding (`r s <= 1e-12`), so the circle moves by under 1e-12. A real lean
+  (`r s` 1e-8 to 1e-5) in `interference::a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept`,
+  `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid`, `far_cylinders`, the three
+  `near_straight` blend tests and the new tests. The section pcurve (`leans`) is taken in 12
+  tests (interference, pf2716 x2, rail_twice, run_along, sweep_bridges x2, basin_walls,
+  cut_bar_chamfer, full_roll_over x2, slot_skew). None changed outcome.
+- **Costs** (instructions:u, one pinned core, best of 3, op only = cut minus operands, scx
+  release, one host), the slot case: tilt 0 main 15.77M, branch 15.80M (+0.2%, one
+  `lift_rounding` per circle on a cylinder); tilt 1e-6 main 28.18M, branch 20.27M (-28%);
+  tilt 2.24e-6 main 21.50M, branch 19.26M (-10%). Main's leaning parallels paid a gap
+  search for their `r s` gap, and the bore's a fit.
+- Tests: `scx-ssi` `plane_sections::a_plane_a_hair_off_square_cuts_its_circle_in_the_plane`,
+  `scx-boolean` `slot_skew::slots_a_hair_off_square_leave_rims_in_the_faces_planes` (new).
+  No tests removed.
+- sampled: none. retries: none. slow-downs: none (+0.2% at tilt 0). solidcore bugs: the
+  pin's square circle below 3.6e-8 stands `r` times the lean off its plane (under the zone
+  for `r < 278`); recorded, not filed. pin-shape: none.
+
+## PF2776 section phase as built (12-06, area-plane-cyl-2): a leaning circle's wave is phased at its level point
+
+- **Cause (pc-review-1).** A circle of radius `rho` in a plane leaning by `lean` projects
+  across a cylinder's axis to an ellipse of semi-axes `rho` (along its level line, the
+  plane's line square to the axis) and `rho cos lean`. `section` phased the wave from the
+  azimuth of the circle's `x` projected across the axis, which is right only when `x` is on
+  the level line or the steep line; between them the lift missed by up to 1.207
+  `r (1 - cos lean)` (`r` the cylinder's radius). Circles leaning so that `r (1 - cos lean)`
+  is 0.9 to 0.99 of the approximation tolerance then failed the lifting check (`Inexact`):
+  84 of the reviewer's 512 imported/made circles, which main built (through the chart).
+- **Rule.** For a circle (`Oblique::Circle`), the wave's phase is set at the circle's level
+  point: `t_l = atan2(l . b, l . a)` with `l` the unit `z_c x z_axis`, and `alpha =
+  azimuth(l) - s t_l`. The lift and the circle then differ only across the axis, by
+  `(r - rho) cos tau` along `l` and `(r - rho cos lean) sin tau` square to it, within
+  `max(|r - rho|, |r - rho cos lean|)`: `r (1 - cos lean) <= r lean^2 / 2` for a circle of
+  the cylinder's radius. A plane square to the axis (no `l`, never reached under `leans`)
+  and every ellipse keep the azimuth of `A`, which is exact for a true section. Chosen from
+  the geometry, not after a failure.
+- **Comments corrected.** scx-ssi `section::cylinder`: `r (1 - |nz|) = r s^2 / (1 + |nz|)`,
+  a hair over `r s^2 / 2` (it was written `<=`, false by about `r s^4 / 8`). scx-surface
+  `closed_form` and `section` docs: the bound is `rho (1 - cos lean)` plus the radius
+  mismatch, from the level-point phase, not `rho lean^2 / 2` for any phase.
+- **Result.** The reviewer's sweep (cylinder at (1, 2, 3), `r` 0.1 to 100, `r (1 - cos lean)`
+  0.1 to 0.99 of approx, `x` at 0, 45, 57 and 90 degrees from the level line, both senses,
+  a whole turn and an arc across the seam): 512 of 512 build an angle wave whose lift stays
+  within `r (1 - cos lean)` (0 refusals; 84 refused on area-plane-cyl-1). The 45-degree case
+  (`r` 1, lean 3.146e-3) is among them.
+- Tests: `scx-surface` `pcurve::tests::leaning_circles_take_the_section_within_their_lean`
+  (new; the 512-case sweep, asserting the angle wave and the `r (1 - cos lean)` bound; fails
+  on area-plane-cyl-1). No tests removed.
+- **Costs** (instructions:u, one pinned core, best of 3, scx release, one host; a probe
+  running the 512 circles' `pcurve_standing` plus, for each Near pcurve, its certified gap
+  `pcurve_edge_gap`, one pass minus a load-only run): main 95,071.3M (every circle through
+  the chart and its gap search, 185.7M a circle), area-plane-cyl-1 112.3M (428 built, 84
+  refused), this slice 147.7M (512 built, 0.29M a circle): 0.0016x main; +31% on
+  area-plane-cyl-1, all from the 84 circles that now build and certify their gap instead of
+  refusing. The phase adds one cross product, one normalisation and two `atan2` per leaning
+  circle; not measured apart. Pin: not measured (the probe's imported circles have no pin
+  case; the pin's cylinder pcurve here is `cylinder_section::exact_uv_curve`).
+- sampled: none. retries: none. slow-downs: none against main; +31% against
+  area-plane-cyl-1 on the sweep, from refusals that now build. solidcore bugs: none.
+  pin-shape: none.
+## PF2799 as built (12-06, area-intent-defeature-1): defeature reads later features through earlier heals
+
+- **Row.** docs/07 §12 (selection intent): `scx_local::defeature` took features off one after
+  another, and a feature named by a face an earlier feature's heal took away was kept as a
+  `Skipped` item (`NoFace`), a pick silently dropped because another pick of the same call
+  consumed it.
+- **Repro.** A 20 x 10 x 5 base with a 10 x 6 x 3 pad and a 2-wide, 2-deep slot across the pad.
+  Features `[slot, pad]`, both run on. The slot's heal fuses the pad's two top pieces (face 16
+  absorbed into face 11). On main the pad is then skipped, `NoFace(16)`, and the result keeps
+  the pad (volume 1180).
+- **Built.** Each feature after the first is read in the body that the earlier features left.
+  Its faces and loop edges become the entities that descend from them over the composed
+  changes, via `scx_bodyq::descendants` (made public, and it now takes a set: the one lineage
+  rule `still_names` uses, built on `scx_brep::carry`). A face joined to another face of the
+  same feature becomes the joined face. A face already taken off counts as honoured and is
+  left out. A feature with no face left has come off. A pick joined to a face its feature is
+  not named by, or a loop edge with no descendant, has nothing that takes its place alone. It
+  refuses the call with the new `LocalRefusal::PickTaken { feature, pick }`, never a skip,
+  and never takes off more than was asked. A face or loop edge that is not in the body given
+  still fails on its own and is kept (`NoFace`, `NotALoopEdge`). A feature refused for its
+  own reasons is still `Skipped`.
+- **Result.** `[slot, pad]` now gives the plain base: volume 1000 (truth: the base box),
+  6 faces, Full-clean.
+- **Left.** `[pad, slot]` still ends the call `Unsupported(MixedLoops)`, as the pad alone does:
+  with the slot still in it, the pad has two gap cycles (its foot and the slot's rim). That is
+  the deletion's own limit, not a dropped pick. A feature refused only because a later
+  feature's faces are still there is kept, as in the pin. Both orders reaching the same body
+  would need a joint plan, filed for the coordinator, not built.
+- **Pin.** The pin's `take_off` edits its base in place, one feature after another, and has
+  no reading of picks through earlier patches. Not probed on this body; docs/07 §12 rule 6:
+  the pin is not the target here.
+- **Costs** (instructions:u, whole test, test profile with debug assertions, one pinned core,
+  best of 3, one host):
+  - `two_holes_capped_by_their_planes_both_come_off`: main 47,615,603, branch 47,638,211
+    (+22,608, +0.05%; reading the second feature).
+  - New slot and pad test: branch 15,619,942. On main the pad is skipped, so there is no
+    like-for-like figure.
+- Tests (scx-local `defeature`):
+  - `a_feature_named_by_a_face_an_earlier_heal_joined_still_comes_off` (new; failed on main
+    with `Skipped NoFace(16)`);
+  - `a_pick_an_earlier_feature_took_is_honoured_or_named` (new): the same feature twice is
+    one pick; a top piece without its twin gives `PickTaken` on the face; a pad loop edge on
+    the slot rim gives `PickTaken` on the edge.
+  - No pin tests: the pin has none for picks across features. No tests removed.
+- sampled: none. retries: none (diff checked for retry shapes). slow-downs: +0.05% on a
+  two-feature call (lineage read per later feature, linear in the body's faces). solidcore
+  bugs: none recorded (pin not probed). pin-shape: none.
 ## PF2693 as built (12-06, area-coil-sweep-1): an oblique plain profile is carried along a free-form path
 
 - **Case.** SolidCraft sweeps a circle (r 0.5) along the seam of a coil (a circle of radius 2
@@ -79733,3 +79882,66 @@ on main 287ac4c3. The body is Full-clean; the mesher was wrong.
   removed.
 - sampled: none. retries: none. slow-downs: none added (test only). solidcore bugs: none
   (the pin was not run on these cuts). pin-shape: none.
+## PF2809 as built (12-06)
+
+Row PF2809 (tier S), from the PF2694 review: `scx_boolean::split_faces` failed
+`Defect(Trace)` on a stack of coplanar tools overlapping in part (the five-line zigzag in
+`y = 15` swept along z against a 40 x 30 sheet; 114 of 400 random flat arc splits after
+PF2694's fold strips).
+
+- **Cause.** Two causes, both in step 2 (where tools cross):
+  - `closed` read two cuts lying in one tool plane as overlapping only when the first cut's
+    middle lay on the second. A cut inside a longer one from a shared end (the zigzag's
+    strip over x in [10, 17] inside the one over [10, 30]) has the longer one's middle off
+    it, so the pair was read as not meeting. Both cuts reached stage 5 as two coincident
+    edges, and its trace failed.
+  - `shared_pieces` joined the shared pieces pair by pair and skipped pieces an earlier pair
+    had dropped. With three or more tools on one stretch, a later pair could find all its
+    shared pieces dropped and was refused `ToolsOverlap` wrongly (as-review-1's P2, P7, P8,
+    P11).
+- **Route.** The pin's split runs one tool at a time, and `merge_curves_on_surface` classifies
+  each new curve onto the edges earlier ones made, so any number of stacked tools ends with
+  one edge per stretch. scx does the same in one pass:
+  - two cuts in one plane overlap when either holds more than an end of the other
+    (`pieces_overlap`, the old `arcs_overlap` check, now used for every piece of one curve);
+  - the pieces of every partially overlapping pair are joined as classes (a union-find over
+    the pieces). Each class keeps its first piece, which names every tool in the class.
+    Pairs with a cut gone as another's twin are answered by that twin's own pairs.
+  - A union that ends inside the face is still a slit, refused `ToolStopsShort` by the
+    pruning, as before. `ToolsOverlap` stays only for a whole closed cut, or a pair whose
+    pieces do not align.
+- **Result.** Every probe that built is Full-clean with the area truth (600 + 600 for a cut
+  across `y = 15`). P2, P3 (eps 1e-5, 3e-6), P7, P7b, P8 and P11 build: before, they were
+  `ToolsOverlap` or `Defect(Trace)`. P5, P9 and the zigzag L2b are slits and refuse
+  `ToolStopsShort`: their unions are x in [10, 30], [7.5, 32.5] and [10, 30]. The random
+  400 give 263 built and 137 refused by name, with no defect; before, it was 176 built, 110
+  refused and 114 defects. The P3 and P4 strips with eps 3.2e-5 to 1e-3 still fail in
+  `face()` (`EdgeTooShort`). That is PF2810, not this row.
+- **Tests.**
+  - `scx-boolean` `split_faces::tools_stacked_on_one_stretch_share_one_edge_each`: the plane
+    x = 5 and strips over [2, 8], [4, 9] and [2, 4] on a cube's top, in five orders. It checks
+    the edge spans and that each edge names every tool on it. It fails on main.
+  - `scx-make` `split_strip`:
+    - `an_arc_folding_outside_the_sheet_halves_it` (P1);
+    - `arcs_joined_at_a_fold_halve_the_sheet` (P10);
+    - `strips_stacked_along_one_stretch_halve_the_sheet` (P2, P7, P7b, P8, P3 at eps 1e-5,
+      P11);
+    - `stacks_ending_inside_the_sheet_stop_short` (L2b, P5, P9);
+    - `random_flat_arc_splits_build_or_refuse_by_name` (the 400, about 944M instructions).
+  - No pin tests: the row comes from a review probe. No tests removed.
+- **Costs.** instructions:u, test profile, one pinned core, best of 3, whole test, main ->
+  branch, one host:
+  - `tools_sharing_part_of_a_stretch_share_one_edge` 16.72M -> 16.81M (+0.5%);
+  - `one_pass_matches_one_tool_at_a_time` 338.10M -> 338.55M (+0.13%);
+  - `each_cut_names_the_tool_that_made_it` 8.137M -> 8.166M (+0.36%);
+  - `tools_on_one_stretch_make_one_edge_of_both` 56.89M -> 56.76M;
+  - P1 6.200M -> 6.202M;
+  - P10 7.061M -> 7.045M;
+  - the five-point spline top 285.96M -> 285.91M.
+
+  The pin's op is not measured: these strips come from scx's own `curve_sweep`, and no pin
+  recorder case reaches them.
+- sampled: none. retries: none (the diff has no fallback; the union-find is decided from the
+  pairs found). slow-downs: none measured over +0.5%; the class join compares every piece
+  pair of each overlapping pair of cuts, as the old join did, without skipping dropped ones.
+  solidcore bugs: none. pin-shape: none.

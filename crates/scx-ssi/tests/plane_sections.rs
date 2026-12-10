@@ -522,6 +522,45 @@ fn cylinder_sections() {
     assert_eq!(counts(&check("arc", &full, &small, Expect::Truth)), (1, 0));
 }
 
+/// A plane square to a cylinder's axis only within the tolerance (PF2776): the circle of the
+/// cylinder's radius about the axis's point in the plane, written in the plane, its points on
+/// the plane to rounding and within `r s^2 / 2` of the cylinder. Square to the axis instead it
+/// would stand `r s` off the plane.
+#[test]
+fn a_plane_a_hair_off_square_cuts_its_circle_in_the_plane() {
+    let r = 2.5;
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for s in [1e-9, 5e-9] {
+            let c = cylinder(world(), r, sense, TURN, [-3.0, 3.0]);
+            let n = v(s * fmath::cos(0.7), s * fmath::sin(0.7), 1.0);
+            let x = v(1.0, 0.0, -s * fmath::cos(0.7));
+            let pl = big_plane(p(0.3, -0.2, 1.0), n, x);
+            let got = check("near square", &c, &pl, Expect::Truth);
+            let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                panic!("{got:?}")
+            };
+            let [piece] = curves.as_slice() else {
+                panic!("{curves:?}")
+            };
+            let scx_curve::Curve::Circle(k) = &piece.curve else {
+                panic!("{:?}", piece.curve)
+            };
+            assert_eq!(k.radius().mm(), r);
+            let (nu, o) = (n_of(&pl), pl_origin(&pl));
+            assert!(k.frame().z().cross(nu).length() <= 1e-15, "s {s}");
+            for i in 0..16 {
+                let q = piece.curve.point(i as f64 * TAU / 16.0);
+                assert!(nu.dot(q - o).abs() <= 1e-15 * 8.0, "s {s}: off the plane");
+                let off = r - fmath::hypot(q.x, q.y);
+                assert!(
+                    (-1e-15..=0.5 * r * s * s + 1e-15 * 8.0).contains(&off),
+                    "s {s}: {off} off the cylinder"
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- cones
 
 #[test]
