@@ -76233,3 +76233,43 @@ seam (a rational quadratic of 16 348 arc spans, read twice against the screw's o
   Full: Solid, clean, under 150 000 units). No tests removed.
 - Ledger: no rows moved (scx-only). sampled: none. retries: none (the route is chosen by the
   edge's kind up front). slow-downs: none (peg +0.03%). solidcore bugs: none. pin-shape: none.
+## conic-rim-cost-1 slice 1 as built (12-06, area-conic-rim-cost-1-1): SD32, the conic on a circle spine
+
+Builders conic-rim-cost-1 and conic-rim-cost-1-r. The pin builds a conic section on a circle spine
+between a plane and a cylinder (#26150, `fillet_two_distances` on a cylinder's rim, and a Radius
+with a conic section) as an exact class: the section `tangent_conic` turned about the axis
+(`fillet_exact`, `calc_circle_spine_fillet_geom`), its rails circles. scx marched the rails
+(certified feet series per span) and fitted the certified conic net: 10.39G instructions for the
+rim against the pin's 246M.
+
+- `scx_surface::blend::exact::revolved` takes a conic section of constant radius or two constant
+  offsets in the circle class, and `net::revolve::conic_section` gives its section in the
+  meridian: the quadratic from foot to foot, its apex where their tangents meet (the section
+  generator's, `Wedge::apex_of_tangents` for unequal offsets) and its middle weight
+  `rho / (1 - rho)`. The revolution net (`Blend::to_nurbs_revolved`) is that section turned by
+  the quarter arcs, one span per quarter, certified as the round's (`OPS_CONIC` = 22 for the
+  apex and weight).
+- `scx_blend::closed::run` sends a conic section to `chord`: on a circle spine whose section
+  turns about its axis (`Blend::revolves`) the feet and swept point are the chord's (the
+  meridian section in closed form, or one certified station), the rails coaxial circles through
+  the feet, bounded by their residuals to the supports; with no analytic round the face is the
+  revolution net (as a mitre seam's net, PF1862). A conic elsewhere (a line spine, a support not
+  coaxial) is still marched.
+- pin `fillet_exact::{classify_exact_blend, exact_fillet_geom_of_class}`,
+  `fillet_solver::p2::{calc_circle_spine_fillet_geom, tangent_conic, torus_fillet_geom_parts_of}`:
+  the circle-spine conic arm is ported (ledger notes); SD32 has nothing left.
+- Cost (op only, cpu_core instructions:u, one P core, best of 3, main box; scx test build with
+  debug assertions on, the pin's release probe; op = op run minus load-only run):
+  two-setback rim [4,2] main 10.39G -> 8.35M (pin 246.3M, 0.034x); Radius 3 + conic rho 0.6
+  rim main 8.16G -> 19.8M (no pin figure: the pin's Radius+Conic goes through the same exact
+  class).
+- Truth: the rim [4,2] at its Pappus volume (unchanged test) and both rims Full-clean at their
+  closed-form volumes (`conic_rims_in_closed_form_are_full_clean_at_their_volumes`: Green's
+  theorem over the exact quadratic).
+- Tests: scx-surface `a_conic_rims_revolution_net_is_the_quarter_ellipse`; scx-blend
+  `two_distance_conic::{a_conic_about_a_cylinder_rim_is_run_in_closed_form,
+  conic_rims_in_closed_form_are_full_clean_at_their_volumes}`. None removed. The pin test
+  `two_distance_fillet_of_a_cylinder_rim_revolves_the_conic` was already ported (PF1391).
+- sampled: none. retries: none. slow-downs: none (a conic on a non-coaxial circle spine or a
+  line spine runs as before; the new branch is one `revolves` check). solidcore bugs: none.
+  pin-shape: none (the pin's exact class, in scx's revolution net and closed-form run).
