@@ -78657,6 +78657,58 @@ by those two surfaces' similarities.
 - retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## PF2747 as built (12-10, area-gap-hang-1): check finishes on plate-boss-pin cuts tangent along a ruling
+
+- Repro: SolidCraft's plate + boss union less a pin whose side runs tangent to the boss's top along a ruling.
+  Case A: boss seam turned, the pin 8e-6 mm into the flap, pin seam at 1.5695314 rad. Case B: boss seam along
+  `+x`, the pin 5e-5 mm in, pin seam 1e-4 rad past the top ruling. The boolean takes 16-69 ms (12 faces) on the
+  FZ1-1 tip. `check` (`Scope::Full`) ran past 20 minutes on both. Main refuses both cuts (PFN1-1 vs FZ1-1,
+  PF2751), so the bodies are saved as records and the test reads them.
+- Cause 1: `scx_surface::gap::segments` inserted every inner knot by Boehm's rule. Each insertion copied the
+  whole net and knot vector, so a bound cost `O(n^2)` in the spans: 121 ms a `segment_bound` on the
+  28 916-knot traced branch.
+- Fix 1: each span's Bezier net is blossomed from the span's own `p + 1` points (`blossom`, de Boor's corner
+  cutting in intervals, so each point encloses the exact one). That is `O(p^2)` a span, 1-24 ms a bound here.
+  Against Boehm's insertion the enclosures are tighter in total, not point by point (gh-review-1, 400 random
+  curves: summed width 1.48e-6 against 2.54e-6, but 10 050 of 41 865 coordinates wider, up to 22 times).
+- Cause 2: scx-check's crossing search (`Pair::search`) cut the boss/pin branch's pieces. The branch's claim
+  (2.1e-5) is past the allowance (1e-5), so every cut's upper end stays past it and no lower end reaches it. The
+  search ran toward `PIECES`, with an edge distance on each piece.
+- Fix 2: `Pair::futile` sets such a piece aside uncut, and the piece holds the pair open at the allowance.
+  `beside` now keeps each face's one-sided Hausdorff distance `H` (`Piece::edges`). A piece is futile when all
+  of these hold:
+  - it is a crossing item (`Target::Both`), with no hold, no kept vertex and no offset;
+  - its least claim (`Away` counted) less `H` is past the allowance;
+  - its box is clear of every shared corner's reach, recorded accuracy and ball by its third of the claim.
+  
+  The argument, bound by bound, is in the doc comment. When only pieces set aside stay past the allowance, the
+  verdict is `Open` `AtAllowance`, or `TangentCorner` at a corner.
+- Rework (gh-review-1 found the search unsound): the piece set aside fed the width rule (`top - lo <= near`),
+  the hold and the ball test as the bracket's top, so a futile arc settled the pair `Open` `AtAllowance` while
+  another item's exact line, 3 allowances deep, was still being cut toward `Over`. Those rules read the heap's
+  top again, as on main. A piece set aside settles the pair only when the heap is empty or its top is within the
+  allowance, and its upper end stays in the bracket's top. The review's probe is the regression test
+  `cross::tests::a_piece_set_aside_does_not_hide_a_deep_crossing` (`Over`, with and without the arc).
+- After the rework, on main 287ac4c3fa (one host, instructions:u, PF2747 records skipped): scx-check unit
+  351.58G (main) / 351.58G (first cut) / 351.47G (rework); scx-check all 449.18G / 449.15G / 449.14G. Case A
+  takes 14 s with either search. Case B takes 12 s on this main even with the first cut (its 368 s was on the
+  older base), so its test is no longer ignored (bound 240 s).
+- Tests: new scx-check `boss_pin_tangent`. It reads both records (`data/pf2747_a.scxr`, 1.6 MB;
+  `pf2747_b.scxr`, 97 kB) and checks each under a stop-flag time bound. It asserts nothing found, and faces
+  10/19 `FacesCross` `AtAllowance`.
+  - Case A takes 11 s; its bound is 240 s.
+  - Case B took 368 s on the base, so its test was `#[ignore]`d (no longer: see the rework below). Its pieces are set aside only once they are cut to within
+    `claim - allowed` (2.6e-6) of both boundaries. Each long piece's edge distance reads every span of a
+    27 953-knot edge, about 1 s a piece at first, and 20 164 pieces are set aside.
+  - None removed.
+- Counts (instructions:u, atom + core, before → after, PF2747 records skipped):
+  - scx-check unit: 362.1G → 362.2G
+  - scx-check all: 499.4G → 502.9G (+0.7%)
+  - scx-surface unit: 2357G → 2232G (-5%)
+  - scx-surface all: 1366G → 1193G (-13%)
+- retries: none. slow-downs: none beyond `futile`'s box and corner reads on each popped piece that read edge
+  distances (scx-check all +0.7% on the base; neutral after the rework). Case B's 368 s is gone on current main.
+- sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2769 as built (12-06, area-weld-thick-2): the weld test's halved thicknesses; ruled walls refuse at the section tolerance
 SolidCraft's edge-zone weld test makes 13 thicken calls, one sheet each (a zone of a tube, r 50, trimmed by a radial
 tube; calls 2-13 are the whole inside of the radial tube, its rim one closed spline), at thicknesses halved from
@@ -78813,3 +78865,40 @@ volumes matching `area t (1 - t / 2R)` to 2e-11 relative (1.3e-9 at t = 4.7e-5).
   no added work.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none (scx-only check-side
   decision; the pin has no such reading).
+## PF2695 as built (12-10)
+
+- **Cause.** `scx_mesh::reconstruct` gave `Form::Faceted { crossed: TooFewAxes, .. }` for
+  the pin's bored blocks (tangency-labs/solidcore#3405; SolidCraft's
+  `a_block_bored_along_x_and_z_...` and `a_block_bored_on_two_axes_...`, PF2695 and
+  PF2696). `extrusion::cap_prism`, the crossed form's prism reader, took the first triangle
+  facing each way along an axis as its caps. On an exact mesh any positive component counted,
+  so on the pin's explicit-triangle mesh the first such triangles were the X bore's wall
+  facets: `along` read the levels upside down and declined every axis but X as `Flat`. The
+  tessellated meshes of `tests/crossed.rs` passed by order: a cap triangle came first.
+- **Fix.** The caps are the triangles at the mesh's two extreme heights along the axis, every
+  corner within the zone `along` reads caps in (the resolution, widened by the rounding),
+  whichever way they face: the pin's `prism`, which reads its caps at the extreme vertex
+  heights. Nothing else in the crossed route changes.
+- **Result.** Both pin tests build the crossed form with the pin's counts: X and Y apart 8
+  faces, 18 edges, 12 vertices; crossing 9, 21, 14 (also through `f32`); X and Z 9, 23, 15
+  (also through `f32`); six planes, the bores' cylinders on their axes, one boundary (two
+  regions, two shells), the volume the closed form's within 1e-6 (the `f32` bound when
+  rounded). Every other `scx-mesh` test is unchanged.
+- **Costs** (instructions:u, one pinned core, best of 3, whole test programs filtered to one
+  test, scx in the test profile with debug assertions on, the pin's SolidCraft crate in
+  release; one host):
+  - pin's own tests: two axes 15.21G, X and Z 13.05G; scx branch: 7.73G and 5.62G (0.51x and
+    0.43x; whole tests, not op only, both sides build the mesh and measure volumes).
+  - main vs branch, the crossed tests: two axes 16.13G -> 15.80G; plain f32 9.47G -> 8.42G;
+    tilted f32 18.67G -> 17.59G; tilted exact 7.72G -> 6.77G; one axis, blind bore, apart:
+    equal within 0.01%. Main on the pin's meshes declined to Faceted (two axes stops at its
+    first case, 5.51G; X and Z 6.25G -> 5.62G).
+- Tests: `scx-mesh` `bored_blocks::a_block_bored_on_two_axes_is_crossed` and
+  `a_block_bored_along_x_and_z_is_crossed` (new: the pin's two tests on its own mesh,
+  `bored_block` ported with `scx_algo::cdt::triangulate` for its spade fill; triangles turned
+  outward as the pin's weld orients them; welded within the resolution, as the pin's 6e-6 is
+  below it). No tests removed.
+- Adapter: SolidCraft's `mesh_fit` drops the decline reasons; entry in the swap-time notes.
+- sampled: none. retries: none. slow-downs: none (one O(vertices + triangles) pass per axis
+  replaces one O(triangles) scan; the crossed tests got cheaper, fewer axes read wrongly).
+  solidcore bugs: none. pin-shape: none.
