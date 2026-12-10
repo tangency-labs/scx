@@ -323,7 +323,14 @@ fn a_plan_of_a_wall_thinner_than_its_chords_is_its_mesh() {
 /// Review B2's capture check: the display plan's mesh is `mesh`, each face's triangles as
 /// many as the mesh's, and every node's form point at its mesh point (exact forms).
 fn captured(name: &str, body: &Brep, s: &TessSpec, mesh: &Mesh) {
-    let (p, _) = display_plan(body, s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (p, _) = display_plan(
+        body,
+        s,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(p.mesh(), mesh, "{name}");
     for face in &p.faces {
         let tris = mesh.face_of.iter().filter(|f| **f == face.face).count();

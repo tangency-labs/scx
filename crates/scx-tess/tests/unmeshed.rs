@@ -22,7 +22,14 @@ fn body(text: &str) -> Brep {
 
 fn display(b: &Brep, chord: f64) -> TessPlan {
     let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
-    let (p, stats) = display_plan(b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (p, stats) = display_plan(
+        b,
+        &spec,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(p.unmeshed, stats.unmeshed);
     p
 }
@@ -137,7 +144,14 @@ fn narrow_chamfers_at_the_display_tolerance_are_drawn_whole() {
         let spec = MeshTolerance::display_of(size)
             .spec(size, b.resolution())
             .unwrap();
-        let (p, stats) = display_plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let (p, stats) = display_plan(
+            &b,
+            &spec,
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(p.unmeshed, stats.unmeshed);
         accounted(&b, &p);
         assert!(p.is_whole(), "d {d}: {:?}", p.unmeshed);

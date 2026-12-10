@@ -34,7 +34,14 @@ fn a_ball_cut_through_its_pole_by_a_cap_meshes_at_every_chord() {
         let spec = MeshTolerance { chord, angle: None }
             .spec(size, out.resolution())
             .unwrap();
-        let (plan, _) = display_plan(&out, &spec, &mut Budget::new(1 << 32), &Stop::new()).unwrap();
+        let (plan, _) = display_plan(
+            &out,
+            &spec,
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::new(1 << 32),
+            &Stop::new(),
+        )
+        .unwrap();
         assert!(
             plan.unmeshed.is_empty(),
             "chord {chord}: {:?}",

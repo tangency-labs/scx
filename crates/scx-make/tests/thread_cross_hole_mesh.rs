@@ -120,7 +120,14 @@ fn a_cross_hole_below_a_threads_crest_strip_is_a_hole_in_its_mesh() {
     let (bore, cross) = (on_cylinder(&b, MINOR), on_cylinder(&b, CROSS));
     assert_eq!((bore.len(), cross.len()), (1, 1), "{bore:?} {cross:?}");
     let spec = TessSpec::new(mm(0.001), Resolution::DEFAULT).unwrap();
-    let (plan, _) = display_plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (plan, _) = display_plan(
+        &b,
+        &spec,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
     let mesh = &plan.mesh;
     let (bore, cross) = (face_index(bore[0]), face_index(cross[0]));

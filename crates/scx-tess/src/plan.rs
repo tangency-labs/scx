@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -32,9 +33,22 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// kept (never a skipped triangle). A face [`crate::plan`] leaves out is not an error: the
 /// plan names it, with why, in [`TessPlan::unmeshed`] (as the stats do), so the rest of the
 /// body is still drawn and the caller sees the hole.
+///
+/// **Proofs** (research 99, PF2835). Under [`Proofs::Prove`] the mesh is [`crate::plan`]'s,
+/// bit for bit. Under [`Proofs::Defer`] it is [`crate::display_mesh`]'s: the NURBS and
+/// procedural faces are held to the chord by the sag measured at sample points, so the
+/// proof of their chord bound, which only sets how far a display mesh is refined, is
+/// skipped. Each such face is named in [`PlanStats::deferred_sag`]
+/// ([`Owed::SampledDisplayMesh`](scx_num::cert::Owed::SampledDisplayMesh)); its [`Mesh::chord_bound`](crate::Mesh) entry is the sag
+/// measured, not a bound. Edges and planes are meshed as under [`Proofs::Prove`], and the
+/// analytic curved faces keep their proved bounds (their lattice is spaced at the pin's
+/// display size, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
+/// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a
+/// check takes [`crate::plan`]'s proved mesh.
 pub fn display_plan(
     body: &Brep,
     spec: &TessSpec,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(TessPlan, PlanStats), TessError> {
@@ -42,10 +56,38 @@ pub fn display_plan(
         written: false,
         corners: true,
     };
+    let quality = match proofs {
+        Proofs::Prove => Quality::Proved,
+        Proofs::Defer => Quality::Sampled,
+    };
     let (mesh, mut stats, captured) =
-        plan_run(body, spec, &[], &[], capture, Quality::Proved, budget, stop)?;
+        plan_run(body, spec, &[], &[], capture, quality, budget, stop)?;
+    if quality == Quality::Sampled {
+        stats.deferred_sag = sampled_faces(body, &mesh);
+    }
     let plan = emit(body, mesh, &captured.corners, spec, &mut stats)?;
     Ok((plan, stats))
+}
+
+/// The faces of `mesh` a sampled run held to the chord by measured sag: its NURBS and
+/// procedural faces with triangles ([`crate::grid`]'s `Grid::sampled`), in face order.
+fn sampled_faces(body: &Brep, mesh: &Mesh) -> Vec<FaceIndex> {
+    let mut faces: Vec<FaceIndex> = mesh
+        .chord_bound
+        .iter()
+        .map(|(f, _)| *f)
+        .filter(|f| {
+            body.face(face_id(*f)).is_some_and(|face| {
+                matches!(
+                    face.surface(),
+                    scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
+                )
+            })
+        })
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    faces
 }
 
 /// A node's key in a face: its mesh index and `uv` bits (and, for a face with no form, its

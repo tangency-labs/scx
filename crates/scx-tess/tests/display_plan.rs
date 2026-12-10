@@ -61,9 +61,15 @@ fn bodies() -> Vec<(&'static str, Brep)> {
 }
 
 fn display(body: &Brep, chord: f64) -> TessPlan {
-    display_plan(body, &spec(chord), &mut Budget::unlimited(), &Stop::new())
-        .unwrap()
-        .0
+    display_plan(
+        body,
+        &spec(chord),
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .0
 }
 
 /// The form's oriented unit normal at node `k` of face `f`, `None` where it has none.
@@ -127,8 +133,14 @@ fn a_display_plans_mesh_is_plans_bit_for_bit() {
         for chord in [0.1, 0.01] {
             let s = spec(chord);
             let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-            let (p, pstats) =
-                display_plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let (p, pstats) = display_plan(
+                &body,
+                &s,
+                scx_num::cert::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
             assert_eq!(*p.mesh(), mesh, "{name}");
             assert_eq!(pstats.planar, stats.planar);
             assert_eq!(pstats.curved, stats.curved);
@@ -334,4 +346,55 @@ fn a_cone_apex_is_split_per_triangle() {
         tri += face.triangles.len();
     }
     assert!(copies > 0);
+}
+
+/// PF2835: under `Proofs::Defer` the plan's mesh is the sampled display mesh's bit for bit,
+/// its NURBS faces are named as held by measured sag (and no other face is), every node is
+/// still on its form with the mesh's normal, and the same body twice is the same plan. Under
+/// `Proofs::Prove` none is named. The body is SolidCraft's lofted tube (`tests/nurbs.rs`).
+#[test]
+fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
+    use scx_num::cert::Proofs;
+    let body = scx_record::read_text(
+        include_str!("data/lofted_tube_rounded_corners.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let chord = scx_tess::extent(&body) * 1e-3;
+    let s = TessSpec::new(mm(chord), body.resolution())
+        .unwrap()
+        .with_angle(scx_tess::DISPLAY_ANGLE)
+        .unwrap();
+    let run = |proofs| display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new());
+    let (p, stats) = run(Proofs::Defer).unwrap();
+    let (m, mstats) =
+        scx_tess::display_mesh(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mesh = p.mesh();
+    assert_eq!(mesh.positions, m.positions());
+    assert_eq!(mesh.triangles, m.triangles());
+    assert_eq!(mesh.normals, m.normals());
+    assert_eq!(mesh.face_of, m.face_of());
+    assert_eq!(mesh.edges, m.edges());
+    assert_eq!(mesh.chord_bound, m.sag());
+    assert_eq!(stats.grid, mstats.grid);
+    assert_eq!(stats.unmeshed, mstats.unmeshed);
+    let mut nurbs: Vec<_> = body
+        .faces()
+        .filter(|f| {
+            matches!(
+                f.surface(),
+                scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
+            ) && mesh.face_of.contains(&scx_tess::face_index(f.id()))
+        })
+        .map(|f| scx_tess::face_index(f.id()))
+        .collect();
+    nurbs.sort_unstable();
+    assert!(!nurbs.is_empty());
+    assert_eq!(stats.deferred_sag, nurbs);
+    on_forms("lofted tube, deferred", &p);
+    assert_eq!(run(Proofs::Defer).unwrap().0, p);
+    let (proved, pstats) = run(Proofs::Prove).unwrap();
+    assert!(pstats.deferred_sag.is_empty());
+    assert!(proved.mesh().triangles.len() > mesh.triangles.len());
 }
