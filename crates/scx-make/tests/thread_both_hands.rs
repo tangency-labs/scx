@@ -23,8 +23,13 @@
 //! closed form for each `r`. Taken over whole half pitches of the shaft (nine is twelve), it is
 //! exact. The pin builds the same cut and removes the same volume to 1.4e-8.
 //!
-//! The shaft starts at `z = 0.1`: at `z = 0` a crossing of the two roots' edges lies exactly
-//! on the shaft's end, a separate case (the merged-seam route is not what refuses there).
+//! The shaft starts at `z = 0.1` in the first test. SolidCraft's shaft starts at `z = 0`, where a
+//! crossing of the two roots' edges lies exactly on the shaft's end (row `PF2794`): the union's
+//! vertex there lies `1.37e-6` below it, so a `2.4e-5` stretch of the root helix lies on the end
+//! beside the end's section of the root cylinder, the two joining the same vertices within the
+//! resolution. They are one edge, the helix's (the end's section folded into it), and the end
+//! passes beside it. The second test cuts at `z = 0`, at `z = 0.75` (the two hands' flanks
+//! cross in the shaft's end planes) and at `z = 0.3`, between them.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::TAU;
@@ -86,9 +91,9 @@ fn groove(hand: f64) -> Brep {
         .body
 }
 
-fn shaft() -> Brep {
+fn shaft(foot: f64) -> Brep {
     let doc = Document::default();
-    let f = Frame::new(Point3::new(0.0, 0.0, FOOT), Vec3::Z, Vec3::X).unwrap();
+    let f = Frame::new(Point3::new(0.0, 0.0, foot), Vec3::Z, Vec3::X).unwrap();
     let r = Length::from_mm(5.0);
     cylinder(&f, r, Length::from_mm(9.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -139,7 +144,7 @@ fn grooved_along(body: &Brep, hand: f64) -> bool {
 #[test]
 fn both_hands_cut_the_closed_form_volume() {
     let (right, left) = (groove(1.0), groove(-1.0));
-    let s = shaft();
+    let s = shaft(FOOT);
     let whole = volume(&s);
     for (hand, g) in [(1.0, &right), (-1.0, &left)] {
         let cut = op(&s, g, BooleanOp::Subtract);
@@ -161,4 +166,29 @@ fn both_hands_cut_the_closed_form_volume() {
     let found =
         scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
     assert!(found.list.is_empty(), "{:?}", found.list);
+}
+
+/// `PF2794`: the shaft at `z = 0` (SolidCraft's case: both its ends on a crossing of the roots'
+/// edges), at `z = 0.75` (both ends where the flanks cross) and at `z = 0.3` removes the same
+/// closed form, both grooves along it; at `z = 0` with no defect.
+#[test]
+fn both_hands_cut_where_their_edges_cross_the_ends() {
+    let both = op(&groove(1.0), &groove(-1.0), BooleanOp::Union);
+    for foot in [0.0, 0.75, 0.3] {
+        let s = shaft(foot);
+        let cut = op(&s, &both, BooleanOp::Subtract);
+        near(volume(&s) - volume(&cut), BOTH_HANDS, "both hands");
+        assert!(
+            grooved_along(&cut, 1.0) && grooved_along(&cut, -1.0),
+            "{foot}: both"
+        );
+        // The full check on SolidCraft's case alone (it asserts the body's validity).
+        if foot == 0.0 {
+            let doc = Document::default();
+            let found =
+                scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+                    .unwrap();
+            assert!(found.list.is_empty(), "{foot}: {:?}", found.list);
+        }
+    }
 }

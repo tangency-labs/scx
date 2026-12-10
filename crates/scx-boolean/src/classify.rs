@@ -235,6 +235,11 @@ pub(crate) fn classify(
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
+        // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
+        // now, which seeds nothing (below).
+        if m.folded.binary_search(&edge).is_ok() {
+            continue;
+        }
         let Some(view) = m.draft.edge(edge) else {
             return Err(BooleanError::Defect(BooleanDefect::Draft));
         };
