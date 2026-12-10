@@ -569,7 +569,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: refuses (`ThinnerThanResolution`).
 - Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77.
 - Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
-- Seen: earlier pin.
+- Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx refuses (`ThinnerThanResolution`). `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
+- Seen: earlier pin; current pin for PF2681.
 
 ### `shelf-gap-merged-past-tolerance`
 
@@ -2842,4 +2843,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: refuses (`TrimLeaks`: the faces the rails enclose reach past them). The refusal comes from its trim, not from the part.
 - scx: builds 1645.118607226806716 (r 1.5) and 1643.344112223816637 (r 1.1), keeping the hole as a cut through the body in a concave round's band (PF2614 case 2). Test: `crates/scx-blend/tests/bands_rolled_off.rs`, `a_round_rolling_off_a_drilled_strip_runs_the_hole_through_its_fill_and_is_refused_with_the_hole_s_round`. With the hole's rim rounded 0.05 too, both refuse.
 - Evidence: research 88, "wrong-answers-1 slice 1 as built".
+- Seen: current pin.
+
+### `railed-loft-station-faced-by-residue`
+
+**solidcore's own railed loft faces a section's normal by the sign of a rounding residue where two sections' planes are square, and refuses the loft when the residue turns the middle station the long way.**
+
+- Input: SolidCraft's railed-loft shells (`shell_of_a_railed_loft_open_at_its_far_end`): a circle of radius 25 on the level plane at the origin, and one on the plane through (75, 0, 75) whose normal is (1, 0, -6.1e-17) (a quarter turn, rounded), held to two rails bending a quarter turn between them in the plane `y = 0`.
+- Truth: the planes are square, so turning from one normal to the next has no short way; the loft runs from the first section towards the second, so the second's normal faces +x and the middle station's plane is square to (1, 0, 1) / sqrt 2. Each rail crosses that plane once, and the loft builds.
+- solidcore (ba1011fe0d, read from the code, not run): `solidcore-sweep` `sweep/loft_rails.rs`, `Loft::new`, turns each normal to the side of the one before (`nn.dot(prev) < 0.0`), so the residue's sign flips the second normal to -x and the middle station's plane to (-1, 0, 1) / sqrt 2. The outer rail crosses that plane twice, and `rail_crossing` refuses it. The pin's SolidCraft adapter (`kernel-solidcore` `loft_rails.rs`, `section_normals`, #12031) faces normals along the loft past 60 degrees and builds it; the core was not changed.
+- scx: faces the normals by the adapter's rule (`scx_make::loft::rails::section_normals`), and refuses (`Turning`) only a plane along the loft and square to its neighbour, where the adapter turns it by the residue's sign. Builds, certified, with the same body for every facing of the far section. Test: `crates/scx-make/tests/loft_rails.rs`, `a_quarter_bend_on_rails_builds_whichever_way_its_far_section_faces`.
+- Evidence: research 88, "rail-twice-1 slice 1 as built" (PF2724).
 - Seen: current pin.

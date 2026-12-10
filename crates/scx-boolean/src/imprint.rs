@@ -64,7 +64,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
 
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -953,8 +953,24 @@ impl Build<'_> {
             let gap = match shape {
                 Some(EdgeShape::Curve { curve, interval }) => {
                     let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
-                    match curve_surface_gap(&curve, &interval, surface, aim, budget, stop) {
-                        Ok(gap) => Some(gap),
+                    // A bracket that still straddles the coincidence at that width is carried
+                    // on in the same search until it decides it (PF2681: a hole's rim circle
+                    // on a pin's wall whose axis is the zone itself off, 1e-5 to the float,
+                    // its first bracket 2.3e-15 over a reach the rounding of copies sets
+                    // 3.6e-14 past the zone). One search, not a second one.
+                    // perf: only a bracket straddling `within` searches on.
+                    let straddles = |b: Bracket| b.lower() <= within && b.upper() > within;
+                    match curve_surface_gap_then(
+                        &curve,
+                        &interval,
+                        surface,
+                        aim,
+                        Aim::Against(within),
+                        straddles,
+                        budget,
+                        stop,
+                    ) {
+                        Ok((first, then)) => Some(then.unwrap_or(first)),
                         Err(GapError::Undecided {
                             why: Short::Stopped,
                             ..
