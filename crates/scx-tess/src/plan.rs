@@ -19,6 +19,7 @@ use crate::error::{TessDefect, TessError};
 use crate::face::{Capture, flipped, plan_run};
 use crate::form::form_of;
 use crate::ids::{face_id, face_index};
+use crate::sampled::Quality;
 use crate::{Mesh, PlanStats, TessSpec};
 
 /// The display plan of `body` under `spec`: [`crate::plan`]'s mesh, bit for bit, and each
@@ -41,7 +42,8 @@ pub fn display_plan(
         written: false,
         corners: true,
     };
-    let (mesh, mut stats, captured) = plan_run(body, spec, &[], &[], capture, budget, stop)?;
+    let (mesh, mut stats, captured) =
+        plan_run(body, spec, &[], &[], capture, Quality::Proved, budget, stop)?;
     let plan = emit(body, mesh, &captured.corners, spec, &mut stats)?;
     Ok((plan, stats))
 }
