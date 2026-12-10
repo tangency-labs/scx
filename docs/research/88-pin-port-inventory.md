@@ -77256,10 +77256,14 @@ against 7786e62f4d. One cause:
   its one foot wholly past a side of the extent with its coincidence (`Search::past_wholly`, the box
   `foot_tight` proves inside the stretch's own foot box, now kept on each stretch whose feet are not inside). Pieces
   neither proves are halved, to `LEAVE_HALVINGS` (8); a stretch with feet proved inside, or a piece still open,
-  leaves the run an Overlap as before. Certified throughout, no sample. The hit's uv is the middle of the end
-  stretch's proved foot box, moved onto the extent within a side's coincidence (none where that box is wholly
-  past: the end is off the extent). Only a run that would be an Overlap and is not one crossing
-  (`only_a_crossing`) is tried.
+  leaves the run an Overlap as before. Certified throughout, no sample: the ball test compares the piece's
+  enclosure with the end's (`within_tol`, the squared distance's enclosure against `tol^2`, rounded outward).
+  The hit's uv is the middle of the end's own foot box (`foot_at` in the stretch's), else of the stretch's foot
+  box, moved onto the extent, taken only where the surface's enclosure there lies within `tol` of the curve's
+  end; where neither is, the run stays an Overlap. The hit is a Tangent: the curve does not cross the surface
+  there, as a line leaving a patch from its side is read. Only a run that would be an Overlap and is not one
+  crossing (`only_a_crossing`) is tried. Reviewed (12-06): sound; ball rounding, the unreachable "stretch box
+  wholly past" branches, the unchecked uv and the contact kind fixed after review.
 - Not taken: (1) reading the end vertex's ball in stage 3's `place`, as `on_rim` does: moved the helix 20 refusal
   to `UndecidedSpan`. (2) Dropping a one-open-end lying piece whose samples' surface feet were all within the
   reach of its merged point: cleared every gear, but sampled (a piece could leave the ball between samples);
@@ -77273,7 +77277,7 @@ against 7786e62f4d. One cause:
   from the full check, twice one half's volume (the check leaves twisted-wall pairs undecided at its precision on
   a half alone too; allowed, as `blended_revolve` allows them). scx-surface
   `nurbs_hits::a_curve_leaving_a_flat_patch_from_its_side_close_to_its_plane_touches_it_at_its_end` (a parabola
-  leaving the annulus patch from its outer arc within `tol` of its plane for 1e-3: one point at its end; from
+  leaving the annulus patch from its outer arc within `tol` of its plane for 1e-3: one Tangent at its end; from
   3 `tol` inside the arc, its feet on the patch over part of the run: stays an Overlap). None removed.
 - Cost (side-channel count over scx-surface's and scx-boolean's tests): the proof was tried for 89 runs and
   closed for 83 (each now one point where it was an Overlap; every test unchanged), 107 pieces in all.

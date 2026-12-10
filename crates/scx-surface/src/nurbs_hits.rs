@@ -2742,21 +2742,25 @@ impl<'a> Search<'a> {
             let from_end = [true, false]
                 .into_iter()
                 .find(|&at_lo| !self.closed && reaches(run, at_lo) && !reaches(run, !at_lo));
+            // The curve does not cross the surface there: it meets it at its end and leaves
+            // within the coincidence of the surface continued, so the hit is a Tangent, as a
+            // line leaving a patch from its side is read.
             if let Some(at_lo) = from_end
                 && s_lo.is_some()
                 && s_hi.is_some()
                 && !whole
                 && !self.only_a_crossing(run, &roots, inside)
                 && self.leaves_from_end(run, if at_lo { lo_end } else { hi_end }, budget)?
+                && let Some(hit) = {
+                    let t = if at_lo { lo_end } else { hi_end };
+                    self.end_foot(run, t)
+                        .and_then(|uv| self.point_hit(t, uv, Contact::Tangent))
+                }
             {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
-                let t = if at_lo { lo_end } else { hi_end };
-                if let Some(uv) = self.end_foot(run, t) {
-                    roots.push(Root { t, uv });
-                    absorbed.push(false);
-                }
+                hits.push(hit);
                 continue;
             }
             if whole
@@ -2816,9 +2820,10 @@ impl<'a> Search<'a> {
 
     /// Whether a run from the curve's end at `end` leaves the surface: every piece of it is
     /// proved either within the end's coincidence (the curve's enclosure over it lies within
-    /// `tol` of the end's point) or to have its one foot wholly past a side of the extent
+    /// `tol` of the end's enclosure, [`Self::within_tol`]) or to have its one foot wholly past a side of the extent
     /// with its coincidence ([`Self::past_wholly`], the box [`Self::foot_tight`] proves in
-    /// the stretch's own foot box). A piece neither proves is halved, to
+    /// the stretch's own foot box; that box itself always meets the extent with its
+    /// coincidence, as every kept stretch's does). A piece neither proves is halved, to
     /// [`LEAVE_HALVINGS`]; a stretch with no foot box (its feet proved inside) or a piece
     /// still open after that proves nothing, and the run stays as it was read. Certified
     /// throughout: enclosures and Krawczyk boxes, no sample (PF2712).
@@ -2831,12 +2836,8 @@ impl<'a> Search<'a> {
         end: f64,
         budget: &mut Budget,
     ) -> Result<bool, Halt> {
-        let p = self.c.point(end);
-        let ball = |b: &Point3<Ivl>| {
-            let d = |x: Ivl, c: f64| (x.lo - c).abs().max((x.hi - c).abs());
-            let (dx, dy, dz) = (d(b.x, p.x), d(b.y, p.y), d(b.z, p.z));
-            (dx * dx + dy * dy + dz * dz).sqrt() <= self.tol
-        };
+        let p = self.c.point_over(Ivl::from(end));
+        let p = [p.x, p.y, p.z];
         for s in run {
             let Some((j, y)) = s.foot else {
                 return Ok(false);
@@ -2848,13 +2849,13 @@ impl<'a> Search<'a> {
             let mut stack = vec![(Ivl::new(s.lo, s.hi), 0_u32)];
             while let Some((t, depth)) = stack.pop() {
                 self.tick(budget)?;
-                if ball(&self.c.enclose_over(t.lo, t.hi)) {
+                let b = self.c.enclose_over(t.lo, t.hi);
+                if self.within_tol([b.x, b.y, b.z], p) {
                     continue;
                 }
-                if self.past_wholly(&y, &band)
-                    || self
-                        .foot_tight(job, y, t)
-                        .is_some_and(|k| self.past_wholly(&k, &band))
+                if self
+                    .foot_tight(job, y, t)
+                    .is_some_and(|k| self.past_wholly(&k, &band))
                 {
                     continue;
                 }
@@ -2871,26 +2872,36 @@ impl<'a> Search<'a> {
     }
 
     /// The uv of the curve's end `t`'s foot on the extent, for a run [`Self::leaves_from_end`]
-    /// proved: the middle of the foot box of the run's stretch holding `t` (proved to hold the
-    /// one foot of every `t` in the stretch), moved onto the extent where it lies within a
-    /// side's coincidence. `None` where it lies wholly past a side: the end is off the
-    /// surface's extent, and the run meets none of it.
+    /// proved: the middle of the end's own foot box ([`Self::foot_at`] in the foot box of the
+    /// run's stretch holding `t`), else of that stretch's foot box, moved onto the extent,
+    /// taken only where the surface's enclosure there lies within `tol` of the curve's at
+    /// `t` ([`Self::within_tol`]). `None` where neither is: the run stays an overlap.
     fn end_foot(&self, run: &[Stretch], t: f64) -> Option<Point2> {
         let touch = TOUCH_REL * (t.abs() + 1.0);
         let s = run
             .iter()
             .find(|s| s.lo - touch <= t && t <= s.hi + touch)?;
-        let (j, k) = s.foot?;
+        let (j, y) = s.foot?;
         let job = self.jobs.get(j)?;
-        if self.past_wholly(&k, &self.on_clip(job, self.clip)) {
-            return None;
-        }
+        let own = self.foot_at(job, y, t, y.map(Ivl::mid));
+        let c = self.c.point_over(Ivl::from(t));
         let [cu, cv] = self.clip;
-        let [ku, kv] = k;
-        Some(Point2::new(
-            ku.mid().clamp(cu.lo, cu.hi),
-            kv.mid().clamp(cv.lo, cv.hi),
-        ))
+        own.into_iter().chain([y]).find_map(|[ku, kv]| {
+            let uv = [ku.mid().clamp(cu.lo, cu.hi), kv.mid().clamp(cv.lo, cv.hi)];
+            let q = self.n.point_over(uv.map(Ivl::from), [Approach::Above; 2]);
+            self.within_tol(q, [c.x, c.y, c.z])
+                .then(|| Point2::new(uv[0], uv[1]))
+        })
+    }
+
+    /// Whether every point of the box `a` lies within `tol` of every point of the box `b`:
+    /// the square of their difference's enclosure at most `tol` squared, rounded outward.
+    fn within_tol(&self, a: [Ivl; 3], b: [Ivl; 3]) -> bool {
+        let [ax, ay, az] = a;
+        let [bx, by, bz] = b;
+        let (x, y, z) = (ax - bx, ay - by, az - bz);
+        let tol = Ivl::from(self.tol);
+        (x * x + y * y + z * z).hi <= (tol * tol).lo
     }
 
     /// Whether the feet `k` lie wholly past a side of `grown` (the extent with its sides'

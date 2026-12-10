@@ -903,11 +903,12 @@ fn a_curve_leaving_a_flat_patch_from_its_side_close_to_its_plane_touches_it_at_i
     let ce = Extent1d::new(0.0, 1.0).unwrap();
     let c = rising(2.0);
     let got = points(&hits(&c, &ce, &s, &se).unwrap());
-    let [(t, p, _)] = got.as_slice() else {
+    let [(t, p, contact)] = got.as_slice() else {
         panic!("{got:?}");
     };
     assert!(t.abs() <= 4.0 * TOL, "{got:?}");
     assert!((*p - c.point(0.0)).length() <= 4.0 * TOL, "{got:?}");
+    assert_eq!(*contact, Contact::Tangent, "{got:?}");
     let got = hits(&rising(2.0 - 3.0 * TOL), &ce, &s, &se).unwrap();
     let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
         panic!("{got:?}");
