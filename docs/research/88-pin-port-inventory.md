@@ -77055,6 +77055,30 @@ radius 3 hole, a radius 3 pin through it, its axis `e` off the hole's. The two s
   went from a 1.1 ms refusal to 27 ms, as the op now goes on into the near-coincident walls (5e-6 already takes
   36 to 47 ms on main). sampled: none. solidcore bugs: the pin's empty common part, `thin-lens-intersection-empty`
   (same class). pin-shape: none.
+## thin-res-1 slice 2 as built (12-06, PF2681): a chamfered pin a hair off its hole touches it
+No pin function ported. SolidCraft's pin, as captured at gate 722, is chamfered 0.5 at its top and has its seam turned
+35 degrees off x. `scx_boolean::interference` did not answer Touch for it:
+- **Offset 0: `Unsettled { f9, f0, Loops }`.** `flush_contact` draws both walls in the cylinder's chart. In that
+  chart, the pin's wall loop closes 6.7e-16 from where it starts (its top circle's pcurve ends there). The steps
+  were snapped onto the chart's axes within the coincidence, but the closing step had to be exact already.
+  `on_axes` now snaps the closing step as well. It moves the last point, and only where that leaves the step into
+  the point on its own axis.
+- **Offset 1e-6: `ThinnerThanResolution { [9, 0] }`.** The chamfer means the contact search cannot decide the
+  interiors, so the intersection decides them (`shared`). That intersection was the refused crescent, so the
+  refusal came out of interference. `shared` now reads a `ThinnerThanResolution` refusal as no material, which is
+  what its contract already said ("material thinner than the coincidence is none"). The guard refuses only a solid
+  cell thinner than the resolution that no kept face clear of the other body bounds, and an intersection's solid
+  cells are all of one kind. Every other error, refusals included, stays the error (ruling 12-10).
+- At exactly one zone the chamfered pin answers Touch and the plain pin answers Overlap. Both are accepted at the
+  boundary: the search says the plain pin overlaps, and for the chamfered pin the intersection refuses a crescent
+  one zone wide.
+- Tests: `pin_in_hole::a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it` (the
+  pin built by a cylinder and a cone, seam turned as SolidCraft's: Touch below the zone, Overlap above it).
+  `interference::tests::only_material_thinner_than_the_resolution_counts_as_none`.
+  `flush::on_axes_tests::a_loop_closing_within_the_coincidence_is_snapped_onto_its_axis`. The gate-722 captures
+  both answer Touch, in about 2 ms. None removed.
+- retries: none. slow-downs: none (the refused build was already run; the snap is a comparison). sampled: none.
+  solidcore bugs: none (the pin has no interference entry). pin-shape: none.
 
 ## PF2723 slice 1 as built (12-06, area-pole-project-1): the face at a sphere's pole
 
@@ -77297,3 +77321,57 @@ pt-89577b2d9fea4f7f from RibTrace; pt-41de3c2bab6a72d4, pt-69768b68ace662ae, pt-
 pt-8060d36b21a6e12e from ScxRetry): a re-bless of stale rows (PF2734), not this slice's; a bless
 of main 09eca52c's own code lands them the same. Every other row in fillets_corpus, bt_fillets,
 fillets_pin_tests and blend_replay is unchanged.
+## shell-g2-cost-3 slice 2 as built (12-10, area-shell-g2-cost-3-1): a plane's chart of a curve composes (SD237)
+No pin function ported: a cost slice in scx's own gap certificate. Profiled first (shell 1.25 under the G2 corner,
+`shell_under_g2_corner`): `moved_edges` spent about 2.3 s in `pcurve_edge_gap` on the carried edges whose fill
+faces are planar. Their pcurves are `OnChart` over the plane (the fill loop's edge curve seen through the plane's
+affine chart), which `compose` refused, so every such edge took the net search.
+- `compose` now takes a plane's chart (no parameter shift) of a line or NURBS curve: the chart is affine, so each
+  span's piece is the curve's Bernstein points projected on the frame's axes, `(C - O w) . x` and `(C - O w) . y`,
+  with the weights kept for a rational curve. A weighted piece's hull is its ratio hull (the homogeneous points'
+  convex combination); a cell whose weights are not all positive is refused, as before. Cut points include the
+  curve's knots, so each piece is one polynomial span.
+- Cost (op alone, `cpu_core/instructions/u`, one pinned P-core, release, shell run minus load run, best of 2):
+  344.78G -> 287.02G (-16.8%; wall 19.4 s -> 13.6 s). The carried edges' gaps took about 2.3 s and now about
+  85 ms. Faces and check verdicts unchanged; recorded gaps on all 9 carried edges identical or tighter (3 tighter:
+  the closed form's hull replaces the net's bound).
+- Tests: `gap::compose::tests::a_plane_charts_pcurve_composes_rational_or_not` (24 seeded cases, polynomial and
+  rational, the composed gap checked against sampled distances) and `only_a_plane_charts_pcurve_composes` (a
+  cylinder's chart still refuses). None removed.
+- SolidCraft coil (PF2729): not reached. Its gaps are a procedural screw's pcurve field (`Way::Field`), not a
+  plane's chart; this slice does not change them.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## stealth-census-2 slice 1 as built (12-10, area-stealth-census-2-1): PF2707, PF1838 census classes
+
+Successor to stealth-census-1 (its branch area-stealth-census-1-1, one commit). Only its
+recognition part lands here; its two check widenings were found unsound in review and are
+dropped (slice 2 redoes them).
+
+- **A quadric further off than the gaps reach (step_degenerate_edge, sign_undecided,
+  gap_past_body).** `build::run` recognised B-spline surfaces (SP2b) within the body's whole
+  allowance. A 3 um plate in a file stating 0.01 mm (#26935) had its rational-arc wall read as
+  the plane touching the arc's middle, which stood its 3 um vertical edges 3.5 um off their
+  face; PF2030 then collapsed them and the plate lost its sides. PF2707's regression (#27111,
+  #27114 built at eef7f0719) bisects to PF2065 (d35701677f, a recognised surface takes the
+  given normals' proved side).
+  The accuracy is now the reach the gaps are, `feature_reach(allowance, shortest edge, zone)`
+  (PF2387): a quarter of the body's shortest real edge where that is under twice the stated
+  uncertainty, else the allowance as before. The pin recognises at kernel tolerance only
+  (`recognise_revolved_bspline`), so this is nearer the pin, not further. Moves #26935
+  (6 s to 0.19 s), #27111 and the recognition cause of #26782 and #27114.
+- **Dropped (unsound, found in review).** (a) `one_place` widened the face_wraps zone to the
+  budget of any joint with an end inside the twice-covered stretch; `inside` tests only the
+  along-k coordinate, so a joint in another row of the face supplied the budget (a cylinder
+  r 1.5 with a 5e-3 foot vertex and exact top joints passed a 4.5e-3 mm overlap at the top).
+  (b) `pole_check` tested only the 7 regular samples against the zone, so a pcurve passing the
+  pole between samples passed. Both are back to main's rule; #25691 (face_wraps) and #26852
+  (pole_not_vertex) keep their refusals, and #26782 and #27114 keep their second causes.
+  The reviewer's two counterexamples are now tests that must fail the check:
+  `a_rim_overlapping_past_the_seam_at_the_top_wraps_whatever_the_foot_vertex_allows` and
+  `a_pcurve_arching_through_a_pole_between_its_samples_is_at_the_pole`.
+- Tests: scx-step `a_wall_off_a_plane_by_more_than_its_edges_are_long_is_not_taken_for_one`
+  (fails on the old accuracy: the wall a plane 2.8 um off); the two scx-brep counterexamples
+  above (pass on main's rule, as they must). No tests removed.
+- Ledger: `solidcore_step::kernel::recognise_revolved_bspline` note. sampled: none. retries:
+  none. slow-downs: none (one pass over the body's edges per body; #26935 6 s to 0.19 s).
+  solidcore bugs: none. pin-shape: none.

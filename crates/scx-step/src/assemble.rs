@@ -81,7 +81,7 @@ mod onto_seam;
 mod passes;
 mod pieces;
 mod reach;
-pub(crate) use reach::Reach;
+pub(crate) use reach::{Reach, feature_reach};
 mod seam;
 #[cfg(test)]
 mod tests;

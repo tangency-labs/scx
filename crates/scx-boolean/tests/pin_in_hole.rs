@@ -31,7 +31,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder};
 
 const R: f64 = 3.0;
 const DEEP: f64 = 5.0;
@@ -39,10 +39,15 @@ const ZONE: f64 = 1e-5;
 const OFFSETS: [f64; 8] = [0.0, 1e-7, 1e-6, 5e-6, 1e-5, 2e-5, 5.9e-4, 1e-2];
 
 fn at(c: [f64; 3]) -> Frame {
+    turned(c, [1.0, 0.0])
+}
+
+/// A frame at `c` up z, its x axis along `x` in the xy plane.
+fn turned(c: [f64; 3], x: [f64; 2]) -> Frame {
     Frame::new(
         Point3::new(c[0], c[1], c[2]),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(x[0], x[1], 0.0),
     )
     .unwrap()
 }
@@ -104,19 +109,96 @@ fn crescent(e: f64) -> f64 {
     PI * R * R - (2.0 * R * R * (e / (2.0 * R)).acos() - e / 2.0 * (4.0 * R * R - e * e).sqrt())
 }
 
-#[test]
-fn a_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it() {
-    let (plate, doc) = (plate(), Document::default());
+/// SolidCraft's pin: its seam turned 35 degrees off x, 8.5 long from 2 under the plate,
+/// its top edge chamfered 0.5 (a cone from radius 3 to 2.5 over its last 0.5).
+fn chamfered_pin(e: f64) -> Brep {
+    const X: [f64; 2] = [0.8178681931579773, 0.5754056122601738];
+    let doc = Document::default();
+    let shank = cylinder(
+        &turned([e, 0.0, -2.0], X),
+        Length::from_mm(R),
+        Length::from_mm(8.5),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let top = cone(
+        &turned([e, 0.0, 6.5], X),
+        [Length::from_mm(R), Length::from_mm(2.5)],
+        Length::from_mm(0.5),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    run(&shank, &top, BooleanOp::Union).unwrap()
+}
+
+/// SolidCraft's plate: its hole cut by a cylinder with the chamfered pin's seam.
+fn turned_plate() -> Brep {
+    const X: [f64; 2] = [0.8178681931579773, 0.5754056122601738];
+    let doc = Document::default();
+    let solid = block(
+        &at([-10.0, -10.0, 0.0]),
+        [20.0, 20.0, DEEP].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let tool = cylinder(
+        &turned([0.0, 0.0, -2.0], X),
+        Length::from_mm(R),
+        Length::from_mm(9.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    run(&solid, &tool, BooleanOp::Subtract).unwrap()
+}
+
+/// Touch below the zone, overlap from it, for `plate` and each offset's `pin`.
+fn touches_below_the_zone(plate: &Brep, pin: impl Fn(f64) -> Brep) {
+    let doc = Document::default();
     for e in OFFSETS {
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let settings = Settings::new().with_proofs(scx_brep::op::Proofs::Prove);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let got = interference(&plate, &pin(e), &mut cx).unwrap();
+        let got = interference(plate, &pin(e), &mut cx);
         if e < ZONE {
-            assert!(matches!(got, Interference::Touch { .. }), "{e}: {got:?}");
+            assert!(
+                matches!(got, Ok(Interference::Touch { .. })),
+                "{e}: {got:?}"
+            );
+        } else if e == ZONE {
+            // One zone wide to the float: the contact search calls it an overlap, the
+            // intersection (where the search cannot decide) a crescent within the zone.
+            assert!(
+                matches!(
+                    got,
+                    Ok(Interference::Touch { .. } | Interference::Overlap { .. })
+                ),
+                "{e}: {got:?}"
+            );
         } else {
-            assert!(matches!(got, Interference::Overlap { .. }), "{e}: {got:?}");
+            assert!(
+                matches!(got, Ok(Interference::Overlap { .. })),
+                "{e}: {got:?}"
+            );
         }
     }
+}
+
+#[test]
+fn a_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it() {
+    touches_below_the_zone(&plate(), pin);
+}
+
+/// The same with SolidCraft's chamfered pin (PF2681, gate 722): the contact search cannot
+/// decide the interiors past the chamfer, so the intersection does, and its crescent below the
+/// zone is refused `ThinnerThanResolution`, which is no material. In line, the pin's wall
+/// closes its loop in the chart 6.7e-16 off where it starts, within the coincidence.
+#[test]
+fn a_chamfered_pin_a_hair_off_its_hole_touches_it_below_the_zone_and_overlaps_from_it() {
+    touches_below_the_zone(&turned_plate(), chamfered_pin);
 }
 
 #[test]
