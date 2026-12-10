@@ -946,13 +946,14 @@ impl Draft {
     /// [`Draft::join_edges_at_anew`], a face whose exact writer asks for a fit
     /// ([`PcurveWriteError::NeedsFit`]: a fitted intersection curve of a Boolean's draft)
     /// written by the fitting writer on `budget` instead
-    /// ([`Draft::write_pcurves_fitting`]), every fitted use proved within its edge's reach
-    /// (no raise).
+    /// ([`Draft::write_pcurves_fitting`]), every fitted use proved with no raise: its gap
+    /// certified within D10's sum, its edge's reach, the zone and its certified off-surface
+    /// gap, not within the reach alone.
     ///
     /// # Errors
     ///
-    /// As [`Draft::join_edges_at_anew`]; [`Why::Uses`] also where a fit is not proved within
-    /// its edge's reach. The draft is unchanged.
+    /// As [`Draft::join_edges_at_anew`]; [`Why::Uses`] also where a fit is not proved or is
+    /// raised (past D10's sum). The draft is unchanged.
     pub fn join_edges_at_fitting(
         &mut self,
         vertex: VertexId,

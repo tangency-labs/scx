@@ -1571,7 +1571,8 @@ fn write_all(
 
 /// [`write_all`], a face whose exact writer asks for a fit ([`PcurveWriteError::NeedsFit`])
 /// written by the fitting writer instead ([`Draft::write_pcurves_fitting`]) where `fit` gives
-/// its budget: every fitted use proved, within its edge's reach (no raise), else the
+/// its budget: every fitted use proved with no raise (its gap certified within D10's sum,
+/// its edge's reach, the zone and its certified off-surface gap), else the
 /// exact writer's refusal stands. A face carrying a fitted pcurve (an intersection curve
 /// the Boolean fitted) turns so; its fitted uses are the same curves on the same surface,
 /// turned.

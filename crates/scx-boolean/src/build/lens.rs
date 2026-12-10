@@ -409,6 +409,9 @@ fn unseam(
     let Some(to) = seam_target(m, f, g, v) else {
         return Err(refused(m, f, g));
     };
+    let Some(before) = Unturned::of(&m.draft, g) else {
+        return Err(refused(m, f, g));
+    };
     // perf: the turn writes `g`'s pcurves again, fitting its intersection curves, and the
     // join writes both faces' again: about 100M of the seated union's 987M with its seam
     // turned up the crevice, which costs +32% over the same body on its made seam (750M);
@@ -424,22 +427,73 @@ fn unseam(
     };
     let r = reaches.reach(j.absorbed).max(reaches.reach(j.survivor));
     reaches.of.insert(j.survivor, r);
-    remeasure(m, g, doc, budget, stop, out, raised)?;
+    let pieces = [j.survivor, j.absorbed];
+    remeasure(m, f, g, &before, pieces, doc, budget, stop, out, raised)?;
     let mut faces = turned.neighbours().to_vec();
     faces.push(g);
     Ok(faces)
+}
+
+/// Face `g`'s surface and its edges' curves before [`unseam`] turns its seam, to measure
+/// each edge's gap from the surface before the turn as [`remeasure`] measures it after.
+struct Unturned {
+    surface: Surface,
+    curves: BTreeMap<EdgeId, (scx_curve::Curve, Extent1d)>,
+}
+
+impl Unturned {
+    fn of(draft: &scx_brep::Draft, g: FaceId) -> Option<Self> {
+        let face = draft.face(g)?;
+        let mut curves = BTreeMap::new();
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            if let EdgeShape::Curve { curve, interval } = &draft.edge(u.edge)?.geometry().shape {
+                let over = Extent1d::new(interval.min(), interval.max())?;
+                curves.insert(u.edge, (curve.clone(), over));
+            }
+        }
+        Some(Self {
+            surface: face.surface().clone(),
+            curves,
+        })
+    }
+}
+
+/// How far the turned frame's rounding may move an edge's measured gap from its cylinder
+/// (mm). The turn keeps the cylinder's origin, axis and radius and turns only its x and y
+/// axes ([`turn_seam_through_fitting`]), so in exact arithmetic no point's distance from it
+/// changes. Its gap is evaluated through the frame: a point's coordinates in it, each
+/// within `gamma(8)` of the point's distance from the origin, and the radius. Before and
+/// after summed, `gamma(16)` times the farthest the edge's hull reaches from the origin
+/// plus the radius. `None` where the edge has no hull or `g` is not a cylinder.
+fn turn_rounding(curve: &scx_curve::Curve, over: &Extent1d, surface: &Surface) -> Option<f64> {
+    let Surface::Cylinder(c) = surface else {
+        return None;
+    };
+    let o = c.frame().origin();
+    let (hull, slack) = curve.hull_points(over.min(), over.max())?;
+    let far = hull
+        .iter()
+        .map(|&p| (p - o).length())
+        .fold(0.0_f64, f64::max);
+    let scale = far + 3.0_f64.sqrt() * slack + c.radius().mm();
+    scale.is_finite().then_some(gamma(16) * scale)
 }
 
 /// Measures again how far each edge of face `g` lies from its surface, turned by
 /// [`unseam`]: an edge's accuracy is a certified bound on its distance from its faces'
 /// surfaces, and the turned frame evaluates them to other roundings. An edge measured only
 /// just within its accuracy before (a rim of the plate's hole at the crevice, 1e-5 off the
-/// shank's wall, its accuracy a few 1e-15 wider) may now lie past it by as much: its
-/// accuracy is raised to the certified gap (`Measured`), with a [`Raise`] and a
-/// [`WarningKind::AccuracyRaised`] warning, as a collapse raises its kept edge.
+/// shank's wall, its accuracy a few 1e-15 wider) may now lie past it by as much. Only what
+/// the turn changed is raised ([`turned_gaps`]). Where the turn provably moved an edge by
+/// more than its rounding, or a gap search fails, the op refuses: `f` cannot be collapsed
+/// onto `g`.
+#[allow(clippy::too_many_arguments)]
 fn remeasure(
     m: &mut Imprint,
+    f: FaceId,
     g: FaceId,
+    before: &Unturned,
+    pieces: [EdgeId; 2],
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -447,8 +501,55 @@ fn remeasure(
     raised: &mut Vec<Raise>,
 ) -> Result<(), BooleanError> {
     let zone = doc.resolution().zone().mm();
-    let defect = super::defect;
-    let face = m.draft.face(g).ok_or_else(defect)?;
+    let at = (raised.len(), out.len());
+    match turned_gaps(&mut m.draft, g, before, pieces, zone, budget, stop, raised) {
+        Some(true) => {
+            out.extend(
+                raised
+                    .get(at.0..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| Warning {
+                        entity: r.entity,
+                        kind: WarningKind::AccuracyRaised,
+                    }),
+            );
+            Ok(())
+        }
+        Some(false) => {
+            raised.truncate(at.0);
+            out.truncate(at.1);
+            Err(refused(m, f, g))
+        }
+        None => Err(super::defect()),
+    }
+}
+
+/// [`remeasure`]'s measure, on the draft: each edge of face `g` (its surface turned since
+/// `before` was taken) whose certified gap from `g`'s surface is past its reach (its
+/// recorded accuracy, at least `zone`) is measured before the turn too ([`Unturned`]; for
+/// the edge [`unseam`] joined, the wider of its two `pieces`). The turn is proved to have
+/// moved it by no more than its rounding ([`turn_rounding`]) unless the gap's certified
+/// lower bound now is past the upper bound before by more than that. An edge within its
+/// reach before has its accuracy raised to the certified gap now (`Measured`), pushed to
+/// `raised`: a raise of at most the rounding plus the gap's bracket (within the aim, the
+/// zone over 64). An edge already past its reach before the turn is left as it was, not
+/// raised: the turn did not put it there. `false` where either gap search fails, or the
+/// turn moved an edge farther by more than its rounding (edges raised before it stay so
+/// in the draft: the caller refuses the op); `None` for a defect.
+#[allow(clippy::too_many_arguments)]
+fn turned_gaps(
+    draft: &mut scx_brep::Draft,
+    g: FaceId,
+    before: &Unturned,
+    pieces: [EdgeId; 2],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    raised: &mut Vec<Raise>,
+) -> Option<bool> {
+    let aim = Aim::Width(zone / 64.0);
+    let face = draft.face(g)?;
     let surface = face.surface().clone();
     let mut edges: Vec<EdgeId> = face
         .record()
@@ -460,45 +561,64 @@ fn remeasure(
     edges.sort_unstable();
     edges.dedup();
     for e in edges {
-        let geom = m.draft.edge(e).ok_or_else(defect)?.geometry();
+        let geom = draft.edge(e)?.geometry();
         let EdgeShape::Curve { curve, interval } = &geom.shape else {
             continue;
         };
-        let before = geom.accuracy.as_ref().map(|r| r.acc);
-        let reach = before.map_or(zone, |a| a.length().mm().max(zone));
-        let over = Extent1d::new(interval.min(), interval.max()).ok_or_else(defect)?;
-        // No bound found: the record stands, the surface being the same up to the turned
-        // frame's rounding.
-        let Ok(gap) = curve_surface_gap(
-            curve,
-            &over,
-            &surface,
-            Aim::Width(zone / 64.0),
-            budget,
-            stop,
-        ) else {
-            continue;
+        let had = geom.accuracy.as_ref().map(|r| r.acc);
+        let reach = had.map_or(zone, |a| a.length().mm().max(zone));
+        let over = Extent1d::new(interval.min(), interval.max())?;
+        let Ok(gap) = curve_surface_gap(curve, &over, &surface, aim, budget, stop) else {
+            return Some(false);
         };
         let far = gap.upper();
         if far <= reach {
             continue;
         }
-        let after = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
-        m.draft.edge_mut(e).ok_or_else(defect)?.accuracy = Some(Arc::new(Recorded {
+        // The same gap before the turn: of the edge, or of both pieces of the joined one.
+        // perf: one more gap search per edge past its reach after the turn (three rims on
+        // the seam cases, +0.15% of the op at most).
+        let olds = if e == pieces[0] {
+            pieces.to_vec()
+        } else {
+            vec![e]
+        };
+        let mut was = 0.0_f64;
+        for old in &olds {
+            let Some((c, o)) = before.curves.get(old) else {
+                return Some(false);
+            };
+            let Ok(b) = curve_surface_gap(c, o, &before.surface, aim, budget, stop) else {
+                return Some(false);
+            };
+            was = was.max(b.upper());
+        }
+        let Some(rounding) = turn_rounding(curve, &over, &surface) else {
+            return Some(false);
+        };
+        // The gap now is at least `gap.lower()` and was at most `was`: past the rounding,
+        // the turn provably moved the edge farther, refused. Otherwise the raise below,
+        // `far` less the reach, is at most the bracket's width (within the aim, `zone /
+        // 64`) plus the rounding.
+        if gap.lower() - was > rounding {
+            return Some(false);
+        }
+        // Past its reach before the turn too: not the turn's to raise.
+        if was > reach {
+            continue;
+        }
+        let after = Accuracy::new(Length::from_mm(far))?;
+        draft.edge_mut(e)?.accuracy = Some(Arc::new(Recorded {
             acc: after,
             basis: Basis::Measured,
         }));
         raised.push(Raise {
             entity: Entity::Edge(e),
-            before: before.unwrap_or(Accuracy::ZERO),
+            before: had.unwrap_or(Accuracy::ZERO),
             after,
         });
-        out.push(Warning {
-            entity: Entity::Edge(e),
-            kind: WarningKind::AccuracyRaised,
-        });
     }
-    Ok(())
+    Some(true)
 }
 
 /// The vertex of face `g`'s loops that its seam is turned through, off vertex `v` of face
@@ -1083,9 +1203,11 @@ fn other(m: &Imprint, e: EdgeId, f: FaceId) -> Option<FaceId> {
 ///
 /// The spread is proved, not sampled. The face does not wrap its cylinder, so the ruling
 /// through any of its points meets its boundary, at a point of an edge's pcurve within the
-/// face's height along its own axis. That point lies within its use's bound and its edge's
-/// accuracy of the edge, which lies within its certified gap ([`curve_surface_gap`]) of the
-/// surface of `across`, or within its accuracy alone where `across` bounds it too. The
+/// face's height along its own axis. That point lies within its use's bound of the edge.
+/// An edge `across` does not bound lies, with its accuracy, within its certified gap
+/// ([`curve_surface_gap`]) of the surface of `across`; one `across` bounds lies within the
+/// bound of `across`'s use of it (the zone where none is recorded, [`near_bound`]) or,
+/// where that is the zone or wider, its certified gap from that surface, the nearer. The
 /// distance from the surface of `across` is the same all along its axis, so the ruling adds
 /// the face's height times the difference of the axes' directions. A vertex of an edge
 /// `across` does not bound farther from its surface than the bar plus its own reach shows
@@ -1215,8 +1337,30 @@ fn crevice(
         } else {
             // On `across`'s surface within the bound of its use there: the edge's own
             // accuracy may have been raised by a collapse onto another face (the lens over
-            // the crevice keeping the shank's rim, PF2763).
-            near_bound(m, across, u.edge)?
+            // the crevice keeping the shank's rim, PF2763). A use with no recorded bound is
+            // within the zone; where the bound is that wide, the edge's certified gap from
+            // the surface of `across` bounds the same distance and is taken where nearer
+            // (the shank's rim on the shank, a few 1e-14).
+            let bound = near_bound(m, across, u.edge, zone)?;
+            if bound < zone {
+                bound
+            } else {
+                let EdgeShape::Curve { curve, interval } = &eg.shape else {
+                    return None;
+                };
+                let over = Extent1d::new(interval.min(), interval.max())?;
+                // perf: one gap search per such edge of a face read this far (a crevice's
+                // spread test).
+                curve_surface_gap(
+                    curve,
+                    &over,
+                    &Surface::Cylinder(theirs),
+                    Aim::Width(aim),
+                    budget,
+                    stop,
+                )
+                .map_or(bound, |g| g.upper().min(bound))
+            }
         };
         worst = worst.max(gap + acc(u.bound.as_deref()));
     }
@@ -1244,9 +1388,10 @@ fn crevice(
     Some(Crevice { across, strip })
 }
 
-/// The widest bound of face `g`'s uses of edge `e` (0 for exact pcurves): how far the
-/// edge's curve may lie from `g`'s surface. `None` where `g` does not use `e`.
-fn near_bound(m: &Imprint, g: FaceId, e: EdgeId) -> Option<f64> {
+/// The widest bound of face `g`'s uses of edge `e` (a use with no recorded bound lies
+/// within the body's resolution, so `zone`): how far the edge's curve may lie from `g`'s
+/// surface. `None` where `g` does not use `e`.
+fn near_bound(m: &Imprint, g: FaceId, e: EdgeId, zone: f64) -> Option<f64> {
     m.draft
         .face(g)?
         .record()
@@ -1254,7 +1399,7 @@ fn near_bound(m: &Imprint, g: FaceId, e: EdgeId) -> Option<f64> {
         .iter()
         .flat_map(|l| &l.uses)
         .filter(|u| u.edge == e)
-        .map(|u| u.bound.as_deref().map_or(0.0, |r| r.acc.length().mm()))
+        .map(|u| u.bound.as_deref().map_or(zone, |r| r.acc.length().mm()))
         .reduce(f64::max)
 }
 
@@ -1292,4 +1437,150 @@ fn folds_back(m: &Imprint, faces: [FaceId; 2], e: EdgeId) -> Option<bool> {
         return None;
     };
     Some(a.dot(*b) > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    //! [`turned_gaps`] on a made cylinder whose wall is moved off its rims, standing for
+    //! the turn's change (ls-review-3 F1).
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+    use scx_surface::Cylinder;
+    use scx_testkit::bodies::made::cylinder;
+
+    use super::*;
+
+    const R: f64 = 1.5;
+
+    /// A made cylinder's draft, its wall, and the wall's surface at radius `r`.
+    fn moved(r: f64) -> (scx_brep::Draft, FaceId, Surface) {
+        let doc = Document::default();
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, -4.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let made = cylinder(&frame, Length::from_mm(R), Length::from_mm(5.0), &doc).unwrap();
+        let wall =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+        (made.body.edit(), made.faces.wall, wall)
+    }
+
+    fn run(
+        draft: &mut scx_brep::Draft,
+        g: FaceId,
+        before: &Unturned,
+    ) -> (Option<bool>, Vec<Raise>) {
+        let zone = Document::default().resolution().zone().mm();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut raised = Vec::new();
+        let none = [EdgeId::from_raw(u32::MAX); 2];
+        let got = turned_gaps(
+            draft,
+            g,
+            before,
+            none,
+            zone,
+            &mut budget,
+            &stop,
+            &mut raised,
+        );
+        (got, raised)
+    }
+
+    #[test]
+    fn an_edge_already_off_its_surface_before_the_turn_is_not_raised() {
+        // The wall 3e-5 off both rims (past the zone, 1e-5) before and after: not the
+        // turn's to raise, and the turn changed nothing.
+        let (mut draft, g, off) = moved(R + 3e-5);
+        draft.edit_face(g, |r| r.surface = off).unwrap();
+        let before = Unturned::of(&draft, g).unwrap();
+        let (got, raised) = run(&mut draft, g, &before);
+        assert_eq!(got, Some(true));
+        assert!(raised.is_empty(), "{raised:?}");
+        for u in draft
+            .face(g)
+            .unwrap()
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+        {
+            assert!(draft.edge(u.edge).unwrap().geometry().accuracy.is_none());
+        }
+    }
+
+    #[test]
+    fn an_edge_the_turn_moves_past_its_rounding_refuses() {
+        // On the wall before, 3e-5 off it after: far past the turn's rounding.
+        let (mut draft, g, off) = moved(R + 3e-5);
+        let before = Unturned::of(&draft, g).unwrap();
+        draft.edit_face(g, |r| r.surface = off).unwrap();
+        let (got, raised) = run(&mut draft, g, &before);
+        assert_eq!(got, Some(false));
+        assert!(raised.is_empty(), "{raised:?}");
+    }
+
+    #[test]
+    fn an_edge_the_turn_moves_within_its_rounding_is_raised_to_its_gap() {
+        // The wall 2e-5 off its rims, each rim recorded at its certified gap (`Measured`);
+        // after, 2e-15 farther, within the turn's rounding (about 6e-15 here): raised to the
+        // gap now.
+        let zone = Document::default().resolution().zone().mm();
+        let (mut draft, g, at) = moved(R + 2e-5);
+        let (_, _, past) = moved(R + 2e-5 + 2e-15);
+        draft.edit_face(g, |r| r.surface = at.clone()).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let rims: Vec<EdgeId> = draft
+            .face(g)
+            .unwrap()
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .map(|u| u.edge)
+            .collect();
+        let mut was = BTreeMap::new();
+        for &e in &rims {
+            let EdgeShape::Curve { curve, interval } =
+                draft.edge(e).unwrap().geometry().shape.clone()
+            else {
+                continue;
+            };
+            let over = Extent1d::new(interval.min(), interval.max()).unwrap();
+            let Ok(gap) = curve_surface_gap(
+                &curve,
+                &over,
+                &at,
+                Aim::Width(zone / 64.0),
+                &mut budget,
+                &stop,
+            ) else {
+                panic!("no gap");
+            };
+            if gap.upper() > zone {
+                let acc = Accuracy::new(Length::from_mm(gap.upper())).unwrap();
+                draft.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Measured,
+                }));
+                was.insert(e, gap.upper());
+            }
+        }
+        assert!(!was.is_empty());
+        let before = Unturned::of(&draft, g).unwrap();
+        draft.edit_face(g, |r| r.surface = past).unwrap();
+        let (got, raised) = run(&mut draft, g, &before);
+        assert_eq!(got, Some(true));
+        assert!(!raised.is_empty());
+        for r in &raised {
+            let Entity::Edge(e) = r.entity else { panic!() };
+            let (b, a) = (r.before.length().mm(), r.after.length().mm());
+            assert_eq!(Some(&b), was.get(&e));
+            assert!(a > b && a - b < 1e-14, "{b:e} -> {a:e}");
+        }
+    }
 }

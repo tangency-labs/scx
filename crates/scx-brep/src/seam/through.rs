@@ -69,12 +69,13 @@ pub fn turn_seam_through(
 
 /// [`turn_seam_through`], a face whose pcurves the exact writer cannot write (a fitted
 /// intersection curve of a Boolean's draft) written by the fitting writer on `budget`
-/// instead, each fitted use proved within its edge's reach (no raise).
+/// instead, each fitted use proved with no raise: its gap certified within D10's sum, its
+/// edge's reach, the zone and its certified off-surface gap.
 ///
 /// # Errors
 ///
-/// As [`turn_seam_through`]; [`SeamError::Pcurves`] also where a fit is not proved within
-/// its edge's reach.
+/// As [`turn_seam_through`]; [`SeamError::Pcurves`] also where a fit is not proved or is
+/// raised (past D10's sum).
 pub fn turn_seam_through_fitting(
     draft: &mut Draft,
     face: FaceId,
