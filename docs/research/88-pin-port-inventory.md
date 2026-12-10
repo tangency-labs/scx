@@ -73990,3 +73990,33 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+
+## groove-chamfer-sc-1 slice 1 as built (12-10, area-groove-chamfer-sc-1-1): PF2610, a rim chamfer beside a torus groove whose seam is the tube's top parallel
+
+SolidCraft's grooved cylinder (a torus groove cut through the top, the rim three arcs) refused
+the rim chamfer with `blend_unrolled NotPlane`: its torus face's seam is the parallel at the
+tube's top, which meets the wall just below the rim's ends either side of the groove, where
+scx's own body has the torus seam at the outer equator. Three steps refused in turn:
+
+- `end_fits` (pin `boundary_requires_cut`): the end face's own seam beside the corner was asked
+  as an overflow and sent the chamfer to the crease trim, which takes only a plane end face.
+  A seam (the end face on both sides) is now not asked (`end_fits::seam_of`); the pin asks no
+  cut at a seam.
+- `fit::largest_size_on_its_faces` (pin `fit_size::largest_size_on_its_faces`): the wall/torus
+  curve split at the seam's vertex left its far piece sized as a boundary of the face, a fit of
+  0.10 at the seam's vertex. The side edge's walk across seam vertices
+  (`chain::side_chain`, the pin's `side_edge_chain_to`) is now skipped with the side edge
+  (`fit::side_chains`). A walk that does not read leaves the continuation sized as before
+  (not a retry; the stricter answer).
+- `geom` (pin `fillet_geom::p2::on_across_closed_seam`): the cut of the end face crosses its
+  seam. `Ctx::across_end_seams` makes such an `EndAt::Cut` (a side edge whose walk crosses the
+  end face's seam, the rail ending past the seam's vertex) an `EndAt::Cuts` of the face twice,
+  the seam between; insert's `run_past` (PF1003) then drops the swallowed side edge and its far
+  vertex, and re-ends the seam at the cuts' meeting and the walk's next piece at the rail's end.
+- Tests (tests/torus_groove_rim_chamfer.rs): `rim_arcs_beside_a_groove_seamed_at_its_top_chamfer_to_the_derived_volume`,
+  the groove made by revolving the tube's circle seamed at its top (`Segment::circle_seamed_at`)
+  and the cylinder seamed at SolidCraft's frame, chamfered at d = 0.3, 0.6, 1, 2 to SolidCraft's
+  derived volumes (1e-7), Full Solid, contract clean. The existing test now shares the helper.
+- Ledger: notes on the three rows above. sampled: none. retries: none (one non-retry fallback
+  in `fit::side_chains`, above). solidcore bugs: none filed (the pin's sizing reads as
+  seam-dependent, but the pin builds SolidCraft's body, so it is not shown to bite).
