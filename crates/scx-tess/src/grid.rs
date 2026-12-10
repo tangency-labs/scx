@@ -2518,12 +2518,30 @@ fn scale(
 }
 
 /// The largest edge-parameter step over `[lo, hi]` that keeps the pcurve `curve`'s segments
-/// within `side` in the face's scaled `uv`, from enclosures of its first derivative over
-/// sixteen pieces: the least step over them.
+/// within `side` in the face's scaled `uv`: the least of its [`steps`].
 pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> f64 {
+    steps(grid, curve, lo, hi)
+        .iter()
+        .fold(f64::INFINITY, |m, s| m.min(s.most))
+}
+
+/// An edge-parameter step that holds over `[lo, hi]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Step {
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
+    /// The largest step there, infinite for none.
+    pub(crate) most: f64,
+}
+
+/// The largest edge-parameter step on each of sixteen pieces of `[lo, hi]` that keeps the
+/// pcurve `curve`'s segments inside the piece within `side` in the face's scaled `uv` there,
+/// from enclosures of its first derivative over the piece (PF2649): a face whose grid is fine
+/// only near one end asks for short segments only there.
+pub(crate) fn steps(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> Vec<Step> {
     let (su, sv) = grid.mesh;
     let n = 16;
-    let mut out = f64::INFINITY;
+    let mut out = Vec::with_capacity(n as usize);
     for k in 0..n {
         let a = lo + (hi - lo) * f64::from(k) / f64::from(n);
         let b = lo + (hi - lo) * f64::from(k + 1) / f64::from(n);
@@ -2540,9 +2558,12 @@ pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> 
             true,
         ));
         let q = hypot(d.x.mag() * su, d.y.mag() * sv) * (1.0 + 4.0 * f64::EPSILON);
-        if q > 0.0 {
-            out = out.min(side / q);
-        }
+        let step = if q > 0.0 { side / q } else { f64::INFINITY };
+        out.push(Step {
+            lo: a,
+            hi: b,
+            most: step,
+        });
     }
     out
 }

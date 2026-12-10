@@ -58,7 +58,7 @@ use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::curved::Rules;
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
-use crate::grid::{self, Grid, Grids};
+use crate::grid::{self, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
@@ -218,7 +218,7 @@ pub(crate) fn sample_edge_for(
     };
     let id = edge.id();
     let mut face_len = f64::INFINITY;
-    let mut param_step = f64::INFINITY;
+    let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     for u in edge.uses().filter(|u| meshed(u.face().id())) {
         match face_need(u.face().surface(), spec) {
@@ -265,7 +265,7 @@ pub(crate) fn sample_edge_for(
                 })?;
                 if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (lo, hi) = (interval.min(), interval.max());
-                    param_step = param_step.min(grid::step(grid, curve, lo, hi));
+                    param_steps.extend(grid::steps(grid, curve, lo, hi));
                     // A crossing not proved found could leave a triangle across the
                     // crease, where neither bound is proved: the face is refused here,
                     // before any of it is meshed.
@@ -291,7 +291,7 @@ pub(crate) fn sample_edge_for(
         edge_length: spec.edge_length().map(Length::mm),
         slope: 0.0,
         face_len,
-        param_step,
+        param_steps,
         least: if start == end { 3 } else { 2 },
         zone: spec.resolution().zone().mm(),
     };
@@ -487,6 +487,53 @@ fn halve(
     )
 }
 
+/// The least of `steps` over any part of `[lo, hi]`, infinite for none.
+fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
+    steps
+        .iter()
+        .filter(|s| s.lo < hi && lo < s.hi)
+        .fold(f64::INFINITY, |m, s| m.min(s.most))
+}
+
+/// `p` with steps no longer than `steps` allow, to `out` (PF2649). Uniform at the least step
+/// anywhere on it, as before, unless cutting it where the steps' intervals end inside it, each
+/// part given its share of `p`'s count or more as its own steps ask, needs fewer segments: a
+/// face fine only near one end of a long edge asked for its finest step all along it.
+fn stepped(id: EdgeId, p: Piece, steps: &[Step], out: &mut Vec<Piece>) -> Result<(), TessError> {
+    let len = p.hi - p.lo;
+    let n = whole(id, len / least_step(steps, p.lo, p.hi))?;
+    if p.count >= n {
+        out.push(p);
+        return Ok(());
+    }
+    let mut cuts: Vec<f64> = steps
+        .iter()
+        .flat_map(|s| [s.lo, s.hi])
+        .filter(|&t| p.lo < t && t < p.hi)
+        .collect();
+    cuts.sort_unstable_by(f64::total_cmp);
+    cuts.dedup();
+    let mut parts = Vec::with_capacity(cuts.len() + 1);
+    let mut lo = p.lo;
+    for hi in cuts.into_iter().chain([p.hi]) {
+        let share = whole(id, p.count as f64 * (hi - lo) / len)?;
+        let own = whole(id, (hi - lo) / least_step(steps, lo, hi))?;
+        parts.push(Piece {
+            lo,
+            hi,
+            count: share.max(own),
+            ..p
+        });
+        lo = hi;
+    }
+    if parts.iter().map(|q| q.count).sum::<u64>() < n {
+        out.extend(parts);
+    } else {
+        out.push(Piece { count: n, ..p });
+    }
+    Ok(())
+}
+
 /// The samples of `curve` over `[lo, hi]` holding `need`.
 fn samples(
     id: EdgeId,
@@ -518,12 +565,14 @@ fn samples(
         }
     };
     let mut plan = plan;
-    if need.param_step.is_finite() {
-        // More segments than the curve's own need: its chord bound still holds.
-        for p in &mut plan.pieces {
-            let n = whole(id, (p.hi - p.lo) / need.param_step)?;
-            p.count = p.count.max(n);
+    if !need.param_steps.is_empty() {
+        // More segments than the curve's own need: its chord bound still holds, each step
+        // inside one it holds for.
+        let mut pieces = Vec::with_capacity(plan.pieces.len());
+        for p in plan.pieces {
+            stepped(id, p, &need.param_steps, &mut pieces)?;
         }
+        plan.pieces = pieces;
     }
     // Each break a sample: its piece cut there, each part's count its share, rounded up. A
     // break within a billionth of the curve's span of a cut already made (another face's
@@ -637,8 +686,9 @@ struct Need {
     /// merged).
     slope: f64,
     face_len: f64,
-    /// The longest parameter step a NURBS face's `uv` allows ([`grid::step`]).
-    param_step: f64,
+    /// The longest parameter steps a NURBS face's `uv` allows, each over its interval
+    /// ([`grid::steps`]); none for no NURBS face.
+    param_steps: Vec<Step>,
     /// Parameters that must be samples, ascending: where a pcurve crosses a NURBS face's
     /// crease ([`Grid::crease_params`]).
     breaks: Vec<f64>,
@@ -931,6 +981,7 @@ fn nurbs(
             chord: need.chord - 2.0 * c.gap,
             slope: c.slope,
             breaks: Vec::new(),
+            param_steps: Vec::new(),
             ..*need
         };
         let plan = spans(edge, &c.shape, lo, hi, &read, budget).map(|mut plan| {
@@ -1614,7 +1665,7 @@ mod tests {
             edge_length: None,
             slope: 0.0,
             face_len: f64::INFINITY,
-            param_step: f64::INFINITY,
+            param_steps: Vec::new(),
             breaks: Vec::new(),
             least,
             zone: 0.0,
@@ -2327,6 +2378,48 @@ mod tests {
         let plain = spans(id(), &n, 0.0, 1.0, &nd, &mut b).unwrap();
         let total = |p: &Plan| p.pieces.iter().map(|q| q.count).sum::<u64>();
         assert!(total(&tilted) >= total(&plain));
+    }
+
+    #[test]
+    fn a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step() {
+        // A face's grid fine only in the first and last sixteenth of the edge (PF2649): the
+        // piece is cut where the steps' intervals end, every segment is within the step over
+        // its own part and within the piece's own step, and there are far fewer segments than
+        // the least step all along would give.
+        let p = Piece {
+            lo: 0.0,
+            hi: 16.0,
+            count: 4,
+            m2: 0.0,
+            kink: 0.0,
+        };
+        let steps: Vec<Step> = (0..16)
+            .map(|k| Step {
+                lo: f64::from(k),
+                hi: f64::from(k + 1),
+                most: if k == 0 || k == 15 { 1e-3 } else { 0.5 },
+            })
+            .collect();
+        let mut out = Vec::new();
+        stepped(id(), p, &steps, &mut out).unwrap();
+        assert_eq!(out.first().unwrap().lo, p.lo);
+        assert_eq!(out.last().unwrap().hi, p.hi);
+        for w in out.windows(2) {
+            assert_eq!(w[0].hi, w[1].lo);
+        }
+        let own = (p.hi - p.lo) / p.count as f64;
+        for q in &out {
+            let h = (q.hi - q.lo) / q.count as f64;
+            assert!(h <= least_step(&steps, q.lo, q.hi) && h <= own, "{q:?}");
+        }
+        let total: u64 = out.iter().map(|q| q.count).sum();
+        assert_eq!(total, 2 * 1000 + 14 * 2);
+        // Steps alike all along: the piece stays one, at the least of them.
+        let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
+        let mut out = Vec::new();
+        stepped(id(), p, &even, &mut out).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].count, 32);
     }
 
     #[test]
