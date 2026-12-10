@@ -922,3 +922,93 @@ fn a_pcurve_offered_for_one_use_is_refused_as_the_finish_refuses_it() {
     };
     assert_eq!(outcome(ball.d), got.map_err(FinishCause::Geometry));
 }
+
+/// A cylinder wall sheet of radius 1.5 and height 2 between two straight seams `lap` apart
+/// round the circle, its bottom and top circles each running a turn and `lap` (in mm on the
+/// wall) from one seam to the other: the wall covers the stretch between the seams twice,
+/// and every joint is exact. Its foot vertex (the bottom of the first seam) records `foot`.
+fn lapping_wall(lap: f64, foot: Option<f64>) -> Draft {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::fmath;
+    use scx_num::units::Accuracy;
+    let r = 1.5;
+    let du = lap / r;
+    let mut d = Draft::new();
+    let s = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let at = |a: f64, z: f64| Point3::new(r * fmath::cos(a), r * fmath::sin(a), z);
+    let [a0, a1, c0, c1] = [at(0.0, 0.0), at(du, 0.0), at(0.0, 2.0), at(du, 2.0)]
+        .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    d.vertex_mut(a0).unwrap().accuracy = foot.map(|mm| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Stated,
+        })
+    });
+    let circle = |z: f64| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let round = ext(0.0, TAU + du);
+    let (c_low, c_high) = (circle(0.0), circle(2.0));
+    let bottom = curve_edge(&mut d, &c_low, round, [a0, a1]);
+    let top = curve_edge(&mut d, &c_high, round, [c0, c1]);
+    let first = curve_edge(
+        &mut d,
+        &line(at(0.0, 0.0), at(0.0, 2.0)),
+        ext(0.0, 1.0),
+        [a0, c0],
+    );
+    let second = curve_edge(
+        &mut d,
+        &line(at(du, 0.0), at(du, 2.0)),
+        ext(0.0, 1.0),
+        [a1, c1],
+    );
+    let surface =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let low = pcurve(&c_low, round, &surface);
+    // Where the bottom circle ends in uv, a period and the lap's `u` past its start.
+    let UseGeom::Pcurve { curve, .. } = &low else {
+        panic!("not a pcurve");
+    };
+    let past = curve.point(TAU + du).x;
+    let wall = vec![
+        EdgeUse::new(bottom, Sense::Forward, low.clone()),
+        EdgeUse::new(
+            second,
+            Sense::Forward,
+            uv_line(past, 0.0, 0.0, 2.0, ext(0.0, 1.0)),
+        ),
+        EdgeUse::new(top, Sense::Reversed, pcurve(&c_high, round, &surface)),
+        EdgeUse::new(
+            first,
+            Sense::Reversed,
+            uv_line(0.0, 0.0, 0.0, 2.0, ext(0.0, 1.0)),
+        ),
+    ];
+    d.add_face(FaceRecord::new(
+        surface,
+        [s, s],
+        vec![LoopRecord::new(wall)],
+    ))
+    .unwrap();
+    d
+}
+
+/// A review's counterexample to widening the `face_wraps` zone by any joint's budget
+/// (PF2707): a wall lapping 4.5e-3 mm past its seam, every joint exact, wraps; a 5e-3 budget
+/// recorded at its foot vertex is what a joint there may stand apart, not how far the wall
+/// may cover itself twice, so it wraps with that budget too. A lap within the zone is one
+/// place.
+#[test]
+fn a_wall_lapping_past_its_seam_wraps_whatever_its_foot_vertex_allows() {
+    let zone = Resolution::default().zone().mm();
+    for foot in [None, Some(5e-3)] {
+        assert_eq!(
+            refused(lapping_wall(4.5e-3, foot)),
+            "face_wraps",
+            "{foot:?}"
+        );
+        assert_eq!(outcome(lapping_wall(0.5 * zone, foot)), Ok(()), "{foot:?}");
+    }
+}

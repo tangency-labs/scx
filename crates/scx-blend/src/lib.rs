@@ -121,6 +121,7 @@ mod leave;
 mod made_merge;
 mod meridian;
 mod mixed;
+mod narrow_end;
 mod narrowing;
 mod on_edge;
 mod open_corners;

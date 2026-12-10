@@ -26,6 +26,7 @@ mod fill;
 mod find_profiles;
 mod fit;
 mod fixtures;
+mod fold_pieces;
 mod general_segments;
 mod inward_overlap;
 mod join;
