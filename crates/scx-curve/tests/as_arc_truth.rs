@@ -146,3 +146,36 @@ fn an_exact_circle_is_proved_within_the_pins_scaled_zero() {
     close(arc.radius().mm(), 2.0);
     close(over.max(), TAU);
 }
+
+/// `as_arc_within` states the distance it proved (SD13): at most the tolerance and at least the
+/// curve's sampled distance from the circle read. A
+/// middle weight off the circle's moves the curve off it by a measured amount, which the bound
+/// holds; asked within less than that, there is no arc.
+#[test]
+fn the_proved_distance_holds_the_curve() {
+    let c = circle(2.0, [1.0, -3.0, 0.5]);
+    let (_, _, h) = c.as_arc_within(ext(0.0, 1.0), TOL).unwrap();
+    assert!((0.0..=TOL).contains(&h), "{h}");
+    let off = rational(
+        2.0,
+        [1.0, -3.0, 0.5],
+        1.0,
+        FRAC_1_SQRT_2 * (1.0 + 1e-7),
+        false,
+    );
+    let (arc, over, h) = off.as_arc_within(ext(0.0, 1.0), 1e-3).unwrap();
+    assert!(h <= 1e-3);
+    close(over.max(), TAU);
+    let (o, r) = (arc.frame().origin(), arc.radius().mm());
+    let far = (0..=400)
+        .map(|i| {
+            let p = off.point(f64::from(i) / 400.0);
+            let d = p - o;
+            let z = d.dot(arc.frame().z().as_vec());
+            let rho = (d.length() * d.length() - z * z).sqrt();
+            ((rho - r).powi(2) + z * z).sqrt()
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(far > 1e-8 && far <= h, "{far} {h}");
+    assert!(off.as_arc_within(ext(0.0, 1.0), 0.5 * far).is_none());
+}

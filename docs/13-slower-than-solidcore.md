@@ -40,6 +40,8 @@ scx `area-split-nurbs-cost-1-1` against solidcore ba1011fe0d and scx main 4bd4eb
 
 **12-06, split-nurbs-cost-3 slice 1 (`area-split-nurbs-cost-3-1`).** The inner section circle lies on a control row of the torus's quarter-arc net, so stage 5 gives its exact angle line on the turn's arcs (`scx_surface::pcurve` `turn_iso`) instead of fitting a spline. Main box, release, scx main 3124f1038e against the branch: equator 646.3e6 -> 414.8e6; inside 8.16e6 unchanged (these are the main box's figures; the slice 2 figures of SNC2 came from another host). Three other NURBS splits (the `nurbs_tube`, a NURBS sphere cut at z = 1.5, the torus cut at z = 1) are unchanged and hash the same.
 
+**12-06, split-nurbs-cost-3 slice 2 (`area-split-nurbs-cost-3-2`).** `runs_along` proves a section circle along a NURBS edge that `Curve::as_arc_within` proves a circle (the torus's seam) by the circle-circle closed form, the edge's proved distance added. Same host and method: equator 414.8e6 -> 210.9e6, 0.61x the pin; the inside case and the three other NURBS splits unchanged, same hashes. What remains, by self time in a sampled release profile (no call graph): `scx_nurbs_surface::enclose`'s interval Taylor enclosures of the net, about 55%, and `scx_algo::bernstein` products, about 10%; their callers are not yet split out (the torus certificate and the pcurves' `lifted` checks both use them).
+
 **Follow-up:** SD13 stays open on PF1243.
 
 ### The single round of a cone wall's ruling ending on the tangent torus (SD293, PF2559, scx-blend, 2026-12-09)

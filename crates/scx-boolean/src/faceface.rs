@@ -1099,9 +1099,43 @@ pub(crate) fn runs_along(
         (Curve::Circle(a), Curve::Circle(b))
             if 2.0 * circles_apart(a, b) * (1.0 + gamma(2)) <= reach =>
         {
-            return circles_run_along(a, [p, q], b, edge, interval, closed, reach, budget, stop)
-                .map(along)
-                .map_err(|err| curve_failed(err, e, side));
+            return circles_run_along(
+                a,
+                [p, q],
+                (b, 0.0),
+                edge,
+                interval,
+                closed,
+                reach,
+                budget,
+                stop,
+            )
+            .map(along)
+            .map_err(|err| curve_failed(err, e, side));
+        }
+        // A circle along a NURBS edge proved a circle (a rational quadratic, `as_arc_within`:
+        // the seam of a whole NURBS torus, SD13): the same closed form through that circle,
+        // the edge's proved distance from it added. Where the edge is no circle within the
+        // reach, or the two circles are not within half of it, the paired path below.
+        // perf: SD13 the edge's arc proof (a few Bernstein bounds per span) is paid by every
+        // circle against a degree 2 rational edge, also where it then takes the paired path.
+        (Curve::Circle(a), Curve::Nurbs(_))
+            if let Some((b, _, h)) = edge.as_arc_within(*interval, reach)
+                && 2.0 * (circles_apart(a, &b) + h) * (1.0 + gamma(2)) <= reach =>
+        {
+            return circles_run_along(
+                a,
+                [p, q],
+                (&b, h),
+                edge,
+                interval,
+                closed,
+                reach,
+                budget,
+                stop,
+            )
+            .map(along)
+            .map_err(|err| curve_failed(err, e, side));
         }
         (Curve::Nurbs(_), Curve::Nurbs(_)) => false,
         (_, Curve::Nurbs(_)) => true,
@@ -1295,20 +1329,21 @@ fn straight_run_on_line(
 }
 
 /// Whether the arc of the circle `a` between `ends` runs along the circle `b` (the edge
-/// `edge` over `interval`) within `reach`: the pin's coplanar-circle certificate
-/// (`CoplanarCircles::arcs_within`), in closed form. A point `cA + rA u` of `a` (`u` a unit
-/// vector of its plane) is within `D = |cA - cB| + |rA - rB| + √2 rB |nA × nB|` of the point
-/// `cB + rB u'` of `b`, `u'` the unit projection of `u` onto `b`'s plane (`|u·nB| ≤ |nA × nB|`
-/// and `|u - u'|² ≤ 2 (u·nB)²`), a map that keeps the order round the circle. So the arc is
-/// within `D` of its image, and the image's ends lie within `2D + g` of the feet of the arc's
-/// ends on the edge (`g` their gaps): the arc and the edge's stretch between the feet are
-/// within `2D + 2g` of each other. A whole circle (its ends one point) runs round a closed edge
-/// within `D`.
+/// `edge` over `interval`, within `h` of `b` in order round it: 0 where the edge is `b`)
+/// within `reach`: the pin's coplanar-circle certificate (`CoplanarCircles::arcs_within`), in
+/// closed form. A point `cA + rA u` of `a` (`u` a unit vector of its plane) is within
+/// `D = |cA - cB| + |rA - rB| + √2 rB |nA × nB|` of the point `cB + rB u'` of `b`, `u'` the
+/// unit projection of `u` onto `b`'s plane (`|u·nB| ≤ |nA × nB|` and `|u - u'|² ≤ 2 (u·nB)²`),
+/// a map that keeps the order round the circle. So the arc is within `D` of its image, and the
+/// image's ends lie within `2D + g` of the feet of the arc's ends on the edge (`g` their
+/// gaps): the arc and the edge's stretch between the feet are within `2D + 2g` of each other,
+/// and `2D + 2g + 2h` through `b` for an edge `h` off it. A whole circle (its ends one point)
+/// runs round a closed edge within `D + h`.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn circles_run_along(
     a: &scx_curve::Circle,
     [p, q]: [Point3; 2],
-    b: &scx_curve::Circle,
+    (b, h): (&scx_curve::Circle, f64),
     edge: &Curve,
     interval: &Extent1d,
     closed: bool,
@@ -1316,7 +1351,11 @@ fn circles_run_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, scx_curve::CurveError> {
-    let d = circles_apart(a, b);
+    // the edge's distance from `b` added, rounded up; nothing added for the edge `b` itself
+    let d = match circles_apart(a, b) {
+        apart if h > 0.0 => scx_num::interval::round_up(apart + h),
+        apart => apart,
+    };
     if !d.is_finite() {
         return Ok(false);
     }
