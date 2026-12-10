@@ -20,7 +20,7 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Contact, Interference, InterferenceRefusal, boolean,
     interference,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity, Operand};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -390,6 +390,14 @@ fn band_bound(d: f64) -> f64 {
     2.0 * 2.0 * SHANK * fmath::asin((z / d).min(1.0)) * 3.0 * z
 }
 
+/// The most the screw's union `d` off its hole may move by filling its crevice (PF2672): the
+/// hole's wall past the bands, where the walls part by more than the zone (1e-5), times its
+/// gap from the shank, at most `d`.
+fn crevice_bound(d: f64) -> f64 {
+    let z = 1e-5;
+    2.0 * SHANK * fmath::acos((z / d).min(1.0)) * 3.0 * d
+}
+
 /// A screw off its hole by three zones (1e-5, PF670): the walls cross at 2e-5 rad but part
 /// by three zones, over twice the zone, so the exact crossing route resolves them and no
 /// band is made. The plate with the plain shank and with the screw is built for every op in
@@ -483,18 +491,22 @@ fn a_screw_off_its_hole_within_its_bands_is_built_in_both_orders() {
         let bound = band_bound(d);
         for (tool, x) in tools.iter().zip(["shank", "screw"]) {
             let [vp, vt] = [volume(&plate), volume(tool)];
-            let near = |got: f64, want: f64, what: &str| {
+            let near = |got: f64, want: f64, what: &str, bound: f64| {
                 assert!(
                     (got - want).abs() <= bound,
                     "{d} {x} {what}: {got}, {want}, bound {bound}"
                 );
             };
+            // The screw's union fills its crevice (PF2672).
+            let filled = if x == "screw" { crevice_bound(d) } else { 0.0 };
             for (a, b, va) in [(&plate, tool, vp), (tool, &plate, vt)] {
-                near(volume(&built(a, b, BooleanOp::Subtract)), va - want, "rest");
+                let rest = volume(&built(a, b, BooleanOp::Subtract));
+                near(rest, va - want, "rest", bound);
                 near(
                     volume(&built(a, b, BooleanOp::Union)),
                     vp + vt - want,
                     "union",
+                    bound + filled,
                 );
                 let doc = Document::default();
                 let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -559,6 +571,154 @@ fn a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders() {
                     "{d} {x} common: {common:?}"
                 );
             }
+        }
+    }
+}
+
+/// A screw off its hole by 1.1 to 1.9 zones (1e-5, PF2672): the plate with the screw. The
+/// lens under the head between the hole's rim and the shank's is collapsed (PF2254), and that
+/// leaves the hole's wall past the bands a strip folded back under the shank's wall on three
+/// sides, a crevice up to `d` wide and the plate deep: it is collapsed too, onto the shank's
+/// wall along the hole's bottom rim, that rim's accuracy raised to its gap from the shank
+/// (`d`, to the gap search's width). The union, in both orders, holds the full check and its
+/// contract, its volume the plate's and the screw's less the shank in the plate (the crevice
+/// filled), within the bands' and the crevice's bounds of the crescent's closed form. The
+/// screw less the plate leaves a dent no deeper than `d` in the shank where the plate cut
+/// it; the shank's wall runs on from it rather than folding back over it, so it is a face and
+/// stays, clean under the full check. The pin's union fills the crevice at 1.1e-5 (11 faces,
+/// level-2 clean) and refuses at 1.2e-5.
+#[test]
+fn a_screw_off_its_hole_within_its_bands_fills_its_crevice() {
+    for d in [1.1e-5, 1.2e-5, 1.5e-5, 1.9e-5] {
+        let (plate, [_, screw]) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let crescent = 3.0 * (PI * r * r - lens);
+        let [vp, vt] = [volume(&plate), volume(&screw)];
+        let cases = [
+            (&plate, &screw, BooleanOp::Union, vp + vt - crescent, true),
+            (&screw, &plate, BooleanOp::Union, vp + vt - crescent, true),
+            (&screw, &plate, BooleanOp::Subtract, vt - crescent, false),
+        ];
+        for (k, (a, b, op, want, fills)) in cases.into_iter().enumerate() {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, op, &mut cx).unwrap();
+            let strips: Vec<_> = done
+                .report
+                .warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::StripDropped { kept, .. } => Some(kept),
+                    _ => None,
+                })
+                .collect();
+            let what = format!("{d} case {k} {op:?}");
+            if fills {
+                let [kept] = strips.as_slice() else {
+                    panic!("{what}: {:?}", done.report.warnings);
+                };
+                let raise = done
+                    .report
+                    .raised
+                    .iter()
+                    .find(|r| r.entity == Entity::Edge(*kept))
+                    .unwrap();
+                let after = raise.after.length().mm();
+                assert!(
+                    after >= d && after <= d * (1.0 + 1.0 / 64.0) + 1e-12,
+                    "{what}: raised to {after:e}"
+                );
+            } else {
+                assert!(strips.is_empty(), "{what}: {:?}", done.report.warnings);
+            }
+            let body = &done.body;
+            let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            scx_check::contract(body, &mut cx, scx_check::Contacts::Refused).unwrap();
+            let got = volume(body);
+            let bound = band_bound(d) + if fills { crevice_bound(d) } else { 0.0 };
+            assert!(
+                (got - want).abs() <= bound,
+                "{what}: {got}, {want}, bound {bound}"
+            );
+        }
+    }
+}
+
+/// The plate with a screw whose shank is drilled under its crevice (ls-review-1): a blind
+/// radial hole of radius 0.2 at z = -1.5 into the shank's +y side, off its hole by 1.5 and
+/// 1.9 zones (1e-5). The drill's mouth is a loop of the shank's wall in the strip's
+/// footprint, so collapsing the strip would leave it outside the face (PF2672's first cut
+/// built that, failing the full check `LoopNotNested`), and keeping the strip leaves a void
+/// thinner than the resolution (main's body, its full check reading the crevice's walls as
+/// one surface). The union is refused as thinner than the resolution, in both orders; the
+/// body capped at the resolution is PF2756.
+#[test]
+fn a_screw_drilled_under_its_crevice_is_refused_as_thinner_than_the_resolution() {
+    let doc = Document::default();
+    for d in [1.5e-5, 1.9e-5] {
+        let (plate, [_, screw]) = seated(d);
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, -1.5),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let drill = cylinder(&f, mm(0.2), mm(3.0), &doc).unwrap().body;
+        let drilled = built(&screw, &drill, BooleanOp::Subtract);
+        for (a, b) in [(&plate, &drilled), (&drilled, &plate)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(a, b, BooleanOp::Union, &mut cx).map(|_| ());
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(
+                        BooleanRefusal::ThinnerThanResolution { .. }
+                    ))
+                ),
+                "{d}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The plate with a screw whose shank is tilted in its hole (ls-review-1): 1.9 zones off at
+/// the head, leaning 1e-6 and 1.5e-6 rad toward +y, so the crevice is 2.2e-5 and 2.35e-5
+/// wide at the plate's bottom, wider than the summed reaches of its edges (the zone each,
+/// 2e-5). The lens under the head is collapsed and its kept edge (the crevice's top) raised
+/// to its gap; the strip test reads the reaches as they were before the op, so that raise
+/// does not license the strip: it is kept, in both orders.
+#[test]
+fn a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept() {
+    let doc = Document::default();
+    let (plate, _) = seated(0.0);
+    for s in [1e-6_f64, 1.5e-6] {
+        let n = (1.0 + s * s).sqrt();
+        let o = Point3::new(0.0, -1.9e-5 - 5.0 * s, -5.0);
+        let f = Frame::new(o, Vec3::new(0.0, s / n, 1.0 / n), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let shank = cylinder(&f, mm(SHANK), mm(6.0 * n), &doc).unwrap().body;
+        let head = cylinder(&at(0.0, 0.0, 0.0), mm(HEAD), mm(2.0), &doc)
+            .unwrap()
+            .body;
+        let screw = built(&head, &shank, BooleanOp::Union);
+        for (a, b) in [(&plate, &screw), (&screw, &plate)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap();
+            assert!(
+                !done
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::StripDropped { .. })),
+                "{s}: {:?}",
+                done.report.warnings
+            );
+            scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused).unwrap();
         }
     }
 }
