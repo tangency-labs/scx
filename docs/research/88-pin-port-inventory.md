@@ -75489,3 +75489,101 @@ curve of 2581 control points along the rail edge, which `runs_along` then proved
   measured; one definition match per procedural pair in `analytic::intersect`, and for two
   revolutions a pass over both generators' control points before the axis test. solidcore bugs:
   none. pin-shape: none.
+## helix-net-cost-1 slice 2 as built (12-06, area-helix-net-cost-1-2): PF1730, sections on a screw wall's row
+
+No pin function maps (the pin's `curve_piece_runs_along_edge` is `faceface::runs_along`); no
+ledger row moves.
+- **What.** After slice 1 the sections (curves a face pair's intersection gives, with no
+  edge of their own) still took the paired path on the two nets (`Curve::proved_along`)
+  when judged along a helix edge of the other thread: about 60-70% of the op. The screw
+  wall / coaxial cylinder closed form (`scx_ssi` `screw_cylinder`) now gives its helix the
+  wall's row it is (`m.path(p)`, the net's row through the crossing at `v0`) as the wall's
+  pcurve: a line `u = +-t` at `v0`, gap the net's bound plus the crossing's rounding.
+  `faceface::sections` reads such a given pcurve as an iso row (`iso_line`) and hands it to
+  `judge` as `Source::Rows`; `phased_rows` then proves the run from the definitions exactly
+  as for a stage-2 span (slice 1). Chosen from the kinds and the given pcurves up front;
+  closed sections and any other closed form keep the paired path.
+- **Tests.** Added:
+  `analytic::tests::a_screw_wall_and_coaxial_cylinder_give_the_helix_its_row_on_the_wall`
+  (closed form: the row's `v` is the flank's parameter at the radius, 0.5; its image on the
+  definition within the stated gap at 49 points, either order). Existing
+  `threads_a_phase_apart_combine` (half and quarter turn, no `RunAlongSampled`/`PinRetry`)
+  covers the Boolean. Removed: none.
+- **Cost** (instructions:u, op only, one pinned core, scx test build with debug-assertions
+  off, best of 3, load-only run subtracted): half turn union 2.04G -> 0.80G, common
+  1.78G -> 0.54G, difference 1.78G -> 0.54G (pin 3.46G / 2.25G / 2.25G); quarter turn union
+  2.23G -> 0.82G, common 2.01G -> 0.60G, difference 1.99G -> 0.59G (pin 11.28G / 10.86G).
+- sampled: none. retries: none. slow-downs: none measured; added work = one iso-line read per
+  given pcurve per section. solidcore bugs: none. pin-shape: none.
+
+### round-hole-r125-1 slice 1 as built (12-06): a floor hole astride a concave round's contact line (PF2660)
+
+SolidCraft's `edge_contact_round_is_cut_by_a_hole_in_the_floor`, first pass: the same rib and
+hole r 0.8 at (2, 8) as wrong-answers-1 slice 1, under the edge-contact round R 1.25. Its
+contact line lies `c = sqrt 1.5` from the wall, inside the hole (x 0.2 to 1.8 from the wall),
+so the footprint is astride the contact line. `keep_features::ahead` kept only footprints
+whole inside a constant round's strip, so the hole took the blend as it is, and the round,
+rolling into the hole, refused `Unrolled { OffFace }`.
+
+The pin's `keep_features_on` sections the sheet by a cut's walls wherever the band reaches
+them. Now a constant concave round on a planar strip also reads a footprint astride its
+contact line, its near side inside the strip (`Across::Near(false)`, the law strip's reading),
+and keeps it only where `feature` makes it a through cut (`Through`, `R0 \ (C \ B)`). A boss or a
+blind cut astride still takes the blend as it is, as before.
+
+Mapping: pin `keep_features::FilletSession::keep_features_on` -> scx
+`scx_blend::keep_features::ahead` (partial: a through cut astride a concave rim's ring is
+left).
+
+Truth: the added volume is `20 * edge_contact_section(1.25, 1)` (6.159284512489416) less the
+fill over the part of the hole's disc short of `c` (0.164967360699141, closed form across x,
+Simpson along y split where the chord's far end crosses `c`): 5.994317151790275. scx matches
+to 1e-11 and the body checks Solid with refused contacts.
+
+Tests added: `edge_contact::an_edge_contact_round_over_a_hole_across_its_contact_line_runs_through_its_fill`
+(the shared body is now `rib_with_floor_hole`, and `fill_over_floor_disc` clips at `c`).
+Removed: none.
+
+Cost (test-profile build, one pinned core, best of 3, whole test including the Full check and
+volume): main refused at 35.56M instructions:u; the branch builds at 337.78M. The R 3 test is
+unchanged (428.80M both). The op alone and the pin were not measured; the route is SD302's.
+The astride read adds one more footprint read on a concave constant strip only where the
+whole read fails.
+
+sampled: none. retries: none. slow-downs: the built case's cost above (SD302's route; it
+refused before). solidcore bugs: none. pin-shape: none.
+## edge-classify-cost port slices 1-2 as built (12-06)
+
+SolidCraft hell_with_a_chamfer (PF2648, PF2649): after each rebuild, SolidCraft classifies
+every edge's continuity (smooth edges) and samples every edge. On the bodies after Sweep1 and
+Chamfer4 (NURBS faces with thousands of knots) these two took 45% of the rebuild's CPU. Both
+are scx-only work with no pin op to compare against: the pin's smooth flags came from the mesh
+(cad-mesh `smooth_edges`), and its edge sampling is sampled, not certified
+(solidcore-tess `mesher::edges::sample_edge`). Every figure below is instructions:u, on one
+core, from the scx-check edge_probe example over the three held bodies (dev profile, debug
+assertions off; not committed).
+
+- **Slice 1, continuity (PF2648, scx-bodyq along.rs + net_use.rs).** A claim reads only what it
+  judges: a gap reads the net's point (its Taylor sum), an angle reads the normals, a bend reads
+  the curvatures. Edge-curve models are made only where a side reads the curve's point. Pieces
+  are cut where the pcurve crosses a knot line (`NetUse::crossings`). A box that still meets
+  one is read on its middle's cell, widened by the off-cell bound (`middle_cell`, `off_cell`);
+  before, halving split it down to the rounding at every crossing. Continuity alone (cont run
+  minus sample run): body8 119.5G -> 17.0G, body9 307.9G -> 109.7G. Proved orders, limit orders
+  and measured drops are unchanged; three refutation witnesses moved to another parameter of
+  the same refuted order. Test: `continuity::a_net_cut_into_cells_along_the_edge_answers_as_one_cell_at_a_bounded_cost`.
+- **Slice 2, edge sampling (PF2649, scx-tess edge.rs).** A NURBS edge is first planned on its
+  merged curve (`coarsened`). Where the merged curve's tilt (`Need::slope`) takes `TILT` of
+  the angle or more even at a span's greatest speed `m1`, no piece of that span has a count:
+  every piece's least speed is at most `m1`, and the tilt only grows as speed falls. `grow`
+  used to halve such a span to `MAX_DEPTH` (about 8k enclosures per knot span) before the plan
+  was refused and the curve's own spans were read. `grow` now stops on `Bound::tilt_bars`.
+  `spans` refuses as soon as a merged run has no count, and gives the same answer the plan
+  would have: the first run so far with no count or too many (`count`), since `across` joins
+  only runs of one segment. The only answer that can change is a merged-curve plan that ran
+  out of budget in that halving: it is now refused as unsupported, so the curve's own spans
+  are read. Sample: body8 60.0G -> 6.9G, body9 110.7G -> 57.9G, body10 110.8G -> 57.9G. The
+  sample points are the same to the bit on every edge (100, 103 and 118; hash of every point).
+  Test: `edge::tests::a_merged_curve_whose_tilt_bars_every_piece_is_refused_after_one_enclosure`.
+- Ledger: no rows moved (scx-only). sampled: none. retries: none. slow-downs: none (both slices
+  only remove work). solidcore bugs: none. pin-shape: none.
