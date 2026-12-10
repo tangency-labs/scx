@@ -77631,3 +77631,41 @@ A pocket whose tool's top is tilted so its near edge lies 0.2 to 3 zones under t
 - The pin (`ba1011fe0d`, probe 12-10): builds the exact manifold for `2e-6, 3e-5`, `5e-6, 4e-3` and ridges `1e-7`, `2e-5` (keeping a wall thinner than the resolution); returns a body neither manifold nor touching for `5e-6, 1.5e-5`, drops the pocket for ridge `5e-6`, opens it for `9e-6, 1.1e-5` and `1.5e-5, 1.5e-5`. docs/12 `pocket-under-a-hair-of-top-torn-or-dropped`.
 - Cost (scx-boolean test build, instructions:u, one pinned core, best of 3, op-only: run with the op less run without it, base 2cff4c8203 vs head on the same host): ridge on the top 2,785,106 -> 2,789,188 (+0.15%); flush block (top on the top) 2,842,391 -> 2,845,442 (+0.11%); block `2e-6, 8e-6` (film) 3,074,312 -> 3,095,224 (+0.68%); block `5e-6, 1.5e-5` 3,229,906 (built, four-fin) -> 1,694,258 (refused). `// perf:` at the convexity reading. No pin comparison for the refused cases (the pin's answers there are wrong or keep a sub-resolution wall).
 - retries: none. sampled: none. pin-shape: none.
+## stealth-census-3 slice 1 as built (12-10, area-stealth-census-3-1): PF2707 slice 2 reworked
+
+stealth-census-2 slice 2 (never merged) after its review, which found the face_wraps widening
+unsound. Ruled 12-10 (coordinator): drop that widening, keep the pole pass with a cap.
+
+- **face_wraps (`one_place`): unchanged from main.** Slice 2's widening of the zone by a
+  joint's measured gap at the stretch's row is dropped: one joint's gap widened the zone for
+  every row read, and a forward gap with one end in the stretch licensed it. It moved no
+  case. #25691 stays an honest face_wraps refusal (its stretch 7.82e-4 covered twice).
+- **pole_not_vertex (`pole_check`, new `pole_pass`).** A use with neither end at a pole
+  passes through it where its lift comes within the zone, decided on the whole pcurve, not
+  the regular samples: pieces of its parameter range are cleared where the surface's box over
+  the pcurve's uv enclosure (`Surface::box_over` of `Curve2::enclose_over`) stands more than
+  the zone from the pole (rounded toward it), else halved after trying the middle's lift. A
+  piece of two neighbouring floats is decided by its ends' lifts. A piece with no enclosure
+  is halved; where the surface has no box even at the piece's middle the middle is taken as
+  the pass (a refusal). The halving examines at most `POLE_PIECES` (256) pieces per use and
+  pole; past it the use is refused PoleNotVertex, not proved off the pole (a work cap that
+  only refuses, not a tolerance). The review's row case (a use running a quarter turn along
+  the row `zone (1 + eps)` from the pole) needed over a million pieces at eps 1e-6 and hung;
+  it now refuses in 10 ms (test build). The census cases clear in at most 8 pieces. The arch
+  counterexample (true pass at t = 9/16 between samples) is refused at 0.5625. Moves #26852
+  (built, 61 faces; its lines pass the sphere's pole 9 um off, budget 15 um).
+- Tests (scx-brep): `a_pcurve_passing_a_pole_within_its_budget_but_off_it_passes`,
+  `a_pcurve_running_along_a_row_just_past_the_zone_from_a_pole_is_decided_promptly`
+  (eps 1e-6, 1e-9: PoleNotVertex), `a_joints_gap_at_the_rows_end_explains_no_stretch_covered_twice`
+  (the review's row-leak and forward-gap walls, g = 2e-5 and 1e-3: wrap), and
+  `finish::a_slanted_wall_lapping_past_its_seam_wraps_whatever_its_top_vertex_allows` (the
+  review's slanted lapping wall: face_wraps; with no top accuracy, edge_end_off_vertex).
+  Slice 1's arch counterexample kept (its pass now reported at 0.5625). No tests removed.
+- Cost (whole probe process, cpu_core instructions:u, release, one pinned core, best of 3,
+  main 6898bd6d2a vs head on one host): #25691 (refused both) 12,205,371,367 ->
+  12,218,086,137 (+0.10%); #26935 2,355,366,343 -> 2,366,471,841 (+0.47%); #27114
+  2,514,046,359 -> 2,520,694,104 (+0.26%); #27111 322,841,913 -> 322,687,708 (-0.05%);
+  #26852 refused 2,488,019,219 -> built 1,805,487,900. The pin's op on #26852: not measured
+  (the census STEP files run through scx's reader only). `// perf:` note at `pole_pass`.
+- sampled: none. retries: none. slow-downs: pole_pass halving (above; at most 256 boxes per
+  use and pole before it refuses). solidcore bugs: none. pin-shape: none.
