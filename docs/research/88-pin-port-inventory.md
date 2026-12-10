@@ -74767,3 +74767,32 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - **Cost.** Writing: one extra empty-vector check per tolerance; reading: one pass over the
   file's relationship entities already in the single `Reader::new` pass, no extra pass.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## tube-secant-1 slice 1 as built (12-06, area-tube-secant-1): PF2620, a cylinder on a secant of a torus's centre circle in closed form
+
+- **What it does.** `scx-ssi` `general::tube` answers a ring torus and a cylinder on square axes with equal radii
+  exactly, the cylinder's axis in the torus's plane and a secant of its centre circle (`R - 2 r < |c| < R`, off both
+  ends by more than `cu`'s rounding), in closed form (module docs, "Secant"). `Form::Touching` carries
+  `delta = (R - |c|) / 2 r` and `cu`'s rounding; `delta = 0` is the touching pair as before. With `delta > 0` the
+  meridian circle parts into two near loops (`X^2 = (R - |c|)(R + |c| + 2 r sign(c) cos tau)`, on the cylinder's angle)
+  and the crossing loop is on its own angle `phi` (`cos tau = delta - (1 + delta) sin^2 phi`); the four nodes are at
+  `tau = +- pi / 2`, `tan phi = +- sqrt delta`. Each piece's second derivative in its parameter is bounded in closed
+  form (`Pair::touching_curvature`), so the chords hold beside the nodes.
+- **Node places.** A node is shared by a near loop (cylinder's angle) and the crossing loop (`phi`). The walk now asks
+  the pair for a point's place on a span's curve (`Walk::place`, default its `t`; the tube's is `Pair::on_way`), in the
+  span's chord bound and in the bisections of `closed_walk::cut` and `seam_cut`. Reading the node at its cylinder's
+  angle sent the seam bisection over the wrong stretch of the loop where a node sits on the cylinder's seam (the test's
+  `x = 18` nodes): at `e = 1e-3` the cut point landed near `X = 0` and the node-to-cut span certified only 8.7e-4
+  (bar 1e-5). No bound changed; `ring_pair` keeps the default.
+- **Pin -> scx.** None: the pin answers this pair by its general marcher. No ledger rows moved.
+- **Cost.** SolidCraft's handle swept with a circle (radius 2 then 3; `scx-make` sweep, union of the runs, Full check),
+  same host, test profile, with PF2606's chart change applied for both runs (without it the sweep refuses
+  `LoopSense` first): before 18.8 s to an `SsiRefused` (Unresolved) Full failure at radius 2 (the earlier figures
+  were 31.7 s and 11.2 s for the two unions); after 1.05 s for both radii, Full clean, Pappus volumes to 1e-9.
+- **Tests.** `cyl_torus::a_lead_a_hair_inside_the_tangent_meets_its_tube_in_closed_form` (e in 8e-9, 1e-3, 1: every
+  vertex on both surfaces to 1e-12, four crossing nodes each with four branch ends, every branch within 1e-5, the loop
+  out to its closed-form reach, either order). The handle's circle sweep test
+  (`sweep_corner_near_tangent::a_circle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`) passes only with
+  PF2606, so it lands with PF2606, not here. Removed: none.
+- sampled: none. retries: none. slow-downs: none (the pair leaves general SSI; `place` is a lookup). solidcore bugs:
+  none. pin-shape: none.

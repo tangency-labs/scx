@@ -41,6 +41,33 @@
 //! the loop out exactly; a face's uv box that reaches past the meridian (a pcurve's hull)
 //! lets short stretches of the loop in beside the nodes, and this form answers that.
 //!
+//! # Secant
+//!
+//! With `R - 2 r < |c| < R` and `r_k = r` exactly (the axis a secant of the centre circle, a
+//! hair inside the tangent where a straight leg meets a bend of one tube a hair off
+//! tangent: row PF2620, SolidCraft's handle at `R - |c| = 8e-9`), take `c > 0` (`c < 0`
+//! mirrors `tau`) and `delta = (R - c) / 2 r`. On the sheet `rho = R + r cos tau`,
+//! `rho - Y = R - c` all round, so `X^2 = (R - c)(R + c + 2 r cos tau)`: two near loops,
+//! `X` of one sign each, which the touching pair's meridian circle parts into; they keep
+//! off `X = 0` while `R + c > 2 r`. On the sheet `rho = R - r cos tau`, `X^2 = 2 r (delta -
+//! cos tau)(R + c)`, real where `cos tau <= delta`: one crossing loop, through `X = 0`
+//! beside `tau = +- pi / 2`, smooth in its angle `phi`: `cos tau = delta - (1 + delta)
+//! sin^2 phi`, `sin tau = cos phi sqrt((1 + delta)(1 - delta + (1 + delta) sin^2 phi))`,
+//! `X = sqrt(2 r (1 + delta)(R + c)) sin phi` (the touching loop at `delta = 0`). The sheets
+//! meet where `cos tau = 0`: four nodes, `tau = +- pi / 2`, `X = +- sqrt((R - c)(R + c))`,
+//! at `tan phi = +- sqrt delta` and `pi -+` that on the loop, where the normals are both
+//! along the torus's axis. Each near loop runs node to node over a half turn of `tau`, and
+//! the crossing loop node to node in `phi`: two long pieces (`X` of one sign) and two
+//! short ones through `X = 0`. The second derivatives in each piece's parameter are
+//! bounded in closed form (`Pair::touching_curvature`), so the chords hold beside the nodes
+//! as the touching pair's do. A node's `t` is its cylinder's angle, so on a crossing-loop
+//! span the walk reads it at its place on the loop instead (`Pair::on_way`, the walk's
+//! `place`): in the span's chord bound and in the bisections that cut a span at an
+//! extent's rim or a periodic seam (a node can sit on the cylinder's seam; read at its
+//! cylinder's angle the bisection ran over the wrong stretch of the loop). Taken only where
+//! the equalities other than `|c| = R` hold exactly and `R - |c|` is off `0` and `2 r` by
+//! more than `cu`'s rounding; `cu`'s rounding is in every point's forward error.
+//!
 //! # Beside a node
 //!
 //! The normals' sine falls to zero at a node, so the sine's bound (below, "The branches")
@@ -186,11 +213,20 @@ enum Form {
         kz: [f64; 2],
         curv: f64,
     },
-    /// The axes square, the cylinder's axis tangent to the torus's centre circle (`|c| = R`
-    /// exactly) and the radii equal exactly, the axis on the torus's plane and square to its
-    /// axis exactly (module docs, "Touching"): the meridian circle where the tubes touch and
-    /// the crossing loop through its two nodes. `u`, `cu`, `g0`, `ku` as in [`Form::Square`].
-    Touching { cu: f64, g0: f64, ku: [f64; 2] },
+    /// The axes square, the radii equal exactly, the axis on the torus's plane and square to
+    /// its axis exactly, and the cylinder's axis tangent to the torus's centre circle
+    /// (`|c| = R` exactly, `delta` zero: module docs, "Touching") or a secant of it
+    /// (`R - 2 r < |c| < R`, `delta = (R - |c|) / 2 r` above zero: "Secant"): the meridian
+    /// circle where the tubes touch, or the two near loops it parts into, and the crossing
+    /// loop through the nodes. `u`, `cu`, `g0`, `ku` as in [`Form::Square`]; `cu_err` bounds
+    /// `cu`'s rounding (zero where `delta` is).
+    Touching {
+        cu: f64,
+        g0: f64,
+        ku: [f64; 2],
+        delta: f64,
+        cu_err: f64,
+    },
 }
 
 /// [`Pair::jet_beside`]'s enclosures over a span.
@@ -243,11 +279,28 @@ impl<'s> Pair<'s> {
             // The cylinder's axis on a tangent of the centre circle, the radii equal: the
             // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
             // are the ideal pair's, and a gap would part the circle.
-            if small == rk && cu.abs() == big && h == 0.0 && zt.dot(zk) == 0.0 {
+            let exact = small == rk && h == 0.0 && zt.dot(zk) == 0.0;
+            // The axis a secant of the centre circle (module docs, "Secant"), off both ends
+            // of its range by more than `cu`'s rounding: `R - |c|` above zero and under
+            // `2 r`, and `R + |c|` above `2 r`, so the near loops keep off `X = 0`.
+            let dd = big - cu.abs();
+            let secant =
+                dd > cu_err && dd < 2.0 * rk - cu_err && big + cu.abs() > 2.0 * rk + cu_err;
+            if exact && cu.abs() == big {
                 Form::Touching {
                     cu,
                     g0: -o.dot(zk),
                     ku: [xk.dot(u), yk.dot(u)],
+                    delta: 0.0,
+                    cu_err: 0.0,
+                }
+            } else if exact && secant {
+                Form::Touching {
+                    cu,
+                    g0: -o.dot(zk),
+                    ku: [xk.dot(u), yk.dot(u)],
+                    delta: dd / (2.0 * rk),
+                    cu_err,
                 }
             } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) + cu_err {
                 // `X` keeps its sign along each piece, and the nodes are real (module docs).
@@ -367,8 +420,15 @@ impl<'s> Pair<'s> {
         {
             return self.at_square(t, way, [cu, g0, h], ku, kz);
         }
-        if let Form::Touching { cu, g0, .. } = self.form {
-            return self.at_touching(t, way, cu, g0);
+        if let Form::Touching {
+            cu,
+            g0,
+            delta,
+            cu_err,
+            ..
+        } = self.form
+        {
+            return self.at_touching(t, way, cu, g0, [delta, cu_err]);
         }
         let sigma = way.sigma;
         let (st, ct) = fmath::sin_cos(t);
@@ -623,25 +683,64 @@ impl<'s> Pair<'s> {
         }
     }
 
-    /// [`Pair::at`] for [`Form::Touching`] (module docs, "Touching"): on the meridian circle
-    /// (`way.s` zero) `t` is the cylinder's angle; on the crossing loop it is
-    /// `beta + pi / 2 + phi`, the loop's angle `phi` from the node at `tau = pi / 2`.
-    fn at_touching(&self, t: f64, way: Way, cu: f64, g0: f64) -> Pt {
+    /// [`Pair::at`] for [`Form::Touching`] (module docs, "Touching", "Secant"): on the meridian
+    /// circle or a near loop (`way.s` zero, `way.sigma` the sign of `X`) `t` is the cylinder's
+    /// angle; on the crossing loop it is `beta + pi / 2 + phi`, the loop's angle `phi` from
+    /// `X = 0` beside `tau = pi / 2`. `d` is `[delta, cu_err]`.
+    fn at_touching(&self, t: f64, way: Way, cu: f64, g0: f64, d: [f64; 2]) -> Pt {
         let eps = f64::EPSILON;
         let (big, rk) = (self.big, self.rk);
-        let (tc, x, e_t) = if way.s == 0.0 {
+        let [delta, cu_err] = d;
+        let (tc, x, e_t) = if way.s == 0.0 && delta == 0.0 {
             (t, 0.0, 0.0)
+        } else if way.s == 0.0 {
+            // a near loop: `X^2 = (R - |c|)(R + |c| + 2 r sign(c) cos tau)`, `R - |c|` exact
+            // (Sterbenz) against `cu` as computed
+            let (st, ct) = fmath::sin_cos(t);
+            let [ku0, ku1] = self.ku();
+            let cos_tau = ct * ku0 + st * ku1;
+            let dd = big - cu.abs();
+            let k = big + cu.abs();
+            let ff = dd * (k + 2.0 * rk * cu.signum() * cos_tau);
+            let x = way.sigma * ff.max(0.0).sqrt();
+            // `F`'s forward error: `cos tau` to a few units, `R + |c|` to its rounding and
+            // `cu`'s, the sum and product their own; `R - |c|` stands `cu_err` from the
+            // surfaces' own, which moves `F` by that times the other factor
+            let e_in = cu_err + 2.0 * eps * k + 8.0 * eps * rk + 2.0 * eps * (k + 2.0 * rk);
+            let df = up(dd * e_in + cu_err * (k + 2.0 * rk) + 2.0 * eps * ff.abs());
+            let root = if x == 0.0 {
+                df.sqrt()
+            } else {
+                df.sqrt().min(df / x.abs())
+            };
+            (t, x, up(root * (1.0 + 4.0 * eps)))
         } else {
             let phi = t - self.beta - 0.5 * PI;
             let (sp, cp) = fmath::sin_cos(phi);
-            let cos_tau = -cu.signum() * sp * sp;
-            let sin_tau = cp * (1.0 + sp * sp).sqrt();
+            // `cos tau = sign(c) (delta - (1 + delta) sin^2 phi)`, `sin tau = cos phi
+            // sqrt((1 + delta)(1 - delta + (1 + delta) sin^2 phi))`: at `delta = 0` the
+            // touching loop's `-sign(c) sin^2 phi` and `cos phi sqrt(1 + sin^2 phi)` to the bit
+            let one = 1.0 + delta;
+            let cos_tau = cu.signum() * (delta - one * (sp * sp));
+            let sin_tau = cp * (one * (1.0 - delta + one * (sp * sp))).sqrt();
             let tau = fmath::atan2(sin_tau, cos_tau);
-            // `phi`'s rounding times the loop's speed (`|X'| <= 2 sqrt(R r)`,
-            // `|tau'| <= sqrt 2`), and `tau`'s own few units
+            // `X = sqrt(2 r (1 + delta)(R + |c|)) sin phi`, `2 sqrt(R r)` touching
+            let lobe = if delta == 0.0 {
+                2.0 * (big * rk).sqrt()
+            } else {
+                (2.0 * rk * one * (big + cu.abs())).sqrt()
+            };
+            // `phi`'s rounding times the loop's speed (`|X'| <= lobe`, `|tau'| <=
+            // sqrt(2 (1 + delta)) <= 1.5 + delta`), `tau`'s own few units, and `delta`'s
+            // rounding and `cu`'s, which move the loop by about `r` times theirs
             let e_phi = up(2.0 * eps * (t.abs() + self.beta.abs() + PI));
-            let lobe = 2.0 * (big * rk).sqrt();
-            let e = up(e_phi * (lobe + 1.5 * rk) + 8.0 * eps * rk * (1.0 + tau.abs()));
+            let e = up(e_phi * (lobe + (1.5 + delta) * rk)
+                + 8.0 * eps * rk * (1.0 + tau.abs())
+                + if delta == 0.0 {
+                    0.0
+                } else {
+                    4.0 * eps * rk + cu_err + 2.0 * eps * lobe
+                });
             (self.beta + tau, lobe * sp, e)
         };
         let (st, ct) = fmath::sin_cos(tc);
@@ -664,16 +763,85 @@ impl<'s> Pair<'s> {
         }
     }
 
-    /// For [`Form::Touching`], a bound on `|p''|` in the walk's parameter along `way`: `r` on
-    /// the meridian circle; on the crossing loop `|X''| <= 2 sqrt(R r)` and the circle's part
-    /// `r e(tau(phi))`, whose `Y = -r sin^2 phi` and `Z = r cos phi sqrt(1 + sin^2 phi)` have
-    /// second derivatives within `2 r` and `3.5 r` (module docs, "Touching"), rounded up.
+    /// `a`'s parameter on the walk's curve between `a` and `b`: its `t`, but for a secant
+    /// pair's node (module docs, "Secant") on a crossing loop span, the node's place on the
+    /// loop, `beta + pi / 2 + phi` with `phi` the node's `+- atan(sqrt delta)` or `pi -+`
+    /// that (a node's `t` is its cylinder's angle, `tau = +- pi / 2`, the loop's `phi = 0`
+    /// or `pi` only where the pair touches).
+    fn on_way(&self, a: &Pt, b: &Pt) -> f64 {
+        let Form::Touching { delta, .. } = self.form else {
+            return a.t;
+        };
+        if delta == 0.0 || a.way.s != 0.0 || self.way(a, b).s == 0.0 {
+            return a.t;
+        }
+        let n = fmath::atan(delta.sqrt());
+        let up_node = wrap(a.t - self.beta, TAU) > 0.0;
+        let phi = match (up_node, a.way.sigma > 0.0) {
+            (true, true) => n,
+            (false, true) => PI - n,
+            (false, false) => PI + n,
+            (true, false) => TAU - n,
+        };
+        self.beta + 0.5 * PI + phi
+    }
+
+    /// The cylinder's `x_k`, `y_k` along `u`, for square axes (else nothing).
+    fn ku(&self) -> [f64; 2] {
+        match self.form {
+            Form::Square { ku, .. } | Form::Touching { ku, .. } => ku,
+            Form::Parallel => [0.0; 2],
+        }
+    }
+
+    /// For [`Form::Touching`], a bound on `|p''|` in the walk's parameter along `way`.
+    ///
+    /// Touching (`delta` zero): `r` on the meridian circle; on the crossing loop
+    /// `|X''| <= 2 sqrt(R r)` and the circle's part `r e(tau(phi))`, whose
+    /// `Y = -r sin^2 phi` and `Z = r cos phi sqrt(1 + sin^2 phi)` have second derivatives
+    /// within `2 r` and `3.5 r` (module docs, "Touching"), rounded up.
+    ///
+    /// Secant (module docs, "Secant"): on a near loop `r + |X''|`, `X^2 = F = (R - |c|)(K +
+    /// 2 r sign(c) cos tau)`, `K = R + |c|`, with `|F'|, |F''| <= m = 2 r (R - |c|)` and
+    /// `F >= (R - |c|)(K - 2 r)`, so `|X''| <= m / (2 X) + m^2 / (4 X^3)`. On the crossing
+    /// loop `|X''| <= L = sqrt(2 r (1 + delta) K)`, `Y`'s part `r (1 + delta) 2 |cos 2 phi|`,
+    /// and `Z = r cos phi h`, `h = sqrt(A + B sin^2 phi)`, `A = (1 + delta)(1 - delta)`, `B =
+    /// (1 + delta)^2`: `|Z''| <= r (h + 2 |h'| + |h''|)` with `h <= sqrt(2 (1 + delta))`,
+    /// `|h'| <= sqrt B` and `|h''| <= 2 B / sqrt A`.
     fn touching_curvature(&self, way: Way) -> f64 {
         let rk = self.rk;
+        let eps = f64::EPSILON;
+        let (cu, delta) = match self.form {
+            Form::Touching { cu, delta, .. } => (cu, delta),
+            Form::Square { .. } | Form::Parallel => (0.0, 0.0),
+        };
+        if delta == 0.0 {
+            return if way.s == 0.0 {
+                up(rk)
+            } else {
+                up(2.0 * (self.big * rk).sqrt() * (1.0 + 4.0 * eps) + 6.0 * rk)
+            };
+        }
+        let pad = 1.0 + 16.0 * eps;
+        let dd = self.big - cu.abs();
+        let k = self.big + cu.abs();
         if way.s == 0.0 {
-            up(rk)
+            let m = 2.0 * rk * dd * pad;
+            let fmin = dd * (k - 2.0 * rk) * (1.0 - 8.0 * eps);
+            if fmin.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                return f64::INFINITY;
+            }
+            let x = fmin.sqrt() * (1.0 - 2.0 * eps);
+            up((rk + m / (2.0 * x) + m * m / (4.0 * x * x * x)) * pad)
         } else {
-            up(2.0 * (self.big * rk).sqrt() * (1.0 + 4.0 * f64::EPSILON) + 6.0 * rk)
+            let one = 1.0 + delta;
+            let lobe = (2.0 * rk * one * k).sqrt();
+            let a = one * (1.0 - delta) * (1.0 - 4.0 * eps);
+            if a.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                return f64::INFINITY;
+            }
+            let z2 = (2.0 * one).sqrt() + 2.0 * one + 2.0 * one * one / a.sqrt();
+            up((lobe + 2.0 * rk * one + rk * z2) * pad)
         }
     }
 
@@ -889,8 +1057,13 @@ impl Walk for Ctx<'_> {
 
     // The touching pair's meridian circle: the surfaces touch all along it (module docs,
     // "Touching").
+    fn place(&self, a: &Pt, b: &Pt) -> f64 {
+        self.p.on_way(a, b)
+    }
+
     fn contact(&self, vs: &[RunPt]) -> bool {
-        matches!(self.p.form, Form::Touching { .. }) && vs.iter().all(|v| v.pt.way.s == 0.0)
+        matches!(self.p.form, Form::Touching { delta, .. } if delta == 0.0)
+            && vs.iter().all(|v| v.pt.way.s == 0.0)
     }
 
     fn uvs(&self, a: &Pt) -> [Point2; 2] {
@@ -941,7 +1114,7 @@ impl Walk for Ctx<'_> {
             Form::Parallel => f64::INFINITY,
         };
         if curv.is_finite() {
-            let dt = wrap(b.t - a.t, TAU).abs();
+            let dt = wrap(self.place(b, a) - self.place(a, b), TAU).abs();
             to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe)));
         }
         // Parallel axes within a quarter turn of a touched node: the ideal curve's signed
@@ -1131,22 +1304,60 @@ fn square_pieces(p: &Pair<'_>, gap: f64) -> Option<SquarePieces> {
 /// The pieces of a touching pair (module docs, "Touching"), node to node, and its two nodes
 /// (`tau = +- pi / 2`, on the meridian circle's way): the circle's two halves, and the
 /// crossing loop's two halves (`X` of one sign each), each on the loop's angle.
+///
+/// For a secant pair (`delta` above zero, module docs "Secant") its four nodes (`tau = +-
+/// pi / 2` on each near loop, `X` of either sign): each near loop's two halves on the
+/// cylinder's angle, and the crossing loop's four pieces on its angle, cut at the nodes'
+/// `phi = +- atan(sqrt delta)` and `pi -+` that: the two long ones (`X` of one sign each)
+/// and the two short ones through `X = 0`.
 fn touching_pieces(p: &Pair<'_>) -> SquarePieces {
     let half = 0.5 * PI;
+    let delta = match p.form {
+        Form::Touching { delta, .. } => delta,
+        Form::Square { .. } | Form::Parallel => 0.0,
+    };
     let circle = Way { sigma: 1.0, s: 0.0 };
     let lobe = Way { sigma: 1.0, s: 1.0 };
-    let specs = vec![(p.beta + half, circle, 0.0), (p.beta - half, circle, 0.0)];
     let seg = |way: Way, d0: f64, d1: f64| Seg {
         side: 1.0,
         way,
         d0,
         d1,
     };
+    if delta == 0.0 {
+        let specs = vec![(p.beta + half, circle, 0.0), (p.beta - half, circle, 0.0)];
+        let cuts = vec![
+            (vec![seg(circle, -half, half)], Some([1, 0])),
+            (vec![seg(circle, half, PI + half)], Some([0, 1])),
+            (vec![seg(lobe, half, PI + half)], Some([0, 1])),
+            (vec![seg(lobe, PI + half, TAU + half)], Some([1, 0])),
+        ];
+        return (cuts, specs);
+    }
+    let below = Way {
+        sigma: -1.0,
+        s: 0.0,
+    };
+    // nodes 0, 1 on the near loop with `X > 0` at `tau = pi/2`, `-pi/2`; 2, 3 with `X < 0`
+    let specs = vec![
+        (p.beta + half, circle, 0.0),
+        (p.beta - half, circle, 0.0),
+        (p.beta + half, below, 0.0),
+        (p.beta - half, below, 0.0),
+    ];
+    let n = fmath::atan(delta.sqrt());
     let cuts = vec![
         (vec![seg(circle, -half, half)], Some([1, 0])),
         (vec![seg(circle, half, PI + half)], Some([0, 1])),
-        (vec![seg(lobe, half, PI + half)], Some([0, 1])),
-        (vec![seg(lobe, PI + half, TAU + half)], Some([1, 0])),
+        (vec![seg(below, -half, half)], Some([3, 2])),
+        (vec![seg(below, half, PI + half)], Some([2, 3])),
+        (vec![seg(lobe, half + n, PI + half - n)], Some([0, 1])),
+        (vec![seg(lobe, PI + half - n, PI + half + n)], Some([1, 3])),
+        (vec![seg(lobe, PI + half + n, TAU + half - n)], Some([3, 2])),
+        (
+            vec![seg(lobe, TAU + half - n, TAU + half + n)],
+            Some([2, 0]),
+        ),
     ];
     (cuts, specs)
 }
@@ -1173,9 +1384,12 @@ pub struct TouchingLoop {
 #[must_use]
 pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
     let p = Pair::of(a, b)?;
-    let Form::Touching { cu, .. } = p.form else {
+    let Form::Touching { cu, delta, .. } = p.form else {
         return None;
     };
+    if delta != 0.0 {
+        return None;
+    }
     let u = p.zt.cross(p.zk).normalized()?.as_vec();
     let c = p.ot + u * cu;
     Some(TouchingLoop {
