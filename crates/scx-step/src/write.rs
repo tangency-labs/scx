@@ -656,7 +656,7 @@ pub fn write(
                 sheet_rep: reps[1],
                 bodies: &bodies,
             };
-            pmi::write(&mut w, &anchors, part_pmi)?;
+            pmi::write(&mut w, &anchors, part_pmi, opts.validation.is_some())?;
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();

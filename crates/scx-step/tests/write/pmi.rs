@@ -1796,3 +1796,85 @@ fn nist_dir() -> Option<std::path::PathBuf> {
         None
     }
 }
+
+/// With validation properties asked for, a part's PMI carries the semantic PMI counts of RP 4.1
+/// §10.1.1 in one combined property (§10.3), each count the file's own number of that entity
+/// type (Table 22), written as a real; without, none.
+#[test]
+fn the_pmi_validation_counts_are_the_files_own() {
+    let (bodies, pmi) = every_kind();
+    let part = Part {
+        name: "Part",
+        bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    let ex = &w.exchange;
+    let count = |f: &dyn Fn(&Instance) -> bool| ex.instances().filter(|(_, e)| f(e)).count();
+    let tolerances = count(&|e| {
+        e.records()
+            .iter()
+            .any(|x| x.name.ends_with("_TOLERANCE") && x.name != "PLUS_MINUS_TOLERANCE")
+    });
+    let sizes = count(&|e| e.name().starts_with("DIMENSIONAL_SIZE"));
+    let locations = count(&|e| matches!(e.name(), "DIMENSIONAL_LOCATION" | "ANGULAR_LOCATION"));
+    let datums = count(&|e| e.name() == "DATUM");
+    assert!(tolerances > 0 && sizes > 0 && locations > 0 && datums > 0);
+    let records = pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len();
+    let want = [
+        ("number of semantic pmi elements", records),
+        ("number of dimensional locations", locations),
+        ("number of dimensional sizes", sizes),
+        ("number of geometric tolerances", tolerances),
+        ("number of composite tolerances", 0),
+        ("number of datums", datums),
+        ("number of datum targets", 0),
+    ];
+    let [(id, _)] = ex
+        .instances()
+        .filter(|(_, e)| {
+            e.name() == "PROPERTY_DEFINITION"
+                && e.params()[0].as_str() == Some("pmi validation property")
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one pmi validation property");
+    };
+    let [(_, link)] = ex
+        .instances()
+        .filter(|(_, e)| {
+            e.name() == "PROPERTY_DEFINITION_REPRESENTATION" && rid(&e.params()[0]) == id
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one representation");
+    };
+    let rep = get(ex, rid(&link.params()[1]));
+    assert_eq!(rep.params()[0].as_str(), Some(""));
+    let got: Vec<(String, f64)> = rep.params()[1]
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let i = get(ex, rid(i));
+            assert_eq!(i.name(), "INTEGER_REPRESENTATION_ITEM");
+            let Param::Real(v) = i.params()[1] else {
+                panic!("{:?}", i.params()[1]);
+            };
+            (i.params()[0].as_str().unwrap().to_owned(), v)
+        })
+        .collect();
+    let want: Vec<(String, f64)> = want
+        .iter()
+        .map(|&(n, v)| (n.to_owned(), f64::from(u32::try_from(v).unwrap())))
+        .collect();
+    assert_eq!(got, want);
+    assert!(
+        w.text
+            .contains("INTEGER_REPRESENTATION_ITEM('number of datum targets',0.)")
+    );
+    // Without validation properties, none.
+    let plain = export(&bodies, pmi).unwrap();
+    assert!(!plain.text.contains("pmi validation property"));
+}

@@ -73422,3 +73422,12 @@ none removed. sampled: none. retries: none. slow-downs: a part with PMI writes 4
 (13 with a standard, the document chain shared between parts); the reader makes one more pass
 over the file's instances when it has PMI.
 solidcore bugs: none. pin-shape: none.
+
+## step-pmi port slice 6 as built (12-06, area-step-pmi-3-4): PMI validation counts (PF2596)
+
+With validation properties on (the default), a part with PMI writes RP 4.1 §10.1.1's part-level
+counts (all Table 22 types, 0 included) in one combined property (§10.3); research 100, slice 6.
+No ledger row moves (solidcore has no PMI). Tests: 1 added
+(`the_pmi_validation_counts_are_the_files_own`); none removed. sampled: none. retries: none.
+slow-downs: 10 entities per part with PMI when validation properties are on, no measurement or
+geometry work. solidcore bugs: none. pin-shape: none.

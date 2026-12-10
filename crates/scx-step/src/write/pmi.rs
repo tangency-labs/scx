@@ -64,8 +64,14 @@ fn logical(b: bool) -> Param {
     Param::Enum(if b { "T" } else { "F" }.to_owned())
 }
 
-/// Writes `pmi` for the part `at` names. Refused with the first record that does not write.
-pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(), WriteError> {
+/// Writes `pmi` for the part `at` names, with its validation properties if `validation`.
+/// Refused with the first record that does not write.
+pub(crate) fn write(
+    w: &mut Writer,
+    at: &Anchors<'_>,
+    pmi: &Pmi<On>,
+    validation: bool,
+) -> Result<(), WriteError> {
     let mut out = Out {
         w,
         at,
@@ -88,6 +94,9 @@ pub(crate) fn write(w: &mut Writer, at: &Anchors<'_>, pmi: &Pmi<On>) -> Result<(
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
     out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
+    if validation {
+        out.counts(pmi).map_err(|e| e.into_write(fail))?;
+    }
     Ok(())
 }
 
@@ -504,6 +513,52 @@ impl Out<'_, '_> {
         )?;
         let mandatory = self.shared("OBJECT_ROLE", vec![s("mandatory"), Param::Unset])?;
         self.add("ROLE_ASSOCIATION", vec![r(mandatory), r(applied)])?;
+        Ok(())
+    }
+
+    /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
+    /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
+    /// property (§10.3). An integer representation item's value is written as a real (§10.1).
+    fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
+        let locations = pmi
+            .dimensions
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.measured,
+                    Measured::Distance { .. } | Measured::Angle { .. }
+                )
+            })
+            .count();
+        let counts = [
+            (
+                "number of semantic pmi elements",
+                pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len(),
+            ),
+            ("number of dimensional locations", locations),
+            (
+                "number of dimensional sizes",
+                pmi.dimensions.len() - locations,
+            ),
+            ("number of geometric tolerances", pmi.tolerances.len()),
+            ("number of composite tolerances", 0),
+            ("number of datums", self.datums.len()),
+            ("number of datum targets", 0),
+        ];
+        let mut items = Vec::with_capacity(counts.len());
+        for (name, n) in counts {
+            let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
+            items.push(self.add("INTEGER_REPRESENTATION_ITEM", vec![s(name), value])?);
+        }
+        let property = self.add(
+            "PROPERTY_DEFINITION",
+            vec![s("pmi validation property"), s(""), r(self.at.pds)],
+        )?;
+        let rep = self.add("REPRESENTATION", vec![s(""), refs(&items), r(self.at.ctx)])?;
+        self.add(
+            "PROPERTY_DEFINITION_REPRESENTATION",
+            vec![r(property), r(rep)],
+        )?;
         Ok(())
     }
 

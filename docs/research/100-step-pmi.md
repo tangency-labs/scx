@@ -2,7 +2,8 @@
 
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
-common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4). Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
+part-level validation properties. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -239,16 +240,31 @@ Ruling Q4's extras, read against the ed4 long form:
   same shape. A part with a datum system so cannot carry ids without failing one rule or the
   other, and ids on only the parts without one would be a second form for no reader's gain.
   The RP's recommendation yields to the schema here; the reader ignores ids.
-- **Validation properties.** Left for the next slice (RP 4.1 §10.1).
+- **Validation properties.** Slice 6, below.
 
 Tests: `each_part_reads_back_its_own_dimensioning_standard` (an assembly of four parts, three
 standards and none: contexts, documents, document types and equivalences checked in the file's
 graph, each part read back) and `nist_files_read_the_standard_they_apply` (stc_07 reads
 `Asme2009`, ftc_10 none).
 
+## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
+
+When the write asks for validation properties (`WriteOptions::validation`, on by default), a part
+with PMI also gets RP 4.1 §10.1.1's part-level counts, combined in one `PROPERTY_DEFINITION`
+`pmi validation property` on its shape with one unnamed `REPRESENTATION` (§10.3): `number of
+semantic pmi elements` (its records) and every Table 22 type, 0 included as the RP asks:
+dimensional locations, dimensional sizes, geometric tolerances, composite tolerances (0: none
+are written), datums (the `DATUM`s, a size's datum included), datum targets (0). Each is an
+`INTEGER_REPRESENTATION_ITEM` with its value written as a real (§10.1). The element-level
+properties (§10.1.2: affected geometry, datum references, Unicode string) and checking the counts
+on import are left for later.
+
+Test: `the_pmi_validation_counts_are_the_files_own` (each count against the file's own number of
+entities of its type; none without validation properties).
+
 ## Left for later
 
-- Semantic PMI validation properties (ruling Q4, RP 4.1 §10.1).
+- Element-level PMI validation properties (RP 4.1 §10.1.2) and checking the counts on import.
 - Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.
