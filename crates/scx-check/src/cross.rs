@@ -340,6 +340,24 @@
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
 //! other tied pair, a NURBS face's included, stays [`Undecided::FacesTangent`].
 //!
+//! **Flat faces as their planes** (row `PF2832`). Two faces that each lie in a plane and
+//! continue each other across a smooth joint (a swept bar's flat side and its bend's flat
+//! side: one plane, the joint a straight angle) are one surface, but where either is a NURBS
+//! net the closed forms are not asked and the general intersector traced the pair along the
+//! whole joint, the faces' boxes within the allowance of each other there (rig 566's offset
+//! shell: 100k to 255k units a pair, most of its gate's work). So where a shared edge is a smooth
+//! joint, each face that is a plane, or a NURBS face whose surface `recognize_kinds` proves
+//! within the face's recorded accuracy of a plane over its uv box (the zone where none is
+//! recorded; nothing owed), is asked of the closed forms as that plane, over the box
+//! enclosing its points' projections on the plane (`plane_box`). Where they answer that the
+//! two are one plane, the pair is read by the coincident rule above (boundaries scored
+//! against the other face's `sd`, a piece of no width a touch), on the faces' own
+//! surfaces: the planes decide only that the faces are one surface, as the closed forms do
+//! for two planes, and every score is read on the faces themselves. The faces lie within
+//! their accuracies of the planes, so reading them as the planes raises no accuracy and the
+//! pair's reach is unchanged. Any other answer, or a face proved no plane, leaves the pair
+//! to be asked as before. Decided from the geometry before anything is asked.
+//!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
 //! every item as if it had not been tried, so a pair it does not settle gets the same
@@ -400,6 +418,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, U
 use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -407,7 +426,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -416,7 +435,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
-    Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
+    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, curve_curve_gap,
+    point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -486,6 +506,9 @@ pub(crate) fn run_pairs(
     // pair it is in, and its bands read the same surface in every pair (its definition or
     // its net, `pair`), keyed by whether it is the definition.
     let mut speeds = BTreeMap::new();
+    // Each NURBS face's plane where it is proved flat ([`flat`]), read at its first pair that
+    // asks and kept for the rest.
+    let mut flats = BTreeMap::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -494,7 +517,17 @@ pub(crate) fn run_pairs(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(body, fa, fb, touch, &mut speeds, &mut sub, stop, &mut out)?;
+        pair(
+            body,
+            fa,
+            fb,
+            touch,
+            &mut speeds,
+            &mut flats,
+            &mut sub,
+            stop,
+            &mut out,
+        )?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -607,6 +640,107 @@ const fn asks_closed_forms(a: &Surface, b: &Surface) -> bool {
             (Surface::Procedural(_), Surface::Nurbs(_))
                 | (Surface::Nurbs(_), Surface::Procedural(_))
         )
+}
+
+/// The plane `face` lies on (module doc, "Flat faces as their planes"): its surface where that
+/// is a plane; for a NURBS face, the plane `recognize_kinds` proves within the face's recorded
+/// accuracy (the zone where none is recorded) of every point of its surface over its uv box,
+/// with nothing owed; else `None` (no plane proved: the face is asked as itself, as before).
+/// The recognition's work is charged to `budget`.
+fn flat(face: Face<'_>, zone: f64, stop: &Stop, budget: &mut Budget) -> Option<Surface> {
+    match face.surface() {
+        Surface::Plane(_) => return Some(face.surface().clone()),
+        Surface::Nurbs(_) => {}
+        _ => return None,
+    }
+    // The face's box is grown by rounding past a NURBS surface's own knots: read it inside
+    // (as `scx_bodyq`'s face recognition does).
+    let bx = face.uv_box()?;
+    let dom = face.surface().domain();
+    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => d.up_to_cut(lo, hi),
+    };
+    let (x0, x1) = clip(bx.x_min(), bx.x_max(), dom.u);
+    let (y0, y1) = clip(bx.y_min(), bx.y_max(), dom.v);
+    let over = Extent2d::from_bounds(x0, y0, x1, y1)?;
+    let bound = face
+        .accuracy()
+        .map(|a| a.length().mm())
+        .filter(|&a| a > 0.0)
+        .unwrap_or(zone);
+    let accuracy = Accuracy::new(Length::from_mm(bound))?;
+    let mut own = Budget::new(budget.remaining());
+    let found = recognize_kinds(
+        face.surface(),
+        &over,
+        accuracy,
+        RecognizeKinds::Plane,
+        &mut own,
+        stop,
+    );
+    // A share is at most what is left, so this charge fits.
+    let _ = budget.charge(own.used().min(budget.remaining()));
+    // No plane proved (none within the bound, or the recognition refused): not flat.
+    match found {
+        Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
+        _ => None,
+    }
+}
+
+/// The box enclosing the points of `surface` over `uv` charted on the plane `plane` (their
+/// orthogonal projections' coordinates along its frame's axes); `uv` itself where `surface`
+/// is that plane. `None` where it cannot be enclosed.
+fn plane_box(surface: &Surface, plane: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    let Surface::Plane(p) = plane else {
+        return None;
+    };
+    if matches!(surface, Surface::Plane(_)) {
+        return Some(uv);
+    }
+    let frame = p.frame();
+    let o = frame.origin();
+    let range = |d: Vec3| {
+        let r = surface.along(d, uv)?.range;
+        let at = Ivl::from(d.x) * Ivl::from(o.x)
+            + Ivl::from(d.y) * Ivl::from(o.y)
+            + Ivl::from(d.z) * Ivl::from(o.z);
+        let r = r - at;
+        r.is_finite().then_some(r)
+    };
+    let (x, y) = (range(frame.x().as_vec())?, range(frame.y().as_vec())?);
+    Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)
+}
+
+/// The closed form of two faces each a plane or proved flat ([`flat`]), asked of their planes
+/// over their boxes charted there ([`plane_box`]), where it is that they are one plane, with
+/// the two planes it is charted on; `None` for any other pair or answer (module doc, "Flat
+/// faces as their planes"). `flats` keeps each NURBS face's [`flat`] for the pairs after.
+#[allow(clippy::too_many_arguments)]
+fn flat_coincident(
+    [(a, ea), (b, eb)]: [(Face<'_>, Extent2d); 2],
+    zone: f64,
+    reach: [Accuracy; 2],
+    res: Resolution,
+    flats: &mut BTreeMap<FaceId, Option<Surface>>,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Intersection, [Surface; 2])> {
+    let mut plane_of = |f: Face<'_>, budget: &mut Budget| match f.surface() {
+        Surface::Nurbs(_) => flats
+            .entry(f.id())
+            .or_insert_with(|| flat(f, zone, stop, budget))
+            .clone(),
+        _ => flat(f, zone, stop, budget),
+    };
+    let pa = plane_of(a, budget)?;
+    let pb = plane_of(b, budget)?;
+    let ba = plane_box(a.surface(), &pa, ea)?;
+    let bb = plane_box(b.surface(), &pb, eb)?;
+    match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
+        Closed::Solved(x @ Intersection::Coincident(_)) => Some((x, [pa, pb])),
+        _ => None,
+    }
 }
 
 /// The largest record of the rim edges and vertices of either face that may lie where the
@@ -755,6 +889,7 @@ fn pair(
     b: Face<'_>,
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
+    flats: &mut BTreeMap<FaceId, Option<Surface>>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -810,6 +945,8 @@ fn pair(
     let mut slow_edges: Vec<EdgeId> = Vec::new();
     // The first shared edge whose fold ties (module doc, "Tied folds on one surface").
     let mut tied: Option<EdgeId> = None;
+    // Whether a shared edge is a smooth joint (module doc, "Flat faces as their planes").
+    let mut smooth_joint = false;
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -825,6 +962,7 @@ fn pair(
         match read {
             Some(Fold::Apart { smooth }) => {
                 apart = true;
+                smooth_joint |= smooth;
                 if smooth {
                     slow = true;
                     slow_edges.push(e);
@@ -906,8 +1044,28 @@ fn pair(
         out.undecided.push(open(Why::Exhausted));
         return Ok(());
     }
+    // Two faces each a plane or a NURBS face proved flat, meeting at a smooth joint (module
+    // doc, "Flat faces as their planes"): asked of the closed forms as their planes, and
+    // taken only where that answer is that they are one plane. Decided from the geometry
+    // before anything is asked; any other answer leaves the pair to be asked as before.
+    // perf: one plane recognition per NURBS face in such a pair (kept for its other pairs),
+    // and one closed form a pair, in place of the joint's trace where they are one plane.
+    let flat_one =
+        if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
+            let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+            flat_coincident([(a, ea), (b, eb)], zone, reach, res, flats, stop, budget)
+        } else {
+            None
+        };
+    // The surfaces the closed form's pieces are charted on: the faces' own, or their planes.
+    let charted_on: [&Surface; 2] = match &flat_one {
+        Some((_, [pa, pb])) => [pa, pb],
+        None => [a.surface(), b.surface()],
+    };
     let closed = if proved_one.is_some() {
         proved_one
+    } else if let Some((x, _)) = &flat_one {
+        Some(x.clone())
     } else if asks_closed_forms(a.surface(), b.surface()) {
         // The closed forms read the same reach: the intersector's tolerance is the largest
         // of the resolution and the accuracies it is given, so both are given as the reach.
@@ -1317,8 +1475,7 @@ fn pair(
                     return Ok(());
                 }
             }
-            let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
-            match t {
+            match general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop) {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(mut t) => {
@@ -1382,9 +1539,9 @@ fn pair(
             t.points.extend(points.iter().map(|p| (p.point, 0.0)));
         }
         if let Some(Intersection::Coincident(pieces)) = &closed {
-            for o in pieces.iter().filter(|o| !o.has_width(a.surface(), allowed)) {
-                t.points
-                    .extend(o.on_a.iter().map(|&q| (a.surface().point(q), 0.0)));
+            let [on, _] = charted_on;
+            for o in pieces.iter().filter(|o| !o.has_width(on, allowed)) {
+                t.points.extend(o.on_a.iter().map(|&q| (on.point(q), 0.0)));
             }
         }
         for tr in &traced {
@@ -1469,7 +1626,7 @@ fn pair(
         // closed form's piece of no width (two extrusions of one circle meeting end to end
         // along a ruling, PF2021) is a touch.
         Some(Intersection::Coincident(pieces)) => {
-            coincident = pieces.iter().any(|o| o.has_width(a.surface(), allowed));
+            coincident = pieces.iter().any(|o| o.has_width(charted_on[0], allowed));
         }
         _ => {}
     }
@@ -6322,5 +6479,120 @@ mod tests {
                 "{n} items: {got:?}"
             );
         }
+    }
+    /// Two rectangles of the plane `z = 0` side by side, sharing the edge `x = 5` (an open
+    /// sheet), each rewritten as the NURBS image of its plane over its box, the same uv.
+    fn flat_sheet() -> (Brep, [FaceId; 2]) {
+        use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexId, VertexRecord};
+        use scx_curve::{Curve, Line};
+        use scx_num::frame::Sense;
+        use scx_surface::Plane;
+        let doc = Document::default();
+        let mut d = scx_brep::Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let v: Vec<VertexId> = [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 3.0], [5.0, 3.0]]
+            .into_iter()
+            .chain([[0.0, 3.0]])
+            .map(|[x, y]| {
+                d.add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
+                    .unwrap()
+            })
+            .collect();
+        let mut line = |a: usize, b: usize| {
+            let (p, q) = (
+                d.vertex(v[a]).unwrap().point(),
+                d.vertex(v[b]).unwrap().point(),
+            );
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            d.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap()
+        };
+        let (e01, e14, e45, e50) = (line(0, 1), line(1, 4), line(4, 5), line(5, 0));
+        let (e12, e23, e34) = (line(1, 2), line(2, 3), line(3, 4));
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let f = Sense::Forward;
+        let mut ids = Vec::new();
+        for uses in [
+            vec![(e01, f), (e14, f), (e45, f), (e50, f)],
+            vec![(e12, f), (e23, f), (e34, f), (e14, Sense::Reversed)],
+        ] {
+            let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+            let rec = FaceRecord::new(plane.clone(), [shell, shell], loops);
+            ids.push(d.add_face(rec).unwrap());
+        }
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut d = body.clone().into_draft();
+        for &id in &ids {
+            let face = body.face(id).unwrap();
+            let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+            d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        }
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        (body, [ids[0], ids[1]])
+    }
+
+    /// Row PF2832: two flat NURBS faces across a smooth joint are read as their planes, which
+    /// the closed forms prove one plane, and the pair is clean by the coincident rule with
+    /// nothing undecided. A NURBS face that is no plane (a cylinder's side) is not flat.
+    #[test]
+    fn flat_nurbs_faces_across_a_smooth_joint_are_one_plane() {
+        let (body, [a, b]) = flat_sheet();
+        let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+        let zone = body.resolution().zone().mm();
+        let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+        assert!(matches!(
+            flat(fa, zone, &stop, &mut budget),
+            Some(Surface::Plane(_))
+        ));
+        let reach = [Accuracy::new(Length::from_mm(1e-5)).unwrap(); 2];
+        let boxes = [fa.uv_box().unwrap(), fb.uv_box().unwrap()];
+        let got = flat_coincident(
+            [(fa, boxes[0]), (fb, boxes[1])],
+            zone,
+            reach,
+            body.resolution(),
+            &mut BTreeMap::new(),
+            &stop,
+            &mut budget,
+        );
+        assert!(
+            matches!(got, Some((Intersection::Coincident(_), _))),
+            "{got:?}"
+        );
+        let doc = Document::with_resolution(body.resolution());
+        let (settings, mut scratch) = (
+            scx_brep::op::Settings::new(),
+            scx_brep::op::Scratch::default(),
+        );
+        let mut cx =
+            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let found = crate::faces_cross(&body, &mut cx).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        // A cylinder's side as its NURBS image: no plane.
+        let made = scx_testkit::bodies::made::cylinder(
+            &Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(1.0),
+            Length::from_mm(2.0),
+            &doc,
+        )
+        .unwrap();
+        let side = made
+            .body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let image = side.surface().to_nurbs(&side.uv_box().unwrap()).unwrap();
+        let mut d = made.body.clone().into_draft();
+        d.face_mut(side.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let side = body.face(side.id()).unwrap();
+        assert!(flat(side, zone, &stop, &mut budget).is_none());
     }
 }
