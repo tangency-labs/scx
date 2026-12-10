@@ -80220,6 +80220,16 @@ sampled: none new (band_cut's existing `BandCutSections` tag covers the sections
   collapsed side from the previous use's end to the next use's start, interval [0, 1]), the
   sheet finished with every check on main and recorded again. Only those use lines and the
   record header's version change. Every stitch test reads the same counts.
+- **Replace (scx-local).** The pin's net pyramid (LO15 gen0091, gen0044) jumps along each
+  side's pole; in scx each net side carries its pole edge. `replace` drops a pole edge whose
+  faces all take planes (`pole_flattens`: a kept net continued as its plane, or a replaced face
+  given one; a plane has no pole), and `continue_planes` no longer reads a pole's collapsed edge
+  (the face's alone) as a seam. Both pyramid tests build at their truth, as before.
+- **Imports.** A pin-shaped body (pole jump, no pole edge) read by scx-import-sc or scx-step gets
+  its pole edge before `finish`: the writer names the joint `PoleNeedsEdge` and both readers
+  insert a collapsed edge there whatever the surface (scx-step test
+  `nurbs::an_open_nets_pole_read_without_its_edge_gets_one`). scx-repair takes built bodies.
+  The scx-repair cusps fixture `pole_sheet` was built in the pin's shape and now has its pole edge.
 - Tests: scx-brep `check::geometry::a_jump_along_a_nets_collapsed_side_is_open`,
   `finish::a_pole_used_as_a_point_on_a_nets_collapsed_side_is_open` (the pre-PF2699 sheet by
   hand: iso_sheet's Duffy sheet with its pole use set to a point; refused LoopOpenInUv; the
