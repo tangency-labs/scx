@@ -15,7 +15,21 @@
 //! tolerances. The pieces join with one derivative (each inner break is a knot four times),
 //! so the fit is one clamped quintic B-spline. It is then refitted on fewer of its knots by
 //! [`scx_nurbs::fit::fit_shared_knots`]. Every knot of `B` is held four times there,
-//! because `O` is only once differentiable at a cubic's knot (`O''` takes `B'''`).
+//! because `O` is at most once differentiable at a cubic's knot (`O''` takes `B'''`).
+//!
+//! **A knot where `B` is not twice differentiable** (row `PF2635`). `O' = B' (1 + d kappa)`
+//! takes `B''` through the curvature, so where `B` is tangent-continuous (C1, or only G1)
+//! but its curvature jumps, `O'` jumps in length at the knot: `O` is only tangent-continuous
+//! there, and two Hermite pieces joined with one derivative are off by the jump. Dropping the
+//! joint point `P` puts the B-spline's point there at `J = (h_r L4 + h_l R1) / (h_l + h_r)`,
+//! from the two pieces' inner neighbours `L4 = P - h_l O'_l / 5` and `R1 = P + h_r O'_r / 5`;
+//! the B-spline is then the one with `P` kept (the knot five times) plus `(J - P) N(t)` for a
+//! basis function `0 <= N <= 1`, so it moves by at most `|J - P|`. A joint is dropped only
+//! where that move and the two pieces' proved bounds stay within the tolerance; elsewhere `P`
+//! is kept and the knot is five times (the pieces meet in a point, tangent but of two
+//! speeds). Where `O` is once differentiable `J - P` is rounding, so the joint drops as before.
+//! The refit holds such a knot as often as the dense fit has it. The pin's
+//! `hermite_offset` drops every joint, so it has no fit of such a profile.
 //!
 //! # The certificate
 //!
@@ -552,14 +566,14 @@ fn hermite_offset(
     tol: f64,
     budget: &mut Budget,
 ) -> Result<OffsetFit, NoFit> {
-    let mut out: Vec<(f64, f64, Vec<P2>)> = Vec::new();
+    let mut out: Vec<(f64, f64, Vec<P2>, f64)> = Vec::new();
     for pc in pieces {
         if pc.b.partial_cmp(&pc.a) != Some(core::cmp::Ordering::Greater) {
             return Err(NoFit::Refused(Refusal::Profile));
         }
         // a stack of sub-spans of this piece, in its own [0, 1], the left half on top
         let mut todo: Vec<(f64, f64)> = vec![(0.0, 1.0)];
-        let mut done: Vec<(f64, f64, Vec<P2>)> = Vec::new();
+        let mut done: Vec<(f64, f64, Vec<P2>, f64)> = Vec::new();
         while let Some((u0, u1)) = todo.pop() {
             if out.len() + done.len() + todo.len() > MAX_OFFSET_SPANS {
                 return Err(NoFit::Refused(Refusal::Spans));
@@ -570,7 +584,7 @@ fn hermite_offset(
             let b = pc.a + u1 * (pc.b - pc.a);
             let fz = hermite(&bz, a, b, d).ok_or(NoFit::Refused(Refusal::Folds))?;
             match piece_bound(&bz, &fz, d, tol, 0, SEARCH_SPLITS) {
-                Some(e) if e <= tol => done.push((a, b, fz)),
+                Some(e) if e <= tol => done.push((a, b, fz, e)),
                 _ => {
                     let m = 0.5 * (u0 + u1);
                     if !(m > u0 && m < u1) {
@@ -584,18 +598,29 @@ fn hermite_offset(
         out.extend(done);
     }
     out.sort_by(|x, y| x.0.total_cmp(&y.0));
-    // each inner breakpoint a knot FIT_DEGREE - 1 times (the joint point dropped: both
-    // Hermite pieces take O' at the joint)
+    // each inner breakpoint a knot FIT_DEGREE - 1 times, the joint point dropped (both
+    // Hermite pieces take O' at the joint), unless O' jumps there by more than the tolerance
+    // leaves: then the joint is kept and the knot is FIT_DEGREE times (module docs)
     let first = out.first().ok_or(NoFit::Refused(Refusal::Profile))?;
     let mut knots = vec![first.0; FIT_DEGREE + 1];
     let mut points = vec![*first.2.first().ok_or(NoFit::Refused(Refusal::Profile))?];
-    for (i, (_, b, fz)) in out.iter().enumerate() {
+    for (i, (a, b, fz, e)) in out.iter().enumerate() {
         points.extend(fz.iter().skip(1).take(FIT_DEGREE - 1));
-        if i + 1 == out.len() {
-            points.push(*fz.last().ok_or(NoFit::Refused(Refusal::Profile))?);
-            knots.extend(core::iter::repeat_n(*b, FIT_DEGREE + 1));
-        } else {
-            knots.extend(core::iter::repeat_n(*b, FIT_DEGREE - 1));
+        let joint = *fz.last().ok_or(NoFit::Refused(Refusal::Profile))?;
+        match out.get(i + 1) {
+            None => {
+                points.push(joint);
+                knots.extend(core::iter::repeat_n(*b, FIT_DEGREE + 1));
+            }
+            Some((_, nb, nz, ne)) => {
+                let drop = joint_move(fz, b - a, nz, nb - b).is_some_and(|m| e.max(*ne) + m <= tol);
+                if drop {
+                    knots.extend(core::iter::repeat_n(*b, FIT_DEGREE - 1));
+                } else {
+                    points.push(joint);
+                    knots.extend(core::iter::repeat_n(*b, FIT_DEGREE));
+                }
+            }
         }
     }
     let curve = KnotVector::new(FIT_DEGREE, knots)
@@ -609,6 +634,18 @@ fn hermite_offset(
     })
 }
 
+/// How far the B-spline's point at the joint of the Hermite pieces `l` (span `hl`) and `r`
+/// (span `hr`) moves from their joint when the joint is dropped (module docs): `|J - P|`,
+/// `J = (hr L4 + hl R1) / (hl + hr)`, `P` the left piece's end. `None` for pieces not
+/// quintic or a sum not finite.
+fn joint_move(l: &[P2], hl: f64, r: &[P2], hr: f64) -> Option<f64> {
+    let (&p, &l4, &r1) = (l.get(FIT_DEGREE)?, l.get(FIT_DEGREE - 1)?, r.get(1)?);
+    let w = hl + hr;
+    let j = [(hr * l4[0] + hl * r1[0]) / w, (hr * l4[1] + hl * r1[1]) / w];
+    let m = hypot(j[0] - p[0], j[1] - p[1]);
+    m.is_finite().then_some(m)
+}
+
 /// The dense fit refitted on fewer of its knots with the refit's budget `budget` against it
 /// (the pin's `coarsened_at`): kept only with fewer control points, every profile knot among
 /// its knots, and proved within `tol` of the exact offset.
@@ -620,12 +657,18 @@ fn coarsened(
     budget: f64,
 ) -> Option<OffsetFit> {
     let profile_knots: Vec<f64> = pieces.iter().skip(1).map(|p| p.a).collect();
-    // (the offset is once differentiable there: O'' takes the profile's B''')
+    // (the offset is at most once differentiable there: O'' takes the profile's B'''; where
+    // the dense fit kept the joint, only tangent-continuous, so held as often as it has it)
     let held: Vec<HeldKnot> = profile_knots
         .iter()
         .map(|&at| HeldKnot {
             at,
-            multiplicity: dense.curve.degree().saturating_sub(1).max(1),
+            multiplicity: dense
+                .curve
+                .knot_vector()
+                .multiplicity(at)
+                .max(dense.curve.degree().saturating_sub(1))
+                .max(1),
         })
         .collect();
     let fit = fit_shared_knots(core::slice::from_ref(&dense.curve), &[budget], &held, true).ok()?;
@@ -751,6 +794,55 @@ mod tests {
             let b = eval(&pcs[0].cps, t);
             assert!(hypot(a[0] - b[0], a[1] - b[1]) < 1.0e-12);
         }
+    }
+
+    /// Row PF2635: a profile tangent-continuous at its knot (one derivative there) but with
+    /// its curvature jumping, so the offset's speed jumps there. Both fits are within their
+    /// bound of the exact offset (sampled at the same parameter on each side), the knot kept
+    /// five times (the pieces meet tangent, of two speeds); before, the pieces were joined
+    /// with one derivative and the fit was not proved.
+    #[test]
+    fn a_profile_whose_curvature_jumps_at_a_knot_is_fitted_tangent_there() {
+        // C1 at t = 1 (the legs [10, 0] either side), curvature 0 on the left, not on the right
+        let pcs = vec![
+            Piece {
+                a: 0.0,
+                b: 1.0,
+                cps: vec![[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 0.0]],
+            },
+            Piece {
+                a: 1.0,
+                b: 2.0,
+                cps: vec![[30.0, 0.0], [40.0, 0.0], [50.0, 5.0], [55.0, 15.0]],
+            },
+        ];
+        for d in [2.0, -2.0] {
+            let dense = fit_dense(&pcs, d, 1.0e-6, &mut Budget::unlimited()).unwrap();
+            let fit = fit_offset(&pcs, d, 1.0e-6, &mut Budget::unlimited()).unwrap();
+            for f in [&dense, &fit] {
+                assert!(f.bound <= 1.0e-6);
+                assert_eq!(f.curve.knot_vector().multiplicity(1.0), FIT_DEGREE);
+                let mut worst = 0.0_f64;
+                for (pc, side) in pcs.iter().zip([Approach::Below, Approach::Above]) {
+                    for i in 0..=200 {
+                        let t = f64::from(i) / 200.0;
+                        let q = f.curve.point(pc.a + t, side).unwrap();
+                        let b = eval(&pc.cps, t);
+                        let v = eval(&hodograph(&pc.cps), t);
+                        let len = hypot(v[0], v[1]);
+                        let o = [b[0] + d * v[1] / len, b[1] - d * v[0] / len];
+                        worst = worst.max(hypot(q[0] - o[0], q[1] - o[1]));
+                    }
+                }
+                assert!(worst <= f.bound, "sampled {worst} over {}", f.bound);
+            }
+        }
+        // its left piece made to match the right's second derivative at the knot: the
+        // offset is once differentiable there and the joint drops, as before
+        let mut c2 = pcs;
+        c2[0].cps = vec![[0.0, 5.0], [10.0, 5.0], [20.0, 0.0], [30.0, 0.0]];
+        let fit = fit_dense(&c2, 2.0, 1.0e-6, &mut Budget::unlimited()).unwrap();
+        assert_eq!(fit.curve.knot_vector().multiplicity(1.0), FIT_DEGREE - 1);
     }
 
     /// The certificate of a piece moved off the offset is the move, to within its slack:

@@ -574,12 +574,11 @@ impl Rules for FieldRules<'_> {
     /// the same surfaces' field, its rounding of the square's size. The net is the
     /// surface's over the square, within its own `delta` of it, as a piece's is; its exact
     /// band is [`Bounds::exact_over`] that `delta` (row PF2450).
-    fn about(&self, cell: &Cell<'_, Self>, q: &Square) -> Option<Remade> {
+    fn about(&self, _cell: &Cell<'_, Self>, uv: &Extent2d) -> Option<Remade> {
         if !self.plain {
             return None;
         }
-        let uv = cell.square_uv(q)?;
-        let net = Net::of(self.ns, &uv)?;
+        let net = Net::of(self.ns, uv)?;
         let w = net.w.eval(0.5, 0.5);
         let p = net.h.each_ref().map(|h| h.eval(0.5, 0.5) / w);
         let g = self.form.field_about(&net, p)?;

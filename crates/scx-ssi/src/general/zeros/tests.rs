@@ -757,3 +757,52 @@ fn a_zero_leaving_the_rim_at_a_corner_of_no_saddle_is_split_to_its_node() {
         );
     }
 }
+
+/// `ka (s - a)^2 + kb (t - b)^2` on the unit square, degree two each way, exact: the
+/// Bernstein coefficients of `(s - a)^2` are `a^2`, `a^2 - a`, `(1 - a)^2`.
+fn quadric(ka: f64, a: f64, kb: f64, b: f64) -> Bounded {
+    let sq = |x: f64| [x * x, x * x - x, (1.0 - x) * (1.0 - x)];
+    let (pa, pb) = (sq(a), sq(b));
+    let c = (0..9)
+        .map(|k| ka * pa[k / 3] + kb * pb[k % 3])
+        .collect::<Vec<_>>();
+    Bounded::exact(Bernstein2::new(2, 2, c).unwrap())
+}
+
+/// [`saddle_in`] of `f` over its unit square.
+fn proves_a_node(f: &Bounded) -> bool {
+    let (fs, ft) = (f.deriv_u(), f.deriv_v());
+    let hess = [
+        range(&fs.deriv_u()),
+        range(&fs.deriv_v()),
+        range(&ft.deriv_v()),
+    ];
+    saddle_in(hess, [point(&fs, [0.5, 0.5]), point(&ft, [0.5, 0.5])])
+}
+
+/// Row PF2621 (ruled 12-10): a node group reads its ring only where its field proves one
+/// non-degenerate saddle in its box. The closed forms: the saddle `(s - a)^2 - 4 (t - b)^2`
+/// with its critical point `(a, b)` inside the square is proved, wherever in it, and at its
+/// rounding's scale (the hyperbola's field near 1e-15); outside the square, or a minimum,
+/// or a tangent band (`(s - a)^2`, its Hessian singular, its gradient zero all along
+/// `s = a`), or a saddle whose curvature one way is within its rounding, is not.
+#[test]
+fn a_node_group_proves_only_a_non_degenerate_saddle_inside_its_box() {
+    for (a, b) in [(0.5, 0.5), (0.1, 0.8), (0.97, 0.03)] {
+        assert!(proves_a_node(&quadric(1.0, a, -4.0, b)), "{a} {b}");
+        assert!(proves_a_node(&quadric(1e-15, a, -4e-15, b)), "{a} {b}");
+    }
+    for (a, b) in [(1.3, 0.5), (0.5, -0.01), (-2.0, 3.0)] {
+        assert!(!proves_a_node(&quadric(1.0, a, -4.0, b)), "{a} {b}");
+    }
+    assert!(!proves_a_node(&quadric(1.0, 0.5, 4.0, 0.5)), "a minimum");
+    assert!(
+        !proves_a_node(&quadric(1.0, 0.5, 0.0, 0.5)),
+        "a tangent band"
+    );
+    let within = Bounded {
+        err: 1e-20,
+        ..quadric(1.0, 0.5, -1e-30, 0.5)
+    };
+    assert!(!proves_a_node(&within), "a saddle within its rounding");
+}
