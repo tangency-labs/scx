@@ -175,7 +175,8 @@ fn generator_reach(g: &Generator, range: Extent1d) -> Option<Extent1d> {
             (room > 0.0).then(|| range.expanded(room)).flatten()
         }
         Generator::Nurbs(c) if !curve_closes(c) => range.expanded_relative(by_degree(c.degree())),
-        Generator::Nurbs(_) => None,
+        // a meridian section is held over its stretch only
+        Generator::Nurbs(_) | Generator::Meridian { .. } => None,
     }
 }
 

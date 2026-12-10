@@ -844,8 +844,12 @@ fn rig_307_touch_line_copies_open_as_edges_of_four_fins() {
 /// intersector (`Unresolved`), the other still as procedural.
 /// PF2404: a smooth joint whose pcurve slants across a box side past the allowance is tubed
 /// where a face is procedural, so the other pair is banded and asked as nets too: refused by
-/// the intersector (`Unresolved`) as well, at the same corner (57, 35, 20). Both stay
-/// undecided.
+/// the intersector (`Unresolved`) as well, at the same corner (57, 35, 20).
+/// PF2643: both pairs (faces 6 and 7 against face 10) are decided at that corner by the
+/// corner pole read (`scx-check` `cross::corner`, a pole face read past its band on its own
+/// chart; with main's `corner.rs` both are refused again), so neither is refused. The body
+/// is Solid with no findings. As a sanity check, not a proof: a mesh scan of all 55 face
+/// pairs at chords 0.02 and 0.005 mm finds no crossing.
 #[test]
 fn rig_021_blend_faces_are_asked_as_their_nets() {
     let (found, refused) = call_then_cross(
@@ -860,16 +864,7 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
         "{:?}",
         found.undecided
     );
-    assert_eq!(refused.len(), 2, "{refused:?}");
-    let procedural = refused
-        .iter()
-        .filter(|c| matches!(c, scx_ssi::SsiError::Procedural { .. }))
-        .count();
-    let unresolved = refused
-        .iter()
-        .filter(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. }))
-        .count();
-    assert_eq!((procedural, unresolved), (0, 2), "{refused:?}");
+    assert_eq!(refused.len(), 0, "{refused:?}");
 }
 
 /// PF1579: 1207's r0.5 round of the bar's top edge after the boss arc round (recorded `b17`,

@@ -843,3 +843,51 @@ fn between_planes_held_setbacks_are_the_offsets_chamfer() {
         }
     }
 }
+
+/// Row `PF2639`: a run's bound held at a spine parameter is over the spans that hold it
+/// alone, both rails, so a loose span elsewhere on the run does not widen it; past every
+/// span it is `None`. At a span's middle only that span holds `t`.
+#[test]
+fn a_runs_bound_held_at_t_is_the_spans_that_hold_it() {
+    let (body, rim, _) = tilted_bar();
+    let chain = Chain::new(&body, &[rim]).unwrap();
+    let got = trace(
+        &body,
+        &chain,
+        &Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        Section::Chord,
+        mm(1e-4),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let run = &got.runs()[0];
+    assert!(!run.closed_form() && !run.spans().is_empty());
+    for s in run.spans() {
+        let [lo, hi] = s.t();
+        let mid = 0.5 * (lo + hi);
+        let alone = run
+            .spans()
+            .iter()
+            .filter(|o| o.t()[0] <= mid && mid <= o.t()[1])
+            .count();
+        if alone == 1 {
+            assert_eq!(run.bound_held(mid), Some(s.bound()[0].max(s.bound()[1])));
+        }
+        for t in [lo, mid, hi] {
+            assert_eq!(run.bound_held(t), Some(run.bound_at(t)), "t {t}");
+        }
+    }
+    let first = run
+        .spans()
+        .iter()
+        .map(|s| s.t()[0])
+        .fold(f64::INFINITY, f64::min);
+    let last = run
+        .spans()
+        .iter()
+        .map(|s| s.t()[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(run.bound_held(first - 1.0), None);
+    assert_eq!(run.bound_held(last + 1.0), None);
+}

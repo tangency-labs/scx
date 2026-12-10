@@ -278,7 +278,7 @@ impl Revolution {
                 }
             }
             Generator::Nurbs(n) => nurbs_circle(&n)?,
-            Generator::Line { .. } => return None,
+            Generator::Line { .. } | Generator::Meridian { .. } => return None,
         };
         let (c, a, b) = (g.centre, g.a, g.b);
         let minor = (0.5 * (a.length_squared() + b.length_squared())).sqrt();

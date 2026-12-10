@@ -955,6 +955,7 @@ impl CurveFn<3> for Meridian<'_> {
 fn breaks(profile: &Profile, range: Extent1d) -> Vec<f64> {
     match &profile.shape {
         super::Shape::Nurbs(n) => n.knots().to_vec(),
+        super::Shape::Meridian(m) => m.knots(),
         // its ends and the quarter points between (a part arc's ends are not quarters, PF1758)
         super::Shape::Closed(super::Closed::Conic { .. }) => {
             let (lo, hi) = (range.min(), range.max());

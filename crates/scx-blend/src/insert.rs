@@ -6760,6 +6760,7 @@ fn once_routed(
         rolls: &rolls,
         cleared: Cleared::default(),
         reach,
+        tol,
         res,
         caps: &caps,
         verts: Vec::new(),
@@ -7512,6 +7513,34 @@ struct NewVertex {
     id: VertexId,
     point: Point3,
     faces: Vec<FaceId>,
+    /// The reach of the rail end it was made for, where that is known
+    /// ([`Reach::Local`]); `None` for a vertex made by any other use, which keeps the
+    /// insert's whole reach.
+    local: Option<f64>,
+}
+
+/// How far from a new vertex a point may be and still be that vertex (row `PF2639`).
+#[derive(Debug, Clone, Copy)]
+enum Reach {
+    /// One distance against every vertex: the insert's whole reach, or a caller's own.
+    Wide(f64),
+    /// A rail end's reach from its run's bound there ([`Insert::end_reach`]). Against a
+    /// vertex made the same way the larger of the two holds; against any other vertex the
+    /// insert's whole reach does.
+    Local(f64),
+}
+
+impl Reach {
+    /// Whether a point `d` from new vertex `n` is that vertex: a wide reach against any
+    /// vertex; a local one against a vertex made locally (`n_local`) by the larger of the
+    /// two, against any other by the insert's `whole` reach.
+    fn holds(self, d: f64, n_local: Option<f64>, whole: f64) -> bool {
+        match (self, n_local) {
+            (Self::Wide(r), _) => d <= r,
+            (Self::Local(a), Some(b)) => d <= a.max(b),
+            (Self::Local(_), None) => d <= whole,
+        }
+    }
 }
 
 /// An end of a ridge (row `BL59`): its vertex, the vertex's new place, and each other edge
@@ -7561,8 +7590,12 @@ struct Insert<'a> {
     /// What the rolls cut before the rails were written (row `PF1871`): the far edges cut at
     /// open ends, and the pieces consumed.
     cleared: Cleared,
-    /// How far apart two ends may be and still be one vertex.
+    /// How far apart two ends may be and still be one vertex: over every run's spans
+    /// that meet its rails as built, the whole insert's (a rail end's own is
+    /// [`Insert::end_reach`]).
     reach: f64,
+    /// The tolerance the reach is made from ([`vertex_reach`]).
+    tol: f64,
     res: Resolution,
     /// The smooth vertices' caps.
     caps: &'a [Cap],
@@ -8187,7 +8220,7 @@ impl Insert<'_> {
                                 *vertex,
                                 crest.point,
                                 Some(crest.support),
-                                crest.reach.min(self.reach),
+                                Reach::Wide(crest.reach.min(self.reach)),
                             )?;
                             if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
                                 && !n.faces.contains(face)
@@ -8296,6 +8329,7 @@ impl Insert<'_> {
                 id: c.vertex,
                 point: c.point,
                 faces: vec![c.off],
+                local: None,
             });
         }
         let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _, _)| c.0 == v);
@@ -8942,10 +8976,22 @@ impl Insert<'_> {
                     *unproved = found.unproved;
                 }
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
-                let first = self.vertex_at(ends[0], r.curve().point(over.min()), Some(r.face()))?;
+                // row PF2639: each end and cut of the rail is told apart from other new
+                // vertices by its run's bound there, not by the worst span of any run
+                let first = self.vertex_within(
+                    ends[0],
+                    r.curve().point(over.min()),
+                    Some(r.face()),
+                    self.end_reach(chain, f, r, over.min(), is_piece),
+                )?;
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (Cut { t, gap, proved }, v) in cuts {
-                    let id = self.vertex_at(v, r.curve().point(t), Some(r.face()))?;
+                    let id = self.vertex_within(
+                        v,
+                        r.curve().point(t),
+                        Some(r.face()),
+                        self.end_reach(chain, f, r, t, is_piece),
+                    )?;
                     if !proved {
                         self.owe(id, gap, Owed::RailEnd);
                     }
@@ -8985,7 +9031,12 @@ impl Insert<'_> {
                         knots.push((t, id));
                     }
                 }
-                let last = self.vertex_at(ends[1], r.curve().point(over.max()), Some(r.face()))?;
+                let last = self.vertex_within(
+                    ends[1],
+                    r.curve().point(over.max()),
+                    Some(r.face()),
+                    self.end_reach(chain, f, r, over.max(), is_piece),
+                )?;
                 knots.push((over.max(), last));
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
                     if unproved {
@@ -9782,6 +9833,30 @@ impl Insert<'_> {
             .ok_or(bad)
     }
 
+    /// Row `PF2639`: the reach of rail `r` of face `f` (of chain `chain`) at spine parameter
+    /// `t`: [`vertex_reach`] from its run's bound over the spans that hold `t`
+    /// ([`crate::Run::bound_held`]), or, for a roll-on's piece (row `BL47b`, traced apart
+    /// from the chain's runs), from the rail's own bound. Never wider than the insert's
+    /// whole reach; that whole reach where neither is known. Interior spans whose
+    /// certificates are loose (a procedural net's wide jets) no longer widen the reach at
+    /// every rail end of the insert, where it merged ends 1.7 mm apart.
+    fn end_reach(&self, chain: usize, f: &BlendFace, r: &FaceRail, t: f64, piece: bool) -> Reach {
+        let held = if piece {
+            r.bound()
+        } else {
+            self.plan
+                .chains()
+                .get(chain)
+                .and_then(crate::Planned::trace)
+                .and_then(|tr| tr.runs().iter().find(|run| run.edge() == f.edge()))
+                .and_then(|run| run.bound_held(t))
+        };
+        match held {
+            Some(b) if b.is_finite() => Reach::Local(vertex_reach(self.tol, b).min(self.reach)),
+            _ => Reach::Wide(self.reach),
+        }
+    }
+
     /// Whether `f` is a roll-on's piece past a seam (row `BL47b`): its seam end is at the
     /// join, not at its edge's own vertex there (the run before the seam ends at its own).
     fn is_piece(&self, f: &BlendFace) -> bool {
@@ -10429,6 +10504,7 @@ impl Insert<'_> {
                     id: v,
                     point: p,
                     faces: vec![r.face()],
+                    local: None,
                 }),
             }
         }
@@ -10734,6 +10810,7 @@ impl Insert<'_> {
                     id,
                     point: p,
                     faces: Vec::new(),
+                    local: None,
                 });
                 id
             };
@@ -12126,6 +12203,7 @@ impl Insert<'_> {
                         id: far,
                         point,
                         faces: vec![s.face],
+                        local: None,
                     }),
                 }
             }
@@ -12156,7 +12234,7 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
-        self.vertex_within(at, p, face, self.reach)
+        self.vertex_within(at, p, face, Reach::Wide(self.reach))
     }
 
     /// [`Self::vertex_at`] telling points apart within `reach`.
@@ -12165,8 +12243,14 @@ impl Insert<'_> {
         at: VertexId,
         p: Point3,
         face: Option<FaceId>,
-        reach: f64,
+        reach: Reach,
     ) -> Result<VertexId, InsertError> {
+        let whole = self.reach;
+        let within = |n: &NewVertex, d: f64| reach.holds(d, n.local, whole);
+        let local = match reach {
+            Reach::Local(a) => Some(a),
+            Reach::Wide(_) => None,
+        };
         // a bridge's two vertices share its pole and its arc's ends (row PF102)
         let across = self
             .plan
@@ -12183,7 +12267,7 @@ impl Insert<'_> {
             .iter_mut()
             .filter(|n| n.at == at || n.at == across)
             .map(|n| ((n.point - p).length(), n))
-            .filter(|(d, _)| *d <= reach)
+            .filter(|(d, n)| within(n, *d))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, n)) = near {
             if let Some(f) = face
@@ -12205,8 +12289,9 @@ impl Insert<'_> {
             .verts
             .iter()
             .filter(|n| n.at != at && n.at != across)
-            .map(|n| ((n.point - p).length(), n.id, n.point))
-            .filter(|(d, ..)| *d <= reach)
+            .map(|n| ((n.point - p).length(), n))
+            .filter(|(d, n)| within(n, *d))
+            .map(|(d, n)| (d, n.id, n.point))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, id, point)) = other {
             self.pass_on(at, id);
@@ -12215,6 +12300,7 @@ impl Insert<'_> {
                 id,
                 point,
                 faces: face.into_iter().collect(),
+                local,
             });
             return Ok(id);
         }
@@ -12229,6 +12315,7 @@ impl Insert<'_> {
             id,
             point: p,
             faces: vec![face],
+            local,
         });
         Ok(id)
     }
@@ -14201,6 +14288,7 @@ impl Insert<'_> {
                         id: *id,
                         point: x.point(),
                         faces: on.clone(),
+                        local: None,
                     });
                 }
             }
@@ -16521,6 +16609,24 @@ pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF2639 (SolidCraft's sliver rim, face 24): a roll-on piece's crossing end and
+    /// join end, 1.70 mm apart, each with its run's bound there (1e-6 and 1e-11), stay two
+    /// vertices though the insert's whole reach (from the worst span of any run, 1.803) is
+    /// wider. A rail end still meets a vertex made by any other use within the whole reach,
+    /// and a wide reach (every other caller) holds against every vertex as before.
+    #[test]
+    fn a_rail_end_is_told_apart_by_its_own_reach() {
+        use super::Reach;
+        let (whole, d) = (1.803, 1.70);
+        let near = |b: f64| super::vertex_reach(1e-5, b);
+        assert!(!Reach::Local(near(1e-6)).holds(d, Some(near(1e-11)), whole));
+        assert!(!Reach::Local(near(1e-11)).holds(d, Some(near(1e-6)), whole));
+        assert!(Reach::Local(near(1e-6)).holds(d, None, whole));
+        assert!(Reach::Wide(whole).holds(d, Some(near(1e-11)), whole));
+        // the larger of the two local reaches holds between them
+        assert!(Reach::Local(near(1e-11)).holds(0.5 * near(1.0), Some(near(1.0)), whole));
+    }
 
     use super::{Budget, Curve, Extent1d, PieceRun, Point3, Stop, Vec3, carried, continued};
     use crate::{BlendAsk, Chamfer, Size};

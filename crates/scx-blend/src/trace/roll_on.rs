@@ -536,6 +536,25 @@ fn march_piece(
         .blend
         .rail_knot(&first, Approach::Above)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    // row PF2639: the piece is a trace from its first knot, so the trace's own route up front
+    // holds for it too: a certified march its box test holds far under the rails' own steps
+    // is the pin's sampled trace from that knot (row `BB1b`, [`Tracer::contracted`]).
+    // SolidCraft's sliver rim rolls onto a procedural blend net at its section's end (v = 1):
+    // the net's interval jet over the knot's probe box encloses no normal there, so the box
+    // test gives no step and the certified march would ask an empty first span
+    let (tracer, k0) = if tracer.contracted(&k0) {
+        let sampled = Tracer {
+            sampled: Some(Owed::TraceContraction),
+            ..tracer
+        };
+        budget.charge(1)?;
+        let k0 = sampled
+            .rail_knot(&first, Approach::Above)
+            .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+        (sampled, k0)
+    } else {
+        (tracer, k0)
+    };
     let leg = tracer.march(&k0, dir, limit, join, budget, stop)?;
     // the kept rail reaches the join (or the End's plane) on its face; the rolled-on rail
     // does too (a whole piece), or leaves its face first (a piece that rolls on again, row

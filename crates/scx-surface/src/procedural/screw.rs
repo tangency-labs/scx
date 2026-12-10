@@ -64,6 +64,11 @@ pub(crate) fn most_spans(width: f64) -> usize {
     MAX_SPANS_PER_TURN.saturating_mul(turns)
 }
 
+/// The rounding of an angle on the turn `[lo, hi]`: 64 roundings of its largest end.
+fn turn_slack(lo: f64, hi: f64) -> f64 {
+    64.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + 1.0)
+}
+
 /// The most terms of an alternating series.
 const SERIES_TERMS: u32 = 64;
 
@@ -699,18 +704,91 @@ impl Screw {
         law: Option<RadialLaw>,
         res: Resolution,
     ) -> Result<Self, ProceduralError> {
+        Self::within(origin, axis, pitch, turn, law, res.approx().mm(), &[])
+    }
+
+    /// The screw of [`Screw::new`] with no law, its stations holding the net within `goal`
+    /// (mm) and a station at each angle of `at` inside the turn (merged with one within the
+    /// turn's rounding of it): a wall whose edges end at those angles, as a meridian
+    /// section's arcs do, has its rows exact there. [`Screw::nearest_station`] finds them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Screw::new`]; [`ProceduralError::NotFinite`] for a goal not finite and positive.
+    pub fn breaking(
+        origin: Point3,
+        axis: Vec3,
+        pitch: f64,
+        turn: Extent1d,
+        goal: f64,
+        at: &[f64],
+    ) -> Result<Self, ProceduralError> {
+        if !(goal.is_finite() && goal > 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        Self::within(origin, axis, pitch, turn, None, goal, at)
+    }
+
+    /// The station nearest the angle `t`, where one lies within the turn's rounding of it.
+    #[must_use]
+    pub fn nearest_station(&self, t: f64) -> Option<usize> {
+        let slack = self.slack();
+        let i = self.stations.partition_point(|&s| s < t);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter(|&j| {
+                self.stations
+                    .get(j)
+                    .is_some_and(|&s| (s - t).abs() <= slack)
+            })
+            .min_by(|&a, &b| {
+                let d = |j: usize| {
+                    self.stations
+                        .get(j)
+                        .map_or(f64::INFINITY, |&s| (s - t).abs())
+                };
+                d(a).total_cmp(&d(b))
+            })
+    }
+
+    /// The rounding of an angle on this turn: breaks this near are one station.
+    fn slack(&self) -> f64 {
+        turn_slack(self.turn.min(), self.turn.max())
+    }
+
+    fn within(
+        origin: Point3,
+        axis: Vec3,
+        pitch: f64,
+        turn: Extent1d,
+        law: Option<RadialLaw>,
+        goal: f64,
+        at: &[f64],
+    ) -> Result<Self, ProceduralError> {
         let (lo, hi) = (turn.min(), turn.max());
         if !(lo.is_finite() && hi.is_finite()) || lo >= hi {
             return Err(ProceduralError::Range { min: lo, max: hi });
         }
         let s = Unstationed::new(origin, axis, pitch, law)?;
-        let goal = res.approx().mm();
         let most = most_spans(hi - lo);
         let mut breaks = vec![lo];
         if let Some(l) = &s.law {
             breaks.extend(l.angles.iter().copied().filter(|&a| lo < a && a < hi));
         }
         breaks.push(hi);
+        // the asked angles, each kept where no break lies within the turn's rounding of it
+        let slack = turn_slack(lo, hi);
+        let mut asked: Vec<f64> = at.to_vec();
+        asked.sort_by(f64::total_cmp);
+        for a in asked {
+            if a.is_finite() && breaks.iter().all(|&b| (a - b).abs() > slack) {
+                let i = breaks.partition_point(|&b| b < a);
+                if i > 0 && i < breaks.len() {
+                    breaks.insert(i, a);
+                }
+            }
+        }
         let mut stations = vec![lo];
         for w in breaks.windows(2) {
             let &[b0, b1] = w else { continue };
@@ -802,6 +880,13 @@ impl Screw {
         let sp = self.span(self.span_of(t, Approach::Above));
         let (m, a) = sp.middle_scale();
         m + 2.0 * fmath::atan(a * (t - m))
+    }
+
+    /// [`Self::turn_at`] enclosed in rounded intervals: the definition's angle at `t`.
+    #[must_use]
+    pub fn turn_over(&self, t: f64) -> Ivl {
+        self.span(self.span_of(t, Approach::Above))
+            .theta(Ivl::from(t))
     }
 
     /// The net's parameter at the definition's angle `theta`, the inverse of
@@ -1035,12 +1120,7 @@ impl Screw {
                 let b = if i >= last { f64::INFINITY } else { sp.t1 };
                 u.clip(a, b)
             };
-            let (t0, t1) = (T::lift(sp.t0), T::lift(sp.t1));
-            let half = T::lift(0.5);
-            let m = (t0 + t1) * half;
-            let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
-            let scale = s / c * T::lift(2.0) / (t1 - t0);
-            let theta = m + T::lift(2.0) * (scale * (uc - m)).atan();
+            let theta = sp.theta(uc);
             let q = self.place(
                 p,
                 theta,
@@ -1314,6 +1394,16 @@ impl Screw {
 }
 
 impl Span {
+    /// The definition's angle at the net's parameter `u` on this span, in any [`Trig`]
+    /// scalar: `m + 2 atan(a (u - m))`, `a = 2 tan(w / 4) / w`.
+    fn theta<T: Trig>(&self, u: T) -> T {
+        let (t0, t1) = (T::lift(self.t0), T::lift(self.t1));
+        let m = (t0 + t1) * T::lift(0.5);
+        let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
+        let scale = s / c * T::lift(2.0) / (t1 - t0);
+        m + T::lift(2.0) * (scale * (u - m)).atan()
+    }
+
     /// The middle and the `x` scale `2 tan(w / 4) / w`, in `f64`.
     pub(crate) fn middle_scale(&self) -> (f64, f64) {
         let w = self.t1 - self.t0;

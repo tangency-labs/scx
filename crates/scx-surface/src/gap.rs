@@ -1143,7 +1143,12 @@ impl<'a> Source<'a> {
                 }),
             },
             Self::Jet { curve, axes } => {
-                let j = curve.jet_over::<Ivl, 2>(t, Approach::Above);
+                // `C''` over a piece met with its centred form, as the NURBS gap fields take it
+                // (research 80, EC2d; PF2338): the basis form of a NURBS curve's `C''` over a
+                // piece far shorter than its span is as wide as its control points over the
+                // span squared, and the chord bound on the gap scales with it (SD242). A point
+                // is read as it is.
+                let j = nurbs::jet2_centred(curve, t);
                 let o = [
                     Ivl::from(axes.o.x),
                     Ivl::from(axes.o.y),
