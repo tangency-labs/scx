@@ -6305,13 +6305,15 @@ fn lying(
     let mut cuts = edge_points();
     // A closed curve's span may be read a period away from the edge's interval (stage 2
     // takes it in the face's surface box): each point is also a cut a whole number of
-    // periods away, where that falls in the span.
+    // periods away, where that falls in the span or at one of its ends (`at_end` below
+    // decides): a point an ulp past `pi` copied to `3 pi`, the end of a span read from
+    // `2 pi`, falls a rounding past it (PF2677: a stake's dome rim on its torus's base).
     if let Some(period) = curve.domain().period() {
         let shifted: Vec<(f64, usize)> = cuts
             .iter()
             .flat_map(|&(t, i)| {
-                let first = ((lo - t) / period).ceil();
-                let last = ((hi - t) / period).floor();
+                let first = ((lo - t) / period).ceil() - 1.0;
+                let last = ((hi - t) / period).floor() + 1.0;
                 (-PERIODS..=PERIODS)
                     .map(f64::from)
                     .filter(move |&n| n != 0.0 && n >= first && n <= last)

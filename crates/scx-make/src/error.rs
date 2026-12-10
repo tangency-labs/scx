@@ -225,6 +225,17 @@ pub enum Refusal {
         /// Its angle (radians).
         angle: f64,
     },
+    /// A sweep's profile, carried rigidly along a path that comes back near itself, is not
+    /// proved to keep clear of itself (PF2805): its sections near the fractions `first` and
+    /// `second` of the path are not proved apart by more than the resolution, so the swept
+    /// body may pass through itself (an oblique profile sticks out along the path past its
+    /// section, `sweep::clear`).
+    MeetsItself {
+        /// The earlier part's fraction of the path.
+        first: f64,
+        /// The later part's fraction of the path.
+        second: f64,
+    },
     /// A sweep's closed path carries the profile back turned: the transported profile is
     /// `off` mm from where it started (more than the resolution), so its ends do not meet
     /// without a twist law.
@@ -559,6 +570,7 @@ impl MakeError {
             Self::Refused(Refusal::ShortPiece { .. }) => "short_piece",
             Self::Refused(Refusal::ArcTurn { .. }) => "arc_turn",
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
+            Self::Refused(Refusal::MeetsItself { .. }) => "meets_itself",
             Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
@@ -752,6 +764,10 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::ArcTurn { piece, angle }) => write!(
                 f,
                 "path piece {piece}'s arc turns {angle} radians: the swept profile would meet itself"
+            ),
+            Self::Refused(Refusal::MeetsItself { first, second }) => write!(
+                f,
+                "the swept profile near the fractions {first} and {second} of the path is not proved clear of itself: the path comes back within its reach"
             ),
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
