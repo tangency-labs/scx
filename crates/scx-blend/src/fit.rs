@@ -37,6 +37,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Side;
 use scx_surface::{Surface, SurfaceError};
 
+use crate::TraceError;
 use crate::insert::{FitSite, InsertError};
 
 /// The basis of every fit named here: the pin's searches at stations, which a meeting
@@ -397,6 +398,7 @@ pub(crate) fn largest_size_on_its_faces(
                 }
             }
         }
+        let chained = side_chains(body, f, edge, &rail_ends)?;
         let mut seen: Vec<EdgeId> = Vec::new();
         for u in f.uses() {
             let e = u.edge();
@@ -404,8 +406,12 @@ pub(crate) fn largest_size_on_its_faces(
                 continue;
             }
             seen.push(e.id());
-            // a side edge at an end of the rail: the rail ends on it
-            if rail_ends.contains(&e.start().id()) || rail_ends.contains(&e.end().id()) {
+            // a side edge at an end of the rail, or one continuing it across a seam's
+            // vertex: the rail ends on it
+            if rail_ends.contains(&e.start().id())
+                || rail_ends.contains(&e.end().id())
+                || chained.contains(&e.id())
+            {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -446,6 +452,44 @@ pub(crate) fn largest_size_on_its_faces(
         }
     }
     Ok(found)
+}
+
+/// The edges of face `f` that continue a side edge at a rail's end (an edge of `f` other than
+/// the blended `edge` with a vertex in `rail_ends`) from its far end across seams' vertices
+/// ([`crate::chain::side_chain`], the pin's `side_edge_chain_to`, row `PF2610`). The side
+/// curve between the same two faces runs on there, split only by the seam of one of them
+/// (a torus groove's seam ending on the wall beside a rim's end), so the rail ends on those
+/// pieces as on the side edge itself, as it does where the curve is one edge. A side edge
+/// whose walk does not read is left out (its continuation is sized, as before the walk).
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+fn side_chains(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    edge: EdgeId,
+    rail_ends: &[VertexId],
+) -> Result<Vec<EdgeId>, InsertError> {
+    let mut chained = Vec::new();
+    for u in f.uses() {
+        let e = u.edge();
+        if e.id() == edge {
+            continue;
+        }
+        for v in e.ends() {
+            if !rail_ends.contains(&v) {
+                continue;
+            }
+            match crate::chain::side_chain(body, e.id(), v) {
+                Ok(steps) => chained.extend(steps.iter().map(|s| s.next)),
+                Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(chained)
 }
 
 /// The pin's `largest_round_reaching_its_face` (#18506): the largest radius of the ball that

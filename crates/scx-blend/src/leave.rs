@@ -554,9 +554,15 @@ fn leave_fenced(
                         Some(_) => None,
                         None => iso::iso(body, face_id, support.surface(), c),
                     };
-                    if form.is_none() && iso.is_none() {
-                        return Err(undecided);
-                    }
+                    // a plane support's spline edge: its fence swept along the plane's normal,
+                    // crossed by the NURBS system (row PF2631)
+                    let swept = match (&form, iso) {
+                        (None, None) => match fence::swept(support.surface(), c) {
+                            Some(s) => Some(s),
+                            None => return Err(undecided),
+                        },
+                        _ => None,
+                    };
                     // across a smooth seam, the double root the system cannot prove; or across
                     // a seam whose faces meet at a kink too slight for the system to prove
                     // its near-double root (a drafted wall's fit, only G0 across its knots, row
@@ -578,7 +584,25 @@ fn leave_fenced(
                         // them, as a cylinder's ruling and a torus's parallel are: this pass
                         // finds no crossing there, as with an analytic face's double root
                         (None, Some(_)) => continue,
-                        (None, None) => return Err(undecided),
+                        (None, None) => {
+                            let Some(swept) = &swept else {
+                                return Err(undecided);
+                            };
+                            if smooth {
+                                fenced.push(k);
+                            }
+                            let root = match patch::root(&lv, c, swept, bracket, budget, stop) {
+                                Ok(Some(root)) => root,
+                                Ok(None) | Err(TraceError::Undecided { .. }) => {
+                                    return Err(undecided);
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            if !lv.offer(&mut best, k, c, root, end, budget, stop)? {
+                                return Err(undecided);
+                            }
+                            continue;
+                        }
                     };
                     if smooth {
                         fenced.push(k);

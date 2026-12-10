@@ -2,6 +2,7 @@
 //! The station's system and its certified solve (the parent module's docs).
 
 use core::convert::Infallible;
+use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
     Invert, contraction, krawczyk_region, newton, plus_c_times, scaled_contraction, start_minus_y,
@@ -307,6 +308,31 @@ pub(super) fn feet_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<FeetNe
 /// (`u1, v1, u2, v2`) in place of the rails' points: the trace seeds each station from the
 /// rail it is building (row BL6).
 pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Station, StationError> {
+    proved_from(blend, t, start, false).map(|(st, _)| st)
+}
+
+/// [`solve_from`], with what [`over_met`] at the station's own parameter, the spine read from
+/// above, about the station's feet answers: the station's proof is that test, run on the
+/// same boxes in the same order, so its box, region and Jacobian at the root are the ones
+/// [`over_met`] would find, bit for bit; it refuses [`Miss::KnotLine`] where one of those
+/// boxes met a NURBS support's interior knot line and [`Miss::NoBox`] where the system at the
+/// root is not finite, as [`over_met`] does (row SD3, a rail knot read at a station the march
+/// has just proved does not prove it again).
+pub(super) fn solve_over(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+) -> Result<(Station, Result<Over, Miss>), StationError> {
+    proved_from(blend, t, start, true).map(|(st, over)| (st, over.unwrap_or(Err(Miss::NoBox))))
+}
+
+/// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
+fn proved_from(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    read_over: bool,
+) -> Result<(Station, Option<Result<Over, Miss>>), StationError> {
     if !t.is_finite() {
         return Err(StationError::ParamNotFinite { t });
     }
@@ -326,8 +352,14 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     let (Some(p1), Some(p2)) = (Patch::at(surfaces[0], h1), Patch::at(surfaces[1], h2)) else {
         return Err(StationError::Undecided { t, residual: None });
     };
+    // where `read_over`, whether every box the proof read lies in its supports' home pieces,
+    // as [`over_met`]'s system asks of each box before it reads it
+    let out_of_piece = OnceLock::new();
     let over = |y: [Ivl; 4]| -> Option<Value<Ivl>> {
         let [u1, v1, u2, v2] = y;
+        if read_over && !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+            let _ = out_of_piece.set(());
+        }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
         let v = system(&a, &b, size_at(size, Ivl::from(t)), ci, di);
@@ -365,7 +397,7 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         return Err(undecided);
     };
     let at_t = size_at(size, Ivl::from(t));
-    let Some(boxed) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
+    let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
         return Err(undecided);
     };
     let bound = [
@@ -380,7 +412,7 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     if !(bound.is_finite() && r1.is_finite() && r2.is_finite()) {
         return Err(undecided);
     }
-    Ok(Station {
+    let station = Station {
         t,
         uv: [h1, h2],
         feet,
@@ -390,7 +422,26 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         proved: proof.root,
         bound,
         residual: v.f.iter().fold(0.0_f64, |m, f| m.max(f.abs())),
-    })
+    };
+    // [`over_met`]'s ending: the system read once more at the root, in piece and finite
+    let read = read_over.then(|| {
+        let [u1, v1, u2, v2] = proof.root;
+        if out_of_piece.get().is_some()
+            || !in_piece(surfaces[0], h1, u1, v1)
+            || !in_piece(surfaces[1], h2, u2, v2)
+        {
+            return Err(Miss::KnotLine);
+        }
+        if !value_finite(&at_root) {
+            return Err(Miss::NoBox);
+        }
+        Ok(Over {
+            root: proof.root,
+            region: proof.region,
+            columns: at_root.columns,
+        })
+    });
+    Ok((station, read))
 }
 
 /// The spine's point at `t` and the direction its station's plane is square to there: `C'`,
@@ -432,7 +483,7 @@ fn point_columns(v: Option<&Value<Ivl>>) -> Option<[[f64; 4]; 4]> {
 }
 
 /// The two offset points and the two feet over the proved box `root`, each an enclosure
-/// holding the exact one.
+/// holding the exact one, and the system's value there.
 fn proved_points(
     p1: &Patch<'_>,
     p2: &Patch<'_>,
@@ -441,14 +492,22 @@ fn proved_points(
     c: Vec3<Ivl>,
     d: Vec3<Ivl>,
     root: [Ivl; 4],
-) -> Option<[Vec3<Ivl>; 4]> {
+) -> Option<([Vec3<Ivl>; 4], Value<Ivl>)> {
     let [u1, v1, u2, v2] = root;
     let a = foot(&p1.jet(u1, v1)?, signs[0]);
     let b = foot(&p2.jet(u2, v2)?, signs[1]);
     let v = system(&a, &b, size, c, d);
     let [c1, c2] = v.centres;
     let out = [c1, c2, a.p, b.p];
-    out.iter().all(|&x| vec_finite(x)).then_some(out)
+    out.iter().all(|&x| vec_finite(x)).then_some((out, v))
+}
+
+/// Whether the station's system at the spine parameter `t` reads the spine the same from
+/// below as from above: everywhere but at a knot of the spine where it turns, so a rail
+/// knot read from below there may take [`solve_over`]'s answer, which reads it from above.
+pub(super) fn reads_alike(blend: &Blend, t: f64) -> bool {
+    let ts = Ivl::from(t);
+    heading_over(blend, ts, Approach::Below) == heading_over(blend, ts, Approach::Above)
 }
 
 /// The feet's parameters over a run of spine parameters: a box proved to hold, for every
