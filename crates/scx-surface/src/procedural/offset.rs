@@ -84,8 +84,8 @@ use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
 use crate::Surface;
 use crate::approximate::{
-    ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate, approximate_deferred,
-    net_bound,
+    ApproximateError, Approximation, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate,
+    approximate_by_pieces, approximate_deferred, net_bound, net_bound_by_pieces,
 };
 use crate::error::SurfaceError;
 
@@ -450,7 +450,7 @@ impl Offset {
             degrees: (3, 3),
         };
         let fit = match proofs {
-            Proofs::Prove => approximate(&source, &aimed, budget, stop),
+            Proofs::Prove => source.fit(&aimed, budget, stop),
             Proofs::Defer => approximate_deferred(&source, &aimed, budget, stop),
         }
         .map_err(ProceduralError::Fit)?;
@@ -604,7 +604,8 @@ impl Offset {
                 poles,
             });
         }
-        let proved = net_bound(&Source::new(def, over), &net, stated, budget, stop)
+        let proved = Source::new(def, over)
+            .bound(&net, stated, budget, stop)
             .map_err(ProceduralError::Fit)?;
         let bound = proved.bound;
         if proved.past {
@@ -734,16 +735,16 @@ impl Offset {
         over: Extent2d,
         within: f64,
     ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
-        let fit = approximate(
-            &Source::new(self.def(), over),
-            &SurfaceAim {
-                within,
-                degrees: (3, 3),
-            },
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .map_err(ProceduralError::Fit)?;
+        let fit = Source::new(self.def(), over)
+            .fit(
+                &SurfaceAim {
+                    within,
+                    degrees: (3, 3),
+                },
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .map_err(ProceduralError::Fit)?;
         Ok((fit.surface, fit.bound.value(), fit.ended))
     }
 
@@ -1936,6 +1937,56 @@ impl<'a> Source<'a> {
             seams: [false; 2],
         }
     }
+
+    /// Whether the error forms bound this source ([`forms::applies`], and no sliver: a break
+    /// of the base closer to an end of the box than [`forms::SLIVER`] of its width, as a
+    /// face's that passes a knot by its rounding, leaves a piece whose forms are all
+    /// rounding, which no halving narrows).
+    fn by_forms(&self) -> bool {
+        let clear = |cuts: &[f64], lo: f64, hi: f64| {
+            let near = forms::SLIVER * (hi - lo);
+            cuts.iter().all(|&b| {
+                let gap = (b - lo).min(hi - b);
+                gap <= 0.0 || gap >= near
+            })
+        };
+        let [bu, bv] = &self.breaks;
+        forms::applies(&self.def, self.over)
+            && clear(bu, self.over.x_min(), self.over.x_max())
+            && clear(bv, self.over.y_min(), self.over.y_max())
+    }
+
+    /// The fit within `aim`: certified by the error forms where they apply
+    /// ([`forms::applies`], decided from the geometry, PF2628), else by the interval
+    /// measure. One search either way.
+    fn fit(
+        &self,
+        aim: &SurfaceAim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Approximation<3>, ApproximateError> {
+        if self.by_forms() {
+            approximate_by_pieces(self, aim, budget, stop)
+        } else {
+            approximate(self, aim, budget, stop)
+        }
+    }
+
+    /// [`net_bound`] of `net`, by the certificate [`Source::fit`] would accept it by (the
+    /// error forms read a polynomial net only: a rational one keeps the interval measure).
+    fn bound(
+        &self,
+        net: &NurbsSurface<3>,
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<NetBound, ApproximateError> {
+        if net.weights().is_none() && self.by_forms() {
+            net_bound_by_pieces(self, net, within, budget, stop)
+        } else {
+            net_bound(self, net, within, budget, stop)
+        }
+    }
 }
 
 impl SurfaceFn<3> for Source<'_> {
@@ -1997,6 +2048,7 @@ impl SurfaceFn<3> for Source<'_> {
     }
 }
 
+mod forms;
 mod pole;
 
 #[cfg(test)]

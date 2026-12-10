@@ -464,3 +464,53 @@ fn a_products_coefficient_alone_has_the_whole_products_bits() {
         assert!(a.mul_coefficient(&b, 0, dv + 1).is_err());
     }
 }
+
+/// One direction's de Casteljau split with every level built anew, the left half the levels'
+/// first coefficients, the right half their last ones from the deepest level out.
+fn reference_split(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut level = c.to_vec();
+    while let (Some(&first), Some(&last)) = (level.first(), level.last()) {
+        left.push(first);
+        right.push(last);
+        level = level
+            .windows(2)
+            .map(|w| (1.0 - t) * w[0] + t * w[1])
+            .collect();
+    }
+    right.reverse();
+    (left, right)
+}
+
+/// The in-place splits (SD237's error forms quarter every piece) give the halves of the
+/// levels built anew, bit for bit, along `v` row by row and along `u` column by column.
+#[test]
+fn splits_are_the_levels_built_anew_bit_for_bit() {
+    let mut g = Lcg(23);
+    for (p, q) in [(0, 0), (1, 3), (3, 3), (5, 2), (34, 34), (7, 20)] {
+        let f = g.poly(p, q);
+        for t in [0.5, 0.25, 0.8] {
+            let (mut l, mut r) = (Vec::new(), Vec::new());
+            for row in f.coefficients().chunks(q + 1) {
+                let (a, b) = reference_split(row, t);
+                l.extend(a);
+                r.extend(b);
+            }
+            let (a, b) = f.split_v(t);
+            same_bits(&a, &Bernstein2::new_wide(p, q, l).unwrap());
+            same_bits(&b, &Bernstein2::new_wide(p, q, r).unwrap());
+            let (mut l, mut r) = (vec![0.0; (p + 1) * (q + 1)], vec![0.0; (p + 1) * (q + 1)]);
+            for j in 0..=q {
+                let col: Vec<f64> = (0..=p).map(|i| f.coefficients()[i * (q + 1) + j]).collect();
+                let (a, b) = reference_split(&col, t);
+                for i in 0..=p {
+                    l[i * (q + 1) + j] = a[i];
+                    r[i * (q + 1) + j] = b[i];
+                }
+            }
+            let (a, b) = f.split_u(t);
+            same_bits(&a, &Bernstein2::new_wide(p, q, l).unwrap());
+            same_bits(&b, &Bernstein2::new_wide(p, q, r).unwrap());
+        }
+    }
+}
