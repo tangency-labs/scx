@@ -26,6 +26,7 @@ mod fill_matched_points;
 mod flat_nurbs_beside_plane;
 mod frames;
 mod frames_path_tp;
+mod gear_union;
 mod gordon;
 mod gordon_truth;
 mod helix_ball_ends;
