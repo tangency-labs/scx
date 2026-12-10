@@ -72852,8 +72852,14 @@ pin skins one station per degree of turn, 90 stations round the bend, against th
 more, unbounded).
 
 **Cost.** Op alone, instructions:u, one pinned core, best of 3, release: SD25 1664.6M (main) -> 1628.7M (product
-by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`) -> 1126.8M (offset met before `t`), against the
-pin's 813.6M: 2.05x -> 1.38x.
+by reach) -> 1313.1M (frame identities) -> 1250.9M (`recip_sqrt`), against the pin's 813.6M: 2.05x -> 1.54x.
+
+*Corrected (sweep-fit-cost-3, 12-06).* The 1126.8M step above ("offset met before `t`") was not a separate change: the
+reorder is the merged `path::upright`, and the 1126.8M and 1250.9M figures came from two different machines. Measured
+again on one machine, release, op alone, best of 3: the merged code (main 5f456670) is 1121.2M, and the pin's
+`sweep_controlled` alone on the same machine is 460.5M. The pin's 813.6M was its op plus the volume
+(`volume(1e-10)` in the probe's full run, 699.3M on that machine): SD25 is 2.43x the pin op for op, not 1.38x or
+1.54x.
 
 - Tests: `box_jet::tests::the_product_by_reach_is_every_pair_s` (bits against the all-pairs product over `u`-only,
   `v`-only, constant, zero, full and whole jets); `products_quotients_and_functions_hold_the_closed_forms` gains
@@ -74044,6 +74050,95 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+## SD8 cone-wall cost slice 1 as built (12-06)
+
+Branch `area-cone-wall-cost-2-1` (cone-wall-cost-2, after cone-wall-cost-1's prototype; SD8 ruling 12-10 (a)).
+
+- `scx_blend::cone_wall`: the caps stand on the edge's end faces' planes at the edge's ends (`end_plane`, normal along the
+  edge), not square to the edge `CAP_AT` past them. `W` is then bounded by those planes as written, so the
+  `W ∩ slab` Boolean, the "cap wholly past its end face" check and the slab's sample points are gone; `B \ W` is the
+  one Boolean. `CAP_AT` is renamed `MARCH_TO`: it now only stops the march short of a fold past an end.
+- The two refusals the prototype added (turn 0.4 r1.8, turn 0.2 r1.2, `section` finding no piece): each rail's crossing
+  of a cap's plane was taken at the first end within `tol` (`corner::crossing_in_spans`), 2e-6 to 5e-6 off the
+  plane, so the rail's end (the section's far end) missed the cone's circle by more than `tol`. Square caps hid it
+  (the crossing's off is near linear there and the secant lands on it). Now `corner::crossing_settled` refines the
+  same bracket until it no longer shrinks and takes the end nearer the plane; `crossing_in_spans` keeps its old stop
+  for its other callers, bit for bit (one shared `crossing_refined`).
+- Volumes: all 14 built cone-wall cases (12 rounds, 2 chamfers) are bit-identical to main's (12 printed digits),
+  Solid; within 1e-9 of the quadrature truths in `tests/cone_wall.rs`.
+- Cost: op only, release (debug assertions off), 7-8% less on the cases reaching `W` (docs/13 SD8 slice 1 table);
+  1.7-2.7x the pin's release op, 5.2x at turn 0.2 r2.
+- Tests: `corner::crossing::a_settled_crossing_lies_on_the_plane_to_rounding` (new). The cone-wall volume tests
+  (`tests/cone_wall.rs`, against quadrature and pin volumes) and the curved-edge strip
+  (`rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`) cover the route. None
+  removed.
+- sampled: none. retries: none. slow-downs: none (7-8% faster). solidcore bugs: none. pin-shape: none.
+
+### fillet-curv-cost port slice 2 as built (12-06, area-fillet-curv-cost-2-1): SD3, a knot's box test read from its station's proof
+
+- The march's knot (`scx_blend::trace::Tracer::knot_at_once`, certified path) proved its station
+  (`station::solve_from`: Newton, then Krawczyk over a box of the feet) and then ran the same Krawczyk test again, on
+  the same boxes in the same order, as the knot's box test at the point (`station::over_met` inside
+  `Blend::rail_knot`). The proof now keeps what that test reads (`station::solve_over`: the root, the region, the
+  columns at the root, and whether every box stayed in its support's piece) and `Blend::station_knot_from` builds the
+  knot from it (`Blend::knot_over`, `rail_knot`'s body after the test). Where the spine reads differently from the
+  two sides at `t` (`station::reads_alike`: a spine's knot), the side below runs its own test as before. The sampled
+  path is unchanged.
+- Pin -> scx: no pin function moves (scx's certified rail has no pin counterpart; the pin traces each chain once by
+  its own march). No ledger rows moved.
+- Bits: the station and the knot are the pair's bit for bit, refusals included (new test below). Every probe count
+  of the s1p75 call is unchanged (27 faces, same dump hash on both cases); `t_rig` passes its gate.
+- Cost (instructions:u, one pinned core, best of 3, op alone: blend_with of call 3 repeated 5 times minus 0 times;
+  test profile with debug assertions off, same host; this build reads about 5% above the release figures of slice 1):
+
+  | Case (call 3) | pin (slice 1) | scx main | branch | change |
+  |---|---|---|---|---|
+  | `18823-...-s1p75-top5p15-d0p376-bands-apart` | 0.746G | 2.381G | 2.293G | -3.7% |
+  | `18823-...-s1p75-top5p2-d0p3557-bands-apart` | 0.763G | 2.410G | 2.326G | -3.5% |
+
+  Where the trace's work goes next: on these calls about 43% of the knots are traced twice, by the plan of every
+  chain and again by the plan of the other chains in the BL63d pass (`insert::others_then_trimmed`), on the same
+  body (314 knots, 178 distinct). Reusing those traces is the next slice (ruled 12-10: reuse only where every input
+  and every recorded read of the rims is equal, the same budget work charged).
+- Tests: `blend::rail::tests::a_knot_read_from_its_stations_proof_is_the_knot_proved_again` (new). None removed.
+- retries: none. slow-downs: none (removes work). sampled: none. solidcore bugs: none. pin-shape: none.
+## curve-sheet-tools-1 slice 1 as built (12-06, area-curve-sheet-tools-1-1): PF2612, a face on a procedural surface's exact image
+
+- **Gap.** SolidCraft's Split Face by sketch curves sweeps the curve with `scx_boolean::curve_sweep::sweep` and
+  writes each strip as a sheet with `scx_make::face(surface, Bound::Box(..))`. A spline piece's strip is a
+  procedural extrusion, and `face` took only the analytic kinds and NURBS: every other kind fell to
+  `Unsupported::NurbsFace`, whose words ("a face on a NURBS surface whose boundary meets itself") named the wrong
+  cause. The pin writes the same strip as its rational Bezier patch (SolidCraft `kernel-solidcore`
+  `splitface::extruded`) and makes any face with `face_on` (`topology/brep/sheet.rs`), the procedural surface
+  being its net.
+- **Port.** `scx_make::face` on `Surface::Procedural` writes the face on the surface's exact NURBS image over the
+  bound's hull (`Surface::to_nurbs`, the same uv), through the iso-line writer the NURBS path uses, and the face
+  carries that image, as scx-boolean's split tool sheet (`iso_tool`) does. A bound past the domain, or empty, is
+  `Refusal::UvBox`; a kind whose net is a fit (path sweep, in-volume, offset, draft wall) has no exact image and is
+  the new `Unsupported::FittedSurface` (a face on the net would owe FitNetRead, which `face` has no place to
+  record). Ledger: `topology::brep::sheet::face_on` target `scx_make::face`.
+- **Tests** (`scx-make` `split_strip`): `an_extrusion_strip_is_a_sheet_on_its_exact_image` (each of the four Bezier
+  strips is one face of 4 vertices and 4 edges on a NURBS image, its corners the curve's ends moved by the strip's
+  heights within 1e-12); `a_box_past_an_extrusions_domain_is_refused` (UvBox);
+  `a_block_top_splits_along_a_spline_through_five_points` (SolidCraft's
+  `split_a_face_by_a_spline_along_its_exact_shape` in scx form: the block 40 x 30 x 20 cut by the six strips,
+  7 faces, volume 24000 to 1e-9, 18 edges, every cut point across the top at z 20 and on the spline within 1e-9).
+  None removed.
+- Cost: no work added to any existing route (a new branch for a kind that was refused before).
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## extrude-join-rule-1 slice 1 as built (12-06, area-extrude-join-rule-1-1): PF2619, extrude joins by the pin's whole_side_pieces rule
+
+`scx_make::extrude_joined` kept a joint wherever `scx_planar::one_wall_across` found G1 and either two free-form pieces or equal curvature. That let collinear lines, two arcs of one circle, and a line or arc meeting a cubic at G2 be joined into one NURBS wall. The pin's Extrude (`kernel-solidcore` `build.rs` `extrude_whole_sides` -> `whole_side_pieces`) joins only free-form segments of one degree (`free_form_degree`: conic 2, cubic 3, Bezier n; line and arc none) that the caller calls one curve. Before that, it merges lines that carry on straight (`merged_lines(continues_straight)`, #1788) into one line, which sweeps to one plane. SMLib's `joined_free_form` (#26596) then cuts what is left at any joint short of G1. The PF2611 design review (rulings 12-10) carries this rule over to extrude.
+
+Mapping:
+- `kernel-solidcore build.rs::free_form_degree` -> `scx_make::extrude::free_form_degree` (whole). `Segment::Ellipse` reads 2: a certifiable pin `Seg2::Conic` comes into scx as an Ellipse. A pin parabola (`Seg2::Conic` of weight 1) comes in as a `Segment::Cubic` and reads 3, so in scx it would join a cubic that the pin parts from it. SolidCraft decides its joins on the pin's `Seg2`, so this matters only for scx-side callers.
+- `build.rs::whole_side_pieces` (the joins rule) -> `scx_make::extrude::one_curve_kinds` + `cut_where_pin_parts` (whole). The helper is shared with sweep_joined (PF2611).
+- `solidcraft_math numbered.rs::continues_straight` -> `scx_make::extrude::continues_straight` (whole). It keeps the pin's 1e-9 relative bar, named `STRAIGHT_ON`.
+- `numbered.rs::merged_lines` -> `scx_make::extrude::straight_run` + `ring` (partial). scx merges only the straight-on lines the caller marks as one curve, not every collinear pair. SolidCraft's scx adapter already merges them before it calls (scx-prototype `kernel/src/scx/ops/profile.rs extrude_region`), so the result is the same. Merging unmarked lines inside `extrude_joined` would change `extrude` (no joins), which is the pin's plain `extrude` and keeps a face per segment.
+- Sheets (`extrude_sheet_joined`) follow the pin's `extrude_sheet_whole_curves` (`joining`): free-form pieces of one degree only, and lines are not merged (`Lines::Part`).
+- `revolve_joined` keeps `cut_where_walls_part` (curvature rule). The pin's Revolve (`JoinArcsAndFreeForm`) joins arcs of one circle, so this slice does not change it.
+
+Ledger: `p3::sweeps::joined_free_form` note updated (stays ported).
 
 ## groove-chamfer-sc-1 slice 1 as built (12-10, area-groove-chamfer-sc-1-1): PF2610, a rim chamfer beside a torus groove whose seam is the tube's top parallel
 
@@ -74192,3 +74287,23 @@ SD36, tier P late. No pin function is ported; no ledger row moves.
 **Tests.** `places::tests::straight_segments_refused_up_front_are_refused_by_the_search` (new): eight segment pairs (one segment twice each way, a shorter along a longer, a shared end at 0.01 and 0.5 rad, one segment going on from the other, two side by side three reaches apart); the up-front test takes exactly the five that run together or meet at too small an angle, and on each the search alone also gives `None`; the two it leaves are proved one place by the search. Removed: none.
 
 sampled: none. retries: none. slow-downs: none (less work; the check above on every call). solidcore bugs: none. pin-shape: none.
+## cross-proof-3 slice 1 as built (12-06, area-cross-proof-3-1): PF2597 slice 3 item 1, the blend names the faces it only trims
+
+Beyond-pin work (research 101 slice 3, item 1); no ledger row moves. `scx_blend::blend_proved`
+(new, `proof.rs`) returns `blend_with`'s result with a `CrossProof::by_origin`: each result
+face whose record is its given face's own, or which is that face with only its rounded
+edges' strips cut off along rails (same surface and loop count; every edge a piece of an old
+one or a rail shared with a rolled round of a removed edge; no owed record), is `Inherited`.
+Decided after the build, no route trusted. Item 2 (Met for traced end-face ribs) not built.
+
+Cost (research 101 has the table): check on the ten fillet cases 78.176 G -> 78.166 G; op
++21-50 k instructions a call (+0.15% on cov, the smallest; under 0.1% elsewhere), paid only by
+`blend_proved` callers.
+
+Tests (scx-blend `cross_proof`): `faces_a_blend_only_trims_are_named_and_faces_it_grows_are_not`
+(block, L concave, two full roll-overs: face areas as the oracle, a named face never grows),
+`the_check_takes_a_blend_s_proof_without_changing_a_verdict` (census adds up, Feature with
+and without agree, Full clean). Removed: none.
+
+sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
+the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.

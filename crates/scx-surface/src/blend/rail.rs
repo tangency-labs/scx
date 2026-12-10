@@ -888,10 +888,46 @@ impl Blend {
     /// reached; [`RailError::KnotLine`] where the proof's box met a NURBS support's interior
     /// knot line.
     pub fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
+        let (t, x) = (s.t(), station_x(s));
+        self.knot_over(s, side, station::over_met(self, Ivl::from(t), side, x))
+    }
+
+    /// [`Blend::station_from`] and [`Blend::rail_knot`] at that station, `side` as there: the
+    /// same station and the same knot, bit for bit, the knot's box test at the point taken
+    /// from the station's own proof, which is that test on the same boxes (row SD3), where
+    /// the spine reads alike from both sides at `t`.
+    ///
+    /// # Errors
+    ///
+    /// [`Blend::station_from`]'s; the knot's are [`Blend::rail_knot`]'s.
+    pub fn station_knot_from(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+    ) -> Result<(Station, Result<RailKnot, RailError>), StationError> {
+        let [p, q] = seed;
+        let (st, over) = station::solve_over(self, t, [p.x, p.y, q.x, q.y])?;
+        let over = if side == Approach::Above || station::reads_alike(self, t) {
+            over
+        } else {
+            station::over_met(self, Ivl::from(t), side, station_x(&st))
+        };
+        let knot = self.knot_over(&st, side, over);
+        Ok((st, knot))
+    }
+
+    /// [`Blend::rail_knot`] at `s` from the box test `over` at the point.
+    fn knot_over(
+        &self,
+        s: &Station,
+        side: Approach,
+        over: Result<Over, station::Miss>,
+    ) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
-        let ov = station::over_met(self, ts, side, x).map_err(|miss| match miss {
+        let ov = over.map_err(|miss| match miss {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;

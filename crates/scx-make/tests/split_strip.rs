@@ -1,0 +1,265 @@
+// Written for solidcorex. Apache-2.0.
+//! `face` on a procedural surface with an exact NURBS image (PF2612): the strips a sketch
+//! curve sweeps to as a split tool (`scx_boolean::curve_sweep::sweep`) written as sheets, as
+//! the pin's Split Face writes each swept piece as its rational Bezier patch
+//! (`kernel-solidcore` `splitface::extruded`), and the top of a block split along a spline
+//! through five points. Judged against truth:
+//!
+//! - an extrusion strip's sheet carries its exact image: its corners are the curve's ends
+//!   moved along the sweep by the box's heights, bit for bit at the knots;
+//! - the split leaves the volume (`40 x 30 x 20`), adds one face, cuts the two sides the
+//!   spline crosses and makes one edge per span across the top, every point of each on the
+//!   spline at the top's height;
+//! - every sheet and the split block pass the Full check (a sheet, a solid);
+//! - a box past the domain is a typed refusal.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use std::sync::Arc;
+
+use scx_boolean::curve_sweep::{Piece, Swept, sweep};
+use scx_boolean::{Tool, split_faces};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_make::{Bound, Made, MakeError, Refusal, block, face};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::Surface;
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The five points SolidCraft's split-face test draws its spline through, on `z = 0`.
+const THROUGH: [[f64; 2]; 5] = [
+    [-5.0, 10.0],
+    [10.0, 20.0],
+    [20.0, 8.0],
+    [30.0, 22.0],
+    [45.0, 15.0],
+];
+
+/// A cubic Bezier from `a` to `b` with end tangents `ta`, `tb` (Hermite form).
+fn bezier(a: [f64; 2], b: [f64; 2], ta: [f64; 2], tb: [f64; 2]) -> Piece {
+    let p = |x: f64, y: f64| [x, y, 0.0];
+    let points = vec![
+        p(a[0], a[1]),
+        p(a[0] + ta[0] / 3.0, a[1] + ta[1] / 3.0),
+        p(b[0] - tb[0] / 3.0, b[1] - tb[1] / 3.0),
+        p(b[0], b[1]),
+    ];
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+        span: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+/// A C1 chain of cubic Beziers through [`THROUGH`], one per span (Catmull-Rom tangents, the
+/// ends' by one-sided differences): four pieces.
+fn spline() -> Vec<Piece> {
+    let n = THROUGH.len();
+    let tangent = |i: usize| {
+        let (a, b) = (THROUGH[i.saturating_sub(1)], THROUGH[(i + 1).min(n - 1)]);
+        let k = if i == 0 || i + 1 == n { 1.0 } else { 0.5 };
+        [(b[0] - a[0]) * k, (b[1] - a[1]) * k]
+    };
+    (0..n - 1)
+        .map(|i| bezier(THROUGH[i], THROUGH[i + 1], tangent(i), tangent(i + 1)))
+        .collect()
+}
+
+/// The block `[0, 40] x [0, 30] x [0, 20]`.
+fn the_block(cx: &mut Cx<'_>) -> Made<scx_make::BlockFaces> {
+    let mm = Length::from_mm;
+    block(&Frame::WORLD, [mm(40.0), mm(30.0), mm(20.0)], cx).unwrap()
+}
+
+/// The block's box padded on every side by its diagonal plus one, as the pin's Split Face
+/// pads it (`splitface::reach_of`), so every strip passes the block across the sweep.
+fn reach() -> Extent3d {
+    let pad = (40.0f64 * 40.0 + 30.0 * 30.0 + 20.0 * 20.0).sqrt() + 1.0;
+    Extent3d::from_bounds(-pad, -pad, -pad, 40.0 + pad, 30.0 + pad, 20.0 + pad).unwrap()
+}
+
+/// A strip's sheet: its own ranges, an unbounded one (a plane's run along the sweep) closed
+/// past the block's heights.
+fn strip_sheet(s: &Swept, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {
+    let past = Extent1d::new(-80.0, 80.0).unwrap();
+    let (u, v) = (s.u.unwrap_or(past), s.v.unwrap_or(past));
+    let b = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap();
+    face(&s.surface, &Bound::Box(b), cx)
+}
+
+#[test]
+fn an_extrusion_strip_is_a_sheet_on_its_exact_image() {
+    let pieces = spline();
+    let strips = sweep(&pieces, UnitVec3::Z, &reach()).unwrap();
+    assert_eq!(strips.len(), 6, "a line, four extrusions, a line");
+    with_cx(|cx| {
+        for (k, s) in strips.iter().enumerate().skip(1).take(4) {
+            assert!(matches!(s.surface, Surface::Procedural(_)), "{k}");
+            let made = strip_sheet(s, cx).unwrap();
+            let f = made.body.face(made.faces).unwrap();
+            assert!(
+                matches!(f.surface(), Surface::Nurbs(_)),
+                "the face carries the image"
+            );
+            // The corners: each end of the piece moved along -z by the strip's heights.
+            let (u, v) = (s.u.unwrap(), s.v.unwrap());
+            let curve = &pieces[k - 1].curve;
+            let mut want = Vec::new();
+            for t in [u.min(), u.max()] {
+                for h in [v.min(), v.max()] {
+                    let c = curve.point(t);
+                    want.push(Point3::new(c.x, c.y, c.z - h));
+                }
+            }
+            for p in made.body.vertices().map(scx_brep::Vertex::point) {
+                assert!(
+                    want.iter().any(|w| w.distance(p) <= 1e-12),
+                    "{k}: corner {p:?} is not an end of the strip"
+                );
+            }
+            assert_eq!(made.body.vertices().len(), 4, "{k}");
+            assert_eq!(made.body.edges().len(), 4, "{k}");
+            let found = scx_check::check(&made.body, cx, Scope::Full).unwrap();
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{k}: {found:?}"
+            );
+            assert_eq!(found.class, Class::Sheet);
+        }
+    });
+}
+
+#[test]
+fn a_box_past_an_extrusions_domain_is_refused() {
+    let strips = sweep(&spline(), UnitVec3::Z, &reach()).unwrap();
+    let s = &strips[1];
+    let (u, v) = (s.u.unwrap(), s.v.unwrap());
+    let b = Extent2d::from_bounds(u.min(), v.min(), u.max() + 0.5, v.max()).unwrap();
+    let e = with_cx(|cx| face(&s.surface, &Bound::Box(b), cx))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::UvBox { .. })),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_block_top_splits_along_a_spline_through_five_points() {
+    let pieces = spline();
+    with_cx(|cx| {
+        let made = the_block(cx);
+        let strips = sweep(&pieces, UnitVec3::Z, &reach()).unwrap();
+        let sheets: Vec<Made<FaceId>> =
+            strips.iter().map(|s| strip_sheet(s, cx).unwrap()).collect();
+        let tools: Vec<Tool<'_>> = sheets
+            .iter()
+            .map(|m| Tool::Sheet {
+                sheet: &m.body,
+                facing: m.faces,
+            })
+            .collect();
+        let before: Vec<_> = made.body.edges().map(scx_brep::Edge::id).collect();
+        let done = split_faces(&made.body, &[made.faces.top], &tools, cx).unwrap();
+        let body = &done.body;
+        assert_eq!(
+            body.faces().len(),
+            7,
+            "one spline makes two pieces of the top"
+        );
+        let v = vol(body);
+        assert!((v - 24000.0).abs() <= 1e-9 * 24000.0, "{v}");
+        // The block's 12 edges, the two sides the spline crosses cut in two, and one edge
+        // for each of the spline's 4 spans across the top.
+        assert_eq!(body.edges().len(), 18);
+        // Every new edge that is not a piece of a block edge lies on the spline at z = 20.
+        // A cut is a traced section of the strip and the top, recorded within the zone.
+        let zone = Document::default().resolution().zone().mm();
+        let mut across = 0;
+        for e in body.edges().filter(|e| !before.contains(&e.id())) {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("a collapsed cut")
+            };
+            if matches!(curve, Curve::Line(_)) {
+                continue; // a piece of a block edge the cut parts
+            }
+            across += 1;
+            for i in 0..=8 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 8.0;
+                let p = curve.point(t);
+                assert!((p.z - 20.0).abs() <= 1e-9, "{p:?}");
+                let off = pieces
+                    .iter()
+                    .map(|q| off_piece(&q.curve, Point2::new(p.x, p.y)))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(off <= zone, "{p:?} is {off} off the spline");
+            }
+        }
+        assert_eq!(across, 4, "one cut edge per span");
+        let found = scx_check::check(body, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
+        assert_eq!(found.class, Class::Solid);
+    });
+}
+
+/// How far `p` is from the planar piece `c` (the nearest of 65 samples, refined by golden
+/// section).
+fn off_piece(c: &Curve, p: Point2) -> f64 {
+    let d = |t: f64| {
+        let q = c.point(t);
+        Point2::new(q.x, q.y).distance(p)
+    };
+    let mut best = (0..=64)
+        .map(|i| f64::from(i) / 64.0)
+        .min_by(|a, b| d(*a).total_cmp(&d(*b)))
+        .unwrap();
+    // golden-section refinement on the bracket round the best sample
+    let (mut lo, mut hi) = ((best - 1.0 / 64.0).max(0.0), (best + 1.0 / 64.0).min(1.0));
+    for _ in 0..200 {
+        let (a, b) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+        if d(a) < d(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    best = 0.5 * (lo + hi);
+    d(best)
+}

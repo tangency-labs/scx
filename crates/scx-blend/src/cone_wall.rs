@@ -14,22 +14,22 @@
 //! exactly, as one draft with five faces:
 //!
 //! - the round: the run's face ([`crate::geom::square_ended`], the certified net the insert
-//!   builds for the same run), its ends cut by the planes square to the edge at the two
-//!   stations past the edge's ends;
+//!   builds for the same run), its ends cut by the edge's end faces' planes;
 //! - the two strips on the supports' own surfaces (the same surfaces as the body's faces, so
 //!   the Boolean meets them as coincident), each between the edge's line and its rail; every
 //!   pcurve exact ([`scx_surface::pcurve_of`]: a line on the plane, a conic through the cone's chart),
 //!   the rail's the trace's own on its support;
-//! - the two caps on those planes, each between the edge's point, the rib and the rails'
+//! - the two caps on those planes, each between the edge's end point, the rib and the rails'
 //!   ends, bounded by the planes' sections of the supports (a line, a conic).
 //!
-//! `W` is cut by the slab between the edge's end faces ([`crate::crease_trim`]'s), and taken
-//! from the body. The caps lie wholly past the end faces' planes or the round is not built
-//! here: the band must reach past both ends of the edge. Where the ball's centres fold back
-//! on the edge itself the refusal stands ([`crate::WallCause::Folds`]); where they fold back
-//! past an end (in the WR-609 reach the trace would run past it), the band ends at the fold,
-//! so the march past that end stops `CAP_AT` of the way to it, and the caps stand within
-//! that. Where a cap then still crosses its end face's plane the refusal stands.
+//! `W` then lies between the end faces' planes as written, and is taken from the body (row
+//! SD8: the caps once stood square to the edge past its ends and `W` was cut by the slab
+//! between the end faces with a second Boolean; on the planes themselves that Boolean has
+//! nothing to cut). The band must reach past both ends of the edge, the rails crossing both
+//! planes. Where the ball's centres fold back on the edge itself the refusal stands
+//! ([`crate::WallCause::Folds`]); where they fold back past an end (in the WR-609 reach the
+//! trace would run past it), the band ends at the fold, so the march past that end stops
+//! `MARCH_TO` of the way to it.
 //!
 //! Nothing is sampled: the round is the net the insert certifies, the strips and caps exact.
 
@@ -44,23 +44,22 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Plane, Surface};
 
-use crate::crease_trim::{Creased, Cut, end_plane, slab};
+use crate::crease_trim::{Creased, end_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 use crate::{BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib};
 
-/// How far each cap station stands past the edge's end, as a share of the way to where the
-/// shorter rail's trace ends.
-const CAP_AT: f64 = 0.75;
+/// Where centres fold back past an end, how far the march runs on past that end, as a share
+/// of the way to the fold (the trace ends short of the fold, where the band ends).
+const MARCH_TO: f64 = 0.75;
 
 /// The body less the round of `plan`'s one edge on a plane and a cone wall (the module docs),
 /// whose centres fold back at the edge parameter `fold` where given; `None` where the round
 /// is not built here (the crease's refusal then stands): more than one edge, a fold on the
-/// edge, no trace past both ends, a cap not past its end face, or a piece that does not
-/// build (a Boolean stage that does not read the region yet among them). Nothing is tried
+/// edge, an end face that is not a plane, no trace across both end faces' planes, or a piece
+/// that does not build (a Boolean stage that does not read the region yet among them). Nothing is tried
 /// again: each `None` is the one answer.
 ///
 /// # Errors
@@ -113,11 +112,10 @@ pub(crate) fn cone_wall(
     }
     let fold = fold.map(|(t, _)| t);
     // centres that fold back past an end (in the reach the trace runs past it): the band
-    // ends at the fold, so the march past that end stops short of it, as far as the caps
-    // stand short of the trace's end
+    // ends at the fold, so the march past that end stops short of it
     let to = [
-        fold.filter(|t| *t < ts).map(|t| ts - CAP_AT * (ts - t)),
-        fold.filter(|t| *t > te).map(|t| te + CAP_AT * (t - te)),
+        fold.filter(|t| *t < ts).map(|t| ts - MARCH_TO * (ts - t)),
+        fold.filter(|t| *t > te).map(|t| te + MARCH_TO * (t - te)),
     ];
     let past =
         match crate::plan::plan_continuing(body, asks, [fa, fb], to, tolerance, budget, cx.stop) {
@@ -148,19 +146,25 @@ pub(crate) fn cone_wall(
     if !(lo < ts && hi > te) {
         return Ok(None);
     }
-    let stations = [ts - CAP_AT * (ts - lo), te + CAP_AT * (hi - te)];
-    // each cap's plane, square to the edge at its station, and each rail's crossing of it
+    // the caps on the edge's end faces' planes, at its ends (row SD8), each normal along
+    // the edge: the start's toward the edge, the end's away from it
+    let stations = [ts, te];
+    let mut chain_faces: Vec<FaceId> = fins.clone();
+    chain_faces.extend(run.faces());
+    let keep = curve.point(0.5 * (ts + te));
+    let (Some(p0), Some(p1)) = (
+        end_plane(body, v0, &chain_faces, keep),
+        end_plane(body, v1, &chain_faces, keep),
+    ) else {
+        return Ok(None);
+    };
+    // each cap's plane and each rail's crossing of it
     let mut frames = Vec::with_capacity(2);
     // per station, each rail's crossing
     let mut crossings: Vec<f64> = Vec::with_capacity(4);
-    for &t in &stations {
+    for (t, dir) in [(ts, p0.normal), (te, -p1.normal)] {
         let at = spine.point(t);
-        // square to the spine at the station: a line's one direction, a curved edge's
-        // tangent there (row PF1986)
-        let Some(dir) = spine.tangent_dir(t, Approach::Above).map(Vec3::from) else {
-            return Ok(None);
-        };
-        // the reference axis least along the edge, chosen up front
+        // the reference axis least along the plane's normal, chosen up front
         let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
             Vec3::new(0.0, 0.0, 1.0)
         } else {
@@ -172,7 +176,8 @@ pub(crate) fn cone_wall(
         frames.push(frame);
         for (s, [r_lo, r_hi]) in run.blend().supports().iter().zip(rails) {
             let rail = |t: f64| s.surface().point(s.rail().point(t));
-            let Some(c) = crate::corner::crossing_in_spans(rail, (at, dir), t, run.spans(), tol)
+            // settled to rounding: the rail's end there is a vertex on the cap's plane
+            let Some(c) = crate::corner::crossing_settled(rail, (at, dir), t, run.spans(), tol)
             else {
                 return Ok(None);
             };
@@ -259,57 +264,17 @@ pub(crate) fn cone_wall(
     let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
     };
-    let Written {
-        body: w,
-        round,
-        inside,
-        caps,
-        all,
-    } = written;
-    // each cap wholly past its end face's plane, which keeps the edge's side
-    let mut chain_faces: Vec<FaceId> = fins.clone();
-    chain_faces.extend(run.faces());
-    let (Some(p0), Some(p1)) = (
-        end_plane(body, v0, &chain_faces, inside),
-        end_plane(body, v1, &chain_faces, inside),
-    ) else {
-        return Ok(None);
-    };
-    let beyond = |c: &Cut, ps: &[Point3]| ps.iter().all(|p| (*p - c.at).dot(c.normal) < -tol);
-    if !(beyond(&p0, &caps[0]) && beyond(&p1, &caps[1])) {
-        return Ok(None);
-    }
-    let Some(slab) = slab(&all, p0, p1, cx) else {
-        return Ok(None);
-    };
-    budget.charge(1)?;
-    let Ok(cut) = boolean(&w, &slab, BooleanOp::Intersect, cx) else {
-        return Ok(None);
-    };
-    let round_in = cut
-        .changes
-        .faces
-        .created
-        .iter()
-        .find(|(_, os)| {
-            os.iter()
-                .any(|o| matches!(o, scx_brep::Origin::Face(f) if *f == round))
-        })
-        .map(|(f, _)| *f)
-        .or_else(|| cut.body.face(round).map(scx_brep::Face::id));
-    let Some(round_in) = round_in else {
-        return Ok(None);
-    };
+    let Written { body: w, round } = written;
     budget.charge(1)?;
     cx.stop.check()?;
-    // perf: this Boolean is nearly all of the op's cost, 6-10 s (59-190 G) on the cone-wall
-    // cases against the pin's whole op at 1.5-4.9 G, refused ones included; the chamfers
-    // (PF1290) 6.9-8.0 G against 0.50-0.95 G, 7.2-16x (docs/13 "The cone-wall round's Boolean
-    // B \ W"; SD8, PF1231)
-    let Ok(done) = boolean(body, &cut.body, BooleanOp::Subtract, cx) else {
+    // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
+    // 0.2 r 2), release op-only counts after row SD8's caps on the end faces' planes (7-8%
+    // less than with the slab's Boolean); the rest is the certified net and this Boolean's
+    // proofs (docs/13 "The cone-wall round's Boolean B \ W"; SD8, PF1231)
+    let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
-    let changes = crate::crease::own(done.changes, &[(round_in, edge)]);
+    let changes = crate::crease::own(done.changes, &[(round, edge)]);
     let made: Vec<MadeFace> = changes
         .faces
         .created
@@ -337,9 +302,9 @@ struct Pieces<'a> {
     spine: &'a Curve,
     /// The edge between the stations, and its span ([`along_edge`]).
     along: &'a (Curve, Extent1d),
-    /// The cap stations on the spine, start and end.
+    /// The cap stations on the spine, start and end: the edge's ends.
     stations: [f64; 2],
-    /// The caps' planes, square to the spine there.
+    /// The caps' planes: the end faces'.
     frames: [Frame; 2],
     /// The supports' surfaces, support `j` rail `j`'s.
     supports: &'a [Surface],
@@ -353,17 +318,11 @@ struct Pieces<'a> {
     doc: &'a scx_brep::Document,
 }
 
-/// `W` written, and what its Booleans read.
+/// `W` written, and its round's face.
 struct Written {
     body: Brep,
     /// The round's face.
     round: FaceId,
-    /// A point inside `W`, beside the edge.
-    inside: Point3,
-    /// Each cap's corners and the rib's middle.
-    caps: [Vec<Point3>; 2],
-    /// Points about all of `W`.
-    all: Vec<Point3>,
 }
 
 /// `W` written by the region writer ([`closed_region`], the module docs); `None` where a
@@ -502,30 +461,9 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
     let inside = m + (chord_mid - m) * 0.2;
     let got = closed_region(&vertices, edges, faces, inside, *p.doc);
     let (body, ids) = got.ok()?;
-    let rib_mid = |rib: &Rib| rib.curve().point(rib.over().mid());
-    let caps = [
-        vec![a0, e00, e10, rib_mid(rib0)],
-        vec![a1, e01, e11, rib_mid(rib1)],
-    ];
-    let mut all: Vec<Point3> = caps.iter().flatten().copied().collect();
-    // a curved edge between the stations bows past its ends' box (row PF1986)
-    let (along, over) = p.along;
-    all.extend(
-        (1..8).map(|i| along.point(over.min() + (over.max() - over.min()) * f64::from(i) / 8.0)),
-    );
-    for r in [r0, r1] {
-        let o = r.over();
-        all.extend((0..=8).map(|i| {
-            r.curve()
-                .point(o.min() + (o.max() - o.min()) * f64::from(i) / 8.0)
-        }));
-    }
     Some(Written {
         body,
         round: *ids.get(round_at)?,
-        inside,
-        caps,
-        all,
     })
 }
 

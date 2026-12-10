@@ -7526,19 +7526,29 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
-        let st = self
-            .blend
-            .station_from(t1, cur.ahead(t1 - cur.t()))
-            .map_err(|cause| TraceError::Station {
-                edge: self.edge,
-                cause,
-            })?;
+        let (seed, side) = (cur.ahead(t1 - cur.t()), arriving(t1 - cur.t()));
+        let station = |cause| TraceError::Station {
+            edge: self.edge,
+            cause,
+        };
         let rail = |cause| TraceError::Rail {
             edge: self.edge,
             cause,
         };
-        budget.charge(1)?;
-        let knot = self.rail_knot(&st, arriving(t1 - cur.t())).map_err(rail)?;
+        let knot = if self.sampled() {
+            let st = self.blend.station_from(t1, seed).map_err(station)?;
+            budget.charge(1)?;
+            self.rail_knot(&st, side)
+        } else {
+            // the knot's box test at the point is the station's own proof (row SD3)
+            let (_, knot) = self
+                .blend
+                .station_knot_from(t1, seed, side)
+                .map_err(station)?;
+            budget.charge(1)?;
+            knot.and_then(|k| self.joined(&k).map(|()| k))
+        }
+        .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
         if matches!(self.blend.size(), DefSize::Setbacks(_)) {
