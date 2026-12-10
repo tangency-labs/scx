@@ -72190,6 +72190,25 @@ sampled: none. retries: none. slow-downs: one grid built per tube cut (O(boxes))
 solidcore bugs: none. pin-shape: none (one more private box grid in the workspace; a shared uv box grid in
 scx-num would serve this, scx-hlr cover and scx-check clearance alike: not done here).
 
+## g2-mitre-cost-1 slice 1 as built (12-06, SD189)
+
+SD189, tier P late (perf recovery). No pin function is ported; no ledger row moves. Ruled 12-09 (coordinator, for review): at_bound first.
+
+- **Where the cost was.** On the 40-box with two top edges rounded G2 r 2 (Auto, now the mitre since PF1969), instructions:u with frame pointers: 95.8% of `blend_with` is `turn::net_mitre` -> `scx_ssi::general::intersect` -> `Survey::edges`, and 83% is `IsoTouch` solves on one piece pair at the side point (20, 20, 18). There, net A's piece edge u = 0 is A's end section. It lies in the plane x = 20, and net B's extension past its side rail hugs that plane with G2 (cubic) contact. Krawczyk cannot isolate the triple contact, so the edge solve leaves 294 floor boxes in a row. Each one ran a 4-D touch solve (about 87 boxes, about 45M instructions). All 294 ended Unresolved (the touch system is singular too). `at_bound` then decided 293 of them. The 294th refuses, `apart_or` fails and the node judge takes the pair, so the whole `edges` run is thrown away.
+- **What.** `Iso::floor_box` (loops.rs) reads a floor box at its bound first, where `Iso::transversal` holds over the whole box and `Iso::at_bound` decides it. A transversal box holds no touch: the line's tangent is off the other's tangent plane over all of it, so it holds at most one simple crossing, and the bound decides that crossing by its certified image within the edge's own reach. Everywhere else, the touch runs as before, and then nothing else (before, a failed touch fell to `at_bound` on a transversal box: the same reading, now taken first). No reach, tolerance or budget changes. This is decided up front from the geometry; it is not a retry.
+- **Compare (base 9f04d5bd83 vs head, one binary, env-gated side channel, not committed).** At every floor box the old answer (touch first, then the bound) and the new one were both computed, over the scx-ssi, scx-blend and scx-boolean tests and all of scx-difftest including t_rig (4182 tests). 2534 floor boxes do not take the new path. 990 take it and give the same answer: 879 in g2_turn_mitre, 110 in t_blend_replay, 1 in the new test. 23 take it and the seed moves within the edge's reach: there the old touch solve found a touch, and the new seed is the box read at its bound. These are loft_square_rim::one_rim_edge_takes_a_round_of_each_size (2), t_blend_replay::blend_replay_progress (14), t_booleans::pin_tests_booleans_progress (4), t_fillets::pin_tests_fillets_progress (2) and t_fillets::the_round_runs_out_through_the_wall_a_hair_off_tangent (1). Every test passes: no class, face count, volume or count file moves. The only failures are the two scx-ssi slot_corner tests that main also fails (ssi-slot-certify-3's), and mixed_end_overflow::tilt_20_seam_over_the_rim_builds_at_the_named_radius, which was stopped by hand. That test takes no floor box on this path (zero side-channel lines), and it runs about 850 s on main in CI (branch-run logs), so it is not this change.
+- **Cost** (instructions:u, one pinned core, best of 3, release, the main box, base vs head in one tree):
+
+| case | base | head |
+|---|---|---|
+| 40-box G2 r 2 Auto, blend_with alone (N reps minus 0) | 15.991e9 | 2.689e9 (-83.2%) |
+| g2_turn_mitre::a_g2_turn_left_to_auto_is_the_mitre (whole test) | 72.634e9 | 46.030e9 (-36.6%) |
+| loft_square_rim::one_rim_edge_takes_a_round_of_each_size (whole test, seeds moved) | 36.4606e9 | 36.4626e9 (+0.005%) |
+| g2_turn_mitre::a_circle_mitre_is_the_closed_form (section mitre, not this path) | 112.278e6 | 112.278e6 |
+
+  The difftest cases with moved seeds were not measured on their own (release difftest build); the coordinator's per-gate case-cost covers the corpora.
+- Tests: `loops::tests::a_transversal_floor_box_at_a_bound_is_read_there_without_a_touch_solve` (the flat sheet's line crossing the arch at x = sqrt(0.1), a floor box reaching the piece's bound: decided at the bound, the budget untouched, so no touch solve) and `loops::tests::a_floor_box_about_a_touch_still_finds_the_touch` (the line 1e-8 over the arch's crown: not transversal, the touch's answer, to the bit). None removed.
+- sampled: none. retries: none (the route is chosen up front from `transversal`; a touch that is still run is never followed by a second reading). slow-downs: loft_square_rim +0.005% (the at_bound region is the box, not the touch's reach box, so a few more floor boxes are read); every other measured case is equal or cheaper. solidcore bugs: none (the pin refuses the G2 turn). pin-shape: none.
 ## union-edge-cost-2 slice 1 as built (12-06, area-union-edge-cost-2-1): SD36, a closed rim read on its wall's own basis
 
 **Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36). Op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op), main 9f04d5bd83: scx 1.485e9; the pin ba1011fe0d 272.5e6 (88 union-edge-cost-1).
@@ -72399,6 +72418,87 @@ the existing route, not a retry after a failure). slow-downs: equator +0.007% (a
 rule's tries on shells it cannot settle). solidcore bugs: none. pin-shape: none (beyond the pin:
 the pin signs shells by its own volume).
 
+## blend-trace-cost-2 slice 1 (12-06, area-blend-trace-cost-2-1): SD293, the spoke's trace and where the op goes
+
+Row SD293 (the single ruling round on `cone_wall.rs`'s `arc_wedge`, PF2559). Profiled at r 1.0 and r 1.3 with frame pointers; the figures and the split are in docs/13 SD293 (12-10 entries).
+
+- Measuring: the op is measured in the test profile, with `debug_assertions` on, and the pin's probe is a release build. Without them (same opt level) the op is r 1.0 3.579e9 (1.7x the pin's 2.048e9) and r 1.3 4.894e9 (2.3x the pin's 2.146e9), against 5.376e9 and 7.248e9 with them. Most of that third is row BL28's neighbour check in `room::breaks`, debug builds only (23% of the profiled op at r 1.0, 30% at r 1.3).
+- Change: `corner.rs`'s `section_spoke` asks `scx_ssi::general::intersect_within` in place of `intersect`. It drops every branch past the approximation tolerance (curve or either surface), now named `spoke_traced`, and asks with that same tolerance, so a crossing branch past it, which `intersect_within` leaves unrefitted, is dropped either way, and every branch it keeps is `intersect`'s to the bit. The one difference: a refit no longer spends the spoke's fixed budget (`SECTION_WORK`) on a branch it then drops, so the later inversions have that budget too, never less. `section_windows` is the spoke's uv windows, split out so the test can ask both intersectors over them. Not on `arc_wedge`'s path, so the op figures are unchanged.
+- Read, not switched: `crease_ring.rs` (a loose branch is kept, its certificate the crease's accuracy), `mixed/three_two.rs` (the branch through the vertex, whatever its certificate), `turn.rs` `traced_rounds` (a loose branch into a tangent end goes to the pin's sampled check, `Owed::RibTangentEnd`) and `traced_mitre` (refuses a loose branch only after its feet pass the side point's and the rails' reach tests, which a refit's move can change, so its outcome is not the same either way).
+- Mapping: none (no pin function moves; `compact` and `intersect_within` are scx's own). Ledger unchanged.
+- tests: scx-blend `corner::spokes::the_spoke_keeps_the_same_branches_whether_or_not_loose_ones_are_refitted` (new: over the spiric spoke's windows, the branches `spoke_traced` keeps from `intersect_within` equal `intersect`'s to the bit, owed alike, and the spoke is one of them). Removed: none.
+- sampled: none. retries: none. slow-downs: none added (removes work only; SD293 stays open at 1.7-2.3x the pin release-to-release, 2.6-3.4x as measured before). solidcore bugs: none. pin-shape: none.
+## blend-seams-17 slice 2 as built (12-06, area-blend-seams-17-2): PF2544, rounds in seam groups
+
+- **Cause of the three `touching_pipes` refusals** (`RibNeedsGeneral { edge 18, face 31 }` with rounds admitted). Two
+  pieces, both in `geom::groups`: (1) the joined run's limit past its far end was set to the far end itself
+  (`march_joined`: `lims[end] = limit`), so `past_end` could not run the group on past its last member's end where that
+  member's own run does (row PF1008): the shared net stopped at the end, and the round's cut by the end plane z = -2,
+  which a lone face finds on its net run on to u 0.828, found nothing past 0.6976. (2) `own_part` judged a member's
+  side inner by `wide` (the net's span, run on past the group's ends), so an end member's outer side was cut back to
+  its own part. Fix: the joined run may run on as far as the last member's own run's limit read through its joint's
+  map (`Run::lim`, `to` returns both); `on_shared` takes the group's span (the members' parts) and cuts back only at
+  sides that meet another member. Then circles are admitted in `groups::eligible`.
+- **Results.** `touching_pipes`: cut deep the two links are one face (9/23/16, was 10/24/16), with all three cuts
+  11/29/20 (was 12/30/20). Volumes against the analytic 13442.703130586538 are within 1.4e-14 to 3.8e-14 relative on
+  both base and branch (truth check: the grouped round is as close as the per-link ones). The corpus case
+  `cov-fillet-exact-cylinders-touching-at-a-point-r1` (the pin's own body) goes 13/36/25 -> 12/35/25 faces/edges/vertices
+  (pin raw counts 14/34/22, counted by the record's convention), still built truth. `tangent_chain_wide_faces` passes
+  (blend-seams-16 measured its 26 faces, the pin's, and its removed volume to 1e-10).
+- **Tests.** Changed (counts, on purpose): `the_arc_whole_and_cut_deep`, `pieces_of_the_quartic_on_curves_of_their_own`
+  (cut deep 10/24/16 -> 9/23/16), `cut_near_the_end_builds_a_lens_past_the_end` (all three cuts 12/30/20 -> 11/29/20).
+  None removed.
+- sampled: none. retries: none. slow-downs: one more march past the group's far end where a member's run ran on
+  (as the lone face's run did); op cost not measured.
+## split-nurbs-cost-2 slice 2 as built (12-06, SD13, PF1243): a NURBS face read as the torus it is
+
+No pin function ported: a cost slice, the 12-09 ruling "SD13 next" (2). `reading::read` asked the
+recognizer for a plane, sphere or cylinder only (SNC1-1), so the whole NURBS torus cut at its
+equator by the box's top went to the general intersector. It now asks for every kind but the cone
+(new `scx_surface::RecognizeKinds::AllButCone`: a cone is never read, so its certificate is never
+paid), and `placed` reads a torus over all of its uv, one turn each way, never open: a coincident
+piece on it goes to the general intersector as before. The plane x torus closed form
+(scx-ssi section) gives the section circles; stage 5 fits their pcurves on the net as for any
+reading.
+
+Cost (instructions:u, one pinned core, op alone; pin from the SD13 entry):
+
+| case | pin | main 9f04d5bd83 | slice 1 | slice 2 |
+|---|---|---|---|---|
+| whole NURBS torus inside the box | 288.0e6 | 479.5e6 | 5.4e6 | 5.4e6 |
+| box top through its equator | 347.6e6 | 977.5e6 | 977.6e6 | 643.9e6 (1.85x pin) |
+
+Results: inside unchanged (same hash). Equator: back volume 236.87050562 against the truth
+236.87050563 (main 236.87050662): closer to truth; the bodies differ from main's (circles in place
+of marched curves). scx-boolean and scx-surface test programs pass (2197 tests).
+
+Tests: `reading::tests::a_whole_torus_net_is_given_its_whole_uv` (a tilted torus's whole net,
+both senses: the torus read is the net within 1e-12 and its box holds the net's uv; never open).
+`split::a_box_by_a_whole_nurbs_torus` now runs the equator case through the reading. Removed: none.
+
+sampled: none (the recognizer's certificate bounds the gap, as for a cylinder). retries: none.
+slow-downs: none against main; 1.85x the pin remains (pcurve fit and certificate on the net, and
+the torus certificate). solidcore bugs: none. pin-shape: none.
+
+### step-pmi port slices 1-2 as built (12-10, area-step-pmi-1-1 finished on area-step-pmi-2-1): AP242 semantic PMI in scx-step (PF2596)
+
+This slice ports SolidCraft's STEP PMI adapter (`kernel-solidcore` `step_out/pmi.rs` and
+`step_in/pmi.rs` at SolidCraft main a3eca1c3c1; Brett's 12-09 ruling) into `scx_step::pmi`. The
+pieces are:
+
+- the writer, `Part::pmi`, refusing the whole file with `WriteError::Pmi`;
+- `read` for each part's records on the file's entity ids;
+- `on_bodies` to carry them onto the imported bodies.
+
+It is a whole port of the entity writing and reading. Two pieces stay in SolidCraft by design:
+mapping annotations to records, and measuring and finding like holes. solidcore has no PMI, so no
+ledger row moves. Ten schema fixes over the source are listed in research 100 (slice 2 added the
+centre without axis geometry, ruling Q3, the circular runout's attributes, strict tolerance
+limits and a zero magnitude). There are 13 tests; the 9 SolidCraft gdt tests map onto 7 of
+them, 1 is not portable, and 1 adapter test is replaced on purpose (research 100 lists each);
+the NIST census reads or skips with a cause every PMI entity of the 16 AP242 files. retries:
+none. slow-downs: none (write without PMI: see the slice report). solidcore bugs: none (solidcore
+has no PMI). pin-shape: none.
 ## sweep-path-gaps port slice 1 as built (12-06)
 
 PF2591 (b), a SolidCraft swap blocker: `scx_paths::sweep_point_path` refused a twisted sweep round a closed path whose
@@ -72460,3 +72560,67 @@ ends need a twist to meet" (naming corpus; the pin's regression `examples/regres
 - retries: none. slow-downs: none on existing paths (`Region::new` unchanged; `drawn` only adds the scan for
   circles and turning cubics before it). sampled: none. solidcore bugs: none. pin-shape: none (the pin's joined
   loop is held as scx's pinch, the scx idiom already used by `region_of_curves`).
+## blend-overflow port slice 1 (12-06)
+
+Row PF2594 (tier S, SolidCraft's gap list): three overflows scx refused where SolidCraft's tests build. Slice 1 lands the findings and the torus-groove test; the swept-turn change is not in it.
+
+- **The concave chain at a swept turn** (SolidCraft `the_default_sweeps_a_turn_the_mitre_cannot_build`), open. The
+  plan reads each run past its joins as far as a mitre reaches. Beside a notch near the boss's corner, rail 0 of the
+  `y = 10` base round leaves the plate at `x = 13.4`, past the vertex at `x = 15`: an overflow of the mitre (its foot
+  square reaches the notch), which the crease trim refuses as concave, and with it Auto, Swept and MitreFirst. Tried:
+  dropping every leave read past its run's edge at a corner `corner::classify` routes to the swept turn. That builds
+  SolidCraft's closed form `12450 + 40 A + 2 pi M` (r = 2) under Swept, Auto and MitreFirst, to the last bit, but it
+  is too broad: where a pocket's rim rounds overflow past their corners, Auto then sweeps where the pin mitres
+  (`overflow::a_pocket_rim_round_runs_on_and_mitres_at_the_corners`, `bands_cross::issue_871_...`, difftest
+  `every-pocket-rim-edges-r5-as-deep-as-pocket#3` off the pin by 1e-3). The leave must be dropped only where it lies
+  outside the swept turn's own reach (the pin finds overflows on the rails its corners trimmed); that test is the
+  next step.
+- **The torus groove's rim chamfer** (SolidCraft `groove_then_chamfer_tube_2_5_has_the_derived_volume`). Built on
+  main already (the turned crease trim): all four distances at SolidCraft's derived volumes within their stated
+  1e-7, Full check Solid. Locked by `torus_groove_rim_chamfer`. SolidCraft's refusal must come from its own build of
+  the groove or an older scx; repro asked.
+- **The thin groove's chamfer past its rim** (SolidCraft `a_thin_groove_with_spline_corner_walls_chamfers_past_its_rim`).
+  The pin's kernel refuses this chamfer too; SolidCraft builds it in its adapter (`filled_past_rim`, #2695) from the
+  kernel's plan (`fill_past_rim`, row PF2081). scx's `fill_past_rim` plans it on the scx-built body (rod r 20, depth
+  0.25: floor, ten walls, the rod's two faces as outside, direction +x), and the deep variant (rod r 21) chamfers
+  plainly. What is left is SolidCraft's adapter calling `fill_past_rim` on scx's refusal, as it does on the pin's.
+
+## sweep-path-gaps port slice 2 as built (12-06)
+
+PF2591 (a), a SolidCraft swap blocker: a circle swept round a hole's rim, wider than the rim's tightest bend, cuts
+round it in the pin (SolidCraft `sweep_options_tests`: `a_circle_wider_than_a_rims_tightest_bend_cuts_round_it`,
+`a_join_that_keeps_a_swept_fold_is_refused_naming_the_fold`); scx refused it up front (`Refusal::TightArc`, PF1091).
+
+- Pin: the curve sweep skins the stations whatever the bend; `solidcore_ops::boolean::after_boolean` runs
+  `shrink_folded_faces` (#26959) on every result: each B-spline face failing net test 5 is shrunk to its trim
+  curves (`face::p1::shrink_geometry`). A cut whose fold lies in the hole keeps only the unfolded side; a join keeps
+  the fold and the check refuses it.
+- Ruled 12-09 coordinator, for review: option (1), gated, in the pin's order (the boolean sees the folded tool, its
+  result is shrunk; the first ruling's "trim before classifying" replaced). A plain `sweep_point_path` keeps
+  refusing (`TightArc`). `sweep_point_path_with(.., SweepFold::Allow, ..)` builds the folded skin and lists each
+  tight piece on `PathSwept::folds` (`Fold { piece, radius, reach, at, toward }`, `toward` the side the walls fold
+  on). `combine_folded(body, &made, op, cx)` is the one way to use it: no folds, the plain boolean (unmarked
+  operands: same route, no added work); folds and not a subtract, `PathSweepCause::Folds`; a subtract, the boolean
+  and then the result's folding faces restricted to their uv extent (`NurbsSurface::restrict`, parameters kept, so
+  pcurves and edges do not move); a face still folding, `PathSweepCause::Folds`. Lives in scx-paths, not
+  scx-boolean: only a marked sweep can carry a fold, so the plain boolean needs no shrink step.
+- One step past the pin's default: a uv extent ending within rounding (`EFF_ZERO_PARAM (1 + |t|)`) of a knot is
+  snapped onto it, the pin's own `TrimOptions::snap_roundoff_to_knots` (#472); the default shrink moves the end away
+  from the knot, which leaves a sliver span. Without the snap, the closed rim's r = 2.2 cut ended 3e-16 past knot
+  0.75 and the check read the sliver as `Crease { axis: U, knot: 0.75 }`; with it the check is clean.
+- Left: SolidCraft's own radius, 2.5, fails in the boolean's surface intersection, `SsiPair` Unresolved, on the
+  closed rim next to the fold (11.49, -1.44, 7.5) and on an open half rim at its end cap (0.15, 5, 7.5): PF2601,
+  not fixed here (r = 2.1 to 2.6 otherwise cut). A path of lines and arcs takes the exact route, which still refuses
+  a tight arc under `Allow` (scx-make's own `TightArc`).
+- Mapping: `p4::shrink_folded_faces -> scx_paths::fold::combine_folded (whole for marked sweeps)`;
+  `assert_valid::fails_net_fold_test -> duplicate of scx_surface::nurbs_health (Flaw::Folds)`; `face::p1::
+  shrink_geometry`'s domain snap -> `fold::snapped`.
+- Tests (`scx-paths/tests/fold_cut.rs`): the holed block closed rim, r = 2 plain and r = 2.2 allowed: both check
+  clean, SolidCraft's bounds (removed > 0, wider > inside, wider <= the Steiner band); a plain r = 2.2 sweep is
+  `TightArc` (radius 25/12, reach 2.2), the allowed join is `Folds` at (12, 0, 10) towards -x. None removed.
+- retries: none. slow-downs: none for unmarked operands (combine_folded with no folds is the plain boolean; the
+  sweep's fold choice is read only on the refusal branch); a marked cut adds a health test per NURBS face of the
+  result and a restrict per folding face, not measured vs the pin. sampled: the fold verdict is nurbs_health's
+  (`Owed::SurfaceHealth`), the skin `Owed::PathSkin`; no new kind (the restrict is exact). solidcore bugs: none
+  (the default shrink's sliver is avoided, not recorded as a bug: the pin's own #472 option fixes it).
+  pin-shape: none.

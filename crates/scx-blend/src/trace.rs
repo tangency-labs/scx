@@ -221,6 +221,13 @@ pub struct Run {
 }
 
 impl Run {
+    /// How far the march may run past end `end` ([`Run::lims`]'s): where a group's joined run
+    /// may run on past the last member's end, read through its joint's map (row PF2544).
+    #[must_use]
+    pub(crate) fn lim(&self, end: usize) -> Option<f64> {
+        self.lims.get(end).copied()
+    }
+
     /// The proof owed for a retry this run's trace took: [`Owed::ScxRetry`] where the
     /// centre route past an open end of a fitted spline (row `PF1144`) did not build and the
     /// edge's own march ran instead (row `PF1616` removes it), or where the chain was traced

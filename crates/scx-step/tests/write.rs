@@ -39,6 +39,9 @@ use scx_step::write::{
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
+#[path = "write/pmi.rs"]
+mod pmi;
+
 type V = [f64; 3];
 
 fn mm(x: f64) -> Length {
@@ -650,11 +653,13 @@ fn an_assembly_places_each_child_where_its_frame_says() {
                     name: "second",
                 },
             ],
+            pmi: Default::default(),
         },
         Part {
             name: "Brick",
             bodies: vec![Body::new("Brick", &unit)],
             children: vec![],
+            pmi: Default::default(),
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -706,11 +711,13 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
                 placement: at([5.0, 0.0, 0.0]),
                 name: "",
             }],
+            pmi: Default::default(),
         },
         Part {
             name: "Insert",
             bodies: vec![Body::new("Magnet", &unit)],
             children: vec![],
+            pmi: Default::default(),
         },
     ];
     let plain = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -756,6 +763,7 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
             name: "P",
             bodies: vec![Body::new("B", unit)],
             children,
+            pmi: Default::default(),
         }
     }
     let unit = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);

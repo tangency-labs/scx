@@ -1,0 +1,1040 @@
+// Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's STEP PMI
+// adapter (`kernel-solidcore` `step_out/pmi.rs` and `step_in/pmi.rs`). Apache-2.0.
+//! AP242 semantic PMI: datum features and datums, geometric tolerances with their datum
+//! systems, and dimensions (sizes, distances, angles, a size of a pattern of like features),
+//! each on the faces, edges and vertices it names.
+//!
+//! [`Pmi`] is the value both ways. The writer takes `Pmi<On>` per part
+//! ([`Part::pmi`](crate::write::Part::pmi)) and writes every record
+//! or refuses the whole file ([`WriteError::Pmi`](crate::write::WriteError::Pmi)): a file never
+//! carries half an annotation. [`read`] gives each part's `Pmi<FileItem>` on the file's own
+//! `ADVANCED_FACE`, `EDGE_CURVE` and `VERTEX_POINT` ids, and lists what it did not read with
+//! why; [`on_bodies`] carries it onto the imported bodies.
+//!
+//! The entities follow the CAx-IF recommended practice for semantic PMI (RP 4.1) and the
+//! AP242 ed4 long form's rules:
+//! - a feature's items are one `GEOMETRIC_ITEM_SPECIFIC_USAGE` per representation, or an
+//!   `ITEM_IDENTIFIED_REPRESENTATION_USAGE` with the set where it has several there (UR2: one
+//!   usage per representation and aspect); the reader takes several usages too;
+//! - a datum feature is a `DATUM_FEATURE` related to its `DATUM` (name `''`, WR4; the letters
+//!   are its identification) by a `SHAPE_ASPECT_RELATIONSHIP`;
+//! - a datum system is a `DATUM_SYSTEM` of `DATUM_REFERENCE_COMPARTMENT`s, primary first,
+//!   named by its references (UR1 is name and shape); equal systems are one;
+//! - a diameter or spherical zone is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; Ⓜ and
+//!   Ⓛ are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum reference modifiers;
+//! - a size is a `DIMENSIONAL_SIZE`, a distance a `DIMENSIONAL_LOCATION`, an angle an
+//!   `ANGULAR_LOCATION`; the nominal value is a `SHAPE_DIMENSION_REPRESENTATION`, deviations a
+//!   `PLUS_MINUS_TOLERANCE` of a `TOLERANCE_VALUE` and an ISO 286 class one of a
+//!   `LIMITS_AND_FITS`; a basic or reference dimension has a `dimensional note`;
+//! - a size of like features (`4X Ø6`) is on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as
+//!   `pattern of features`, related to one shape aspect per feature (RP 4.1 §6.4.1);
+//! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
+//!   face, not product definitional, with no geometry of its own (the relationship says what
+//!   it is);
+//! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
+//!   whose `applies_to` is itself (WR1).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_p21::Exchange;
+use scx_p21::exchange::{Instance, Param};
+
+use crate::import::Built;
+
+/// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Item {
+    /// A face.
+    Face(FaceId),
+    /// An edge.
+    Edge(EdgeId),
+    /// A vertex.
+    Vertex(VertexId),
+    /// The axis of a cylinder face (a hole or boss seen end on); only a distance's end, alone.
+    Centre(FaceId),
+}
+
+/// An item of one body of a part: the body's index in the part (or in the imported bodies).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct On {
+    /// The body's index.
+    pub body: usize,
+    /// The item.
+    pub item: Item,
+}
+
+/// An item as the file names it: the entity id of an `ADVANCED_FACE`, `EDGE_CURVE` or
+/// `VERTEX_POINT`, or the `ADVANCED_FACE` a centre of symmetry derives from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileItem {
+    /// An `ADVANCED_FACE`.
+    Face(u64),
+    /// An `EDGE_CURVE`.
+    Edge(u64),
+    /// A `VERTEX_POINT`.
+    Vertex(u64),
+    /// The centre of symmetry of an `ADVANCED_FACE`.
+    Centre(u64),
+}
+
+/// A material modifier, on a tolerance or a datum reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Material {
+    /// Ⓜ.
+    Maximum,
+    /// Ⓛ.
+    Least,
+}
+
+impl Material {
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Maximum => "MAXIMUM_MATERIAL_REQUIREMENT",
+            Self::Least => "LEAST_MATERIAL_REQUIREMENT",
+        }
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        match word {
+            "MAXIMUM_MATERIAL_REQUIREMENT" => Some(Self::Maximum),
+            "LEAST_MATERIAL_REQUIREMENT" => Some(Self::Least),
+            _ => None,
+        }
+    }
+}
+
+/// A datum feature and the datum it establishes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Datum<I> {
+    /// The datum's letters (`A`, `AB`).
+    pub letters: String,
+    /// The items of its datum feature, at least one.
+    pub items: Vec<I>,
+}
+
+/// One compartment of a datum system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatumRef {
+    /// The letters of a datum of the same part.
+    pub letters: String,
+    /// Its material modifier.
+    pub material: Option<Material>,
+}
+
+/// The kind of a geometric tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ToleranceKind {
+    Straightness,
+    Flatness,
+    Roundness,
+    Cylindricity,
+    LineProfile,
+    SurfaceProfile,
+    Parallelism,
+    Perpendicularity,
+    Angularity,
+    Position,
+    Coaxiality,
+    Concentricity,
+    Symmetry,
+    CircularRunout,
+    TotalRunout,
+}
+
+const KINDS: [(ToleranceKind, &str); 15] = [
+    (ToleranceKind::Straightness, "STRAIGHTNESS_TOLERANCE"),
+    (ToleranceKind::Flatness, "FLATNESS_TOLERANCE"),
+    (ToleranceKind::Roundness, "ROUNDNESS_TOLERANCE"),
+    (ToleranceKind::Cylindricity, "CYLINDRICITY_TOLERANCE"),
+    (ToleranceKind::LineProfile, "LINE_PROFILE_TOLERANCE"),
+    (ToleranceKind::SurfaceProfile, "SURFACE_PROFILE_TOLERANCE"),
+    (ToleranceKind::Parallelism, "PARALLELISM_TOLERANCE"),
+    (
+        ToleranceKind::Perpendicularity,
+        "PERPENDICULARITY_TOLERANCE",
+    ),
+    (ToleranceKind::Angularity, "ANGULARITY_TOLERANCE"),
+    (ToleranceKind::Position, "POSITION_TOLERANCE"),
+    (ToleranceKind::Coaxiality, "COAXIALITY_TOLERANCE"),
+    (ToleranceKind::Concentricity, "CONCENTRICITY_TOLERANCE"),
+    (ToleranceKind::Symmetry, "SYMMETRY_TOLERANCE"),
+    (ToleranceKind::CircularRunout, "CIRCULAR_RUNOUT_TOLERANCE"),
+    (ToleranceKind::TotalRunout, "TOTAL_RUNOUT_TOLERANCE"),
+];
+
+impl ToleranceKind {
+    /// Its entity.
+    #[must_use]
+    pub fn entity(self) -> &'static str {
+        KINDS
+            .iter()
+            .find(|k| k.0 == self)
+            .map_or("GEOMETRIC_TOLERANCE", |k| k.1)
+    }
+
+    fn of(entity: &str) -> Option<Self> {
+        KINDS.iter().find(|k| k.1 == entity).map(|k| k.0)
+    }
+
+    /// Whether its entity is a `GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE`: one to three datums.
+    #[must_use]
+    pub const fn needs_datums(self) -> bool {
+        matches!(
+            self,
+            Self::Parallelism
+                | Self::Perpendicularity
+                | Self::Angularity
+                | Self::Coaxiality
+                | Self::Concentricity
+                | Self::Symmetry
+                | Self::CircularRunout
+                | Self::TotalRunout
+        )
+    }
+
+    /// Whether it is a form tolerance, which has no datum (RP 4.1 Table 12).
+    #[must_use]
+    pub const fn takes_no_datums(self) -> bool {
+        matches!(
+            self,
+            Self::Straightness | Self::Flatness | Self::Roundness | Self::Cylindricity
+        )
+    }
+}
+
+/// The shape of a tolerance zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// Between two parallel lines or planes: no zone form is written.
+    Width,
+    /// Ø: a cylindrical or circular zone.
+    Diameter,
+    /// SØ: a spherical zone.
+    SphericalDiameter,
+}
+
+/// A geometric tolerance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tolerance<I> {
+    /// Its kind.
+    pub kind: ToleranceKind,
+    /// Its name in the file (a frame's id, say); may be empty.
+    pub name: String,
+    /// The zone's size, mm, positive.
+    pub value_mm: f64,
+    /// The zone's shape.
+    pub zone: Zone,
+    /// Its material modifier.
+    pub material: Option<Material>,
+    /// Primary, secondary and tertiary, as many as it has.
+    pub datums: Vec<DatumRef>,
+    /// The toleranced items, at least one.
+    pub items: Vec<I>,
+}
+
+/// The size a `DIMENSIONAL_SIZE` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// `diameter`.
+    Diameter,
+    /// `radius`.
+    Radius,
+}
+
+impl Size {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Diameter => "diameter",
+            Self::Radius => "radius",
+        }
+    }
+}
+
+/// What a dimension measures.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Measured<I> {
+    /// A size of one feature.
+    Size {
+        /// Which size.
+        size: Size,
+        /// The feature's items.
+        items: Vec<I>,
+    },
+    /// One size of two or more like features (`4X Ø6`): the count is the number of features.
+    Pattern {
+        /// Which size.
+        size: Size,
+        /// Each feature's items.
+        features: Vec<Vec<I>>,
+    },
+    /// A linear distance between two features.
+    Distance {
+        /// One end's items.
+        from: Vec<I>,
+        /// The other end's items.
+        to: Vec<I>,
+    },
+    /// An angle between two features: value and limits are radians.
+    Angle {
+        /// One side's items.
+        from: Vec<I>,
+        /// The other side's items.
+        to: Vec<I>,
+    },
+}
+
+/// A basic or a reference dimension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Qualifier {
+    /// Basic (ASME) or theoretically exact (ISO): no tolerance of its own.
+    Theoretical,
+    /// Reference (ASME) or auxiliary (ISO): for information.
+    Auxiliary,
+}
+
+impl Qualifier {
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Theoretical => "theoretical",
+            Self::Auxiliary => "auxiliary",
+        }
+    }
+}
+
+/// How a dimension's value is toleranced.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Limits {
+    /// Deviations from the nominal in its unit: `+0.1 / -0.05` is upper 0.1, lower -0.05.
+    Deviations {
+        /// The upper deviation.
+        upper: f64,
+        /// The lower deviation, at most the upper.
+        lower: f64,
+    },
+    /// An ISO 286 class: `H7` is deviation `H`, grade `7`.
+    Fit {
+        /// The fundamental deviation's letters: upper case for a hole, lower for a shaft.
+        deviation: String,
+        /// The grade: `01`, `0`, `1` to `18`.
+        grade: String,
+    },
+}
+
+/// A dimension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dimension<I> {
+    /// What it measures.
+    pub measured: Measured<I>,
+    /// Its nominal value: mm, or radians for an angle (more than π for a reflex one).
+    pub value: f64,
+    /// Its tolerance; none where the general tolerance covers it.
+    pub limits: Option<Limits>,
+    /// Basic or reference; none for a plain dimension.
+    pub qualifier: Option<Qualifier>,
+    /// The letters of the datum a size's feature establishes: the size is then one
+    /// `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` and frames may name the letters.
+    pub datum: Option<String>,
+}
+
+/// The semantic PMI of one part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pmi<I> {
+    /// Its datums.
+    pub datums: Vec<Datum<I>>,
+    /// Its dimensions.
+    pub dimensions: Vec<Dimension<I>>,
+    /// Its geometric tolerances.
+    pub tolerances: Vec<Tolerance<I>>,
+}
+
+impl<I> Default for Pmi<I> {
+    fn default() -> Self {
+        Self {
+            datums: Vec::new(),
+            dimensions: Vec::new(),
+            tolerances: Vec::new(),
+        }
+    }
+}
+
+/// One record of a [`Pmi`], by its index in its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    /// A datum.
+    Datum(usize),
+    /// A dimension.
+    Dimension(usize),
+    /// A tolerance.
+    Tolerance(usize),
+}
+
+impl<I> Pmi<I> {
+    /// Whether it has no record.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.datums.is_empty() && self.dimensions.is_empty() && self.tolerances.is_empty()
+    }
+
+    /// Each record with each item replaced by what `f` makes of it (none, one or several);
+    /// a record with an item `f` refuses is left out, listed with the first refusal.
+    pub fn map<J, X>(
+        &self,
+        mut f: impl FnMut(&I) -> Result<Vec<J>, X>,
+    ) -> (Pmi<J>, Vec<(Record, X)>) {
+        let mut out = Pmi::default();
+        let mut left = Vec::new();
+        let mut all = |items: &[I]| -> Result<Vec<J>, X> {
+            let mut v = Vec::new();
+            for i in items {
+                v.extend(f(i)?);
+            }
+            Ok(v)
+        };
+        for (k, d) in self.datums.iter().enumerate() {
+            match all(&d.items) {
+                Ok(items) => out.datums.push(Datum {
+                    letters: d.letters.clone(),
+                    items,
+                }),
+                Err(x) => left.push((Record::Datum(k), x)),
+            }
+        }
+        for (k, d) in self.dimensions.iter().enumerate() {
+            let measured = match &d.measured {
+                Measured::Size { size, items } => {
+                    all(items).map(|items| Measured::Size { size: *size, items })
+                }
+                Measured::Pattern { size, features } => features
+                    .iter()
+                    .map(|f| all(f))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|features| Measured::Pattern {
+                        size: *size,
+                        features,
+                    }),
+                Measured::Distance { from, to } => {
+                    all(from).and_then(|from| Ok(Measured::Distance { from, to: all(to)? }))
+                }
+                Measured::Angle { from, to } => {
+                    all(from).and_then(|from| Ok(Measured::Angle { from, to: all(to)? }))
+                }
+            };
+            match measured {
+                Ok(measured) => out.dimensions.push(Dimension {
+                    measured,
+                    value: d.value,
+                    limits: d.limits.clone(),
+                    qualifier: d.qualifier,
+                    datum: d.datum.clone(),
+                }),
+                Err(x) => left.push((Record::Dimension(k), x)),
+            }
+        }
+        for (k, t) in self.tolerances.iter().enumerate() {
+            match all(&t.items) {
+                Ok(items) => out.tolerances.push(Tolerance {
+                    kind: t.kind,
+                    name: t.name.clone(),
+                    value_mm: t.value_mm,
+                    zone: t.zone,
+                    material: t.material,
+                    datums: t.datums.clone(),
+                    items,
+                }),
+                Err(x) => left.push((Record::Tolerance(k), x)),
+            }
+        }
+        (out, left)
+    }
+}
+
+/// Why the reader left an entity out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Skip {
+    /// A shape aspect no usage names an item of.
+    NoItems,
+    /// A usage names something that is not a face, an edge or a vertex.
+    NotAnItem {
+        /// The entity named.
+        entity: u64,
+    },
+    /// A centre of symmetry not derived from one face.
+    CentreNotOfOneFace,
+    /// A datum feature with no datum letters.
+    NoLetters,
+    /// A size this reader does not read (diameter and radius are read).
+    SizeName(String),
+    /// A location this reader does not read (`linear distance` is read).
+    LocationName(String),
+    /// A pattern of features with fewer than two features.
+    PatternTooSmall,
+    /// A dimension with no nominal value, or one in the wrong unit.
+    NoValue,
+    /// A tolerance range that is neither a value nor an ISO 286 class.
+    RangeKind,
+    /// A tolerance with no length magnitude.
+    NoMagnitude,
+    /// A datum reference this reader does not read (one datum per compartment is read).
+    DatumReference,
+    /// An entity missing or of the wrong kind where a reference points.
+    Broken,
+}
+
+/// An entity the reader left out, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// The datum feature, dimension or tolerance.
+    pub entity: u64,
+    /// Why.
+    pub why: Skip,
+}
+
+/// The PMI of one part of a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartPmi {
+    /// The part's `PRODUCT_DEFINITION_SHAPE`.
+    pub shape: u64,
+    /// Its PMI on the file's entities.
+    pub pmi: Pmi<FileItem>,
+}
+
+/// What [`read`] finds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Read {
+    /// Each part with PMI, in the order of its shape's id.
+    pub parts: Vec<PartPmi>,
+    /// What was not read.
+    pub skipped: Vec<Skipped>,
+}
+
+/// The semantic PMI of `ex`, each part's on its own entities. A file with none reads as none;
+/// what this reader does not understand is listed in [`Read::skipped`] and the rest is read.
+#[must_use]
+pub fn read(ex: &Exchange) -> Read {
+    let r = Reader::new(ex);
+    let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let shape_of = |aspect: u64| r.refp(aspect, 2).unwrap_or(0);
+    for (id, e) in ex.instances() {
+        let is = |n: &str| e.has(n);
+        if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
+            match r.datum(id) {
+                Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
+                Err(why) => skipped.push(Skipped { entity: id, why }),
+            }
+        } else if is("DIMENSIONAL_SIZE")
+            || is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
+            || is("DIMENSIONAL_LOCATION")
+            || is("ANGULAR_LOCATION")
+        {
+            match r.dimension(id, e) {
+                Ok((shape, d)) => parts.entry(shape).or_default().dimensions.push(d),
+                Err(why) => skipped.push(Skipped { entity: id, why }),
+            }
+        } else if let Some(kind) = e.records().iter().find_map(|x| ToleranceKind::of(&x.name)) {
+            match r.tolerance(id, e, kind) {
+                Ok((shape, t)) => parts.entry(shape).or_default().tolerances.push(t),
+                Err(why) => skipped.push(Skipped { entity: id, why }),
+            }
+        }
+    }
+    Read {
+        parts: parts
+            .into_iter()
+            .map(|(shape, pmi)| PartPmi { shape, pmi })
+            .collect(),
+        skipped,
+    }
+}
+
+/// `pmi` on the imported bodies `built` (an [`Import`](crate::Import)'s `built`): each file
+/// item becomes every item of every body that stands for it, a centre the one face it derives
+/// from. A record with an item that came in as nothing is left out and listed with that item.
+#[must_use]
+pub fn on_bodies(pmi: &Pmi<FileItem>, built: &[Built]) -> (Pmi<On>, Vec<(Record, FileItem)>) {
+    let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
+    let mut edges: BTreeMap<u64, Vec<On>> = BTreeMap::new();
+    let mut vertices: BTreeMap<u64, Vec<On>> = BTreeMap::new();
+    for (body, b) in built.iter().enumerate() {
+        for &(id, f) in &b.faces {
+            faces.entry(id).or_default().push(On {
+                body,
+                item: Item::Face(f),
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for &(id, e) in &b.edges {
+            if seen.insert((id, e)) {
+                edges.entry(id).or_default().push(On {
+                    body,
+                    item: Item::Edge(e),
+                });
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for &(id, v) in &b.vertices {
+            if seen.insert((id, v)) {
+                vertices.entry(id).or_default().push(On {
+                    body,
+                    item: Item::Vertex(v),
+                });
+            }
+        }
+    }
+    pmi.map(|item| {
+        let found = match *item {
+            FileItem::Face(id) => faces.get(&id).cloned(),
+            FileItem::Edge(id) => edges.get(&id).cloned(),
+            FileItem::Vertex(id) => vertices.get(&id).cloned(),
+            FileItem::Centre(id) => match faces.get(&id).map(Vec::as_slice) {
+                Some(
+                    [
+                        On {
+                            body,
+                            item: Item::Face(f),
+                        },
+                    ],
+                ) => Some(vec![On {
+                    body: *body,
+                    item: Item::Centre(*f),
+                }]),
+                _ => None,
+            },
+        };
+        found.filter(|v| !v.is_empty()).ok_or(*item)
+    })
+}
+
+/// The file's relations the records need, gathered once.
+struct Reader<'a> {
+    ex: &'a Exchange,
+    /// Each shape aspect's items, in file order.
+    usages: BTreeMap<u64, Vec<u64>>,
+    /// Shape aspect relationships, relating to related, in file order.
+    related: BTreeMap<u64, Vec<u64>>,
+    /// Derived shape aspect to the aspect it derives from.
+    derived_from: BTreeMap<u64, u64>,
+    /// Dimension to its value's `SHAPE_DIMENSION_REPRESENTATION`.
+    values: BTreeMap<u64, u64>,
+    /// Dimension to its `PLUS_MINUS_TOLERANCE` ranges.
+    ranges: BTreeMap<u64, Vec<u64>>,
+    /// Tolerance to its zone form.
+    forms: BTreeMap<u64, u64>,
+}
+
+type Why<T> = Result<T, Skip>;
+
+impl<'a> Reader<'a> {
+    fn new(ex: &'a Exchange) -> Self {
+        let mut r = Self {
+            ex,
+            usages: BTreeMap::new(),
+            related: BTreeMap::new(),
+            derived_from: BTreeMap::new(),
+            values: BTreeMap::new(),
+            ranges: BTreeMap::new(),
+            forms: BTreeMap::new(),
+        };
+        for (_, e) in ex.instances() {
+            let p = e.params();
+            let at = |k: usize| p.get(k).and_then(Param::as_ref_id);
+            match e.name() {
+                "GEOMETRIC_ITEM_SPECIFIC_USAGE" | "ITEM_IDENTIFIED_REPRESENTATION_USAGE" => {
+                    if let Some(aspect) = at(2) {
+                        let items = r.usages.entry(aspect).or_default();
+                        match p.get(4) {
+                            Some(Param::List(l)) => {
+                                items.extend(l.iter().filter_map(Param::as_ref_id));
+                            }
+                            Some(x) => items.extend(x.as_ref_id()),
+                            None => {}
+                        }
+                    }
+                }
+                "SHAPE_ASPECT_RELATIONSHIP" => {
+                    if let (Some(a), Some(b)) = (at(2), at(3)) {
+                        r.related.entry(a).or_default().push(b);
+                    }
+                }
+                "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
+                    if let (Some(a), Some(b)) = (at(2), at(3)) {
+                        r.derived_from.insert(a, b);
+                    }
+                }
+                "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION" => {
+                    if let (Some(a), Some(b)) = (at(0), at(1)) {
+                        r.values.insert(a, b);
+                    }
+                }
+                "PLUS_MINUS_TOLERANCE" => {
+                    if let (Some(a), Some(b)) = (at(0), at(1)) {
+                        r.ranges.entry(b).or_default().push(a);
+                    }
+                }
+                "TOLERANCE_ZONE" => {
+                    if let (Some(Param::List(l)), Some(form)) = (p.get(4), at(5)) {
+                        for t in l.iter().filter_map(Param::as_ref_id) {
+                            r.forms.insert(t, form);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        r
+    }
+
+    fn get(&self, id: u64) -> Why<&'a Instance> {
+        self.ex.get(id).ok_or(Skip::Broken)
+    }
+
+    /// Reference parameter `k` of `id`'s first record.
+    fn refp(&self, id: u64, k: usize) -> Option<u64> {
+        self.ex.get(id)?.params().get(k)?.as_ref_id()
+    }
+
+    /// The items of the shape aspect `aspect`.
+    fn items(&self, aspect: u64) -> Why<Vec<FileItem>> {
+        if self.get(aspect)?.has("CENTRE_OF_SYMMETRY") {
+            let source = self
+                .derived_from
+                .get(&aspect)
+                .ok_or(Skip::CentreNotOfOneFace)?;
+            return match self.usages.get(source).map(Vec::as_slice) {
+                Some([face]) if self.get(*face)?.name() == "ADVANCED_FACE" => {
+                    Ok(vec![FileItem::Centre(*face)])
+                }
+                _ => Err(Skip::CentreNotOfOneFace),
+            };
+        }
+        let list = self.usages.get(&aspect).ok_or(Skip::NoItems)?;
+        list.iter()
+            .map(|&id| match self.get(id)?.name() {
+                "ADVANCED_FACE" => Ok(FileItem::Face(id)),
+                "EDGE_CURVE" => Ok(FileItem::Edge(id)),
+                "VERTEX_POINT" => Ok(FileItem::Vertex(id)),
+                _ => Err(Skip::NotAnItem { entity: id }),
+            })
+            .collect()
+    }
+
+    /// The letters of the datum the datum feature `feature` establishes.
+    fn letters(&self, feature: u64) -> Option<String> {
+        self.related.get(&feature)?.iter().find_map(|d| {
+            let e = self.ex.get(*d)?;
+            if e.has("DATUM") {
+                // A simple DATUM carries the identification after the shape aspect's four.
+                let id = if e.is_complex() {
+                    e.record("DATUM").and_then(|p| p.first())
+                } else {
+                    e.params().get(4)
+                };
+                id.and_then(Param::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn datum(&self, id: u64) -> Why<Datum<FileItem>> {
+        let letters = self.letters(id).ok_or(Skip::NoLetters)?;
+        Ok(Datum {
+            letters,
+            items: self.items(id)?,
+        })
+    }
+
+    /// A measure's value in mm or radians, its representation item's name and whether it is a
+    /// plane angle.
+    fn measure(&self, id: u64) -> Why<(f64, String, bool)> {
+        let e = self.get(id)?;
+        let params = e
+            .record("MEASURE_WITH_UNIT")
+            .or_else(|| {
+                e.records()
+                    .iter()
+                    .find(|r| r.name.ends_with("_MEASURE_WITH_UNIT") && !r.params.is_empty())
+                    .map(|r| r.params.as_slice())
+            })
+            .ok_or(Skip::Broken)?;
+        let (Some(Param::Typed { name, value }), Some(unit)) =
+            (params.first(), params.get(1).and_then(Param::as_ref_id))
+        else {
+            return Err(Skip::Broken);
+        };
+        let v = value.as_f64().ok_or(Skip::Broken)?;
+        let scale = unit_scale(self.ex, unit, 0).ok_or(Skip::NoValue)?;
+        let label = e
+            .record("REPRESENTATION_ITEM")
+            .and_then(|p| p.first())
+            .and_then(Param::as_str)
+            .unwrap_or("")
+            .to_owned();
+        Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
+    }
+
+    fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>)> {
+        let size_of = |name: Option<&str>| match name {
+            Some("diameter") => Ok(Size::Diameter),
+            Some("radius") => Ok(Size::Radius),
+            other => Err(Skip::SizeName(other.unwrap_or("").to_owned())),
+        };
+        let mut datum = None;
+        let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
+            // Simple: the shape aspect's four, then `applies_to` and the size's name.
+            let (name, shape) = match e.record("DIMENSIONAL_SIZE").filter(|_| e.is_complex()) {
+                Some(p) => (
+                    p.get(1).and_then(Param::as_str),
+                    e.record("SHAPE_ASPECT")
+                        .and_then(|p| p.get(2))
+                        .and_then(Param::as_ref_id),
+                ),
+                None => (
+                    e.params().get(5).and_then(Param::as_str),
+                    e.params().get(2).and_then(Param::as_ref_id),
+                ),
+            };
+            datum = Some(self.letters(id).ok_or(Skip::NoLetters)?);
+            (
+                shape.ok_or(Skip::Broken)?,
+                Measured::Size {
+                    size: size_of(name)?,
+                    items: self.items(id)?,
+                },
+            )
+        } else if e.has("DIMENSIONAL_SIZE") {
+            let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
+            let size = size_of(p.get(1).and_then(Param::as_str))?;
+            let aspect = p.first().and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
+            let shape = self.refp(aspect, 2).ok_or(Skip::Broken)?;
+            let a = self.get(aspect)?;
+            let pattern = a.has("COMPOSITE_GROUP_SHAPE_ASPECT")
+                || (a.has("COMPOSITE_SHAPE_ASPECT")
+                    && a.params().get(1).and_then(Param::as_str) == Some("pattern of features"));
+            if pattern {
+                let members = self.related.get(&aspect).map_or(&[][..], Vec::as_slice);
+                if members.len() < 2 {
+                    return Err(Skip::PatternTooSmall);
+                }
+                let features = members
+                    .iter()
+                    .map(|m| self.items(*m))
+                    .collect::<Why<Vec<_>>>()?;
+                (shape, Measured::Pattern { size, features })
+            } else {
+                (
+                    shape,
+                    Measured::Size {
+                        size,
+                        items: self.items(aspect)?,
+                    },
+                )
+            }
+        } else {
+            let p = e.params();
+            let (Some(from), Some(to)) = (
+                p.get(2).and_then(Param::as_ref_id),
+                p.get(3).and_then(Param::as_ref_id),
+            ) else {
+                return Err(Skip::Broken);
+            };
+            let shape = self.refp(from, 2).ok_or(Skip::Broken)?;
+            let (from, to) = (self.items(from)?, self.items(to)?);
+            if e.has("ANGULAR_LOCATION") {
+                (shape, Measured::Angle { from, to })
+            } else {
+                match p.first().and_then(Param::as_str) {
+                    Some("linear distance") => (shape, Measured::Distance { from, to }),
+                    other => return Err(Skip::LocationName(other.unwrap_or("").to_owned())),
+                }
+            }
+        };
+        let angle = matches!(measured, Measured::Angle { .. });
+        let rep = self.values.get(&id).ok_or(Skip::NoValue)?;
+        let (mut value, mut qualifier) = (None, None);
+        let items = self.get(*rep)?.params().get(1).and_then(Param::as_list);
+        for item in items.unwrap_or(&[]).iter().filter_map(Param::as_ref_id) {
+            let x = self.get(item)?;
+            if x.name() == "DESCRIPTIVE_REPRESENTATION_ITEM" {
+                qualifier = match x.params().get(1).and_then(Param::as_str) {
+                    Some("theoretical") => Some(Qualifier::Theoretical),
+                    Some("auxiliary") => Some(Qualifier::Auxiliary),
+                    _ => qualifier,
+                };
+            } else if let Ok((v, name, is_angle)) = self.measure(item)
+                && name == "nominal value"
+            {
+                if is_angle != angle {
+                    return Err(Skip::NoValue);
+                }
+                value = Some(v);
+            }
+        }
+        let value = value.ok_or(Skip::NoValue)?;
+        let mut limits = None;
+        for range in self.ranges.get(&id).map_or(&[][..], Vec::as_slice) {
+            let x = self.get(*range)?;
+            let p = x.params();
+            limits = Some(match x.name() {
+                "TOLERANCE_VALUE" => {
+                    let limit = |k: usize| {
+                        p.get(k)
+                            .and_then(Param::as_ref_id)
+                            .ok_or(Skip::Broken)
+                            .and_then(|l| self.measure(l))
+                            .map(|m| m.0)
+                    };
+                    Limits::Deviations {
+                        lower: limit(0)?,
+                        upper: limit(1)?,
+                    }
+                }
+                "LIMITS_AND_FITS" => {
+                    let word = |k: usize| p.get(k).and_then(Param::as_str).unwrap_or("").to_owned();
+                    Limits::Fit {
+                        deviation: word(0),
+                        grade: word(2),
+                    }
+                }
+                _ => return Err(Skip::RangeKind),
+            });
+        }
+        Ok((
+            shape,
+            Dimension {
+                measured,
+                value,
+                limits,
+                qualifier,
+                datum,
+            },
+        ))
+    }
+
+    fn tolerance(
+        &self,
+        id: u64,
+        e: &Instance,
+        kind: ToleranceKind,
+    ) -> Why<(u64, Tolerance<FileItem>)> {
+        let gt = e
+            .record("GEOMETRIC_TOLERANCE")
+            .unwrap_or_else(|| e.params());
+        let name = gt.first().and_then(Param::as_str).unwrap_or("").to_owned();
+        let magnitude = gt
+            .get(2)
+            .and_then(Param::as_ref_id)
+            .ok_or(Skip::NoMagnitude)?;
+        let (value_mm, _, is_angle) = self.measure(magnitude)?;
+        if is_angle {
+            return Err(Skip::NoMagnitude);
+        }
+        let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
+        let shape = self.refp(aspect, 2).ok_or(Skip::Broken)?;
+        let items = self.items(aspect)?;
+        // The datum system: a simple instance of a kind with datums carries it after the
+        // inherited four; a complex one in its datum reference record.
+        let system = match e.record("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
+            Some(p) => p.first(),
+            None if !e.is_complex() => e.params().get(4).filter(|p| p.as_list().is_some()),
+            None => None,
+        };
+        let mut datums = Vec::new();
+        for system in system
+            .and_then(Param::as_list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Param::as_ref_id)
+        {
+            let s = self.get(system)?;
+            if s.name() != "DATUM_SYSTEM" {
+                return Err(Skip::DatumReference);
+            }
+            let compartments = s.params().get(4).and_then(Param::as_list).unwrap_or(&[]);
+            for c in compartments.iter().filter_map(Param::as_ref_id) {
+                let c = self.get(c)?;
+                let base = c.params().get(4).and_then(Param::as_ref_id);
+                let d = base
+                    .and_then(|d| self.ex.get(d))
+                    .filter(|d| d.name() == "DATUM");
+                let letters = d
+                    .and_then(|d| d.params().get(4))
+                    .and_then(Param::as_str)
+                    .ok_or(Skip::DatumReference)?
+                    .to_owned();
+                let modifiers = c.params().get(5).and_then(Param::as_list).unwrap_or(&[]);
+                let material = modifiers.iter().find_map(|m| match m {
+                    Param::Typed { name, value } if name == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
+                        value.as_enum().and_then(Material::of)
+                    }
+                    _ => None,
+                });
+                datums.push(DatumRef { letters, material });
+            }
+        }
+        let material = e
+            .record("GEOMETRIC_TOLERANCE_WITH_MODIFIERS")
+            .and_then(|p| p.first())
+            .and_then(Param::as_list)
+            .unwrap_or(&[])
+            .iter()
+            .find_map(|m| m.as_enum().and_then(Material::of));
+        let form = self.forms.get(&id).and_then(|f| self.ex.get(*f));
+        let zone = match form
+            .and_then(|f| f.params().first())
+            .and_then(Param::as_str)
+        {
+            Some("cylindrical or circular") => Zone::Diameter,
+            Some("spherical") => Zone::SphericalDiameter,
+            _ => Zone::Width,
+        };
+        Ok((
+            shape,
+            Tolerance {
+                kind,
+                name,
+                value_mm,
+                zone,
+                material,
+                datums,
+                items,
+            },
+        ))
+    }
+}
+
+/// How many mm (or radians, for a plane angle unit) one of `unit` is: an SI unit with its
+/// prefix, or a conversion-based unit (an inch, a degree) through its measure.
+fn unit_scale(ex: &Exchange, unit: u64, depth: u8) -> Option<f64> {
+    let e = ex.get(unit)?;
+    if let Some(si) = e.record("SI_UNIT") {
+        let prefix = match si.first().and_then(Param::as_enum) {
+            None => 1.0,
+            Some("MILLI") => 1e-3,
+            Some("CENTI") => 1e-2,
+            Some("DECI") => 1e-1,
+            Some("KILO") => 1e3,
+            Some("MICRO") => 1e-6,
+            Some(_) => return None,
+        };
+        return Some(if e.has("LENGTH_UNIT") {
+            prefix * 1e3
+        } else {
+            prefix
+        });
+    }
+    let conversion = e.record("CONVERSION_BASED_UNIT")?;
+    if depth > 4 {
+        return None;
+    }
+    let measure = ex.get(conversion.get(1)?.as_ref_id()?)?;
+    let params = measure
+        .record("MEASURE_WITH_UNIT")
+        .unwrap_or_else(|| measure.params());
+    Some(params.first()?.as_f64()? * unit_scale(ex, params.get(1)?.as_ref_id()?, depth + 1)?)
+}
