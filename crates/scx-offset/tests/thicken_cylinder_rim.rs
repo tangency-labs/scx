@@ -5,7 +5,8 @@
 //! parameter, and its wall is the surface ruled between the two. The sheets are a tube's
 //! strip trimmed by a second, radial tube, as the weld zones are: one with a half-round notch
 //! out of its lower side (the rim a circle arc, the spline, a circle arc), one the zone inside
-//! the radial tube above a circle (the rim the spline and one arc). Each is thickened out and
+//! the radial tube above a circle (the rim the spline and one arc), one the whole inside of
+//! the radial tube (the rim one closed spline, row `PF2769`). Each is thickened out and
 //! in, on a cylinder of either sense, and judged Full-clean with the volume of the closed
 //! form `A |(R + t)^2 - R^2| / 2`, `A` the region's area in angle and height, the notch's
 //! half round integrated in closed-form variables by Gauss quadrature, read nowhere from the
@@ -25,7 +26,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Thicken, thicken};
+use scx_offset::{Join, OffsetError, Thicken, thicken};
 use scx_surface::{Cylinder, Surface};
 
 /// The tube's radius, the weld sheets' own.
@@ -135,11 +136,15 @@ fn half_round() -> f64 {
     total
 }
 
-fn thick(sheet: &Brep, how: Thicken) -> Brep {
+fn thicken_with(sheet: &Brep, how: Thicken) -> Result<Brep, OffsetError> {
     let d = doc();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    thicken(sheet, how, Join::Extend, &mut cx).unwrap().body
+    thicken(sheet, how, Join::Extend, &mut cx).map(|done| done.body)
+}
+
+fn thick(sheet: &Brep, how: Thicken) -> Brep {
+    thicken_with(sheet, how).unwrap()
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -191,4 +196,99 @@ fn a_tube_strip_notched_by_a_radial_tube_thickens() {
 #[test]
 fn a_tube_zone_inside_a_radial_tube_thickens() {
     judge("zone", zone, half_round(), 4);
+}
+
+/// The whole inside of the radial tube, out of a strip of a forward tube that runs past it on
+/// every side (SolidCraft's edge zones held a hair past the band): its rim one closed spline.
+/// (On a reversed tube the trim refuses `DoesNotCut` today, a boolean gap of its own.)
+fn round() -> Brep {
+    trimmed(&strip(Sense::Forward, Z0 - 5.0, Z0 + 5.0), at(Z0))
+}
+
+/// Full finds nothing on `body`, and decides all but at most one sheet-to-wall crossing near
+/// the closed rim's vertex: the undecided `SsiRefused { Unresolved }` between the sheet's
+/// face and the ruled wall that row `PF2765` owns (tighten to `is_clean` when it lands).
+fn full_but_pf2765(body: &Brep, what: &str) {
+    let found = scx_check::check(body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert_eq!(found.class, Class::Solid, "{what}");
+    assert!(found.list.is_empty(), "{what}: {found:?}");
+    assert!(found.undecided.len() <= 1, "{what}: {found:?}");
+    assert!(
+        found.undecided.iter().all(|u| {
+            matches!(u, scx_check::Undecided::SsiRefused { .. })
+                && format!("{u:?}").contains("Unresolved")
+        }),
+        "{what}: {found:?}"
+    );
+}
+
+/// The whole round, out and in: the sheet, its offset and the one ruled wall, with the
+/// volume of twice the half round.
+#[test]
+fn a_tube_zone_whole_inside_a_radial_tube_thickens() {
+    let sheet = round();
+    let area = 2.0 * half_round();
+    for (how, t) in [(Thicken::Out(mm(0.03)), 0.03), (Thicken::In(mm(0.5)), -0.5)] {
+        let body = thick(&sheet, how);
+        full_but_pf2765(&body, &format!("{how:?}"));
+        assert_eq!(body.faces().len(), 3, "{how:?}");
+        let other = R + t;
+        let want = area * (other * other - R * R).abs() / 2.0;
+        let got = vol(&body);
+        assert!(
+            (got - want).abs() <= 1e-7 * want,
+            "{how:?}: {got} vs {want}"
+        );
+    }
+}
+
+/// The weld test's thicknesses, halved from 0.024 down past the resolution (row `PF2769`):
+/// the round builds with its closed-form volume while the thickness is above the section
+/// tolerance; at or under it, where its ruled wall's two sides (the rim and its image, the
+/// thickness apart) run together under the health check, `Thickness` is answered and
+/// nothing is built.
+#[test]
+fn a_round_thickened_by_halves_builds_until_its_wall_sides_run_together() {
+    let sheet = round();
+    let area = 2.0 * half_round();
+    let mut t: f64 = 0.024;
+    let (mut built, mut refused) = (0, 0);
+    while t > 4.0e-6 {
+        match thicken_with(&sheet, Thicken::Out(mm(t))) {
+            Ok(body) => {
+                assert!(t > scx_surface::SECTION_TOL, "{t}");
+                full_but_pf2765(&body, &format!("{t}"));
+                let other = R + t;
+                let want = area * (other * other - R * R) / 2.0;
+                let got = vol(&body);
+                assert!((got - want).abs() <= 1e-7 * want, "{t}: {got} vs {want}");
+                built += 1;
+            }
+            Err(OffsetError::Thickness { value }) => {
+                assert!(t <= scx_surface::SECTION_TOL, "{t}");
+                assert_eq!(value, t);
+                refused += 1;
+            }
+            Err(e) => panic!("{t}: {e:?}"),
+        }
+        t /= 2.0;
+    }
+    // 0.024 / 2^10 = 2.34e-5 is the last above 2e-5; 1.17e-5 (above the zone) and 5.9e-6
+    // (under it) are refused
+    assert_eq!((built, refused), (11, 2));
+}
+
+/// A rim of circles and lines stands on planes: a thickness between the zone and the
+/// section tolerance still builds, as there is no ruled wall.
+#[test]
+fn a_strip_with_no_spline_rim_builds_under_the_section_tolerance() {
+    let t = 1.5e-5;
+    assert!(t > 1.0e-5 && t <= scx_surface::SECTION_TOL);
+    let body = thick(&strip(Sense::Forward, Z0, Z0 + H), Thicken::Out(mm(t)));
+    let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    let other = R + t;
+    let want = angle() * H * (other * other - R * R) / 2.0;
+    let got = vol(&body);
+    assert!((got - want).abs() <= 1e-7 * want, "{got} vs {want}");
 }

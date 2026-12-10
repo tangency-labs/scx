@@ -151,7 +151,8 @@
 //! **Shared corners** (row PF1213). No point lies further inside a face than its distance
 //! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
 //! faces use scores at most `d` plus the vertex's gap: the least distance from it of an end
-//! of an edge of either face that ends there, measured (the vertex's recorded reach, at
+//! of a boundary edge of either face that ends there (a seam's end is none: the scores read
+//! the boundary edges alone, row `PF2744`), measured (the vertex's recorded reach, at
 //! least the resolution's zone, would take the whole allowance). A true crossing point lies
 //! within its curve's bound `c` of the curve's points, so a piece whose box lies within `d`
 //! of the vertex scores at most `d + gap + c`, the curve's own bound and not its claim `3 c`: two faces that meet only
@@ -539,6 +540,16 @@ struct Bound<'a> {
 /// used once, bounds it.
 fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
     e.fins().len() > 1 && e.uses().all(|w| w.face().id() == face.id())
+}
+
+/// Whether every use of `face` is a pcurve of an edge with a curve: then its boundary in uv
+/// is pcurves whose images lie near edges' curves: [`bounds`]' (a seam's two pcurves part
+/// no side from another), and nothing else (`Pair::outside_plane`, row `PF2744`).
+fn pcurves_on_curves(face: Face<'_>) -> bool {
+    face.uses().all(|u| {
+        matches!(u.geom(), UseGeom::Pcurve { .. })
+            && matches!(u.edge().shape(), EdgeShape::Curve { .. })
+    })
 }
 
 /// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
@@ -1806,18 +1817,19 @@ fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64
 fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
     let ends =
         |f: Face<'_>| -> BTreeSet<VertexId> { f.uses().flat_map(|u| u.edge().ends()).collect() };
-    let zone = body.resolution().zone().mm();
     let of_b = ends(b);
     ends(a)
         .intersection(&of_b)
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
-            let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            let reach = crate::gaps::reach(v.accuracy(), body.resolution());
             let p = v.point();
             let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
+            // A seam's end is no boundary point ([`bounds`] leaves seams out, and scores
+            // read the bounds), so only the other edges' ends give the gap (row `PF2744`).
             let gap = [a, b]
                 .iter()
-                .flat_map(|f| f.uses())
+                .flat_map(|&f| f.uses().filter(move |u| !seam(u.edge(), f)))
                 .filter_map(|u| {
                     let e = u.edge();
                     let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -3408,8 +3420,11 @@ impl Pair<'_> {
     /// curve's own bound, a third of its claim) of the face's plane: the item is an
     /// intersection curve, on both surfaces to within its bound. On a plane the foot is the
     /// orthogonal projection, which moves continuously along the piece, and the face's
-    /// boundary in uv is the pcurves, whose images lie within the face's accuracy `acc` of
-    /// the edges. A foot that met a pcurve would put its point within `c + acc` of an edge;
+    /// boundary in uv is the pcurves, whose images lie within `acc` of the edges: the largest
+    /// of the face's uses' allowances, which the gaps prove (`gaps::allowance`, row
+    /// `PF2744`). A face with a collapsed edge's use or a point use gives no bound: that
+    /// use's image lies near a vertex, not near a curve `L` reads ([`pcurves_on_curves`]).
+    /// A foot that met a pcurve would put its point within `c + acc` of an edge;
     /// with `L > c + acc` no foot meets the boundary, so every foot lies on the side of the
     /// region the middle's foot does. Where that side is proved outside (the certified
     /// point-in-face test at the middle; undecided gives no bound), every point of the piece
@@ -3443,7 +3458,18 @@ impl Pair<'_> {
             if !matches!(face.surface(), Surface::Plane(_)) || bounds.is_empty() {
                 continue;
             }
-            let acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+            // Each pcurve's image lies within its use's reach of its edge (`gaps` proves the
+            // lift to it): the zone where no bound is recorded, never 0 (row `PF2744`). The
+            // face's accuracy leaves out the uses an edge's record holds, so it is not read.
+            // A collapsed edge's use, or a point use, has no curve in `bounds` its image lies
+            // near, so such a face gives no bound here.
+            if !pcurves_on_curves(*face) {
+                continue;
+            }
+            let zone = self.body.resolution().zone().mm();
+            let acc = face
+                .uses()
+                .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
             let c = it.claim / 3.0;
             let need = (Ivl::from(c) + Ivl::from(acc)).hi;
             let mut least = f64::INFINITY;
@@ -4692,6 +4718,93 @@ mod tests {
         // Just past the allowance an edge still settles its piece, as at the allowance.
         let past = lo + (1.0 + 0.5 * NEAR) * allowed;
         assert!(near(past).is_some_and(|n| n.is_some()));
+    }
+
+    /// Row `PF2744`: a plane face's outside bound reads its boundary as pcurves near edges'
+    /// curves; a face with a collapsed edge's use (a cone's side, at its apex) is no such
+    /// face, a cap is.
+    #[test]
+    fn a_face_with_a_collapsed_use_has_no_boundary_of_curves_alone() {
+        let draft = generate(Kind::Cone, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cone is made")
+        };
+        let mut seen = [false; 2];
+        for f in body.faces() {
+            let collapsed = f
+                .uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed));
+            assert_eq!(pcurves_on_curves(f), !collapsed, "{:?}", f.id());
+            seen[usize::from(collapsed)] = true;
+        }
+        assert_eq!(seen, [true, true]);
+    }
+
+    /// Row `PF2744`: an edge or use with no record lies within the zone, not exactly. Its
+    /// record reads as the zone ([`crate::gaps::stated`]), never 0, and a proof that needs the
+    /// trim's distance measures the lift instead ([`crate::gaps::trim_bound`]): on a made
+    /// cylinder, whose records are all absent, each bound is the measured one, far under the
+    /// zone. The vertex the side and the cap share takes its gap from no seam end: the scores
+    /// read only [`bounds`], which leaves seams out.
+    #[test]
+    fn an_unrecorded_trim_is_measured_and_a_seam_end_gives_no_corner_gap() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let zone = body.resolution().zone().mm();
+        assert_eq!(crate::gaps::stated(None, zone), zone);
+        assert_eq!(crate::gaps::reach_mm(None, zone), zone);
+        let mut uses = 0;
+        for f in body.faces() {
+            for u in f.uses() {
+                let e = u.edge();
+                assert!(e.accuracy().is_none() && u.bound().is_none());
+                if !matches!(e.shape(), EdgeShape::Curve { .. }) {
+                    continue;
+                }
+                let Some(b) = crate::gaps::trim_bound(u, [e.accuracy(), u.bound()], zone) else {
+                    panic!("a trim of {:?} is bounded", e.id())
+                };
+                assert!((0.0..zone).contains(&b), "{:?}: {b:e}", e.id());
+                uses += 1;
+            }
+        }
+        assert!(uses > 0);
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        assert!(side.uses().any(|u| seam(u.edge(), side)));
+        let Some(k) = corners(&body, side, cap).into_iter().next() else {
+            panic!("the side and the cap share the seam's vertex")
+        };
+        // The gap from the boundary edges' ends alone: those [`bounds`] holds.
+        let expected = [side, cap]
+            .iter()
+            .flat_map(|&f| bounds(f).unwrap_or_default())
+            .filter_map(|b| {
+                let e = body.edge(b.edge)?;
+                let at = if e.start().id() == k.vertex {
+                    b.over.min()
+                } else if e.end().id() == k.vertex {
+                    b.over.max()
+                } else {
+                    return None;
+                };
+                let p = k.at;
+                let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
+                Some((b.curve.point(at) - p).length() + 64.0 * f64::EPSILON * scale)
+            })
+            .fold(k.reach, f64::min);
+        assert_eq!(k.gap, expected);
     }
 
     /// A piece that ends at a vertex both faces use scores no more than its distance from the

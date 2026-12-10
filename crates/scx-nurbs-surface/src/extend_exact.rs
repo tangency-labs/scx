@@ -336,6 +336,9 @@ impl SideRows {
             .all(|&a| knot_fixup_preserves(surface.knot_vector(a).knots()));
         Ok(if kept {
             let extension = homogeneous_bound(&surface, err);
+            // a period along the side goes on, as [`Self::finish`]'s: each row is continued
+            // on its own points alone, so rows that close still close
+            let surface = surface.with_periods_of(self.along_periods());
             Growth::Grown(Box::new(SideExtension {
                 surface,
                 extension,
@@ -359,18 +362,21 @@ impl SideRows {
         if !knot_fixup_preserves(&grown.knots) || !knot_fixup_preserves(&grown.across) {
             return Ok(Growth::Unproved);
         }
-        // The direction along the side is the source's: a period there goes on (a revolved
-        // net grown past a meridian end still closes round the axis).
-        let along = match self.side {
-            Boundary::UMin | Boundary::UMax => [None, self.surface.period(ParamAxis::V)],
-            Boundary::VMin | Boundary::VMax => [self.surface.period(ParamAxis::U), None],
-        };
-        let surface = from_high(&grown.surface()?, self.side).with_periods_of(along);
+        let surface = from_high(&grown.surface()?, self.side).with_periods_of(self.along_periods());
         Ok(Growth::Grown(Box::new(SideExtension {
             surface,
             extension,
             source,
         })))
+    }
+
+    /// The source's period along the side, which the grown surface keeps (a revolved net grown
+    /// past a meridian end still closes round the axis); none across it.
+    fn along_periods(&self) -> [Option<f64>; 2] {
+        match self.side {
+            Boundary::UMin | Boundary::UMax => [None, self.surface.period(ParamAxis::V)],
+            Boundary::VMin | Boundary::VMax => [self.surface.period(ParamAxis::U), None],
+        }
     }
 
     /// A construction's refusal named for this side.

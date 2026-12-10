@@ -65,6 +65,13 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 /// tolerance here - this one is just made up").
 pub(crate) const NET_TOL: f64 = ZONE_DEFAULT / 10.0;
 
+/// The pin's section tolerance of the default zone, `2 SM_ZONE_TOL_3D` (the zones of two
+/// boundaries summed): two sides of an open direction that run together within it overlap
+/// ([`Flaw::SidesOverlap`], base test 6), and a vector shorter than it is zero (base test 1).
+/// A surface whose opposite sides lie this close or closer all along carries no face the
+/// health check passes (`scx_offset::thicken`'s ruled rim walls, row `PF2769`).
+pub const SECTION_TOL: f64 = 2.0 * ZONE_DEFAULT;
+
 /// The turn between successive steps of a control line, in degrees, above which the line
 /// turns back (test 5).
 const TURN_BACK_DEG: f64 = 170.0;

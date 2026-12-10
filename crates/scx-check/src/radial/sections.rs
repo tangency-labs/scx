@@ -63,6 +63,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, NetProof, Surface};
 
 use super::{Edgewise, MAX_PIECES, NARROW};
+use crate::gaps::reach_mm;
 
 /// A cylinder's axis may lean off the edge's direction by at most this sine (the pin's):
 /// its section then differs from the circle of its radius by `r (1 / cos a - 1) < 1e-18 r`,
@@ -965,7 +966,7 @@ fn curve_clearance(edge: Edge<'_>, p: Point3) -> Option<f64> {
 /// other boundary of the faces enters (the pin's `clearance`). `None` where a distance is
 /// not finite.
 pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = |r: Option<&Recorded>| reach_mm(r, zone);
     let vertex = |e: Edge<'_>| {
         [e.start(), e.end()]
             .into_iter()
@@ -1107,9 +1108,7 @@ pub(super) fn tie_angles(
         })
         .collect();
     let free = clearance(edge, p, zone)?;
-    let reach = edge
-        .accuracy()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    let reach = reach_mm(edge.accuracy(), zone);
     let (sections, sigma) = read(&cuts, size, &sectors, free, reach, contact)?;
     let dirs = sections
         .iter()
