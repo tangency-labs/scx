@@ -506,6 +506,62 @@ fn tubes(
     })
 }
 
+/// The runs a joined sweep's skin makes one wall of (PF2618, `scx_paths`' sweep along a
+/// free-form path, the pin's `sweep_whole_sides` there): for each loop of `profile`, outer
+/// then holes, in the stored order [`Region::outer`] and [`Region::holes`] hold it, which
+/// segments go on the curve of the one before (a closed loop's first on its last), from
+/// `joins` as given ([`sweep_joined`](crate::sweep_joined)), kept by the pin's rule
+/// ([`one_curve_kinds`]: free-form segments of one degree); `None` for a loop with no run.
+#[must_use]
+pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>> {
+    loops_of(profile)
+        .enumerate()
+        .map(|(l, (lp, turned, _))| {
+            let stored = lp.segments();
+            let from: Vec<usize> = (0..stored.len()).collect();
+            section_joins(
+                stored,
+                joins.get(l).map_or(&[][..], Vec::as_slice),
+                turned,
+                &from,
+            )
+        })
+        .collect()
+}
+
+/// [`skin_runs`] for an open sweep's chain ([`sweep_open_joined`](crate::sweep_open_joined)):
+/// its first segment goes on its last only where the chain is closed.
+#[must_use]
+pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
+    let stored = chain.segments();
+    let from: Vec<usize> = (0..stored.len()).collect();
+    let mut runs = section_joins(stored, joins, false, &from)?;
+    if let (false, Some(first)) = (chain.closed(), runs.first_mut()) {
+        *first = false;
+    }
+    runs.contains(&true).then_some(runs)
+}
+
+/// The segments `run` (one segment, or the pieces of one drawn curve that [`skin_runs`]
+/// keeps) as the one B-spline they are in their plane, lifted to `z = 0`: each piece's exact
+/// NURBS form ([`piece_nurbs`]), the pieces joined within `zone`
+/// ([`joined_pieces`](crate::loft::joined_pieces)), as `extrude_joined` joins a run. Exact:
+/// a section's image of it is its control points carried by the section's affine map.
+///
+/// # Errors
+///
+/// [`Unsupported::Segment`] for a whole circle (a loop of its own, never a run's piece),
+/// numbered in `run`; [`MakeError::Loft`] for pieces that do not meet.
+pub fn run_form(run: &[Segment], zone: f64) -> Result<scx_nurbs::NurbsCurve<3>, MakeError> {
+    let lift = |p: Point2| [p.x, p.y, 0.0];
+    let pieces = run
+        .iter()
+        .enumerate()
+        .map(|(i, s)| piece_nurbs(s, &lift, given(scx_planar::LoopId::Outer, false, 1, i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(crate::loft::joined_pieces(&pieces, zone)?)
+}
+
 /// The joins of a loop's sections (PF2617): which of the section's segments (`from` giving
 /// each one's stored segment, a circle cut in halves twice) go on the curve of the one before,
 /// from `given` (as given to [`Region::new`]) in the stored order of the loop's `stored`

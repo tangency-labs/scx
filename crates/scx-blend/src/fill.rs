@@ -82,9 +82,10 @@ use crate::corner::curved::{
     CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
 };
 use crate::corner::quadric_ball::Quadric;
-use crate::corner::{BlendOptions, ask_of, room_and_cut, smooth_planar};
+use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
+use crate::planar_fill::mvs::mvs_fill_g2;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
@@ -1316,15 +1317,27 @@ fn order2_fill(
     let tolerance = body.resolution().approx().mm();
     let vertex = body.vertex(corner.vertex()).map(scx_brep::Vertex::point);
     let vertex = vertex.ok_or(defect("the corner's vertex"))?;
-    let fill = match certify::axis(&sides) {
-        Some(e) => {
-            let mut convex = |nets: &[HomNet], work: &mut Work<'_>| {
-                let marks = certify::sides_on_planes(&sides, nets);
-                certify::certified_convex(nets, &marks, e, work)
-            };
-            planar_fill(&sides, tolerance, &mut convex, work)?
+    let fill = match opts.order2_fill {
+        Order2Fill::Planar => match certify::axis(&sides) {
+            Some(e) => {
+                let mut convex = |nets: &[HomNet], work: &mut Work<'_>| {
+                    let marks = certify::sides_on_planes(&sides, nets);
+                    certify::certified_convex(nets, &marks, e, work)
+                };
+                planar_fill(&sides, tolerance, &mut convex, work)?
+            }
+            None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+        },
+        // asked for by the caller: its refusal is the corner's, never the planar fill instead
+        Order2Fill::MinimumVariation => {
+            let fill = mvs_fill_g2(&sides, tolerance, work)?;
+            if !fill.shaped {
+                return Err(FillError::Planar(
+                    PlanarFillRefusal::MinimumVariationNotCertified,
+                ));
+            }
+            fill
         }
-        None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
     };
     if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));

@@ -1087,7 +1087,12 @@ fn creases_of(
 fn kink(net: &NurbsSurface<3>, axis: ParamAxis, at: f64) -> Option<f64> {
     let p = net.degree(axis);
     let knots = net.knot_vector(axis).knots();
-    let first = knots.iter().position(|&k| k == at)?;
+    // The first knot equal to `at`: the vector is sorted, so found by halving (PF2627: a coil's
+    // 32,700 knots were scanned once per C0 line).
+    let first = knots.partition_point(|&k| k < at);
+    if knots.get(first) != Some(&at) {
+        return None;
+    }
     let i = first.checked_sub(1)?;
     let dl = at - *knots.get(i)?;
     let dr = *knots.get(i + p + 1)? - at;
@@ -2385,6 +2390,7 @@ impl Grid {
         let nu = self.us.len().saturating_sub(1);
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
+        let mut index = Rows::default();
         for (j, wv) in self.vs.windows(2).enumerate() {
             // The boundary segments that reach this row of cells, for its rows' crossings.
             if let [v0, v1] = wv {
@@ -2397,6 +2403,7 @@ impl Grid {
                         near.push([a, b]);
                     }
                 }
+                index.build(&s.uv, &near, *v0, *v1);
             }
             for (i, wu) in self.us.windows(2).enumerate() {
                 let ([u0, u1], [v0, v1]) = (wu, wv) else {
@@ -2424,7 +2431,7 @@ impl Grid {
                         if let Some(buf) = s.cross.get_mut(c) {
                             buf.clear();
                         }
-                        crossings_of(s, &near, yy, c);
+                        crossings_of(s, index.at(yy), yy, c);
                     }
                     let shift = if (row as u64).is_multiple_of(2) {
                         0.25
@@ -2538,6 +2545,107 @@ pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> 
         }
     }
     out
+}
+
+/// A cell row's boundary segments by height (PF2627): the row `[v0, v1]` cut into even bands,
+/// each band holding every segment whose `y` extent meets it, so the segments that cross a
+/// line at `y` are among its band's. A lattice row asks for its band's alone, where it read
+/// every segment that reaches the cell row: a coil's face (16,348 cells along four rows, 21,830
+/// boundary segments) scanned 1.8 billion segments for its 327,000 lattice rows.
+///
+/// The bands are as many as the segments, halved while a segment held in many bands (one that
+/// runs across the row) would take more than [`BAND_SHARE`] entries a segment.
+#[derive(Default)]
+struct Rows {
+    lo: f64,
+    /// Bands per unit of `y`.
+    per: f64,
+    /// Where each band's segments start in `held`, and one past the last band's end.
+    starts: Vec<usize>,
+    held: Vec<[u32; 2]>,
+}
+
+/// The most entries a segment, on average, a [`Rows`] index keeps before it halves its bands.
+// perf: a memory bound on the index, not a tolerance: its answers are the same at any count.
+const BAND_SHARE: usize = 4;
+
+impl Rows {
+    /// The index of the segments `near` over the row `[v0, v1]`, points from `uv`.
+    fn build(&mut self, uv: &[Point2], near: &[[u32; 2]], v0: f64, v1: f64) {
+        let span = |seg: &[u32; 2]| {
+            let (p, q) = (uv.get(seg[0] as usize)?, uv.get(seg[1] as usize)?);
+            Some((p.y.min(q.y), p.y.max(q.y)))
+        };
+        let mut bands = near.len().max(1);
+        loop {
+            self.lo = v0;
+            self.per = if v1 > v0 {
+                bands as f64 / (v1 - v0)
+            } else {
+                0.0
+            };
+            let total: usize = near
+                .iter()
+                .filter_map(span)
+                .map(|(a, b)| self.band(b, bands) + 1 - self.band(a, bands))
+                .sum();
+            if total <= BAND_SHARE * near.len().max(1) || bands == 1 {
+                break;
+            }
+            bands /= 2;
+        }
+        self.starts.clear();
+        self.starts.resize(bands + 1, 0);
+        for (a, b) in near.iter().filter_map(span) {
+            for k in self.band(a, bands)..=self.band(b, bands) {
+                if let Some(n) = self.starts.get_mut(k + 1) {
+                    *n += 1;
+                }
+            }
+        }
+        for k in 0..bands {
+            let before = self.starts.get(k).copied().unwrap_or(0);
+            if let Some(n) = self.starts.get_mut(k + 1) {
+                *n += before;
+            }
+        }
+        self.held.clear();
+        self.held
+            .resize(self.starts.last().copied().unwrap_or(0), [0, 0]);
+        let mut fill = self.starts.clone();
+        for seg in near {
+            let Some((a, b)) = span(seg) else { continue };
+            for k in self.band(a, bands)..=self.band(b, bands) {
+                if let Some(at) = fill.get_mut(k)
+                    && let Some(slot) = self.held.get_mut(*at)
+                {
+                    *slot = *seg;
+                    *at += 1;
+                }
+            }
+        }
+    }
+
+    /// The band of height `y`, clamped to the row's: monotone in `y`, so a segment whose `y`
+    /// extent holds `y` is held in `y`'s band.
+    fn band(&self, y: f64, bands: usize) -> usize {
+        let k = ((y - self.lo) * self.per).floor();
+        if k >= 1.0 {
+            (k as usize).min(bands - 1)
+        } else {
+            0
+        }
+    }
+
+    /// The segments of `y`'s band: every segment that crosses the line at `y` among them.
+    fn at(&self, y: f64) -> &[[u32; 2]] {
+        let bands = self.starts.len().saturating_sub(1).max(1);
+        let k = self.band(y, bands);
+        match (self.starts.get(k), self.starts.get(k + 1)) {
+            (Some(&a), Some(&b)) => self.held.get(a..b).unwrap_or_default(),
+            _ => &[],
+        }
+    }
 }
 
 /// The `x` where the segments `near` cross the line at `y`, ascending, into `s.cross[c]`.
@@ -3514,6 +3622,8 @@ mod tests {
         );
         // No budget (a pole in the box): every line stays.
         assert_eq!(creases_of(&round, lo, hi, None).0.len(), 3);
+        // A height that is no knot has no line to bound (the knots are found by halving).
+        assert_eq!(kink(&round, ParamAxis::U, 1.5), None);
         let slower = quarter_arcs(|k, xy, w| (xy, if k == 1 { 0.5 } else { w }));
         let cornered = quarter_arcs(|k, xy, w| (if k == 2 { [xy[0] * 1.5, xy[1]] } else { xy }, w));
         for (name, net) in [("slower", slower), ("cornered", cornered)] {
@@ -3529,6 +3639,49 @@ mod tests {
             }
             let worst = [1.0, 2.0, 3.0].map(|at| sampled_jump(&net, at));
             assert!(worst.iter().any(|&w| w > 1.0), "{name}: {worst:?}");
+        }
+    }
+
+    /// PF2627: a row's band index holds, at every height, every segment that crosses it, so a
+    /// lattice row reads the same crossings from its band as from the whole row's segments.
+    /// Long segments (across the row) and short ones (a coil's boundary) both, to the row's
+    /// ends and past them.
+    #[test]
+    fn a_rows_band_holds_every_segment_that_crosses_its_height() {
+        let (v0, v1) = (2.0, 3.0);
+        let mut uv = Vec::new();
+        let mut near = Vec::new();
+        let mut seed = 0x2627_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for k in 0..600_u32 {
+            let y = v0 - 0.1 + 1.2 * next();
+            let dy = if k % 10 == 0 { next() } else { 0.004 * next() };
+            uv.push(Point2::new(next(), y));
+            uv.push(Point2::new(next(), y + if k % 2 == 0 { dy } else { -dy }));
+            near.push([2 * k, 2 * k + 1]);
+        }
+        let mut rows = Rows::default();
+        rows.build(&uv, &near, v0, v1);
+        let bands = rows.starts.len() - 1;
+        assert!(bands > 16, "{bands}");
+        assert!(
+            rows.held.len() <= BAND_SHARE * near.len(),
+            "{}",
+            rows.held.len()
+        );
+        for i in 0..=4000 {
+            let y = v0 + (v1 - v0) * f64::from(i) / 4000.0;
+            let band = rows.at(y);
+            for seg in &near {
+                let (p, q) = (uv[seg[0] as usize], uv[seg[1] as usize]);
+                if p.y.min(q.y) <= y && y <= p.y.max(q.y) {
+                    assert!(band.contains(seg), "{y}: {seg:?} missing");
+                }
+            }
+            assert!(band.len() < near.len() / 4, "{y}: {}", band.len());
         }
     }
 }

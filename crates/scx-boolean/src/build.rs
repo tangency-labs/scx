@@ -1008,6 +1008,19 @@ fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
     apart(&d.u, p.x, q.x) || apart(&d.v, p.y, q.y)
 }
 
+/// Whether `p` lies on `s`'s seam in a periodic direction: a period's start, to [`SAME_UV`].
+fn at_period_seam(s: &Surface, p: Point2) -> bool {
+    let d = s.domain();
+    let on = |x: &ParamDomain, a: f64| match *x {
+        ParamDomain::Periodic { period, base, .. } => {
+            let off = (a - base).rem_euclid(period);
+            off.min(period - off) <= SAME_UV
+        }
+        _ => false,
+    };
+    on(&d.u, p.x) || on(&d.v, p.y)
+}
+
 /// A use, by (face, loop, position).
 type At = (FaceId, usize, usize);
 
@@ -1392,7 +1405,14 @@ fn spliced(
                     seam_kept = true;
                     continue;
                 }
-                if seams && (one_face || net) {
+                // Pieces of one operand face a period apart meet across its seam only where
+                // the edge lies on the seam: one written a period on from the other off it is
+                // an edge inside like any other (PF2614 case 3, a thread's crest edges over a
+                // hole wall, each piece's helix charted in its own period). perf: SD306: such a
+                // group's walk then winds and goes on to the slit search (Owed::ScxRetry,
+                // PF1251), about 117 single-slit walks on the capture: 59,575M to 61,454M
+                // instructions for the op (+3.2%; pin not measured).
+                if seams && (net || one_face && at_period_seam(&surface, mp)) {
                     continue;
                 }
                 shifted = true;

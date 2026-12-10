@@ -66,6 +66,7 @@ fn along(a: &Brep, b: &Brep, x_t: f64) -> RunProof {
         t,
         [None, None],
         None,
+        None,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

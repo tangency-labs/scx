@@ -711,6 +711,8 @@ fn fractions() -> impl Iterator<Item = f64> {
 /// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
 /// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
 /// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
+/// `from` is the span's own edge, of which `curve` is the curve (a stage-2 span); `None` for
+/// a section.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -720,6 +722,7 @@ fn judge(
     t: Extent1d,
     ends: [Option<&Point>; 2],
     read: Option<f64>,
+    from: Option<(Side, EdgeId)>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -737,7 +740,9 @@ fn judge(
             return Ok(Verdict::Along(side, e));
         }
         return Ok(
-            match judge(ops, ix, &others, curve, t, ends, read, acc, budget, stop)? {
+            match judge(
+                ops, ix, &others, curve, t, ends, read, from, acc, budget, stop,
+            )? {
                 Verdict::Drop => Verdict::Drop,
                 Verdict::Keep | Verdict::Along(..) => Verdict::Along(side, e),
             },
@@ -876,7 +881,7 @@ fn judge(
                 .and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc))
             {
                 Some(proof) => proof,
-                None => runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)?,
+                None => runs_along(ops, side, nearest, curve, t, ends, from, acc, budget, stop)?,
             };
             let owing = match proof {
                 RunProof::Proved => None,
@@ -1006,6 +1011,108 @@ fn line_on_line(
     })
 }
 
+/// The distance proved between the piece of `from`'s curve over `t` and the edge `ed`, along
+/// the path of parameter pairs the screws' exact phased map gives, where both are rows of
+/// screw walls of one helix up to a phase (PF1684, two threads on one helix; PF1730):
+/// `None` where they are not of that kind, decided from the kinds and the records before any
+/// bound is read, and [`runs_along`] then proves them on their curves.
+///
+/// The kind: both curves NURBS and neither the other (nor its reversal: a copy is proved on
+/// its control points), each with a use on a screw wall whose pcurve is a row of the net
+/// (`u` affine in the edge's parameter, `v` fixed), its bound certified, and the wall of
+/// `ed`'s use written from `from`'s by [`scx_surface::phased_row`] (one axis line and pitch,
+/// no law, the angles inside the turn by `reach`). A procedural wall is its definition ([`scx_surface::Procedural`]), so at each
+/// `t` the piece stands within its use's bound of `from`'s wall's helix at the angle its row
+/// reads; that helix is `ed`'s wall's one a phase on within [`scx_surface::PhasedRow::apart`]
+/// at the angle the phased pcurve gives it; and `ed`'s curve stands within its use's bound of
+/// that point at the parameter `s` its row reads there. The pcurve's `u` is monotone in `t`
+/// (a rational line between breaks, positive weights), and so is `s`, so the pairs `(t, s)`
+/// are a paired path and the gap along it is the sum, with its rounding: one point of the
+/// helix's path is paired with the other's at the angle to the rounding of the map, which
+/// moves a point by the angles' rounding at the curves' size (`phased_map`'s own allowance).
+/// No sampling and no inversion: the pin proves the two nets along a paired path
+/// (`curves_stay_within`); this proves them on the definitions they are rows of, the same
+/// answer (the nets are two approximations of one helix half a span apart, so no
+/// span-by-span bound holds).
+fn phased_rows(
+    ops: Operands<'_>,
+    ed: Edge<'_>,
+    from: (Side, EdgeId),
+    t: Extent1d,
+    reach: f64,
+) -> Option<f64> {
+    let eb = ops.of(from.0).edge(from.1)?;
+    let (
+        EdgeShape::Curve {
+            curve: a @ Curve::Nurbs(na),
+            interval,
+        },
+        EdgeShape::Curve {
+            curve: b @ Curve::Nurbs(_),
+            ..
+        },
+    ) = (ed.shape(), eb.shape())
+    else {
+        return None;
+    };
+    if a == b || a.reversed() == *b {
+        return None;
+    }
+    eb.uses().filter_map(screw_row).find_map(|(rb, wb, gb)| {
+        ed.uses().filter_map(screw_row).find_map(|(ra, wa, ga)| {
+            let Curve2::Line(l) = ra else {
+                return None;
+            };
+            let (u0, su) = (l.origin().x, l.direction().x);
+            let phased = scx_surface::phased_row(wb, rb, wa, ra, t, reach)?;
+            let Curve2::Nurbs(pc) = &phased.pcurve else {
+                return None;
+            };
+            // The ends' `u` on `ed`'s wall, read off the pcurve's end points (a rational
+            // line's ends are its first and last control points). A piece cut at points the
+            // merge holds within reach of `ed`'s ends may map a little past them (a quarter
+            // turn's vertex cut on the net): there the path stays at `ed`'s end, which stands
+            // from the helix's point the piece is paired with by the helix's length between
+            // them ([`scx_surface::row_path`]).
+            let (first, last) = (pc.points().first()?, pc.points().last()?);
+            let v = l.origin().y;
+            let past = |u: f64| {
+                let s = (u - u0) / su;
+                let end = s.clamp(interval.min(), interval.max());
+                if s == end {
+                    Some(0.0)
+                } else {
+                    scx_surface::row_path(wa, v, u, u0 + su * end)
+                }
+            };
+            let over = past(first[0])?.max(past(last[0])?);
+            let size = na
+                .points()
+                .iter()
+                .map(|p| p.iter().map(|x| x.abs()).fold(0.0, f64::max))
+                .fold(0.0, f64::max);
+            let rounding = 64.0 * f64::EPSILON * size;
+            let gap = (ga + gb + phased.apart + over) * (1.0 + gamma(4)) + rounding;
+            gap.is_finite().then_some(gap)
+        })
+    })
+}
+
+/// A use's pcurve on a procedural wall with its bound ([`phased_rows`]), certified only: a
+/// sampled one bounds nothing, and none states no bound here.
+fn screw_row(u: Use<'_>) -> Option<(&Curve2, &scx_surface::Procedural, f64)> {
+    let bound = u
+        .bound()
+        .filter(|r| matches!(r.basis, Basis::Certified(_)))?
+        .acc
+        .length()
+        .mm();
+    match (u.geom(), u.face().surface()) {
+        (UseGeom::Pcurve { curve, .. }, Surface::Procedural(wall)) => Some((curve, wall, bound)),
+        _ => None,
+    }
+}
+
 /// What [`runs_along`] proved of a piece read along a boundary edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunProof {
@@ -1051,6 +1158,11 @@ const fn along(proved: bool) -> RunProof {
 /// the merge holds on `e` at its gap is that far from it, the piece's end a little farther
 /// (the pin's `tail_gap_within_vertex_ball`, which raises the edge's tolerance to the gap a
 /// piece's tail keeps inside a vertex's ball).
+///
+/// - **Rows of one helix** ([`phased_rows`], PF1730): where the piece is a stretch of the
+///   edge `from` (a stage-2 span) and both edges are rows of screw walls of one helix up to
+///   a phase, neither a copy of the other, the screws' exact phased map pairs them; chosen
+///   from the kinds and the records before any proof is tried.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn runs_along(
     ops: Operands<'_>,
@@ -1059,13 +1171,11 @@ pub(crate) fn runs_along(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
+    from: Option<(Side, EdgeId)>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RunProof, BooleanError> {
-    // perf: SD117 two helix nets of one screw a phase apart (threads on one helix, PF1684)
-    // are proved along each other by inversion on the net, 3-14x the pin per Boolean; the
-    // exact phased map (`Screw::phased_map`) could answer it (PF1730).
     let Some(ed) = ops.of(side).edge(e) else {
         return Ok(RunProof::Unproved);
     };
@@ -1085,6 +1195,9 @@ pub(crate) fn runs_along(
         .map(|(x, m)| (m.gap + x.distance(m.at)) * (1.0 + gamma(2)))
         .fold(0.0_f64, f64::max);
     let reach = ops.coincidence(recorded(ed.accuracy()), acc).max(held);
+    if let Some(gap) = from.and_then(|f| phased_rows(ops, ed, f, t, reach)) {
+        return Ok(along(gap <= reach));
+    }
     let (e0, e1) = (interval.min(), interval.max());
     let [v, w] = ed.ends();
     let closed = v == w;
@@ -3484,16 +3597,20 @@ fn pairs(
         ];
         let (mut acc_a, mut acc_b) = (widened(pa_acc, ta.1)?, widened(pb_acc, tb.1)?);
         let mut reach = ops.coincidence(acc_a, acc_b);
-        // A pair stated tangent along an edge (row AR-24): proved to meet only along the
-        // net's rim, whose edges stage 2 answers, and skipped; a fact not proved is refused,
-        // never traced (`tangent_along`).
+        // A pair stated tangent along an edge (row AR-24), or crossing along it (SD7):
+        // proved to meet only along the net's rim, whose edges stage 2 answers, and skipped;
+        // a fact not proved is refused, never traced (`tangent_along`).
         if let Some(&(_, _, side, fact)) = found.tangent.iter().find(|t| (t.0, t.1) == (fa, fb)) {
             budget.charge(1)?;
             let (plane, net, uv) = match side {
                 Side::A => (sb, &*ta.0, &ua),
                 Side::B => (sa, &*tb.0, &ub),
             };
-            match crate::tangent_along::tangent_along(plane, net, uv, reach) {
+            let contact = match fact {
+                crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
+                _ => crate::tangent_along::Contact::Tangent,
+            };
+            match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
                 crate::tangent_along::Tangent::Not => {
                     return Err(crate::given::false_fact(fact));
@@ -4262,7 +4379,7 @@ fn sections(
         {
             continue;
         }
-        match judge(ops, ix, of, &curve, t, at, None, acc, budget, stop)? {
+        match judge(ops, ix, of, &curve, t, at, None, None, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
@@ -5994,6 +6111,7 @@ fn lying(
             t,
             at,
             Some(span.read),
+            Some((span.side, span.edge)),
             worst,
             budget,
             stop,
