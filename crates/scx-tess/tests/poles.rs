@@ -188,6 +188,47 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
     }
 }
 
+/// The sampled display mesh sizes each curved face as the pin does (`solidcore-tess`
+/// `mesher::size::face_size`: no lattice side longer than a fifth of the body, nor than twice
+/// the side its bend asks across it), so it lays about as many triangles as the pin's display
+/// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
+/// `solidcore_tess::plan`, measured for row PF2598) and 572 (the full round's cylinders and
+/// planes, measured for row PF2607), within 30%. Read at the bends alone (the lattice no longer
+/// than its sag allows) the counts were 412 and 126, and the full round's proved lattice laid
+/// 4690.
+#[test]
+fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
+    for (name, text, pin) in [
+        (
+            "corner",
+            include_str!("data/rounds_close_to_a_corner.txt"),
+            624.0,
+        ),
+        (
+            "last row",
+            include_str!("data/round_closed_at_its_last_row.txt"),
+            308.0,
+        ),
+        (
+            "full round",
+            include_str!("data/full_round_rails_share_a_run.txt"),
+            572.0,
+        ),
+    ] {
+        let body = read(text);
+        let size = extent(&body);
+        let spec = MeshTolerance::display_of(size)
+            .spec(size, body.resolution())
+            .unwrap();
+        let (d, _) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let n = d.triangles().len() as f64;
+        assert!(
+            (0.7 * pin..=1.3 * pin).contains(&n),
+            "{name}: {n} triangles, the pin {pin}"
+        );
+    }
+}
+
 /// The bodies' scale (mm), the pin's `L`.
 const L: f64 = 10.0;
 
@@ -858,4 +899,124 @@ fn a_pole_across_a_closed_nets_end_has_the_limit_normal_between_its_corners() {
         "no triangle at the pole lies across the net's end"
     );
     assert!(worst < 1e-12, "{worst:e} rad off the limit");
+}
+
+/// A sheet on the doubly curved patch `z = B(u) B(v)` over `[0, 20]^2` (degree 2, the bump
+/// `12 mm` at the control point `(3, 3)` of the knots `0, 0, 0, 1/4, 1/2, 3/4, 1, 1, 1`, whose
+/// span is `5 < u, v < 20`: the patch is the plane `z = 0` on its rim and for `u` or `v` below
+/// `5`), its rim the square, and a hole in the patch's
+/// flat corner, where its edges lie on the patch, whose loop folds back past itself: the pin's
+/// `a_face_crossing_itself` loop scaled by `4.5` and turned clockwise, its last chord crossing
+/// the fold's side. A wrong body of loops that cross on a NURBS face.
+fn a_nurbs_face_crossing_itself() -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let corners = |pts: &[[f64; 2]], by: f64| -> Vec<Point3> {
+        pts.iter()
+            .map(|[x, y]| Point3::new(by * x, by * y, 0.0))
+            .collect()
+    };
+    let rim = corners(&[[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]], 1.0);
+    let pin = [
+        [0.1, 0.1],
+        [0.9, 0.1],
+        [0.9, 0.7],
+        [0.7, 0.95],
+        [0.86, 0.8],
+        [0.1, 0.9],
+    ];
+    let mut fold = corners(&pin, 4.5);
+    fold.reverse();
+    let mut lp = |pts: Vec<Point3>| {
+        let n = pts.len();
+        let v: Vec<_> = pts
+            .iter()
+            .map(|q| d.add_vertex(VertexRecord::new(*q)).unwrap())
+            .collect();
+        (0..n)
+            .map(|k| {
+                let (a, b) = (pts[k], pts[(k + 1) % n]);
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(a, b - a).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d
+                    .add_edge(EdgeGeom::new(shape, [v[k], v[(k + 1) % n]]))
+                    .unwrap();
+                (e, Sense::Forward)
+            })
+            .collect::<Vec<_>>()
+    };
+    let loops = [lp(rim), lp(fold)];
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let records = d.exact_loops(&plane, &loops, &doc).unwrap();
+    // The patch over the plane's own `uv` (Greville abscissae: linear in each), the bump at
+    // the middle of its net.
+    let knots = [0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0];
+    let at: Vec<f64> = (0..6)
+        .map(|i| 10.0 * (knots[i + 1] + knots[i + 2]))
+        .collect();
+    let mut pts = Vec::new();
+    for (i, &u) in at.iter().enumerate() {
+        for (j, &v) in at.iter().enumerate() {
+            let p = plane.point(Point2::new(u, v));
+            let z = if i == 3 && j == 3 { 12.0 } else { 0.0 };
+            pts.push([p.x, p.y, p.z + z]);
+        }
+    }
+    let kv = || KnotVector::new(2, knots.iter().map(|t| 20.0 * t).collect()).unwrap();
+    let net = Net::new(6, 6, pts).unwrap();
+    let patch = Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()));
+    d.add_face(FaceRecord::new(patch, [outside, outside], records))
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The NURBS face whose loops cross is refused by the mesh and filled leniently by the
+/// sampled display mesh (the pin's `a_curved_face_crossing_itself_is_filled_on_its_surface`):
+/// named with the mesh's refusal, owing the lenient fill, with points inside the face, each
+/// on the patch, and each triangle within the chord of it at its stated sag.
+#[test]
+fn a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface() {
+    use scx_num::cert::Owed;
+    use scx_tess::{TessDefect, TessError};
+    let body = a_nurbs_face_crossing_itself();
+    let face = body.faces().next().unwrap();
+    let surface = face.surface().clone();
+    let chord = 0.05;
+    let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+    let stop = Stop::new();
+    let e = tessellate(&body, &spec, &mut Budget::unlimited(), &stop).unwrap_err();
+    assert!(
+        matches!(e, TessError::Defect(TessDefect::Crossing { .. })),
+        "{e:?}"
+    );
+    let (mesh, stats) = display_mesh(&body, &spec, &mut Budget::unlimited(), &stop).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{stats:?}");
+    let filled: Vec<_> = stats.lenient.iter().map(|r| (r.face, &r.reason)).collect();
+    assert_eq!(filled, [(scx_tess::face_index(face.id()), &e)]);
+    assert_eq!(stats.owed, Some(Owed::LenientFill));
+    assert!(mesh.triangles().len() > 2);
+    // The patch is `(u, v, z)`: each point's `uv` is its `x`, `y`.
+    let off = |p: Point3| (surface.point(Point2::new(p.x, p.y)) - p).length();
+    let inside = mesh
+        .positions()
+        .iter()
+        .filter(|p| p.x > 0.0 && p.x < 20.0 && p.y > 0.0 && p.y < 20.0 && p.z > 0.0)
+        .count();
+    assert!(inside > 0, "no point inside on the bump");
+    for p in mesh.positions() {
+        assert!(off(*p) <= 1e-9, "{p:?} off the patch");
+    }
+    for (f, s) in mesh.sag() {
+        assert!(s.mm() <= chord * (1.0 + 1e-9), "{f:?} sag {s:?}");
+    }
 }

@@ -234,6 +234,10 @@ pub struct Written {
     pub validation: Vec<Validation>,
     /// The parts whose validation properties are not written, and why.
     pub omitted: Vec<(usize, Omitted)>,
+    /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
+    /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
+    /// part's.
+    pub pmi_owed: Option<Owed>,
 }
 
 /// Why a part's validation properties are not written.
@@ -245,6 +249,15 @@ pub enum Omitted {
     /// They ran, and their error estimates are past the accuracy asked: the values (with
     /// their estimates) are here, and none is written.
     Inexact(Validation),
+    /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
+    /// integrator refused a face or edge it names, or its estimate is past the accuracy asked
+    /// (`None`). The record's other figures are written.
+    Affected {
+        /// The record.
+        record: crate::pmi::Record,
+        /// The integrator's refusal, if it refused.
+        error: Option<MassError>,
+    },
 }
 
 fn s(text: &str) -> Param {
@@ -479,6 +492,7 @@ pub fn write(
         accuracies: Vec::new(),
         validation: Vec::new(),
         omitted: Vec::new(),
+        pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
@@ -656,7 +670,24 @@ pub fn write(
                 sheet_rep: reps[1],
                 bodies: &bodies,
             };
-            pmi::write(&mut w, &anchors, part_pmi, opts.validation.is_some())?;
+            let mut budget = cx.budget();
+            let measure = opts.validation.map(|accuracy| pmi::Measure {
+                accuracy,
+                scratch: cx.scratch,
+                budget: &mut budget,
+                stop: cx.stop,
+            });
+            let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            out.pmi_owed = out.pmi_owed.or(done.owed);
+            out.omitted.extend(done.unstated.into_iter().map(|u| {
+                (
+                    pi,
+                    Omitted::Affected {
+                        record: u.record,
+                        error: u.error,
+                    },
+                )
+            }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();

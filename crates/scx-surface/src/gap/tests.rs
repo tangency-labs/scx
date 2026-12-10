@@ -909,6 +909,107 @@ fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
     assert!(nurbs::iso_row_gap(n, &p, &finer, span, None).is_none());
 }
 
+/// Row SD7: a polynomial Bézier edge along a clamped row written on other knots (a crease
+/// region's rail: the law's cubic on the round net's row of higher degree and more knots).
+/// The net's row at `v = 0` is the cubic `C` raised to degree 5 with knots inserted at 0.3
+/// and 0.55; `C` itself, on its own Bézier knots, is bounded by the row with no search, to
+/// rounding, and `C` moved by `h` is bounded by `h`. A rational curve, or a row of lower
+/// degree, is not taken.
+#[test]
+fn a_bezier_along_a_row_on_other_knots_is_bounded_by_its_points_on_the_rows_knots() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let cubic = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.7, 0.4, 0.1],
+        [1.3, -0.2, 0.5],
+        [2.0, 0.3, 0.2],
+    ];
+    let c = NurbsCurve::new(cubic, pts.clone(), None).unwrap();
+    let row = c
+        .elevate(2)
+        .unwrap()
+        .insert_knot(0.3, 1)
+        .unwrap()
+        .insert_knot(0.55, 2)
+        .unwrap();
+    assert_eq!(row.degree(), 5);
+    // the net: the row at v = 0, then two rows above it
+    let count = row.points().len();
+    let mut net = Vec::with_capacity(3 * count);
+    for p in row.points() {
+        net.extend([
+            *p,
+            [p[0], p[1] + 0.5, p[2] + 0.1],
+            [p[0], p[1] + 1.0, p[2] + 0.4],
+        ]);
+    }
+    let quad = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(
+        row.knot_vector().clone(),
+        quad,
+        Net::new(count, 3, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let p = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let span = (0.2, 1.7);
+    let edge = Curve::Nurbs(Arc::new(c.clone()));
+    // The row was raised and refined in f64, and the points here are enclosed: a hundred or
+    // so ulps of coordinates of size 2 (3.9e-14 seen).
+    let rounding = 1e-12;
+    let g = nurbs::iso_row_gap(&n, &p, &edge, span, None).unwrap();
+    assert!(g <= rounding, "{g}");
+    // Reached from the gap itself: no search.
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let mut budget = Budget::new(1_000_000);
+    let b = pcurve_edge_gap(
+        &s,
+        &p,
+        &edge,
+        &over(0.2, 1.7),
+        Aim::Against(1e-9),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!((b.exceeds(1e-9), budget.used()), (Some(false), 0));
+    // moved by h along z: bounded by h, to rounding
+    let h = 1e-6;
+    let moved: Vec<[f64; 3]> = pts.iter().map(|q| [q[0], q[1], q[2] + h]).collect();
+    let off = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(c.knot_vector().clone(), moved, None).unwrap(),
+    ));
+    let g = nurbs::iso_row_gap(&n, &p, &off, span, None).unwrap();
+    assert!((g - h).abs() <= rounding, "{g}");
+    // a rational curve is not taken
+    let rational = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(c.knot_vector().clone(), pts, Some(vec![1.0, 2.0, 1.0, 1.0])).unwrap(),
+    ));
+    assert!(nurbs::iso_row_gap(&n, &p, &rational, span, None).is_none());
+    // nor a row of lower degree than the curve
+    let quartic = Curve::Nurbs(Arc::new(c.elevate(1).unwrap()));
+    let low = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            4,
+            2,
+            c.points()
+                .iter()
+                .flat_map(|q| [*q, [q[0], q[1] + 1.0, q[2]]])
+                .collect(),
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(nurbs::iso_row_gap(&low, &p, &quartic, span, None).is_none());
+}
+
 /// The pin's `row_parameter_shift` and `spline_speed` (#26763): a straight pcurve that
 /// stands `δ` off its row's own parameter (a loft's rail under a boolean's trim) is bounded
 /// from the row with its speed times `δ`, no search. On the net `P_ij = (i, j, i j / 10)`,

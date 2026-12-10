@@ -281,7 +281,7 @@ pub(crate) fn plan_run(
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::of_quality(body, quality);
+    let grids = Grids::of_quality(body, spec, quality);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides
@@ -670,7 +670,10 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     if let Surface::Plane(plane) = surface {
         Some(Work::Plane(plane))
     } else if let Some(rules) = Rules::of(surface, spec) {
-        Some(Work::Curved(rules))
+        // perf: a display mesh spaces the lattice at the pin's size (PF2607): fewer triangles
+        // and less work on most bodies, but the notched block's rounds
+        // (`rails_run_along_each_other`) take +40% instructions for 774 triangles, not 1454.
+        Some(Work::Curved(rules.with_most(grids.most())))
     } else {
         grids.of(face, spec).map(|g| Work::Grid(g, None))
     }
@@ -1768,7 +1771,18 @@ fn grid_face(
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);
     refine(
-        mesh, face, s, grid.mesh, chord, bound, &side, grid.zone, None, budget, stop,
+        mesh,
+        face,
+        s,
+        grid.mesh,
+        chord,
+        bound,
+        &side,
+        grid.is_sampled(),
+        grid.zone,
+        None,
+        budget,
+        stop,
     )?;
     guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
@@ -1932,6 +1946,7 @@ fn shaped_plane_face(
         // gets a point.
         bound,
         &|_, _, _| false,
+        false,
         zone,
         None,
         budget,
