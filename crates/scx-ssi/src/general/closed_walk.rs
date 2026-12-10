@@ -140,6 +140,14 @@ pub(super) trait Walk {
     /// surfaces, not to a crossing).
     fn contact(&self, vs: &[RunPt]) -> bool;
 
+    /// `a`'s angle on the curve from `a` to `b` (the one [`Walk::at`] takes on
+    /// [`Walk::way`]): its `t`, unless a node shared by curves on different angles (a tube's
+    /// secant pair, PF2620) stands elsewhere on this one. Bisections between two points read
+    /// both ends here, else one between a node and its neighbour mixes two angles.
+    fn place(&self, a: &Pt, _b: &Pt) -> f64 {
+        a.t
+    }
+
     /// `v`'s uv on each surface moved into its extent, or `None` outside it.
     fn ins(&self, v: &Pt, ext: [&Extent2d; 2]) -> [Option<Point2>; 2] {
         zip3(self.uvs(v), ext, self.periods(), |uv, e, [pu, pv]| {
@@ -493,7 +501,10 @@ pub(super) fn cut(
     let out_flags = ins(&outside_pt);
     let _ = b_in;
     let way = cx.way(&inside_pt, &outside_pt);
-    let (mut lo, mut hi) = (inside_pt.t, outside_pt.t);
+    let (mut lo, mut hi) = (
+        cx.place(&inside_pt, &outside_pt),
+        cx.place(&outside_pt, &inside_pt),
+    );
     // stay on the stretch: the angles are within one step, never across a turn
     hi = lo + wrap(hi - lo, TAU);
     let mut best = inside_pt;
@@ -545,7 +556,8 @@ pub(super) fn seam_cut(
         let uv = align(cx.uvs(q), a.uv, periods);
         clamp(uv, ext) == uv
     };
-    let (mut lo, mut hi) = (a.pt.t, a.pt.t + wrap(b.pt.t - a.pt.t, TAU));
+    let (ta, tb) = (cx.place(&a.pt, &b.pt), cx.place(&b.pt, &a.pt));
+    let (mut lo, mut hi) = (ta, ta + wrap(tb - ta, TAU));
     for _ in 0..CUT_STEPS {
         let mid = 0.5 * (lo + hi);
         if held(&cx.at(mid, way)) {

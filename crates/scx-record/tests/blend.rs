@@ -187,6 +187,14 @@ fn sections() -> Vec<Section> {
             order: SmoothOrder::G4,
             fullness: Fullness::EqualArea,
         },
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::Unimodal,
+        },
+        Section::Smooth {
+            order: SmoothOrder::G3,
+            fullness: Fullness::Unimodal,
+        },
         rho(0.5),
         rho(std::f64::consts::SQRT_2 - 1.0),
         rho(1e-300),

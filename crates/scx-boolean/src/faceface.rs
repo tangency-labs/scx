@@ -3484,16 +3484,20 @@ fn pairs(
         ];
         let (mut acc_a, mut acc_b) = (widened(pa_acc, ta.1)?, widened(pb_acc, tb.1)?);
         let mut reach = ops.coincidence(acc_a, acc_b);
-        // A pair stated tangent along an edge (row AR-24): proved to meet only along the
-        // net's rim, whose edges stage 2 answers, and skipped; a fact not proved is refused,
-        // never traced (`tangent_along`).
+        // A pair stated tangent along an edge (row AR-24), or crossing along it (SD7):
+        // proved to meet only along the net's rim, whose edges stage 2 answers, and skipped;
+        // a fact not proved is refused, never traced (`tangent_along`).
         if let Some(&(_, _, side, fact)) = found.tangent.iter().find(|t| (t.0, t.1) == (fa, fb)) {
             budget.charge(1)?;
             let (plane, net, uv) = match side {
                 Side::A => (sb, &*ta.0, &ua),
                 Side::B => (sa, &*tb.0, &ub),
             };
-            match crate::tangent_along::tangent_along(plane, net, uv, reach) {
+            let contact = match fact {
+                crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
+                _ => crate::tangent_along::Contact::Tangent,
+            };
+            match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
                 crate::tangent_along::Tangent::Not => {
                     return Err(crate::given::false_fact(fact));
