@@ -27,7 +27,7 @@
 //! the span between two sections takes the plain loft's row there, the guided point at the
 //! `u` `f` of the way between the span's two (round the loop the shorter way), and the rail's
 //! crossing of the plane through that point square to the sections' normals turned `f` of the
-//! way, nudged by the nudges `f` of the way between. The station is the row moved so the
+//! way ([`section_normals`] faces them), nudged by the nudges `f` of the way between. The station is the row moved so the
 //! guided points land on those points:
 //!
 //! - **One rail.** The row turns about the loft's direction and sizes about its middle (its
@@ -45,7 +45,8 @@
 //! ([`loft_guided`](super::loft_guided)) places the stations where its certificate asks.
 //!
 //! **Refused**, naming why: no rail or more than sixteen; a rail that does not cross a
-//! section's or station's plane once ([`LoftRefusal::RailCrossing`]); a rail crossing a
+//! section's or station's plane once ([`LoftRefusal::RailCrossing`]); a section whose facing
+//! neither the loft nor its neighbour decides ([`LoftRefusal::Turning`]); a rail crossing a
 //! section's plane farther from the section than the resolution and the tolerance
 //! ([`LoftRefusal::OffSection`]); two rails at one point of a section; a station that
 //! shrinks to nothing (one rail through the middle, or two rails meeting); three or more
@@ -59,7 +60,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -228,14 +229,14 @@ pub(super) fn crossings(
     if rails.is_empty() {
         return Ok(Vec::new());
     }
-    let normals = normals(placed);
+    // A plane's crossing does not depend on which way its normal faces.
     let on = |(rail, r): (usize, &Rail)| {
-        let sections = placed.iter().zip(&normals).enumerate();
+        let sections = placed.iter().enumerate();
         sections
-            .map(|(section, (p, n))| {
-                let unit = n
-                    .normalized()
-                    .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
+            .map(|(section, p)| {
+                let unit =
+                    p.n.normalized()
+                        .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
                 let (t, hit) = crossing_at(r, p.origin, unit, res).map_err(|fault| {
                     LoftError::Refused(LoftRefusal::RailCrossing {
                         rail,
@@ -250,14 +251,112 @@ pub(super) fn crossings(
     rails.iter().enumerate().map(on).collect()
 }
 
-/// The sections' normals, each turned to the side of the one before.
-fn normals(placed: &[Placed]) -> Vec<Vec3> {
-    let mut normals: Vec<Vec3> = Vec::with_capacity(placed.len());
-    for p in placed {
-        let prev = normals.last().copied().unwrap_or(p.n);
-        normals.push(if p.n.dot(prev) < 0.0 { -p.n } else { p.n });
+/// The pin's bar (SolidCraft's `section_normals`, #12031) on `|n . m|` for two sections' unit
+/// normals: at or past it (planes within 60 degrees) the second turns the short way from the
+/// first.
+const SHORT_TURN: f64 = 0.5;
+
+/// The pin's bar (as [`SHORT_TURN`]) on `|n . d|` for a unit normal and the loft's unit
+/// direction: at or under it the plane lies along the loft, which does not decide its facing.
+/// scx reads the bar for a neighbour too: a section neither the loft nor its neighbour faces
+/// past it is refused, not faced by the sign of a rounding residue (where the pin turns it by
+/// the sign of `n . m` alone).
+const ALONG: f64 = 1e-3;
+
+/// The sections' unit normals, faced so the stations between two sections turn the right way
+/// whichever way the sections' planes face (SolidCraft's `section_normals`, #12031): `planes`
+/// holds each section's plane normal (`None` for a section in space, which takes the loft's
+/// direction), and `direction(k)` the plain loft's direction at section `k`, asked only where
+/// it decides.
+///
+/// - Two sections whose planes are within 60 degrees ([`SHORT_TURN`]) turn the short way, from
+///   one normal to the next, also where the loft doubles back.
+/// - Between planes farther apart the short way is a guess (at 90 degrees there is none, and
+///   the sign of a rounding residue picked it: PF2724's quarter bend turned its middle station
+///   the long way round), so each normal faces along the loft.
+/// - A plane along the loft ([`ALONG`]) turns the short way from the section before, the first
+///   section from the nearest section the loft decides; none decided, the first keeps its own.
+///
+/// Every sign read is of a product past a bar of `1e-3` or more, far past its rounding (unit
+/// vectors, a few units in the last place), so no facing hangs on a rounding.
+///
+/// # Errors
+///
+/// [`LoftRefusal::Turning`] for a plane along the loft and square (to [`ALONG`]) to the
+/// normal it would turn from; `direction`'s, and [`LoftRefusal::StepInPlane`] for a normal of
+/// no length.
+pub(super) fn section_normals(
+    planes: &[Option<Vec3>],
+    mut direction: impl FnMut(usize) -> Result<Vec3, LoftError>,
+) -> Result<Vec<Vec3>, LoftError> {
+    let unit = |n: Vec3| {
+        n.normalized()
+            .map(UnitVec3::as_vec)
+            .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))
+    };
+    // Section `k`'s normal faced along the loft, `None` where the loft does not decide it.
+    let mut decided: Vec<Option<Option<Vec3>>> = vec![None; planes.len()];
+    let mut forward = |k: usize| -> Result<Option<Vec3>, LoftError> {
+        if let Some(Some(f)) = decided.get(k) {
+            return Ok(*f);
+        }
+        let d = unit(direction(k)?)?;
+        let f = match planes.get(k).copied().flatten() {
+            Some(n) => {
+                let n = unit(n)?;
+                let facing = n.dot(d);
+                (facing.abs() > ALONG).then(|| if facing < 0.0 { -n } else { n })
+            }
+            None => Some(d),
+        };
+        if let Some(slot) = decided.get_mut(k) {
+            *slot = Some(f);
+        }
+        Ok(f)
+    };
+    // `n` turned to face `to`, refused where it is square to it to the bar.
+    let turn = |n: Vec3, to: Vec3, span: usize| {
+        let d = n.dot(to);
+        if d.abs() <= ALONG {
+            Err(LoftError::Refused(LoftRefusal::Turning { span }))
+        } else {
+            Ok(if d < 0.0 { -n } else { n })
+        }
+    };
+    let mut normals: Vec<Vec3> = Vec::with_capacity(planes.len());
+    for (k, plane) in planes.iter().enumerate() {
+        // A section in space faces along the loft by its own direction.
+        let n = match plane {
+            Some(n) => unit(*n)?,
+            None => forward(k)?.ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?,
+        };
+        let faced = match normals.last().copied() {
+            None => {
+                if let Some(f) = forward(k)? {
+                    f
+                } else {
+                    let mut first = None;
+                    for j in k + 1..planes.len() {
+                        if let Some(f) = forward(j)? {
+                            first = Some(f);
+                            break;
+                        }
+                    }
+                    match first {
+                        Some(f) => turn(n, f, k)?,
+                        None => n,
+                    }
+                }
+            }
+            Some(prev) if n.dot(prev).abs() < SHORT_TURN => match forward(k)? {
+                Some(f) => f,
+                None => turn(n, prev, k.saturating_sub(1))?,
+            },
+            Some(prev) => turn(n, prev, k.saturating_sub(1))?,
+        };
+        normals.push(faced);
     }
-    normals
+    Ok(normals)
 }
 
 /// How far from a section a rail may meet it: within `res`, the document's resolution, it
@@ -385,7 +484,16 @@ impl<'a> Railed<'a> {
         } else {
             Vec::new()
         };
-        let mut normals = normals(&plan.placed);
+        let planes: Vec<Option<Vec3>> = plan.placed.iter().map(|p| Some(p.n)).collect();
+        let plain = &plan.plain.surface;
+        let mut normals = section_normals(&planes, |k| {
+            let v = plan
+                .v
+                .get(k)
+                .copied()
+                .ok_or(LoftError::Refused(LoftRefusal::Guide { wire: k }))?;
+            heading(plain, &plan.v, v, k.min(plan.v.len().saturating_sub(2)))
+        })?;
         let mut anchors = Vec::with_capacity(rails.len());
         let mut held = Vec::new();
         for (rail, at) in plan.crossings.iter().enumerate() {
@@ -571,6 +679,17 @@ pub(super) fn middle(
     v: f64,
     span: usize,
 ) -> Result<(Point3, Vec3), LoftError> {
+    let dir = heading(plain, vs, v, span)?;
+    Ok((centroid(row, span)?, dir))
+}
+
+/// The plain loft's unit direction at `v` ([`middle`]'s).
+pub(super) fn heading(
+    plain: &NurbsSurface<3>,
+    vs: &[f64],
+    v: f64,
+    span: usize,
+) -> Result<Vec3, LoftError> {
     let (Some(&first), Some(&last)) = (vs.first(), vs.last()) else {
         return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
     };
@@ -580,7 +699,7 @@ pub(super) fn middle(
     let dir = (ahead - behind)
         .normalized()
         .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
-    Ok((centroid(row, span)?, dir.as_vec()))
+    Ok(dir.as_vec())
 }
 
 impl Guides for Railed<'_> {
@@ -813,10 +932,11 @@ mod tests {
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
 
+    use super::super::error::{LoftError, LoftRefusal};
     use super::super::nurbs::curves;
     use super::super::section::{Piece, Placed};
     use super::super::warp::point_at;
-    use super::on_section;
+    use super::{on_section, section_normals};
 
     /// The closest point's `u` on a section of arcs (a quarter, a half and a three-quarter
     /// turn, each written as conics) lands on the loft's curve at that point, to 1e-12.
@@ -933,5 +1053,78 @@ mod tests {
                 assert!(at.distance(p) < 1e-9, "{i}: u {u} is {}", at.distance(p));
             }
         }
+    }
+
+    /// A plane's normal `x × y`, the plane through the axes `x` and `y`.
+    fn facing(x: Vec3, y: Vec3) -> Option<Vec3> {
+        Some(x.cross(y)).filter(|n| n.length() > 0.0)
+    }
+
+    /// The faced normals of `planes` with the loft's direction `d(k)` at section `k`.
+    fn normals(planes: &[Option<Vec3>], d: impl Fn(usize) -> Vec3) -> Vec<Vec3> {
+        section_normals(planes, |k| Ok(d(k))).unwrap()
+    }
+
+    fn same(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-12
+    }
+
+    /// The pin's `section_normals_face_along_the_loft_and_turn_the_short_way` (SolidCraft
+    /// #12032): a keel on an upright plane and a sheer on a level one, at 90 degrees, face along
+    /// the loft whichever way the keel's plane faces; sections within 60 degrees turn the short
+    /// way, even where the loft's direction reverses; a first section along the loft takes its
+    /// facing from the next section the loft decides. The pin's case of a loft with no
+    /// direction at the first section is not portable: scx's direction is the plain loft's
+    /// central difference, which refuses where it has none (as every station there does).
+    #[test]
+    fn section_normals_face_along_the_loft_and_turn_the_short_way() {
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+        let up_and_over = |_| Vec3::new(0.1, 0.6, 0.8);
+        let level = facing(x, y);
+        for keel in [facing(x, z), facing(z, x)] {
+            let n = normals(&[keel, level], up_and_over);
+            assert!(same(n[0], y) && same(n[1], z), "{n:?}");
+        }
+        // Three level sections, the loft rising to the second and falling to the third.
+        let n = normals(
+            &[level, facing(y, x), level],
+            |k| if k == 0 { z } else { -z },
+        );
+        assert!(n.iter().all(|m| same(*m, n[0])), "{n:?}");
+        // A first section along the loft (straight up), then one tilted 20 degrees from level.
+        let (c, s) = (
+            fmath::cos(20f64.to_radians()),
+            fmath::sin(20f64.to_radians()),
+        );
+        let tilted = facing(x, Vec3::new(0.0, c, s));
+        for first in [facing(x, z), facing(z, x)] {
+            let n = normals(&[first, tilted], |_| z);
+            assert!(n[0].dot(n[1]) > 0.0 && n[1].dot(z) > 0.0, "{n:?}");
+        }
+    }
+
+    /// PF2724: two planes square to each other face along the loft whatever the sign of the
+    /// residue in the second's normal, where turning it to the side of the first took the
+    /// residue's sign. A first section along the loft and square to its neighbour (both to
+    /// the pin's `1e-3`) has no facing to take: refused, not faced by a residue.
+    #[test]
+    fn square_sections_face_along_the_loft_not_by_a_residue() {
+        let (x, z) = (Vec3::X, Vec3::Z);
+        let d = Vec3::new(1.0, 0.0, 1.0);
+        for r in [-6.123_233_995_736_766e-17, 0.0, 6.123_233_995_736_766e-17] {
+            for far in [Vec3::new(1.0, 0.0, r), Vec3::new(-1.0, 0.0, -r)] {
+                let n = normals(&[Some(z), Some(far)], |_| d);
+                assert!(same(n[0], z) && n[1].dot(x) > 0.999, "{r}: {n:?}");
+            }
+        }
+        // Both along the loft (y), square to each other.
+        let undecided = section_normals(&[Some(z), Some(x)], |_| Ok(Vec3::Y));
+        assert!(
+            matches!(
+                undecided,
+                Err(LoftError::Refused(LoftRefusal::Turning { span: 0 }))
+            ),
+            "{undecided:?}"
+        );
     }
 }
