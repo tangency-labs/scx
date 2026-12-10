@@ -33,6 +33,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -227,6 +228,34 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
     })
 }
 
+/// Whether a foot of `c` lies past a pole of its face's surface: past an end of the `v`
+/// domain where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
+/// poles, a cone's apex, a revolution's generator ends on its axis). Past a pole the
+/// parameters do not run on into an extension of the face: they run back over the surface
+/// from the far side of its axis, so the foot names a point the domain already names, reached
+/// as another root of the ball's equations (on the knife-tip loop, the ball on the sphere's
+/// far side, its centre `R + r` from the sphere's centre where the round's balls stand at
+/// `R - r`). Ends that do not collapse (a NURBS patch's edge) are not read: past them the
+/// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
+fn foot_past_a_pole(body: &Brep, c: &Contact) -> bool {
+    c.faces.iter().zip(c.station.uv()).any(|(&f, uv)| {
+        body.face(f).is_some_and(|face| {
+            let surface = face.surface();
+            let (lo, hi) = match surface.domain().v {
+                ParamDomain::Bounded(r) => (Some(r.min()), Some(r.max())),
+                ParamDomain::AtLeast { from, .. } => (Some(from), None),
+                ParamDomain::AtMost { to, .. } => (None, Some(to)),
+                _ => (None, None),
+            };
+            surface
+                .pole_lines()
+                .into_iter()
+                .flatten()
+                .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
+        })
+    })
+}
+
 /// The vertex at the start (`0`) or end (`1`) of edge `e`'s curve.
 fn end_vertex(body: &Brep, e: EdgeId, end: usize) -> Option<VertexId> {
     let edge = body.edge(e)?;
@@ -361,6 +390,13 @@ impl Judge<'_> {
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
                 s.reach = at.distance(c.station.centre());
+                // row PF2688: a foot past a pole of its surface is another root of the
+                // ball's equations, not a ball of this band (`foot_past_a_pole`): the section
+                // is not judged, as T-4812's foreign sections are not
+                if foot_past_a_pole(self.body, &c) {
+                    self.unjudged = true;
+                    continue;
+                }
                 s.keeps = Some(self.keeps(s, &c, ask.section == Section::Chord, budget)?);
             }
         }

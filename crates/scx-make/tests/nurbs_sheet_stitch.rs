@@ -199,6 +199,13 @@ fn sewn_pole_triangles_mesh() {
     clean(body);
     assert_eq!(shared(body).1.len(), 2);
     let spec = TessSpec::new(Length::from_mm(0.01), body.resolution()).unwrap();
-    let (_, stats) = display_plan(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (_, stats) = display_plan(
+        body,
+        &spec,
+        scx_num::cert::Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
 }

@@ -144,7 +144,7 @@ pub fn planar(
     };
     let regions = overlay(&sides, op, res, &mut budget, cx.stop)?;
     let cubics = operand_cubics(&sides, &Pair { a, b }, &frame);
-    let (body, changes) = sheet(&regions, &sides, &cubics, &frame, *cx.doc)?;
+    let (body, changes) = sheet(&regions, &sides, &cubics, &frame, &[a, b], *cx.doc)?;
     Ok(Done::new(body, changes, Report::empty(budget.used())))
 }
 
@@ -529,11 +529,16 @@ fn sheet(
     sides: &Pair<Vec<Piece>>,
     cubics: &[OperandCubic],
     frame: &Frame,
+    operands: &[&Brep],
     doc: Document,
 ) -> Result<(Brep, Changes), BooleanError> {
     let defect = || BooleanError::Defect(crate::error::BooleanDefect::Draft);
     let zone = doc.resolution().zone().mm();
     let mut draft = Draft::new();
+    // A fresh draft: the operands' features left out are the result's too (PF2821).
+    for body in operands {
+        draft.carry_removed(body);
+    }
     let surface = Surface::Plane(Plane::new(*frame));
     let mut vertices: BTreeMap<(u64, u64), VertexId> = BTreeMap::new();
     // A stretch two faces share (a merge's cells) is one edge, both faces one shell.

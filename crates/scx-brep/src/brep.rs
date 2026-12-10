@@ -188,8 +188,15 @@ impl Brep {
     /// out (12-10 sub-resolution ruling (a), (d)), each with its area and the bound it puts
     /// on how far the body's volume may stand from the exact one ([`Removed`]), in the order
     /// they were left out. A body made from a draft of another carries that body's list on
-    /// (an operation's result answers for every feature left out on its way). Empty for a
-    /// body nothing was left out of.
+    /// (an operation's result answers for every feature left out on its way). An operation
+    /// whose result is built from several bodies, or afresh from one, carries the list of
+    /// each body it is built from, in operand order ([`Draft::carry_removed`], PF2821): the
+    /// Boolean's, the intersection's wire, the section, the stitch, the sew. A body read only
+    /// as a reference (a split's, trim's or imprint's tool, a squeeze's or a narrowing's other
+    /// operand, a law strip's stop) is not carried: its features are not in the result. Empty for a body nothing was left out
+    /// of. Saved and reloaded with the body (`scx-record`, format 15).
+    ///
+    /// [`Draft::carry_removed`]: crate::Draft::carry_removed
     #[must_use]
     pub fn removed(&self) -> &[Removed] {
         &self.t.removed

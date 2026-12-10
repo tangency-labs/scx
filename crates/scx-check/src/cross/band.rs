@@ -272,6 +272,21 @@
 //! 9.997e-6 against an allowance of 1e-5, which no count proves; through the images they
 //! prove. Only for side bands: tubes are linked so only where floored, as before. Decided
 //! from the reading before any piece is cut.
+//!
+//! **Creases on a plane** (row `PF2576`, SD250; [`crease`]). A plane and a NURBS face that
+//! share an edge whose pcurve on the net runs across its box (an offset shell's cap plane
+//! against its walls' offset nets, a rim plane against a cavity's) get no side band, and
+//! were asked whole, the intersector tracing the crease from end to end. The edge lies on
+//! the plane, so the net's height over the plane is about zero along the pcurve and leaves
+//! it at a certified rate: the net's uv box is cut into cells, each proved to hold no
+//! common point (its heights miss the plane's), to lie outside the face, to lie within the
+//! allowance of an end of the edge, or to hold common points only within the allowance of
+//! the edge (each point the pcurve's point moved a bounded way along a chosen direction,
+//! by the mean value theorem on the height: the band's Cramer bound read on the one face).
+//! Tried once a pair (`cross`, `pair`): before the strips and bands where a shared edge's
+//! pcurve lies too far off its box's sides for a side band ([`crease::across_the_box`]),
+//! else at the first ask they leave. Where every cell is decided the pair holds no crossing
+//! and nothing is asked; otherwise it is asked as before, with its whole share of the budget.
 
 use core::cell::OnceCell;
 
@@ -289,6 +304,7 @@ use scx_surface::Surface;
 use super::Bound;
 use crate::gaps::trim_bound;
 
+pub(super) mod crease;
 mod tube;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
