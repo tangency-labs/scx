@@ -46,6 +46,8 @@ use scx_p21::exchange::{Instance, Param};
 
 use crate::import::Built;
 
+pub mod counts;
+
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
@@ -641,6 +643,7 @@ pub fn read(ex: &Exchange) -> Read {
         } else if is("DIMENSIONAL_SIZE")
             || is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE")
             || is("DIMENSIONAL_LOCATION")
+            || is("DIRECTED_DIMENSIONAL_LOCATION")
             || is("ANGULAR_LOCATION")
         {
             match r.dimension(id, e) {

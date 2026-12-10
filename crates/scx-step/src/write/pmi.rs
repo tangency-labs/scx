@@ -520,35 +520,11 @@ impl Out<'_, '_> {
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
     fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
-        let locations = pmi
-            .dimensions
-            .iter()
-            .filter(|d| {
-                matches!(
-                    d.measured,
-                    Measured::Distance { .. } | Measured::Angle { .. }
-                )
-            })
-            .count();
-        let counts = [
-            (
-                "number of semantic pmi elements",
-                pmi.datums.len() + pmi.dimensions.len() + pmi.tolerances.len(),
-            ),
-            ("number of dimensional locations", locations),
-            (
-                "number of dimensional sizes",
-                pmi.dimensions.len() - locations,
-            ),
-            ("number of geometric tolerances", pmi.tolerances.len()),
-            ("number of composite tolerances", 0),
-            ("number of datums", self.datums.len()),
-            ("number of datum targets", 0),
-        ];
+        let counts = pmi.counts();
         let mut items = Vec::with_capacity(counts.len());
-        for (name, n) in counts {
+        for (count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
-            items.push(self.add("INTEGER_REPRESENTATION_ITEM", vec![s(name), value])?);
+            items.push(self.add("INTEGER_REPRESENTATION_ITEM", vec![s(count.name()), value])?);
         }
         let property = self.add(
             "PROPERTY_DEFINITION",

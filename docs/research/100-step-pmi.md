@@ -256,15 +256,40 @@ semantic pmi elements` (its records) and every Table 22 type, 0 included as the 
 dimensional locations, dimensional sizes, geometric tolerances, composite tolerances (0: none
 are written), datums (the `DATUM`s, a size's datum included), datum targets (0). Each is an
 `INTEGER_REPRESENTATION_ITEM` with its value written as a real (§10.1). The element-level
-properties (§10.1.2: affected geometry, datum references, Unicode string) and checking the counts
-on import are left for later.
+properties (§10.1.2: affected geometry, datum references, Unicode string) are left for later
+(slice 8); checking the counts on import is slice 7.
 
 Test: `the_pmi_validation_counts_are_the_files_own` (each count against the file's own number of
 entities of its type; none without validation properties).
 
+## Slice 7: checking a file's PMI counts (12-10, area-step-pmi-4-1)
+
+`scx_step::pmi::counts` reads the counts a file states and checks them against what `read`
+found, as `scx_step::validation` does for volume and area. `stated(&Exchange)` gives each
+Table 22 figure of each `pmi validation property` on a `PRODUCT_DEFINITION_SHAPE`;
+`check(&Exchange, &Read)` gives a `Mismatch` for each figure that is not the number of records
+read for that part, with the number of entities of that kind the reader skipped (`accounted()`
+says the figure is the records read plus the skips). It does not fail and is not on the import's
+path. The writer and the reader count by one function, `Pmi::counts`, so a written file always
+checks clean. `Count::DatumFeatures` is the name older files give the datums' figure.
+
+What the check found on the 16 NIST files, and what was done:
+- **Unread entity: `DIRECTED_DIMENSIONAL_LOCATION`** (a subtype of `DIMENSIONAL_LOCATION` with
+  no attribute of its own; stc_07, 4). The reader looked for the supertype's name only, so these
+  were neither read nor skipped and the census did not list them; stc_07 stated 4 locations and
+  had 0 read. They read now: stc_07 dimensions 41 -> 45 of 45, read share 674 -> 678 of 731
+  records.
+- Figures that differ for another reason are the file's: `composite tolerances` and `datum
+  targets` are not read (stc_06 4, ftc_06 4 and 6, ftc_07 6); NIST's `semantic pmi elements` sums
+  differ per file (ctc_02's includes its 9 datum targets, stc_08's has no datums); stc_10 states
+  19 locations of a file with 2; a skip accounts for the rest. Six files state no count.
+
+The census test's file list now leaves out `ftc_08 ... ap242-e1-tg` (the tessellated variant of
+the same part, which the corpus manifest holds as a 17th AP242 file).
+
 ## Left for later
 
-- Element-level PMI validation properties (RP 4.1 §10.1.2) and checking the counts on import.
+- Element-level PMI validation properties (RP 4.1 §10.1.2).
 - Locations other than `linear distance`.
 - Datum targets; a centre of several faces (10 NIST skips, kept by ruling Q-b); group against
   union.

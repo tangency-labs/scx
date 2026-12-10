@@ -73741,3 +73741,19 @@ SD288 / PF2600, tier P late. No pin function is ported; no ledger row moves.
   is answered is what either gives alone. slow-downs: peg +0.09%, upright +0.41%, elbows +1.5% and +2.0% (the trial's
   boxes taken beside halving's on pairs halving proves), measured above. sampled: none. solidcore bugs: none.
   pin-shape: none.
+
+## step-pmi port slice 7 as built (12-06, area-step-pmi-4-1): checking a file's PMI counts (PF2622)
+
+`scx_step::pmi::counts::{stated, check}` read the Table 22 figures of a file's `pmi validation
+property` and compare each with the records `pmi::read` found for its part (research 100, slice
+7). The writer's counts are now `Pmi::counts`, the same function the check uses. No pin
+function maps (solidcore has no PMI); no ledger row moves. The check found one reading gap:
+`DIRECTED_DIMENSIONAL_LOCATION` (stc_07, 4) was neither read nor skipped; it is read
+now (NIST read share 674 -> 678 of 731). Tests: 1 added
+(`a_written_files_counts_check_against_what_the_reader_found`: stated figures against
+`Pmi::counts`, a changed figure, a skipped size accounted for) and 1 NIST census
+(`the_counts_the_nist_files_state_are_checked_against_what_is_read`); the NIST census test's
+list excludes the `-tg` file and expects 45 dimensions of stc_07; none removed. Cost: no
+change to writing or to `read` (one added name match per entity in the reader's loop);
+`check` is one pass over the file's instances plus the skipped. sampled: none. retries: none.
+slow-downs: none. solidcore bugs: none. pin-shape: none.
