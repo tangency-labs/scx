@@ -74005,3 +74005,107 @@ Gauss-Green), Pappus along line + quarter arc, the mitred corner `A (L1 + L2 - 2
 one curve (one wall, one seam), an open chain (one sheet face), a line keeps its own wall, the
 twisted route equals `sweep`, the parallel refusal; all Full clean (the twist: no finding, its
 procedural pairs undecided as for `sweep`).
+
+## display-mesh-2 port slice 1 as built (12-06, area-display-mesh-2-1): PF2607, the pin's display sizing
+
+- **What.** A sampled grid ([`Grid::sampled`], display mesh only) now caps its lattice side at the pin's one size per
+  face (`solidcore-tess` `mesher::size::face_size` / `Rules::for_curvature`): `scx_tess::sampled::side_cap` takes the
+  normal's turn per mm along `u` and along `v`, the larger (the pin's `k_max`, here `Bends::k` from the partials the
+  9 by 9 samples already read, not differences a thousandth of the box apart), and gives `ASPECT` (2) times the side
+  it asks across (the sag chord `sqrt(8 r tol)`, or `r a` where `TessSpec::angle_at` binds, which is the pin's floor
+  test), kept between `MIN_LEN_FRACTION` (1/4) of the body's longest side and that side, and no less than the chord.
+  The body's longest side is `sampled::longest`: a fifth of `scx_tess::extent`, at least the chord, none for no extent
+  (`Rules::new`'s `max_len`). `Grid::side` takes the cap as the lattice triangle's longest side, so the edges' steps
+  beside the face (`grid::step`) and the aspect choice follow it; no triangle is held to it, as in the pin, where it
+  only spaces the lattice and the edges. A flat net has none (the pin's `planar` gives no size).
+- **Pin -> scx.**
+  - `mesher::size::face_size` -> `Grid::sampled` + `sampled::{bends, side_cap}` (partial: analytic curved faces in
+    `display_mesh` keep `curved::Rules`' proved lattice, without the pin's cap).
+  - `mesher::size::Rules::for_curvature` -> `sampled::side_cap` (whole, for the display mesh).
+  - `mesher::size::Rules::new` -> `sampled::longest` (its longest side; the chord and angle stay `TessSpec`'s).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, (20 calls - 0) / 20, best of 3, one core,
+  same host; display tolerance `MeshTolerance::display_of`; pin figures from slice 1 above):
+
+  | body (tests/data) | pin tris / instr | main tris / instr | branch tris / instr |
+  | --- | --- | --- | --- |
+  | rounds_close_to_a_corner | 624 / 28-34M | 412 / 28.9M | 612 / 33.6M |
+  | round_closed_at_its_last_row | 308 / 14-15M | 126 / 12.0M | 226 / 14.6M |
+  | round_closed_at_both_ends | refused | 300 / 15.0M | 300 / 15.0M |
+  | lofted_tube_rounded_corners | not built | 3620 / 255.6M | 3620 / 255.7M |
+
+  The largest stated sag of each body is unchanged (1.49e-2, 1.42e-2, 1.39e-2, 0.73 mm, each within its chord). The
+  pin's own largest deviation on these bodies was not measured (its probe from slice 1 is gone). The proved plan is
+  untouched (`Grids::new` sets no cap and reads no extent).
+- **Tests.** `sampled::tests::a_cylinders_lattice_side_is_sized_by_its_radius` (the pin's
+  `a_cylinder_is_sized_by_its_radius`, on an exact rational quarter cylinder: `k = 1/r`, and its four closed-form
+  sizes), `sampled::tests::a_tiny_radius_does_not_shrink_the_side_below_a_quarter_of_the_longest` (the pin's
+  `a_tiny_radius_does_not_shrink_the_side_below_the_floor`), `poles::a_sampled_display_mesh_lays_about_the_pins_triangles`
+  (the two bodies within 30% of the pin's counts; fails on main at 412 and 126). The pin's `a_plane_has_no_size_cap`
+  is covered by scx's planes not being grids, and a flat net's `None` cap by
+  `a_flat_spline_has_no_bend_and_a_twisted_one_its_own`. Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the display mesh lays more
+  triangles where the pin's cap binds (+16% and +22% instructions on the two bodies, both within the pin's range);
+  the proved plan is unchanged. solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 2 as built (12-06, area-display-mesh-2-2)
+
+- **What it does.** The pin's `mesher::sag::refine` splits and measures only the sides inside the face: a side on the
+  face's boundary is an edge's segment, held by the edge's own samples and shared with the face beside, and no point put
+  inside the triangle moves it. `curved::refine` now marks each triangle's boundary sides (`Corners::rim`, from the
+  face's boundary segments) when the grid is sampled (`Grid::is_sampled`, a display mesh only), and `sampled::sag`
+  leaves those sides' middles out; the triangle's middle and its inner sides are measured as before. The proved plan
+  and every other `refine` caller pass `false` and mark nothing.
+- **Pin -> scx.**
+  - `mesher::sag::refine`'s boundary-side skip -> `curved::refine` (`rims`) + `sampled::sag` (whole). Ledger row
+    `sag::refine` partial -> ported.
+  - `mesher::sag::overlapping_seam_edges` stays replaced: scx's loop weld keeps a seam's two copies one point each and
+    the CDT keeps them as constraint segments, so no side is laid twice; now tested on the sampled display mesh too.
+- **Triangles and cost** (release, instructions:u per `display_mesh` call, as slice 1; base the slice-1 tip):
+
+  | body (tests/data) | slice 1 tris / instr | slice 2 tris / instr |
+  | --- | --- | --- |
+  | rounds_close_to_a_corner | 612 / 33.59M | 612 / 33.57M |
+  | round_closed_at_its_last_row | 226 / 14.64M | 226 / 14.60M |
+  | round_closed_at_both_ends | 300 / 14.98M | 300 / 14.99M |
+  | lofted_tube_rounded_corners | 3620 / 255.7M | 3620 / 254.5M |
+
+  Counts and largest stated sags are unchanged on these bodies (their lattice and the slice-1 cap bind before a
+  boundary side's sag does).
+- **Tests.** `sampled::tests` (the sag test: a diagonal on the boundary is not measured, the middle is),
+  `poles::a_sampled_display_mesh_fills_a_nurbs_face_crossing_itself_on_its_surface` (the pin's
+  `a_face_crossing_itself` loop as a hole in a bumped NURBS sheet: refused by the mesh, filled leniently by the display
+  mesh with `Owed::LenientFill`, points inside on the bump, every point on the patch, sags within the chord; the pin's
+  `a_curved_face_crossing_itself_is_filled_on_its_surface`), `nurbs::a_sampled_display_mesh_across_a_nurbs_seam_is_closed`
+  (one-wall NURBS cylinder and sphere: closed and manifold at two chords). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: none (-0.5% to +0.1%).
+  solidcore bugs: none. pin-shape: none.
+
+### display-mesh-2 port slice 3 as built (12-06, area-display-mesh-2-3)
+
+- **What it does.** The pin's `face_size` sizes every curved face of a display mesh, analytic ones too. In
+  `display_mesh` a cylinder's, cone's, sphere's or torus's lattice is now spaced at most the pin's size of its sharpest
+  bend (`curved::Rules::spacing`: a cylinder's, sphere's or torus's tightest radius, a cone's smallest circle over the
+  face, its normal turning `1 / (rho slant)` per mm there; `sampled::cap_at`, the slice-1 formula). It spaces the
+  lattice only (the ruled lattice's rows and the round lattice's side); no triangle is held to it, and the proved plan
+  (`most` infinite) is unchanged.
+- **Pin -> scx.** `mesher::size::face_size` for analytic faces -> `Rules::with_most` + `Rules::spacing` (partial: the
+  pin's edges also take the smaller size of their two faces; scx caps edges beside a NURBS face but not beside an
+  analytic one. Capping them through `edge.rs`'s `face_len` was tried and cracked the full round's and the notched
+  block's meshes, so it is left out).
+- **Triangles and cost** (release, instructions:u per `display_mesh` call as slice 1; base the slice-2 tip; pin: one
+  call per process, plan run minus build-only run, `solidcore_tess::plan` + `evaluate`):
+
+  | body (tests/data) | pin tris / instr | slice 2 tris / instr | slice 3 tris / instr |
+  | --- | --- | --- | --- |
+  | full_round_rails_share_a_run | 572 / about 18M | 4690 / 52.2M | 572 / 16.1M |
+  | rails_run_along_each_other | not measured | 1454 / 24.4M | 774 / 34.0M |
+  | strips_rounds_leave_between | not measured | 782 / 9.16M | 782 / 9.15M |
+  | rounds_close_to_a_corner | 624 / 28-34M | 612 / 33.6M | 612 / 33.6M |
+
+  The full round's count is the pin's exactly. Its largest stated sag goes from 6.2e-3 to 7.5e-3 mm and the notched
+  block's from 4.8e-2 to 6.1e-2 mm, both within their chords (0.071 and 0.062 mm).
+- **Tests.** `poles::a_sampled_display_mesh_lays_about_the_pins_triangles` gains the full round, held to the pin's 572
+  within 30% (4690 before). Removed: none.
+- sampled: none new (inside `Owed::SampledDisplayMesh`). retries: none. slow-downs: the notched block's display mesh
+  takes +40% instructions for fewer triangles (`// perf:` in `face::work_of`); the full round's takes -69%. solidcore
+  bugs: none. pin-shape: none.

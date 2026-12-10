@@ -119,6 +119,11 @@ pub(crate) struct Rules {
     edge: Option<f64>,
     /// The spec's size field ([`TessSpec::size_field`]).
     ask: Ask,
+    /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),
+    /// infinite for the proved mesh: the face's lattice is spaced at most
+    /// [`crate::sampled::cap_at`] of its sharpest bend ([`Rules::spacing`]), as the pin's
+    /// `mesher::size::face_size` sizes every curved face. No triangle is held to it.
+    most: f64,
 }
 
 impl Rules {
@@ -188,7 +193,42 @@ impl Rules {
             floor: spec.angle_floor().map_or(0.0, Length::mm),
             edge: spec.edge_length().map(Length::mm),
             ask: spec.ask(),
+            most: f64::INFINITY,
         })
+    }
+
+    /// These rules for a display mesh of a body whose longest lattice side is `most`
+    /// ([`crate::sampled::longest`]).
+    pub(crate) const fn with_most(mut self, most: f64) -> Self {
+        self.most = most;
+        self
+    }
+
+    /// The longest side of the lattice of a face over `v` in `ys`: the edge length, and for a
+    /// display mesh the pin's size of the face's sharpest bend ([`crate::sampled::cap_at`]):
+    /// a cylinder's, sphere's or torus's tightest radius, a cone's smallest circle over `ys`
+    /// (its normal turning `1 / (rho slant)` per mm there, an apex none). Spaces the lattice
+    /// only; triangles are held to the edge length alone ([`Rules::bound`]).
+    fn spacing(&self, ys: [f64; 2]) -> Option<f64> {
+        let cap = self.most.is_finite().then(|| {
+            let k = match self.kind {
+                Kind::Ruled { r0, slope, slant } => {
+                    let [a, b] = ys.map(|y| r0 + slope * y);
+                    let least = if a * b <= 0.0 {
+                        0.0
+                    } else {
+                        a.abs().min(b.abs())
+                    };
+                    1.0 / (least * slant)
+                }
+                Kind::Round { rho, .. } => 1.0 / rho,
+            };
+            crate::sampled::cap_at(k, self.chord, |r| self.angle_at(r), self.most)
+        });
+        match (self.edge, cap) {
+            (Some(e), Some(c)) => Some(e.min(c)),
+            (e, c) => e.or(c),
+        }
     }
 
     /// The angle step `dphi` of the row at `y` over `phi0..phi1` (called with a size field
@@ -325,7 +365,7 @@ impl Rules {
         let enclosing = sqrt(c * (2.0 * rho - c));
         let mut s = SIDE * 3f64.sqrt() * enclosing;
         s = s.min(rho * FRAC_PI_4);
-        if let Some(e) = self.edge {
+        if let Some(e) = self.spacing([0.0; 2]) {
             s = s.min(SIDE * e);
         }
         s
@@ -1534,7 +1574,8 @@ pub(crate) fn curved_face(
     let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
     let fallback: Option<&dyn Fn(&mut Points)> = match rules.kind {
         Kind::Ruled { r0, slope, .. }
-            if rules.edge.is_none() && no_cone_rows(rules, r0, slope, lo.y, hi.y) =>
+            if rules.spacing([lo.y, hi.y]).is_none()
+                && no_cone_rows(rules, r0, slope, lo.y, hi.y) =>
         {
             Some(&rows)
         }
@@ -3124,7 +3165,7 @@ fn lattice(
     let mut rows: Vec<(f64, f64, f64)> = Vec::new();
     match rules.kind {
         Kind::Ruled { r0, slope, slant } => {
-            let Some(e) = rules.edge else {
+            let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
                 for row in &mut rows {
                     row.2 = wide(row.2, row.1);
