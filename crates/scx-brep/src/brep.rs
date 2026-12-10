@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
@@ -437,20 +437,28 @@ impl Brep {
         }
     }
 
-    /// Records that `at` owes `owed` ([`crate::op::settle`]): an edge or vertex
-    /// [`Basis::Sampled`] owing it, its accuracy kept, where it owes no proof yet; a face, on
-    /// the first edge of its loops that owes none. Where `at` is gone, a region, a shell, a face
-    /// with no edge or `None`, the note is the whole body's: it goes on the body's first edge
-    /// that owes none (as the boolean's imprint records a face pair it cannot place). Only the
-    /// basis changes, never an accuracy, a shape or a reference, so no cell is reset and the
-    /// changes stand. `false` only for a body with no edge.
-    pub(crate) fn owe(&mut self, at: Option<Entity>, owed: Owed) -> bool {
+    /// Records that `at` owes the proof `note` names ([`crate::op::settle`]): `note` is
+    /// [`Basis::Sampled`] for a retry or [`Basis::Deferred`] for a proof skipped under
+    /// `Proofs::Defer`. An edge or vertex takes it joined to its record ([`Basis::join`]), its
+    /// accuracy kept, where it owes no proof of that sort yet; a face, on the first edge of its
+    /// loops that owes none. Where `at` is gone, a region, a shell, a face with no edge or
+    /// `None`, the note is the whole body's: it goes on the body's first edge that owes none
+    /// (as the boolean's imprint records a face pair it cannot place). Only the basis changes,
+    /// never an accuracy, a shape or a reference, so no cell is reset and the changes stand.
+    /// `false` only for a body with no edge.
+    pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> bool {
+        // A retry's note goes where no Sampled debt is; a deferral's where nothing is owed
+        // (by the join order a Sampled record absorbs it).
+        let free = |r: Option<&Arc<Recorded>>| match note {
+            Basis::Deferred { .. } => r.is_none_or(|r| r.basis.owes().is_none()),
+            _ => free(r),
+        };
         let edges: Vec<EdgeId> = match at {
             Some(Entity::Vertex(id)) if self.t.vertices.get(id).is_some() => {
                 if let Some(v) = self.t.vertices.get_mut(id)
                     && free(v.accuracy.as_ref())
                 {
-                    v.accuracy = Some(owing(Basis::Sampled { owed }, v.accuracy.as_deref()));
+                    v.accuracy = Some(owing(note, v.accuracy.as_deref()));
                 }
                 return true;
             }
@@ -485,7 +493,7 @@ impl Brep {
         if let Some(e) = self.t.edges.get_mut(edge)
             && free(e.accuracy.as_ref())
         {
-            e.accuracy = Some(owing(Basis::Sampled { owed }, e.accuracy.as_deref()));
+            e.accuracy = Some(owing(note, e.accuracy.as_deref()));
         }
         true
     }

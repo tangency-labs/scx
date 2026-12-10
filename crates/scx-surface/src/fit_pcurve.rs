@@ -678,6 +678,7 @@ fn fit_by_pieces<S: CurveFn<2>>(
                     start: None,
                     end: None,
                     ended,
+                    deferred: last.deferred.or(fit.deferred),
                 }
             }
         });
