@@ -231,6 +231,15 @@ fn lines(
     // Each line's rho at a height (no line here is level: its u has a height).
     let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
     let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs();
+    // One line over both extents' heights, end to end (the gap is linear in the height, so
+    // its ends bound it): one cylinder or one cone, the same apex and half angle within the
+    // tolerance over each extent, decided before any crossing is looked for. The crossing of
+    // two lines this close is rounding (PF2605: two copies of one cone, half angles 9e-16
+    // apart, crossed at their shared height in one order and not the other).
+    let (below, above) = (h1[0].min(h2[0]), h1[1].max(h2[1]));
+    if gap(below) <= tol && gap(above) <= tol {
+        return Some(Meet::Coincident);
+    }
     let one = gap(lo.min(hi)) <= tol && gap(lo.max(hi)) <= tol;
     let c = cross(u1, u2);
     let x = (c != 0.0).then(|| p1 + u1 * (cross(p2 - p1, u2) / c));
@@ -661,3 +670,6 @@ pub(super) fn coaxial(
     }
     Closed::Solved(Intersection::pieces(curves, out))
 }
+
+#[cfg(test)]
+mod tests;

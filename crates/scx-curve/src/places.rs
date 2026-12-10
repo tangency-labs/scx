@@ -246,13 +246,34 @@ impl Curve {
         reach: f64,
         stop: &Stop,
     ) -> Result<Option<Vec<Place>>, Stopped> {
-        let (Some(mut x), Some(mut y)) = (Pieces::of(self, over), Pieces::of(other, other_over))
-        else {
+        let (Some(x), Some(y)) = (Pieces::of(self, over), Pieces::of(other, other_over)) else {
             return Ok(None);
         };
         if !(reach > 0.0 && reach.is_finite()) {
             return Ok(None);
         }
+        if self.straight_along(over, other, other_over, reach) {
+            stop.check()?;
+            return Ok(None);
+        }
+        self.searched(x, y, other, over, other_over, reach, stop)
+    }
+
+    /// [`Curve::proved_places`] by the search alone, the pieces made.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the search's own inputs, read at once"
+    )]
+    fn searched(
+        &self,
+        mut x: Pieces<'_>,
+        mut y: Pieces<'_>,
+        other: &Self,
+        over: Extent1d,
+        other_over: Extent1d,
+        reach: f64,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Place>>, Stopped> {
         let mut seen = 0;
         let left = near(&mut x, &mut y, reach, || {
             stop.check()?;
@@ -302,6 +323,55 @@ impl Curve {
         }
         places.sort_by(|x, y| x.at[0].min().total_cmp(&y.at[0].min()));
         Ok(Some(places))
+    }
+
+    /// Whether this curve over `over` and `other` over `other_over` are two straight segments
+    /// ([`Curve::as_line`]) that the search of [`Curve::proved_places`] is sure to leave
+    /// unproved (row SD36): decided up front, so that the search, which would halve the two
+    /// down to pieces [`LEAF`] reaches long all along where they run together until it runs
+    /// out of pairs, is not made. The answer is the same, `None`; only its cost differs.
+    ///
+    /// An end of each lies within half the reach of the other's, so the pieces that hold
+    /// those two points are never set aside (their hulls hold the points, and a piece is set
+    /// aside only when every point of it is proved more than the reach from every point of
+    /// the other), and the search either gives up or ends with a place holding both. A
+    /// segment's cone over any part of it is its own direction, within the cone's half angle
+    /// ([`Curve::tangent_cone`]), so the cones of that place part by no more than the
+    /// segments' directions do, turned as the place's shared end turns them: the same way
+    /// where it has none or the ends of one name (both starts, both ends), the other way
+    /// where it has a start of one and the end of the other. Each turn that place could be
+    /// asked with (a shared end needs the two ends within the reach, so every pair of ends
+    /// within twice the reach is counted) parts the directions by less than half of
+    /// [`PART`], so the place is refused whichever it is, as are a cone that cannot be had
+    /// and a search that gives up.
+    fn straight_along(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        reach: f64,
+    ) -> bool {
+        let (Some(a), Some(b)) = (self.as_line(), other.as_line()) else {
+            return false;
+        };
+        let (u, v) = (a.direction(), b.direction());
+        let (same, back) = (angle(u, v), angle(u, -v));
+        let ends = [
+            [self.point(over.min()), self.point(over.max())],
+            [other.point(other_over.min()), other.point(other_over.max())],
+        ];
+        let mut near = false;
+        let mut refused = same.min(back) < 0.5 * PART;
+        for (i, p) in ends[0].iter().enumerate() {
+            for (j, q) in ends[1].iter().enumerate() {
+                let d = p.distance(*q);
+                near |= d <= 0.5 * reach;
+                if d <= 2.0 * reach {
+                    refused &= if i == j { same } else { back } < 0.5 * PART;
+                }
+            }
+        }
+        near && refused
     }
 }
 
@@ -421,4 +491,99 @@ pub(crate) fn joined(pairs: Vec<Beside>) -> Vec<Beside> {
         out.push(x);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_num::budget::Stop;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::Pieces;
+    use crate::{Curve, Line};
+
+    const REACH: f64 = 1e-5;
+
+    fn segment(p: Point3, q: Point3) -> Curve {
+        Curve::Line(Line::new(p, q - p).unwrap())
+    }
+
+    /// The search's own answer, without the up-front refusal.
+    fn searched(a: &Curve, b: &Curve) -> Option<usize> {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        let (x, y) = (Pieces::of(a, one).unwrap(), Pieces::of(b, one).unwrap());
+        a.searched(x, y, b, one, one, REACH, &Stop::new())
+            .unwrap()
+            .map(|p| p.len())
+    }
+
+    /// Row SD36: two straight segments refused up front are refused by the search too, and
+    /// the up-front test takes the pairs that run together.
+    #[test]
+    fn straight_segments_refused_up_front_are_refused_by_the_search() {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        let o = Point3::new(30.0, -12.0, 0.4);
+        let (x, y) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(-0.8, 0.6, 0.0));
+        let at = |s: f64, h: f64| o + x * s + y * h;
+        let turn = |r: f64, l: f64| o + (x * fmath::cos(r) + y * fmath::sin(r)) * l;
+        let cases = [
+            // one segment twice, the same way and back, and the shorter along the longer
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                true,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(1.6, 0.0), at(0.0, 0.0)),
+                true,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 0.0), at(3.2, 0.0)),
+                true,
+            ),
+            (
+                segment(at(3.2, 0.0), at(0.0, 0.0)),
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                true,
+            ),
+            // one end shared, at an angle too small for the cones to part
+            (
+                segment(o, turn(0.0, 2.0)),
+                segment(o, turn(0.01, 2.0)),
+                true,
+            ),
+            // one end shared at a wide angle, and one segment going on from the other: one
+            // place, at that end
+            (
+                segment(o, turn(0.0, 2.0)),
+                segment(o, turn(0.5, 2.0)),
+                false,
+            ),
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(1.6, 0.0), at(3.2, 0.0)),
+                false,
+            ),
+            // side by side, three reaches apart: no end near
+            (
+                segment(at(0.0, 0.0), at(1.6, 0.0)),
+                segment(at(0.0, 3.0 * REACH), at(1.6, 3.0 * REACH)),
+                false,
+            ),
+        ];
+        for (k, (a, b, refused)) in cases.iter().enumerate() {
+            let up_front = a.straight_along(one, b, one, REACH);
+            assert_eq!(up_front, *refused, "case {k}");
+            if up_front {
+                assert_eq!(searched(a, b), None, "case {k}");
+            }
+        }
+        assert_eq!(searched(&cases[5].0, &cases[5].1), Some(1));
+        assert_eq!(searched(&cases[6].0, &cases[6].1), Some(1));
+    }
 }
