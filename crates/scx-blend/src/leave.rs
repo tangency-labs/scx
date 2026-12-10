@@ -56,6 +56,7 @@
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Inversion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -340,6 +341,7 @@ enum Gauge<'f> {
 
 /// One candidate's certified crossing: its window, and the rail's point there with a bound
 /// on its distance to the exact foot at every `t` of the window ([`Leaver::reach`]).
+#[derive(Clone, Copy)]
 struct Root {
     t: Ivl,
     point: Point3,
@@ -348,6 +350,7 @@ struct Root {
 
 /// The first certified crossing so far: its candidate, root, point and bound, and its
 /// foot on the edge.
+#[derive(Clone, Copy)]
 struct Best {
     k: usize,
     onto: FaceId,
@@ -713,11 +716,29 @@ fn leave_fenced(
             stop.check()?;
             let scale = lv.station(bracket[0], budget)?.offsets();
             let scale = scale[0].abs().max(scale[1].abs());
-            match crate::chain::tangent(body, c.edge, scale, budget, stop) {
-                Ok(true) => {}
+            // a crease the round does not resolve reads as a seam too (row PF2725): the ball
+            // at the crossing stands its offset off the crease, so the reach is twice the
+            // larger offset (the centre turned about the crease, and the contact with the
+            // normal), read first at the edge's middle, then where the rail crosses it
+            let reach = 2.0 * scale * (1.0 + gamma(2));
+            let unseen = match crate::chain::tangent(body, c.edge, scale, budget, stop) {
+                Ok(true) => false,
                 Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                _ => continue,
-            }
+                _ => {
+                    let Ok((_, [lo, hi])) = curve_of(body, c.edge) else {
+                        continue;
+                    };
+                    let middle = [0.5 * (lo + hi)];
+                    match crate::chain::unseen_at(body, c.edge, &middle, reach, budget, stop) {
+                        Ok(true) => true,
+                        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                            return Err(e);
+                        }
+                        _ => continue,
+                    }
+                }
+            };
+            let prior = best;
             fenced.push(k);
             match lv.by_forms(
                 &candidates,
@@ -730,6 +751,17 @@ fn leave_fenced(
             ) {
                 Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
                 Err(e) => return Err(e),
+            }
+            if unseen && let Some(found) = best.filter(|b| b.k == k) {
+                match crate::chain::unseen_at(body, c.edge, &[found.at], reach, budget, stop) {
+                    Ok(true) => {}
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    // the crease is resolved where the rail crosses it: not a seam there
+                    _ => {
+                        best = prior;
+                        fenced.retain(|&f| f != k);
+                    }
+                }
             }
         }
     }

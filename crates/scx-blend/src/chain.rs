@@ -744,27 +744,81 @@ pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3>
     k.is_finite().then_some(n * k)
 }
 
-/// Whether a side edge's crease of first-order sines `first` (the faces running on into each
-/// other) is below what a ball of radius `size` resolves: the balls on either face, continued
-/// over the crease, stand within the body's zone of each other, one place
-/// ([`crate::join_gap::behind`]'s first-order angle, #16627's, held to the zone rather than
-/// the Join's twice it: a rail run on over the crease then stays within the zone of the face
-/// across, which a Full check holds every edge to). The sines are certified to their rounding
-/// from the reading's unit vectors; a crease the bound leaves undecided is not unseen. Read
-/// only of side edges, the edges a round's rails cross or run beside ([`sides_across`],
-/// [`tangent`]); a blended edge is read to [`ROUNDING`] ([`decide_sides`]), so no round that
+/// Whether side edge `edge`'s crease is one a round reaching `reach` from it does not
+/// resolve at each of the edge's parameters `at`: its faces are not both flat (planes, or
+/// NURBS proved planar, [`crate::join_gap::flat_walls`]: two planes meet on their exact line,
+/// and the rounds beside it turn on their exact planar mitre however slight the fold, the
+/// 12-07 `PF1613` ruling, option (c)), and at every parameter read they run on into each
+/// other with both first-order sines, certified to their rounding from the reading's unit
+/// vectors, below [`crate::join_gap::behind`]`(reach, zone, TANGENCY_TOL)`: #16627's
+/// first-order angle held to the zone rather than the Join's twice it. Turned by that angle
+/// about the crease, a point within `reach` of it moves by at most the zone, so the balls and
+/// sections on either face, continued over the crease, stand within the zone of each other,
+/// one place, which a Full check holds every edge to. `reach` is the caller's: at least the
+/// distance from the crease of every ball centre and section point it places there, plus the
+/// largest offset (the contact moves with the turned normal too), from the real offsets and
+/// setbacks ([`crate::join_gap::reach_at`]), never the size's scale alone. A crease the bound
+/// leaves undecided is not unseen. Read only of side edges, the edges a round's rails cross or
+/// run beside; a blended edge is read to [`ROUNDING`] ([`decide_sides`]), so no round that
 /// builds refuses as smooth (12-10 ruling). Row `PF2725`: a groove's wall profile whose line
 /// and arc meet within `4e-8` rad, read sharp past [`ROUNDING`], put a side edge's Join where
 /// the rails cross a seam the pin reads smooth (its `EFF_ZERO_SQRT`).
-fn unseen_crease(body: &Brep, first: [f64; 2], size: f64) -> bool {
+///
+/// # Errors
+///
+/// A spent budget or a stop (an edge that does not read is not read unseen).
+pub(crate) fn unseen_at(
+    body: &Brep,
+    edge: EdgeId,
+    at: &[f64],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
     let zone = body.resolution().zone().mm();
-    let angle = crate::join_gap::behind(size, zone, TANGENCY_TOL);
+    let angle = crate::join_gap::behind(reach, zone, TANGENCY_TOL);
     let most = fmath::sin(angle) * (1.0 - gamma(4));
     let rounding = scx_num::certified::dot_error(
         scx_num::certified::unit_error(),
         scx_num::certified::unit_error(),
     );
-    size > 0.0 && first.iter().all(|x| x.abs() + rounding < most)
+    if !(reach > 0.0 && most > rounding) || at.is_empty() {
+        return Ok(false);
+    }
+    for &t in at {
+        // an edge that does not read there is not read unseen: it is read as before
+        let r = match read(body, edge, t, budget, stop) {
+            Ok(r) => r,
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => return Ok(false),
+        };
+        let [n0, n1] = r.n;
+        let [b0, b1] = r.into;
+        let first = [b1.dot(n0), b0.dot(n1)];
+        if !(b0.dot(b1) <= 0.0 && first.iter().all(|x| x.abs() + rounding < most)) {
+            return Ok(false);
+        }
+    }
+    // the faces' surfaces last: a NURBS face's plane is proved only for a crease that reads
+    // unseen
+    match crate::join_gap::flat_walls(body, edge, budget, stop) {
+        Ok(flat) => Ok(!flat),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The parameters of `edge` a crease is read at along its whole length: both ends and the
+/// pin's `IsTangentSector` samples ([`crate::join_gap::joins_across`]'s).
+///
+/// # Errors
+///
+/// [`curve_of`]'s.
+pub(crate) fn along(body: &Brep, edge: EdgeId) -> Result<Vec<f64>, TraceError> {
+    let (_, [lo, hi]) = curve_of(body, edge)?;
+    let mut at = vec![lo, hi];
+    at.extend(crate::join_gap::SAMPLES.iter().map(|s| lo + s * (hi - lo)));
+    Ok(at)
 }
 
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
@@ -842,30 +896,10 @@ pub fn sides(
     decide_sides(body, edge, &r, size).map(|(s, _)| s)
 }
 
-/// [`decide_sides`] of a side edge: smooth also where its faces, not both planes, run on into
-/// each other with a crease a ball of `size` does not resolve ([`unseen_crease`]).
-fn decide_across(
-    body: &Brep,
-    e: EdgeId,
-    r: &Reading,
-    size: f64,
-) -> Result<([Side; 2], Option<f64>), TraceError> {
-    let [n0, n1] = r.n;
-    let [b0, b1] = r.into;
-    // two planes meet on their exact line, and the rounds beside it turn on their exact
-    // planar mitre however slight the fold (the 12-07 `PF1613` ruling, option (c))
-    if b0.dot(b1) <= 0.0
-        && !crate::join_gap::planar_walls(body, e)?
-        && unseen_crease(body, [b1.dot(n0), b0.dot(n1)], size)
-    {
-        return Err(TraceError::Smooth { edge: e });
-    }
-    decide_sides(body, e, r, size)
-}
-
-/// [`sides`] of a side edge, beside or across a round of `size` (not one it rounds): also
-/// [`TraceError::Smooth`] where the faces, not both planes, fold by less than the round
-/// resolves ([`unseen_crease`]).
+/// [`sides`] of a side edge beside or across a round (not one it rounds): also
+/// [`TraceError::Smooth`] where `across` names the parameters the round meets it at and its
+/// reach there, and the crease is one the round does not resolve at each of them
+/// ([`unseen_at`]).
 ///
 /// # Errors
 ///
@@ -874,12 +908,16 @@ pub(crate) fn sides_across(
     body: &Brep,
     edge: EdgeId,
     size: f64,
+    across: Option<(&[f64], f64)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Side; 2], TraceError> {
-    let (_, [a, b]) = curve_of(body, edge)?;
-    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
-    decide_across(body, edge, &r, size).map(|(s, _)| s)
+    if let Some((at, reach)) = across
+        && unseen_at(body, edge, at, reach, budget, stop)?
+    {
+        return Err(TraceError::Smooth { edge });
+    }
+    sides(body, edge, size, budget, stop)
 }
 
 /// Whether `edge`'s two faces meet tangentially at its middle, running on into each other
@@ -900,7 +938,7 @@ pub(crate) fn tangent(
 ) -> Result<bool, TraceError> {
     let (_, [a, b]) = curve_of(body, edge)?;
     let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
-    match decide_across(body, edge, &r, size) {
+    match decide_sides(body, edge, &r, size) {
         Ok((_, gap)) => Ok(gap.is_some()),
         Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => Ok(true),
         Err(e) => Err(e),

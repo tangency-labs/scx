@@ -73,12 +73,14 @@ use scx_num::certified::{
     Bounded, above, cross_length, dot, gamma, unit, unit_error, unit_error_of,
 };
 use scx_num::fmath;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Definition;
 use scx_surface::Surface;
 
 use crate::chain::{Reading, TANGENCY_TOL, curve_of, read};
+use crate::flat::Halt;
 use crate::plan::BlendAsk;
 use crate::{Size, TraceError};
 
@@ -89,7 +91,7 @@ use crate::{Size, TraceError};
 pub(crate) const MAX_TILT: f64 = 1e-9;
 
 /// The pin's `IsTangentSector` sample parameters, as fractions of the edge's interval.
-const SAMPLES: [f64; 5] = [0.34, 0.78, 0.55, 0.12, 0.93];
+pub(crate) const SAMPLES: [f64; 5] = [0.34, 0.78, 0.55, 0.12, 0.93];
 
 /// A bound on an edge's curvature next to the corner's vertex, and a lower bound on the
 /// length of edge from the vertex it holds over (the pin's `EdgeBend`).
@@ -497,7 +499,11 @@ struct AtVertex {
 }
 
 /// The parameter of edge `e`'s end at `v` and whether it is the interval's low end.
-fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Result<(f64, bool, [f64; 2]), TraceError> {
+pub(crate) fn end_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<(f64, bool, [f64; 2]), TraceError> {
     let (_, [lo, hi]) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     let at_start = edge.start().id() == v;
@@ -891,7 +897,7 @@ pub(crate) fn joins_across(
 ///
 /// [`TraceError::NoEdge`] or [`TraceError::NotTwoFaces`] where `side` does not have two
 /// faces.
-pub(crate) fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError> {
+fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError> {
     let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
     let fins: Vec<_> = edge.fins().collect();
     let [f0, f1] = match fins.as_slice() {
@@ -903,6 +909,92 @@ pub(crate) fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
     };
     Ok(plane(f0.face) && plane(f1.face))
+}
+
+/// Whether the two faces of `side` are both flat: planes, or NURBS surfaces proved within
+/// the approximation tolerance of a plane over the face ([`crate::flat::proved_plane`], the
+/// pin's `is_planar`; the certificate's bound holds its own rounding), so an exact plane
+/// stored as a net is one. Decided from the surfaces, not their kind, for
+/// [`crate::chain::unseen_at`]: its rounds keep their exact planar mitre (12-07 `PF1613`
+/// ruling, option (c)) where the walls are flat however they are stored.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`] or [`TraceError::NotTwoFaces`] where `side` does not have two
+/// faces; a spent budget or a stop.
+pub(crate) fn flat_walls(
+    body: &Brep,
+    side: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
+    let fins: Vec<_> = edge.fins().collect();
+    let faces = match fins.as_slice() {
+        [a, b] if a.face != b.face => [a.face, b.face],
+        _ => return Err(TraceError::NotTwoFaces { edge: side }),
+    };
+    let Some(acc) = Accuracy::new(body.resolution().approx()) else {
+        return Ok(false);
+    };
+    for f in faces {
+        match crate::flat::proved_plane(body, f, acc, budget, stop) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(false),
+            Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(Halt::Stopped) => return Err(TraceError::Stopped),
+        }
+    }
+    Ok(true)
+}
+
+/// How far the sections of the blends of `blended` at `v` reach from it, for
+/// [`crate::chain::unseen_at`]: for each blended edge, read at its end `v` at the wedge there,
+/// `hypot(setback, offset) + offset` with the largest setback and offset, the first the most
+/// distance from `v` of the ball's centre and of every section point (the arc or chord lies
+/// within its feet's setbacks), the second for the contact moving with the turned normal.
+/// The offsets are the real ones ([`offsets`]: a radius's and a chamfer held as offsets' at
+/// the wedge, an equal chamfer's within its chain's wedge span), never the size's scale alone:
+/// an acute wedge's round reaches `r cot(a / 2)`. `None` where a size gives none (a law, a
+/// chord width, a chamfer by distances or by an angle, whose setbacks move with the chain's
+/// measured wedge), or an equal chamfer's span is not bounded.
+///
+/// # Errors
+///
+/// The readings' [`TraceError`] causes (a spent budget, a stop, an edge that does not read).
+pub(crate) fn reach_at(
+    body: &Brep,
+    v: VertexId,
+    blended: &[(EdgeId, &BlendAsk)],
+    spans: &mut Spans<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let mut most = 0.0_f64;
+    for &(e, ask) in blended {
+        let (t, _, _) = end_at(body, e, v)?;
+        let r = read(body, e, t, budget, stop)?;
+        let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+        let span = spans.of(body, ask, budget)?;
+        let Some((offs, spread)) = offsets(ask, e, r.faces, wedge, span) else {
+            return Ok(None);
+        };
+        let setback = match ask.size {
+            // an equal chamfer's feet stand its distance back whatever the wedge
+            Size::Chamfer(crate::size::Chamfer::Equal(d)) => d.mm(),
+            _ => match ask.size.at_wedge(e, r.faces, wedge, ask.section) {
+                Ok(w) => w.setbacks[0].abs().max(w.setbacks[1].abs()),
+                Err(_) => return Ok(None),
+            },
+        };
+        let offset = up(offs[0].abs().max(offs[1].abs()) + spread, 1);
+        let reach = up(fmath::hypot(setback, offset) + offset, 3);
+        if !reach.is_finite() {
+            return Ok(None);
+        }
+        most = most.max(reach);
+    }
+    Ok((most > 0.0).then_some(most))
 }
 
 /// The asks of the two blended edges, where both have one.

@@ -61,6 +61,7 @@ mod crease_curved_end;
 mod crease_pieces;
 mod creased_arm;
 mod creased_island;
+mod creased_side_edges;
 mod crossing_passes;
 mod crowded_ball;
 mod crown_rim_turn;
