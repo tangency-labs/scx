@@ -74644,6 +74644,30 @@ and without agree, Full clean). Removed: none.
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
 
+## union-edge-cost-5 slice 2 as built (12-06, area-union-edge-cost-5-2): SD36, curves proved to run together refused up front by proved_places
+
+SD36, tier P late. No pin function is ported; no ledger row moves.
+
+**Case.** After slice 1, rig 6848 #2's `Curve::meetings` time is two calls of the ring's elliptic rim (a closed rational quadratic, four spans) against the plate's rim traced the other way, within 1e-5 of each other all round. `Curve::proved_places` halves both down to pieces 64 reaches long and gives up at its 2048-pair cap, about 9.5% of the op.
+
+**Fix.** `Curve::runs_along` decides up front that the search would run out of pairs, and `proved_places` answers `None` without it. The condition is geometric: a monotone map from one curve's parameters to the other's under which every point of a stretch of `over`, mapped into `other_over`, has the other curve's point there within half the reach, the stretch spanning more than `4 LEAF MAX_PAIRS` reaches. Any two curves that meet it are refused by the search: the pair of pieces holding a point and its mapped point is made at every halving and never set aside, so a search that finishes leaves one for every point of the stretch, and pieces at most 64 reaches from their first hull point need more than twice the 2048-pair cap to cover it. Bases and tangents play no part (the search gives up before it looks at a cone).
+
+The condition is decided from `Reparam::stray_bounds` (scx-curve proximity), a certified bound for any two NURBS curves of one degree with positive weights whose knot ranges a shift or a reversal takes one onto the other: both are written on the union of their knots (Boehm's insertion in interval arithmetic, which changes neither curve), and on one basis `a(t) - b(t)` is at most the largest `|w_i P_i - v_i Q_i| + |b| |w_i - v_i|` over the least weight. Shared bases need no insertion. Pairs it does not cover (two degrees, a scaled parameter) are left to the search, which gives the same answer at its own cost. The answer is the same `None` as before in every caller; only its cost changes.
+
+**Results.** Every result body hash below is identical before and after.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op; base main with slice 1).**
+
+| union | base | slice 2 |
+| --- | --- | --- |
+| rig 6848 #2 (pin 272.5M) | 809.73M (2.97x) | 776.38M (2.85x, -4.1%) |
+| 12117 cylinder flush with strap leg | 18.276M | 18.274M |
+| 3194 tab across a tube bore and rim (its union) | 22.865M | 22.864M |
+| 23492 revolved segment on a cylinder's end disc (its last union) | 6102.7M | 6101.0M |
+
+**Tests.** `places::tests::curves_running_together_are_refused_up_front_as_by_the_search` (new): the ellipse against itself, each way, over sub-ranges, on two bases (knots inserted in one, in the other, or in both), moved 0.3 reach, and raised a degree; every pair that meets the condition is refused by the search alone, every pair refused up front meets it, and the up-front test leaves the two-degree pair, a copy moved 0.6 reach and a stretch too short to the search. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work; where both curves are NURBS of one degree, one pass over their control points per `proved_places` call, more where their knots differ). solidcore bugs: none. pin-shape: none.
 
 ## trace-refusals-2 port slice 1 as built (12-06, area-trace-refusals-2-1): PF2590 (c), the fold decision proved piece by piece
 
@@ -74808,3 +74832,19 @@ volumes at the pin's) pass unchanged. None removed.
 
 sampled: none. retries: none. slow-downs: none added (less work; the equality checks above). solidcore bugs:
 none. pin-shape: none.
+## step-pmi port slice 11 as built (12-06, area-step-pmi-5-2): datum targets (PF2622)
+
+Research 100, slice 11. No pin function maps; no ledger row moves.
+- **What.** `Target`, `TargetKind` (`Placed` / `Area` / `Curve`), `TargetShape` and `Pmi::targets`;
+  `Record::Target`; written (placed only), read (all), counted and given element figures;
+  `PmiCause` gains `TargetId`, `TargetMovable`, `TargetGeometry`; `Skip` gains `TargetKind`;
+  `write::axis_item` takes the placement's name. API: `Pmi` gains a field, `Record`, `Skip`
+  and `PmiCause` a variant each.
+- **Tests.** Added: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+  `explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`; six refusal cases in
+  `pmi_that_cannot_be_written_refuses_the_whole_write`. Changed: the NIST census has a fourth
+  class (targets; 21 of 21 read) and the NIST counts test asserts no datum-target figure
+  differs. Removed: none.
+- **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
+  `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
