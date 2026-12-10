@@ -429,3 +429,109 @@ fn an_ellipse_of_four_rational_quarters_is_one_wall() {
     let want = PI * a * b * 4.0;
     assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
 }
+
+/// `before`, then the clamped cubic spline on `pts` and `knots` cut into its spans by
+/// `scx_planar::nurbs_segments`, then `after`, as one loop with the spline's spans joined (as
+/// `scx_planar::regions_in_frame` joins the pieces of one input curve); with the spline's run.
+fn with_spline(
+    before: Vec<Segment>,
+    pts: &[[f64; 2]],
+    knots: Vec<f64>,
+    after: Vec<Segment>,
+) -> (Region, Vec<Vec<bool>>, Vec<usize>) {
+    let c = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(3, knots).unwrap(),
+        pts.to_vec(),
+        None,
+    )
+    .unwrap();
+    let spans = scx_planar::nurbs_segments(&c).unwrap();
+    let (a, n) = (before.len(), spans.len());
+    let joins: Vec<bool> = (0..a + n + after.len())
+        .map(|i| i > a && i < a + n)
+        .collect();
+    let segs: Vec<Segment> = before.into_iter().chain(spans).chain(after).collect();
+    (region(segs, vec![]), vec![joins], (a..a + n).collect())
+}
+
+/// Whether segment `i` of `r`'s outer loop is a line: a straight span the region read as its
+/// line (`Segment::exact_form`, PF1126).
+fn read_straight(r: &Region, i: usize) -> bool {
+    matches!(r.outer().segments()[i], Segment::Line { .. })
+}
+
+/// Rows PF2665 and PF2666 (SolidCraft regressions from PF2619): a spline whose end spans lie
+/// along their chords. The region reads those spans as lines, and PF2619's rule (free-form
+/// pieces of one degree) cut the spline's wall there, so SolidCraft's extruded spline edge
+/// came back as its first straight span alone. A straight span of a drawn spline is that
+/// spline's cubic in the pin, so the spline is one wall. The profile of SolidCraft's
+/// `intersecting_an_edge_partly_in_the_plane_gives_the_parts_in_it` (its bump spline from
+/// `(80, 0)` back to `(0, 0)`, closed 10 below).
+#[test]
+fn a_spline_with_straight_end_spans_is_one_wall() {
+    let pts: Vec<[f64; 2]> = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+        .iter()
+        .rev()
+        .map(|&x| [x, if x == 40.0 { 20.0 } else { 0.0 }])
+        .collect();
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0,
+    ];
+    let (r, joins, run) = with_spline(
+        vec![
+            Segment::line(p(0.0, -10.0), p(80.0, -10.0)),
+            Segment::line(p(80.0, -10.0), p(80.0, 0.0)),
+        ],
+        &pts,
+        knots,
+        vec![Segment::line(p(0.0, 0.0), p(0.0, -10.0))],
+    );
+    assert_eq!(run.len(), 6);
+    assert!(read_straight(&r, run[0]) && read_straight(&r, run[5]));
+    truths(&r, &joins, &plain(), &[vec![run.clone()]]);
+    truths(&r, &joins, &tilted(), &[vec![run]]);
+}
+
+/// Row PF2666: the curling sheet of SolidCraft's
+/// `a_face_curling_over_within_the_footprint_is_not_single_valued` (in its x, z plane), whose
+/// spline's first span lies along `z = 1`: one wall for the spline, six faces in all.
+#[test]
+fn a_curling_spline_with_a_straight_span_is_one_wall() {
+    let pts: Vec<[f64; 2]> = [
+        [-30.0, 1.0],
+        [-10.0, 1.0],
+        [1.0, 1.0],
+        [3.0, 1.0],
+        [3.0, 4.0],
+        [0.0, 4.0],
+        [1.0, 5.5],
+        [30.0, 5.5],
+    ]
+    .into_iter()
+    .rev()
+    .collect();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0];
+    let (r, joins, run) = with_spline(
+        vec![Segment::line(p(30.0, 0.0), p(30.0, 5.5))],
+        &pts,
+        knots,
+        vec![
+            Segment::line(p(-30.0, 1.0), p(-30.0, 0.0)),
+            Segment::line(p(-30.0, 0.0), p(30.0, 0.0)),
+        ],
+    );
+    let last = *run.last().unwrap();
+    assert!(read_straight(&r, last));
+    truths(&r, &joins, &plain(), &[vec![run]]);
+    assert_eq!(joined(&r, &joins, &plain(), 40.0).body.faces().len(), 6);
+}
+
+/// A drawn line meeting a spline at a tangent where the spline still turns (the arch's right
+/// side into its first cubic), the joint asked: the line keeps its own plane, as PF2619 left
+/// it; only a straight span (the curvature going on, zero) joins its spline's wall.
+#[test]
+fn a_line_into_a_turning_spline_keeps_its_plane() {
+    let r = region(arched(), vec![]);
+    let joins = vec![vec![false, false, true, true, false]];
+    truths(&r, &joins, &plain(), &[vec![vec![2, 3]]]);
+}

@@ -72,7 +72,9 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::{Aim, GapError, Short, Surface, SurfaceError, pcurve_edge_gap};
+use scx_surface::{
+    Aim, Bracket, GapError, Short, Surface, SurfaceError, curve_surface_gap_then, pcurve_edge_gap,
+};
 
 use crate::open::{Trust, measured};
 use crate::record::{self, Brep, Loop, Shell, Site, StructureCause};
@@ -291,7 +293,9 @@ pub fn build(
 /// vertex past the reaches raises the vertex to the gap measured before any face is written
 /// (the finish's raise, made first so that the loops meeting there close: PF2472), and an edge
 /// whose curve stands off a face's surface past its reach has its accuracy raised to the miss
-/// measured before that face is written, the use then projected within it (PF2474).
+/// measured before that face is written, the use then projected within it (PF2474); a kept
+/// trim's edge has its accuracy restated from its curve's certified distance from the surface
+/// as the pin's healer restates it, so its trim is then held to that reach (PF2240).
 ///
 /// # Errors
 ///
@@ -530,6 +534,7 @@ pub fn build_as(
             &surf,
             &mut edge_loops,
             (&mut given, face_tol, trust, &mut heals),
+            &mut raised,
             *doc,
             budget,
             stop,
@@ -1041,6 +1046,53 @@ fn raise_off_surface(
     }
 }
 
+/// The pin healer's gain on a measured gap (`TOL_GAP_GAIN` in its `geom/tol.rs`): an edge's
+/// tolerance from its edge/face gap `g` is `1.1 g - tau_0` (`calc_gap_zone_tol`, its validity
+/// doc 5.2: Edge test 13 solved for the edge's tolerance with a 10% margin).
+const TOL_GAP_GAIN: f64 = 1.1;
+
+/// The accuracy a heal restates the kept edge `e` to (PF2240): where its curve's certified
+/// distance from `surface` ([`curve_surface_gap`](scx_surface::curve_surface_gap), the gap
+/// the check reads against the edge's reach) is not proved within that reach, the gap
+/// searched on to a tenth of that reach, `g` its bracket's upper end, and the accuracy the pin's healer gives
+/// an edge for it, `1.1 g - tau_0` (its `calc_gap_zone_tol`, [`TOL_GAP_GAIN`]; `tau_0` the
+/// zone), at least `g`. `None` for a curve proved within its reach, and for a gap the search
+/// cannot bracket (the writer then decides the use as before).
+fn kept_off_surface(
+    draft: &Draft,
+    e: EdgeId,
+    surface: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    let view = draft.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = view.shape()? else {
+        return None;
+    };
+    let zone = res.zone().mm();
+    let re = view
+        .accuracy()
+        .map_or(zone, |r| r.acc.length().mm().max(zone));
+    let past = move |b: Bracket| b.exceeds(re) != Some(false);
+    let (first, then) = curve_surface_gap_then(
+        curve,
+        interval,
+        surface,
+        Aim::near(re),
+        Aim::Width((TOL_GAP_GAIN - 1.0) * re),
+        past,
+        budget,
+        stop,
+    )
+    .ok()?;
+    if !past(first) {
+        return None;
+    }
+    let g = then?.upper();
+    Some(g.max(TOL_GAP_GAIN * g - zone))
+}
+
 fn p3([x, y, z]: [f64; 3]) -> Point3 {
     Point3::new(x, y, z)
 }
@@ -1064,6 +1116,7 @@ fn write_loops(
     surface: &Surface,
     loops: &mut [Vec<(EdgeId, Sense)>],
     (given, face, trust, heals): (&mut [Given], Option<Length>, Trust, &mut Vec<Accuracy>),
+    raised: &mut Vec<Raise>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -1130,8 +1183,38 @@ fn write_loops(
                 inserted += 1;
             }
             Err(e @ PcurveWriteError::PastReach { edge, gap }) if trust == Trust::Heal => {
-                // The heal's raise (86 R22): the given is taken with the gap the writer
-                // measured as its use's bound, and the face written once more with it.
+                // A kept trim past its tube where the edge's own curve stands off the surface
+                // past its reach (PF2240): the edge's accuracy is restated from that gap, as
+                // the pin's healer restates it, and the face written once more; the trim is
+                // then held to the raised reach and kept with its certified gap. The check
+                // reads that one bound. An edge is restated at most once; past that the use's
+                // bound below holds the rest.
+                // perf: one certified curve/surface gap per kept trim found past its tube
+                // under a heal; Exact and every trim within its tube pay nothing.
+                if !raised.iter().any(|r| r.entity == Entity::Edge(edge))
+                    && let Some(miss) =
+                        kept_off_surface(draft, edge, surface, doc.resolution(), budget, stop)
+                    && let Some(after) = measured(miss)
+                    && let Some(rec) = draft.edge_mut(edge)
+                {
+                    let acc = after.acc;
+                    let before = rec
+                        .accuracy
+                        .replace(after)
+                        .map_or(Accuracy::ZERO, |r| r.acc);
+                    match raised.iter_mut().find(|r| r.entity == Entity::Edge(edge)) {
+                        Some(r) => r.after = acc,
+                        None => raised.push(Raise {
+                            entity: Entity::Edge(edge),
+                            before,
+                            after: acc,
+                        }),
+                    }
+                    continue;
+                }
+                // The heal's raise (86 R22): a trim standing off a curve that lies on the
+                // surface is taken with the gap the writer measured as its use's bound, and
+                // the face written once more with it.
                 let g = given
                     .iter_mut()
                     .find(|g| g.edge == edge && g.bound.is_none())

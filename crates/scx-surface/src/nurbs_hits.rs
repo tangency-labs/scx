@@ -1988,12 +1988,13 @@ impl<'a> Search<'a> {
     /// side and taken there, as a foot is (`on_clip`, PF2008): a crossing on the face's
     /// boundary edge proved tight enough to fall a rounding past it is still that crossing
     /// (row PF2414, two counter-wound coils' boundary edges crossing on each other's faces).
+    /// A root whose box meets the clip is taken at the box's middle moved onto the clip,
+    /// still in the box: a box straddling a side has its middle past the side as often as
+    /// not, and a ray through the seam of two faces could lose its crossing on both (SD38).
     fn take_root(&mut self, job: &Job, start: &[Ivl; 3], root: &[Ivl; 3], region: &[Ivl; 3]) {
         let [ru, rv, rt] = *root;
         let [su, sv, _] = *start;
-        let uv = if meets(&[ru, rv], &[su, sv]) {
-            Point2::new(ru.mid(), rv.mid())
-        } else if meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
+        let uv = if meets(&[ru, rv], &[su, sv]) || meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
             Point2::new(ru.mid().clamp(su.lo, su.hi), rv.mid().clamp(sv.lo, sv.hi))
         } else {
             return;
@@ -3041,6 +3042,55 @@ mod tests {
         assert_eq!(held_in(outside, y), None);
         let below = [Ivl::new(0.25, 0.5), Ivl::new(1.0, 1.5)];
         assert_eq!(held_in(below, y), None);
+    }
+
+    /// A root Krawczyk proved in a box that straddles a side of the clip is taken on the
+    /// clip, wherever the box's middle falls: a ray up a lofted tube crossing the seam
+    /// between two bands (booleans case 1140, top view) got a root box a few `1e-5` wide
+    /// about the seam from each band, its middle a rounding past each band's side, and both
+    /// bands dropped it, so a hidden seam was drawn visible.
+    #[test]
+    fn a_root_straddling_a_side_of_the_clip_is_taken_on_it() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let (r, h) = (50.0, 200.0);
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for z in [0.0, h] {
+            points.extend([[r, 0.0, z], [r, r, z], [0.0, r, z]]);
+        }
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let weights = Net::new(2, 3, vec![1.0, w, 1.0, 1.0, w, 1.0]).unwrap();
+        let n = NurbsSurface::new(u, v, Net::new(2, 3, points).unwrap(), Some(weights)).unwrap();
+        let s = Surface::from(n.clone());
+        let hulls = s.hulls().unwrap();
+        // up through the side `v = 0` at height 50, leaning out across the wall: the root
+        // is `(0.25, 0, 100)`
+        let c = Curve::Line(
+            Line::new(Point3::new(r - 2.0, 0.0, -50.0), Vec3::new(0.02, 0.0, 1.0)).unwrap(),
+        );
+        let ce = Extent1d::new(0.0, 200.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let mut search = Search::new(&c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
+        let job = *search.jobs.first().unwrap();
+        let [ju, jv] = job.clip;
+        let start = [ju, jv, Ivl::new(0.0, 200.0)];
+        // its middle at `v = -1e-6`, past the side
+        let root = [
+            Ivl::new(0.25 - 1e-5, 0.25 + 1e-5),
+            Ivl::new(-3e-5, 2.8e-5),
+            Ivl::new(99.9, 100.1),
+        ];
+        search.take_root(&job, &start, &root, &grow(&root));
+        let hits = search.answer(&mut Budget::new(1_000)).unwrap();
+        let [CurveSurfaceHit::Point { t, uv, .. }] = hits.as_slice() else {
+            panic!("{hits:?}");
+        };
+        assert!((t - 100.0).abs() < 1e-9, "{t}");
+        assert_eq!(uv.y, 0.0);
     }
 
     /// A net is closed across a direction only where its knots are clamped at both ends and

@@ -537,6 +537,13 @@ fn a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_cases(s
         log.ans("graze", &a, &b, op).map(|body| {
             proved(&body, &format!("{op:?}"));
             assert_eq!(solids(&body), 1, "{op:?}");
+            for (name, pin) in GRAZE_PIN_VERTICES {
+                let off = body
+                    .vertices()
+                    .map(|v| v.point().distance(Point3::new(pin[0], pin[1], pin[2])))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(off <= 1e-16, "{op:?}: {name} {off:e} from the pin's vertex");
+            }
             volume(&body)
         })
     };
@@ -556,14 +563,40 @@ fn a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_cases(s
     log.expect(&GRAZE_REFUSED, strict);
 }
 
-/// The section of the sphere with the face through the grazing edge leaves the touch beside
-/// its merged point, a few coincidences from it (the sphere's radius is 68 coincidences):
-/// building that needs merged points that record a spread (60 §3.1), refused as such until
-/// then.
-const GRAZE_REFUSED: [&str; 3] = [
-    "graze Union: touch_spread",
-    "graze Intersect: touch_spread",
-    "graze Subtract: touch_spread",
+/// The box's bottom edge crosses the sphere twice, 1.49e-4 apart, and between the crossings
+/// runs inside it (4.2e-6 deep at the seam): each crossing is a vertex, proved by the line's
+/// closed-form roots, and the edge between them is off the sphere (PF2234; refused
+/// `touch_spread` before).
+const GRAZE_REFUSED: [&str; 0] = [];
+
+/// The pin's vertices of the graze (pin ba1011fe0d, all three operations): where the bottom
+/// edge crosses the sphere (`L`, `R`), and where the x-max face's circle crosses the sphere's
+/// seam (`top`).
+const GRAZE_PIN_VERTICES: [(&str, [f64; 3]); 3] = [
+    (
+        "L",
+        [
+            0.001_287_089_475_107_672,
+            -0.000_534_959_847_234_229_5,
+            0.000_197_124_463_185_099_34,
+        ],
+    ),
+    (
+        "R",
+        [
+            0.001_287_089_475_107_672,
+            -0.000_385_649_012_169_215_3,
+            0.000_197_124_463_185_099_34,
+        ],
+    ),
+    (
+        "top",
+        [
+            0.001_287_089_475_107_672,
+            -0.000_460_304_429_701_722_37,
+            0.000_218_430_620_711_912_13,
+        ],
+    ),
 ];
 
 /// The area two circles of radius `r` whose centres are `d` apart have in common.

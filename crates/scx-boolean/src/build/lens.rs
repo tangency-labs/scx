@@ -61,8 +61,7 @@ pub(crate) fn lenses(
         let defect = super::defect;
         // The face across `gone` runs along `kept` instead: its loops written again with the
         // uses it has given as they are, so only the new use is fitted (or exact). A use
-        // that cannot be written (an exact surface the edge lies off by more than its reach,
-        // where no fit is made), or whose fit is not proved, keeps the lens as built.
+        // whose fit is not proved, or that cannot be written at all, keeps the lens as built.
         let (surface, loops, given) = {
             let g = m.draft.face(l.across).ok_or_else(defect)?;
             let flip = |s: Sense| match (s, l.against) {
@@ -105,20 +104,49 @@ pub(crate) fn lenses(
                 .collect();
             (g.surface().clone(), loops, given)
         };
-        let Ok((written, fitted)) = m.draft.fitted_loops_alone(
-            &surface,
-            &loops,
-            &given,
-            &doc,
-            scx_brep::op::Proofs::Prove,
-            budget,
-            stop,
-        ) else {
+        // `kept` lies off the surface of `across` by up to its certified gap there, `far`.
+        // Where that passes its reach, the writer would leave it off an exact surface rather
+        // than fit it (PF2254: `boss_over_edge`'s 1.001e-5 sliver, a chord of the boss's foot
+        // circle 1.001e-5 off its cylinder). The pin keeps the edge's own curve and widens its
+        // tolerance over the gap (its edge relation, `relate_coincident_edges` and
+        // `Relations::relate_edges`: the merged edge takes the larger tolerance, 2.002e-5 on
+        // that case). So `kept`'s reach is the certified `far` before the use is written, and
+        // the writer fits its pcurve within it (D10's third part); the lens kept, it is put
+        // back as it was. Decided from the certified gap up front, not on a refusal.
+        let before = m
+            .draft
+            .edge(l.kept)
+            .ok_or_else(defect)?
+            .geometry()
+            .accuracy
+            .clone();
+        let reach = before
+            .as_ref()
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        if l.far > reach {
+            let widened = Accuracy::new(Length::from_mm(l.far)).ok_or_else(defect)?;
+            m.draft.edge_mut(l.kept).ok_or_else(defect)?.accuracy = Some(Arc::new(Recorded {
+                acc: widened,
+                basis: Basis::Measured,
+            }));
+        }
+        let written = m
+            .draft
+            .fitted_loops_alone(
+                &surface,
+                &loops,
+                &given,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                budget,
+                stop,
+            )
+            .ok()
+            .filter(|(_, fitted)| fitted.iter().all(|u| u.proved));
+        let Some((written, fitted)) = written else {
+            m.draft.edge_mut(l.kept).ok_or_else(defect)?.accuracy = before;
             continue;
         };
-        if fitted.iter().any(|u| !u.proved) {
-            continue;
-        }
         m.draft.remove_face(l.face).ok_or_else(defect)?;
         let far = fitted
             .iter()
@@ -134,7 +162,7 @@ pub(crate) fn lenses(
             .ok_or_else(defect)?;
         m.draft.merge_edge(l.gone, l.kept).ok_or_else(defect)?;
         let g = m.draft.edge_mut(l.kept).ok_or_else(defect)?;
-        let before = g.accuracy.as_ref().map(|r| r.acc);
+        let before = before.as_ref().map(|r| r.acc);
         if far > before.map_or(zone, |a| a.length().mm().max(zone)) {
             let after = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
             g.accuracy = Some(Arc::new(Recorded {
