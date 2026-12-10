@@ -80197,3 +80197,41 @@ may be deferred):
 **Tests.** `knife_tip_loop.rs`: `the_round_with_the_seam_at_minus_x_at_6_does_not_stall` (ignored, PF2590 (c)) is now `the_round_with_the_seam_at_minus_x_at_6_builds_to_the_opening`, not ignored, with the same body (`rounds_to_the_opening(-1, 6)`). knife_tip_loop, band_cut, rails_cross, strip_below_resolution, zero_speed_spine and end_rail_rollover pass (35 tests). None removed.
 
 sampled: none new (band_cut's existing `BandCutSections` tag covers the sections now left unjudged). solidcore bugs: `round-refused-on-a-seam` (existing entry; SolidCraft's frame is the same body). retries: none (the route is chosen before any march). slow-downs: none measured. pin-shape: none.
+
+## PF2813 as built (12-06, pole-check-1): a loop's jump along a net's collapsed side is open in uv
+
+- **Gap.** PF2699 fixed the stitch writing an open Duffy triangle's pole use as a point, but
+  `finish` called that body clean. The loop jumps along the net's collapsed side from where it
+  meets the pole to where it leaves; both ends lift to one point and the net has no speed along
+  the side, so `joint_off_pole`'s per-direction rule passed it. `poles()` lists no NURBS pole,
+  so the larger-speed rule kept at analytic poles never applied.
+- **Rule.** `check::geometry::along_collapsed`: a joint that moves along an iso line of a NURBS
+  net which is one point within the joint's budget over the net's whole range
+  (`NurbsSurface::collapsed`, certified on the control points, no sampling; a rounding not
+  bounded counts as collapsed, as `near_domain` reads it) is at a pole, so `joint_off_pole` is
+  false there and `closure` holds the joint to the larger speed: a jump is `LoopOpenInUv`. The
+  whole line is read, not the part crossed: any short enough part of a line is within the
+  budget, and a short joint along a slow direction holds by its own speed (QK3c, PF2070
+  tests unchanged). The pcurve writer's `joint` names such a joint `PoleNeedsEdge`, as at an
+  analytic pole, so the importers (scx-import-sc, scx-step) insert the pole edge.
+- **Fixtures.** Eight scx-stitch subdivision sheets held such point uses (sculpted_00-03,
+  forms_cap_02/10/13/14: 12 uses). The stitch of a lone sheet does not rewrite its loops, so
+  each use was rewritten as the fixed writer writes it (`pole_segment`: a line along the
+  collapsed side from the previous use's end to the next use's start, interval [0, 1]), the
+  sheet finished with every check on main and recorded again. Only those use lines and the
+  record header's version change. Every stitch test reads the same counts.
+- Tests: scx-brep `check::geometry::a_jump_along_a_nets_collapsed_side_is_open`,
+  `finish::a_pole_used_as_a_point_on_a_nets_collapsed_side_is_open` (the pre-PF2699 sheet by
+  hand: iso_sheet's Duffy sheet with its pole use set to a point; refused LoopOpenInUv; the
+  sheet as written finishes). scx-brep, scx-stitch and scx-make: 1767 tests pass. No pin tests
+  (the row comes from a SolidCraft triage). No tests removed.
+- **Costs** (instructions:u per `finish_checking_all` of the stitched body, test profile, one
+  pinned core, best of 3, (200 checks minus 0) / 200, same host, same fixtures both sides;
+  main 3cdf2cabec): sculpted sheets (20 faces) 4.145M -> 4.153M (+0.2%); thickened solid
+  17.145M -> 17.121M (-0.1%); forms_cap solid 6.194M -> 6.194M (0.0%). A first cut that
+  also asked the line in `near_domain`'s own-speed reading cost +6.5% / +0.4% / +3.1%;
+  `near_domain` makes its own collapse test, so it keeps main's reading.
+- sampled: none (the collapse test is certified on the control points). retries: none.
+  slow-downs: none measured; added work is one control-row reduction per moving axis, only
+  for a net joint past the larger speed's reach that holds by its own speeds (`// perf:` at
+  `along_collapsed`). solidcore bugs: none. pin-shape: none.
