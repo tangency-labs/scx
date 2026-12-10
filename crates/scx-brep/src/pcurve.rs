@@ -1145,6 +1145,10 @@ fn place_items(
                         let dv = toward(gap, period, sign) / f64::from(run);
                         (Some(Vec2::new(0.0, dv)), Some((gap, period)))
                     }
+                    (None, _) => (
+                        open_pole(surface, start, target, item.end_budget, periods, run),
+                        None,
+                    ),
                     _ => (None, None),
                 };
                 // A lone pass whose ends meet at one angle is the whole turn ([`toward`]) on
@@ -2647,6 +2651,50 @@ fn joint(
         PcurveWriteError::PoleNeedsEdge { lp, at }
     } else {
         PcurveWriteError::LoopOpen { lp, at, gap }
+    })
+}
+
+/// The step of each of a run of `run` collapsed uses along a net's pole line with no period
+/// along it, from `start`, where the loop meets the pole, toward `target`, where it leaves
+/// (the collapsed side of a Duffy triangle, PF2699): `None` where the net is not proved
+/// collapsed along that line or the loop does not move along it.
+///
+/// **Why.** A loop is closed in uv, so a pole's line is its collapsed edge's pcurve. Written
+/// as a point, the loop jumps from `start` to `target`, and a mesher takes the jump for a
+/// side of the face whose two ends are the one vertex. With no period along the line there
+/// is no turn to choose ([`toward`]): the line runs straight along the axis between the two,
+/// as the face's own maker writes it ([`crate::iso_face`]). The step is taken along the axis
+/// only; what is left across it the next joint holds, as after a periodic pole's turn.
+/// Decided from the net before it is written: the part of the iso line from `start` to
+/// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
+/// the control points).
+fn open_pole(
+    surface: &Surface,
+    start: Point2,
+    target: Point2,
+    reach: f64,
+    periods: [Option<f64>; 2],
+    run: u32,
+) -> Option<Vec2> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
+        let (d, period, range) = match axis {
+            ParamAxis::U => (target.x - start.x, periods[0], [start.x, target.x]),
+            ParamAxis::V => (target.y - start.y, periods[1], [start.y, target.y]),
+        };
+        if period.is_some() || d == 0.0 || !d.is_finite() {
+            return None;
+        }
+        if n.collapsed(axis, [start.x, start.y], reach, Some(range)) != Ok(true) {
+            return None;
+        }
+        let step = d / f64::from(run);
+        Some(match axis {
+            ParamAxis::U => Vec2::new(step, 0.0),
+            ParamAxis::V => Vec2::new(0.0, step),
+        })
     })
 }
 
