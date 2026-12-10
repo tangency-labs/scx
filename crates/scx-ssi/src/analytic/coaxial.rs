@@ -214,6 +214,11 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64) -> Option<Meet> {
     }
 }
 
+/// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]).
+fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
+    matches!(meet(m1, m2, tol, tol), Some(Meet::Coincident))
+}
+
 /// Two lines: one over the heights both extents share, or crossing at a point.
 fn lines(
     [p1, p2]: [Point2; 2],
@@ -640,6 +645,15 @@ pub(super) fn coaxial(
         return Closed::General;
     };
     let points = match found {
+        // The meridians are one within `tol`, but the snap moved `b` by up to `delta`: the
+        // surfaces are one within `tol` only where the meridians are one within
+        // `tol - delta`. Past that the pair is read off the shared axis, as a pair the snap
+        // does not take (PF2749: a counterbore's bore 6e-6 off its hole's axis and 6e-6
+        // wider, 1.2e-5 apart on the far side under a 1e-5 tolerance, was one surface all
+        // round). Decided from the meridians before anything is built, not a retry.
+        Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.delta) => {
+            return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol);
+        }
         Meet::Coincident => return revolved(a, b, &ra, &rb, tol, on.delta),
         Meet::Points(points) => points,
     };

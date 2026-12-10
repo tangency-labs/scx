@@ -78555,6 +78555,39 @@ by those two surfaces' similarities.
 - retries: none. slow-downs: the gate's cost above, on cases that refused before (declared). sampled: none.
   solidcore bugs: none. pin-shape: none.
 
+## PF2749 as built (12-06, cbore-1): a counterbore tangent inside its pilot hole is never a defect
+
+- Case: a plate with a radius 1.5 hole, less a ring whose bore is `1.5 + o` wide and `o` off the hole's axis.
+  The bore is internally tangent to the hole along one line. On main, `o = 6e-6` gave `Defect(Build)` at seam
+  angles 0 and 45, and `Defect(Loops)` at 60, 75, 285 and 300.
+- Cause 1 (scx-ssi `analytic::coaxial`): a pair whose axes are within `tol` is snapped onto one axis, moving `b`
+  by up to `delta`. The meridians were then judged one surface within `tol` alone, so walls up to `2 o` apart
+  (past `tol`) were read as one surface all round, and the build was left with an edge of one face.
+- Fix 1: a snapped pair is one surface only where the meridians are one within `tol - delta`. Otherwise the pair
+  goes to `quadric::pair`, the route for a pair the snap does not take (for two cylinders, `Parallel::circles`,
+  which reads the internal tangency as a touch). This is a route decided from the meridians before anything is
+  built, not a retry.
+- Cause 2 (scx-boolean `faceface::crossing_runs`, PF1074): the window from the bore rim's tangent point round to
+  its seam vertex was proved within the coincidence plus the larger of its ends' gaps. The seam vertex is the
+  operand's own, and its merged point's gap (about 1.2e-5) is not what the vertex records: `Imprint` keeps the
+  operand vertex's record. So the window round the far side, 1.2e-5 off the hole, was read as lying on it, and
+  the loop writer refused the piece (`OffSurface`).
+- Fix 2: `held_gap` gives each end the gap its vertex will record: the operand vertex's own accuracy where the
+  point is an operand vertex, otherwise the point's gap. The window is no longer proved, and the case is refused
+  `ThinnerThanResolution` (PF506), as are its neighbours.
+- Sweep (`o` = 1e-6, 2e-6, 4e-6, 5e-6, 6e-6, 8e-6, 1e-5, 1.5e-5, 2e-5; seams every 15 degrees; 216 cases): every
+  case builds clean under the full check or is refused, `ThinnerThanResolution` or `NonManifold` (the tangent line
+  not kept as a slit). There are no defects. At 1e-4 and 1e-3 (16 cases) every case builds: the contract holds under radial contacts (the tangent
+  line is an edge of four fins, BO31b), and the volume is the plate's less the ring's plus the crescent's.
+- Not settled: the full check on the built 1e-4 bodies is undecided (`FacesCross` between the hole's wall and the
+  counterbore's floor, the search exhausted, about 30 s a case). This is a checker gap, so the wide test asks for
+  the contract and the volume only.
+- Tests: new scx-ssi `coaxial::tests::a_cylinder_snapped_onto_an_axis_is_one_surface_only_within_the_tolerance_less_the_snap`,
+  and new scx-boolean `counterbore_off_axis` (the sweep with the full check, and the wide cases). None removed.
+- Cost (instructions:u, one core): the sweep test 590.0e9 before (it built and fully checked the defective bodies)
+  and 38.9e9 after; the wide test 989.8M both ways. slow-downs: none. A pair the coaxial route now passes
+  on pays one more meridian `meet` before it does.
+- retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF2678 as built (12-06, area-twist-pcurve-1): pieces of one periodic procedural face join across its seam
 
 - **Case.** SolidCraft's `moving_component_with_planar_sweep_path_recomputes_twisted_cut_pattern`
