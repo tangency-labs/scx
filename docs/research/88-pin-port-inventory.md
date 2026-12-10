@@ -78062,6 +78062,16 @@ one face around) to the extrusion of its first section. The stitch refused with 
   end of a direction with no period, or where a collapsed use is at a side of a net with no period.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF2674 as built (12-06, area-sweep-scale-1): a whole circle swept by a scaling rail is one closed section
+
+SolidCraft's `planar_surface_sweep_rail_in_moved_component_recomputes_and_matches_fresh` sweeps a whole circle (radius 10) 40 along a line with a rail running in from 10 out to 5 out, `RailFit::Scale`, as a surface. scx refused it on the first evaluation with `Unsupported::Segment`: `sweep::skin::chain_sheet` (the rail skin of an open sweep) splits circles into halves only under `RailFit::Stretch`, and under `Scale` sent the unsplit circle to `piece_nurbs`, which takes no whole circle.
+
+- The pin (SolidCraft's `swept_stations`, `smlib_sweeps::curve`) gives the circle as one full arc, and `solidcore_ops::sweep::sweep_stations` skins it as one curve: one face, area 1899.6247285051581 (probe on the pin: 17 stations scaled 1 -> 0.5 along 40, `Ends::Open`, both ways). That is the frustum side in closed form, `pi (10 + 5) sqrt(5^2 + 40^2)`.
+- Fix: `chain_sheet` gives a mapped whole circle to `loft_sheet` as the circle itself over a turn (`Curve::Circle`, seam at the segment's seam, the section's frame normal). `loft_sheet` already takes a section that is one full circle (PF1720, started exactly where it lies nearest). Under a similarity the image of a circle is a circle (`mapped`), so this covers `Scale`; `Stretch` keeps its halves.
+- Result: one wall face with a seam (`Wall::Face`), Full check clean, area equal to the closed form within 1e-9 (both path directions). Same as the pin.
+- Tests: new scx-make `sweep_open::a_whole_circle_by_a_scaling_rail_is_a_frustum_side` (up and down; area, one face, `Wall::Face`, `Owed::PathSkin` basis). It refused on main. The SolidCraft test is an app-level evaluate/recompute test, carried as this case. None removed.
+- Cost (one host, one pinned core, instructions:u best of 3, op-only = op run minus load-only run): scx 3.49M (test build with debug assertions off) vs the pin 195.25M (release probe), 0.018x. Main refused this case.
+- retries: none. slow-downs: none. sampled: none new (the skin's existing `Owed::PathSkin`). solidcore bugs: none. pin-shape: none.
 ### lens-screw-1 slice 1 as built (12-06, area-lens-screw-1): PF2672, a strip folded back under one face is collapsed onto it
 
 - **Case.** `interference.rs` `seated(d)`, the plate with the screw (union), `d` 1.1e-5 to 1.9e-5. The lens under the head between the hole's rim and the shank's is collapsed (PF2254), its kept edge the hole's top rim. That leaves face 19, the hole's wall past the bands (where the walls part by more than the zone), bounded on three sides by edges it shares with the shank's wall (the top rim and the two band-end lines) and on the fourth by the hole's bottom rim, shared with the plate's bottom face: a crevice up to `d` wide and 3 deep, folded back under the shank's wall. Main (and this branch's base) fails the full check there: `FacesCross` 19/25 (before the lens collapse, `EdgesWithinCoincidence`).

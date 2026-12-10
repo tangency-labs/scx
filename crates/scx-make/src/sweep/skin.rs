@@ -21,7 +21,9 @@
 //!   skin is.
 //! - **A chain** (`sweep_open` by rails, KC-18 item 4) is one sheet lofted through its
 //!   sections ([`loft_sheet`], cubic across them), no caps; each segment's wall the sheet's
-//!   faces whose column covers it.
+//!   faces whose column covers it. A whole circle carried by a similarity
+//!   ([`RailFit::Scale`](super::RailFit::Scale)) goes in as the circle over a turn, one wall
+//!   with a seam, as the pin skins the full arc as one curve (PF2674).
 //! - **Why not the procedural walls** (module `along`): a helix's net does not certify in
 //!   reasonable time (CO31), and rails have no closed-form motion (each station's rail
 //!   crossing is a root).
@@ -38,6 +40,7 @@ use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
@@ -331,9 +334,31 @@ fn chain_sheet(
         let lift = |q: Point2| (o + fx * q.x + fy * q.y).to_array();
         let mut sides = Vec::with_capacity(on.len());
         for (i, seg) in on.iter().enumerate() {
-            let form = piece_nurbs(seg, &lift, at(i))?;
-            let domain = form.domain();
-            sides.push(PatchSide::new(Curve::Nurbs(Arc::new(form)), domain));
+            // a whole circle (unsplit under a similarity, PF2674) is its own closed section:
+            // the circle itself over a turn, as the pin's skin takes the full arc as one curve
+            let side = if let Segment::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } = *seg
+            {
+                let frame = Frame::new(
+                    o + fx * centre.x + fy * centre.y,
+                    f.z().as_vec(),
+                    scx_planar::seam_axis(fx, fy, seam),
+                )
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                let circle = Circle::new(frame, Length::from_mm(radius), sense)?;
+                let turn = Extent1d::new(0.0, core::f64::consts::TAU)
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                PatchSide::new(Curve::Circle(circle), turn)
+            } else {
+                let form = piece_nurbs(seg, &lift, at(i))?;
+                let domain = form.domain();
+                PatchSide::new(Curve::Nurbs(Arc::new(form)), domain)
+            };
+            sides.push(side);
         }
         sections.push(sides);
     }
