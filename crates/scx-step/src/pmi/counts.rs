@@ -20,8 +20,9 @@ const PROPERTY: &str = "pmi validation property";
 /// One of the part-level counts of RP 4.1 Table 22.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Count {
-    /// `number of semantic pmi elements`: the datums, dimensions and geometric tolerances
-    /// together (a size on a datum feature counts once here and once in each of its own).
+    /// `number of semantic pmi elements`: the datums, dimensions, geometric tolerances and datum
+    /// targets together (a size on a datum feature counts once here and once in each of its
+    /// own).
     Elements,
     /// `number of dimensional locations`: distances and angles.
     Locations,
@@ -37,7 +38,7 @@ pub enum Count {
     /// `number of datum features`: the name older files give the datums' count (NIST's
     /// `ctc_01`, `stc_07`), the same figure here.
     DatumFeatures,
-    /// `number of datum targets`: not read, so always counted as none.
+    /// `number of datum targets`: the placed and the explicit ones.
     DatumTargets,
 }
 
@@ -95,7 +96,7 @@ impl<I> Pmi<I> {
         [
             (
                 Count::Elements,
-                n(self.datums.len() + self.dimensions.len() + frames),
+                n(self.datums.len() + self.dimensions.len() + frames + self.targets.len()),
             ),
             (Count::Locations, n(locations)),
             (Count::Sizes, n(self.dimensions.len() - locations)),
@@ -105,7 +106,7 @@ impl<I> Pmi<I> {
                 n(frames - self.tolerances.len()),
             ),
             (Count::Datums, n(datums)),
-            (Count::DatumTargets, 0),
+            (Count::DatumTargets, n(self.targets.len())),
         ]
     }
 }
@@ -265,7 +266,9 @@ impl Reader<'_> {
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
         let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
-        if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
+        if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
+            Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
+        } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
             let upper = self.composites.iter().find(|c| c.0 == id)?.1;
             let gt = self.ex.get(upper)?;

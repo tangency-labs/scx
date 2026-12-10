@@ -374,15 +374,15 @@ fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
     Ok([mm, rad, sr])
 }
 
-/// A placement as its own `AXIS2_PLACEMENT_3D` (an item of its representation, so never
+/// A placement as its own `AXIS2_PLACEMENT_3D` named `name` (an item of its representation, so never
 /// shared with an equal one).
-fn axis_item(w: &mut Writer, f: &Frame) -> Result<u64, P21Error> {
+fn axis_item(w: &mut Writer, name: &str, f: &Frame) -> Result<u64, P21Error> {
     let o = p42::point(w, geometry::pt(f.origin()))?;
     let z = p42::direction(w, geometry::arr(*f.z()))?;
     let x = p42::direction(w, geometry::arr(*f.x()))?;
     w.add_distinct(Instance::simple(
         "AXIS2_PLACEMENT_3D",
-        vec![s(""), r(o), r(z), r(x)],
+        vec![s(name), r(o), r(z), r(x)],
     ))
 }
 
@@ -477,7 +477,7 @@ pub fn write(
     let mut placements: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
     for &pi in &order {
         for c in parts.get(pi).map_or(&[][..], |p| p.children.as_slice()) {
-            let a = axis_item(&mut w, &c.placement)?;
+            let a = axis_item(&mut w, "", &c.placement)?;
             placements.entry(pi).or_default().push(a);
         }
     }

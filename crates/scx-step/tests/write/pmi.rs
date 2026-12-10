@@ -12,8 +12,8 @@ use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::elements;
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Location, Material, Measured,
-    On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, Tolerance, ToleranceKind,
-    Zone, on_bodies, read as read_pmi,
+    On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, Target, TargetKind,
+    TargetShape, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
 };
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
@@ -145,6 +145,7 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let corner = vertex(&b, [0.0; 3]);
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
+        targets: vec![],
         datums: vec![
             Datum {
                 letters: "A".into(),
@@ -1293,6 +1294,52 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             Record::Tolerance(1),
             "step_pmi_compartment",
         ),
+        (
+            Box::new(|p| p.targets.push(target(p, "Z", "1", TargetShape::Point))),
+            Record::Target(0),
+            "step_pmi_unknown_datum",
+        ),
+        (
+            Box::new(|p| p.targets.push(target(p, "A", "", TargetShape::Point))),
+            Record::Target(0),
+            "step_pmi_target_id",
+        ),
+        (
+            Box::new(|p| {
+                p.targets.push(target(p, "A", "1", TargetShape::Point));
+                p.targets.push(target(p, "A", "1", TargetShape::Point));
+            }),
+            Record::Target(1),
+            "step_pmi_target_id",
+        ),
+        (
+            Box::new(|p| {
+                let shape = TargetShape::Circle { diameter: 0.0 };
+                p.targets.push(target(p, "A", "1", shape));
+            }),
+            Record::Target(0),
+            "step_pmi_not_a_length",
+        ),
+        (
+            Box::new(|p| {
+                let mut t = target(p, "A", "1", TargetShape::Point);
+                if let TargetKind::Placed { movable, .. } = &mut t.kind {
+                    *movable = Some([0.0; 3]);
+                }
+                p.targets.push(t);
+            }),
+            Record::Target(0),
+            "step_pmi_target_movable",
+        ),
+        (
+            Box::new(|p| {
+                let mut t = target(p, "A", "1", TargetShape::Point);
+                t.kind = TargetKind::Area(p.datums[0].items.clone());
+                p.targets.push(t);
+            }),
+            Record::Target(0),
+            "step_pmi_target_geometry",
+        ),
     ];
     for (edit, record, name) in cases {
         let mut pmi = good.clone();
@@ -1318,6 +1365,20 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
         }
     }
     assert!(matches!(PmiCause::NoItems.name(), "step_pmi_no_items"));
+}
+
+/// A point or sized target numbered `id` of datum `datum`, on the first datum's face.
+fn target(p: &Pmi<On>, datum: &str, id: &str, shape: TargetShape) -> Target<On> {
+    Target {
+        datum: datum.into(),
+        id: id.into(),
+        kind: TargetKind::Placed {
+            shape,
+            at: Frame::WORLD,
+            on: p.datums[0].items.clone(),
+            movable: None,
+        },
+    }
 }
 
 /// A refusal case: the edit, the record refused and the cause's name.
@@ -1388,6 +1449,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
         Datum,
         Dimension,
         Tolerance,
+        Target,
     }
     let class = |e: &Instance| {
         if DIMENSIONS.iter().any(|n| e.has(n)) {
@@ -1396,35 +1458,38 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
             Some(Class::Datum)
         } else if TOLERANCES.iter().any(|n| e.has(n)) {
             Some(Class::Tolerance)
+        } else if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
+            Some(Class::Target)
         } else {
             None
         }
     };
-    // What is read of each file (datums, dimensions, tolerances), so a reading lost shows.
+    // What is read of each file (datums, dimensions, tolerances, datum targets), so a reading
+    // lost shows.
     // The rest is skipped for a cause the record cannot hold: a centre derived from several
     // faces, no value or no items in the file (research 100, slices 3-4, 7-9).
-    const READ: [(&str, [usize; 3]); 16] = [
-        ("ctc_01", [3, 8, 6]),
-        ("ctc_02", [6, 7, 22]),
-        ("ctc_03", [6, 9, 13]),
-        ("ctc_04", [8, 9, 7]),
-        ("ctc_05", [2, 6, 10]),
-        ("ftc_06", [6, 24, 27]),
-        ("ftc_07", [5, 17, 26]),
-        ("ftc_08", [11, 10, 33]),
-        ("ftc_09", [8, 22, 31]),
-        ("ftc_10", [11, 26, 39]),
-        ("ftc_11", [2, 6, 4]),
-        ("stc_06", [6, 17, 25]),
-        ("stc_07", [3, 45, 12]),
-        ("stc_08", [8, 7, 29]),
-        ("stc_09", [8, 22, 27]),
-        ("stc_10", [9, 27, 37]),
+    const READ: [(&str, [usize; 4]); 16] = [
+        ("ctc_01", [3, 8, 6, 0]),
+        ("ctc_02", [6, 7, 22, 9]),
+        ("ctc_03", [6, 9, 13, 0]),
+        ("ctc_04", [8, 9, 7, 0]),
+        ("ctc_05", [2, 6, 10, 2]),
+        ("ftc_06", [6, 24, 27, 6]),
+        ("ftc_07", [5, 17, 26, 0]),
+        ("ftc_08", [11, 10, 33, 0]),
+        ("ftc_09", [8, 22, 31, 0]),
+        ("ftc_10", [11, 26, 39, 4]),
+        ("ftc_11", [2, 6, 4, 0]),
+        ("stc_06", [6, 17, 25, 0]),
+        ("stc_07", [3, 45, 12, 0]),
+        ("stc_08", [8, 7, 29, 0]),
+        ("stc_09", [8, 22, 27, 0]),
+        ("stc_10", [9, 27, 37, 0]),
     ];
     for (file, (short, want)) in files.into_iter().zip(READ) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.contains(short), "{name} {short}");
-        let mut got_read = [0; 3];
+        let mut got_read = [0; 4];
         let bytes = std::fs::read(&file).unwrap();
         let ex = parse(&String::from_utf8_lossy(&bytes)).unwrap().exchange;
         let got = read_pmi(&ex);
@@ -1436,7 +1501,12 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                 .or_default() += 1;
         }
         let mut line = format!("{name}:");
-        for c in [Class::Datum, Class::Dimension, Class::Tolerance] {
+        for c in [
+            Class::Datum,
+            Class::Dimension,
+            Class::Tolerance,
+            Class::Target,
+        ] {
             let census = ex.instances().filter(|(_, e)| class(e) == Some(c)).count();
             let read: usize = got
                 .parts
@@ -1445,6 +1515,7 @@ fn every_nist_pmi_entity_is_read_or_skipped_with_a_cause() {
                     Class::Datum => p.pmi.datums.len(),
                     Class::Dimension => p.pmi.dimensions.len(),
                     Class::Tolerance => p.pmi.tolerances.iter().map(|t| t.frames().len()).sum(),
+                    Class::Target => p.pmi.targets.len(),
                 })
                 .sum();
             let skipped = got
@@ -2026,6 +2097,12 @@ fn the_counts_the_nist_files_state_are_checked_against_what_is_read() {
             "{short}"
         );
     }
+    // The datum targets the files state (ctc_02 9, ftc_06 6) are the targets read.
+    assert!(
+        report
+            .iter()
+            .all(|r| r.2.iter().all(|m| m.count != Count::DatumTargets))
+    );
     let stc_07: Vec<_> = of("stc_07")
         .2
         .iter()
@@ -2760,5 +2837,408 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
             .map(|m| (m.shape, m.count, m.stated, m.read))
             .collect::<Vec<_>>(),
         [(p2, Count::DatumFeatures, 5, 2)]
+    );
+}
+
+/// Datum targets of every placed shape (RP 4.1 §6.6.1, Table 10), on two datums: each is a
+/// `PLACED_DATUM_TARGET_FEATURE` of its shape's word and its number, related to its `DATUM`, with
+/// its `orientation` placement and its sizes in the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its
+/// property definition, and to the face it lies on; it states the area or length it is. They
+/// read back as written, count as datum targets, and check clean.
+#[test]
+fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let (bottom, side) = (
+        on(0, Item::Face(plane(&b, 2, 0.0))),
+        on(0, Item::Face(plane(&b, 0, 0.0))),
+    );
+    let datum = |letters: &str, item| Datum {
+        letters: letters.into(),
+        items: vec![item],
+    };
+    let down = [0.0, 0.0, -1.0];
+    let placed = |datum: &str, id: &str, shape, at: Frame, on: Vec<On>, movable| Target {
+        datum: datum.into(),
+        id: id.into(),
+        kind: TargetKind::Placed {
+            shape,
+            at,
+            on,
+            movable,
+        },
+    };
+    let tilt = frame([20.0, 25.0, 0.0], down, [1.0, 1.0, 0.0]);
+    let targets = vec![
+        placed(
+            "A",
+            "1",
+            TargetShape::Point,
+            frame([10.0, 10.0, 0.0], down, [1.0, 0.0, 0.0]),
+            vec![bottom],
+            None,
+        ),
+        placed(
+            "A",
+            "2",
+            TargetShape::Line { length: 12.0 },
+            frame([20.0, 10.0, 0.0], down, [1.0, 0.0, 0.0]),
+            vec![bottom],
+            None,
+        ),
+        placed(
+            "A",
+            "3",
+            TargetShape::Circle { diameter: 6.0 },
+            frame([10.0, 20.0, 0.0], down, [1.0, 0.0, 0.0]),
+            vec![bottom],
+            None,
+        ),
+        placed(
+            "A",
+            "4",
+            TargetShape::CircularCurve { diameter: 5.0 },
+            frame([30.0, 20.0, 0.0], down, [1.0, 0.0, 0.0]),
+            vec![bottom],
+            Some([1.0, 0.0, 0.0]),
+        ),
+        placed(
+            "A",
+            "5",
+            TargetShape::Rectangle {
+                length: 8.0,
+                width: 4.0,
+            },
+            tilt,
+            vec![bottom],
+            None,
+        ),
+        placed(
+            "B",
+            "1",
+            TargetShape::Point,
+            frame([0.0, 10.0, 5.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            vec![],
+            None,
+        ),
+    ];
+    let pmi = Pmi {
+        datums: vec![datum("A", bottom), datum("B", side)],
+        targets: targets.clone(),
+        ..Pmi::default()
+    };
+    let part = Part {
+        name: "Part",
+        bodies: vec![Body::new("Body", &b)],
+        children: Vec::new(),
+        pmi: pmi.clone(),
+    };
+    let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    let ex = &w.exchange;
+    let written = named(ex, "PLACED_DATUM_TARGET_FEATURE");
+    let words: Vec<(&str, &str)> = written
+        .iter()
+        .map(|(_, e)| {
+            (
+                e.params()[1].as_str().unwrap(),
+                e.params()[4].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        words,
+        [
+            ("point", "1"),
+            ("line", "2"),
+            ("circle", "3"),
+            ("circular curve", "4"),
+            ("rectangle", "5"),
+            ("point", "1")
+        ]
+    );
+    let letters_of = |target: u64| {
+        let rel = named(ex, "SHAPE_ASPECT_RELATIONSHIP")
+            .into_iter()
+            .find(|(_, e)| {
+                e.params()[2].as_ref_id() == Some(target)
+                    && e.params()[1].as_str() == Some("datum target")
+            })
+            .unwrap();
+        get(ex, rid(&rel.1.params()[3])).params()[4]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let letters: Vec<String> = written.iter().map(|t| letters_of(t.0)).collect();
+    assert_eq!(letters, ["A", "A", "A", "A", "A", "B"]);
+    // The placement and sizes of each, in its property definition's representation.
+    let rep_of = |target: u64| {
+        let property = named(ex, "PROPERTY_DEFINITION")
+            .into_iter()
+            .find(|(_, e)| e.params()[2].as_ref_id() == Some(target))
+            .unwrap()
+            .0;
+        let sdr = named(ex, "SHAPE_DEFINITION_REPRESENTATION")
+            .into_iter()
+            .find(|(_, e)| e.params()[0].as_ref_id() == Some(property))
+            .unwrap();
+        get(ex, rid(&sdr.1.params()[1]))
+    };
+    let items_of = |target: u64| -> Vec<(String, u64)> {
+        let rep = rep_of(target);
+        assert_eq!(rep.name(), "SHAPE_REPRESENTATION_WITH_PARAMETERS");
+        rep.params()[1]
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                let id = rid(i);
+                let label = match get(ex, id).record("REPRESENTATION_ITEM") {
+                    Some(p) => p[0].as_str().unwrap().to_owned(),
+                    None => get(ex, id).params()[0].as_str().unwrap().to_owned(),
+                };
+                (label, id)
+            })
+            .collect()
+    };
+    let labels: Vec<Vec<String>> = written
+        .iter()
+        .map(|t| items_of(t.0).into_iter().map(|l| l.0).collect())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            vec!["orientation"],
+            vec!["orientation", "target length"],
+            vec!["orientation", "target diameter"],
+            vec!["orientation", "target diameter", "movable direction"],
+            vec!["orientation", "target length", "target width"],
+            vec!["orientation"],
+        ]
+    );
+    let line = items_of(written[1].0);
+    assert_eq!(value(ex, line[1].1), 12.0);
+    // The feature each lies on: a relationship from an aspect whose usage is the face.
+    let features: Vec<(u64, u64)> = named(ex, "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP")
+        .iter()
+        .map(|(_, e)| (rid(&e.params()[2]), rid(&e.params()[3])))
+        .collect();
+    // The target on no feature (B1) has no relationship.
+    assert_eq!(features.len(), 5);
+    for ((feature, target), t) in features.iter().zip(&written) {
+        assert_eq!(*target, t.0);
+        assert_eq!(kind(ex, used(ex, *feature)[0]), "ADVANCED_FACE");
+    }
+    // What each states it affects: the area of a circle and a rectangle, the length of a line
+    // and a circular curve, nothing for a point.
+    let figures = elements::stated(ex);
+    let of = |target: u64| figures.iter().find(|f| f.entity == target);
+    assert!(of(written[0].0).is_none());
+    assert_eq!(of(written[1].0).unwrap().length, Some(12.0));
+    let near = |got: Option<f64>, want: f64| assert!((got.unwrap() - want).abs() < 1e-12 * want);
+    near(of(written[2].0).unwrap().area, PI * 9.0);
+    near(of(written[3].0).unwrap().length, PI * 5.0);
+    near(of(written[4].0).unwrap().area, 32.0);
+    // Back: the same targets, each with the placement it was given.
+    let got = read_pmi(ex);
+    assert_eq!(got.skipped, vec![]);
+    let read = &got.parts[0].pmi;
+    assert_eq!(read.targets.len(), 6);
+    let same = |a: &Frame, b: &Frame| {
+        let close = |u: [f64; 3], v: [f64; 3]| (0..3).all(|k| (u[k] - v[k]).abs() < 1e-12);
+        let arr = |v: Vec3| [v.x, v.y, v.z];
+        let org = |f: &Frame| [f.origin().x, f.origin().y, f.origin().z];
+        close(org(a), org(b))
+            && close(arr(a.z().as_vec()), arr(b.z().as_vec()))
+            && close(arr(a.x().as_vec()), arr(b.x().as_vec()))
+    };
+    let mut stripped = on_file(&w, &pmi);
+    for (r, t) in read.targets.iter().zip(&mut stripped.targets) {
+        let (
+            TargetKind::Placed {
+                at: a, movable: m, ..
+            },
+            TargetKind::Placed {
+                at: b, movable: n, ..
+            },
+        ) = (&r.kind, &mut t.kind)
+        else {
+            panic!()
+        };
+        assert!(same(a, b), "{a:?} {b:?}");
+        assert_eq!(m, n);
+        *b = *a;
+    }
+    assert_eq!(read, &stripped);
+    // Counted as datum targets (and as elements), and the part's counts check clean.
+    let stated = counts::stated(ex);
+    let targets = stated
+        .iter()
+        .find(|s| s.count == Count::DatumTargets)
+        .unwrap();
+    assert_eq!(targets.value, 6);
+    assert_eq!(pmi.counts()[6], (Count::DatumTargets, 6));
+    assert_eq!(counts::check(ex, &got), []);
+    // A target whose description is no shape of the table skips with it, and the figure the
+    // file states is accounted by the skip.
+    let text = w.text.replacen("'circular curve'", "'blob'", 1);
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(got.skipped[0].why, Skip::TargetKind("blob".into()));
+    let counted = counts::check(&parse(&text).unwrap().exchange, &got);
+    assert!(
+        counted.iter().all(counts::Mismatch::accounted),
+        "{counted:?}"
+    );
+}
+
+/// Datum targets as a file in the RP's forms gives them: an explicit `area` and `curve` target
+/// (`DATUM_TARGET`, RP 4.1 §6.6.2) read with the items their usages name, a placed target with
+/// no feature relationship (as NIST ctc_05 has), and the targets that skip: no datum, no
+/// property definition, a size missing, a description outside the tables.
+#[test]
+fn explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause() {
+    let target = |id: u64, word: &str, number: &str| {
+        format!("#{id}=PLACED_DATUM_TARGET_FEATURE('','{word}',#1,.T.,'{number}');\n")
+    };
+    let relate = |id: u64, target: u64| {
+        format!("#{id}=SHAPE_ASPECT_RELATIONSHIP('','datum target',#{target},#30);\n")
+    };
+    // The geometry a placed target of a word and its sizes has: a property definition and a
+    // representation of the placement and the named sizes.
+    let geometry = |base: u64, target: u64, sizes: &[(&str, f64)]| {
+        let mut text = format!(
+            "#{}=PROPERTY_DEFINITION('',$,#{target});\n#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n",
+            base,
+            base + 1,
+            base,
+            base + 2
+        );
+        let mut items = vec![format!("#{}", base + 3)];
+        for (k, (name, v)) in sizes.iter().enumerate() {
+            let id = base + 4 + k as u64;
+            text.push_str(&format!(
+                "#{id}=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#41)REPRESENTATION_ITEM('{name}'));\n"
+            ));
+            items.push(format!("#{id}"));
+        }
+        text.push_str(&format!(
+            "#{}=SHAPE_REPRESENTATION_WITH_PARAMETERS('',({}),#50);\n#{}=AXIS2_PLACEMENT_3D('orientation',#15,#17,#18);\n",
+            base + 2,
+            items.join(","),
+            base + 3
+        ));
+        text
+    };
+    let mut text = String::from(
+        "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));
+ENDSEC;
+DATA;
+#1=PRODUCT_DEFINITION_SHAPE('','',$);
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#12),$);
+#11=ADVANCED_FACE('',(),$,.T.);
+#12=TRIMMED_CURVE('curve',#14,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);
+#14=LINE('',#15,#16);
+#15=CARTESIAN_POINT('',(1.,2.,3.));
+#16=VECTOR('',#17,1.);
+#17=DIRECTION('',(0.,0.,1.));
+#18=DIRECTION('',(1.,0.,0.));
+#30=DATUM('',$,#1,.F.,'A');
+#41=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#42=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#50=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#41,#42))REPRESENTATION_CONTEXT('',''));
+#60=DATUM_TARGET('','area',#1,.T.,'1');
+#61=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#10,#11);
+#63=DATUM_TARGET('','curve',#1,.T.,'2');
+#64=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#63,#10,#12);
+#66=DATUM_TARGET('','blob',#1,.T.,'3');
+#67=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#66,#10,#11);
+",
+    );
+    text.push_str(&relate(62, 60));
+    text.push_str(&relate(65, 63));
+    text.push_str(&relate(68, 66));
+    // A rectangle with no feature; a circle with its diameter missing; a line with no
+    // geometry; a point with no datum.
+    text.push_str(&target(100, "rectangle", "1"));
+    text.push_str(&relate(101, 100));
+    text.push_str(&geometry(
+        110,
+        100,
+        &[("target length", 2.0), ("target width", 1.25)],
+    ));
+    text.push_str(&target(200, "circle", "2"));
+    text.push_str(&relate(201, 200));
+    text.push_str(&geometry(210, 200, &[]));
+    text.push_str(&target(300, "line", "3"));
+    text.push_str(&relate(301, 300));
+    text.push_str(&target(400, "point", "4"));
+    text.push_str(&geometry(410, 400, &[]));
+    text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    let got = read_pmi(&parse(&text).unwrap().exchange);
+    let mut skipped: Vec<(u64, Skip)> = got
+        .skipped
+        .iter()
+        .map(|s| (s.entity, s.why.clone()))
+        .collect();
+    skipped.sort_by_key(|s| s.0);
+    assert_eq!(
+        skipped,
+        [
+            (66, Skip::TargetKind("blob".into())),
+            (200, Skip::NoValue),
+            (300, Skip::Broken),
+            (400, Skip::NoLetters),
+        ]
+    );
+    let [part] = got.parts.as_slice() else {
+        panic!("{:?}", got.parts)
+    };
+    let kinds: Vec<(&str, &str)> = part
+        .pmi
+        .targets
+        .iter()
+        .map(|t| (t.datum.as_str(), t.id.as_str()))
+        .collect();
+    assert_eq!(kinds, [("A", "1"), ("A", "2"), ("A", "1")]);
+    assert_eq!(
+        part.pmi.targets[0].kind,
+        TargetKind::Area(vec![FileItem::Face(11)])
+    );
+    assert_eq!(
+        part.pmi.targets[1].kind,
+        TargetKind::Curve(vec![FileItem::Geometry(12)])
+    );
+    let TargetKind::Placed {
+        shape,
+        at,
+        on,
+        movable,
+    } = &part.pmi.targets[2].kind
+    else {
+        panic!()
+    };
+    assert_eq!(
+        *shape,
+        TargetShape::Rectangle {
+            length: 2.0,
+            width: 1.25
+        }
+    );
+    assert!(on.is_empty() && movable.is_none());
+    assert_eq!(at.origin().z, 3.0);
+    // Left out of the bodies: an area names a face none has here, a curve is supplemental.
+    let (on, left) = on_bodies(&part.pmi, &[]);
+    assert_eq!(on.targets.len(), 1);
+    assert_eq!(
+        left,
+        [
+            (Record::Target(0), FileItem::Face(11)),
+            (Record::Target(1), FileItem::Geometry(12)),
+        ]
     );
 }

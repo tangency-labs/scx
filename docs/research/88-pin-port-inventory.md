@@ -74643,6 +74643,121 @@ and without agree, Full clean). Removed: none.
 
 sampled: none (owed records name nothing). retries: none. slow-downs: +0.15% op on cov when
 the proof is asked (not on `blend_with`). solidcore bugs: none. pin-shape: none.
+
+## union-edge-cost-5 slice 2 as built (12-06, area-union-edge-cost-5-2): SD36, curves proved to run together refused up front by proved_places
+
+SD36, tier P late. No pin function is ported; no ledger row moves.
+
+**Case.** After slice 1, rig 6848 #2's `Curve::meetings` time is two calls of the ring's elliptic rim (a closed rational quadratic, four spans) against the plate's rim traced the other way, within 1e-5 of each other all round. `Curve::proved_places` halves both down to pieces 64 reaches long and gives up at its 2048-pair cap, about 9.5% of the op.
+
+**Fix.** `Curve::runs_along` decides up front that the search would run out of pairs, and `proved_places` answers `None` without it. The condition is geometric: a monotone map from one curve's parameters to the other's under which every point of a stretch of `over`, mapped into `other_over`, has the other curve's point there within half the reach, the stretch spanning more than `4 LEAF MAX_PAIRS` reaches. Any two curves that meet it are refused by the search: the pair of pieces holding a point and its mapped point is made at every halving and never set aside, so a search that finishes leaves one for every point of the stretch, and pieces at most 64 reaches from their first hull point need more than twice the 2048-pair cap to cover it. Bases and tangents play no part (the search gives up before it looks at a cone).
+
+The condition is decided from `Reparam::stray_bounds` (scx-curve proximity), a certified bound for any two NURBS curves of one degree with positive weights whose knot ranges a shift or a reversal takes one onto the other: both are written on the union of their knots (Boehm's insertion in interval arithmetic, which changes neither curve), and on one basis `a(t) - b(t)` is at most the largest `|w_i P_i - v_i Q_i| + |b| |w_i - v_i|` over the least weight. Shared bases need no insertion. Pairs it does not cover (two degrees, a scaled parameter) are left to the search, which gives the same answer at its own cost. The answer is the same `None` as before in every caller; only its cost changes.
+
+**Results.** Every result body hash below is identical before and after.
+
+**Cost (instructions:u, op alone, release build, one pinned core, best of 3, run less the run stopped before the op; base main with slice 1).**
+
+| union | base | slice 2 |
+| --- | --- | --- |
+| rig 6848 #2 (pin 272.5M) | 809.73M (2.97x) | 776.38M (2.85x, -4.1%) |
+| 12117 cylinder flush with strap leg | 18.276M | 18.274M |
+| 3194 tab across a tube bore and rim (its union) | 22.865M | 22.864M |
+| 23492 revolved segment on a cylinder's end disc (its last union) | 6102.7M | 6101.0M |
+
+**Tests.** `places::tests::curves_running_together_are_refused_up_front_as_by_the_search` (new): the ellipse against itself, each way, over sub-ranges, on two bases (knots inserted in one, in the other, or in both), moved 0.3 reach, and raised a degree; every pair that meets the condition is refused by the search alone, every pair refused up front meets it, and the up-front test leaves the two-degree pair, a copy moved 0.6 reach and a stretch too short to the search. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (less work; where both curves are NURBS of one degree, one pass over their control points per `proved_places` call, more where their knots differ). solidcore bugs: none. pin-shape: none.
+
+## trace-refusals-2 port slice 1 as built (12-06, area-trace-refusals-2-1): PF2590 (c), the fold decision proved piece by piece
+
+- What: row PF1724's up-front choice between the edge's own march and the centre curve's
+  route (`planes_may_fold`) is now proved where it can be. Past its gate (`κ far` reaches 1),
+  Krawczyk's test runs over each piece of the edge's parameter, outward from the middle
+  station (`Blend::centre_over`, which seeds each piece from the station already solved at
+  its near end). It encloses the centre over the piece, and from that `κ (x - c) · N` too.
+  Pieces adapt in width: each starts at twice the last proved width, and is halved to
+  1/65536 of the run. If the enclosure is under 1 on every piece, the edge's march is taken,
+  with no probe. Anywhere else the decision is PF1724's probes, as before: an enclosure that
+  straddles 1, a box that fails, or over 1 all along. An edge march chosen that way is
+  Sampled, `Owed::FoldUnproved` (185).
+- Why not the centre route where unproved (the first ruling): on the knife-tip loop it
+  refuses (TooLarge fits 0.20 at r 6) rounds the edge's march builds.
+- Why not over 1 all along: the same loop at r 6 (seam +X) is proved over 1 all along, its
+  edge march is refused TooLarge, and the centre route the probes choose builds.
+- The r 3.7 miss: the opening's volume is 34486.367224, its quadrature converged to 1e-10
+  at 24x64, 32x128 and 48x256 nodes. The two seams' builds stand -5.45e-5 and +2.44e-4 from
+  it. Their round faces lie at most 4.5e-6 from the true rolling ball, inside the 5e-6
+  traced to. The faces' signed deviation, integrated over their area, equals each volume gap
+  exactly. The test's bar is the round's stated accuracy (approximation tolerance times the
+  round faces' area, plus the volume's error estimate); no tolerance raised.
+- (b), the pin's seed, was dropped by ruling: no variant passes every test without a retry.
+- Ledger: no pin function maps (the pin always traces a constant round on the centre
+  curve); no rows moved.
+- Cost (12-10, instructions:u, one pinned core, test profile; base = main at e67cd8c0e4, head = this
+  branch; the same test file run on both, so only the code differs):
+  - end_rail_rollover (9 tests, none passes the `κ far` gate): +0.00002% to +0.0023%, at most 2M of
+    8.8e11 (the `h > 0` test in the march and layout). No added work.
+  - knife_tip_loop, whole test (builds, quadrature and volume included): `rounds_as_the_pin_does`
+    192.89G -> 196.94G (+2.1%), `rounds_past_the_cylinder_seam` 83.24G -> 94.45G (+13.5%),
+    `the_round_does_not_depend_on_the_sphere_s_seam` 486.8G -> 518.6G (+6.5%); the refused and
+    opening tests +0.0002%. The added work is the piece-by-piece proof, two station solves and a
+    Krawczyk box per piece (hundreds of pieces where a box fails or φ straddles 1).
+  - Corpus, whole test programs (the difftest fillets groups): blend_replay +0.27%, fillets
+    +0.25%, pin_tests +0.28%, bt +0.57%; together +0.30% (35.35e12 -> 35.46e12).
+  - The ten cases that reach the gate and are chosen unproved (whole case minus the empty run):
+    +0.9% to +10.2% each, +1.0G to +4.7G (4143-fillet-notch-rim-on-bspline-ramp +0.9%,
+    report-peg-front-and-concave-rounds-together-r5 +5.1%, pt-6f3a7fc59b261c24 +10.2%,
+    pt-b527babfa5f81020 +6.2%, the rest 1.9% to 3.2%).
+  - Not measured against the pin: no route here exists in the pin (it always traces the centre).
+- Difftests moved: ten calls that built before still build, and now carry `owed=FoldUnproved`
+  (fillets_count: 4143-fillet-notch-rim-on-bspline-ramp#3,
+  report-drafted-peg-front-and-concave-rounds-together-r2#5,
+  report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5,
+  report-fillet-edge-tangent-at-one-end-into-cylinder#3,
+  report-peg-front-and-concave-rounds-together-r5#5,
+  report-peg-front-round-then-concave-round-r2#3; fillets_pin_tests_count: pt-6f3a7fc59b261c24#0,
+  pt-8aafe5fa1bce0479#0, pt-b527babfa5f81020#0; fillets_bt_count:
+  24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9). No volume changed;
+  no call moved to the centre route or off built. (Six pin-test lines on main were already
+  stale: they read sampled where main now builds with no owed tag; left as they are.)
+- The seam at -X at r 6 (ignored test `the_round_with_the_seam_at_minus_x_at_6_does_not_stall`):
+  edge 9s pieces are proved under 1 up to t 53.02, where the box test fails even at the least
+- Cost (12-10, instructions:u, one pinned core, test profile; base = main at e67cd8c0e4, head = this
+  branch; the same test file run on both, so only the code differs):
+  - end_rail_rollover (9 tests, none passes the `κ far` gate): +0.00002% to +0.0023%, at most 2M of
+    8.8e11 (the `h > 0` test in the march and layout). No added work.
+  - knife_tip_loop, whole test (builds, quadrature and volume included): `rounds_as_the_pin_does`
+    192.89G -> 196.94G (+2.1%), `rounds_past_the_cylinder_seam` 83.24G -> 94.45G (+13.5%),
+    `the_round_does_not_depend_on_the_sphere_s_seam` 486.8G -> 518.6G (+6.5%); the refused and
+    opening tests +0.0002%. The added work is the piece-by-piece proof: two station solves and a
+    Krawczyk box per piece (hundreds of pieces where a box fails or φ straddles 1).
+  - Corpus, whole test programs (the difftest fillets groups): blend_replay +0.27%, fillets
+    +0.25%, pin_tests +0.28%, bt +0.57%; together +0.30% (35.35e12 -> 35.46e12).
+  - The ten cases that reach the gate and are chosen unproved (whole case minus the empty run):
+    +0.9% to +10.2% each, +1.0G to +4.7G (4143-fillet-notch-rim-on-bspline-ramp +0.9%,
+    report-peg-front-and-concave-rounds-together-r5 +5.1%, pt-6f3a7fc59b261c24 +10.2%,
+    pt-b527babfa5f81020 +6.2%, the rest 1.9% to 3.2%).
+  - Not measured against the pin: no route here exists in the pin (it always traces the centre).
+- Difftests moved: ten calls that built before still build, and now carry `owed=FoldUnproved`
+  (fillets_count: 4143-fillet-notch-rim-on-bspline-ramp#3,
+  report-drafted-peg-front-and-concave-rounds-together-r2#5,
+  report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5,
+  report-fillet-edge-tangent-at-one-end-into-cylinder#3,
+  report-peg-front-and-concave-rounds-together-r5#5,
+  report-peg-front-round-then-concave-round-r2#3; fillets_pin_tests_count: pt-6f3a7fc59b261c24#0,
+  pt-8aafe5fa1bce0479#0, pt-b527babfa5f81020#0; fillets_bt_count:
+  24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9). No volume changed;
+  no call moved to the centre route or off built. (Six pin-test lines on main were already
+  stale: they read sampled where main now builds with no owed tag; left as they are.)
+- The seam at -X at r 6 (ignored test `the_round_with_the_seam_at_minus_x_at_6_does_not_stall`):
+  edge 9's pieces are proved under 1 up to t 53.02, where the box test fails even at the least
+  piece (704 pieces), and the march stalls (typed `Stalled`) at 53.063 where the rails' system
+  turns singular: the planes' tangency to the centres' path is a fold of the branch, not of φ.
+  Trial (not committed): reading "the box fails at the least piece" as the fold (the centre route)
+  moves edge 9 onto the centre curve, which builds it; the case then refuses edge 11 `TooLarge`
+  with fits 5.48 at r 6. Elsewhere the box failure at the least piece is rare (the knife-tip
+  tests: one edge each in the +X r 6 and r 3.7 runs, which still pass with it). Left to a row.
 ## extrude-join-rule-1 slice 2 as built (12-06, area-extrude-join-rule-1-2): PF2636, revolve joins by the pin's rule
 
 `scx_make::revolve_joined` (and `revolve_open`'s joins) used `cut_where_walls_part`, which kept a caller-marked joint wherever `one_wall_across` held. So collinear lines, a line or arc meeting a cubic at G2, and (with `join_arcs` off) arcs of one circle turned as one B-spline wall. The pin's Revolve (`kernel-solidcore` `build.rs` `revolved`, for `RevolveProfile::JoinFreeForm` / `JoinArcsAndFreeForm`) marks `joins_previous` only between free-form segments of one degree that `one_curve` calls one curve. It merges lines only along the axis (`merged_lines(axis_run)`, which scx's axis handling covers), and joins arcs of one circle only through `join_arcs` (`join_profile_arcs`, #18538).
@@ -74702,3 +74817,60 @@ Research 100, slice 10. No pin function maps (solidcore has no PMI); no ledger r
 - slow-downs: none (cost above).
 - solidcore bugs: none.
 - pin-shape: none.
+## cone-wall-chain-2 slice 1 as built (12-06, area-cone-wall-chain-2-1): SD300, one curve's two pieces bounded without a search
+
+SD300, from cone-wall-chain-1 (PF2558). No pin function is ported; no ledger row moves.
+
+**Cause.** The imprinted edges already carry the lamina's own curves: `imprint_curves` writes each kept piece
+with the cut's curve as given (`Piece::curve`), so the stitch joins two pieces of one curve. Their ranges differ
+by a rounding at their ends (4e-16 to 4e-9 in the curve's parameter, from where each imprint met the face's
+boundary), so `curve_curve_gap`'s same-curve shortcut (one range within the other) did not apply, and both the
+join's test and `edges::tightened` searched a gap that is zero over the whole overlap to 1e-9. One such pair on
+the 3-link 1.5 chamfer took 3.7 s.
+
+**Fix.** `curve_curve_gap` (scx-surface `gap.rs`, `same_curve_overhang`): for the same curve over overlapping
+ranges, a point of the overlap is a point of `b`, and a point of an overhang lies in the overhang's
+`Curve::enclose_over` box, which holds `b`'s end point too, so the gap is at most the larger overhang box's
+diagonal, rounded up. Where that bracket meets the aim it is the answer, as the shared-net bounds beside it.
+The stitch (`edges.rs`) no longer tightens a joined pair whose two curves are equal: its join gap is already
+that bound wherever it is within the allowance; it is only the gap reported. Chosen up front from the curves,
+not after a refusal. GAP_WIDTH is unchanged.
+
+**Cost (instructions:u, op alone, release, one pinned core, best of 3; scx: op run less load run; pin: row run
+less SKIP run, one call per process; same host).**
+
+| case | main | branch | pin | branch/pin |
+|---|---|---|---|---|
+| arc_wedge 3-link chamfer 1.45 | 95,028M | 5,550M | 3,450M | 1.61x |
+| arc_wedge 3-link chamfer 1.5 | 101,876M | 5,781M | 3,447M | 1.68x |
+| arc_wedge 3-link chamfer 1.55 | 20,401M | 7,634M | 3,635M | 2.10x |
+| arc_wedge 2-link chamfer 1.45 / 1.5 / 1.55 (refused, Unrolled Leaves) | 7,291M / 7,834M / 9,467M | same | built (pin 4,296M / 4,274M / 4,369M) | - |
+
+The 2-link refusals cost exactly as on main (they refuse before the stitch). Added work elsewhere: one curve
+equality per `curve_curve_gap` call (cheap: the discriminant, then the first differing point), and one per
+joined curved pair in the stitch. The three built cases stay over 1.5x the pin (the rest of the crease sheet
+route: plan past the faces, net certification, split and imprint); SD300 stays open with these figures.
+
+**Tests.** `gap::tests::one_curve_over_two_close_ranges_is_bounded_by_its_overhangs` (new): a cubic NURBS curve
+and a circle, each over two ranges 1e-10 apart at both ends and at one end each way, bounded with no budget,
+holding the true gap within the width; ranges that do not overlap still search. The cone_wall tests (3-link
+volumes at the pin's) pass unchanged. None removed.
+
+sampled: none. retries: none. slow-downs: none added (less work; the equality checks above). solidcore bugs:
+none. pin-shape: none.
+## step-pmi port slice 11 as built (12-06, area-step-pmi-5-2): datum targets (PF2622)
+
+Research 100, slice 11. No pin function maps; no ledger row moves.
+- **What.** `Target`, `TargetKind` (`Placed` / `Area` / `Curve`), `TargetShape` and `Pmi::targets`;
+  `Record::Target`; written (placed only), read (all), counted and given element figures;
+  `PmiCause` gains `TargetId`, `TargetMovable`, `TargetGeometry`; `Skip` gains `TargetKind`;
+  `write::axis_item` takes the placement's name. API: `Pmi` gains a field, `Record`, `Skip`
+  and `PmiCause` a variant each.
+- **Tests.** Added: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_back`,
+  `explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`; six refusal cases in
+  `pmi_that_cannot_be_written_refuses_the_whole_write`. Changed: the NIST census has a fourth
+  class (targets; 21 of 21 read) and the NIST counts test asserts no datum-target figure
+  differs. Removed: none.
+- **Cost.** One extra branch per entity in the single read pass (`PLACED_DATUM_TARGET_FEATURE` /
+  `DATUM_TARGET` name tests); the writer adds nothing for a part without targets.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
