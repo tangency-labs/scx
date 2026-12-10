@@ -13,8 +13,7 @@
 //! Insert then merges the faces across their Join ribs, keyed by that shared surface.
 //!
 //! A face whose run or ends the shared net does not carry (a closed form, a pole, a mitred
-//! net, a lens, a cap, a spoke, a crest, an open end, a law's size, a round's section until
-//! row PF2544) keeps its own net, as
+//! net, a lens, a cap, a spoke, a crest, an open end, a law's size) keeps its own net, as
 //! does every face of a group whose joined spine or march does not hold.
 //!
 //! **Planar groups** (row `PF2540`, beyond the pin, whose face is one B-spline): a group
@@ -138,16 +137,14 @@ struct Member {
 /// Whether `it`'s face can be built on a shared net: on a net (not a closed form, a pole or a
 /// mitred net), each end one the shared net carries. A run whose blend is an exact round
 /// but whose face geom builds on a net (its rails no rigid copies of its spine, as a chamfer
-/// between two planes along a conic spine) is on a net. Only a chord section (a chamfer):
-/// rounds stay out (row PF2544, ruled 12-09). blend-seams-16 found the grouped round of
-/// `tangent_chain_wide_faces` now meets the pin's volume to 1e-10 with the pin's 26 faces
-/// (the drift blend-seams-14 saw went with the joints as net breaks), but three
-/// `touching_pipes` rounds refuse grouped (`RibNeedsGeneral` at a member's cut end on the
-/// shared net), so rounds wait on that cut.
+/// between two planes along a conic spine) is on a net. A chamfer's or a round's section
+/// (row PF2544): a group's joined run runs on past the group's own ends as far as the end
+/// members' own runs may, so an end face's cut on the shared net reaches past the end as a
+/// lone face's does.
 fn eligible(it: &Item<'_>) -> bool {
     let r = &it.ready;
     it.net == NetBy::Fit
-        && it.run.blend().section() == Section::Chord
+        && matches!(it.run.blend().section(), Section::Chord | Section::Circle)
         && r.exact.is_none()
         && it.run.closed().is_none()
         && r.caps.iter().all(Option::is_none)
@@ -539,7 +536,10 @@ fn group(
     } else {
         mk.ready.along.max()
     };
-    let to = |jr: &crate::trace::JoinedRun| jr.t(k, far_u);
+    // and may run on past it as far as that member's own run may (row PF2544: the round's cut
+    // by its end face runs past the end, as a lone face's does)
+    let past_u = mk.run.lim(far).unwrap_or(far_u);
+    let to = |jr: &crate::trace::JoinedRun| Some((jr.t(k, far_u)?, jr.t(k, past_u)?));
     let typed = |cause| match cause {
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
@@ -575,7 +575,7 @@ fn group(
     else {
         return Ok(None);
     };
-    let along = wide;
+    let (along, group) = (wide, wide);
     let busy = m0.ready.busy.clone();
     let ctx = Ctx {
         body,
@@ -637,7 +637,7 @@ fn group(
             crossed,
             ..on
         };
-        let mut face = mine.on_shared(&net, wide, along, overs, ends, true, budget)?;
+        let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;
         face.edge = it.run.edge();
         face.turned = turned;
         face.against = swapped;

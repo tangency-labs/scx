@@ -51,15 +51,25 @@ pub(crate) const SHORT_SHARE: f64 = 1e-3;
 
 /// `t` with each branch's runs of short spans collapsed (module docs), `a`, `b` the surfaces
 /// its pcurves are on, `bar` (mm) what its bounds must stay within; the re-proof's gap
-/// searches charge `budget` and poll `stop`.
+/// searches charge `budget` and poll `stop`. With `refused_past` (mm), the caller's need of a
+/// branch where it refuses any branch past it ([`super::intersect_within`]), a crossing branch
+/// whose claim is already past that is left as traced: a refit adds its move to the claim
+/// (the triangle inequality, [`compact`]), so the claim stays past the need whatever the refit,
+/// and the caller refuses the branch either way.
 pub(super) fn compacted(
     mut t: Traced,
     [a, b]: [&Surface; 2],
     bar: f64,
+    refused_past: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Traced {
     for br in &mut t.branches {
+        if let (Some(need), CurveBound::ToIntersection(d)) = (refused_past, br.certificate.curve)
+            && (d.mm().is_nan() || d.mm() > need)
+        {
+            continue;
+        }
         if let Some(c) = compact(br, [a, b], bar, budget, stop) {
             *br = c;
         }
@@ -331,8 +341,9 @@ mod tests {
 
     use scx_num::extent1d::Extent1d;
 
+    use super::super::traced::Traced;
     use super::super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim};
-    use super::{SHORT_SHARE, compact, merged, reproved};
+    use super::{SHORT_SHARE, compact, compacted, merged, reproved};
 
     /// A cubic on `[0, 1]` along `ends` (a straight line), with double knots at `at` as the
     /// march writes them between its Hermite steps.
@@ -492,5 +503,43 @@ mod tests {
         assert!(w.mm() >= 3e-5 && w.mm() <= bar, "{w:?}");
         assert!(matches!(n.certificate.curve, CurveBound::ToIntersection(_)));
         assert!(n.certificate.curve.to_surfaces().mm() > 2e-4);
+    }
+
+    /// Row SD293: for a caller that refuses every branch past its need
+    /// ([`super::super::intersect_within`]), a crossing branch whose claim is already past
+    /// the need is left as traced (a refit only adds its move to that claim), while the same
+    /// branch is refitted for every other caller, and for one whose need the claim is within.
+    #[test]
+    fn a_crossing_branch_already_past_a_refusing_caller_s_need_is_left_as_traced() {
+        let [a, b] = planes();
+        let steps = [2e-6, 5e-6, 1.1e-5, 0.3, 0.6, 1.0 - 1.1e-5, 1.0 - 4e-6];
+        let bar = 1e-4;
+        let mut br = branch(&steps);
+        br.certificate.curve = CurveBound::ToIntersection(Length::from_mm(2e-4));
+        let traced = || Traced {
+            branches: vec![br.clone()],
+            ..Traced::default()
+        };
+        let run = |need: Option<f64>| {
+            compacted(
+                traced(),
+                [&a, &b],
+                bar,
+                need,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        // the refusing caller's need is the bar: the branch past it is kept to the bit
+        assert_eq!(run(Some(bar)), traced());
+        // any other caller, or a need the claim is within, refits it (its claim grown)
+        for need in [None, Some(1e-3)] {
+            let got = run(need);
+            let [n] = got.branches.as_slice() else {
+                panic!("{got:?}")
+            };
+            assert!(n.curve.points().len() < br.curve.points().len());
+            assert!(n.certificate.curve.to_surfaces().mm() > 2e-4);
+        }
     }
 }

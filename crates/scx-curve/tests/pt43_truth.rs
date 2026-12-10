@@ -637,3 +637,48 @@ fn one_curve_written_back_or_shifted_stays_with_itself() {
     assert!(along(&section, &rim, [0.0, 4.0], [4.0, 0.0], 1e-12));
     assert!(along(&rim, &section, [0.0, 4.0], [4.0, 0.0], 1e-12));
 }
+
+/// SD36: [`shared_basis_gap`] reads one ellipse against itself traced back or with its knots
+/// shifted as nought apart over all of it, and a copy with one control point 1e-3 off as within
+/// that point's move (the convex hull of the differences); a curve whose weights or knots are
+/// not the other's, shifted or reversed, has no shared basis.
+#[test]
+fn a_shared_basis_bounds_a_copy_by_its_control_points() {
+    use scx_curve::proximity::shared_basis_gap;
+    let nurbs = |c: Curve| match c {
+        Curve::Nurbs(n) => n,
+        _ => unreachable!(),
+    };
+    let a = nurbs(ellipse(false, 0.0));
+    assert_eq!(shared_basis_gap(&a, &nurbs(ellipse(true, 0.0))), Some(0.0));
+    assert_eq!(
+        shared_basis_gap(&a, &nurbs(ellipse(false, -4.0))),
+        Some(0.0)
+    );
+    assert_eq!(shared_basis_gap(&a, &a), Some(0.0));
+    let back = nurbs(ellipse(true, 0.0));
+    let mut pts = back.points().to_vec();
+    pts[4][1] += 1e-3;
+    let w = back.weights().map(<[f64]>::to_vec);
+    let moved = NurbsCurve::new(back.knot_vector().clone(), pts.clone(), w).unwrap();
+    let gap = shared_basis_gap(&a, &moved).unwrap();
+    assert!((1e-3..1e-3 * (1.0 + 1e-9)).contains(&gap), "{gap}");
+    let heavier = NurbsCurve::new(
+        back.knot_vector().clone(),
+        back.points().to_vec(),
+        Some(vec![1.0, 0.7, 1.0, 0.7, 1.0, 0.7, 1.0, 0.7, 1.0]),
+    )
+    .unwrap();
+    assert_eq!(shared_basis_gap(&a, &heavier), None);
+    let squeezed = NurbsCurve::new(
+        KnotVector::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.5, 2.5, 3.0, 3.0, 4.0, 4.0, 4.0],
+        )
+        .unwrap(),
+        back.points().to_vec(),
+        back.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    assert_eq!(shared_basis_gap(&a, &squeezed), None);
+}
