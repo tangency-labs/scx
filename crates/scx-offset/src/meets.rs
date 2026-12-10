@@ -56,7 +56,7 @@ use scx_brep::{Face, FaceId, UvSide};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, FaceRegion, Place, SideMargins, Surface};
@@ -70,10 +70,21 @@ use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved};
 pub(crate) enum Meet {
     /// A closed form (or the face's own surface): the replacement meets it as it is.
     Exact(Surface),
-    /// A revolution's offset met as [`Meet::Exact`], its meridian's fit deferred under
-    /// `Proofs::Defer` (`Owed::FitWithin`, row PF2826): the caller notes the deferral on the
-    /// face (`Cx::defer_at`), as no record of the surface carries the fit's distance.
-    Deferred(Surface),
+    /// A revolution's offset (the revolution of its offset meridian, continued by the face's
+    /// margins), met as [`Meet::Exact`] is, with its fit's distance from the exact offset
+    /// ([`Meet::fit`], row PF2849).
+    Revolved {
+        /// The offset, continued by the face's margins.
+        net: Surface,
+        /// The bound of its gap from the exact offset at the same `uv` over the source's
+        /// domain (`scx_surface::RevolvedOffset::bound`); under `Proofs::Defer` the
+        /// meridian fit's part of it is the fit's sampled estimate.
+        bound: f64,
+        /// Whether the meridian's fit was deferred under `Proofs::Defer` (`Owed::FitWithin`,
+        /// row PF2826): the caller notes the deferral on the face (`Cx::defer_at`), as the
+        /// fit's record ([`Meet::fit`]) is read by the replacement but not written on the body.
+        deferred: bool,
+    },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
     /// With the exact offset it stands in for (its base grown by the extension margin), on
@@ -91,6 +102,20 @@ pub(crate) enum Meet {
     Round(MovedRound),
     /// No stand-in.
     No(NetWhy),
+}
+
+impl Meet {
+    /// The fit accuracy of a stand-in fitted to the exact offset: a net's certified bound, a
+    /// revolution's bound from its offset meridian's fit (an estimate under `Proofs::Defer`,
+    /// row PF2849); `None` for a closed form, a moved round or no stand-in.
+    pub(crate) fn fit(&self) -> Option<Accuracy> {
+        match *self {
+            Self::Net { bound, .. } | Self::Revolved { bound, .. } => {
+                Accuracy::new(Length::from_mm(bound))
+            }
+            Self::Exact(_) | Self::Round(_) | Self::No(_) => None,
+        }
+    }
 }
 
 /// The surface `face` goes on when offset by `along` (along its natural normal): the closed
@@ -124,15 +149,16 @@ pub(crate) fn meet_surface(
     // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
     if let Surface::Nurbs(_) = s
         && along.mm() != 0.0
-        && let Some(made) = revolved(s, along, (aim, proofs), budget, stop)?
+        && let Some((made, bound)) = revolved(s, along, (aim, proofs), budget, stop)?
     {
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
         let margins =
             extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
         let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
-        return Ok(match made.deferred {
-            None => Meet::Exact(net),
-            Some(_) => Meet::Deferred(net),
+        return Ok(Meet::Revolved {
+            net,
+            bound,
+            deferred: made.deferred.is_some(),
         });
     }
     let (base, over, regular) = match s {
@@ -242,4 +268,122 @@ fn closed_where_base_is(net: &NurbsSurface<3>, base: &Surface, over: Extent2d) -
         }
     }
     net
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use core::f64::consts::FRAC_1_SQRT_2;
+
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document};
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    use super::*;
+
+    /// The ball of radius `r` as one NURBS face (Piegl and Tiller §8.5's 9 x 5 net), read as
+    /// a revolution about `z`.
+    fn nurbs_ball(r: f64) -> Brep {
+        let h = FRAC_1_SQRT_2;
+        let circle = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, h),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, h),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, h),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, h),
+            (1.0, 0.0, 1.0),
+        ];
+        let meridian = [
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, h),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, h),
+            (0.0, 1.0, 1.0),
+        ];
+        let (mut pts, mut ws) = (vec![], vec![]);
+        for (cx, cy, cw) in circle {
+            for (mx, mz, mw) in meridian {
+                pts.push([r * mx * cx, r * mx * cy, r * mz]);
+                ws.push(cw * mw);
+            }
+        }
+        let u = vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        let v = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let s = NurbsSurface::new(
+            KnotVector::new(2, u).unwrap(),
+            KnotVector::new(2, v).unwrap(),
+            Net::new(9, 5, pts).unwrap(),
+            Some(Net::new(9, 5, ws).unwrap()),
+        )
+        .unwrap();
+        scx_make::nurbs_solid(s, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap()
+            .body
+    }
+
+    /// Row PF2849: a revolution's offset carries its fit's distance from the exact offset
+    /// (`Meet::fit`, the record the join puts in its fits map) under both `Proofs`, the
+    /// deferral marked only under Defer; and the bound holds against the closed form, the
+    /// ball of `r + d`, at a grid over the face's box (the radial gap is at most the gap at
+    /// the same `uv`).
+    #[test]
+    fn a_revolved_offset_records_its_fit_under_prove_and_defer() {
+        let (r, d) = (5.0, 2.0);
+        let body = nurbs_ball(r);
+        let face = body.faces().next().unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let distances = BTreeMap::from([(face.id(), d)]);
+        let fb = face.uv_box().unwrap();
+        for proofs in [Proofs::Prove, Proofs::Defer] {
+            let meet = meet_surface(
+                face,
+                Length::from_mm(d),
+                &distances,
+                (aim, proofs),
+                zone,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let Meet::Revolved {
+                net,
+                bound,
+                deferred,
+            } = &meet
+            else {
+                panic!("not the revolved route under {proofs:?}");
+            };
+            assert_eq!(*deferred, proofs == Proofs::Defer);
+            let fit = meet.fit().unwrap();
+            assert_eq!(fit.length().mm(), *bound);
+            assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
+            let (us, vs) = (fb.x_interval(), fb.y_interval());
+            let n = 32_u32;
+            for i in 0..=n {
+                for j in 0..=n {
+                    let a = f64::from(i) / f64::from(n);
+                    let b = f64::from(j) / f64::from(n);
+                    let uv = Point2::new(
+                        us.min() + a * (us.max() - us.min()),
+                        vs.min() + b * (vs.max() - vs.min()),
+                    );
+                    let p = net.point(uv);
+                    let gap = ((p - Point3::ORIGIN).length() - (r + d)).abs();
+                    assert!(
+                        gap <= *bound,
+                        "{proofs:?} at {uv:?}: {gap:e} past {bound:e}"
+                    );
+                }
+            }
+        }
+    }
 }

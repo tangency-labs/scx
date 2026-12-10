@@ -81342,3 +81342,36 @@ sliver joins its neighbour, whose step is the least over both, so every step sti
   this case: not measured.
 - retries: none. slow-downs: none beyond meshing the caps that were left out. sampled: none.
   solidcore bugs: none. pin-shape: none.
+
+## revolved-fit-1 port slice 1 as built (PF2849, 12-06)
+
+The revolved offset's distance from the exact offset (`RevolvedOffset.bound`: the meridian's
+fit within aim/10, its cut gap, and a NURBS net's off-plane and slack) was dropped by every
+caller (fast-meridian-1 slice 1, "Gap found"). The join now records it.
+
+- `scx_offset::surface::revolved` returns the bound with the offset. `scx_offset::meets::Meet`
+  has `Revolved { net, bound, deferred }` in place of `Deferred(Surface)` (a revolved face was
+  `Meet::Exact` under Prove, so no record either way). `Meet::fit` gives a stand-in's fit
+  accuracy: a `Net`'s certified bound or a `Revolved`'s bound. `scx_offset::join` puts it in
+  the fits map for every face in both modes, as it did for `Meet::Net` alone.
+- **The defer_at note stays.** The fits map is read only by the replacement
+  (`scx_local::replace::saddle_end::reach`, the allowance a traced section may miss a saddle
+  vertex by, PF2256, `max(fit, tol)`, so a bound under the point tolerance changes nothing);
+  it writes no record on the body. So it cannot be the Deferred home that
+  `op::deferred` lists, and `Cx::defer_at(Owed::FitWithin, face)` remains the only one.
+- **For review: under Defer the allowance reads the estimate.** `saddle_end::reach` now takes
+  the revolved face's bound as its allowance (was the point tolerance), so under Defer a
+  branch (whether a saddle end is taken) reads the fit's sampled estimate, not a certificate.
+  `Proofs` (scx-num cert.rs) says a proof that picks a branch runs under both modes. The row
+  asked for the record under both modes; the alternative is to record it under Prove only,
+  which leaves Defer's allowance at the point tolerance (fewer saddle ends, the decision
+  differs from Prove only toward refusal). No case is known to reach it: `saddle_ended` runs
+  only where a traced piece misses an edge's end past the tolerance.
+- Not changed: the other two callers have no record to write it in. `Surface::offset`
+  (procedural revolution) and `scx_offset::surface::defined` (the public `offset_surface`)
+  return a surface; `scx_offset::revolved::offset_group` (closed groups carried whole) writes
+  faces directly with no replacement. All three run under Prove.
+- Test: `meets::tests::a_revolved_offset_records_its_fit_under_prove_and_defer`: the NURBS
+  ball (r 5, d 2) under Prove and Defer gives `Meet::Revolved`, `deferred` only under Defer,
+  `Meet::fit` equal to the bound, bound in (0, aim]; on a 33 x 33 grid over the face's box the
+  net's radial gap from the ball of r + d is within the bound.
