@@ -2051,3 +2051,76 @@ fn a_tolerance_not_finite_is_refused_before_the_ends_meet() {
 
 /// A start radius whose feet no finite tolerance below it joins.
 const R0_FAR: f64 = 0.5;
+
+/// Row `SD3`: a constant ball's progress read from the supports' jets at the feet (the pin's
+/// `judge_ball_at`, [`super::ball_progress`]) is the station's series reading of it
+/// ([`super::progress_of`]) to rounding, over the feet and over the arc: a square edge's round
+/// on a turning spine, a bore's rim (its progress `rho / (rho + r)`-type closed form is
+/// checked in `blend_exact`), and a round on a curved NURBS wall, whose normal turns along
+/// both parameters.
+#[test]
+fn a_balls_progress_from_the_feet_jets_is_the_series_progress() {
+    const R: f64 = 0.1;
+    let points = [(0.0, 0.02), (0.25, -0.03), (0.75, 0.04), (1.0, -0.05)]
+        .into_iter()
+        .flat_map(|(x, z)| [(-1.0, 0.0), (0.5, 0.03), (2.0, -0.02)].map(|(y, dz)| [x, y, z + dz]))
+        .collect();
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(4, 3, points).unwrap(), None).unwrap();
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let spine = Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let curved = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(f))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Line(spine),
+        Size::Constant(mm(R)),
+        Section::Circle,
+    )
+    .unwrap();
+    let blends = [
+        (
+            "bent",
+            square(1.0, Section::Circle, bent(1.0)),
+            [1.35, 1.55, 1.75],
+        ),
+        ("rim", rim(), [0.5, 2.0, 4.0]),
+        ("curved", curved, [0.2, 0.5, 0.8]),
+    ];
+    let mut judged = 0;
+    for (what, b, ts) in &blends {
+        for &t in ts {
+            let s = super::station::solve(b, t).unwrap().near();
+            for arc in [false, true] {
+                let (Some((jl, jc)), Some((sl, sc))) = (
+                    super::ball_progress(b, &s, arc),
+                    super::progress_of(b, &s, arc),
+                ) else {
+                    panic!("{what} {t} {arc}: not read");
+                };
+                let (jet, series) = (jl / jc, sl / sc);
+                assert!(
+                    (jet - series).abs() <= 1e-9 * (1.0 + series.abs()),
+                    "{what} {t} {arc}: {jet} against {series}"
+                );
+                judged += 1;
+            }
+        }
+    }
+    assert_eq!(judged, 18);
+}

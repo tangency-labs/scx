@@ -72727,3 +72727,224 @@ pin's 813.6M: 2.05x -> 1.38x.
 - retries: none. slow-downs: none on SD25; the product's reach costs 20 zero tests per product, unmeasured on
   full-jet sources (offsets, drafts), whose products visit the same terms as before. sampled: none. solidcore
   bugs: none. pin-shape: none.
+## chamfer-cost-1 slice 1 as built (12-06, area-chamfer-cost-1-1): SD20, a chamfer between planes along a line is the closed-form run
+
+**Case.** The arc-top tube's open-end chamfer (`sheet_tube::an_open_corner_whose_free_edges_lie_on_no_one_plane_ends_on_the_pins_conic`, 2 mm). Remeasured on main 9f04d5bd83 against the pin ba1011fe0d, op alone (instructions:u, one pinned core, best of 3; the run with N ops less the run with none; scx in the test profile, the pin in release): scx 60.2M for the first op, 59.3M a repeat; the pin 53.9M first, 41.1M a repeat (1.44x on repeats; the 12-06 figure 1.39x was against older trees).
+
+**Cause.** A chord section along a line spine had no closed form: `closed::chord` took only a circle spine (row `BL53`), so every chamfer between two planes along a straight edge was marched (the 12-06 profile: 92% in the trace, `Tracer::first_exit` 67%: `over_box_met`, the boundary tree walk, `rail_knot`). The round on the same edge was already closed form (`closed::ball`, a cylinder along a line).
+
+**Fix (`scx_blend::closed::chord`).** A chord along a line spine whose `Blend::exact` is a plane holding the spine's direction (the line class's chord) is closed form: one certified station at the middle gives the swept point and the feet, the swept point runs on the line through it along the spine (`Centre::Axis`), each rail is the spine's parallel copy through its foot (`rigid`), and the residual bound is read at the reach's ends and middle as for the round along a line (both affine in `t`). The ends are the closed form's existing crossings. One rule added for all closed-form runs: a crossing within its parameter bracket of a limit no link joins is left to the general trace, as one at a join already was. The march stops at such a limit with the rail's foot on the boundary edge, held on its face (the grazing rule, PF2434), and runs out there, where the closed form would leave (found by `crossing_passes::top_chamfers_after_an_upright_chamfer_of_an_l_prism_do_not_follow_the_pick_order`: the reach of a top edge's rail past a concave corner ends exactly on an earlier pass's chamfer rim).
+
+A turn's routing reads a straight edge stored as a degree-1 NURBS curve as the line it is (`corner::plane_round` by `Curve::as_line`, as the run's spine already did): with both runs closed-form lines, the turn of two chamfers on such an edge and a line edge takes the planes' mitre, not the curved-support turn, which refused it (found by CI: the pin test case `pt-61af3868f5ca19b3`, `chamfers_join_at_a_near_straight_corner_within_their_offsets`, whose second edge is a two-point NURBS).
+
+Mapping: none (scx-only route; the pin marches every chamfer). Ledger unchanged.
+
+**Cost (op alone, as above).**
+
+| case | pin | scx main | scx branch | branch / pin |
+|---|---|---|---|---|
+| arc-top tube open-end chamfer, first op | 53.9M | 60.2M | 14.8M | 0.27 |
+| arc-top tube open-end chamfer, repeat | 41.1M | 59.3M | 14.0M | 0.34 |
+| block 10x20x30 z edge chamfer 2, first op | 29.9M | 56.0M | 11.9M | 0.40 |
+| block 10x20x30 z edge chamfer 2, repeat | 28.1M | 55.2M | 11.3M | 0.40 |
+
+(main's block figure is the branch with the line route switched off, the same binary.) Other cases not measured (case-cost is the coordinator's batch); the change removes the march wherever it applies and adds one station plus closed-form cuts.
+
+**Checks.** scx-blend's whole test program (1617 passed), t_rig `rig_corpus_progress` (no line worse), difftest t_fillets, t_blend and t_chamfer (90 passed, the fillets pin tests and corpus no case worse), clippy.
+
+**Tests.** Added `line_chamfer::a_chamfer_along_a_straight_edge_between_planes_is_closed_form`: a block's z edge chamfered equal 2 and 2/3 by distances traces closed form (no spans, bound under 1e-9, round a plane) and builds to the prism truth `6000 - 30 d1 d2 / 2` at 1e-9, Full-check clean. The arc-top tube's pin areas (1e-9) and the L prism's pass test hold unchanged. Removed: none.
+
+sampled: none. retries: none (a route chosen up front from the class; the limit rule hands the run to the general trace before any shape is built from a crossing, as the join rule does). slow-downs: none added (measured above; a crossing at an open limit now marches where it was closed form, none seen in scx-blend's tests or t_rig). solidcore bugs: none. pin-shape: none.
+## PF2592 sweep-corner-arc-1 slice 1 as built (12-06, area-sweep-corner-arc-1-1): a merge asks two planes' coincidence both ways
+
+SolidCraft's `sweep` design (a handle: an 8 x 5 rectangle along a line, a three-point arc
+through `(8.787, 51.213)` and a line) refused in `scx_make::sweep` with "the runs of a sweep
+through a corner next to an arc piece were not cut and united: ... the pcurve writer refused a
+traced loop". The rounded through-point puts the arc's centre 6.9e-4 mm off `(30, 30)`, so the
+arc meets each line 2.3e-5 rad off its tangent. The section turned across that moves 1.1e-4 mm,
+past the zone, so the joint is a corner (`Path::reaching`), and the cornered route (module
+`sweep::cornered`) cuts and unites the runs. SolidCraft on the pin reads runs at its 1e-3 rad
+`smooth_runs` rule and sweeps the whole path through SMLib, which treats the joint as smooth.
+scx keeps the corner and builds it exactly.
+
+Cause: the union (`MergeFaces::AcrossOperandEdges`) met the arc run's exit lead wall (a plane,
+0.008 mm long) next to the last run's 30 mm wall (a plane 2.3e-5 rad from it) across their
+shared edge on the mitre. `build::coincide` asked the closed form whether the two surfaces
+coincide over their uv boxes. For two planes, `section::plane_plane` tests only the first
+face's box corners against the second plane, so the short face's box passed (within 2e-7 mm).
+The faces merged onto the short face's plane, and the long face's far edge stood 6.9e-4 mm off
+it: `PcurveWriteError::OffSurface`, reported as `BooleanDefect::Loops`. Fix: for two planes,
+`coincide` asks the closed form both ways, so the faces merge only when each box lies on the
+other plane. The closed form itself is unchanged.
+
+Two other placements were tried and dropped:
+- Asking both ways for every surface kind. CI failed scx-blend
+  `a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones`: the cone-cone closed form, with
+  the ring's shorter tab cone first, answers a transversal circle for two copies of one cone
+  (`rho = 14 - z / 5`, half angles 9e-16 apart), so the ring and tab walls stopped merging.
+  That order asymmetry is a separate cone-pair defect (suggested row in the report).
+- Making `section::plane_plane` itself require both boxes. scx-boolean
+  `a_wedge_a_millionth_steep_is_refused_not_emptied` then came back empty instead of
+  `ThinnerThanResolution`: the thin-lens guard reads the closed form's coincidence over the
+  first box. Changing the closed form is a wider question than this row.
+
+Mapping: none (an scx Boolean defect, not a pin function). Ledger rows moved: none.
+
+Tests (scx-make `sweep_corner_near_tangent`):
+- `a_rectangle_round_an_arc_met_a_hair_off_tangent_builds_the_swept_volume`: the handle builds
+  and checks Full-clean. Volume `40 L` and area `26 L + 80` to 1e-9 (L the path's length; the
+  centroid is on the path, the mitre's departure is third order in the half corner).
+- `tops_a_hair_apart_in_angle_stay_two_faces_in_a_union`: a 30 mm block and a 0.008 mm slab
+  whose top is turned 2.3e-5 rad about the shared edge, united both ways round. The result
+  has 7 faces (the tops apart, the other sides merged), checks Full-clean, and has the
+  closed-form volume.
+
+Removed: none.
+
+sampled: none. retries: none. slow-downs: one more closed form per pair of plane faces met
+across an edge, asked only when the first finds them coincident (cached per pair; `// perf:`
+at the site); measured below. solidcore bugs: none. pin-shape:
+none.
+
+Cost (instructions:u, one pinned core, best of 3, whole test as written: op + check + mass):
+
+| test | main | branch |
+|---|---|---|
+| sweep_corner_faces a_square_round_a_corner_into_an_arc_names_its_corner_faces | 51.226e6 | 51.273e6 (+0.09%) |
+| sweep_corner_faces a_circle_round_a_corner_into_an_arc_names_its_corner_faces | 991.744e6 | 991.744e6 |
+| sweep_corner_faces a_circle_round_a_corner_in_its_plane_checks_clean | 55.220e9 | 55.220e9 |
+| handle sweep (new) | 44.8e6 (refuses) | 121.5e6 (built, Full check and mass included) |
+| block and slab union (new) | 24.9e6 (refuses) | 31.0e6 (built) |
+
+The pin's op for the handle was not measured: on the pin it is SolidCraft's app sweep
+(`kernel-solidcore` `smooth_runs` then SMLib), and building that takes a SolidCraft build.
+## thread-rim-chamfer-1 slice 1 as built (12-06, area-thread-rim-chamfer-1-1): PF2588, a threaded rim's chamfer is the cut by its cone
+
+An equal chamfer of a bore's rim (or a boss's) that a modelled thread's groove crosses was
+refused at the corner where the groove's curve leaves the crest's arc (`EndKind::AtSmooth`,
+row BL10), and a pick of one of the groove's curves stalled in the march (PF2589). SolidCraft's
+solidcore after the pin (tangency-labs/solidcraft#12993) reads that event before the blend runs
+and builds the chamfer as the boolean cut by the chamfer's cone: the countersink of the bore as
+it was before it was threaded, which commutes with the thread's cut.
+
+- `scx-blend/src/rim_cone.rs` ports `solidcore-blend` `rim_cone` (`plan`, `threaded_rim`,
+  `RimCone`: `section_of`, `ring_volume`, `takes_only_the_ring`, `holds_only_the_ring`,
+  `cone_faces`) and `solidcore-ops` `blend/rim_cone` (`chamfer_by_cone`, `cut_by_cone`, `tool`).
+  The pin's constants `MARGIN` (1/8), `SAME_AXIS` (1e-9) and `RING_SLACK` (1e-6) are ported
+  under their names.
+- Wired in `insert.rs` `blend_uncut` right after the turned-over chamfers, where the pin's
+  `blend_impl_in` tries it. It applies to equal chamfers of one distance on a chord section with
+  no setbacks. An edge asked twice goes on to the plan's `Twice` refusal, as the pin refuses a
+  repeat before its cone.
+- Refusals are `InsertError::RimCone { edge, cause: RimConeError }`. A cone that holds more than
+  the ring, or holds a face that is neither the cone's nor the rim's, is
+  `RunsIntoMaterial` ("the blend runs off a face into the material", the pin's `TooLarge` with
+  `RunsIntoMaterial`).
+- Each cone face is a `MadeFace` of the crest's arc. Its definition is the chamfer of that arc on
+  the unthreaded bore: chord, supports the flat face and the crest's cylinder, rails the
+  chamfer's feet, `Size::Offsets([depth, d])`. Changes are re-mapped by `carry_on::own`.
+- One simplification: the pin's check of the rim loop's kind (outer or hole) against the arc's
+  side is not repeated. A convex arc's side fixes the loop's kind, so that check always agreed.
+- Not ported in this slice: `chamfer_end_by_cone`, the bolt end's cut (`Within::TheThreadsOwn`).
+  It is a separate entry SolidCraft calls for a bolt's end chamfer; it is follow-up work.
+- Ledger: no rows moved. `rim_cone` came after the pin, so the ledger has no rows for it.
+- Truth (tests/threaded_rim.rs): the pin's `threaded_rod` fixture and a tapped M12 bore. Each
+  chamfer's volume matches the plain part chamfered by the blend and then threaded, to 1e-9. The
+  material removed is at most the closed-form ring `pi d^2 (r +- d/3)`. Each result passes
+  `scx_check` (Import scope) and has the same cone-face count as the truth. A chamfer whose cone
+  reaches past the block's sides is refused, and an edge picked twice is refused.
+- sampled: none. retries: none. slow-downs: none (a topology-only read on every equal chamfer
+  before the blend; where it applies, a revolve, two Booleans and a volume instead of a refusal).
+  solidcore bugs: none. pin-shape: none.
+### fillet-curv-cost port slice 1 as built (12-06, area-fillet-curv-cost-1-1): SD3, the scan's ball progress in `f64`
+
+- `scx_surface::Blend::progress` (the rolling-ball scan's check 2, `scx_blend::trace::ball_regular::judge`) for a ball
+  of one constant radius now takes `c'` and `c''` as the pin's `judge_ball_at` does (its steps 2 and 3 with the constant
+  ball's law `r' = r'' = 0`): the supports' jets to third order at the feet (`FootJet::at`, the pin's `face_jet_at`:
+  unit normal toward the centre and its first and second partials), `x'` from `O_1 = O_2` differentiated once with
+  `w . c' = 1`, `w = n_1 x n_2 / |n_1 x n_2|`, then `c''` from the twice-differentiated system, both by
+  `scx_algo::krawczyk::solve4`. Before, every judged station solved the station's whole system to third order in
+  interval series (`station::over` + `station_solved`) and read the middles. Other sizes (laws: `progress_at`,
+  `balls_fold`) keep the series route; the feet/arc tail is shared (`least_progress`).
+- Pin -> scx: `ball_regular::face_jet_at -> scx_surface::blend::net::FootJet::at (whole)`; `ball_regular::judge_ball_at
+  -> scx_blend::trace::ball_regular::judge + scx_surface::blend::net::ball_progress (steps 2-3 for a constant ball;
+  the law branch stays on the series)`; `ball_regular::solve4 -> scx_algo::krawczyk::solve4 (duplicate of; its
+  singular test is a pivot under 1e-13 of A's largest entry where the pin's is det over Hadamard's bound <= 1e-12:
+  both answer None only at a degenerate station, which is then not judged)`.
+- Bits: the ratio `f_tt / |c'|^2` does not depend on how the centre's curve is parametrised (`f_t = 0` on the
+  section), so the value is the series reading's up to rounding: the new test reads both routes at 9 stations x 2
+  (feet, arc) on a square edge's round on a turning spine, a bore's rim and a round on a cubic x quadratic NURBS wall,
+  and they agree within 1e-9. A verdict can move only where the progress is within rounding of zero.
+  One count line moved (blessed): `every-fillet-after-fillet-curvature-front-then-side-r3#3` stays `refused truth`
+  (`trace_too_tight`, pin refused too) and its advice "an offset below X fits" goes 1.8107764 -> 1.8108650 (5e-5
+  relative). X is bisected on the station's regular verdict, whose progress near the focal radius (where `c'` grows
+  as the margin shrinks) is now the pin's own `f64` reading instead of the series' middle; neither is proved there.
+- Cost (instructions:u, one pinned core, best of 3, op alone: blend_with of call 3 repeated N times minus 0 times,
+  no check, no volume; pin: recorder run with the call's row removed minus the same run stopped before
+  `blend_ordered`; release, same host):
+
+  | Case (call 3) | pin | scx main 0ecb2caf | branch | branch / pin |
+  |---|---|---|---|---|
+  | `18823-...-s1p75-top5p15-d0p376-bands-apart` | 0.746G | 3.785G | 2.265G | 3.04 |
+  | `18823-...-s1p75-top5p2-d0p3557-bands-apart` | 0.763G | 3.811G | 2.291G | 3.00 |
+
+  Where the rest goes (LBR profile, branch, top5p15): the trace's march and knot proofs (~34% inclusive, half of it
+  `rail_knot`'s series), the Boolean meet in the insert and crease trim (~22%), the crease trim's sheet (~8%).
+- Tests: `blend::net::tests::a_balls_progress_from_the_feet_jets_is_the_series_progress` (new); the closed form
+  `blend_exact::the_progress_round_a_boss_and_in_a_hole_is_bounded_from_above` now runs the new route. None removed.
+- retries: none. slow-downs: none (removes work on every judged constant ball). sampled: none (the reading was and is
+  the pin's unproved `f64` reading, under the scan's existing Owed tags). solidcore bugs: none.
+  pin-shape: none (the pin's own closed-form derivatives in scx types).
+## union-edge-cost-3 slice 1 as built (12-06, area-union-edge-cost-3-1): SD36, a curve proved clear of an extruded wall in its cross-section
+
+**Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (SD36). Op alone on the recorded operands (instructions:u, one pinned core, best of 3, the run less the same run stopped before the op), main dbc2d6202e: scx 1.325e9; the pin ba1011fe0d 272.5e6 (88 union-edge-cost-1).
+
+**Cause.** `intersect_curve_ranged` calls that ask a closed elliptic rim against an extruded NURBS wall it does not touch (the plate's rims against the ring's concentric wall 1.6 away, from `contact::ef` and the rims search) went to the box search, whose boxes of an elliptic quarter overlap the other wall's and part only after thousands of pieces (5-13 ms each).
+
+**Fix.** `nurbs_hits::extruded::clear_of`, tried after the on-wall readings (`along_extrusion`, `on_profile`) and before the search: the patch over its clip lies within its pairs' spread `e` of the cylinder over its first row (`sweep`); a point's distance to that cylinder is at least its projection's distance to the projected profile in a plane across the sweep (projection along the sweep is an affine map of control points, weights kept). So where `Curve::proved_apart` (certified hulls, the pin's `on_face::apart` test) proves the projected curve and the projected profile `tol + e + r` apart (`r` the projections' rounding, `gamma(16)` of four times the largest coordinate), the curve meets the patch nowhere: no hit, nothing searched. Otherwise the search runs as before. An exact read chosen up front, not a retry. No pin function moves (the pin searches); ledger unchanged.
+
+**Results.** The same answers: the rig case's result body is bit-identical (hash of its Debug dump, main vs branch, 5 faces). t_rig booleans (491 lines): every line as on main; one differs from `rig_count.txt` on main too (3437 #2 refused `thinner_than_resolution`, blessed unsupported `touch_spread`; main dbc2d6202e gives the same refusal).
+
+**Cost (op alone, as above).** 6848 #2: 1.325e9 -> 0.926e9 (-30.1%); the pin 272.5e6, now 3.40x (was 4.86x). Added work: where the projections do not part (a NURBS curve that meets or nears an extruded wall), `proved_apart` runs until a pair of pieces reaches depth 64 or 4096 pairs and then fails: measured on a NURBS circle of radius 20 crossing the case's ellipse wall (the test's), 161.6M -> 167.9M instructions a call (+6.28M, +3.9%). Corpora not measured (case-cost is the coordinator's batch). A sound early exit (stop once a pair of boxes is within the gap with both diagonals added: proved near) would cut that; not built.
+
+**Tests.** scx-surface `nurbs_hits::a_rim_beside_an_extruded_wall_is_clear_of_it` (the case's ellipse wall; ellipses 1.6 outside and inside it at five heights below, on and above the wall, each no hit within a budget of 64 units, which the search on main exceeds; a NURBS circle of radius 20 still crosses the wall four times at the closed form's `x`). Removed: none.
+
+sampled: none. retries: none (route chosen up front; where `proved_apart` does not prove, the search is the route the call took on main). slow-downs: a NURBS curve that crosses or nears an extruded wall pays the failed proof first: +6.28M instructions a call (+3.9%) on the test's crossing circle; corpora not measured (coordinator's case-cost batch). solidcore bugs: none. pin-shape: none.
+## region-loops slice 2 as built (12-06, area-region-loops-2-1): PF2595, the outward lobe
+
+- What: slice 1 left one loop shape the pin's `prism::profile::check_regions` takes refused: a whole circle of the
+  outer loop that lies outside it (a disc touching the outline from outside, drawn as one loop through the touch
+  twice; `CircleWithOthers`). Coordinator ruling (option B): `Drawn` returns one region per component plus the
+  points that join them; a new maker writes every component into one solid; `Region` keeps one outer loop.
+- scx-planar: `Region::parts` (crate-private) is `Region::with_pinches`' checks where a hole marked `may_lobe` may lie
+  outside the outer loop: contacts, wedges and the ring test run over every loop, lobes included, so a lobe touches
+  the rest only at pinches with its wedge clear; nesting makes it a lobe when a point of it (not a pinch) is outside
+  the outer loop and a point of the outer loop is outside it, else `HoleOutside` as before. `Region::new` and
+  `Region::with_pinches` call it with no lobes, unchanged. The region's own pinches are those two of its loops meet
+  at; the points where a lobe meets anything are joints, each with the certified radial order over every loop.
+  `Region::drawn` marks only circles taken out of the outer loop as possible lobes. `Drawn::lobes` (each the region of
+  its one circle, counter-clockwise), `Drawn::lobe_given`, `Drawn::joints` (`LobeJoint { at, rays: [LobeRay {
+  component, at, leaving }] }`). `Drawn::into_region` now returns `Result` and refuses (`CircleWithOthers` naming the
+  lobe's circle) when lobes exist, so no caller drops a lobe silently (it had no callers).
+- scx-make: `extrude_drawn(drawn, frame, span, cx) -> Made<DrawnFaces>`: `extrude_joined` of the region with
+  `Drawn::joins`, and each lobe's walls and caps in the same `Assembly`, the vertices at the region's pinches and the
+  joints shared (`Pins`), each joint's upright one edge with its fins in the joint's certified order. `extrude_into`
+  is split into `component_into` (walls and caps) and the fin ordering, which now takes the rays of each pinch's
+  point; `extrude`, `prism` and `sweep::walls` behave as before.
+- Pin mapping: `prism::profile::check_regions -> scx_planar::Region::drawn + scx_make::extrude_drawn (whole for the
+  shapes PF2595 names: the hook, cubics past a half turn, the outward lobe)`. Ledger row updated.
+- Pin answer: wrong. Probe on ba1011fe0d: 9 faces, check(All) clean, volume -304.159 (`-7 (100 - 18 pi)`), truth
+  1095.841 (`7 (100 + 18 pi)`); docs/12 `lobe-profile-extruded-inside-out`. scx: 1095.841 within 1e-9, Full one solid.
+- Tests: scx-planar `drawn_loops`: `a_disc_touching_the_outline_from_outside_is_a_lobe_joined_at_its_seam` (areas
+  100 and 18 pi, the joint's ray order, `into_region` refusal, drawn clockwise), `a_lobe_beside_holes_keeps_them_in_the_region`
+  (a pinched hole circle, a given hole and a lobe in one loop: area 100 - 5 pi, the given maps); the refusal test now
+  refuses a circle round the whole outline and a hole loop's circle outside the outer loop instead of the lobe (the
+  lobe now builds, on purpose). scx-make `drawn_profiles`: `an_outward_lobe_extrudes_to_a_cylinder_touching_the_prism_along_one_line`
+  (up, down and drawn clockwise: 9 faces, Full one solid, `7 (100 + 18 pi)` within 1e-9),
+  `a_lobe_beside_a_pinched_hole_and_a_hole_extrudes_as_one_solid` (12 faces, `3 (100 - 5 pi + 18 pi)`).
+- Cost: pin op 0.81G instructions (one call per process, release, op run minus load-only run); scx: the whole lobe
+  test (two `Region::drawn`, three extrusions, three Full checks, three mass runs, test profile with debug
+  assertions on) 0.19G, so the op is under 0.08x the pin. Existing paths: `Region::new` unchanged; `with_pinches`
+  adds one pass over pinches x loops to split own pinches from joints (no joints without lobes); not measured.
+- retries: none. slow-downs: none measured. sampled: none. pin-shape: none (the pin's one face passing a vertex twice
+  is two faces sharing it, scx's B-rep form).
