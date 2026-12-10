@@ -3352,10 +3352,17 @@ fn run<R: Reach>(
         limit(start_join, across[0], ta, -1.0),
         limit(end_join, across[1], tb, 1.0),
     ];
-    // run on past an open end (row `PT10b`), no further than an arc's closing extension
+    // run on past an open end (row `PT10b`), no further than an arc's closing extension,
+    // or than the turn an open arc leaves where the runs at its two ends share it (row
+    // `PF2593`, [`crate::runout::share_turn`])
+    let shared = crate::runout::turn_shared(
+        crate::runout::open_turn(body, e, joins, [ta, tb]),
+        [ta, tb],
+        on,
+    );
     for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
         if let Some(o) = o {
-            let most = t + dir * closing.unwrap_or(f64::INFINITY);
+            let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
             *l = if (o - most) * dir > 0.0 { most } else { o };
         }
     }

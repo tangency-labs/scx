@@ -347,6 +347,7 @@ pub fn split_faces(
         touched: Touched::default(),
         feet: BTreeSet::new(),
         ranged: BTreeSet::new(),
+        readings: crate::reading::Readings::default(),
     };
     let ff = FaceFace {
         sections: cuts
